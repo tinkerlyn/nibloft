@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { GroupSummary, PageDetail, PageSummary, UserDirectoryEntry, WorkspaceSummary } from "@nibloft/shared";
 import { api } from "./api";
 import { useOfflineQueue, withQueuedPage, withQueuedPages } from "./offline";
@@ -7,6 +7,7 @@ export const keys = {
   workspaces: ["workspaces"] as const,
   pages: (workspaceId: string) => ["pages", workspaceId] as const,
   shared: ["shared"] as const,
+  galleryDestinations: ["gallery-destination"] as const,
   page: (id: string) => ["page", id] as const,
   users: ["users"] as const,
   groups: ["groups"] as const,
@@ -36,6 +37,13 @@ export function useSharedPages() {
     queryFn: async () => (await api<{ pages: (PageSummary & { shared: boolean })[] }>("/pages/shared")).pages,
     select: pending ? withQueuedPages : undefined,
   });
+}
+
+/** Use the same label as PageLinkView on copy, without fetching or changing the stored document. */
+export function cachedPageTitle(qc: QueryClient, id: string) {
+  const state = qc.getQueryState<PageDetail>(keys.page(id));
+  if (state?.status === "error") return null;
+  return state?.data ? withQueuedPage(state.data).title : undefined;
 }
 
 export function usePage(id: string, enabled = true) {
@@ -72,6 +80,7 @@ export function useRefreshPages() {
       qc.invalidateQueries({ queryKey: ["pages"] }),
       qc.invalidateQueries({ queryKey: keys.shared }),
       qc.invalidateQueries({ queryKey: ["page"] }),
+      qc.resetQueries({ queryKey: keys.galleryDestinations }),
       qc.invalidateQueries({ queryKey: ["trash"] }),
       qc.invalidateQueries({ queryKey: keys.favorites }),
       qc.invalidateQueries({ queryKey: ["library"] }),

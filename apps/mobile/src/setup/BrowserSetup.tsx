@@ -16,11 +16,6 @@ export function BrowserSetup({ address, disabled }: { address: string; disabled?
   );
 }
 
-export function BrowserSetupAssistant({ issuer }: { issuer: string }) {
-  const { t } = useAccountPresentation();
-  return <BrowserButton label={t("mobileSetup.openAssistant")} url={issuer + "/admin/setup"} />;
-}
-
 export function BrowserTourRow({ issuer, online }: { issuer: string; online: boolean }) {
   const { t } = useAccountPresentation();
   return (

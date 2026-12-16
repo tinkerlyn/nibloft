@@ -109,3 +109,34 @@ describe("upcomingEvents", () => {
 it("greets by the time of day as the web does", () => {
   expect([4, 5, 11, 12, 17, 18].map(greetingKey)).toEqual(["home.evening", "home.morning", "home.morning", "home.afternoon", "home.afternoon", "home.evening"]);
 });
+
+it("keeps Home link cards distinct from recent pages, plugin embeds and database widgets", () => {
+  const issuer = "https://notes.example";
+  const blocks = homeBlocks(
+    {
+      type: "doc",
+      content: [
+        { type: "recentPages" },
+        {
+          type: "linkCards",
+          attrs: {
+            cards: [
+              { href: "https://course.example", title: "Course", image: issuer + "/api/attachments/photo" },
+              { href: "https://article.example", image: "https://cdn.example/banner.jpg" },
+            ],
+          },
+        },
+        { type: "plugin_embed__embed", attrs: { data: '{"kind":"link","image":"/file/other"}' } },
+        { type: "databaseRows" },
+      ],
+    },
+    issuer,
+  );
+  expect(blocks.map((block) => block.kind)).toEqual(["recentPages", "linkCards", "other", "databaseRows"]);
+  expect(blocks[1]).toMatchObject({
+    cards: [
+      { title: "Course", attachmentId: "photo" },
+      { attachmentId: null, preview: { host: "cdn.example" } },
+    ],
+  });
+});

@@ -143,6 +143,7 @@ final class TabControl: ExpoView {
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     button.isPointerInteractionEnabled = true
+    button.tintColor = .secondaryLabel
     button.addAction(UIAction { [weak self] _ in self?.onTabAction(["id": "activate"]) }, for: .primaryActionTriggered)
     addSubview(button)
   }

@@ -42,11 +42,11 @@ export const readCatalog = (replica: Replica) => replica.readSnapshot(readFrames
 
 export async function fixture(
   root: string,
-  options: { accountId?: string; at?: number; files?: ReturnType<typeof nodeFiles>; wire?: Partial<DownloadWire> } = {},
+  options: { accountId?: string; account?: typeof identity; at?: number; files?: ReturnType<typeof nodeFiles>; wire?: Partial<DownloadWire> } = {},
 ) {
   const files = options.files ?? nodeFiles(root);
   const manager = new ReplicaManager(nodeSql, files);
-  const account = { ...identity, accountId: options.accountId ?? identity.accountId };
+  const account = options.account ?? { ...identity, accountId: options.accountId ?? identity.accountId };
   const replica = await manager.open(account);
   let time = options.at ?? now;
   replicaClocks.set(replica, () => time);
@@ -129,4 +129,16 @@ export async function fixture(
       await replica.close();
     },
   };
+}
+
+// Seed the same verified, evictable state as an upgraded account. The upgrade
+// itself is tested separately against the released migration prefix.
+export async function cacheCopy(f: Awaited<ReturnType<typeof fixture>>, pageId: string, at = now) {
+  await f.queue.recordOpen(pageId, at);
+  const pane = f.queue.openReader(pageId);
+  pane.load();
+  await f.queue.settled();
+  await f.replica.write((tx) => tx.run({ table: "download_pages" }, "UPDATE download_pages SET cached = 1 WHERE page_id = ?", [pageId]));
+  pane.close();
+  await f.queue.settled();
 }

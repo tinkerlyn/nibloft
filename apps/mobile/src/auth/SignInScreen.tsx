@@ -19,7 +19,6 @@ import { colors, hitTarget, layout, radius, space, themed, typography, type Sche
 import { t } from "../reuse/i18n";
 import { accountKey, HOSTED_ISSUER, type AccountIdentity, type ConnectionErrorCode, type ServerProfile } from "../connection";
 import type { AuthorizationFlow, AuthState, CodeState, CredentialsState, SignInSource } from "./authorization";
-import { BrowserSetupAssistant } from "../setup/BrowserSetup";
 import { SetupEntry } from "../setup/SetupEntry";
 import { firstSignInTour } from "../setup/browser";
 import { nibloftLogo } from "./logo";
@@ -226,7 +225,7 @@ export function SignInScreen({
     // The web sign-in page: a white card on neutral-50 (neutral-900 on neutral-950 in dark), the sidebar's colours here.
     <SafeAreaView style={[styles.safeArea, { backgroundColor: themed(colors.sidebarBackground, scheme) }]}>
       <ScrollView
-        contentContainerStyle={[styles.scroll, { paddingHorizontal: width < layout.contentMin ? layout.document.marginCompact : layout.document.margin }]}
+        contentContainerStyle={[styles.scroll, { paddingHorizontal: width < layout.contentMin ? space[5] : space[12] }]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="interactive"
       >
@@ -382,7 +381,6 @@ export function SignInScreen({
             </>
           ) : account ? (
             <>
-              {setupAccount && <BrowserSetupAssistant issuer={setupAccount.issuer} />}
               {FirstSignInTour && firstSignInTour(account, knownAccounts.current, !!expiredAccount || !!target) && <FirstSignInTour identity={account} />}
               {onSignedIn && <AuthButton title={t("mobileAuth.continue")} scheme={scheme} primary onPress={() => onSignedIn(account)} />}
               <AuthButton title={t("mobileAuth.addAccount")} scheme={scheme} onPress={addAnother} />

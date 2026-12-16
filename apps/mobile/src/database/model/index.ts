@@ -2,9 +2,11 @@ import { changeButtonForm, FormError, formPayload, type FormEdit } from "../../f
 import { canConfigureForms } from "../../forms/admin/projection";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
 import { writeView, type ViewAction } from "../view-config/writes";
-import { COMPUTED_TYPES, valueSchema, type DatabaseProperty } from "../../reuse/database";
+import { COMPUTED_TYPES, valueSchema, type DatabaseProperty, type PropertiesView } from "../../reuse/database";
+import { readRowProperties } from "./rowProperties";
 
 const optionColors = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"] as const;
+import { ConnectionError } from "../../connection/errors";
 import type { Replica, Task, WriteTransaction } from "../../storage";
 import type { SyncEngine } from "../../sync/engine";
 import { equalValue, type FieldValue } from "../../sync/editValues";
@@ -23,11 +25,11 @@ import {
 } from "../schema/definition";
 import { projectProperties, propertyEntries } from "../schema/projection";
 import type { CellDraftSlot } from "../cells/core/drafts";
-import { overlayRow, pending, rowCommands, sameCell } from "./overlay";
+import { overlayRow, pending, rowCommands, rowCreates, sameCell } from "./overlay";
 import type { PluginCatalog } from "../../plugins/fallback/catalog";
 import { canWritePluginCell } from "../../plugins/registry";
 import { RatingConflict } from "../../plugins/rating/conflict";
-import { DatabaseReplica, frameBodies, frameKey, readableProjection, selectionFromKey, type ProjectionState } from "./replica";
+import { DatabaseReplica, frameBodies, frameKey, readableProjection, selectionFromKey, type RefreshGuard, type ProjectionState } from "./replica";
 import { readRelationChoices, type RelationQuery } from "./relationChoices";
 import { selectionKey } from "./selection";
 import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, RelatedRowDraft, RowCreate, RowFrame } from "./types";
@@ -45,6 +47,7 @@ type Dependencies = {
   transport: DatabaseTransport;
   now?: () => number;
   canRead?: () => boolean;
+  allowPeriodicRefresh?: (wifiOnly: boolean) => boolean;
   cellDraft?: (databaseId: string, rowId: string, propertyId: string) => CellDraftSlot;
   plugins?: () => PluginCatalog | undefined;
 };
@@ -83,7 +86,12 @@ export class DatabaseModel {
   private readonly data: DatabaseReplica;
   readonly canRead: () => boolean;
   private readonly views = new Set<DatabaseView>();
-  private readonly running = new Map<string, { controller: AbortController; result: ReturnType<DatabaseReplica["refresh"]> }>();
+  private readonly running = new Map<string, {
+    controller: AbortController;
+    result: ReturnType<DatabaseReplica["refresh"]>;
+    guard?: RefreshGuard;
+    cancelled?: boolean;
+  }>();
   private instant: number | undefined;
   private readonly viewing = new Map<string, number>();
   private readonly activeSelections = () => [...this.viewing.keys()];
@@ -97,6 +105,10 @@ export class DatabaseModel {
     this.canRead = () => dependencies.canRead?.() ?? true;
   }
 
+  downloadAdapter() {
+    return this.data.downloadAdapter();
+  }
+
   follow(selection: DatabaseSelection) {
     return this.data.follow(selection);
   }
@@ -104,6 +116,32 @@ export class DatabaseModel {
   cellDraft(selection: DatabaseSelection, rowId: string, propertyId: string) {
     return this.dependencies.cellDraft?.(selection.databaseId, rowId, propertyId);
   }
+
+  setRowPropertiesView(selection: DatabaseSelection, rowId: string, workspaceId: string, view: PropertiesView) {
+    const { replica, canRead } = this;
+    return replica.write(function* (tx) {
+      const state = yield* readableProjection(tx, selectionKey(selection));
+      if (!state || replica.restoredFromBackup || !canRead() || (selection.rowId && selection.rowId !== rowId)) {
+        throw new Error("The database is unavailable.");
+      }
+      const frames = yield* frameBodies(tx, state.key, ["schema", frameKey("row", rowId)]);
+      const schema = frames.find((entry) => entry.type === "schema");
+      const current = schema && (yield* readRowProperties(tx, schema, rowId));
+      if (!current?.canChange || current.workspaceId !== workspaceId) throw new Error("The database access changed.");
+      if (!frames.some((frame) => frame.type === "row")) {
+        const overlays = yield* rowCommands(tx, selection.databaseId, state, [rowId]);
+        if (!rowCreates(overlays).length) throw new Error("The row is unavailable.");
+      }
+      if (current.view === view) return;
+      yield* tx.run(
+        { table: "database_row_properties", key: selection.databaseId },
+        `INSERT INTO database_row_properties(workspace_id, database_id, view) VALUES (?, ?, ?)
+         ON CONFLICT(database_id, workspace_id) DO UPDATE SET view = excluded.view`,
+        [workspaceId, selection.databaseId, view],
+      );
+    });
+  }
+
   /** Keep a mounted editor's source until its final commit has reached the journal. */
   protectViewing(selection: DatabaseSelection): () => void {
     const key = selectionKey(selection);
@@ -139,8 +177,42 @@ export class DatabaseModel {
     }
   }
 
-  async refreshForViewing(selection: DatabaseSelection) {
-    const result = await this.refresh(selection);
+  /** A tap is valid only for this catalog, pane and account. A row may be
+   * absent from the catalog when the database itself grants access. */
+  async loadForViewing(selection: DatabaseSelection, controller: AbortController, allowed: (replica: Replica, wifiOnly: boolean) => boolean) {
+    const { databaseId, rowId } = selection;
+    if (selection.owner || !this.canRead() || this.replica.restoredFromBackup || controller.signal.aborted) return "superseded";
+    let catalogRevision = 0;
+    const stop = this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => table === "sync_catalog")) catalogRevision++;
+      if (changes.some(({ table, key }) =>
+        table === "sync_recovery" || (table === "sync_catalog" && key === "reset") ||
+        (table === "download_settings" && (!key || key === "reset")) ||
+        (table === "sync_frames" && (!key || key === "page:" + databaseId || (rowId && key === "page:" + rowId)))
+      )) controller.abort();
+    });
+    let release: (() => void) | undefined;
+    try {
+      const read = await this.data.foregroundRead(
+        selection,
+        controller,
+        (wifiOnly) => this.canRead() && allowed(this.replica, wifiOnly),
+        () => catalogRevision,
+      );
+      if (!read) return "unavailable";
+      read.check();
+      // Keep the requested selection through publication, even from a row inspector.
+      release = await this.retainForViewing(selection);
+      read.check();
+      return await this.refreshForViewing(selection, read);
+    } finally {
+      stop();
+      release?.();
+    }
+  }
+
+  async refreshForViewing(selection: DatabaseSelection, foreground?: RefreshGuard) {
+    const result = await this.startRefresh(selection, false, foreground);
     if (result === "current") this.cancelEvicted(await this.data.trimViewing(this.activeSelections));
     return result;
   }
@@ -151,36 +223,59 @@ export class DatabaseModel {
   }
 
   refresh(selection: DatabaseSelection, renewViewRevisions = false): ReturnType<DatabaseReplica["refresh"]> {
-    if (!this.canRead()) return Promise.resolve("superseded" as const);
+    return this.startRefresh(selection, renewViewRevisions);
+  }
+
+  private async startRefresh(selection: DatabaseSelection, renewViewRevisions: boolean, guard?: RefreshGuard): ReturnType<DatabaseReplica["refresh"]> {
+    if (!this.canRead() || guard?.controller?.signal.aborted) return "superseded";
     const key = selectionKey(selection);
     const running = this.running.get(key);
-    if (running) return renewViewRevisions ? running.result.then(() => this.refresh(selection, true)) : running.result;
-    const controller = new AbortController();
-    const result = this.data.refresh(selection, controller.signal, renewViewRevisions).finally(() => {
+    if (running) {
+      // Share a successful pull, but a cancelled pane or expired pin cannot
+      // cancel another caller's independent authorization. A revision-only
+      // recovery also cannot satisfy a request for the projection itself.
+      let interrupted = false;
+      let result: Awaited<typeof running.result>;
+      try {
+        result = await running.result;
+        interrupted = result === "superseded" && running.controller.signal.aborted;
+      } catch (error) {
+        if (!(error instanceof ConnectionError && error.code === "cancelled")) throw error;
+        interrupted = true;
+        result = "superseded";
+      }
+      if (running.cancelled || guard?.controller?.signal.aborted) return "superseded";
+      const needsProjection = running.guard?.retry && !guard?.retry;
+      if (renewViewRevisions || needsProjection || (interrupted && running.guard)) {
+        return this.startRefresh(selection, renewViewRevisions, guard);
+      }
+      return result;
+    }
+    const controller = guard?.controller ?? new AbortController();
+    const result = this.data.refresh(selection, controller.signal, renewViewRevisions, guard).finally(() => {
       if (this.running.get(key)?.controller === controller) this.running.delete(key);
     });
-    this.running.set(key, { controller, result });
+    this.running.set(key, { controller, result, guard });
     return result;
   }
 
   cancelRefresh(selection: DatabaseSelection): void {
     const key = selectionKey(selection);
-    this.running.get(key)?.controller.abort();
-    this.running.delete(key);
+    const running = this.running.get(key);
+    if (running) {
+      running.cancelled = true;
+      running.controller.abort();
+      this.running.delete(key);
+    }
   }
 
   async refreshFollowed(): Promise<void> {
     if (!this.canRead()) return;
-    const registrations = await this.replica.read<{ key: string; state: string | null; viewed_order: number }>(
-      `SELECT key, state, viewed_order FROM database_selections
-       WHERE state IS NOT NULL OR viewed_order = 0 OR key IN (SELECT value FROM json_each(?))
-       ORDER BY registration`,
-      [JSON.stringify(this.activeSelections())],
-    );
-    for (const { key, state, viewed_order } of registrations) {
+    const allowed = (wifiOnly: boolean) => this.canRead() && (this.dependencies.allowPeriodicRefresh?.(wifiOnly) ?? true);
+    for await (const { selection, trim, guard } of this.data.periodicRefreshes(allowed, this.dependencies.now ?? Date.now)) {
       try {
-        if (state === null && viewed_order) await this.refreshForViewing(selectionFromKey(key));
-        else await this.refresh(selectionFromKey(key));
+        const result = await this.startRefresh(selection, false, guard);
+        if (trim && result === "current") this.cancelEvicted(await this.data.trimViewing(this.activeSelections));
       } catch {
         // This selection can retry on the next pass. It must not starve other followed pages.
       }
@@ -216,8 +311,9 @@ export class DatabaseModel {
     };
   }
 
-  observeRowTitle(databaseId: string, rowId: string, receive: (title: RowTitle) => void): () => void {
-    const view = new DatabaseView(this.replica, { databaseId }, {}, Date.now, this.dependencies.accountId, this.canRead, () => false);
+  observeRowTitle(databaseId: string, rowId: string, receive: (title: RowTitle) => void, scoped = false): () => void {
+    const selection = scoped ? { databaseId, rowId } : { databaseId };
+    const view = new DatabaseView(this.replica, selection, { rowPageId: rowId }, Date.now, this.dependencies.accountId, this.canRead, () => false);
     const stop = view.observeRowTitle(rowId, receive);
     return () => {
       stop();
@@ -649,6 +745,7 @@ export class DatabaseModel {
     const base: CommandDraft["base"] = {};
     const dependsOn = new Set<string>();
     const originals: NonNullable<NonNullable<LocalEffect["rowBase"]>["values"]> = {};
+    const effect: LocalEffect = {};
     const birth = frame && Date.parse(frame.row.createdAt);
     const title = schema.properties.find((p) => p.type === "title");
     for (const id of Object.keys(values)) {
@@ -669,6 +766,11 @@ export class DatabaseModel {
           if (!Number.isSafeInteger(observedClock) || !Number.isSafeInteger(observedBirth) || (birth !== undefined && birth !== observedBirth))
             throw new Error("The row changed. Refresh it before editing.");
           base[field] = observed.revision;
+          // A skipped cell has a signed observation, but no server receipt field.
+          // Keep it exact even after the earlier proof expires or is compacted.
+          if (entry.state === "applied" && command.type === "row.setCells" && (!entry.wire_command || entry.effect.adoptedRowBases?.[field])) {
+            (effect.skippedBaseFields ??= []).push(field);
+          }
           originals[field] = observed.value;
           break;
         }
@@ -715,17 +817,33 @@ export class DatabaseModel {
       relation.ids = relation.ids.filter((id) => !ids.has(id));
     }
     const verifyChoices = function* (tx: Parameters<typeof readableProjection>[0]) {
-      const prerequisites = new Set<string>();
+      const prerequisites: Record<string, string> = {};
       for (const { property, ids } of additions) {
         if (!ids.length) continue;
         const choices = yield* readRelationChoices(tx, selection, property.id, { ids });
         if (choices?.rows.length !== ids.length) throw new Error("The related row is unavailable.");
-        for (const id of choices.prerequisites) prerequisites.add(id);
+        Object.assign(prerequisites, choices.prerequisites);
       }
       return prerequisites;
     };
-    if (additions.length) for (const id of await this.replica.readSnapshot(verifyChoices)) dependsOn.add(id);
-    const effect: LocalEffect = frame && Object.keys(originals).length ? { rowBase: { createdAt: Date.parse(frame.row.createdAt), values: originals } } : {};
+    if (additions.length) {
+      const targets = await this.replica.readSnapshot(verifyChoices);
+      for (const id of Object.keys(targets)) dependsOn.add(id);
+      if (Object.keys(targets).length) effect.relatedRowTargets = targets;
+    }
+    if (frame && Object.keys(originals).length) effect.rowBase = { createdAt: Date.parse(frame.row.createdAt), values: originals };
+    effect.twinProperties = {};
+    for (const { id, type, config } of schema.properties) {
+      if (type !== "relation" || !config.twinPropertyId || !Object.hasOwn(values, id)) continue;
+      const field = "p:" + id;
+      (effect.twinFields ??= []).push(field);
+      if (config.databaseId) effect.twinProperties[field] = { databaseId: config.databaseId, propertyId: config.twinPropertyId };
+      const revision = frame?.twinRevisions?.[field];
+      if (revision && !base[field]) {
+        base[field] = revision;
+        (effect.projectedTwinFields ??= []).push(field);
+      }
+    }
     const draft: RowCommandWrite<"row.setCells">["draft"] = {
       type: "row.setCells",
       payload: { id: rowId, databaseId: selection.databaseId, values },
@@ -735,7 +853,7 @@ export class DatabaseModel {
     const checks: WriteCheck[] = [];
     if (additions.length) {
       checks.push(function* (tx) {
-        for (const id of yield* verifyChoices(tx)) {
+        for (const id of Object.keys(yield* verifyChoices(tx))) {
           if (!dependsOn.has(id)) throw new Error("The related row changed.");
         }
       });

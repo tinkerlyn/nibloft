@@ -53,7 +53,7 @@ it("space pins follow moves and new pages, without evicting any catalog frames",
   expect((await readCatalog(f.replica)).filter((entry) => entry.type === "page").map(({ id }) => id)).toEqual(["join", "leave", "new", "stay"]);
 });
 
-it("recents seed once, local opens renew the 30-day window, and clean expiration leaves pins and unsent work on a full disk", async () => {
+it("visits do not extend temporary copies while pins and unsent work survive reader cleanup on a full disk", async () => {
   const f = await open(await root());
   await catalog(f.replica, [
     space(),
@@ -61,7 +61,8 @@ it("recents seed once, local opens renew the 30-day window, and clean expiration
     { type: "recent", pageId: "old", order: 0, visitedAt: new Date(now - 1).toISOString() },
   ]);
   await f.queue.pin({ kind: "page", id: "pinned" }, true);
-  for (const id of ["new", "draft", "command", "authored"]) await f.queue.recordOpen(id);
+  const panes = ["old", "new", "draft", "command", "authored"].map((id) => f.queue.openReader(id));
+  panes.forEach((pane) => pane.load());
   await f.queue.settled();
   expect(f.queue.getSnapshot().account.ready).toBe(6);
   await f.replica.write(function* (tx) {
@@ -80,11 +81,13 @@ it("recents seed once, local opens renew the 30-day window, and clean expiration
   f.tick(recentWindow - 1);
   await f.queue.recordOpen("new");
   f.disk(0);
-  await f.queue.settings({ automatic: true, wifiOnly: true, budget: 0 });
+  await f.queue.settings({ wifiOnly: true, budget: 0 });
+  panes.forEach((pane) => pane.close());
   f.tick(1);
   await f.queue.settled();
   expect(readiness(f, "old")).toBeUndefined();
-  for (const id of ["new", "pinned", "draft", "command", "authored"]) expect((await f.queue.readDocument(id))?.body).toHaveLength(2);
+  expect(readiness(f, "new")).toBeUndefined();
+  for (const id of ["pinned", "draft", "command", "authored"]) expect((await f.queue.readDocument(id))?.body).toHaveLength(2);
   expect(await f.replica.originalPath(hash(authored))).toBeTruthy();
   expect((await readCatalog(f.replica)).filter((entry) => entry.type === "page")).toHaveLength(6);
 });
@@ -220,7 +223,7 @@ it("a full disk gives incomplete instead of publishing, and a clean removal leav
   const f = await open(await root());
   await catalog(f.replica, [space(), page("file")]);
   f.disk(1024 ** 3 + 4);
-  await f.queue.settings({ automatic: true, wifiOnly: true, budget: 1024 ** 3 });
+  await f.queue.settings({ wifiOnly: true, budget: 1024 ** 3 });
   await f.queue.pin({ kind: "page", id: "file" }, true);
   await f.queue.settled();
   expect(readiness(f, "file")).toEqual({ status: "incomplete", reason: "free_space" });
@@ -329,14 +332,14 @@ it("R04 migration upgrades a live replica and its reverse leaves the pre-R04 cat
   await rolledBack.close();
 });
 
-it("turning off automatic downloads keeps recent bytes, and unpinning retains a page kept by another selection", async () => {
+it("unpinning retains a page kept by a separate pin and a new visit cannot restart a download", async () => {
   const f = await open(await root());
   await catalog(f.replica, [space(), page("retain"), page("new")]);
-  await f.queue.recordOpen("retain");
+  await f.queue.pin({ kind: "page", id: "retain" }, true);
   await f.queue.pin({ kind: "space", id: "w" }, true);
   await f.queue.settled();
   await f.queue.pin({ kind: "space", id: "w" }, false);
-  await f.queue.settings({ automatic: false, wifiOnly: true, budget: 0 });
+  await f.queue.settings({ wifiOnly: true, budget: 0 });
   await f.queue.settled();
   expect(await f.queue.readDocument("retain")).toBeTruthy();
   expect(await f.queue.readDocument("new")).toBeNull();

@@ -1,10 +1,20 @@
+import { purgeInk, suspendRowInk } from "../../ink/sync/cache";
 import { purgePageDownloads, purgeReplicaDownloads } from "../../downloads/purge";
 import { storageTransaction, type Task, type WriteTransaction } from "../transaction";
 import { purgeSearchBackfill, purgeSearchPage } from "./search";
 
 /** File unlinks run after commit. The caller must persist the returned hashes in the same write. */
-export function* purgePageData(tx: WriteTransaction, pageId: string, keepLocal: boolean, now: number, deferSearch: boolean): Task<string[]> {
+export function* purgePageData(
+  tx: WriteTransaction,
+  pageId: string,
+  keepLocal: boolean,
+  now: number,
+  deferSearch: boolean,
+  rowSource?: string,
+): Task<string[]> {
   const writer = storageTransaction(tx);
+  if (rowSource) yield* suspendRowInk(tx, pageId, rowSource);
+  else yield* purgeInk(tx, pageId);
   yield* purgeSearchPage(tx, pageId, deferSearch);
   yield* purgePageDownloads(tx, pageId, keepLocal, now);
   yield* writer.runInternal({ table: "document_snapshots", key: pageId }, "DELETE FROM document_snapshots WHERE page_id = ?", [pageId]);
@@ -28,8 +38,10 @@ export function* purgePageData(tx: WriteTransaction, pageId: string, keepLocal: 
 
 /** Strip server data while the account is fenced for terminal recovery. */
 export function* purgeReplicaDerivedData(tx: WriteTransaction): Task<void> {
+  yield* purgeInk(tx);
   yield* purgeReplicaDownloads(tx);
   const writer = storageTransaction(tx);
+  yield* tx.run({ table: "database_row_properties" }, "DELETE FROM database_row_properties");
   yield* tx.run({ table: "database_selections" }, "DELETE FROM database_selections");
   yield* writer.runInternal({ table: "document_snapshots" }, "DELETE FROM document_snapshots");
   yield* writer.runInternal({ table: "document_updates" }, "DELETE FROM document_updates WHERE acknowledged = 1");

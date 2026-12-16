@@ -7,7 +7,8 @@ import { appendDocumentUpdate } from "../../src/storage";
 import { downloadView, emptyView, freeSpaceFloor, planDownloads, recentWindow } from "../../src/downloads/model";
 import { readData } from "../../src/downloads/store";
 import { markReset } from "../../src/sync/catalog";
-import { catalog, content, fixture, hash, now, page, space } from "./fixtures";
+import { cacheCopy, catalog, content, fixture, hash, now, page, space } from "./fixtures";
+import { independentAsset, linkedAsset, linkedAttachment } from "./linked-attachment";
 
 vi.setConfig({ testTimeout: 45_000 });
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -47,6 +48,88 @@ it("revokes overlapping attachment IDs only, and independently reauthorizes them
   await f.queue.settled();
   expect(await f.queue.readAsset("retained", item.id)).toBeTruthy();
   expect(f.calls.chunks).toHaveLength(3);
+});
+
+it("keeps a linked grant pending across a late manifest and cold reopen until a fresh manifest repairs it", async () => {
+  const f = await open();
+  const body = linkedAttachment(f);
+  const owner = page("owner", "A");
+  const remaining = [space("A"), space("C"), page("linked", "C"), page("independent", "C")];
+  const frames = [owner, ...remaining];
+  await catalog(f.replica, frames);
+  for (const id of ["owner", "linked", "independent"]) await f.queue.pin({ kind: "page", id }, true);
+  await f.queue.settled();
+  expect(f.calls.chunks).toHaveLength(3);
+  expect(await f.replica.read("SELECT dependencies, required_assets FROM download_pages WHERE page_id = 'linked'")).toEqual([
+    { dependencies: "[]", required_assets: JSON.stringify([linkedAsset.id]) },
+  ]);
+  const path = await f.queue.readAsset("independent", independentAsset.id);
+  expect(path).toBeTruthy();
+
+  const old = Promise.withResolvers<void>();
+  const fresh = Promise.withResolvers<void>();
+  const releaseOld = Promise.withResolvers<void>();
+  const releaseFresh = Promise.withResolvers<void>();
+  const manifest = f.wire.manifest;
+  let requests = 0;
+  f.wire.manifest = async (request) => {
+    if (request.pageId !== "linked") return manifest(request);
+    if (++requests === 1) {
+      old.resolve();
+      await releaseOld.promise;
+      return [];
+    }
+    fresh.resolve();
+    await releaseFresh.promise;
+    return manifest(request);
+  };
+  const pending = (device: typeof f) =>
+    device.replica.read(
+      `SELECT grant_pending, verified, manifest_due, completed_at
+       FROM download_assets JOIN download_pages USING (page_id) WHERE page_id = 'linked'`,
+    );
+  const stale = [{ grant_pending: 1, verified: 1, manifest_due: 1, completed_at: now }];
+  try {
+    await f.queue.retry("linked");
+    await old.promise;
+    await catalog(f.replica, remaining, "2");
+    await catalog(f.replica, frames, "3");
+    releaseOld.resolve();
+    await fresh.promise;
+    expect(await pending(f)).toEqual(stale);
+    expect(await f.queue.readAsset("linked", linkedAsset.id)).toBeNull();
+    expect(await f.queue.readAsset("independent", independentAsset.id)).toBe(path);
+    expect(f.queue.getStatuses().get("linked")).not.toBe("ready");
+  } finally {
+    f.network("offline");
+    releaseOld.resolve();
+    releaseFresh.resolve();
+    await f.queue.settled();
+  }
+  await f.close();
+  const cold = await fixture(await f.files.root(), { at: now + 60_000 });
+  cleanup.push(cold.close);
+  linkedAttachment(cold);
+  cold.network("offline");
+  await cold.queue.settled();
+  expect(await pending(cold)).toEqual(stale);
+  expect(await cold.queue.readDocument("linked")).toMatchObject({ body });
+  expect(await cold.queue.readAsset("linked", linkedAsset.id)).toBeNull();
+  expect(await cold.queue.readAsset("independent", independentAsset.id)).toBe(path);
+  expect(cold.queue.getSnapshot().pages.get("linked")?.copy).toMatchObject({
+    updatedAt: now,
+    used: body.length + linkedAsset.size,
+    readiness: { status: "queued", paused: "offline" },
+  });
+  expect(cold.calls).toEqual({ bodies: [], changes: [], manifests: [], chunks: [] });
+
+  cold.network("wifi");
+  await cold.queue.settled();
+  expect(await pending(cold)).toEqual([{ grant_pending: 0, verified: 1, manifest_due: 0, completed_at: now }]);
+  expect(await cold.queue.readAsset("linked", linkedAsset.id)).toBe(path);
+  expect(cold.queue.getStatuses().get("linked")).toBe("ready");
+  expect(cold.calls.manifests.filter((id) => id !== "owner")).toEqual(["linked"]);
+  expect(cold.calls.chunks).toHaveLength(0);
 });
 
 it("a newer verified body retains its last authorized file until the manifest arrives", async () => {
@@ -99,14 +182,14 @@ it("ignores an expired dormant pin for a restored page before the cleanup write"
   expect(planDownloads(data).selected.has("doc")).toBe(false);
 });
 
-it("plans to expire a future-dated visit thirty days from now", async () => {
+it("never selects or schedules a future-dated visit", async () => {
   const f = await open();
   await catalog(f.replica, [space(), page("doc")]);
   const data = await f.replica.readSnapshot((tx) => readData(tx, now));
   const visits = new Map([["doc", { at: now + 365 * 86_400_000, removed: false, budgetEvicted: false }]]);
   const plan = planDownloads({ ...data, visits });
-  expect(plan.selected.has("doc")).toBe(true);
-  expect(plan.next).toBe(now + recentWindow);
+  expect(plan.selected.has("doc")).toBe(false);
+  expect(plan.next).toBe(Infinity);
 });
 
 it("continues showing ready while an already verified page has active download progress", async () => {
@@ -133,27 +216,27 @@ it("clamps an explicit future timestamp and normalizes persisted future dates af
   expect(await f.queue.readAsset("file", "file")).toBeNull();
 });
 
-it("makes room for a newer recent and prioritizes pins and unsent pages over recent downloads", async () => {
+it("makes room for explicit reading and prioritizes pins and unsent pages over old copies", async () => {
   const f = await open();
   await catalog(f.replica, [space(), ...["old", "new", "pin", "draft", "third"].map((id) => page(id))]);
-  await f.queue.settings({ automatic: true, budget: 6, wifiOnly: true });
+  await f.queue.settings({ budget: 6, wifiOnly: true });
   await f.queue.pin({ kind: "page", id: "pin" }, true);
-  await f.queue.recordOpen("draft");
+  await cacheCopy(f, "draft");
   await f.queue.settled();
   await f.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "draft", operationId: "local", origin: "local", bytes: Uint8Array.of(0, 0) }));
   f.tick(1);
-  await f.queue.recordOpen("old");
+  await cacheCopy(f, "old");
   await f.queue.settled();
   expect(await f.queue.readDocument("old")).toBeTruthy();
   f.tick(1);
-  await f.queue.recordOpen("new");
+  f.queue.openReader("new").load();
   await f.queue.settled();
   expect(await f.queue.readDocument("old")).toBeNull();
   expect(await f.queue.readDocument("new")).toBeTruthy();
   expect(await f.queue.readDocument("pin")).toBeTruthy();
   expect(await f.queue.readDocument("draft")).toBeTruthy();
   expect(f.calls.bodies.filter((id) => id === "old")).toHaveLength(1);
-  await f.queue.settings({ automatic: true, budget: 0, wifiOnly: true });
+  await f.queue.settings({ budget: 0, wifiOnly: true });
   await f.queue.pin({ kind: "page", id: "third" }, true);
   await f.queue.settled();
   expect(f.queue.getSnapshot().paused).toBe("budget");
@@ -164,27 +247,31 @@ it("makes room for a newer recent and prioritizes pins and unsent pages over rec
 it("keeps a still-selected quote's required source under budget pressure", async () => {
   const f = await open();
   await catalog(f.replica, [space(), page("quote"), page("source"), page("candidate")]);
-  await f.queue.settings({ automatic: true, budget: 4, wifiOnly: true });
-  await f.queue.recordOpen("quote");
+  await f.queue.settings({ budget: 4, wifiOnly: true });
+  f.queue.openReader("quote").load();
   await f.queue.settled();
   expect(f.queue.getStatuses().get("quote")).toBe("ready");
-  await f.queue.recordOpen("candidate", now - 1);
+  const failed = vi.fn();
+  f.queue.openReader("candidate", failed).load();
   await f.queue.settled();
   expect(await f.queue.readDocument("source")).toBeTruthy();
   expect(f.queue.getStatuses().get("quote")).toBe("ready");
-  expect(f.queue.getSnapshot().pages.get("candidate")?.readiness).toEqual({ status: "incomplete", reason: "budget" });
+  expect(failed).toHaveBeenCalledWith("budget");
+  expect(f.queue.getSnapshot().pages.has("candidate")).toBe(false);
 });
 
-it("an older automatic download cannot evict a more recently opened page", async () => {
+it("a second reader cannot evict the first reader", async () => {
   const f = await open();
   await catalog(f.replica, [space(), page("newer"), page("older")]);
-  await f.queue.settings({ automatic: true, budget: 2, wifiOnly: true });
-  await f.queue.recordOpen("newer");
+  await f.queue.settings({ budget: 2, wifiOnly: true });
+  f.queue.openReader("newer").load();
   await f.queue.settled();
-  await f.queue.recordOpen("older", now - 1);
+  const failed = vi.fn();
+  f.queue.openReader("older", failed).load();
   await f.queue.settled();
   expect(await f.queue.readDocument("newer")).toBeTruthy();
-  expect(f.queue.getSnapshot().pages.get("older")?.readiness).toEqual({ status: "incomplete", reason: "budget" });
+  expect(failed).toHaveBeenCalledWith("budget");
+  expect(f.queue.getSnapshot().pages.has("older")).toBe(false);
 });
 
 it("keeps a confirmed clean removal guarded against a concurrent unsent edit", async () => {

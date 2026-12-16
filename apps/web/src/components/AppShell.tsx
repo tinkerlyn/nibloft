@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Plus, Settings, Share2, Users, Download, Search, Star, X, FileUp } from "lucide-react";
+import { Plus, Settings, Share2, Users, Download, Search, Star, X, FileUp, LayoutTemplate } from "lucide-react";
 import { createPortal } from "react-dom";
 import { FileImportDialog } from "./FileImport";
 import { Toasts } from "./Toasts";
@@ -11,7 +11,6 @@ import { t, type PageSummary, type SidebarItem, type WorkspaceSummary } from "@n
 import { api } from "../lib/api";
 import { keys, useFavorites, useRefreshPages, useSharedPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
-import { BrandLogo, useBranding } from "../lib/branding";
 import { WhatsNewDialog } from "./WhatsNew";
 import { OnboardingTour } from "./OnboardingTour";
 import { buildTree, pageTitle } from "../lib/tree";
@@ -24,6 +23,8 @@ import { usePlugins } from "../plugins/registry";
 import { PluginAppWidgets } from "../plugins/AppContributions";
 import { usePluginPageCache } from "../plugins/currentPage";
 import { SearchDialog, useSearchShortcut } from "./SearchDialog";
+import { TemplateGallery } from "./TemplateGallery";
+import { canBrowse, writableSpace } from "../lib/gallery";
 import { useAppActions } from "./appActions";
 import { SpaceHeading, TreeActions } from "./TreeRow";
 import { ActionMenu, actionItem } from "./ActionMenu";
@@ -45,8 +46,8 @@ export function AppShell() {
   // Items the person hid from their sidebar (My account › Appearance); their shortcuts and pages still work.
   const hidden = new Set(user?.sidebarHidden ?? []);
   const shown = (item: SidebarItem) => !hidden.has(item);
-  const branding = useBranding();
   const workspaces = useWorkspaces();
+  const qc = useQueryClient();
   // Loaded ahead: page editors wait for the plugins' blocks before opening.
   usePlugins();
   usePluginPageCache();
@@ -76,23 +77,24 @@ export function AppShell() {
   const due = (useReminders().data?.filter((r) => r.due).length ?? 0) + (useCommentNotifications().data?.filter((n) => !n.read).length ?? 0);
 
   const syncLinks = useDesktopSync().data;
-  const creationDialog = useAppActions({ capture: () => setCapturing(true), newSpace: () => setCreatingWorkspace(true), hasSync: !!syncLinks });
+  const [gallery, setGallery] = useState<{ account: string; workspaceId?: string } | null>(null);
+  function openGallery() {
+    if (!user || !canBrowse(user.role)) return;
+    const here = onPageRoute?.params.id;
+    const workspaceId = here ? qc.getQueryData<PageSummary>(keys.page(here))?.workspaceId : undefined;
+    const spaces = workspaces.data?.filter(writableSpace) ?? [];
+    const preferred = here ? spaces.find((w) => w.id === workspaceId) : spaces.length === 1 ? spaces[0] : undefined;
+    setGallery({ account: user.id, workspaceId: preferred?.id });
+  }
+  const creationDialog = useAppActions({
+    gallery: openGallery,
+    capture: () => setCapturing(true),
+    newSpace: () => setCreatingWorkspace(true),
+    hasSync: !!syncLinks,
+  });
 
   const shortcuts = (
     <>
-      {/* The instance's own name and logo, once administrators set them ("Administration › Branding"). */}
-      {(branding.customName || branding.logoUrl) && (
-        <Link to="/" className="mx-2 mt-2 flex items-center gap-2 rounded-md px-2 py-1" data-sidebar-brand>
-          <BrandLogo className="h-7 w-7 shrink-0 rounded" />
-          <span className="min-w-0 leading-tight">
-            <span className="block truncate text-[15px] font-bold tracking-tight">{branding.name}</span>
-            {/* Nibloft stays credited under the instance's own name. */}
-            <span className="block truncate text-[11px] text-neutral-400" data-powered-by>
-              {t("branding.poweredBy")}
-            </span>
-          </span>
-        </Link>
-      )}
       <SyncStatus className="mx-3 mt-2 w-fit" />
       <SidebarToolbar guest={guest} hidden={hidden} due={due} search={() => setSearching(true)} capture={() => setCapturing(true)} />
     </>
@@ -101,6 +103,16 @@ export function AppShell() {
   const sidebar = (
     <>
       <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto px-2 py-3">
+        {canBrowse(user?.role) && (
+          <button
+            type="button"
+            onClick={openGallery}
+            data-open-gallery
+            className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium text-neutral-700 hover:bg-neutral-200/50 dark:text-neutral-300 dark:hover:bg-neutral-800/60"
+          >
+            <LayoutTemplate size={16} /> {t("gallery.title")}
+          </button>
+        )}
         {shown("favorites") && <FavoritesSection />}
         <SpaceList spaces={workspaces.data ?? []} />
         {shown("shared") && <SharedSection />}
@@ -141,6 +153,9 @@ export function AppShell() {
         <Toasts />
         <OnboardingTour />
         {creationDialog}
+        {gallery && gallery.account === user?.id && canBrowse(user.role) && (
+          <TemplateGallery account={gallery.account} workspaceId={gallery.workspaceId} onClose={() => setGallery(null)} />
+        )}
         {capturing && !guest && <QuickCaptureDialog onClose={() => setCapturing(false)} />}
       </SidebarLayout>
       {user && <PluginAppWidgets />}

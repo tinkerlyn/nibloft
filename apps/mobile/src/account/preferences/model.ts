@@ -1,3 +1,4 @@
+import { shortcutOrder, type ShortcutId } from "../../sidebar/shortcuts";
 import { tIn, type Locale } from "../../reuse/i18n";
 import {
   ANNOTATION_COLORS,
@@ -61,6 +62,9 @@ export type Notice = "conflict" | "refused" | "clock" | "parked";
 export type FieldNotices = Partial<Record<Field, Notice>>;
 export type PreferenceSnapshot = {
   values: ServerPreferences;
+  catalogGuest?: boolean;
+  hasInbox?: boolean;
+  shortcutOrder: ShortcutId[];
   theme: Theme;
   reader: ReaderSettingsInput;
   ready: boolean;
@@ -69,7 +73,16 @@ export type PreferenceSnapshot = {
   notices: FieldNotices;
   unknown: (Field | "theme")[];
 };
-export const initialPreferences: PreferenceSnapshot = { values: defaults, theme: "system", reader: {}, ready: false, pending: 0, notices: {}, unknown: [] };
+export const initialPreferences: PreferenceSnapshot = {
+  values: defaults,
+  shortcutOrder: shortcutOrder([]),
+  theme: "system",
+  reader: {},
+  ready: false,
+  pending: 0,
+  notices: {},
+  unknown: [],
+};
 
 export function editPayload(edit: PreferenceEdit): PreferenceCommand["payload"] {
   switch (edit.field) {

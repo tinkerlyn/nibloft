@@ -138,6 +138,59 @@ describe("search in database values", () => {
     expect((await search(boris, "client durand"))[0].snippet).toContain("\u0001Client\u0002: \u0001Durand\u0002");
   });
 
+  it("suggests readable row titles for @, including partial words, without leaking cells or private rows", async () => {
+    const { d, row, customer } = await invoices();
+    const id = await row("Réunion-Alpha", { [customer.id]: "Confidential client" });
+    await row("Notes", { [customer.id]: "Réunion Alpha" });
+    const suggestions = () => find(alice, { q: "reun al", kind: "row", rowTitles: "1", limit: "20" });
+    expect(await suggestions()).toEqual([]);
+    const userId = await alice.id();
+    expect((await boris.put(`/api/pages/${d.id}/shares`, { userId, role: "viewer" })).statusCode).toBe(200);
+    expect(await suggestions()).toEqual([expect.objectContaining({ id, title: "Réunion-Alpha", path: ["Invoices"], snippet: "" })]);
+    expect(await find(alice, { q: "---", kind: "row", rowTitles: "1" })).toEqual([]);
+    await boris.patch(`/api/pages/${id}`, { title: "Reunited Alps" });
+    expect(await suggestions()).toEqual([expect.objectContaining({ id, title: "Reunited Alps" })]);
+    await boris.delete(`/api/pages/${d.id}/shares/${userId}`);
+    expect(await suggestions()).toEqual([]);
+
+    // A row shared by itself gives away neither its database nor the titles of matching siblings.
+    await row("Reunion Alpine secret", {});
+    expect((await boris.put(`/api/pages/${id}/shares`, { userId, role: "viewer" })).statusCode).toBe(200);
+    expect(await suggestions()).toEqual([expect.objectContaining({ id, title: "Reunited Alps", path: [], snippet: "" })]);
+    expect(await find(alice, { q: "reunited alps", kind: "row", rowTitles: "1", limit: "1" })).toEqual([expect.objectContaining({ id, path: [] })]);
+    expect(await find(alice, { q: "Reunion Alpine secret", kind: "row", rowTitles: "1" })).toEqual([]);
+  });
+
+  it("ranks the exact @ title ahead of shorter documents before the result and candidate limits", async () => {
+    const { ws, d, row } = await invoices();
+    const id = await row("Task 1", {});
+    setText(id, "This row has a body, which lowers its full-text score.");
+    const suggestions = (q: string) => find(boris, { q, kind: "row", rowTitles: "1", limit: "20" });
+    for (let i = 10; i <= 16; i++) await row(`Task ${i}`, {});
+    const first = await suggestions("Task 1");
+    expect(first).toHaveLength(8);
+    expect(first[0].id).toBe(id);
+
+    for (let i = 100; i <= 120; i++) await row(`Task ${i}`, {});
+    const crowded = await suggestions("Task 1");
+    expect(crowded).toHaveLength(20);
+    expect(crowded[0].id).toBe(id);
+    expect(crowded.slice(1, 8)).toEqual(first.slice(1));
+    // Ordinary search still ranks by full-text score.
+    expect((await find(boris, { q: "Task 1", kind: "row" })).map((hit) => hit.id)).not.toContain(id);
+
+    const accented = await row("Tâche 1", {});
+    setText(accented, "A longer document here too.");
+    const user = await boris.id();
+    const insert = app.db.$client.prepare("INSERT INTO pages (id, workspace_id, parent_id, kind, title, created_by) VALUES (?, ?, ?, 'row', ?, ?)");
+    app.db.$client.transaction(() => {
+      for (let i = 1000; i <= 1300; i++) insert.run(`task-${i}`, ws, d.id, `Tâche ${i}`, user);
+    })();
+    const matches = await suggestions("  TACHE 1  ");
+    expect(matches).toHaveLength(20);
+    expect(matches[0]).toMatchObject({ id: accented, title: "Tâche 1", snippet: "" });
+  });
+
   it("keeps the permissions of the database", async () => {
     const { row, customer } = await invoices();
     await row("INV-1", { [customer.id]: "Dupont" });

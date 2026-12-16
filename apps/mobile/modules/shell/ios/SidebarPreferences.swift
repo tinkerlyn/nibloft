@@ -1,17 +1,28 @@
 import CryptoKit
 import Foundation
 
-/// Scene activities disappear with their window. Keep only opaque space IDs here,
+/// Scene activities disappear with their window. Keep opaque space IDs and the branding choice here,
 /// keyed by the same server, instance and user tuple as the account replica.
 struct SidebarPreferences {
   private static let prefix = "nibloft.collapsedSpaces."
+  private static let hiddenBrand = "nibloft.sidebarBrandHidden."
   private static let lock = NSLock()
   private let defaults: UserDefaults
 
   init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
-  private func key(_ account: String) -> String {
-    Self.prefix + Data(SHA256.hash(data: Data(account.utf8))).base64EncodedString()
+  private func key(_ account: String, prefix: String = Self.prefix) -> String {
+    prefix + Data(SHA256.hash(data: Data(account.utf8))).base64EncodedString()
+  }
+
+  func showsBrand(_ account: String) -> Bool {
+    !defaults.bool(forKey: key(account, prefix: Self.hiddenBrand))
+  }
+
+  func setShowsBrand(_ show: Bool, account: String) {
+    let key = key(account, prefix: Self.hiddenBrand)
+    if show { defaults.removeObject(forKey: key) }
+    else { defaults.set(true, forKey: key) }
   }
 
   func collapsed(_ account: String) -> [String] {
@@ -30,9 +41,10 @@ struct SidebarPreferences {
   }
 
   func retain(_ accounts: [String]) {
-    let keep = Set(accounts.map(key))
+    let prefixes = [Self.prefix, Self.hiddenBrand]
+    let keep = Set(accounts.flatMap { account in prefixes.map { key(account, prefix: $0) } })
     Self.lock.withLock {
-      for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(Self.prefix) && !keep.contains(key) {
+      for key in defaults.dictionaryRepresentation().keys where !keep.contains(key) && prefixes.contains(where: key.hasPrefix) {
         defaults.removeObject(forKey: key)
       }
     }

@@ -1,4 +1,3 @@
-import type { AccountConnection } from "../connection/types";
 import type { SpaceCatalog, SpaceFrame } from "../sync/types";
 import type { spaceOrderBlock } from "./order";
 
@@ -31,8 +30,4 @@ export function moveDisabledReason(block: ReturnType<typeof spaceOrderBlock>, pe
   if (busy) return "busy";
   if (pending) return "pending";
   if (destination < 0 || destination >= count) return "edge";
-}
-
-export function showAccountSpaces(account?: AccountConnection): account is AccountConnection {
-  return !!account && ["online", "offline", "connecting"].includes(account.state) && !account.recoveryPending && !account.deletionIntent;
 }

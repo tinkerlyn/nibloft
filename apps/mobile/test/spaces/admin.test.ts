@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { assertSpaceWrite, isLastOwner, spaceAdminCapabilities, type SpaceAttempt, type SpaceChange } from "../../src/spaces/admin";
+import { assertSpaceWrite, isLastOwner, spaceAdminCapabilities, spaceAdminClient, type SpaceAttempt, type SpaceChange } from "../../src/spaces/admin";
 import { ConnectionError } from "../../src/connection/errors";
 import { writeSpace } from "../../src/spaces/operation";
 import type { SyncEngine } from "../../src/sync";
@@ -103,4 +103,30 @@ it("blocks a replacement key until the pending request receives a definitive ans
   await expect(writeSpace(local, undefined, signal)).rejects.toMatchObject({ details: { serverCode: "expired" }, outcomeUnknown: true });
   expect(await local.store.pending()).toBeUndefined();
   expect(local.send.mock.calls[0]?.[0]).toEqual(local.send.mock.calls[1]?.[0]);
+});
+
+it("does not rebase a draft onto a replaced session or generation", async () => {
+  for (const scope of [
+    { session: "new", generation: "generation" },
+    { session: "session", generation: "new" },
+  ]) {
+    const local = fixture();
+    await expect(writeSpace({ ...local, scope }, create, signal)).rejects.toMatchObject({ details: { serverCode: "mobile_generation_changed" } });
+    expect(local.store.put).not.toHaveBeenCalled();
+    expect(local.send).not.toHaveBeenCalled();
+  }
+});
+
+it("exposes a committed creation even if the second icon receipt needs recovery", async () => {
+  const local = fixture();
+  const onCreated = vi.fn();
+  local.send.mockResolvedValueOnce({ id: "team", accessLost: false }).mockRejectedValueOnce(new ConnectionError("timeout"));
+  await expect(writeSpace({ ...local, onCreated }, { ...create, icon: "🌊" }, signal)).rejects.toMatchObject({ code: "timeout" });
+  expect(onCreated).toHaveBeenCalledWith("team");
+  expect(await local.store.pending()).toMatchObject({ change: { kind: "identity", space: "team", icon: "🌊" } });
+});
+
+it("rejects a lookup reply that does not match the entered email", async () => {
+  const request = vi.fn().mockResolvedValue({ data: { user: { id: "p", name: "Person", email: "someone-else@example.com" } } });
+  await expect(spaceAdminClient(request).lookup("team", "person@example.com", signal)).rejects.toMatchObject({ code: "malformed" });
 });

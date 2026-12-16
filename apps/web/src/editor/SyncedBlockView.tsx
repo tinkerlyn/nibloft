@@ -12,7 +12,7 @@ import { atLeast, t, type ClientPluginInfo, type PageSummary, type SyncedBlockIn
 import { api, ApiError } from "../lib/api";
 import { PAGE_DB_PREFIX } from "../lib/offline";
 import { useSession } from "../lib/session";
-import { keys, useRefreshPages } from "../lib/queries";
+import { cachedPageTitle, keys, useRefreshPages } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { pageIcon } from "../lib/icons";
 import { useIsTouch } from "../lib/mobile";
@@ -20,7 +20,7 @@ import { usePlugins } from "../plugins/registry";
 import { Popover } from "../database/Popover";
 import { baseExtensions } from "./extensions";
 import { createSuggestionExtension } from "./suggestion";
-import { mentionItems, slashItems, type CommandContext } from "./commands";
+import { mentionItems, mentionRowItems, slashItems, type CommandContext } from "./commands";
 import { BlockShortcuts } from "./blockActions";
 import { insertFiles } from "./upload";
 import { colorFor } from "./PageEditor";
@@ -237,11 +237,18 @@ function InnerEditor({
     {
       editable,
       extensions: [
-        ...baseExtensions({ collaborative: true, plugins, pageId: id, navigate: (path) => navigateRef.current(path), syncedAncestors: ancestors }),
+        ...baseExtensions({
+          collaborative: true,
+          plugins,
+          pageLink: { titleFor: (target) => cachedPageTitle(qc, target) },
+          pageId: id,
+          navigate: (path) => navigateRef.current(path),
+          syncedAncestors: ancestors,
+        }),
         Collaboration.configure({ document: doc }),
         CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
         createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_INSIDE), t("editor.noCommand")),
-        createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage")),
+        createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
         BlockShortcuts,
       ],
       editorProps: {

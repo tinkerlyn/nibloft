@@ -13,6 +13,7 @@ import type { PageFrame } from "../../src/sync/types";
 import { TabBar } from "../../src/tabs/TabBar";
 import { follow, makeWindow, openBeside, openTab, shownEntry, shownTab, stepHistory, updatePane, type WindowTabs } from "../../src/tabs/model";
 import { testIdentity } from "../storage/storage.corpus";
+import { page } from "../downloads/fixtures";
 import { device, fakeProjection, follow as download, property, row, selection } from "./fixture";
 
 const { openModel } = vi.hoisted(() => ({ openModel: vi.fn<() => Promise<DatabaseModel>>() }));
@@ -71,7 +72,7 @@ async function fixture() {
   return { ...deviceState, server };
 }
 
-function titleUI() {
+function titleUI(catalog = pages) {
   const root = createRoot({
     nodeType: 1,
     tagName: "DIV",
@@ -83,7 +84,7 @@ function titleUI() {
   });
   let visible: { toolbar: string; tab: unknown; back: string[]; forward: string[] };
   function UI({ navigation }: { navigation: WindowTabs }) {
-    const rowTitle = useRowTitles(identity, navigation, pages, t);
+    const rowTitle = useRowTitles(identity, navigation, catalog, t);
     const title = (target: Target) => (target.type === "page" ? (rowTitle(target) ?? "common.untitled") : target.id);
     const pane = navigation[navigation.focused] ?? navigation.main;
     const bar = TabBar({ pane, title, change: vi.fn(), create: vi.fn() });
@@ -201,6 +202,72 @@ it("uses the database name until a projection is downloaded, without fetching a 
     await download(model);
   });
   await vi.waitFor(() => expect(ui.titles.toolbar).toBe(invoice.row.title));
+});
+
+it("updates a restored tab from an explicit row-only load and hides it on denial without expanding the parent", async () => {
+  const single = { ...selection, rowId: invoice.row.id };
+  const server = fakeProjection([{ type: "schema", ...selection, properties: [titleProperty], role: "full" }, invoice]);
+  const fetch = vi.spyOn(server.transport, "page");
+  const { model, replica, close } = await device(server.transport, undefined, { catalog: [{ ...page(database.id), kind: "database" }] });
+  cleanups.push(close);
+  openModel.mockResolvedValue(model);
+  const scene = encodeScene("account", {
+    navigation: opened(),
+    docked: true,
+    inspector: false,
+    inspectorTabs: {},
+    expanded: [],
+    collapsed: [],
+    compactPage: false,
+    focus: false,
+  });
+  const ui = titleUI();
+  await ui.show(restoreScene(scene, "account", (id) => pages.has(id))!.state.navigation);
+  await vi.waitFor(() => expect(ui.titles.toolbar).toBe(database.title));
+  expect(fetch).not.toHaveBeenCalled();
+  await act(async () => {
+    expect(await model.loadForViewing(single, new AbortController(), () => true)).toBe("current");
+  });
+  await vi.waitFor(() => expect(ui.titles.tab).toMatchObject({ title: invoice.row.title, label: invoice.row.title }));
+  await act(async () => {
+    await model.setCells(single, invoice.row.id, { [titleProperty.id]: "Edited offline" });
+  });
+  await vi.waitFor(() => expect(ui.titles.toolbar).toBe("Edited offline"));
+  expect(await replica.read("SELECT row_scope FROM database_selections")).toEqual([{ row_scope: invoice.row.id }]);
+  server.fault(() => {
+    throw new ConnectionError("forbidden", { status: 403 });
+  });
+  await act(async () => {
+    expect(await model.refresh(single)).toBe("unavailable");
+  });
+  await vi.waitFor(() => expect(ui.titles.toolbar).toBe("mobileSidebar.accessLost"));
+  expect(fetch.mock.calls.map(([scope]) => scope)).toEqual([single, single]);
+});
+
+it("keeps the tab on the newest row while respecting a row-only catalog", async () => {
+  const { model, server } = await fixture();
+  await download(model);
+  const single = { ...selection, rowId: invoice.row.id };
+  const fetch = vi.spyOn(server.transport, "page");
+  const shared = titleUI(new Map([[invoice.row.id, { ...page(invoice.row.id), kind: "row", parentId: database.id }]]));
+  const full = titleUI();
+  await shared.show(opened());
+  await full.show(opened());
+  await vi.waitFor(() => {
+    expect(full.titles.toolbar).toBe(invoice.row.title);
+    expect(shared.titles.toolbar).toBe("mobileSidebar.accessLost");
+  });
+  expect(fetch).not.toHaveBeenCalled();
+  server.snapshot(database.id, [{ type: "schema", ...selection, properties: [titleProperty], role: "viewer" }, namedRow(invoice.row.id, "New name")]);
+  server.nextFrames([], 2);
+  await act(async () => {
+    await download(model, single);
+  });
+  await vi.waitFor(() => {
+    expect(full.titles.toolbar).toBe("New name");
+    expect(shared.titles.toolbar).toBe("New name");
+  });
+  expect(fetch.mock.calls.map(([scope]) => scope)).toEqual([single]);
 });
 
 it("conceals the row and database titles when sync removes the row from a still readable database", async () => {

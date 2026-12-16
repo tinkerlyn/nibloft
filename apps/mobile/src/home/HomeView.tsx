@@ -1,15 +1,18 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AppState, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { NativeShellSymbol } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
-import { connection } from "../connection/runtime";
 import type { AccountIdentity } from "../connection/types";
 import { colors, hitTarget, layout, radius, space, typography } from "../design/tokens";
+import { DocumentBlock } from "../document/read/blocks";
+import { ReaderContext } from "../document/read/Prose";
+import { useCardPreviews, usePageImages } from "../document/read/usePageImages";
+import { ReaderActions } from "../downloads/ReaderActions";
 import { useShell } from "../shell/context";
 import { pageTitle } from "../sidebar/model";
 import type { PageTree, SyncEngine } from "../sync";
 import type { PageFrame } from "../sync/types";
-import { greetingKey, homeBlocks, type HomeBlock } from "./model";
+import { greetingKey, type HomeBlock } from "./model";
 import { useHomeDocument } from "./useHomeData";
 import { DatabaseRowsWidget, EmptyNote, FavoritesWidget, PageGlyph, RecentPagesWidget, TasksWidget, UpcomingWidget, Widget } from "./widgets";
 
@@ -68,7 +71,6 @@ export function HomeView(props: HomeViewProps) {
   const homePageId = props.tree.sidebar?.homePageId ?? undefined;
   const ink = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
-  useEnsureHomePage(props.identity, !props.guest && props.online && props.catalogReady && !!props.tree.sidebar && !homePageId, props.send);
 
   if (props.guest) return <GuestHome {...props} />;
   if (props.loadFailed && !props.tree.sidebar) return <EmptyNote>{t("mobileSidebar.loadFailed")}</EmptyNote>;
@@ -84,33 +86,30 @@ export function HomeView(props: HomeViewProps) {
   );
 }
 
-/** A user who never opened the web has no home page yet: the server makes it on the first visit, as for the web. */
-function useEnsureHomePage(identity: AccountIdentity, needed: boolean, send: () => void) {
-  const asked = useRef(false);
-  useEffect(() => {
-    if (!needed || asked.current) return;
-    asked.current = true;
-    const controller = new AbortController();
-    void connection
-      .forAccount(identity)
-      .request("/api/home", { signal: controller.signal })
-      .then(() => send())
-      .catch(() => {
-        asked.current = false;
-      });
-    return () => controller.abort();
-  }, [identity, needed, send]);
-}
-
+// The device catalog can reference an existing Home. Creation is a browser-only
+// operation that may also seed a demo, so keep the local defaults without it.
 function HomeBlocks(props: HomeViewProps & { homePageId: string | undefined }) {
-  const doc = useHomeDocument(props.homePageId);
-  const blocks = useMemo(() => homeBlocks(doc), [doc]);
+  const { reader, blocks, version } = useHomeDocument(props.homePageId, props.identity.issuer);
+  const cards = useMemo(() => blocks.filter((block) => block.kind === "linkCards"), [blocks]);
+  const images = usePageImages(reader.queue, reader.pageId, reader.readiness, cards);
+  const previews = useCardPreviews(reader.queue, reader.pageId, version);
+  const presentation = useAccountPresentation();
+  const { open } = useShell();
   return (
-    <View>
-      {blocks.map((block) => (
-        <HomeBlockView key={block.key} block={block} {...props} />
-      ))}
-    </View>
+    <ReaderContext.Provider
+      value={
+        props.homePageId
+          ? { ...presentation, pageId: props.homePageId, images, previews: props.online ? previews : undefined, openPage: (id) => open({ type: "page", id }) }
+          : null
+      }
+    >
+      <View>
+        {version === undefined && <ReaderActions reader={reader} />}
+        {blocks.map((block) => (
+          <HomeBlockView key={block.key} block={block} {...props} />
+        ))}
+      </View>
+    </ReaderContext.Provider>
   );
 }
 
@@ -118,6 +117,12 @@ function HomeBlockView({ block, ...props }: HomeViewProps & { block: HomeBlock }
   const { t, scheme } = useAccountPresentation();
   const ink = { color: colors.labelPrimary[scheme] };
   switch (block.kind) {
+    case "linkCards":
+      return (
+        <View style={{ marginVertical: space[2] }}>
+          <DocumentBlock block={block} />
+        </View>
+      );
     case "recentPages":
       return <RecentPagesWidget pages={props.tree.recents} visits={props.tree.recentVisits ?? {}} />;
     case "favoritesList":
@@ -255,7 +260,7 @@ function GuestHome({ tree, name, catalogReady }: HomeViewProps) {
 }
 
 const styles = StyleSheet.create({
-  page: { width: "100%", maxWidth: layout.document.maxWidth, alignSelf: "center", paddingTop: space[8], paddingBottom: space[24] },
+  page: { ...layout.page, paddingTop: space[8], paddingBottom: space[24] },
   greeting: { fontSize: typography.heading1.size, lineHeight: typography.heading1.lineHeight, fontWeight: typography.heading1.weight, marginBottom: space[2] },
   body: { fontSize: typography.contentBody.size, lineHeight: typography.contentBody.lineHeight },
   heading: { marginTop: space[6], marginBottom: space[1] },

@@ -36,13 +36,13 @@ export function inkTransports(connection: ConnectionClient, identity: AccountIde
   const page = (id: string) => `/surfaces/${encodeURIComponent(id)}`;
 
   const surfaces: SurfaceTransport = {
-    async manifest(pageId, etag) {
-      const response = await request<SurfaceManifest>(`${page(pageId)}/manifest`, etag ? { ifNoneMatch: etag } : {});
+    async manifest(pageId, etag, beforeSend) {
+      const response = await request<SurfaceManifest>(`${page(pageId)}/manifest`, { ifNoneMatch: etag ?? undefined, beforeSend });
       if (response.notModified) return { notModified: true };
       if (!response.data) throw new ConnectionError("malformed");
       return { notModified: false, manifest: response.data, etag: response.etag ?? null };
     },
-    async items(pageId, scopeId, query) {
+    async items(pageId, scopeId, query, beforeSend) {
       const params = new URLSearchParams();
       if (query.next) params.set("next", query.next);
       else if (query.since !== undefined && query.epoch) {
@@ -50,16 +50,17 @@ export function inkTransports(connection: ConnectionClient, identity: AccountIde
         params.set("epoch", `${query.epoch.incarnation}.${query.epoch.generation}`);
       }
       const suffix = params.size ? `?${params}` : "";
-      const response = await request<SurfaceItemsPage>(`${page(pageId)}/scopes/${encodeURIComponent(scopeId)}/items${suffix}`);
+      const response = await request<SurfaceItemsPage>(`${page(pageId)}/scopes/${encodeURIComponent(scopeId)}/items${suffix}`, { beforeSend });
       if (response.notModified || !response.data) throw new ConnectionError("malformed");
       return response.data;
     },
-    async ops(pageId, operations): Promise<SurfaceOpResult[]> {
+    async ops(pageId, operations, beforeSend): Promise<SurfaceOpResult[]> {
       const response = await request<SurfaceOpsResponse>(`${page(pageId)}/ops`, {
         method: "POST",
         body: { operations },
         surfaceAccount: { accountId: identity.userId },
         timeoutMs: 30_000,
+        beforeSend,
       });
       if (response.notModified || !response.data) throw new ConnectionError("malformed");
       return response.data.results;
@@ -68,19 +69,20 @@ export function inkTransports(connection: ConnectionClient, identity: AccountIde
 
   const annotations: AnnotationTransport = {
     incarnation,
-    async read(pageId, current, query) {
+    async read(pageId, current, query, beforeSend) {
       const params = new URLSearchParams({ pageId, incarnation: current });
       if (query.next) params.set("next", query.next);
       else if (query.since) params.set("since", query.since);
-      const response = await request<AnnotationReadPage>(`/annotations?${params}`);
+      const response = await request<AnnotationReadPage>(`/annotations?${params}`, { beforeSend });
       if (response.notModified || !response.data) throw new ConnectionError("malformed");
       return response.data;
     },
-    async write(pageId, current, file, commands): Promise<AnnotationOutcome[]> {
+    async write(pageId, current, file, commands, beforeSend): Promise<AnnotationOutcome[]> {
       const response = await request<{ incarnation: string; outcomes: AnnotationOutcome[] }>("/annotations/batch", {
         method: "POST",
         body: { pageId, incarnation: current, file, commands },
         timeoutMs: 30_000,
+        beforeSend,
       });
       if (response.notModified || !response.data) throw new ConnectionError("malformed");
       return response.data.outcomes;

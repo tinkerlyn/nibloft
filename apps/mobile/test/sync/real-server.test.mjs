@@ -6,6 +6,9 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { startMobileGeneration } from "../../../server/src/mobile/changes/generation.ts";
 import { Client, inviteUser } from "../../../server/test/helpers.ts";
+import { builtins } from "../../src/gallery/builtins.generated";
+import { GALLERY_BLUEPRINT_VERSION } from "../../src/reuse/contracts";
+import { localDay } from "../../src/reuse/database";
 import { AccountRecovery } from "../../src/account/recovery/flow";
 import { recoveryMessages } from "../../src/account/recovery/messages";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
@@ -32,7 +35,7 @@ afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
 });
 
-async function fixture({ legacyTimer = false } = {}) {
+async function fixture({ legacyTimer = false, observePath } = {}) {
   const local = await startConnectionServers();
   cleanup.push(local.close);
   const instance = local.instances[0];
@@ -44,6 +47,8 @@ async function fixture({ legacyTimer = false } = {}) {
   const orderedCalls = [];
   let rejectTimerBody = false;
   let dropReply;
+  let dropRequest;
+  let downgradeGallery = false;
   let keepNextTimerReplay = false;
   let catalogUnavailable = false;
   let catalog = { profiles: [], accounts: [] };
@@ -69,9 +74,26 @@ async function fixture({ legacyTimer = false } = {}) {
       },
     },
     transport: async (request) => {
+      observePath?.(new URL(request.url).pathname);
+      if (downgradeGallery && request.url.endsWith("/api/mobile/discovery")) {
+        // A changed descriptor no longer matches the original ETag.
+        request = { ...request, headers: { ...request.headers } };
+        delete request.headers["if-none-match"];
+      }
+      if (dropRequest && request.url.endsWith(mobileApiPrefix + "/commands")) {
+        dropRequest(request.body);
+        dropRequest = undefined;
+        throw new ConnectionError("timeout", { delivery: "unknown" });
+      }
       const timerCommand = /\/personal\/timer\/(start|stop)$/.test(request.url);
       const response =
         timerCommand && rejectTimerBody ? await local.transport({ ...request, body: JSON.stringify({ invalid: true }) }) : await local.transport(request);
+      if (downgradeGallery && response.status === 200 && request.url.endsWith("/api/mobile/discovery")) {
+        const descriptor = JSON.parse(response.body);
+        delete descriptor.operations.commands.galleryCreate;
+        delete descriptor.operations.commands.galleryBlueprintVersion;
+        return { ...response, body: JSON.stringify(descriptor) };
+      }
       if (legacyTimer && response.status === 200 && request.url.endsWith("/api/mobile/discovery")) {
         const descriptor = JSON.parse(response.body);
         delete descriptor.operations.personal.timerSync;
@@ -174,6 +196,8 @@ async function fixture({ legacyTimer = false } = {}) {
     replicaIdentity,
     tokens,
     turn,
+    dropRequest: (record) => { dropRequest = record; },
+    downgradeGallery: () => { downgradeGallery = true; },
     dropReply: (beforeDrop = () => {}) => {
       dropReply = beforeDrop;
     },
@@ -1411,7 +1435,9 @@ it("D03 restarts with a cell edit and an inserted row made offline, then reconci
 
   f.instance.setOffline(false);
   expect(await account.engine.sync()).toEqual({ phase: "idle" });
-  await model.refresh(selection);
+  await model.refreshFollowed();
+  expect(await account.replica.read("SELECT id FROM sync_outbox WHERE state = 'applied'")).toEqual([]);
+  expect((await view.readRowWindow(row.id)).rows[0].row.values[amount.id]).toBe(7);
   await account.engine.sync();
   const browserRows = ok(await f.browser.get(db)).database.rows;
   expect(browserRows.map(({ id }) => id)).toEqual([row.id, inserted]);
@@ -1421,6 +1447,55 @@ it("D03 restarts with a cell edit and an inserted row made offline, then reconci
   expect(commands.filter((id) => id === create)).toHaveLength(1);
   expect(await model.readWriteFailures(selection)).toEqual([]);
 }, 120_000);
+
+it("keeps a frozen partial write and its mixed bases through unpinned refresh, restart and receipt coverage", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const workspaceId = await f.browser.personalWorkspace();
+  const { database } = ok(await f.browser.post("/api/databases", { workspaceId, parentId: null, title: "Offline report" }));
+  const selection = { databaseId: database.id };
+  const db = "/api/databases/" + database.id;
+  const amount = ok(await f.browser.post(db + "/properties", { name: "Amount", type: "number" })).property.id;
+  const notes = ok(await f.browser.post(db + "/properties", { name: "Notes", type: "text" })).property.id;
+  const { row } = ok(await f.browser.post(db + "/rows", { title: "Report" }));
+  const route = db + "/rows/" + row.id;
+  const transport = databaseTransport(f.client, identity);
+  const page = vi.spyOn(transport, "page");
+  const open = async () => {
+    const { replica, engine } = await f.open(identity);
+    return { replica, engine, model: new DatabaseModel(replica, { accountId: identity.userId, sync: engine, transport }) };
+  };
+  const a = await open();
+  expect(await a.engine.sync()).toEqual({ phase: "idle" });
+  await a.model.follow(selection);
+  expect(await a.model.refresh(selection)).toBe("current");
+  page.mockClear();
+  const first = await a.model.setCells(selection, row.id, { [amount]: 7, [notes]: "First" });
+  ok(await f.browser.patch(route, { values: { [amount]: 7 } }));
+  const revision = (await a.engine.revisions(row.id)).target.fields["p:" + amount].revision;
+  f.dropReply();
+  expect(await a.engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  const [wire] = JSON.parse(f.calls[0].request).commands;
+  expect(wire.payload.values).toEqual({ [notes]: "First" });
+  expect(wire.payload.exactBases).toBe(true);
+  await a.model.refreshFollowed();
+  await a.replica.close();
+  const b = await open();
+  await b.model.setCells(selection, row.id, { [amount]: 8, [notes]: "Second" });
+  await b.model.refreshFollowed();
+  expect(page).not.toHaveBeenCalled();
+  f.turn(30_000);
+  expect(await b.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.calls[1]).toEqual(f.calls[0]);
+  const [next] = JSON.parse(f.calls[2].request).commands;
+  expect(next.base).toEqual({ ["p:" + amount]: revision, ["p:" + notes]: { commandId: first } });
+  expect(next.payload.exactBases).toBe(true);
+  await b.model.refreshFollowed();
+  await b.model.refreshFollowed();
+  expect(page.mock.calls.map(([scope, mode]) => [scope, mode])).toEqual([[selection, "projection"]]);
+  expect(await b.replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+  expect(ok(await f.browser.get(route)).row.values).toMatchObject({ [amount]: 8, [notes]: "Second" });
+}, 60_000);
 
 it.each(["browser-first", "ipad-first", "delete-property"])(
   "D03 reconciles an edit against %s",
@@ -2057,3 +2132,201 @@ it("recovers a property update after sign-in by reading the property revision", 
   expect(ok(await f.browser.get(db)).database.properties.find((prop) => prop.id === original.id)?.name).toBe("Renamed");
   expect(JSON.parse(f.calls[0].request).commands[0].id).not.toBe(id);
 }, 120_000);
+
+it("gallery.create defers repeated SQLite rollbacks without starving another space or duplicating a lost success", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const workspaceId = ok(await f.browser.post("/api/workspaces", { name: "Gallery" })).workspace.id;
+  const other = ok(await f.browser.post("/api/workspaces", { name: "Independent" })).workspace.id;
+  let { engine, replica } = await f.open(identity);
+  await engine.sync();
+  const selection = { workspaceId, id: randomUUID(), locale: "en", templateId: "builtin:crm" };
+  const id = await engine.queueGallery(selection, (await engine.readSidebarSnapshot()).gallery, () => true);
+  const original = (await engine.readSidebarSnapshot()).gallery.status.command;
+  const receipt = () => f.sqlite.prepare("SELECT outcome FROM mobile_command_receipts WHERE command_id = ?").all(id);
+  const tree = () => f.sqlite.prepare("SELECT id FROM pages WHERE id = ? OR parent_id = ? ORDER BY id").all(selection.id, selection.id);
+  f.sqlite.exec(`CREATE TEMP TRIGGER fail_gallery AFTER INSERT ON mobile_command_receipts
+    WHEN NEW.command_id = '${id}' BEGIN SELECT RAISE(ABORT, 'rollback'); END`);
+  const pages = [];
+  for (let pass = 0; pass < 3; pass++) {
+    const page = create(other, "Page " + pass);
+    pages.push(page.payload.id);
+    await engine.enqueue(page);
+    expect(await engine.sync()).toMatchObject({ phase: "retry" });
+    expect(tree()).toEqual([]);
+    expect(receipt()).toEqual([]);
+    expect((await engine.readSidebarSnapshot()).gallery.status).toMatchObject({ command: original, state: "sent" });
+    const attempts = f.calls.length;
+    await engine.sync();
+    expect(f.calls).toHaveLength(attempts);
+    f.turn();
+  }
+  expect(f.calls.map(({ request }) => JSON.parse(request).commands.map(({ type }) => type))).toEqual(
+    pages.flatMap(() => [["gallery.create"], ["page.create"]]),
+  );
+  for (const page of pages) expect(f.sqlite.prepare("SELECT workspace_id FROM pages WHERE id = ?").get(page).workspace_id).toBe(other);
+  f.sqlite.exec("DROP TRIGGER fail_gallery");
+  await replica.close();
+  ({ engine, replica } = await f.open(identity));
+  f.dropReply();
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  const created = tree();
+  expect(created).toHaveLength(3);
+  expect(receipt()).toHaveLength(1);
+  expect((await engine.readSidebarSnapshot()).gallery.status.openId).toBeUndefined();
+  await engine.dismissGallery(id, () => true);
+  await expect(engine.queueGallery({ ...selection, id: randomUUID() }, (await engine.readSidebarSnapshot()).gallery, () => true)).rejects.toThrow();
+  await replica.close();
+  ({ engine } = await f.open(identity));
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const attempts = f.calls.filter(({ request }) => request.includes(id));
+  expect(attempts).toHaveLength(5);
+  expect(new Set(attempts.map(({ request }) => request)).size).toBe(1);
+  expect(attempts[4].response).toEqual(attempts[3].response);
+  expect(receipt()).toHaveLength(1);
+  expect(tree()).toEqual(created);
+  expect((await engine.readSidebarSnapshot()).gallery.status).toMatchObject({ command: original, state: "applied", openId: selection.id });
+}, 120_000);
+
+it("gallery.create lets the user review a definitive future UUID refusal after correcting the clock", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const workspaceId = ok(await f.browser.post("/api/workspaces", { name: "Team" })).workspace.id;
+  const selection = { workspaceId, id: randomUUID(), locale: "en", templateId: "builtin:meeting" };
+  let { engine, replica } = await f.open(identity);
+  await engine.sync();
+  f.setClock(Date.now() + 86_400_000);
+  const snapshot = (await engine.readSidebarSnapshot()).gallery;
+  const id = await engine.queueGallery(selection, snapshot, () => true);
+  expect(await engine.sync()).toMatchObject({ phase: "retry" });
+  expect((await engine.readSidebarSnapshot()).gallery.status).toMatchObject({ state: "sent", reason: "clock_skew" });
+  f.resetClock();
+  await engine.sync();
+  expect(f.calls.map(({ request }) => request)).toEqual([f.calls[0].request, f.calls[0].request]);
+  expect(f.calls.map(({ response }) => JSON.parse(response).outcomes[0].reason)).toEqual(["clock_skew", "clock_skew"]);
+  await replica.close();
+  ({ engine } = await f.open(identity));
+  expect((await engine.readSidebarSnapshot()).gallery.status).toMatchObject({ state: "not_sent", reason: "clock_skew", command: { id } });
+  await expect(engine.queueGallery(selection, snapshot, () => true)).rejects.toThrow();
+  await engine.sync();
+  expect(f.calls).toHaveLength(2);
+  expect(await engine.discardNotSent(id)).toBe(false);
+  await engine.dismissGallery(id, () => true);
+  expect((await engine.readSidebarSnapshot()).gallery.status).toBeUndefined();
+  const next = { ...selection, id: randomUUID() };
+  expect(await engine.queueGallery(next, snapshot, () => true)).not.toBe(id);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect((await engine.readSidebarSnapshot()).gallery.status.openId).toBe(next.id);
+  expect(f.sqlite.prepare("SELECT id FROM pages WHERE id IN (?, ?)").all(selection.id, next.id)).toEqual([{ id: next.id }]);
+}, 90_000);
+
+it("gallery.create recovers lost requests and replies with the original local date and one localized tree", async () => {
+  const paths = [];
+  const f = await fixture({ observePath: (path) => paths.push(path) });
+  const identity = await f.signIn();
+  const workspaceId = ok(await f.browser.post("/api/workspaces", { name: "Team" })).workspace.id;
+  const selection = { workspaceId, id: randomUUID(), locale: "it", templateId: "builtin:journal" };
+  const card = builtins.it.find((item) => item.id === selection.templateId);
+  let { engine, replica } = await f.open(identity);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const queuedAt = new Date();
+  queuedAt.setDate(queuedAt.getDate() - 2);
+  queuedAt.setHours(0, 5, 0, 0);
+  f.setClock(queuedAt.getTime());
+  paths.length = 0;
+  const snapshot = (await engine.readSidebarSnapshot()).gallery;
+  const commandId = await engine.queueGallery(selection, snapshot, () => true);
+  expect(f.calls).toHaveLength(0);
+  expect((await engine.readPageTree()).spaces.flatMap(({ roots }) => roots).some(({ page }) => page.id === selection.id)).toBe(false);
+  await replica.close();
+  f.resetClock();
+  const restored = f.restartClient();
+  ({ engine, replica } = await f.open(identity, undefined, restored));
+  const pending = (await engine.readSidebarSnapshot()).gallery.status;
+  expect(paths).toEqual([]);
+  expect(pending.state).toBe("queued");
+  expect(pending.command).toEqual({
+    id: commandId,
+    type: "gallery.create",
+    dependsOn: [],
+    base: {},
+    payload: { ...selection, blueprintVersion: GALLERY_BLUEPRINT_VERSION, anchorDate: localDay(queuedAt) },
+  });
+  await restored.initialize();
+  const states = [restored.getSnapshot().accounts[0].state];
+  const detach = restored.subscribe(() => {
+    const state = restored.getSnapshot().accounts[0].state;
+    if (states.at(-1) !== state) states.push(state);
+  });
+  let first;
+  f.dropRequest((body) => {
+    first = body;
+  });
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  const root = () => f.sqlite.prepare("SELECT title, workspace_id, parent_id, length(content_state) AS bytes FROM pages WHERE id = ?").get(selection.id);
+  expect(root()).toBeUndefined();
+  await replica.close();
+  ({ engine, replica } = await f.open(identity, undefined, restored));
+  f.dropReply();
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  expect(root()).toMatchObject({ title: card.name, workspace_id: workspaceId, parent_id: null, bytes: expect.any(Number) });
+  expect((await engine.readSidebarSnapshot()).gallery.status.openId).toBeUndefined();
+  await replica.close();
+  ({ engine, replica } = await f.open(identity, undefined, restored));
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  detach();
+  expect(states).toEqual(["offline", "connecting", "online", "offline", "connecting", "online", "offline", "connecting", "online"]);
+  expect(paths.filter((path) => /\/(?:gallery|assets|documents|downloads|files|pages)(?:\/|$)/.test(path))).toEqual([]);
+  expect(f.calls.map(({ request }) => request)).toEqual([first, first]);
+  expect(JSON.parse(first)).toEqual({ incarnation: snapshot.generation, commands: [pending.command] });
+  expect(f.calls[1].response).toEqual(f.calls[0].response);
+  expect((await engine.readSidebarSnapshot()).gallery.status).toMatchObject({ state: "applied", openId: selection.id });
+  const children = f.sqlite.prepare("SELECT id, title FROM pages WHERE parent_id = ?").all(selection.id);
+  expect(children.map(({ title }) => title)).toEqual(card.contents.map(({ title }) => title));
+  const rows = f.sqlite.prepare("SELECT props FROM pages WHERE parent_id = ? AND template = 0").all(children[0].id);
+  expect(rows).toHaveLength(card.contents[0].rows);
+  expect(JSON.stringify(rows)).toContain(localDay(queuedAt));
+  await engine.dismissGallery(commandId, () => true);
+  expect((await engine.readSidebarSnapshot()).gallery.status).toBeUndefined();
+}, 90_000);
+
+it("gallery.create checks discovery again before dispatch to a downgraded server", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const workspaceId = ok(await f.browser.post("/api/workspaces", { name: "Team" })).workspace.id;
+  const { engine } = await f.open(identity);
+  await engine.sync();
+  const snapshot = (await engine.readSidebarSnapshot()).gallery;
+  const selection = { workspaceId, id: randomUUID(), locale: "de", templateId: "builtin:meeting" };
+  await engine.queueGallery(selection, snapshot, () => true);
+  f.downgradeGallery();
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(f.calls).toHaveLength(0);
+  expect((await engine.readSidebarSnapshot()).gallery.status).toMatchObject({ state: "not_sent", reason: "gallery_unavailable" });
+  await expect(engine.queueGallery(selection, snapshot, () => true)).rejects.toThrow();
+}, 90_000);
+
+it("gallery.create never adopts an occupied root or transfers queued work to a new device session", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const workspaceId = ok(await f.browser.post("/api/workspaces", { name: "Team" })).workspace.id;
+  const occupied = await f.browser.createPage(workspaceId, "Already here");
+  const { engine } = await f.open(identity);
+  await engine.sync();
+  const snapshot = (await engine.readSidebarSnapshot()).gallery;
+  const input = { workspaceId, id: occupied, locale: "fr", templateId: "builtin:project" };
+  const collision = await engine.queueGallery(input, snapshot, () => true);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const held = (await engine.readSidebarSnapshot()).gallery.status;
+  expect(held).toMatchObject({ state: "not_sent", reason: "validation" });
+  expect(held.openId).toBeUndefined();
+  expect(f.sqlite.prepare("SELECT title FROM pages WHERE id = ?").get(occupied).title).toBe("Already here");
+  await engine.dismissGallery(collision, () => true);
+  const id = randomUUID();
+  await engine.queueGallery({ ...input, id }, snapshot, () => true);
+  expect(await f.signIn()).toEqual(identity);
+  expect(await engine.signedIn()).toEqual({ phase: "idle" });
+  expect(f.calls).toHaveLength(1);
+  expect((await engine.readSidebarSnapshot()).gallery.status).toMatchObject({ state: "not_sent", command: { payload: { id } } });
+  expect(f.sqlite.prepare("SELECT id FROM pages WHERE id = ?").get(id)).toBeUndefined();
+}, 90_000);

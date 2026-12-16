@@ -7,7 +7,7 @@ private final class SidebarTile: UIButton {
   private let destination: Bool
   private var hover = false
 
-  init(row: SidebarRow, open: @escaping (String) -> Void) {
+  init(row: SidebarShortcut, open: @escaping (String) -> Void) {
     destination = row.kind == "destination"
     super.init(frame: .zero)
     let id = row.id
@@ -51,6 +51,7 @@ private final class SidebarTile: UIButton {
     badge.textAlignment = .center
     badge.clipsToBounds = true
     addSubview(badge)
+    paint()
   }
   required init?(coder: NSCoder) { nil }
 
@@ -108,7 +109,8 @@ private final class SidebarTile: UIButton {
 /// Preserve button identity across page tree diffs, badge updates and keyboard navigation.
 final class SidebarToolbar: UIStackView {
   private var tiles: [String: SidebarTile] = [:]
-  private var ids: [String] = []
+  private var items: [SidebarShortcut] = []
+  private var columns = 3
   private var reminderCount = 0
   private var timer: SidebarTimer?
   var send: (String, String) -> Void = { _, _ in }
@@ -116,40 +118,48 @@ final class SidebarToolbar: UIStackView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     axis = .vertical
-    spacing = 4
+    spacing = 2
     isLayoutMarginsRelativeArrangement = true
     directionalLayoutMargins = .init(top: 8, leading: 8, bottom: 8, trailing: 8)
   }
   required init(coder: NSCoder) { fatalError("Programmatic toolbar") }
 
-  func configure(_ rows: [SidebarRow], changed: Set<String>) {
-    let next = rows.map(\.id)
-    guard ids != next || !changed.isDisjoint(with: ids) else { return }
-    ids = next
+  override func layoutSubviews() {
+    fitColumns(width: bounds.width)
+    super.layoutSubviews()
+  }
+
+  func fitColumns(width: CGFloat) {
+    guard width > 0 else { return }
+    let caption = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traitCollection)
+    let count = SidebarGrid.columns(width: width, captionSize: caption.pointSize)
+    guard columns != count else { return }
+    columns = count
+    arrange()
+  }
+
+  private func arrange() {
     arrangedSubviews.forEach { $0.removeFromSuperview() }
-    tiles.removeAll()
-    for kind in ["destination", "tool"] {
-      let items = rows.filter { $0.kind == kind }
-      guard !items.isEmpty else { continue }
-      let group = UIStackView()
-      group.axis = .vertical
-      group.spacing = 2
-      let columns = min(3, items.count)
-      for start in stride(from: 0, to: items.count, by: columns) {
-        let line = UIStackView()
-        line.distribution = .fillEqually
-        line.spacing = 2
-        for index in start..<(start + columns) {
-          guard index < items.count else { line.addArrangedSubview(UIView()); continue }
-          let row = items[index]
-          let tile = SidebarTile(row: row) { [weak self] in self?.send("open", $0) }
-          tiles[row.id] = tile
-          line.addArrangedSubview(tile)
-        }
-        group.addArrangedSubview(line)
+    for row in SidebarGrid.lines(items, columns: columns) {
+      let line = UIStackView()
+      line.distribution = .fillEqually
+      line.spacing = 2
+      for item in row {
+        if let item, let tile = tiles[item.id] { line.addArrangedSubview(tile) }
+        else { line.addArrangedSubview(UIView()) }
       }
-      addArrangedSubview(group)
+      addArrangedSubview(line)
     }
+  }
+
+  func configure(_ next: [SidebarShortcut], force: Bool = false) {
+    guard force || items != next else { return }
+    items = next
+    tiles.removeAll()
+    for item in items {
+      tiles[item.id] = SidebarTile(row: item) { [weak self] in self?.send("open", $0) }
+    }
+    arrange()
     updateReminders(reminderCount)
     updateTimer(timer, force: true)
   }

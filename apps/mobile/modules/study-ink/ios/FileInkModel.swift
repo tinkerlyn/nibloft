@@ -30,6 +30,18 @@ struct FileInkStroke: Codable, Equatable {
   static let palette = ["yellow": "#facc15", "green": "#4ade80", "blue": "#60a5fa", "pink": "#f472b6",
                         "purple": "#c084fc", "orange": "#fb923c", "red": "#f87171", "gray": "#a3a3a3"]
 
+  /// Match the reader's hasPressure and highlighter override, including for existing File strokes.
+  var usesPressure: Bool {
+    guard tool != .highlighter else { return false }
+    var low = Double.infinity, high = -Double.infinity
+    for point in points where point.count > 2 {
+      low = min(low, point[2])
+      high = max(high, point[2])
+      if high - low > 0.05 { return true }
+    }
+    return false
+  }
+
   func validate() throws {
     guard width > 0, width <= 0.2, (1...5_000).contains(points.count),
           Self.palette[color] != nil || color.range(of: "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$", options: .regularExpression) != nil,
@@ -48,11 +60,12 @@ enum FileInkClip {
     var pressure: Double?
     var time: Double?
 
-    init(x: Double, y: Double, pressure: Double?, time: Double?) {
-      self.x = x
-      self.y = y
-      self.pressure = pressure
-      self.time = time
+    /// Capture only, in screen points. Clamped pressure cannot recover a diameter outside the reader's range.
+    var diameter: Double = 0
+
+    // Keep clipping and deduplication based on the same four stored channels.
+    func sameStoredPoint(as other: Self) -> Bool {
+      x == other.x && y == other.y && pressure == other.pressure && time == other.time
     }
 
     /// A new boundary point between two samples. A channel only one of them has keeps that one's value.
@@ -64,7 +77,8 @@ enum FileInkClip {
         guard let b else { return a }
         return a + (b - a) * t
       }
-      return Self(x: x + (end.x - x) * t, y: y + (end.y - y) * t, pressure: mix(pressure, end.pressure), time: mix(time, end.time))
+      return Self(x: x + (end.x - x) * t, y: y + (end.y - y) * t, pressure: mix(pressure, end.pressure),
+                  time: mix(time, end.time), diameter: diameter + (end.diameter - diameter) * t)
     }
   }
 
@@ -89,9 +103,9 @@ enum FileInkClip {
       }
       guard low <= high else { flush(); continue }
       let start = a.interpolate(to: b, low)
-      if run.last != start { flush(); run.append(start) }
+      if run.last?.sameStoredPoint(as: start) != true { flush(); run.append(start) }
       let end = a.interpolate(to: b, high)
-      if run.last != end { run.append(end) }
+      if !start.sameStoredPoint(as: end) { run.append(end) }
       if high < 1 { flush() }
     }
     flush()

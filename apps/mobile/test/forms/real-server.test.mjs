@@ -13,7 +13,7 @@ import { describeNotSent } from "../../src/sidebar/notSent";
 import { moveFormField, splitOptions } from "../../src/forms/admin/draft";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
-import { readCatalogState, readFrames } from "../../src/sync/catalog";
+import { markReset, readCatalogState, readFrames } from "../../src/sync/catalog";
 import { pendingSyncWork, readOutbox, uuid7 } from "../../src/sync/outbox";
 import { connectionTransport } from "../../src/sync/wire";
 import { startConnectionServers } from "../connection/real-server.mjs";
@@ -46,6 +46,7 @@ async function fixture({ propertyRevisionDelay = 0 } = {}) {
   let catalogue = { profiles: [], accounts: [] };
   const secrets = new Map();
   const posts = [];
+  const requests = [];
   let dropReply = false;
   let propertyRevisionsStarted = 0;
   const forbiddenReplays = new Set();
@@ -67,7 +68,9 @@ async function fixture({ propertyRevisionDelay = 0 } = {}) {
       },
     },
     transport: async (request) => {
-      const propertyRevision = new URL(request.url).searchParams.get("kind") === "property";
+      const url = new URL(request.url);
+      requests.push(url);
+      const propertyRevision = url.searchParams.get("kind") === "property";
       if (propertyRevision) propertyRevisionsStarted++;
       if (request.url.endsWith(mobileApiPrefix + "/commands") && JSON.parse(request.body).commands.some(({ id }) => forbiddenReplays.has(id))) {
         throw new ConnectionError("timeout", { delivery: "unknown" });
@@ -173,6 +176,7 @@ async function fixture({ propertyRevisionDelay = 0 } = {}) {
     connection,
     account,
     posts,
+    requests,
     propertyRevisionsStarted: () => propertyRevisionsStarted,
     offline: (value) => instance.setOffline(value),
     forbidReplay: (id) => forbiddenReplays.add(id),
@@ -265,6 +269,100 @@ it("persists the latest queued create through reopening SQLite and covering rece
   expect((await f.server(draft.id)).config.button.form.title).toBe(next.title);
   expect(await a.model.refresh(f.selection)).toBe("current");
   expect(await a.outbox()).toEqual([]);
+});
+
+it.each([false, true])("queues another offline form edit after unpinned reconciliation and restart (lost reply=%s)", async (lost) => {
+  const f = await fixture();
+  const a = await f.account();
+  await a.ready();
+  f.offline(true);
+  await a.model.changeForm(f.selection, edit(f.original, { ...definition, title: "First offline edit" }));
+  await a.replica.close();
+  await a.open();
+  f.offline(false);
+  if (lost) f.loseReply();
+  expect(await a.engine.sync()).toMatchObject({ phase: lost ? "retry" : "idle" });
+  if (lost) f.forbidReplay(f.posts[0].commands[0].id);
+  ok(await f.browser.post(f.db + "/properties", { name: "Unrelated", type: "formula", config: { expression: "1" } }));
+  f.requests.length = 0;
+  await a.model.refreshFollowed();
+  expect(await a.outbox()).toEqual([]);
+  expect(f.requests.filter((url) => url.searchParams.get("kind") === "property").map((url) => url.searchParams.get("id"))).toEqual([f.original.id]);
+  f.requests.length = 0;
+  await a.model.refreshFollowed();
+  expect(f.requests).toEqual([]);
+  f.offline(true);
+  await a.replica.close();
+  await a.open();
+  const [saved] = (await a.read()).properties;
+  expect(saved.config.button.form.title).toBe("First offline edit");
+  await a.model.changeForm(f.selection, edit(saved, { ...definition, title: "Second offline edit" }));
+  expect(await a.outbox()).toMatchObject([{ state: "queued", command: { type: "property.update", base: { property: expect.any(String) } } }]);
+  f.offline(false);
+  f.advanceClock();
+  expect(await a.engine.sync()).toEqual({ phase: "idle" });
+  expect((await f.server(f.original.id)).config.button.form.title).toBe("Second offline edit");
+});
+
+it.each(["cancel", "offline", "permanent"])("bounds revision recovery after %s at publication, even across a restart", async (failure) => {
+  const f = await fixture();
+  const a = await f.account();
+  await a.ready();
+  await a.model.changeForm(f.selection, edit(f.original, { ...definition, title: "Saved" }));
+  expect(await a.engine.sync()).toEqual({ phase: "idle" });
+  const stop = a.replica.subscribe(({ changes }) => {
+    if (failure === "cancel" && changes.some(({ table }) => table === "database_frames")) a.model.cancelRefresh(f.selection);
+  });
+  const fail = () => vi.spyOn(a.engine, "propertyRevisionReader").mockRejectedValue(new ConnectionError("offline"));
+  const reader = failure === "cancel" ? vi.spyOn(a.engine, "propertyRevisionReader") : fail();
+  await a.model.refreshFollowed();
+  stop();
+  expect(reader).toHaveBeenCalledTimes(failure === "cancel" ? 0 : 1);
+  expect(await a.outbox()).toEqual([]);
+  await a.replica.close();
+  await a.open();
+  f.requests.length = 0;
+  const retry = failure === "permanent" ? fail() : vi.spyOn(a.engine, "propertyRevisionReader");
+  await a.model.refreshFollowed();
+  expect(retry).toHaveBeenCalledOnce();
+  expect(f.requests.some(({ pathname }) => pathname.includes("/database/"))).toBe(false);
+  f.requests.length = 0;
+  await a.model.refreshFollowed();
+  expect(retry).toHaveBeenCalledOnce();
+  expect(f.requests).toEqual([]);
+  f.offline(true);
+  const [saved] = (await a.read()).properties;
+  const second = a.model.changeForm(f.selection, edit(saved, { ...definition, title: "Next" }));
+  if (failure === "permanent") await expect(second).rejects.toThrow("mobileForm.refresh");
+  else {
+    await second;
+    expect(await a.outbox()).toMatchObject([{ state: "queued" }]);
+  }
+});
+
+it("discards a matching property proof if grants are revoked during unpinned capture", async () => {
+  const f = await fixture();
+  const a = await f.account();
+  await a.ready();
+  await a.model.changeForm(f.selection, edit(f.original, { ...definition, title: "Saved" }));
+  expect(await a.engine.sync()).toEqual({ phase: "idle" });
+  const open = a.engine.propertyRevisionReader.bind(a.engine);
+  const revoke = vi.fn(() => a.replica.write((tx) => markReset(tx, "grants_changed")));
+  vi.spyOn(a.engine, "propertyRevisionReader").mockImplementation(async (...args) => {
+    const read = await open(...args);
+    return async (...target) => {
+      const proof = await read(...target);
+      await revoke();
+      return proof;
+    };
+  });
+  await a.model.refreshFollowed();
+  expect(revoke).toHaveBeenCalledOnce();
+  expect(await a.replica.read("SELECT state FROM database_selections")).toEqual([{ state: null }]);
+  expect(await a.read()).toBeUndefined();
+  f.requests.length = 0;
+  await a.model.refreshFollowed();
+  expect(f.requests).toEqual([]);
 });
 
 it("recovers a lost reply using projection coverage and preserves the dependent edit", async () => {
@@ -809,3 +907,51 @@ it("offers retry for a clock-skew form edit and sends it after the clock is corr
   expect(await a.engine.readNotSent()).toEqual([]);
   expect((await f.server(draft.id)).config.button.form.title).toBe(definition.title);
 });
+
+it("finishes a cancelled foreground form acknowledgment once and still honors a tap during revision-only recovery", async () => {
+  const f = await fixture();
+  const a = await f.account();
+  await a.ready();
+  await a.model.changeForm(f.selection, edit(f.original, { ...definition, title: "First" }));
+  expect(await a.engine.sync()).toEqual({ phase: "idle" });
+  const pane = new AbortController();
+  const stop = a.replica.subscribe(({ changes }) => {
+    if (changes.some(({ table }) => table === "database_frames")) pane.abort();
+  });
+  await a.model.loadForViewing(f.selection, pane, () => true);
+  stop();
+  expect(pane.signal.aborted).toBe(true);
+  expect(await a.outbox()).toEqual([]);
+  await a.replica.close();
+  await a.open();
+  f.requests.length = 0;
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const open = a.engine.propertyRevisionReader.bind(a.engine);
+  const reader = vi.spyOn(a.engine, "propertyRevisionReader").mockImplementationOnce(async (...args) => {
+    started.resolve();
+    await resume.promise;
+    return open(...args);
+  });
+  const explicit = vi.spyOn(a.model, "refreshForViewing");
+  const pass = a.model.refreshFollowed();
+  await started.promise;
+  const tap = a.model.loadForViewing(f.selection, new AbortController(), () => true);
+  try {
+    await vi.waitFor(() => expect(explicit).toHaveBeenCalledOnce());
+  } finally {
+    resume.resolve();
+  }
+  await pass;
+  expect(await tap).toBe("current");
+  expect(reader).toHaveBeenCalledOnce();
+  expect(f.requests.filter(({ pathname }) => pathname.includes("/database/"))).toHaveLength(1);
+  expect(f.requests.filter((url) => url.searchParams.get("kind") === "property").map((url) => url.searchParams.get("id"))).toEqual([f.original.id]);
+  f.requests.length = 0;
+  await a.model.refreshFollowed();
+  expect(f.requests).toEqual([]);
+  f.offline(true);
+  const [saved] = (await a.read()).properties;
+  await a.model.changeForm(f.selection, edit(saved, { ...definition, title: "Second" }));
+  expect(await a.outbox()).toMatchObject([{ state: "queued", command: { base: { property: expect.any(String) } } }]);
+}, 60_000);

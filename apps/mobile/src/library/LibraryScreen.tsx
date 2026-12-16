@@ -52,7 +52,7 @@ export function LibraryScreen({ source, open }: { source?: DiscoveryReplica; ope
     <FlatList
       onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}
       style={{ flex: 1, backgroundColor: colors.background[scheme] }}
-      contentContainerStyle={discoveryStyles.content}
+      contentContainerStyle={discoveryStyles.page}
       data={shown}
       keyExtractor={({ id }) => id}
       initialNumToRender={12}

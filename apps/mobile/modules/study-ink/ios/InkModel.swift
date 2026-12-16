@@ -34,6 +34,10 @@ struct InkEdit: Codable {
   /// An omitted ID appends. An existing ID is replaced in-place by zero or more items.
   var replace: String? = nil
   var items: [InkItem]
+  /// Original File annotation from the canvas projection, or the view for undo and redo.
+  var base: InkItem? = nil
+  /// A whole File annotation is restored under a fresh ID only if its old ID is still absent.
+  var restore: String? = nil
 }
 
 struct InkCommit: Codable {
@@ -43,6 +47,24 @@ struct InkCommit: Codable {
   var kind: Kind
   var edits: [InkEdit]
   var scripted = false
+
+  /// A canvas can still be harvesting its old projection during a refresh. Check that original before
+  /// changing the view. Undo and redo already checked the view's items in InkHistory.step.
+  func withFileBases(_ before: [InkItem]) throws -> InkCommit {
+    guard edits.contains(where: { $0.replace != nil && ($0.base != nil || before.first?.anchor != nil) }) else { return self }
+    let shown = Dictionary(uniqueKeysWithValues: before.map { ($0.id, $0) })
+    var commit = self
+    for index in edits.indices {
+      guard let id = edits[index].replace else { continue }
+      guard var original = shown[id], edits[index].base == nil || edits[index].base == original else {
+        throw InkFailure("Ink changed while erasing. Retry on the latest drawing.")
+      }
+      // Keep native bytes in the original for undo, never in the base crossing the bridge.
+      original.anchor?.native = nil
+      commit.edits[index].base = original
+    }
+    return commit
+  }
 }
 
 struct InkUpdate: Codable {
@@ -202,7 +224,7 @@ struct InkHistory {
       func name(_ id: String) -> String { names[id] ?? id }
       func rename(_ item: InkItem) -> InkItem { var item = item; item.id = name(item.id); return item }
       var part = self
-      part.edits = edits.map { InkEdit(replace: $0.replace.map(name), items: $0.items.map(rename)) }
+      part.edits = edits.map { InkEdit(replace: $0.replace.map(name), items: $0.items.map(rename), restore: $0.restore.map(name)) }
       part.present = present.map(rename)
       part.absent = absent.map(name)
       return part
@@ -212,6 +234,7 @@ struct InkHistory {
   struct Entry {
     let commit: String
     var parts: [Part]
+    let file: Bool
     var settled = false
 
     var edits: [InkEdit] { parts.flatMap(\.edits) }
@@ -242,11 +265,32 @@ struct InkHistory {
   /// An undo (`back`) or redo asked for while its commit was being journalled, and the commit it takes back.
   private(set) var deferred: (back: Bool, commit: String)?
 
-  var canUndo: Bool { !undoStack.isEmpty }
-  var canRedo: Bool { !redoStack.isEmpty }
+  // Keep each File source in its stack slot until the journal accepts the step. Skip these
+  // slots for subsequent taps. A refusal simply makes the original slot available again.
+  private struct FileStep {
+    let source: String
+    let commit: String
+    let restores: [String: String]
+  }
+  private var fileSteps = [FileStep]()
+  // A new File edit hides redo immediately, but only a successful edit discards it.
+  private var clearingRedo = Set<String>()
+
+  var canUndo: Bool { top(back: true) != nil }
+  var canRedo: Bool { top(back: false) != nil }
+
+  private func nextIndex(back: Bool) -> Int? {
+    guard back || clearingRedo.isEmpty else { return nil }
+    return (back ? undoStack : redoStack).lastIndex { entry in
+      !fileSteps.contains { $0.source == entry.commit }
+    }
+  }
 
   /// The commit the next undo (`back`) or redo would take back.
-  func top(back: Bool) -> String? { (back ? undoStack.last : redoStack.last)?.commit }
+  func top(back: Bool) -> String? {
+    guard let index = nextIndex(back: back) else { return nil }
+    return (back ? undoStack : redoStack)[index].commit
+  }
 
   /// Records how to take back `commit`, which turned `before` into `after`. An undo or redo commit passes the `groups`
   /// of its step (`Step.apply`); without them its edits are taken back as a whole.
@@ -276,11 +320,23 @@ struct InkHistory {
       }
       parts = merged
     }
-    let entry = Entry(commit: commit.id, parts: parts)
+    let file = (before.first ?? after.first)?.anchor != nil
+    let entry = Entry(commit: commit.id, parts: parts, file: file)
+    if role != .edit, requiresSettlement, file, let source = top(back: role == .undo) {
+      var restores = [String: String]()
+      for edit in commit.edits {
+        if let old = edit.restore { restores[old] = edit.items.first?.id }
+      }
+      fileSteps.append(FileStep(source: source, commit: commit.id, restores: restores))
+    }
     switch role {
     case .edit:
       undoStack.append(entry)
-      redoStack.removeAll()
+      if requiresSettlement && file && !redoStack.isEmpty {
+        clearingRedo.insert(commit.id)
+      } else {
+        redoStack.removeAll()
+      }
       // The history moved on: an undo or redo still waiting would now take back something else.
       deferred = nil
     case .undo: redoStack.append(entry)
@@ -290,15 +346,29 @@ struct InkHistory {
 
   mutating func settle(_ ids: [String]) {
     let settled = Set(ids)
+    let accepted = fileSteps.filter { settled.contains($0.commit) }
+    if !accepted.isEmpty {
+      let consumed = Set(accepted.map(\.source))
+      undoStack.removeAll { consumed.contains($0.commit) }
+      redoStack.removeAll { consumed.contains($0.commit) }
+      fileSteps.removeAll { settled.contains($0.commit) }
+      for step in accepted { rename(step.restores) }
+    }
+    if !clearingRedo.isDisjoint(with: settled) {
+      redoStack.removeAll()
+      clearingRedo.removeAll()
+    }
     for index in undoStack.indices where settled.contains(undoStack[index].commit) { undoStack[index].settled = true }
     for index in redoStack.indices where settled.contains(redoStack[index].commit) { redoStack[index].settled = true }
   }
 
-  /// The engine refused these commits: they never happened, so there is nothing to take back.
+  /// Remove speculative inverses. A refused undo or redo did not consume its source entry.
   mutating func refuse(_ ids: [String]) {
     let refused = Set(ids)
     undoStack.removeAll { refused.contains($0.commit) }
     redoStack.removeAll { refused.contains($0.commit) }
+    clearingRedo.subtract(refused)
+    fileSteps.removeAll { refused.contains($0.commit) }
     if let deferred, refused.contains(deferred.commit) { self.deferred = nil }
   }
 
@@ -321,18 +391,26 @@ struct InkHistory {
   /// The next undo (`back`) or redo step for the items shown now: the parts whose items are as the commit left them.
   /// An item the step brings back under a fresh ID is renamed in the other steps, so they still find it.
   mutating func step(back: Bool, items: [InkItem]) -> Step {
-    guard let entry = back ? undoStack.last : redoStack.last else { return .nothing }
+    guard let index = nextIndex(back: back) else { return .nothing }
+    var entry = (back ? undoStack : redoStack)[index]
     if requiresSettlement && !entry.settled { return .waiting }
-    if back { undoStack.removeLast() } else { redoStack.removeLast() }
+    // A previous undo may already show a fresh ID. Follow it for this request only until
+    // settlement makes the rename permanent. A failed restore leaves older history intact.
+    for step in fileSteps where !step.restores.isEmpty { entry = entry.renamed(step.restores) }
     let shown = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     let valid = entry.parts.filter { $0.holds(shown) }
-    guard !valid.isEmpty else { return .dropped }
-    let restores = valid.reduce(into: [String: String]()) { names, part in names.merge(part.restores) { first, _ in first } }
-    if !restores.isEmpty {
-      undoStack = undoStack.map { $0.renamed(restores) }
-      redoStack = redoStack.map { $0.renamed(restores) }
+    if valid.isEmpty || !requiresSettlement || !entry.file {
+      if back { undoStack.remove(at: index) } else { redoStack.remove(at: index) }
+      guard !valid.isEmpty else { return .dropped }
+      rename(valid.reduce(into: [String: String]()) { names, part in names.merge(part.restores) { first, _ in first } })
     }
     return .apply(valid.flatMap(\.edits), skipped: valid.count < entry.parts.count, groups: valid.map(\.edits.count))
+  }
+
+  private mutating func rename(_ restores: [String: String]) {
+    guard !restores.isEmpty else { return }
+    undoStack = undoStack.map { $0.renamed(restores) }
+    redoStack = redoStack.map { $0.renamed(restores) }
   }
 
   /// Edits that take one edit back, and the removed item they bring back under a fresh ID. An item changed in place (a
@@ -350,7 +428,7 @@ struct InkHistory {
     if let kept = edit.items.first(where: { $0.id == replaced }) ?? edit.items.first {
       return ([InkEdit(replace: kept.id, items: [original])] + edit.items.filter { $0.id != kept.id }.map { InkEdit(replace: $0.id, items: []) }, restores)
     }
-    return ([InkEdit(items: [original])], restores)
+    return ([InkEdit(items: [original], restore: original.anchor == nil ? nil : replaced)], restores)
   }
 
   /// Edits that take `edits` back, newest first.

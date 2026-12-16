@@ -127,7 +127,9 @@ export function spaceAdminClient(request: <T>(path: string, options?: RequestOpt
     },
     async lookup(space: string, email: string, signal: AbortSignal) {
       const result = await json(workspacePath(space) + "/member-lookup?email=" + encodeURIComponent(email), { signal, retryRead: false });
-      return person(record(record(result).user));
+      const user = record(record(result).user);
+      if (typeof user.email !== "string" || user.email.trim().toLowerCase() !== email.trim().toLowerCase()) throw malformed();
+      return person(user);
     },
     async send(attempt: SpaceAttempt, signal: AbortSignal, beforeSend: RequestOptions["beforeSend"]) {
       const [path, method, body] = requestFor(attempt.change);

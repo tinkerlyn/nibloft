@@ -3,6 +3,7 @@ import { FlatList, Modal, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { NativeSheetContent } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
+import { InspectorHeader, InspectorMessage } from "../design/InspectorSection";
 import { colors } from "../design/tokens";
 import { DiscoveryButton, DiscoveryRow, DiscoveryText, LinkNotice, discoveryStyles } from "./DiscoveryViews";
 import { linkPageSize, type DiscoveryReplica } from "./replica";
@@ -12,12 +13,12 @@ export function BacklinksPanel({
   pageId,
   source,
   open,
-  showTitle,
+  inspector,
 }: {
   pageId: string;
   source?: DiscoveryReplica;
   open(id: string, databaseId?: string): void;
-  showTitle?: boolean;
+  inspector?: boolean;
 }) {
   const { t } = useAccountPresentation();
   const [offset, setOffset] = useState(0);
@@ -35,14 +36,15 @@ export function BacklinksPanel({
       initialNumToRender={8}
       ListHeaderComponent={
         <View style={discoveryStyles.group}>
+          {inspector && <InspectorHeader title={t("mobileDiscovery.backlinks")} symbol="link" />}
           <LinkNotice notice={notice} retry={source?.retryLinks} />
-          {showTitle && <DiscoveryText heading>{t("mobileDiscovery.backlinks")}</DiscoveryText>}
           {source && !source.supportsServerLinks() && <DiscoveryText>{t("mobileDiscovery.linksUnavailable")}</DiscoveryText>}
         </View>
       }
-      ListEmptyComponent={!notice ? <DiscoveryText>{t(discoveryEmptyMessage(!!source, result, "mobileDiscovery.noLinks"))}</DiscoveryText> : undefined}
+      ListEmptyComponent={!notice ? <InspectorMessage message={t(discoveryEmptyMessage(!!source, result, "mobileDiscovery.noLinks"))} /> : undefined}
       renderItem={({ item }) => (
         <DiscoveryRow
+          inspector={inspector}
           page={item.page}
           details={[item.excerpt]}
           onPress={() => open(item.page.id, item.page.kind === "row" ? (item.page.parentId ?? undefined) : undefined)}

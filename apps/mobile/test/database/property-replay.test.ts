@@ -290,7 +290,9 @@ it.each(["applied", "conflicted", "refused"] as const)("uses the value visible a
         ? { id: first, outcome, current: observed }
         : { id: first, outcome, reason: "validation" };
   await replica.write(function* (tx) {
-    yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = ?, receipt_visible = 1, receipt = ? WHERE id = ?", [
+    // A server receipt follows a dispatched command. A missing wire instead
+    // represents a locally adopted observation, which requires exact bases.
+    yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = ?, wire_command = command, receipt_visible = 1, receipt = ? WHERE id = ?", [
       outcome === "applied" ? "applied" : "not_sent",
       JSON.stringify(receipt),
       first,

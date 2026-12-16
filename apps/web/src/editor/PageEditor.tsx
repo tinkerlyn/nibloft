@@ -15,10 +15,10 @@ import { Bold, Code, Italic, Link as LinkIcon, List, ListOrdered, MessageSquareP
 import type { GroupSummary, PageDetail, PageSummary, UserDirectoryEntry } from "@nibloft/shared";
 import { markSaved } from "../lib/saved";
 import { useSession } from "../lib/session";
-import { keys, useGroups, useRefreshPages, useUserDirectory } from "../lib/queries";
+import { cachedPageTitle, keys, useGroups, useRefreshPages, useUserDirectory } from "../lib/queries";
 import { baseExtensions } from "./extensions";
 import { createSuggestionExtension } from "./suggestion";
-import { mentionItems, slashItems, type CommandContext } from "./commands";
+import { mentionItems, mentionRowItems, slashItems, type CommandContext } from "./commands";
 import { insertFiles } from "./upload";
 import { usePlugins } from "../plugins/registry";
 import type { ClientPluginInfo } from "@nibloft/shared";
@@ -42,6 +42,7 @@ import type { CommentThread } from "@nibloft/shared";
 import { CommentHighlights, selectionAnchor, setCommentHighlights, threadPosition } from "../comments/highlights";
 import type { DraftAnchor } from "../comments/CommentsPanel";
 import { SkeletonLines } from "../components/Skeleton";
+import { blankDocument } from "../lib/gallery";
 import { registerEditor } from "../lib/editors";
 import { usePane } from "../lib/panes";
 
@@ -87,7 +88,7 @@ interface Peer {
  * The document is also kept in the browser (IndexedDB): the page opens and can be edited offline,
  * and the changes merge with everyone else's when the connection comes back.
  */
-/** `onEmpty` hears whether the page has no content yet (to offer templates). */
+/** Legacy chips follow Tiptap’s isEmpty. Gallery fills require exactly the server’s blank document shape. */
 export function PageEditor({
   page,
   canEdit,
@@ -96,7 +97,7 @@ export function PageEditor({
 }: {
   page: PageDetail;
   canEdit: boolean;
-  onEmpty?: (empty: boolean) => void;
+  onEmpty?: (empty: boolean, blank: boolean) => void;
   comments?: EditorComments;
 }) {
   const [collab, setCollab] = useState<{ doc: Y.Doc; provider: HocuspocusProvider; local: IndexeddbPersistence } | null>(null);
@@ -142,7 +143,7 @@ function CollabEditor({
 }: {
   page: PageDetail;
   canEdit: boolean;
-  onEmpty?: (empty: boolean) => void;
+  onEmpty?: (empty: boolean, blank: boolean) => void;
   comments?: EditorComments;
   doc: Y.Doc;
   provider: HocuspocusProvider;
@@ -233,11 +234,17 @@ function CollabEditor({
     {
       editable: canEdit,
       extensions: [
-        ...baseExtensions({ collaborative: true, plugins, pageId: page.id, navigate: (path) => navigateRef.current(path) }),
+        ...baseExtensions({
+          collaborative: true,
+          plugins,
+          pageLink: { titleFor: (id) => cachedPageTitle(qc, id) },
+          pageId: page.id,
+          navigate: (path) => navigateRef.current(path),
+        }),
         Collaboration.configure({ document: doc }),
         CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
         createSuggestionExtension("slashCommands", "/", slashItems(ctx), t("editor.noCommand")),
-        createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage")),
+        createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
         CommentHighlights.configure({ onOpen: (id) => commentsRef.current?.onOpen(id) }),
         SelectionPanels,
         BlockShortcuts,
@@ -285,7 +292,7 @@ function CollabEditor({
   }, [editor, editable]);
   // Known to the reader: a quote of a file goes where the cursor was in this page, when it is open beside the file.
   const pane = usePane();
-  useEffect(() => (editor ? registerEditor(editor, page.id, pane) : undefined), [editor, page.id, pane]);
+  useEffect(() => (editor ? registerEditor(editor, page.id, pane, provider) : undefined), [editor, page.id, pane, provider]);
 
   // Highlights follow the threads, and wait for the server's copy, where their passages are.
   const threads = comments?.threads;
@@ -327,13 +334,13 @@ function CollabEditor({
   useEffect(() => {
     if (!editor || !onEmpty) return;
     // Only once the server's copy is in: a page still loading looks empty.
-    const report = () => synced && onEmpty(editor.isEmpty);
+    const report = () => onEmpty(synced && editor.isEmpty, synced && connected && !saving && blankDocument(editor.state.doc));
     report();
     editor.on("update", report);
     return () => {
       editor.off("update", report);
     };
-  }, [editor, onEmpty, synced]);
+  }, [editor, onEmpty, synced, connected, saving]);
 
   return (
     <div>

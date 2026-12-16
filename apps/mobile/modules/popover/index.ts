@@ -104,7 +104,7 @@ export const NativeMenuButton = requireNativeView<
     symbol: string;
     label: string;
     color: string;
-    /** A visible title, followed by the symbol, as in a pull-down button. */
+    /** A visible title with a leading symbol or a trailing pull-down chevron. */
     title?: string;
     onMenuAction: (event: { nativeEvent: { id: string } }) => void;
   }

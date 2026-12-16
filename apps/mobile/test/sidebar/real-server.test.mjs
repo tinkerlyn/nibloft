@@ -8,6 +8,9 @@ import { catalogFixture, catalogMember, ok } from "../../../server/test/fixtures
 import { Client, makeApp, setupAdmin } from "../../../server/test/helpers.ts";
 import { bearer, signInDevice } from "../../../server/test/mobile-session-helpers.ts";
 import { buildTree } from "../../../web/src/lib/tree.ts";
+import { SqlitePreferences } from "../../src/account/preferences/queue";
+import { preferenceApi, preferenceCommandId, PreferenceSync } from "../../src/account/preferences/sync";
+import { mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError, apiError } from "../../src/connection/errors";
 import { tIn } from "../../src/reuse/i18n";
 import { hasDocumentBody } from "../../src/reuse/sidebar";
@@ -19,6 +22,7 @@ import { describeNotSent } from "../../src/sidebar/notSent";
 import { projectSidebarTree } from "../../src/sidebar/projection";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
+import { follow, makePane, shownEntry } from "../../src/tabs/model";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 const stop = [];
@@ -75,6 +79,11 @@ async function fixture() {
     return {
       engine,
       storage,
+      preferences: preferenceApi(async (path, options) => ({
+        data: await request(options?.method ?? "GET", path.slice(mobileApiPrefix.length), options?.body),
+        status: 200,
+        notModified: false,
+      })),
       async reopenOffline() {
         online = false;
         await storage.close();
@@ -114,6 +123,193 @@ it("keeps the sidebar offline while a connection probe is in flight", () => {
   expect(states.map((state) => sidebarOffline(state, true))).toEqual([true, true, true, true, false]);
   expect(sidebarOffline("online", false)).toBe(true);
 });
+
+it("keeps a later browser sidebar edit when the iPad clock is ten seconds ahead", async () => {
+  const { owner, open } = await fixture();
+  const device = await open(owner);
+  const nextId = () => preferenceCommandId(Date.now() + 10_000, randomBytes(16));
+  const store = new SqlitePreferences(device.storage, nextId);
+  const sync = new PreferenceSync(store, device.preferences);
+  await sync.run();
+  await store.setSidebar(nextId(), "inbox", false);
+  await sync.run();
+  expect(ok(await owner.get("/api/auth/me")).user.sidebarHidden).toEqual(["inbox"]);
+
+  ok(await owner.put("/api/auth/me/sidebar", { hidden: ["graph"] }));
+  await sync.run();
+  expect((await store.snapshot()).values.sidebarHidden).toEqual(["graph"]);
+  await store.setSidebar(nextId(), "trash", false);
+  await sync.run();
+  expect(ok(await owner.get("/api/auth/me")).user.sidebarHidden).toEqual(["graph", "trash"]);
+  expect(await store.snapshot()).toMatchObject({ pending: 0, values: { sidebarHidden: ["graph", "trash"] } });
+}, 30_000);
+
+it("replays the dependent Inbox tap over a browser Trash change after an offline restart and conflict", async () => {
+  const { owner, open } = await fixture();
+  const device = await open(owner);
+  const nextId = () => preferenceCommandId(Date.now(), randomBytes(16));
+  const store = new SqlitePreferences(device.storage, nextId);
+  const sync = new PreferenceSync(store, device.preferences);
+  await sync.run();
+  device.disconnect();
+  await store.setSidebar(nextId(), "inbox", false);
+  await store.setSidebar(nextId(), "inbox", true);
+  await expect(sync.run()).rejects.toMatchObject({ code: "offline" });
+  const { storage } = await device.reopenOffline();
+  const restored = new SqlitePreferences(storage, nextId);
+  expect(await restored.snapshot()).toMatchObject({ pending: 2, values: { sidebarHidden: [] } });
+  ok(await owner.put("/api/auth/me/sidebar", { hidden: ["trash"] }));
+  device.reconnect();
+  await new PreferenceSync(restored, device.preferences).run();
+  expect(ok(await owner.get("/api/auth/me")).user.sidebarHidden).toEqual(["trash"]);
+  expect(await restored.snapshot()).toMatchObject({ pending: 0, notices: { sidebarHidden: "conflict" }, values: { sidebarHidden: ["trash"] } });
+}, 30_000);
+
+it("discards a delayed preference read from a second window even when its revision clock is higher", async () => {
+  const { owner, open } = await fixture();
+  const device = await open(owner);
+  const nextId = () => preferenceCommandId(Date.now() + 10_000, randomBytes(16));
+  const first = new SqlitePreferences(device.storage, nextId);
+  const second = new SqlitePreferences(device.storage, nextId);
+  const sync = new PreferenceSync(first, device.preferences);
+  await sync.run();
+  await first.setSidebar(nextId(), "inbox", false);
+  await sync.run();
+
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const delayed = new PreferenceSync(second, {
+    ...device.preferences,
+    async read() {
+      const observed = await device.preferences.read();
+      started.resolve();
+      await release.promise;
+      return observed;
+    },
+  }).run();
+  await started.promise;
+  try {
+    ok(await owner.put("/api/auth/me/sidebar", { hidden: ["graph"] }));
+    await sync.run();
+  } finally {
+    release.resolve();
+    await delayed;
+  }
+  expect((await second.snapshot()).values.sidebarHidden).toEqual(["graph"]);
+  await second.setSidebar(nextId(), "trash", false);
+  expect((await first.snapshot()).values.sidebarHidden).toEqual(["graph", "trash"]);
+}, 30_000);
+
+it("checks a conflict against the live list when the browser edits again between read and replay", async () => {
+  const { owner, open } = await fixture();
+  const device = await open(owner);
+  const nextId = () => preferenceCommandId(Date.now(), randomBytes(16));
+  const store = new SqlitePreferences(device.storage, nextId);
+  await new PreferenceSync(store, device.preferences).run();
+  await store.setSidebar(nextId(), "inbox", false);
+  await store.setSidebar(nextId(), "inbox", true);
+  ok(await owner.put("/api/auth/me/sidebar", { hidden: ["graph"] }));
+  let first = true;
+  const sync = new PreferenceSync(store, {
+    ...device.preferences,
+    async sendBatch(batch) {
+      if (first) {
+        first = false;
+        ok(await owner.put("/api/auth/me/sidebar", { hidden: ["graph", "trash"] }));
+      }
+      return device.preferences.sendBatch(batch);
+    },
+  });
+  await sync.run();
+  expect(ok(await owner.get("/api/auth/me")).user.sidebarHidden).toEqual(["graph", "trash"]);
+  expect(await store.snapshot()).toMatchObject({ pending: 0, values: { sidebarHidden: ["graph", "trash"] } });
+}, 30_000);
+
+it("retries the exact signed Inbox command but keeps a later web edit when its old receipt returns", async () => {
+  const { owner, open } = await fixture();
+  const device = await open(owner);
+  const nextId = () => preferenceCommandId(Date.now() + 10_000, randomBytes(16));
+  const store = new SqlitePreferences(device.storage, nextId);
+  await new PreferenceSync(store, device.preferences).run();
+  await store.setSidebar(nextId(), "inbox", false);
+  const posted = [];
+  const api = {
+    ...device.preferences,
+    async sendBatch(batch) {
+      posted.push(batch.map(({ command }) => command));
+      const result = await device.preferences.sendBatch(batch);
+      if (posted.length === 1) throw new ConnectionError("timeout", { delivery: "unknown" });
+      return result;
+    },
+  };
+  await expect(new PreferenceSync(store, api).run()).rejects.toMatchObject({ code: "timeout" });
+  const { storage } = await device.reopenOffline();
+  const restored = new SqlitePreferences(storage, nextId);
+  await restored.setSidebar(nextId(), "trash", false);
+  ok(await owner.put("/api/auth/me/sidebar", { hidden: ["graph"] }));
+  device.reconnect();
+  await new PreferenceSync(restored, api).run();
+  expect(posted).toHaveLength(3);
+  expect(posted[1]).toEqual(posted[0]);
+  expect(posted[2][0].payload.sidebarHidden).toEqual(["graph", "trash"]);
+  expect(ok(await owner.get("/api/auth/me")).user.sidebarHidden).toEqual(["graph", "trash"]);
+  expect(await restored.snapshot()).toMatchObject({ pending: 0, values: { sidebarHidden: ["graph", "trash"] } });
+}, 30_000);
+
+it("reopens the original account Inbox after showing it offline, even with a stale hidden catalog", async () => {
+  const { owner, open } = await fixture();
+  const { pageId } = ok(await owner.get("/api/inbox"));
+  const accountSpace = ok(await owner.get("/api/account-space")).id;
+  const hidden = ["graph", "trash", "newSpace", "plugin:timer"];
+  ok(await owner.put("/api/auth/me/sidebar", { hidden }));
+  const { user } = ok(await owner.get("/api/auth/me"));
+  const device = await open(owner);
+  const nextId = () => preferenceCommandId(Date.now(), randomBytes(16));
+  const store = new SqlitePreferences(device.storage, nextId);
+  // The catalog can arrive before the first signed account read.
+  expect((await store.snapshot()).values.sidebarHidden).toEqual(hidden);
+  const sync = new PreferenceSync(store, device.preferences);
+  await store.setSidebar(nextId(), "inbox", false);
+  expect((await store.snapshot()).values.sidebarHidden).toEqual([...hidden, "inbox"]);
+  await sync.run();
+  expect(await device.engine.sync()).toEqual({ phase: "idle" });
+  const tree = await device.engine.readPageTree();
+  expect(tree.sidebar.hidden).toEqual([...hidden, "inbox"]);
+  expect(buildSidebar(options(tree, user)).rows.some((row) => row.id === "inbox")).toBe(false);
+
+  device.disconnect();
+  await store.moveShortcut({ id: "capture", target: "home", before: true, visible: ["home", "tasks", "reminders", "library", "search", "capture"] });
+  await store.setSidebar(nextId(), "inbox", true);
+  await store.setSidebar(nextId(), "plugin:timer", true);
+  await store.setSidebar(nextId(), "plugin:timer", false);
+  await expect(sync.run()).rejects.toMatchObject({ code: "offline" });
+  const { engine, storage } = await device.reopenOffline();
+  const restored = new SqlitePreferences(storage, nextId);
+  async function checkInbox() {
+    const catalog = await engine.readPageTree();
+    const preferences = await restored.snapshot();
+    expect(preferences.values.sidebarHidden).toEqual(hidden);
+    expect(preferences.hasInbox).toBe(true);
+    const input = { ...options(catalog, user), hidden: preferences.values.sidebarHidden, timer: true, shortcutOrder: preferences.shortcutOrder };
+    const rows = buildSidebar(input).rows;
+    expect(rows.slice(0, 3).map(({ id }) => id)).toEqual(["capture", "inbox", "home"]);
+    expect(rows.find(({ id }) => id === "profile").actions.map(({ id }) => id)).toContain("newSpace");
+    expect(rows.some(({ id }) => ["timer", "graph", "trash"].includes(id))).toBe(false);
+    expect(buildSidebar({ ...input, guest: true }).rows.some(({ id }) => id === "inbox")).toBe(false);
+    const { target } = rows.find(({ id }) => id === "inbox");
+    const opened = shownEntry(follow(makePane(), target)).target;
+    expect(opened).toEqual({ type: "page", id: pageId });
+    expect(indexCatalog(catalog).pages.get(opened.id)).toMatchObject({ workspaceId: accountSpace });
+  }
+  await checkInbox();
+  device.reconnect();
+  await new PreferenceSync(restored, device.preferences).run();
+  expect(await restored.pending()).toEqual([]);
+  expect(ok(await owner.get("/api/auth/me")).user.sidebarHidden).toEqual(hidden);
+  await checkInbox();
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  await checkInbox();
+}, 30_000);
 
 it("invalidates sidebar rows for edits and recovery but skips checks and unchanged pulls", async () => {
   const { owner, open } = await fixture();
@@ -313,7 +509,9 @@ it("matches the browser's visible row order and offers native sharing to each re
     }
     const shared = buildTree(ok(await browser.get("/api/pages/shared")).pages);
     const favorites = ok(await browser.get("/api/favorites")).pages;
-    const { engine } = await open(browser);
+    const { engine, storage } = await open(browser);
+    const preferences = new SqlitePreferences(storage, () => preferenceCommandId(Date.now(), randomBytes(16)));
+    expect((await preferences.snapshot()).catalogGuest).toBe(user.role === "guest");
     const replica = await engine.readPageTree();
     const hidden = new Set(user.sidebarHidden);
     const expanded = new Set([...indexCatalog(replica).pages.keys()].map((id) => "page:" + id));

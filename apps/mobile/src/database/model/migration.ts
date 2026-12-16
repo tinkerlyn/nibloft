@@ -43,3 +43,15 @@ export const databaseViewingMigration: Migration = {
   id: 501,
   statements: ["ALTER TABLE database_selections ADD COLUMN viewed_order INTEGER NOT NULL DEFAULT 0"],
 };
+
+export const rowPropertiesMigration: Migration = {
+  owner: "D02",
+  id: 502,
+  statements: [
+    `CREATE TABLE database_row_properties (
+      workspace_id TEXT NOT NULL, database_id TEXT NOT NULL,
+      view TEXT NOT NULL CHECK (view IN ('all', 'filled', 'hidden')),
+      PRIMARY KEY (database_id, workspace_id)
+    ) STRICT, WITHOUT ROWID`,
+  ],
+};

@@ -306,6 +306,48 @@ describe("namespaces", () => {
 });
 
 describe("migrations", () => {
+  test.each([204, 1002])("preserves the offline cache and UI preferences when upgrading through 305 from %i", async (last) => {
+    const { files } = await fixture();
+    const prefix = replicaMigrations.slice(0, replicaMigrations.findIndex(({ id }) => id === last) + 1);
+    const old = await new ReplicaManager(nodeSql, files, prefix).open(identity);
+    try {
+      await old.write(function* (tx) {
+        yield* tx.run({ table: "download_settings" }, "UPDATE download_settings SET automatic = 1, wifi = 0, budget = 123456");
+        yield* tx.run(
+          { table: "download_pages" },
+          "INSERT INTO download_pages(page_id, kind, generation, version, body, bytes) VALUES ('home', 'document', 'g', '1', x'0000', 2)",
+        );
+        if (last === 1002) {
+          yield* tx.run({ table: "database_row_properties" }, "INSERT INTO database_row_properties VALUES ('w', 'db', 'filled')");
+          yield* tx.run({ table: "account_preferences" }, "UPDATE account_preferences SET shortcut_order = ?", ['["inbox","home"]']);
+        }
+      });
+    } finally {
+      await old.close();
+    }
+    const current = await new ReplicaManager(nodeSql, files).open(identity);
+    try {
+      expect(await current.read("SELECT id FROM replica_migrations WHERE id IN (502, 1002, 302, 303, 304, 305) ORDER BY version")).toEqual([
+        { id: 502 },
+        { id: 1002 },
+        { id: 302 },
+        { id: 303 },
+        { id: 304 },
+        { id: 305 },
+      ]);
+      expect(await current.read("SELECT shortcut_order FROM account_preferences")).toEqual([{ shortcut_order: last === 1002 ? '["inbox","home"]' : "[]" }]);
+      expect(await current.read("SELECT view FROM database_row_properties")).toEqual(last === 1002 ? [{ view: "filled" }] : []);
+      expect(await current.read("SELECT cached, completed_at, copy_pending, hex(body) AS body FROM download_pages WHERE page_id = 'home'")).toEqual([
+        { cached: 1, completed_at: null, copy_pending: 0, body: "0000" },
+      ]);
+      const [settings] = await current.read("SELECT * FROM download_settings");
+      expect(settings).toMatchObject({ wifi: 0, budget: 123456 });
+      expect(settings).not.toHaveProperty("automatic");
+    } finally {
+      await current.close();
+    }
+  });
+
   test("a whitespace-only edit of a shipped migration makes every existing replica unopenable", async () => {
     const { files } = await fixture();
     await (await new ReplicaManager(nodeSql, files).open(identity)).close();
@@ -373,6 +415,15 @@ describe("migrations", () => {
       { id: 1400, owner: "Annotations", checksum: "c4da323a7fe9f8e3c22e13969b356c9e17b5b59f910b893c8a1f0d1fa3a79c1a" },
       { id: 203, owner: "R03", checksum: "6a05105ed3035fae7d65534f37bb278fae04b9ec88838f4c25883750fb3ae2f8" },
       { id: 204, owner: "R03", checksum: "5d620ca10d7cf90efcd6134d4e51980e3ddc81a84cc82629f03357c92440aa0d" },
+      { id: 502, owner: "D02", checksum: "bba23cf137ae44dc3829491516a4ab9db948fc189e0be7e4295b0ae2e7ef6aee" },
+      { id: 1002, owner: "A03", checksum: "2a40709783718ab39b00dc7a5b30bf96455a542ac19dbf1a5b37631afc258387" },
+      { id: 302, owner: "R04", checksum: "e0fa2eaf972699648c002a4310daf6b906407b8a54a5562172cd72c674e09124" },
+      { id: 303, owner: "R04", checksum: "2ef6684b9cacfedfcf690088fa8b7138422c20e175b85579ef09369eaa9dbf3b" },
+      { id: 304, owner: "R04", checksum: "6064051eb86e7d216a07f02cad7cdbec5dc53e825739926a9c0e32087dae32b8" },
+      { id: 305, owner: "R04", checksum: "e82dc03a4b829e50ab290a9ee0f594e627ce936e9c1dedb08b94d41e424ef4b0" },
+      { id: 3, owner: "R01", checksum: "f16d955e677ce170d540486acc017ac6f6e919e2cfbe58fb16711bac02ceef42" },
+      { id: 701, owner: "Surface", checksum: "2468e6baf8eed33f607033791cc5005fcf1fbd66e4099988baeb61e0d7a17c79" },
+      { id: 702, owner: "Surface", checksum: "a3091f789ad66eb0476ab28aa19b1703fbec4db21315495ec568e2cd5b25b6a2" },
     ]);
   });
 
@@ -926,7 +977,7 @@ describe("checkpoint policy", () => {
       ...replicaMigrations,
       {
         owner: "R04" as const,
-        id: 302,
+        id: 306,
         statements: ["CREATE TABLE wal_probe(id INTEGER PRIMARY KEY, bytes BLOB)"],
       },
     ];

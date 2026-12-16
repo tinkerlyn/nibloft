@@ -1,13 +1,15 @@
 import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
-import { useAccountPresentation } from "../../account/preferences/AccountProvider";
+import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { useAccountPreferences, useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
-import { useDownloadQueue, useDownloadView, usePageReadiness } from "../../downloads/context";
+import { ReaderActions, usePageReader } from "../../downloads/ReaderActions";
+import { reasons } from "../../downloads/messages";
 import { usePluginCatalog } from "../../plugins/usePluginCatalog";
 import { ShellContext } from "../../shell/context";
 import { blockGap, DocumentBlock } from "./blocks";
 import { loadDocument, type LoadedDocument } from "./load";
-import { imageAttachments, type ReadBlock } from "./model";
+import type { ReadBlock } from "./model";
+import { useCardPreviews, usePageImages } from "./usePageImages";
 import { ReaderContext, typeStyle, type Reader } from "./Prose";
 import { readerState } from "./state";
 
@@ -17,54 +19,37 @@ export const NEXT_BATCH = 80;
 
 type Props = { pageId: string; pages: Reader["pages"]; otherwise: ReactNode };
 
-/**
- * The body of a Document page, read-only, from this iPad's downloaded copy.
- *
- * Opening the page records a visit, which asks the download queue for the body (and its images) when automatic
- * downloads are on. While the first copy downloads the reader shows progress; with no copy it shows `otherwise`, the
- * shell's "not downloaded" or "not available" message.
- */
+/** Local reads on mount. Only an explicit Load or pin requests a missing copy. */
 export function DocumentReader({ pageId, pages, otherwise }: Props) {
-  const queue = useDownloadQueue();
-  const view = useDownloadView(queue);
-  const readiness = usePageReadiness(pageId);
+  const access = usePageReader(pageId);
+  const { queue, readiness } = access;
   const presentation = useAccountPresentation();
   const plugins = usePluginCatalog();
   const shell = useContext(ShellContext);
   const [loaded, setLoaded] = useState<{ pageId: string; queue: typeof queue; document: LoadedDocument | null }>();
-  const [images, setImages] = useState<{ pageId: string; paths: ReadonlyMap<string, string | null> }>();
-
-  useEffect(() => {
-    void queue?.recordOpen(pageId).catch(() => undefined);
-  }, [queue, pageId]);
+  const issuer = useAccountPreferences().account?.identity.issuer;
 
   // Read again when the download's state changes: a first copy, a newer version, or access lost.
   useEffect(() => {
     let current = true;
     if (!queue) return;
-    void loadDocument(queue, pageId)
+    void loadDocument(queue, pageId, issuer)
       .catch(() => null)
       .then((document) => {
-        if (current) setLoaded((previous) => (previous?.document === document && previous.pageId === pageId ? previous : { pageId, queue, document }));
+        if (current)
+          setLoaded((previous) =>
+            previous?.document === document && previous.pageId === pageId && previous.queue === queue ? previous : { pageId, queue, document },
+          );
       });
     return () => {
       current = false;
     };
-  }, [queue, pageId, readiness]);
+  }, [queue, pageId, readiness, issuer]);
 
   const document = loaded?.queue === queue && loaded?.pageId === pageId ? loaded.document : undefined;
-  const attachments = useMemo(() => (document ? [...imageAttachments(document.blocks)] : []), [document]);
-  useEffect(() => {
-    let current = true;
-    if (!queue || !attachments.length) return;
-    void Promise.all(attachments.map(async (id) => [id, await queue.readAsset(pageId, id).catch(() => null)] as const)).then((entries) => {
-      if (current) setImages({ pageId, paths: new Map(entries) });
-    });
-    return () => {
-      current = false;
-    };
-  }, [queue, pageId, attachments, readiness]);
+  const images = usePageImages(queue, pageId, readiness, document?.blocks);
 
+  const previews = useCardPreviews(queue, pageId, document?.version);
   const reader = useMemo<Reader>(
     () => ({
       scheme: presentation.scheme,
@@ -74,17 +59,23 @@ export function DocumentReader({ pageId, pages, otherwise }: Props) {
       pageId,
       pages,
       openPage: shell ? (id: string) => shell.open({ type: "page", id }) : undefined,
-      images: images?.pageId === pageId ? images.paths : new Map(),
+      images,
+      previews,
       plugins,
     }),
-    [presentation, pageId, pages, shell, images, plugins],
+    [presentation, pageId, pages, shell, images, previews, plugins],
   );
 
-  const state = readerState({ queue: !!queue, document, readiness, automatic: view.settings.automatic });
+  const state = readerState({ queue: !!queue, document, readiness });
   const { scheme, t } = presentation;
   if (state === "blocks") {
     return (
       <ReaderContext.Provider value={reader}>
+        {readiness.status === "incomplete" && (
+          <Text dynamicTypeRamp="subheadline" style={[typeStyle(typography.stateMessage), { color: colors.labelSecondary[scheme] }]}>
+            {t(reasons[readiness.reason])}
+          </Text>
+        )}
         <DocumentBody key={document!.version} blocks={document!.blocks} />
       </ReaderContext.Provider>
     );
@@ -101,20 +92,7 @@ export function DocumentReader({ pageId, pages, otherwise }: Props) {
       </View>
     );
   }
-  if (state === "keep-offline") {
-    return (
-      <View style={styles.offline}>
-        <Text dynamicTypeRamp="subheadline" style={[typeStyle(typography.stateMessage), { color: colors.labelSecondary[scheme] }]}>
-          {t("documentReader.notDownloaded")}
-        </Text>
-        <Pressable accessibilityRole="button" onPress={() => void queue?.pin({ kind: "page", id: pageId }, true).catch(() => undefined)} style={styles.keep}>
-          <Text dynamicTypeRamp="headline" style={[typeStyle(typography.button), { color: colors.tint[scheme] }]}>
-            {t("documentReader.keepOffline")}
-          </Text>
-        </Pressable>
-      </View>
-    );
-  }
+  if (state === "load") return <ReaderActions reader={access} />;
   return state === "pending" ? null : <>{otherwise}</>;
 }
 
@@ -148,6 +126,4 @@ function DocumentBody({ blocks }: { blocks: readonly ReadBlock[] }) {
 const styles = StyleSheet.create({
   body: { paddingBottom: space[16] },
   status: { flexDirection: "row", alignItems: "center", gap: space[2], minHeight: hitTarget.min },
-  offline: { gap: space[2], alignItems: "flex-start" },
-  keep: { minHeight: hitTarget.min, justifyContent: "center" },
 });

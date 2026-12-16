@@ -21,7 +21,9 @@ export interface WriteTransaction extends ReadTransaction {
 
 interface StorageTransaction extends WriteTransaction {
   runInternal(change: Change, sql: string, args?: readonly Binding[]): Task<WriteResult>;
+  invalidate(change: Change): void;
   hasDataChanges: boolean;
+  commitGuards?: (() => void)[];
 }
 
 const writers = new WeakMap<WriteTransaction, StorageTransaction>();
@@ -30,6 +32,11 @@ export function storageTransaction(tx: WriteTransaction): StorageTransaction {
   const internal = writers.get(tx);
   if (!internal) throw new TypeError("Expected an active replica write transaction.");
   return internal;
+}
+
+/** For cleanup racing synchronous, non-SQLite writes. Throw to roll back. */
+export function guardCommit(tx: WriteTransaction, check: () => undefined) {
+  (storageTransaction(tx).commitGuards ??= []).push(check);
 }
 
 export function checkReadStatement(sql: string) {
@@ -72,6 +79,7 @@ export function transactionContext(db: SqlConnection, changed: (change: Change) 
   if (!writer) return read;
   const internal: StorageTransaction = {
     ...read,
+    invalidate: changed,
     hasDataChanges: false,
     *run(change, sql, args) {
       const target = featureTarget(sql);

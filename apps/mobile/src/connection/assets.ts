@@ -25,13 +25,11 @@ export type AssetOperation =
   | { kind: "multipart"; upload: AccountMultipart }
   | { kind: "filePage"; upload: StagedUpload; fields: Record<string, string> }
   | { kind: "cover"; upload: CoverUpload }
-  | { kind: "import"; upload: StagedImport }
-  | { kind: "backup"; archiveId: string };
+  | { kind: "import"; upload: StagedImport };
 export type AssetRequest = WireRequest & { asset: AssetOperation };
 export type AssetResponse = WireResponse & { asset?: AssetChunk };
 export type AssetTransport = (request: AssetRequest) => Promise<AssetResponse>;
 export const coverUploadTimeoutMs = (size: number) => Math.min(900_000, 60_000 + Math.ceil(size / (64 * 1024)) * 1000);
-export const backupTotalTimeoutMs = 2 * 60 * 60 * 1000;
 
 function decodedSize(base64: string) {
   return (base64.length / 4) * 3 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0);
@@ -42,7 +40,7 @@ export async function exchangeAsset(transport: AssetTransport, request: AssetReq
   if (
     !Number.isFinite(request.timeoutMs) ||
     request.timeoutMs < 1 ||
-    request.timeoutMs > (request.asset.kind === "backup" ? backupTotalTimeoutMs : request.asset.kind === "filePage" || request.asset.kind === "import" || request.asset.kind === "cover" ? 900_000 : 120_000)
+    request.timeoutMs > (request.asset.kind === "filePage" || request.asset.kind === "import" || request.asset.kind === "cover" ? 900_000 : 120_000)
   )
     throw new ConnectionError("invalid_request");
   if (request.asset.kind === "multipart" && decodedSize(request.asset.upload.file.base64) > accountAssetLimit) {

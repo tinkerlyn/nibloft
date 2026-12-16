@@ -30,29 +30,23 @@ export function DatabaseBlockView({ node, extension, editor, updateAttributes }:
     // Only the page's editors change how the block is shown.
     menu: editor.isEditable ? <BlockMenu look={look} onChange={(patch) => updateAttributes(patch)} /> : null,
   };
-  if (node.attrs.linked)
-    return (
-      <NodeViewWrapper className="database-block" contentEditable={false} data-drag-handle="" data-linked-view="">
-        {!pageId && !token ? (
+  return (
+    <NodeViewWrapper className="database-block" contentEditable={false} data-drag-handle="" data-linked-view={node.attrs.linked ? "" : undefined}>
+      {/* Let cards, calendar entries and table rows/columns start their native drags before
+          Tiptap's wrapper can replace the drag image and select the whole block. */}
+      <div onDragStart={(event) => event.stopPropagation()}>
+        {node.attrs.linked && !pageId && !token ? (
           <LinkedViewSetup editable={editor.isEditable} onPick={(id) => updateAttributes({ pageId: id })} />
         ) : !pageId ? (
           <div className="rounded border border-dashed border-neutral-300 px-3 py-2 text-sm text-neutral-500 dark:border-neutral-700">🔒 {t("database.private")}</div>
         ) : token ? (
           <PublicDatabase id={pageId} token={token} owner={owner} chrome={chrome} head={head} />
-        ) : (
+        ) : node.attrs.linked ? (
           <LinkedDatabase id={pageId} owner={owner} chrome={chrome} head={head} />
+        ) : (
+          <LiveDatabase id={pageId} chrome={chrome} head={head} />
         )}
-      </NodeViewWrapper>
-    );
-  return (
-    <NodeViewWrapper className="database-block" contentEditable={false} data-drag-handle="">
-      {!pageId ? (
-        <div className="rounded border border-dashed border-neutral-300 px-3 py-2 text-sm text-neutral-500 dark:border-neutral-700">🔒 {t("database.private")}</div>
-      ) : token ? (
-        <PublicDatabase id={pageId} token={token} chrome={chrome} head={head} />
-      ) : (
-        <LiveDatabase id={pageId} chrome={chrome} head={head} />
-      )}
+      </div>
     </NodeViewWrapper>
   );
 }

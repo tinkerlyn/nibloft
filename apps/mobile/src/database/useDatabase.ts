@@ -4,10 +4,10 @@ import { openAccountDatabaseModel } from "../sync/native";
 import type { DatabaseModel, DatabaseSelection, ViewOptions, ViewWindow } from "./model";
 import { emptyWindow, Viewport } from "./table/window";
 
-export function useDatabase(identity: AccountIdentity, selection: DatabaseSelection, online: boolean) {
-  const [model, setModel] = useState<DatabaseModel>();
-  const [failed, setFailed] = useState(false);
-  const [refreshing, setRefreshing] = useState(online);
+/** Register local interest only. The account loop owns effective pin and receipt refreshes. */
+export function useDatabase(identity: AccountIdentity, selection: DatabaseSelection) {
+  const key = useMemo(() => ({ identity, selection }), [identity, selection]);
+  const [opened, setOpened] = useState<{ key: object; model?: DatabaseModel; failed?: boolean }>();
   useEffect(() => {
     let current = true;
     let release: (() => void) | undefined;
@@ -16,53 +16,26 @@ export function useDatabase(identity: AccountIdentity, selection: DatabaseSelect
         if (!current) return;
         release = await model.retainForViewing(selection);
         if (!current) release();
-        if (current) {
-          setFailed(false);
-          setModel(model);
-        }
+        else setOpened({ key, model });
       })
       .catch(() => {
-        if (current) {
-          setFailed(true);
-          setRefreshing(false);
-        }
+        if (current) setOpened({ key, failed: true });
       });
     return () => {
       current = false;
       release?.();
     };
-  }, [identity, selection]);
-
-  useEffect(() => {
-    if (!online || !model) return;
-    let current = true;
-    void model.refreshForViewing(selection).then(
-      () => {
-        if (current) {
-          setFailed(false);
-          setRefreshing(false);
-        }
-      },
-      () => {
-        if (current) {
-          setFailed(true);
-          setRefreshing(false);
-        }
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [model, online, selection]);
-
-  return { model, failed, refreshing: online && refreshing };
+  }, [identity, selection, key]);
+  const active = opened?.key === key ? opened : undefined;
+  return { model: active?.model, failed: !!active?.failed };
 }
 
 const emptySubscribe = () => () => undefined;
 const emptySnapshot = () => emptyWindow;
 
 export function useViewport(model: DatabaseModel | undefined, selection: DatabaseSelection, options: ViewOptions) {
-  const [viewport, setViewport] = useState<Viewport>();
+  const [opened, setOpened] = useState<{ model: DatabaseModel; selection: DatabaseSelection; viewport: Viewport }>();
+  const viewport = opened && opened.model === model && opened.selection === selection ? opened.viewport : undefined;
   const current = useRef<{ model: DatabaseModel; selection: DatabaseSelection; viewport: Viewport } | undefined>(undefined);
   const viewRef = useRef<ReturnType<DatabaseModel["openView"]> | undefined>(undefined);
   const { viewId, weekStartsOn, folded } = options;
@@ -77,7 +50,7 @@ export function useViewport(model: DatabaseModel | undefined, selection: Databas
       previous?.viewport.close();
       const next = new Viewport(view);
       current.current = { model, selection, viewport: next };
-      setViewport(next);
+      setOpened(current.current);
     }
     return () => {
       view.close();
@@ -103,7 +76,10 @@ export function useDatabaseRow(model: DatabaseModel | undefined, selection: Data
   const key = useMemo(() => ({ model, selection, rowId, weekStartsOn }), [model, selection, rowId, weekStartsOn]);
   useEffect(() => {
     if (!model) return;
-    const view = model.openView(selection, { weekStartsOn });
+    // A cached source can supply full editing and optimistic creates. Observing
+    // it must never register a missing parent for a row-only visit.
+    const release = selection.rowId ? undefined : model.protectViewing(selection);
+    const view = model.openView(selection, { weekStartsOn, rowPageId: rowId });
     let current = true;
     let revision = 0;
     function load() {
@@ -119,13 +95,14 @@ export function useDatabaseRow(model: DatabaseModel | undefined, selection: Data
     }
     const stop = view.subscribe((change) => {
       if (change.unavailable) setValue(undefined);
-      if (!change.rows || change.rows.includes(rowId)) load();
+      if (!change.rows?.length || change.rows.includes(rowId)) load();
     });
     load();
     return () => {
       current = false;
       stop();
       view.close();
+      release?.();
     };
   }, [key, model, selection, rowId, weekStartsOn]);
   return value?.key === key ? value : undefined;

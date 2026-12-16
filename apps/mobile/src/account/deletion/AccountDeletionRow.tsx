@@ -5,6 +5,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { ConnectionError } from "../../connection/errors";
 import { connection } from "../../connection/runtime";
 import { accountKey, type AccountIdentity, type ServerProfile } from "../../connection/types";
+import { SettingsRow, SettingsSection } from "../../design/SettingsList";
 import { colors, layout, space } from "../../design/tokens";
 import { deletionWorkCounts, exportDeletionWork, getRecoverySnapshot, subscribeDeletionWork, subscribeRecovery } from "../../sync/native";
 import { useAccountPreferences, useAccountPresentation } from "../preferences/AccountProvider";
@@ -25,7 +26,7 @@ function unexportedKey(counts: Counts) {
 }
 
 export function AccountDeletionRow() {
-  const { t } = useAccountPresentation();
+  const { t, scheme } = useAccountPresentation();
   const { account, profile } = useAccountPreferences();
   const go = useLinkTo();
   const path = useSyncExternalStore(subscribeDeletionNetwork, getDeletionNetwork);
@@ -60,20 +61,20 @@ export function AccountDeletionRow() {
   return (
     <>
       {account && profile && (
-        <View style={styles.row}>
-          <SettingsButton
+        <SettingsSection
+          scheme={scheme}
+          footer={account.deletionIntent ? t(account.deletionIntent === "confirmed" ? "mobileDeletion.removing" : "mobileDeletion.pending") : reason}
+        >
+          <SettingsRow
+            scheme={scheme}
+            chevron={false}
             destructive
             accessibilityHint={t("mobileDeletion.reviewHint")}
             label={t("mobileDeletion.title")}
             disabled={!!reason && !account.deletionIntent}
             onPress={() => setTarget({ identity: account.identity, profile: profile.profile })}
           />
-          {account.deletionIntent ? (
-            <SettingsText kind="detail">{t(account.deletionIntent === "confirmed" ? "mobileDeletion.removing" : "mobileDeletion.pending")}</SettingsText>
-          ) : reason ? (
-            <SettingsText kind="detail">{reason}</SettingsText>
-          ) : null}
-        </View>
+        </SettingsSection>
       )}
       {target && (
         <DeletionSheet

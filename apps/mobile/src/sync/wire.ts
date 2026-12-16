@@ -1,3 +1,5 @@
+import { lostSidebarMembership } from "../account/profile/current";
+import { supportsGallery } from "../gallery/creation";
 import { coverPreparation } from "../page-actions/covers";
 import { mobileLibraryLinksPageSchema } from "../reuse/discovery";
 import { viewRevisionQuery } from "../database/view-config/command";
@@ -36,13 +38,30 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
   const operations = () =>
     connection.getSnapshot().profiles.find(({ profile }) => profile.issuer === identity.issuer && profile.instanceId === identity.instanceId)?.profile
       .descriptor.operations;
+  // A failed probe leaves the old profile cached. Distrust only that
+  // descriptor until a successful discovery (including a 304) replaces it.
+  let unverified: ReturnType<typeof operations>;
+  const supportsExactCellBases = () => {
+    const current = operations();
+    return current !== unverified && current?.commands?.exactCellBases === true;
+  };
 
   async function commands(
     input: { incarnation: string; commands: MobileDeviceCommand[] },
     session?: string,
     guard?: Pick<RequestOptions, "signal" | "beforeSend">,
   ) {
-    return mobileCommandResultsSchema.parse(await request(pinned(session), "/commands", { ...guard, method: "POST", body: input }));
+    // Discovery may refresh while the connection waits for credentials.
+    const exact = input.commands.some((command) => command.type === "row.setCells" && command.payload.exactBases);
+    const beforeSend = () => {
+      if (exact && !supportsExactCellBases()) throw new ConnectionError("update_server", { delivery: "unsent" });
+      return guard?.beforeSend?.();
+    };
+    const result = await request(pinned(session), "/commands", { ...guard, method: "POST", body: input, beforeSend });
+    if (input.commands[0]?.type !== "gallery.create") return mobileCommandResultsSchema.parse(result);
+    const parsed = mobileCommandResultsSchema.safeParse(result);
+    if (!parsed.success) throw new ConnectionError("malformed");
+    return parsed.data;
   }
 
   return {
@@ -74,6 +93,20 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     async viewRevisions(target, session) {
       return mobileCommandRevisionSchema.parse(await request(pinned(session), viewRevisionQuery(target)));
     },
+    supportsGallery: () => supportsGallery(operations()?.commands),
+    async checkGalleryAccess(session) {
+      const profile = await connection.checkServerProfile(identity);
+      if (!supportsGallery(profile.descriptor.operations.commands)) return "gallery_unavailable";
+      // Catalog paging may have taken time. Check this pinned authorization
+      // again immediately before dispatch, including on an uncertain retry.
+      const current = record(await request(pinned(session), "/sessions/current"));
+      const user = record(current.user);
+      if (user.id !== identity.userId || record(current.session).id !== session) throw new ConnectionError("identity_mismatch");
+      if (user.role !== "admin" && user.role !== "member") {
+        lostSidebarMembership(identity);
+        return "no_permission";
+      }
+    },
     supportsPageAction: (capability) => operations()?.commands?.[capability] === true,
     lifecycleRevisions: () => operations()?.catalog?.lifecycleRevisions === true,
     coverRevisions: () => operations()?.catalog?.coverRevisions === true,
@@ -85,9 +118,19 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     supportsSidebarCommands: () => operations()?.commands?.sidebar === true,
     supportsPropertyCommands: () => operations()?.commands?.properties === true,
     supportsExactCellDependencies: () => operations()?.commands?.exactCellDependencies === true,
-    async propertyRevision(databaseId, id, session, signal) {
+    supportsExactCellBases,
+    async revalidateCellSupport() {
+      try {
+        await connection.checkServerProfile(identity);
+        unverified = undefined;
+      } catch (error) {
+        unverified = operations();
+        throw error;
+      }
+    },
+    async propertyRevision(databaseId, id, session, signal, beforeSend) {
       const query = new URLSearchParams({ kind: "property", databaseId, id });
-      const target = mobileCommandRevisionSchema.parse(await request(pinned(session), "/commands/revisions?" + query, { signal }));
+      const target = mobileCommandRevisionSchema.parse(await request(pinned(session), "/commands/revisions?" + query, { signal, beforeSend }));
       if (target.id !== id || !target.fields.property) throw new ConnectionError("malformed");
       return target;
     },
@@ -112,9 +155,9 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
       },
       () => connection.checkServerProfile(identity),
     ),
-    async session() {
+    async session(guard) {
       const account = await connection.pinAccount(identity);
-      const current = record(await request(account, "/sessions/current"));
+      const current = record(await request(account, "/sessions/current", guard));
       const id = record(current.session).id;
       if (record(current.user).id !== identity.userId || typeof id !== "string" || !id) throw new ConnectionError("identity_mismatch");
       pin = { id, account };

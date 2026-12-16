@@ -317,6 +317,50 @@ describe("preference queue recovery", () => {
     await sync.run();
     expect(server.batches[0]).toEqual(server.batches[1]);
   });
+
+  it("keeps the signed sidebar receipt through a late read, then accepts a newer web choice", async () => {
+    const server = remote();
+    const field = (clock: number, value: string[]) => ({ revision: `${clock}.1.${"a".repeat(64)}.${"b".repeat(64)}`, value });
+    server.state.target.fields.sidebarHidden = field(2, ["graph", "inbox"]);
+    const sync = new PreferenceSync(store, server.api);
+    await sync.run();
+    await store.setSidebar(id(), "inbox", true);
+    server.setReply(([command]) => [
+      { id: command!.id, outcome: "applied", target: { ...server.state.target, fields: { sidebarHidden: field(3, ["graph"]) } } },
+    ]);
+    // The follow-up GET still contains the old field, alongside an unrelated change.
+    server.state.target.fields.locale = { value: "fr", revision: revision(1) };
+    await sync.run();
+    expect(await store.snapshot()).toMatchObject({ pending: 0, values: { sidebarHidden: ["graph"], locale: "fr" } });
+    server.state.target.fields.sidebarHidden = field(4, ["graph", "inbox", "trash"]);
+    await sync.run();
+    expect((await store.snapshot()).values.sidebarHidden).toEqual(["graph", "inbox", "trash"]);
+  });
+
+  it("keeps the signed head and its dependents intact if the read resolving a replay fails", async () => {
+    const server = remote();
+    await store.setSidebar(id(), "inbox", false);
+    await store.setSidebar(id(), "inbox", true);
+    const queued = await store.pending();
+    server.state.target.fields.sidebarHidden = { revision: revision(2), value: ["trash"] };
+    const malformed = new ConnectionError("malformed");
+    let posted = false;
+    server.setReply(([command]) => {
+      posted = true;
+      const current = { ...server.state.target, fields: { sidebarHidden: { revision: revision(1), value: ["graph"] } } };
+      return [{ id: command!.id, outcome: "conflicted", current }];
+    });
+    const sync = new PreferenceSync(store, {
+      ...server.api,
+      async read() {
+        if (posted) throw malformed;
+        return server.api.read();
+      },
+    });
+    await expect(sync.run()).rejects.toBe(malformed);
+    expect(await store.pending()).toEqual(queued);
+    expect(await store.snapshot()).toMatchObject({ pending: 2, values: { sidebarHidden: ["trash"] } });
+  });
 });
 
 it("backs off from 30 seconds to 15 minutes, honours Retry-After, and resets", () => {

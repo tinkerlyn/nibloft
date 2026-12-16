@@ -2,8 +2,10 @@ import { MOBILE_DOCUMENT_VECTOR_LIMIT, mobileAssetManifestResponse, mobileDocume
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement, XmlText } from "yjs";
 import { base64url } from "../sync/catalog";
 import { DOCUMENT_FIELD } from "../reuse/document";
-import { mobileApiPrefix, type ConnectionClient } from "../connection/client";
+import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../connection/client";
+import type { Task, WriteTransaction } from "../storage";
 import { ConnectionError } from "../connection/errors";
+import { documentAttachmentId } from "./attachment";
 import type { BodyKind, DownloadAsset, Reason } from "./model";
 
 export class DownloadFailure extends Error {
@@ -11,21 +13,68 @@ export class DownloadFailure extends Error {
     readonly reason: Reason,
     readonly permanent = false,
     readonly estimatedBytes?: number,
+    /** Revoke a refused feature grant only in the fenced failure transaction. */
+    readonly invalidate?: (tx: WriteTransaction) => Task<void>,
   ) {
     super(reason);
   }
 }
 
-export type Body = { version: string; bytes: Uint8Array; dependencies: string[]; requiredAssets: string[] };
+export type Body = {
+  version: string;
+  bytes: Uint8Array;
+  dependencies: string[];
+  requiredAssets: string[];
+  /** Additional persistent bytes outside the body BLOB. No writes during fetch. */
+  stage?: { bytes: number; publish(tx: WriteTransaction): Task<void> };
+};
 export type BodyRequest = {
   pageId: string;
   generation: string;
   previous?: Uint8Array;
+  previousVersion?: string;
+  previousRequiredAssets?: readonly string[];
+  /** Mounted and detached readers can still journal gestures against their original. */
+  canPublishFile?: (id: string, hash: string, replacing: boolean) => boolean;
+  canReplaceSurface?: () => boolean;
   signal: AbortSignal;
+  /** Check selection before each request, including internal retries. */
+  beforeSend?: (() => void | Promise<void>) & { checkAtDispatch?: () => void };
 };
+
+/** Preserve a feature's async dispatch wrapper and both last-turn checks. */
+export function bodyBeforeSend(input: BodyRequest): BodyRequest["beforeSend"];
+export function bodyBeforeSend(input: BodyRequest, feature: RequestOptions["beforeSend"]): RequestOptions["beforeSend"];
+export function bodyBeforeSend({ beforeSend }: BodyRequest, feature?: RequestOptions["beforeSend"]): RequestOptions["beforeSend"] {
+  if (!feature) return beforeSend;
+  if (!beforeSend) return feature;
+  return Object.assign(
+    async () => {
+      await beforeSend();
+      return feature();
+    },
+    {
+      checkAtDispatch: () => {
+        feature.checkAtDispatch?.();
+        beforeSend.checkAtDispatch?.();
+      },
+    },
+  );
+}
+
+type RowPropertiesStage = NonNullable<Body["stage"]> & {
+  previousBytes: number;
+  changed: boolean;
+  filesChanged: boolean;
+};
+
 export interface BodyDownloader {
   kind: BodyKind;
+  /** Reserved for the built-in File fallback, which can only obtain the original. */
+  originalOnly?: true;
   fetch(request: BodyRequest): Promise<Body>;
+  /** A page pin can acquire the row selector independently of its body type. */
+  rowProperties?: (input: BodyRequest, databaseId: string, pageType: BodyKind) => Promise<RowPropertiesStage>;
   verify(body: Body): boolean;
   bytes(body: Body): number;
 }
@@ -37,6 +86,7 @@ export type DownloadWire = {
     generation: string,
     documents: { id: string; sequence: string }[],
     signal: AbortSignal,
+    beforeSend?: BodyRequest["beforeSend"],
   ): Promise<{
     changed: { id: string; sequence: string }[];
     unavailable: string[];
@@ -54,12 +104,6 @@ function decode(value: string) {
 
 function sameBytes(a: Uint8Array, b: Uint8Array) {
   return a.length === b.length && a.every((byte, i) => byte === b[i]);
-}
-
-function attachmentId(value: unknown, issuer: string) {
-  if (typeof value !== "string") return;
-  const local = value.startsWith(issuer + "/") ? value.slice(issuer.length) : value;
-  return /^\/(?:api\/attachments|file)\/([A-Za-z0-9-]{1,64})(?:[?#].*)?$/.exec(local)?.[1];
 }
 
 function references(document: Doc, issuer: string) {
@@ -86,7 +130,7 @@ function references(document: Doc, issuer: string) {
   }
   while (values.length) {
     const value = values.pop();
-    const id = attachmentId(value, issuer);
+    const id = documentAttachmentId(value, issuer);
     if (id) refs.add(id);
     else if (value && typeof value === "object") values.push(...Object.values(value));
   }
@@ -103,7 +147,7 @@ export function downloadWire(
   const document: BodyDownloader = {
     kind: "document",
     async fetch(input) {
-      const { pageId, generation, previous, signal } = input;
+      const { pageId, generation, previous, signal, beforeSend } = input;
       const account = await connection.pinAccount(identity);
       async function read(base?: Uint8Array): Promise<Body> {
         const doc = new Doc();
@@ -115,7 +159,8 @@ export function downloadWire(
             if (vector.length > MOBILE_DOCUMENT_VECTOR_LIMIT) return read();
             query.set("stateVector", base64url(vector));
           }
-          const response = await account.request(`${mobileApiPrefix}/documents/snapshot?${query}`, { signal });
+          await beforeSend?.();
+          const response = await account.request(`${mobileApiPrefix}/documents/snapshot?${query}`, { signal, beforeSend });
           const snapshot = mobileDocumentSnapshotSchema.parse(response.notModified ? null : response.data);
           if (snapshot.id !== pageId || snapshot.incarnation !== generation) throw new DownloadFailure("integrity");
           applyUpdate(doc, decode(snapshot.update));
@@ -127,6 +172,7 @@ export function downloadWire(
           const { quotes, refs } = references(doc, identity.issuer);
           const dependencies = new Set<string>();
           for (const id of quotes) {
+            if (quoteSource) await beforeSend?.();
             const source = await quoteSource?.(id, input);
             // A quote with no authorized owner ID cannot certify its source page.
             dependencies.add(source ?? `#attachment:${id}`);
@@ -144,6 +190,7 @@ export function downloadWire(
   };
   const file: BodyDownloader = {
     kind: "file",
+    originalOnly: true,
     // The bytes of a File page's body come from its mandatory manifest entry.
     fetch: async () => ({ version: "file", bytes: new Uint8Array(), dependencies: [], requiredAssets: [] }),
     verify: () => true,
@@ -152,14 +199,15 @@ export function downloadWire(
   const bodies = new Map([document, file, ...extensions].map((body) => [body.kind, body]));
   return {
     bodies,
-    async manifest({ pageId, generation, signal }) {
+    async manifest({ pageId, generation, signal, beforeSend }) {
       const account = await connection.pinAccount(identity);
       const assets: AssetIdentity[] = [];
       let after: string | null = null;
       do {
         const query = new URLSearchParams({ pageId, incarnation: generation });
         if (after) query.set("after", after);
-        const response = await account.request(`${mobileApiPrefix}/assets/manifest?${query}`, { signal });
+        await beforeSend?.();
+        const response = await account.request(`${mobileApiPrefix}/assets/manifest?${query}`, { signal, beforeSend });
         const manifest = mobileAssetManifestResponse.parse(response.notModified ? null : response.data);
         const page = manifest.pages[0];
         if (manifest.incarnation !== generation || manifest.pages.length !== 1 || page?.pageId !== pageId) throw new DownloadFailure("integrity");
@@ -176,9 +224,10 @@ export function downloadWire(
       } while (after !== null);
       return assets;
     },
-    async changes(incarnation, documents, signal) {
+    async changes(incarnation, documents, signal, beforeSend) {
       const account = await connection.pinAccount(identity);
-      const response = await account.request(`${mobileApiPrefix}/documents/changes`, { method: "POST", body: { incarnation, documents }, signal });
+      await beforeSend?.();
+      const response = await account.request(`${mobileApiPrefix}/documents/changes`, { method: "POST", body: { incarnation, documents }, signal, beforeSend });
       const changes = mobileDocumentChangesSchema.parse(response.notModified ? null : response.data);
       const ids = new Set(documents.map(({ id }) => id));
       if (changes.incarnation !== incarnation || ![...changes.changed.map(({ id }) => id), ...changes.unavailable].every((id) => ids.delete(id))) {
@@ -186,10 +235,11 @@ export function downloadWire(
       }
       return changes;
     },
-    async chunk({ generation, signal }, asset, offset, length) {
+    async chunk({ generation, signal, beforeSend }, asset, offset, length) {
       const account = await connection.pinAccount(identity);
       const end = offset + length - 1;
-      const result = await account.readAssetChunk(asset.id, generation, offset, end, asset.hash!, signal);
+      await beforeSend?.();
+      const result = await account.readAssetChunk(asset.id, generation, offset, end, asset.hash!, signal, beforeSend);
       if (result.notModified || !result.data) throw new DownloadFailure("integrity");
       const bytes = decode(result.data.base64);
       if (result.status === 200 && bytes.length === asset.size) return { bytes, restart: offset > 0 || bytes.length !== length };

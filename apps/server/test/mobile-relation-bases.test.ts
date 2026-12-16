@@ -1,8 +1,10 @@
 // Server-side backlink tracking for offline two-way relation edits (#356).
 import { randomBytes } from "node:crypto";
-import { mobileCommandResultsSchema, mobileCommandRevisionSchema, type MobileCommandTarget } from "@nibloft/shared";
+import { MOBILE_COMMAND_RETENTION_MS, mobileCommandResultsSchema, mobileCommandRevisionSchema, type MobileCommandTarget } from "@nibloft/shared";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { commandTime } from "../src/mobile/commands/revisions.js";
+import { advanceCommandRetention } from "../src/mobile/commands/store.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -61,4 +63,53 @@ it("keeps applying the batch when a tracked row is trashed before its twin chang
   expect(res.statusCode, res.body).toBe(200);
   const r = mobileCommandResultsSchema.parse(res.json());
   expect(r.outcomes.map((o) => o.outcome)).toEqual(["applied", "applied", "applied"]);
+});
+
+it("keeps the original receipt immutable and expires the backlink proof with it", async () => {
+  const { dbA, dbB, rel, twin, A, B, C } = await setup();
+  const field = "p:" + rel;
+  const first = command("row.setCells", { id: A, databaseId: dbA, values: { [rel]: [C] } }, bases(await revise(A), field));
+  const saved = mobileCommandResultsSchema.parse(ok(await send([first])));
+  expect(saved.outcomes[0]?.outcome).toBe("applied");
+  const inverse = command("row.setCells", { id: B, databaseId: dbB, values: { [twin]: [A] } }, bases(await revise(B), "p:" + twin));
+  expect(ok(await send([inverse]))).toMatchObject({ outcomes: [{ outcome: "applied" }] });
+  expect(ok(await send([first]))).toEqual(saved);
+
+  const firstTime = commandTime(first.id);
+  const proofIds = () => app.db.$client.prepare("SELECT command_id FROM mobile_command_receipts WHERE issued_at = ?").pluck().all(firstTime);
+  expect(proofIds()).toEqual(expect.arrayContaining([first.id, expect.stringMatching(/^relation:/)]));
+  advanceCommandRetention(app.db, firstTime + MOBILE_COMMAND_RETENTION_MS);
+  expect(proofIds()).toEqual([]);
+  const last = command("row.setCells", { id: A, databaseId: dbA, values: { [rel]: [B] } }, { [field]: { commandId: first.id } }, [first.id]);
+  expect(ok(await send([last]))).toMatchObject({ outcomes: [{ outcome: "blocked", reason: "dependency_missing" }] });
+  expect((await revise(A)).fields[field]?.value).toEqual([C, B]);
+});
+
+it("checks legacy signed two-way cells on first delivery and replays unchanged receipts", async () => {
+  const { dbA, rel, A, B, C } = await setup();
+  const field = "p:" + rel;
+  const number = ok<{ property: { id: string } }>(await owner.post(web(dbA, "/properties"), { name: "Count", type: "number" })).property.id;
+  const original = await revise(A);
+  const edit = (values: Record<string, unknown>) => ({
+    ...command("row.setCells", { id: A, databaseId: dbA, values }, bases(original, ...Object.keys(values).map((id) => "p:" + id))),
+    id: uuidAt(Date.now() + 30_000),
+  });
+  const frozen = edit({ [rel]: [B], [number]: 7 });
+  const direct = edit({ [number]: 8 });
+  const patch = async (values: Record<string, unknown>) => ok(await owner.patch(web(dbA, "/rows/" + A), { values }));
+  await patch({ [rel]: [C], [number]: 2 });
+  const result = ok(await send([frozen, direct]));
+  expect(result).toMatchObject({ outcomes: [{ outcome: "conflicted", current: { fields: { [field]: { value: [C] } } } }, { outcome: "applied" }] });
+  expect((await revise(A)).fields).toMatchObject({ [field]: { value: [C] }, ["p:" + number]: { value: 8 } });
+  await patch({ [rel]: [B], [number]: 3 });
+  expect(ok(await send([frozen, direct]))).toEqual(result);
+  expect((await revise(A)).fields["p:" + number]?.value).toBe(3);
+});
+
+it("allows a legacy inverse-first extension only through the verified backlink", async () => {
+  const { dbA, dbB, rel, twin, A, B, C } = await setup();
+  const inverse = command("row.setCells", { id: B, databaseId: dbB, values: { [twin]: [A] } }, bases(await revise(B), "p:" + twin));
+  const extension = command("row.setCells", { id: A, databaseId: dbA, values: { [rel]: [B, C] } }, bases(await revise(A), "p:" + rel));
+  expect(ok(await send([inverse, extension]))).toMatchObject({ outcomes: [{ outcome: "applied" }, { outcome: "applied" }] });
+  expect((await revise(A)).fields["p:" + rel]?.value).toEqual([B, C]);
 });

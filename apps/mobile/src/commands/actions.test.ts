@@ -1,6 +1,6 @@
 import { appPalette, documentPalette, splitPalette, surfacePalette, t, type PageRole } from "../reuse/palette";
 import { describe, expect, it } from "vitest";
-import { availableCommands, nativeCommands, visiblePageAction, type WorkspaceActions } from "./actions";
+import { availableCommands, nativeCommands, paletteSupport, visiblePageAction, type WorkspaceActions } from "./actions";
 
 const ids = <T extends { id: string; when?: () => boolean }>(actions: readonly T[]) => actions.filter(({ when }) => when?.() ?? true).map(({ id }) => id);
 const inputs = (role: PageRole = "full"): WorkspaceActions => ({
@@ -43,11 +43,31 @@ describe("workspace command availability", () => {
 
   it("shares app rules and orders writable spaces with the active space first", () => {
     const options = inputs();
-    const supports = ({ id }: { id: string }) => !["space.new", "go:tasks", "go:graph"].includes(id);
-    for (const role of ["member", "guest", "admin"] as const) {
+    const supports = paletteSupport({
+      duplicate: true,
+      trash: true,
+      favorite: true,
+      trashSupported: true,
+      tasksSupported: true,
+      allowDiscovery: true,
+      sharing: true,
+      comments: true,
+      move: true,
+      editable: true,
+      creatable: ["document", "notebook"],
+      theme: true,
+      language: true,
+    });
+    expect(ids(availableCommands(t, options, supports))).not.toContain("gallery");
+    options.app.gallery = true;
+    for (const role of ["member", "guest", "admin", undefined] as const) {
       options.app.role = role;
       const web = appPalette(t, options.app);
-      expect(ids(availableCommands(t, options, supports)).filter((id) => web.some((item) => item.id === id))).toEqual(ids(web.filter(supports)));
+      const mobile = ids(availableCommands(t, options, supports));
+      expect(mobile.includes("gallery")).toBe(role === "member" || role === "admin");
+      expect(mobile).toContain("go:account");
+      expect(mobile).not.toContain("go:admin");
+      expect(mobile.filter((id) => web.some((item) => item.id === id))).toEqual(ids(web.filter(supports)));
       expect(ids(web).includes("capture")).toBe(role !== "guest");
       expect(ids(web).includes("go:admin")).toBe(role === "admin");
     }

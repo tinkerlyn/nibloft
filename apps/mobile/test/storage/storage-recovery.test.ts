@@ -330,6 +330,46 @@ describe("real corruption and salvage (item 9)", () => {
 });
 
 describe("install marker (item 12)", () => {
+  test("a failed restore commit stays locked and only a durable retry notifies subscribers", async () => {
+    const { files } = await fixture();
+    const original = await new ReplicaManager(nodeSql, files).open(identity);
+    await original.close();
+    await files.remove((await files.root()) + "/install-id");
+    let fail = false;
+    const manager = new ReplicaManager(
+      {
+        ...nodeSql,
+        async open(directory) {
+          const db = await nodeSql.open(directory);
+          return {
+            ...db,
+            async exec(sql) {
+              if (fail && sql === "COMMIT") throw new Error("Injected restore commit failure");
+              await db.exec(sql);
+            },
+          };
+        },
+      },
+      files,
+    );
+    const replica = await manager.open(identity);
+    const reports: boolean[] = [];
+    replica.subscribe(() => {
+      reports.push(replica.restoredFromBackup);
+    });
+    try {
+      fail = true;
+      await expect(replica.acknowledgeRestore()).rejects.toThrow("Injected restore commit failure");
+      expect(replica.restoredFromBackup).toBe(true);
+      expect(reports).toEqual([]);
+      fail = false;
+      await replica.acknowledgeRestore();
+      expect(reports).toEqual([false]);
+    } finally {
+      await replica.close();
+    }
+  });
+
   test("acknowledging a restore clears its report until another restore", async () => {
     const { root, files } = await fixture();
     const other = { ...identity, accountId: "account-b" };

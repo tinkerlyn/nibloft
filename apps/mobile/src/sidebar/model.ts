@@ -4,14 +4,15 @@ import { lifecycleMenu } from "../page-actions/model";
 import type { SearchLocator } from "../search/query";
 import { canReadShares } from "../sharing/model";
 import { MOBILE_COMMAND_REORDER_IDS_MAX } from "../reuse/contracts";
-import type { MessageKey } from "../reuse/i18n";
-import { canOrganise, hasDocumentBody, resolvePageType, type SidebarItem } from "../reuse/sidebar";
+import { DEFAULT_APP_NAME, type MessageKey } from "../reuse/i18n";
+import { canOrganise, hasDocumentBody, resolvePageType } from "../reuse/sidebar";
+import { sidebarShortcuts, type ShortcutId } from "./shortcuts";
 import type { PageNode, PageTree } from "../sync";
 import type { PageFrame } from "../sync/types";
 
 export type Translate = (key: MessageKey, variables?: Record<string, string | number>) => string;
 export type Target = { type: "page"; id: string; locator?: SearchLocator; databaseId?: string } | { type: "destination"; id: string };
-export type RowKind = "destination" | "tool" | "page" | "favorite" | "section" | "action" | "account" | "brand" | "status" | "empty";
+export type RowKind = "destination" | "tool" | "page" | "favorite" | "section" | "action" | "account" | "status" | "empty";
 export type RowAction = { id: string; title: string; reason?: string; destructive?: boolean; group?: number };
 export type SidebarRow = {
   id: string;
@@ -31,6 +32,9 @@ export type SidebarRow = {
   parentRow?: string;
   workspaceId?: string;
   note?: string;
+  brandName?: string;
+  brandIcon?: string;
+  brandCredit?: string;
   drag?: boolean;
   drop?: boolean;
   nest?: boolean;
@@ -40,18 +44,6 @@ export type SidebarModel = {
   bodyStart: number;
   footerStart: number;
 };
-
-const navigation = {
-  search: ["search.button", "magnifyingglass"],
-  capture: ["inbox.capture", "tray.and.arrow.down"],
-  home: ["home.title", "house"],
-  reminders: ["reminders.title", "bell"],
-  tasks: ["tasks.title", "checklist"],
-  library: ["library.title", "books.vertical"],
-  graph: ["graph.title", "point.3.connected.trianglepath.dotted"],
-} as const satisfies Partial<Record<SidebarItem, readonly [MessageKey, string]>>;
-
-const guestHidden = new Set(["capture", "tasks", "library", "graph"]);
 
 export const emptyTree: PageTree = { spaces: [], shared: [], favorites: [], recents: [], sidebar: undefined };
 export const pageTitle = (page: PageFrame, t: Translate) => page.title.trim() || t("common.untitled");
@@ -123,10 +115,13 @@ export type SidebarOptions = {
   open: ReadonlySet<string>;
   closed: ReadonlySet<string>;
   guest: boolean;
-  admin: boolean;
+  gallery?: boolean;
+  readable?: { home: boolean; inbox: boolean };
   account: string;
   avatar?: string;
   brand?: { name: string; logoUrl: string | null };
+  brandIcon?: string;
+  showBrand?: boolean;
   version?: string;
   status?: string;
   timer?: boolean;
@@ -136,12 +131,14 @@ export type SidebarOptions = {
   creatable: readonly string[];
   rowTypes?: readonly string[];
   hidden?: readonly string[];
+  shortcutOrder?: readonly ShortcutId[];
   importActions?: { spaces: ReadonlyMap<string, RowAction[]>; pages: ReadonlyMap<string, RowAction[]> };
 };
 
 export function buildSidebar(options: SidebarOptions): SidebarModel {
   const { t, tree, guest } = options;
-  const hidden = new Set(options.hidden ?? tree.sidebar?.hidden);
+  const flags = options.hidden ?? tree.sidebar?.hidden ?? [];
+  const hidden = new Set(flags);
   const rows: SidebarRow[] = [];
   const menus = new Map<string, RowAction[]>();
   const favoriteIds = tree.favorites.map(({ id }) => id);
@@ -247,34 +244,16 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
   }
 
   const { open, closed } = options;
-  if (options.brand) {
-    append({
-      id: "brand",
-      kind: "brand",
-      title: options.brand.name,
-      icon: options.brand.logoUrl,
-      symbol: "square.stack",
-      note: t("branding.poweredBy"),
-      actions: navigationActions(t),
-      target: { type: "destination", id: "home" },
-    });
-  }
   if (options.status) destination("status", options.status, "arrow.trianglehead.clockwise", "status");
   // The inbox, like Home, belongs to the account and is in no space: it opens from here, once it exists.
   const inbox = tree.sidebar?.inboxPageId;
-  for (const id of ["home", "inbox", "tasks", "reminders", "library", "graph", "search", "capture"] as const) {
-    if (id === "inbox") {
-      if (inbox && !guest && !hidden.has("inbox")) {
-        append({ id, kind: "destination", title: t("inbox.title"), symbol: "tray", actions: navigationActions(t), target: { type: "page", id: inbox } });
-      }
-      continue;
-    }
-    if (hidden.has(id) || (guest && guestHidden.has(id))) continue;
-    const [label, symbol] = navigation[id];
-    const shared = guest && id === "home";
-    destination(id, t(shared ? "sidebar.shared" : label), shared ? "person.2" : symbol, id === "search" || id === "capture" ? "tool" : "destination");
+  for (const tile of sidebarShortcuts({ t, guest, readable: options.readable, inbox: !!inbox, timer: options.timer, hidden: flags, order: options.shortcutOrder })) {
+    if (tile.hidden) continue;
+    const { id, title, symbol, kind } = tile;
+    if (id === "inbox" && inbox) {
+      append({ id, title, symbol, kind, actions: navigationActions(t), target: { type: "page", id: inbox } });
+    } else destination(id, title, symbol, kind);
   }
-  if (options.timer && !guest && !hidden.has("plugin:timer")) destination("timer", t("mobileTimer.timer"), "timer", "tool");
   const bodyStart = rows.length;
   appendFiles(undefined, 0);
   if (tree.favorites.length && !hidden.has("favorites") && section("favorites", t("favorites.title"), "star")) {
@@ -303,14 +282,18 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     { id: "account", title: t("account.title") },
     { id: "offline", title: t("offline.label") },
   ];
-  if (options.admin) actions.push({ id: "admin", title: t("admin.title") });
-  if (!guest && !hidden.has("newSpace")) actions.push({ id: "newSpace", title: t("workspace.new"), group: 1 });
+  if (!guest && options.gallery) actions.push({ id: "gallery", title: t("gallery.title"), group: 1 });
+  if (!guest) actions.push({ id: "newSpace", title: t("workspace.new"), group: 1 });
   actions.push({ id: "logout", title: t("auth.logout"), group: 2, destructive: true });
+  const brandName = options.brand?.name ?? DEFAULT_APP_NAME;
   append({
     id: "profile",
     kind: "account",
     title: options.account,
     icon: options.avatar,
+    brandName: options.showBrand === false ? undefined : brandName,
+    brandIcon: options.showBrand === false ? undefined : options.brandIcon,
+    brandCredit: brandName !== DEFAULT_APP_NAME || options.brand?.logoUrl ? t("branding.poweredBy") : undefined,
     note: options.version ? "v" + options.version : undefined,
     actions,
   });

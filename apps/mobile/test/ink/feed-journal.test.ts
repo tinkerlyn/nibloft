@@ -8,6 +8,7 @@ import { NativeFeed } from "../../src/ink/feed";
 import type { InkCommit, InkItem, InkUpdate, SurfaceInkItem } from "../../src/ink/store";
 import { strokeItems, SurfaceInkSync } from "../../src/ink/sync/surface";
 import { ReplicaManager } from "../../src/storage/manager";
+import { catalog, generation, page } from "../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array<ArrayBuffer>) => globalThis.crypto.getRandomValues(bytes) }));
@@ -21,7 +22,7 @@ const manifest = (seq: number): SurfaceManifest =>
     pageId: "page",
     pageType: "notebook",
     schemaVersion: 1,
-    epoch: { incarnation: "i", generation: 1 },
+    epoch: { incarnation: generation, generation: 1 },
     seq,
     lowWater: 0,
     scopes: [
@@ -94,7 +95,7 @@ async function drawFast(makeFeed: (source: () => readonly InkItem[]) => Feed, re
       async (): Promise<SurfaceItemsPage> =>
         ({
           scopeId,
-          epoch: { incarnation: "i", generation: 1 },
+          epoch: { incarnation: generation, generation: 1 },
           mode: "full",
           items: [remote],
           deleted: [],
@@ -107,6 +108,8 @@ async function drawFast(makeFeed: (source: () => readonly InkItem[]) => Feed, re
     }),
   };
   try {
+    await catalog(replica, [{ ...page("page"), pageType: "notebook" }]);
+    await replica.write(tx => tx.run({ table: "surface_ink_heads" }, "INSERT INTO surface_ink_heads VALUES ('page', ?, NULL)", [JSON.stringify(manifest(0))]));
     const engine = new SurfaceInkSync(replica, "page", transport);
     await engine.load();
     const current = () => strokeItems(engine.getSnapshot().items, scopeId);
@@ -122,7 +125,7 @@ async function drawFast(makeFeed: (source: () => readonly InkItem[]) => Feed, re
       const missing = drawn.filter((n) => !ids(native).includes(n));
       if (missing.length) violations.push(`update ${update.id} drops ${missing.join(", ")}`);
     };
-    engine.subscribe(() => {
+    const detach = engine.subscribe(() => {
       if (render === "engine") return deliver(feed.refresh());
       // React renders the published snapshot a little later.
       setTimeout(() => {
@@ -148,6 +151,7 @@ async function drawFast(makeFeed: (source: () => readonly InkItem[]) => Feed, re
     await Promise.all([first, second, pull, third]);
     await draw(stroke(4));
     await new Promise((resolve) => setTimeout(resolve, 10));
+    detach();
     return { violations, native: ids(native), journalled: ids(strokeItems(engine.getSnapshot().items, scopeId)), pending: engine.getSnapshot().pending };
   } finally {
     await replica.close();

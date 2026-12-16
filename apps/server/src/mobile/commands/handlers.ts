@@ -6,6 +6,7 @@ import {
   type MobileCommand,
   type MobileDeviceCommand,
   type MobilePageCommand,
+  type MobileGalleryCommand,
   type MobileDatabaseCommand,
   type MobileCommandOutcome,
   type MobileCommandTarget,
@@ -33,7 +34,7 @@ import { preferenceCommands } from "../parity/account-admin/preferences.js";
 import { CommandAlreadyCreated, createRevisions, invalidCommand, InvalidCommandCell, type Actor } from "./revisions.js";
 import { sidebarHandlers, type SidebarPreparation } from "./sidebar.js";
 import { applyCapture, type CapturePreparation } from "./capture.js";
-import type { RelationBases } from "./relation-bases.js";
+import { resolveRelationBases, type signedRelationBases, trackRelationBases } from "./relation-bases.js";
 import { pageHandlers } from "./page-commands.js";
 
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
@@ -43,13 +44,13 @@ export type CommandContext = {
   now: number;
   payloadHash: string;
   revisions: ReturnType<typeof createRevisions>;
-  relationBases: RelationBases;
+  signedBases?: ReturnType<typeof signedRelationBases>;
   dependency: (id: string) => Applied | undefined;
   request?: FastifyRequest;
   preparation?: SidebarPreparation;
   capturePreparation?: CapturePreparation;
 };
-type CoreCommand = MobileStructuredCommand | MobileSidebarCommand | MobileDatabaseCommand | MobilePageCommand;
+type CoreCommand = MobileStructuredCommand | MobileSidebarCommand | MobileDatabaseCommand | MobilePageCommand | MobileGalleryCommand;
 type Handlers = { [K in CoreCommand["type"]]: (ctx: CommandContext, command: Extract<CoreCommand, { type: K }>) => MobileCommandTarget };
 export type CommandApplication = { target: MobileCommandTarget; action?: MobileActionResult; capture?: MobileCaptureResult };
 export type ActionHandler = (ctx: CommandContext, command: MobileActionCommand) => CommandApplication;
@@ -130,7 +131,7 @@ const handlers: Handlers = {
     assertJsonPageType(tx, payload.pageType, undefined, database.workspaceId);
     const input = { ...payload, userId: actor.userId };
     const prepared = prepareRow(tx, input);
-    const record = ctx.relationBases.track(ctx, prepared, null);
+    const record = trackRelationBases(ctx, prepared, null);
     const row = insertRow(tx, input, prepared);
     initJsonBody(tx, row);
     const after = rowSnapshot(tx, payload.databaseId, row.id);
@@ -158,10 +159,10 @@ const handlers: Handlers = {
     const base = retypedCellBases(ctx, command);
     revisions.assertIdentity(tx, id, base);
     revisions.compareCellTypes(tx, databaseId, id, base, fields);
-    ctx.relationBases.resolve(command, base);
-    const stamp = revisions.compare(tx, command, base, fields, true);
+    const reciprocalFields = resolveRelationBases(ctx, command, edit, base);
+    const stamp = revisions.compare(tx, command, base, fields, reciprocalFields);
     const before = rowSnapshot(tx, databaseId, id);
-    const record = ctx.relationBases.track(ctx, edit, before);
+    const record = trackRelationBases(ctx, edit, before);
     writeRowEdit(tx, actor.userId, databaseId, id, edit);
     stamp();
     const after = rowSnapshot(tx, databaseId, id);

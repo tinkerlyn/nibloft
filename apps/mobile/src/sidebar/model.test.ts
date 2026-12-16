@@ -15,7 +15,6 @@ const options = (tree: PageTree, open: ReadonlySet<string> = new Set()): Sidebar
   open,
   closed: new Set(),
   guest: false,
-  admin: false,
   account: "Pat",
   commands: true,
   creatable: ["document"],
@@ -41,6 +40,49 @@ function node(id: string, parentId: string | null, children: PageNode[] = [], po
 }
 
 describe("sidebar model", () => {
+  it("sends full context menus for a space, page, subpage, database and favorited database row", () => {
+    const database = node("db", null);
+    database.page.kind = "database";
+    const record = node("record", "db");
+    record.page.kind = "row";
+    record.page.tree = null;
+    const input = { ...tree([node("doc", null, [node("child", "doc")]), database]), favorites: [record.page] };
+    const offline = { id: "importFiles", title: "Import", reason: "Offline" };
+    const model = buildSidebar({
+      ...options(input, new Set(["page:doc"])),
+      sidebarCommands: true,
+      rowTypes: ["document"],
+      importActions: { spaces: new Map([["s", [offline]]]), pages: new Map([["child", [offline]]]) },
+    });
+    const rows = sidebarUpdate(undefined, model)!.rows;
+    const row = (id: string) => rows.find((item) => item.id === id)!;
+    const commands = (id: string) => row(id).actions.map((action) => action.id);
+    expect(commands("space:s")).toEqual(["spaceSettings", "spaceNew", "importFiles"]);
+    expect(row("space:s").actions).toContainEqual(offline);
+    for (const id of ["page:doc", "page:child", "page:db"]) {
+      expect(row(id).drag).toBe(true);
+      expect(commands(id)).toEqual([
+        "open",
+        "newTab",
+        "side",
+        "favorite.add",
+        "copy",
+        "page.duplicate",
+        "rename",
+        "move",
+        ...(id === "page:child" ? ["importFiles"] : []),
+        "page.trash",
+        "share",
+        "new",
+      ]);
+      expect(row(id).actions).toContainEqual(expect.objectContaining({ id: "page.trash", destructive: true }));
+      expect(row(id).actions.at(-1)?.title).toBe(t(id === "page:db" ? "table.newRow" : "tree.addSubpage"));
+    }
+    expect(row("page:child").actions).toContainEqual({ ...offline, group: 1 });
+    expect(row("favorite:record").drag).toBe(false);
+    expect(commands("favorite:record")).toEqual(["open", "newTab", "side", "favorite.remove", "copy", "share"]);
+  });
+
   it("offers supported page and row types only on writable destinations", () => {
     const database = node("db", null);
     database.page.kind = "database";
@@ -188,22 +230,63 @@ describe("sidebar model", () => {
     expect(ids({ hidden: ["home"] }).slice(0, 2)).toEqual(["inbox", "tasks"]);
   });
 
+  it("keeps New Space reachable with no spaces, without exposing it to guests", () => {
+    const input = { ...options({ ...tree([]), spaces: [] }), hidden: ["newSpace"] };
+    const menu = (guest: boolean) =>
+      buildSidebar({ ...input, guest })
+        .rows.find(({ id }) => id === "profile")!
+        .actions.map(({ id }) => id);
+    expect(menu(false)).toContain("newSpace");
+    expect(menu(true)).not.toContain("newSpace");
+  });
+
   it("pins the profile and optional Trash shortcut independently of shortcuts and tree height", () => {
     const input = options(tree([]));
-    const admin = buildSidebar({ ...input, timer: true, admin: true, avatar: "https://example.test/me" });
-    expect(admin.rows[admin.bodyStart - 1]?.id).toBe("timer");
-    expect(admin.rows.slice(admin.footerStart).map(({ id }) => id)).toEqual(["profile", "trash"]);
-    const profile = admin.rows[admin.footerStart]!;
+    const sidebar = buildSidebar({ ...input, timer: true, avatar: "https://example.test/me" });
+    expect(sidebar.rows[sidebar.bodyStart - 1]?.id).toBe("timer");
+    expect(sidebar.rows.slice(sidebar.footerStart).map(({ id }) => id)).toEqual(["profile", "trash"]);
+    const profile = sidebar.rows[sidebar.footerStart]!;
     expect(profile).toMatchObject({ title: "Pat", icon: "https://example.test/me" });
-    expect(profile.actions.map(({ id }) => id)).toEqual(["account", "offline", "admin", "newSpace", "logout"]);
-    for (const overrides of [{ guest: true }, { hidden: ["newSpace"], trash: false }]) {
-      const restricted = buildSidebar({ ...input, ...overrides });
-      expect(restricted.rows.slice(restricted.footerStart).map(({ id }) => id)).toEqual(["profile"]);
-      expect(restricted.rows[restricted.footerStart]?.actions.map(({ id }) => id)).toEqual(["account", "offline", "logout"]);
+    expect(profile.actions.map(({ id }) => id)).toEqual(["account", "offline", "newSpace", "logout"]);
+    const guest = buildSidebar({ ...input, guest: true });
+    expect(guest.rows.slice(guest.footerStart).map(({ id }) => id)).toEqual(["profile"]);
+    expect(guest.rows[guest.footerStart]?.actions.map(({ id }) => id)).toEqual(["account", "offline", "logout"]);
+    const hidden = buildSidebar({ ...input, timer: true, avatar: profile.icon!, hidden: ["newSpace"] });
+    expect(sidebarUpdate(sidebar, hidden)).toBeUndefined();
+    const noTrash = buildSidebar({ ...input, hidden: ["newSpace"], trash: false });
+    expect(noTrash.rows.slice(noTrash.footerStart).map(({ id }) => id)).toEqual(["profile"]);
+    expect(noTrash.rows[noTrash.footerStart]?.actions.map(({ id }) => id)).toContain("newSpace");
+  });
+
+  it("only refreshes the account row when branding changes, even with shortcuts hidden and an offline warning", () => {
+    const input = {
+      ...options(tree([])),
+      avatar: "data:image/png;base64,avatar",
+      status: "Offline",
+      version: "1.2",
+      hidden: ["home", "search", "tasks", "capture", "reminders", "library", "graph"],
+      brandIcon: "file:///instance-logo.png",
+    };
+    const on = buildSidebar(input);
+    const profile = on.rows[on.footerStart]!;
+    expect(profile).toMatchObject({ title: "Pat", icon: input.avatar, note: "v1.2", brandName: "Nibloft", brandIcon: input.brandIcon });
+    expect(profile.brandCredit).toBeUndefined();
+    expect(on.rows.slice(0, on.bodyStart).map(({ id }) => id)).toEqual(["status"]);
+    const custom = { ...input, brand: { name: "Study", logoUrl: "/api/branding/logo?v=abcd" }, brandIcon: "data:image/png;base64,logo" };
+    const shown = buildSidebar(custom);
+    const hidden = buildSidebar({ ...custom, showBrand: false });
+    expect(shown.rows[shown.footerStart]).toMatchObject({ brandName: "Study", brandIcon: custom.brandIcon, brandCredit: "Powered by Nibloft" });
+    expect(hidden.rows[hidden.footerStart]).toEqual({ ...profile, brandName: undefined, brandIcon: undefined, brandCredit: "Powered by Nibloft" });
+    for (const [before, after] of [
+      [on, shown],
+      [shown, hidden],
+      [hidden, shown],
+      [shown, buildSidebar({ ...custom, brandIcon: "new" })],
+    ]) {
+      const update = sidebarUpdate(before, after);
+      expect(update?.rows.map(({ id }) => id)).toEqual(["profile"]);
+      expect(update?.order).toBeUndefined();
     }
-    const hidden = buildSidebar({ ...input, timer: true, admin: true, avatar: profile.icon!, hidden: ["newSpace"] });
-    expect(sidebarUpdate(admin, hidden)).toMatchObject({ rows: [{ id: "profile" }] });
-    expect(sidebarUpdate(admin, hidden)?.order).toBeUndefined();
   });
 
   it("offers navigation on destinations and readable rows without granting move rights or making tools into tabs", () => {
@@ -214,7 +297,7 @@ describe("sidebar model", () => {
     row.page.role = "viewer";
     const input = { ...tree([db]), favorites: [row.page], shared: [node("shared", null)] };
     const { rows } = buildSidebar({ ...options(input), sidebarCommands: true, timer: true, status: "Offline", brand: { name: "Study", logoUrl: null } });
-    for (const id of ["page:db", "favorite:row", "page:shared", "home", "tasks", "library", "graph", "reminders", "trash", "brand", "status"]) {
+    for (const id of ["page:db", "favorite:row", "page:shared", "home", "tasks", "library", "graph", "reminders", "trash", "status"]) {
       expect(
         rows
           .find((row) => row.id === id)

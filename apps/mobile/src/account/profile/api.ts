@@ -4,6 +4,7 @@ import type { AccountAssetFile } from "../../connection/assets";
 import type { ConnectionClient, RequestResult } from "../../connection/client";
 import { ConnectionError, record } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
+import { observeProfile } from "./current";
 
 export type Profile = Pick<PublicUser, "id" | "name" | "email" | "avatarUrl" | "role">;
 type Remote = ReturnType<ConnectionClient["forAccount"]>;
@@ -23,10 +24,12 @@ function profileFrom(result: RequestResult<unknown>, identity: AccountIdentity):
 }
 
 export function profileApi(remote: Remote, identity: AccountIdentity) {
+  const observe = (request: () => Promise<RequestResult<unknown>>, signal?: AbortSignal) =>
+    observeProfile(identity, async () => profileFrom(await request(), identity), signal);
   return {
-    read: async (signal?: AbortSignal) => profileFrom(await remote.request("/api/auth/me", { signal }), identity),
-    saveName: async (name: string, signal?: AbortSignal) =>
-      profileFrom(await remote.request("/api/auth/me", { method: "PATCH", body: { name: nameSchema.parse(name) }, signal }), identity),
+    read: (signal?: AbortSignal) => observe(() => remote.request("/api/auth/me", { signal }), signal),
+    saveName: (name: string, signal?: AbortSignal) =>
+      observe(() => remote.request("/api/auth/me", { method: "PATCH", body: { name: nameSchema.parse(name) }, signal }), signal),
     avatar: async (url: string, signal?: AbortSignal) => {
       const expected = `/api/users/${encodeURIComponent(identity.userId)}/avatar`;
       // Use the server's cache key only. The bearer goes to the account's own avatar endpoint.
@@ -37,9 +40,8 @@ export function profileApi(remote: Remote, identity: AccountIdentity) {
       if (!(AVATAR_TYPES as readonly string[]).includes(asset.contentType)) throw new ConnectionError("malformed");
       return `data:${asset.contentType};base64,${asset.base64}`;
     },
-    uploadAvatar: async (file: AccountAssetFile, signal?: AbortSignal) =>
-      profileFrom(await remote.postSmallAsset("/api/auth/me/avatar", { file }, { signal }), identity),
-    removeAvatar: async (signal?: AbortSignal) => profileFrom(await remote.request("/api/auth/me/avatar", { method: "DELETE", signal }), identity),
+    uploadAvatar: (file: AccountAssetFile, signal?: AbortSignal) => observe(() => remote.postSmallAsset("/api/auth/me/avatar", { file }, { signal }), signal),
+    removeAvatar: (signal?: AbortSignal) => observe(() => remote.request("/api/auth/me/avatar", { method: "DELETE", signal }), signal),
   };
 }
 

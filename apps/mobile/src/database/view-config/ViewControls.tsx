@@ -16,12 +16,12 @@ import {
 } from "../../reuse/database";
 import { equalValue } from "../../sync/editValues";
 import type { ViewEditorOptions, ViewInfo } from "../model/types";
-import { viewField, type ViewPatch } from "./command";
+import { isNativeView, nativeViewTypes, viewField, type NativeViewType, type ViewPatch } from "./command";
 import { Action, ChoiceField, Field, Heading, InputDraft, InputValidity, SettingsGroup, SettingsRow, styles, type Choice, type OpenPicker } from "./controls";
 import { editorToday, Filters } from "./Filters";
 import type { ViewAction } from "./writes";
 
-type Mode = "menu" | "rename" | "create" | "filter" | "sort" | "group" | "columns" | "calculations";
+type Mode = "layout" | "menu" | "rename" | "create" | "filter" | "sort" | "group" | "columns" | "calculations";
 type Picker = { label: string; value: string; options: readonly Choice[]; change: (value: string) => void };
 type Props = {
   info: ViewInfo;
@@ -66,7 +66,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   const [options, setOptions] = useState<ViewEditorOptions>();
   const [draft, setDraft] = useState<ViewConfig>({});
   const [name, setName] = useState(base?.name ?? "");
-  const [type, setType] = useState<"table" | "list">("table");
+  const [type, setType] = useState<NativeViewType>("table");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const [invalid, setInvalid] = useState<ReadonlySet<string>>(() => new Set());
@@ -81,9 +81,10 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   }, []);
   const initialConfig = base?.config ?? {};
   const config = { ...initialConfig, ...draft };
-  const supported = base?.type === "table" || base?.type === "list";
+  const supported = base && isNativeView(base.type);
   const placementId = info.schema.linked?.inherited ? newId : undefined;
   const labels = {
+    layout: "view.layout",
     menu: "mobileView.settings",
     rename: "common.rename",
     create: "view.new",
@@ -134,7 +135,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
     };
   }, [editorOptions, mode]);
 
-  const defaultName = (chosen: "table" | "list") => {
+  const defaultName = (chosen: NativeViewType) => {
     const count = info.views.filter((view) => view.type === chosen).length;
     return t(`view.${chosen}`) + (count ? " " + (count + 1) : "");
   };
@@ -258,6 +259,9 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                   <Heading>{base.name}</Heading>
                   {supported && (
                     <SettingsGroup>
+                      {base.type === "gallery" && (
+                        <SettingsRow label={t("view.layout")} value={t("view.gallery")} press={() => changeMode("layout")} disabled={busy} />
+                      )}
                       {(["filter", "sort", "group", "columns", "calculations"] as const).map((section, index, all) => (
                         <SettingsRow
                           key={section}
@@ -322,12 +326,36 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                   label={t("view.layout")}
                   value={type}
                   open={openPicker}
-                  options={[
-                    { id: "table", label: t("view.table") },
-                    { id: "list", label: t("view.list") },
-                  ]}
-                  change={(id) => setType(id === "list" ? "list" : "table")}
+                  options={nativeViewTypes.map((id) => ({ id, label: t(`view.${id}`) }))}
+                  change={(id) => {
+                    if (isNativeView(id)) setType(id);
+                  }}
                 />
+              )}
+              {mode === "layout" && (
+                <>
+                  <ChoiceField
+                    label={t("view.cardSize")}
+                    value={config.cardSize ?? "medium"}
+                    open={openPicker}
+                    options={[
+                      { id: "small", label: t("view.cardSmall") },
+                      { id: "medium", label: t("view.cardMedium") },
+                      { id: "large", label: t("view.cardLarge") },
+                    ]}
+                    change={(id) => update({ cardSize: id === "small" || id === "large" ? id : "medium" })}
+                  />
+                  <ChoiceField
+                    label={t("view.showPreview")}
+                    value={config.showPreview === false ? "hidden" : "shown"}
+                    open={openPicker}
+                    options={[
+                      { id: "shown", label: t("view.shown") },
+                      { id: "hidden", label: t("view.hidden") },
+                    ]}
+                    change={(id) => update({ showPreview: id === "shown" })}
+                  />
+                </>
               )}
               {(mode === "create" || mode === "rename") && (
                 <Field
@@ -405,17 +433,21 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                 orderedColumns(props, config.columns).map(({ col, prop }, index) => (
                   <View key={prop.id} style={[styles.block, separator]}>
                     <Heading>{prop.name}</Heading>
-                    <InputDraft
-                      label={t("mobileView.columnWidth")}
-                      initial={col.width?.toString() ?? ""}
-                      maxLength={4}
-                      keyboardType="number-pad"
-                      placeholder={t("mobileView.defaultWidth")}
-                      valid={(text) => !text || (/^\d+$/.test(text) && Number(text) >= 60 && Number(text) <= 1200)}
-                      change={(text) =>
-                        update({ columns: columns.map((entry) => (entry.propertyId === prop.id ? { ...col, width: text ? Number(text) : undefined } : entry)) })
-                      }
-                    />
+                    {base?.type !== "gallery" && (
+                      <InputDraft
+                        label={t("mobileView.columnWidth")}
+                        initial={col.width?.toString() ?? ""}
+                        maxLength={4}
+                        keyboardType="number-pad"
+                        placeholder={t("mobileView.defaultWidth")}
+                        valid={(text) => !text || (/^\d+$/.test(text) && Number(text) >= 60 && Number(text) <= 1200)}
+                        change={(text) =>
+                          update({
+                            columns: columns.map((entry) => (entry.propertyId === prop.id ? { ...col, width: text ? Number(text) : undefined } : entry)),
+                          })
+                        }
+                      />
+                    )}
                     {prop.type !== "title" && (
                       <View style={styles.row}>
                         <Action

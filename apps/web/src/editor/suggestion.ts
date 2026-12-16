@@ -4,10 +4,11 @@ import Suggestion, { type SuggestionOptions } from "@tiptap/suggestion";
 import { PluginKey } from "@tiptap/pm/state";
 import { SuggestionMenu, type MenuItem, type SuggestionMenuHandle } from "./SuggestionMenu";
 
-export type ItemsFn = (args: { query: string; editor: Editor; range: Range }) => MenuItem[] | Promise<MenuItem[]>;
+type ItemsFn = (args: { query: string }) => MenuItem[];
+type MoreItems = (args: { query: string; signal: AbortSignal }) => Promise<MenuItem[]>;
 
 /** Builds an extension that opens a SuggestionMenu after typing `char`. */
-export function createSuggestionExtension(name: string, char: string, items: ItemsFn, empty: string) {
+export function createSuggestionExtension(name: string, char: string, items: ItemsFn, empty: string, more?: MoreItems) {
   return Extension.create({
     name,
     addProseMirrorPlugins() {
@@ -16,10 +17,13 @@ export function createSuggestionExtension(name: string, char: string, items: Ite
         pluginKey: new PluginKey(name),
         allowSpaces: true,
         startOfLine: false,
-        items: ({ query, editor }) => items({ query, editor, range: { from: 0, to: 0 } }),
+        // Tiptap aborts and discards stale searches on every edit, dismissal or unmount.
+        debounce: more ? 150 : 0,
+        items: more ?? items,
         command: ({ props }) => props.run(),
         render: () => {
           let renderer: ReactRenderer<SuggestionMenuHandle> | null = null;
+          let local: MenuItem[] = [];
           let popup: HTMLDivElement | null = null;
           const place = (rect: DOMRect | null | undefined) => {
             if (!popup || !rect) return;
@@ -51,7 +55,9 @@ export function createSuggestionExtension(name: string, char: string, items: Ite
               place(props.clientRect?.());
             },
             onUpdate: (props) => {
-              renderer?.updateProps({ items: bind(props), empty });
+              // Show people, dates and pages immediately, including when offline. Append rows once available.
+              if (more && props.loading) local = bind({ ...props, items: items(props) });
+              renderer?.updateProps({ items: [...local, ...bind(props)], empty: props.loading ? "" : empty });
               place(props.clientRect?.());
             },
             onKeyDown: (props) => {

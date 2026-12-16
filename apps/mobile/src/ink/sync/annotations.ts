@@ -1,7 +1,12 @@
+import type { InkReadGuard } from "../../downloads/queue";
 import type { Replica } from "../../storage";
+import { guardCommit } from "../../storage/transaction";
+import { canDisplayPdf, fileCheckpoint, fileRead, forgetPdf, pdfCanvases } from "./fileCheckpoint";
 import type { AnnotationColor, InkAnchor } from "../../reuse/content";
 import type { FileInkItem, InkEdit } from "../store";
-import { canWriteInk } from "./surface";
+import { InkAccess } from "./access";
+import { activeFileInk } from "./cache";
+import { InkRefresh } from "./refresh";
 import { newUuid } from "./uuid";
 
 /**
@@ -35,12 +40,13 @@ export type AnnotationOutcome =
 
 export interface AnnotationTransport {
   incarnation(): Promise<string | undefined>;
-  read(pageId: string, incarnation: string, query: { since?: string; next?: string }): Promise<AnnotationReadPage>;
+  read(pageId: string, incarnation: string, query: { since?: string; next?: string }, beforeSend?: InkReadGuard["beforeSend"]): Promise<AnnotationReadPage>;
   write(
     pageId: string,
     incarnation: string,
     file: FileIdentity,
     commands: { id: string; annotationId: string; type: Command["type"]; baseRev?: number; value?: InkValue }[],
+    beforeSend: ReturnType<InkAccess["beforeSend"]>,
   ): Promise<AnnotationOutcome[]>;
 }
 
@@ -48,6 +54,36 @@ export type FileInkSnapshot = { file: FileIdentity | null; items: readonly FileI
 
 type AnnotationRow = { id: string; revision: number; value: string };
 type CommandRow = { sequence: number; id: string; annotation_id: string; type: Command["type"]; value: string | null };
+
+const INK_CHANGED = "Ink changed while erasing. Retry on the latest drawing.";
+
+// Swift can encode object keys in any order. Compare the portable drawing in order, including repeated
+// strokes and every sample channel. The optional native projection cache is never part of a base.
+function matchesBase(item: FileInkItem, base: FileInkItem) {
+  const a = item.anchor;
+  const b = base.anchor;
+  return (
+    item.id === base.id &&
+    item.color === base.color &&
+    a.v === b.v &&
+    a.pages.length === b.pages.length &&
+    a.pages.every(({ page }, i) => page === b.pages[i]!.page) &&
+    a.strokes.length === b.strokes.length &&
+    a.strokes.every((stroke, index) => {
+      const other = b.strokes[index]!;
+      return (
+        stroke.tool === other.tool &&
+        stroke.color === other.color &&
+        stroke.width === other.width &&
+        stroke.points.length === other.points.length &&
+        stroke.points.every((point, i) => {
+          const sample = other.points[i]!;
+          return point.length === sample.length && point.every((value, j) => value === sample[j]);
+        })
+      );
+    })
+  );
+}
 
 export class FileInkSync {
   private confirmed = new Map<string, StoredAnnotation>();
@@ -59,7 +95,10 @@ export class FileInkSync {
   private listeners = new Set<() => void>();
   private snapshot: FileInkSnapshot = { file: null, items: [], pending: 0, failed: 0 };
   private loading?: Promise<void>;
+  private cacheRevision = 0;
+  private loadedRevision = -1;
   private running?: Promise<void>;
+  private readonly refreshing = new InkRefresh();
   private again = false;
   /** Gestures are journalled one at a time, each against the view that includes the previous one. */
   private commits: Promise<unknown> = Promise.resolve();
@@ -69,57 +108,129 @@ export class FileInkSync {
     readonly pageId: string,
     private readonly transport: AnnotationTransport,
     private readonly now: () => number = Date.now,
-  ) {}
+  ) {
+    this.access = new InkAccess(
+      replica,
+      pageId,
+      "file",
+      () => this.clear(),
+      () => {
+        // Retire outstanding path reads, including an old same-ID path.
+        if (!this.file) return;
+        this.file = { ...this.file };
+        this.publish();
+      },
+    );
+    // Replica notifications follow durable commits in writer order. Only
+    // downloads publish/remove a checkpoint together with download metadata.
+    // Our own foreground reads must never launch another refresh.
+    const detach = replica.subscribe(({ changes }) => {
+      if (!changes.some(({ table, key }) => table === "file_ink_reads" && (!key || key === pageId))) return;
+      if (!changes.some(({ table }) => table === "download_pages")) return;
+      this.invalidate();
+    });
+    this.detachCheckpoint = detach;
+  }
+
+  private readonly detachCheckpoint: () => void;
+
+  readonly access: InkAccess;
+
+  private clear() {
+    this.detachCheckpoint();
+    forgetPdf(this.replica, this.pageId);
+    this.confirmed.clear();
+    this.failed = 0;
+    this.commands = [];
+    this.file = null;
+    this.cursor = null;
+    this.readIncarnation = null;
+    this.publish();
+  }
+
+  private invalidate() {
+    this.cacheRevision++;
+    if (this.listeners.size) void this.load().catch(() => undefined);
+  }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
+    // A pin can commit between the opening load and React subscribing.
+    if (this.loadedRevision >= 0 && this.loadedRevision !== this.cacheRevision) void this.load().catch(() => undefined);
     return () => void this.listeners.delete(listener);
   };
 
   getSnapshot = () => this.snapshot;
 
-  load() {
-    this.loading ??= this.readLocal().catch((error: unknown) => {
+  load(): Promise<void> {
+    if (this.access.retired) return Promise.resolve();
+    if (this.loadedRevision === this.cacheRevision) return Promise.resolve();
+    this.loading ??= this.readLocal().finally(() => {
       this.loading = undefined;
-      throw error;
     });
-    return this.loading;
+    return this.loading.then(() => {
+      if (!this.access.retired && this.loadedRevision !== this.cacheRevision) return this.load();
+    });
   }
 
   private async readLocal() {
     const pageId = this.pageId;
-    const state = await this.replica.readSnapshot(function* (tx) {
+    const revision = this.cacheRevision;
+    const initial = this.loadedRevision < 0;
+    const state = await this.access.read(function* (tx) {
       const annotations = yield* tx.all<AnnotationRow>("SELECT id, revision, value FROM file_ink_annotations WHERE page_id = ?", [pageId]);
-      const [read] = yield* tx.all<{ incarnation: string; cursor: string | null; file_id: string; file_sha256: string }>(
-        "SELECT incarnation, cursor, file_id, file_sha256 FROM file_ink_reads WHERE page_id = ?",
-        [pageId],
-      );
+      const read = yield* fileRead(tx, pageId);
+      // Only hydrate the journal once. A gesture or acknowledgement may be
+      // settling while the new confirmed snapshot crosses the native bridge.
+      if (!initial) return { annotations, read };
       const commands = yield* tx.all<CommandRow>(
-        "SELECT sequence, id, annotation_id, type, value FROM file_ink_commands WHERE page_id = ? AND state = 'queued' ORDER BY sequence",
+        `SELECT sequence, id, annotation_id, type, value FROM file_ink_commands WHERE page_id = ? AND state = 'queued' AND ${activeFileInk} ORDER BY sequence`,
         [pageId],
       );
-      const [failed] = yield* tx.all<{ n: number }>("SELECT count(*) AS n FROM file_ink_commands WHERE page_id = ? AND state = 'failed'", [pageId]);
+      const [failed] = yield* tx.all<{ n: number }>(`SELECT count(*) AS n FROM file_ink_commands WHERE page_id = ? AND (state = 'failed' OR NOT (${activeFileInk}))`, [pageId]);
       return { annotations, read, commands, failed: failed?.n ?? 0 };
     });
-    this.confirmed = new Map(state.annotations.map((row) => [row.id, { ...(JSON.parse(row.value) as StoredAnnotation), rev: row.revision }]));
-    if (state.read) {
-      this.file = { id: state.read.file_id, sha256: state.read.file_sha256 };
-      this.cursor = state.read.cursor;
-      this.readIncarnation = state.read.incarnation;
+    if (revision !== this.cacheRevision) return;
+    if (!state) {
+      if (this.file) this.access.retire();
+      this.loadedRevision = revision;
+      return;
     }
-    this.commands = state.commands.map((row) => ({
-      sequence: row.sequence,
-      id: row.id,
-      annotationId: row.annotation_id,
-      type: row.type,
-      value: row.value ? (JSON.parse(row.value) as InkValue) : null,
-    }));
-    this.failed = state.failed;
+    this.access.check();
+    const { read } = state;
+    if (read ? read.incarnation !== this.access.generation : state.annotations.length || state.commands?.length) return this.access.replaced();
+    if (read && !canDisplayPdf(this.replica, pageId, read.incarnation, read.file_id, read.file_sha256)) throw new Error("PDF identity changed");
+    this.confirmed = new Map(state.annotations.map((row) => [row.id, { ...(JSON.parse(row.value) as StoredAnnotation), rev: row.revision }]));
+    this.file = read ? { id: read.file_id, sha256: read.file_sha256 } : null;
+    this.cursor = read?.cursor ?? null;
+    this.readIncarnation = read?.incarnation ?? null;
+    if (state.commands) {
+      this.commands = state.commands.map((row) => ({
+        sequence: row.sequence,
+        id: row.id,
+        annotationId: row.annotation_id,
+        type: row.type,
+        value: row.value ? (JSON.parse(row.value) as InkValue) : null,
+      }));
+      this.failed = state.failed;
+    }
+    this.loadedRevision = revision;
     this.publish();
+  }
+
+  // readAsset verifies download ownership. Bind its result to this exact
+  // account and file hash as well, including when an attachment ID is reused.
+  async localPath(file: FileIdentity, read: () => Promise<string | null>) {
+    if (!this.access.available || file !== this.file) return null;
+    const path = await read();
+    if (!path || !this.access.available || file !== this.file) return null;
+    const expected = await this.replica.originalPath(file.sha256);
+    return this.access.available && this.file === file && path === expected ? path : null;
   }
 
   /** Ink annotations with queued commands applied, in creation order. */
   view(): FileInkItem[] {
+    if (this.access.retired) return [];
     const items = new Map<string, FileInkItem>();
     for (const annotation of this.confirmed.values()) {
       if (annotation.kind === "ink") items.set(annotation.id, { id: annotation.id, color: annotation.color, anchor: annotation.anchor as InkAnchor });
@@ -132,9 +243,18 @@ export class FileInkSync {
   }
 
   private publish() {
-    this.snapshot = { file: this.file, items: this.view(), pending: this.commands.length, failed: this.failed };
+    this.snapshot = this.access.retired
+      ? { file: null, items: [], pending: 0, failed: 0 }
+      : { file: this.file, items: this.view(), pending: this.commands.length, failed: this.failed };
     for (const listener of this.listeners) listener();
   }
+
+  // Retirement stops delivery first. The serial tail then covers every
+  // accepted gesture, including writes still waiting to enter SQLite.
+  retainCanvas = () => {
+    const release = pdfCanvases(this.replica).retain(this.pageId);
+    return () => this.commits.then(release);
+  };
 
   /** Journal one native gesture. Resolves once its commands are durable on this iPad. */
   commit(edits: readonly InkEdit[]): Promise<void> {
@@ -145,11 +265,22 @@ export class FileInkSync {
 
   private async journal(edits: readonly InkEdit[]) {
     await this.load();
-    const known = new Set(this.view().map((item) => item.id));
+    this.access.check();
+    if (!this.file || !this.readIncarnation) throw new Error("Open the file before editing.");
+    // Check the whole gesture against the latest journal-visible drawing, including earlier queued edits
+    // from either pane. Even an identical second erase must be refused so only one pane can undo it.
+    if (edits.some(({ replace, restore }) => replace !== undefined || restore !== undefined)) {
+      const known = new Map(this.snapshot.items.map((item) => [item.id, item]));
+      for (const { replace, base, restore } of edits) {
+        if (restore !== undefined && known.has(restore)) throw new Error(INK_CHANGED);
+        if (replace === undefined) continue;
+        const current = known.get(replace);
+        if (!current || !base || !matchesBase(current, base)) throw new Error(INK_CHANGED);
+      }
+    }
     const next: Omit<Command, "sequence">[] = [];
     for (const edit of edits) {
       const items = edit.items.filter((item): item is FileInkItem => "anchor" in item);
-      if (edit.replace !== undefined && !known.has(edit.replace)) throw new Error("Ink changed while erasing. Retry on the latest drawing.");
       const kept = edit.replace === undefined ? undefined : items.find((item) => item.id === edit.replace);
       if (edit.replace !== undefined && !kept) next.push({ id: newUuid(this.now()), annotationId: edit.replace, type: "delete", value: null });
       for (const item of items) {
@@ -160,8 +291,7 @@ export class FileInkSync {
     if (!next.length) return;
     const pageId = this.pageId;
     const createdAt = this.now();
-    const sequences = await this.replica.write(function* (tx) {
-      if (!(yield* canWriteInk(tx))) throw new Error("This account is locked. Sign in again to keep drawing.");
+    const sequences = await this.access.journal({ incarnation: this.readIncarnation, fileId: this.file.id, sha256: this.file.sha256 }, function* (tx) {
       const result: number[] = [];
       for (const command of next) {
         const written = yield* tx.run(
@@ -173,8 +303,15 @@ export class FileInkSync {
       }
       return result;
     });
+    if (this.access.retired) return;
     this.commands.push(...next.map((command, index) => ({ ...command, sequence: sequences[index]! })));
     this.publish();
+  }
+
+  /** Mounted clean reads share one pass. They never schedule another pass or send edits. */
+  refresh(guard: InkReadGuard): Promise<void> {
+    if (this.running) return this.running;
+    return this.refreshing.run(guard, () => this.pull(guard));
   }
 
   sync(): Promise<void> {
@@ -184,12 +321,16 @@ export class FileInkSync {
     }
     this.running = (async () => {
       try {
+        // A gesture may have been journalled during a clean read, even if its pane has since closed.
+        if (this.refreshing.pending) await this.refreshing.pending.catch(() => undefined);
         do {
           this.again = false;
           await this.load();
+          if (!this.access.available) return;
           await this.pull();
+          this.access.check();
           await this.send();
-        } while (this.again);
+        } while (this.again && this.commands.length);
       } finally {
         this.running = undefined;
       }
@@ -197,43 +338,95 @@ export class FileInkSync {
     return this.running;
   }
 
-  async pull(): Promise<void> {
+  async pull(guard?: InkReadGuard): Promise<void> {
+    await this.load();
+    this.access.checkRequest();
+    guard?.current();
     const incarnation = await this.transport.incarnation();
     if (!incarnation) return;
-    let since = this.readIncarnation === incarnation ? (this.cursor ?? undefined) : undefined;
+    this.access.check();
+    if (incarnation !== this.access.generation) throw new Error("Ink generation changed.");
+    // Freeze the exact base used to issue this GET, including across a reset.
+    const base = { file: this.file, incarnation: this.readIncarnation, cursor: this.cursor, confirmed: new Map(this.confirmed), revision: this.loadedRevision };
+    let since = base.incarnation === incarnation ? (base.cursor ?? undefined) : undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
       const pages: Extract<AnnotationReadPage, { status: "page" }>[] = [];
-      let page = await this.transport.read(this.pageId, incarnation, since ? { since } : {});
-      let reset = false;
+      this.access.checkRequest();
+      guard?.current();
+      let page = await this.transport.read(this.pageId, incarnation, since ? { since } : {}, guard?.beforeSend);
+      guard?.current();
+      this.access.check();
       while (page.status === "page") {
+        // Keep the original bound while a pane (including a detaching view) can still deliver edits.
+        const original = base.file ?? pages[0]?.file;
+        if (page.incarnation !== incarnation) throw new Error("Ink generation changed.");
+        if (original && (original.id !== page.file.id || original.sha256 !== page.file.sha256)) return this.access.replaced();
         pages.push(page);
         if (!page.next) break;
-        page = await this.transport.read(this.pageId, incarnation, { next: page.next });
+        this.access.checkRequest();
+        guard?.current();
+        page = await this.transport.read(this.pageId, incarnation, { next: page.next }, guard?.beforeSend);
+        guard?.current();
+        this.access.check();
       }
-      if (page.status === "reset") reset = true;
-      if (reset) {
+      if (page.status === "reset") {
+        if (page.reason === "file_changed") return this.access.replaced();
         if (since === undefined) return;
         since = undefined;
         continue;
       }
-      await this.applyRead(incarnation, pages);
+      guard?.current();
+      await this.applyRead(incarnation, pages, base, guard);
       return;
     }
   }
 
-  private async applyRead(incarnation: string, pages: Extract<AnnotationReadPage, { status: "page" }>[]) {
+  private async applyRead(
+    incarnation: string,
+    pages: Extract<AnnotationReadPage, { status: "page" }>[],
+    base: { file: FileIdentity | null; incarnation: string | null; cursor: string | null; confirmed: Map<string, StoredAnnotation>; revision: number },
+    guard?: InkReadGuard,
+  ) {
     const last = pages.at(-1);
     if (!last) return;
     const full = pages[0]!.mode === "full";
-    const next = full ? new Map<string, StoredAnnotation>() : new Map(this.confirmed);
+    const previous = base.confirmed;
+    const next = full ? new Map<string, StoredAnnotation>() : new Map(previous);
     for (const page of pages) {
       for (const annotation of page.annotations) next.set(annotation.id, annotation);
       for (const gone of page.deleted) next.delete(gone.id);
     }
     const pageId = this.pageId;
-    const previous = this.confirmed;
     const file = last.file;
-    await this.replica.write(function* (tx) {
+    const replica = this.replica;
+    const checkIdentity = (): undefined => {
+      if (!canDisplayPdf(replica, pageId, incarnation, file.id, file.sha256)) throw new Error("PDF identity changed");
+    };
+    const applied = await this.access.write(function* (tx) {
+      if (guard) yield* guard.commit(tx);
+      checkIdentity();
+      guardCommit(tx, checkIdentity);
+      const { read, revisions } = yield* fileCheckpoint(tx, pageId);
+      if (
+        (read?.incarnation ?? null) !== base.incarnation ||
+        read?.file_id !== base.file?.id ||
+        read?.file_sha256 !== base.file?.sha256 ||
+        (read?.cursor ?? null) !== base.cursor ||
+        revisions.length !== previous.size ||
+        revisions.some(({ id, revision }) => previous.get(id)?.rev !== revision)
+      )
+        return false;
+      if (base.incarnation === incarnation) {
+        for (const page of pages) {
+          if (
+            page.annotations.some(({ id, rev }) => rev < (previous.get(id)?.rev ?? 0)) ||
+            page.deleted.some(({ id, revision }) => revision <= (previous.get(id)?.rev ?? 0))
+          )
+            throw new Error("PDF annotation revision regressed");
+        }
+      }
+      if ((!read || read.incarnation !== incarnation) && (yield* tx.all(`SELECT 1 FROM file_ink_commands WHERE page_id = ? AND ${activeFileInk} LIMIT 1`, [pageId])).length)
+        throw new Error("Missing original PDF identity");
       if (full) yield* tx.run({ table: "file_ink_annotations", key: pageId }, "DELETE FROM file_ink_annotations WHERE page_id = ?", [pageId]);
       else
         for (const id of previous.keys())
@@ -253,11 +446,19 @@ export class FileInkSync {
         "INSERT OR REPLACE INTO file_ink_reads(page_id, incarnation, cursor, file_id, file_sha256) VALUES (?, ?, ?, ?, ?)",
         [pageId, incarnation, last.cursor, file.id, file.sha256],
       );
+      return true;
     });
+    if (!applied || base.revision !== this.cacheRevision) {
+      // A bulk eviction may have invalidated this page during the request
+      // even though its checkpoint still matched. Read back the committed winner.
+      if (applied || base.revision === this.cacheRevision) this.cacheRevision++;
+      await this.load();
+      return;
+    }
     this.confirmed = next;
     this.cursor = last.cursor;
     this.readIncarnation = incarnation;
-    this.file = file;
+    this.file ??= file;
     this.publish();
   }
 
@@ -268,7 +469,10 @@ export class FileInkSync {
   }
 
   private async send() {
+    this.access.checkRequest();
     const incarnation = await this.transport.incarnation();
+    this.access.check();
+    if (incarnation !== this.readIncarnation || incarnation !== this.access.generation) return;
     for (let pass = 0; pass < 24 && this.commands.length && this.file && incarnation; pass++) {
       const batch = this.commands.slice(0, 16);
       const wire = batch.map((command, index) => {
@@ -277,7 +481,9 @@ export class FileInkSync {
         if (command.type === "change") return { id: command.id, annotationId: command.annotationId, type: command.type, baseRev, value: command.value! };
         return { id: command.id, annotationId: command.annotationId, type: command.type, baseRev };
       });
-      const outcomes = await this.transport.write(this.pageId, incarnation, this.file, wire);
+      this.access.checkRequest();
+      const outcomes = await this.transport.write(this.pageId, incarnation, this.file, wire, this.access.beforeSend(batch.map((command) => command.id)));
+      this.access.check();
       let stale = false;
       for (const command of batch) {
         const outcome = outcomes.find((entry) => entry.id === command.id);
@@ -305,20 +511,25 @@ export class FileInkSync {
             rev: revision,
             page: command.value.anchor.pages[0]!.page,
           };
-    await this.replica.write(function* (tx) {
-      if (annotation)
-        yield* tx.run(
-          { table: "file_ink_annotations", key: annotation.id },
-          "INSERT OR REPLACE INTO file_ink_annotations(page_id, id, revision, value) VALUES (?, ?, ?, ?)",
-          [pageId, annotation.id, revision, JSON.stringify(annotation)],
-        );
-      else
-        yield* tx.run({ table: "file_ink_annotations", key: command.annotationId }, "DELETE FROM file_ink_annotations WHERE page_id = ? AND id = ?", [
-          pageId,
-          command.annotationId,
-        ]);
-      yield* tx.run({ table: "file_ink_commands", key: command.id }, "DELETE FROM file_ink_commands WHERE id = ?", [command.id]);
-    });
+    await this.access.write(
+      function* (tx) {
+        if (annotation)
+          yield* tx.run(
+            { table: "file_ink_annotations", key: annotation.id },
+            "INSERT OR REPLACE INTO file_ink_annotations(page_id, id, revision, value) VALUES (?, ?, ?, ?)",
+            [pageId, annotation.id, revision, JSON.stringify(annotation)],
+          );
+        else
+          yield* tx.run({ table: "file_ink_annotations", key: command.annotationId }, "DELETE FROM file_ink_annotations WHERE page_id = ? AND id = ?", [
+            pageId,
+            command.annotationId,
+          ]);
+        yield* tx.run({ table: "file_ink_commands", key: command.id }, "DELETE FROM file_ink_commands WHERE id = ?", [command.id]);
+      },
+      [command.id],
+    );
+    // Supersede any pending cache read that could predate this acknowledgement.
+    if (this.loadedRevision !== this.cacheRevision) this.invalidate();
     if (annotation) this.confirmed.set(annotation.id, annotation);
     else this.confirmed.delete(command.annotationId);
     this.commands = this.commands.filter((entry) => entry !== command);
@@ -326,12 +537,15 @@ export class FileInkSync {
   }
 
   private async fail(command: Command, reason: string) {
-    await this.replica.write(function* (tx) {
-      yield* tx.run({ table: "file_ink_commands", key: command.id }, "UPDATE file_ink_commands SET state = 'failed', error = ? WHERE id = ?", [
-        reason,
-        command.id,
-      ]);
-    });
+    await this.access.write(
+      function* (tx) {
+        yield* tx.run({ table: "file_ink_commands", key: command.id }, "UPDATE file_ink_commands SET state = 'failed', error = ? WHERE id = ?", [
+          reason,
+          command.id,
+        ]);
+      },
+      [command.id],
+    );
     this.commands = this.commands.filter((entry) => entry !== command);
     this.failed += 1;
     this.publish();

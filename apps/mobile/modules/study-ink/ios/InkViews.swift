@@ -226,7 +226,7 @@ import PencilKit
   private var spaces = [PDFPage: PDFInkSpace]()
   private var selectedPage = 0
   private var loadedURL: URL?
-  private var needsFit = true
+  private var widthFit = PDFWidthFit()
   override var canvases: [InkCanvas] { active.values.map(\.canvas) }
   override var scriptCanvas: InkCanvas? {
     guard let page = pdfView.currentPage, pdfView.document?.index(for: page) == selectedPage,
@@ -238,6 +238,8 @@ import PencilKit
     super.init(appContext: appContext)
     pdfView.displayMode = .singlePage
     pdfView.displayBox = .cropBox
+    pdfView.pageBreakMargins.left = 0
+    pdfView.pageBreakMargins.right = 0
     pdfView.pageOverlayViewProvider = self
     pdfView.isInMarkupMode = true
     pdfView.backgroundColor = UIColor(white: 0.88, alpha: 1)
@@ -260,7 +262,7 @@ import PencilKit
     active.removeAll()
     spaces.removeAll()
     pdfView.document = document
-    needsFit = true
+    widthFit = PDFWidthFit()
     goToSelectedPage()
     setNeedsLayout()
   }
@@ -277,16 +279,16 @@ import PencilKit
     super.layoutSubviews()
     pdfView.backgroundColor = dark ? UIColor(white: 0.16, alpha: 1) : UIColor(white: 0.88, alpha: 1)
     let changed = pdfView.bounds.size != bounds.size
+    let currentScale = pdfView.scaleFactor
     pdfView.frame = bounds
     if pdfView.document == nil { setPDF(nil) }
-    if (changed || needsFit), !bounds.isEmpty {
+    if (changed || widthFit.needsFit), !bounds.isEmpty {
       pdfView.layoutIfNeeded()
       let fit = pdfView.scaleFactorForSizeToFit
       if fit > 0 {
         pdfView.minScaleFactor = fit * 0.6
         pdfView.maxScaleFactor = fit * 8
-        pdfView.scaleFactor = fit
-        needsFit = false
+        pdfView.scaleFactor = widthFit.resize(fit: fit, currentScale: currentScale)
       }
     }
     for page in active.keys { sync(page, force: false) }
@@ -327,7 +329,7 @@ import PencilKit
     guard pdfView.displayMode != .singlePageContinuous else { return }
     pdfView.displayMode = .singlePageContinuous
     pdfView.displayDirection = .vertical
-    needsFit = true
+    widthFit = PDFWidthFit()
     setNeedsLayout()
   }
 
@@ -509,6 +511,12 @@ struct SheetPaper: Decodable, Equatable {
       self.paper.setNeedsDisplay()
     }
     bind(canvas)
+    // A resize during a stroke waits for the old camera to finish capturing that stroke.
+    let idle = canvas.onIdle
+    canvas.onIdle = { [weak self] in
+      idle?()
+      if let self, self.bounds != self.lastBounds { self.setNeedsLayout() }
+    }
     for recognizer in [panRecognizer as UIGestureRecognizer, pinchRecognizer] {
       recognizer.delegate = self
       recognizer.allowedTouchTypes = [UITouch.TouchType.direct.rawValue as NSNumber]
@@ -549,33 +557,20 @@ struct SheetPaper: Decodable, Equatable {
     markReady()
   }
 
-  private var fit: CGFloat { max(min(bounds.width - 32, 960), 100) / 1000 }
-
-  /// Keeps the camera in range: a sheet stays on screen, a board within the web's zoom range (0.1–8).
-  private func clamp() {
-    if isBoard {
-      zoom = min(8, max(0.1, zoom))
-      return
-    }
-    zoom = min(4, max(1, zoom))
-    let width = 1000 * fit * zoom, height = sheet.height * fit * zoom
-    let spareX = max(0, width - (bounds.width - 32)) / 2
-    pan.x = min(spareX, max(-spareX, pan.x))
-    pan.y = min(0, max(min(0, bounds.height - 32 - height), pan.y))
-  }
-
   /// Lays out the camera: screen = world × scale + origin, in canvas coordinates.
   private func place() {
-    clamp()
     if isBoard {
+      zoom = min(8, max(0.1, zoom))
       scale = zoom
       canvas.frame = bounds
       origin = CGPoint(x: bounds.midX + pan.x, y: bounds.midY + pan.y)
       paper.frame = bounds
     } else {
-      scale = fit * zoom
-      let width = 1000 * scale, height = sheet.height * scale
-      canvas.frame = CGRect(x: bounds.midX - width / 2 + pan.x, y: 16 + pan.y, width: width, height: height)
+      zoom = min(4, max(1, zoom))
+      let layout = NotebookLayout(bounds: bounds, sheetHeight: sheet.height, zoom: zoom, pan: pan)
+      scale = layout.scale
+      pan = layout.pan
+      canvas.frame = layout.frame
       origin = .zero
       paper.frame = canvas.frame
     }
@@ -641,7 +636,7 @@ struct SheetPaper: Decodable, Equatable {
         pan = CGPoint(x: anchor.x - (anchor.x - start.pan.x) * ratio + translation.x,
                       y: anchor.y - (anchor.y - start.pan.y) * ratio + translation.y)
       } else {
-        let anchor = CGPoint(x: start.focus.x - bounds.midX, y: start.focus.y - 16)
+        let anchor = CGPoint(x: start.focus.x - bounds.midX, y: start.focus.y - bounds.minY)
         pan = CGPoint(x: anchor.x - (anchor.x - start.pan.x) * ratio + translation.x,
                       y: anchor.y - (anchor.y - start.pan.y) * ratio + translation.y)
       }

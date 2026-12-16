@@ -30,6 +30,7 @@ export async function fixture(cleanup, { legacy = false } = {}) {
   const calls = [];
   let beforeSend,
     onReply,
+    exactBases = true,
     offset = 0;
 
   async function connect(cookie = instance.cookie) {
@@ -58,11 +59,17 @@ export async function fixture(cleanup, { legacy = false } = {}) {
           beforeSend = undefined;
           await hook(JSON.parse(request.body));
         }
-        const response = await local.transport(request);
-        if (legacy && response.status === 200 && request.url.endsWith("/api/mobile/discovery")) {
+        const discovery = request.url.endsWith("/api/mobile/discovery");
+        // A simulated downgrade has a different descriptor and ETag.
+        if (discovery && !exactBases) delete request.headers["if-none-match"];
+        // The old strict schema rejects the entire batch before looking up receipts.
+        const unsupported = commands && !exactBases && JSON.parse(request.body).commands.some((command) => command.payload.exactBases);
+        const response = unsupported ? { status: 400, headers: {}, body: '{"error":"invalid_input"}' } : await local.transport(request);
+        if ((legacy || !exactBases) && response.status === 200 && discovery) {
           const body = JSON.parse(response.body);
-          delete body.operations.commands.exactCellDependencies;
-          return { ...response, body: JSON.stringify(body) };
+          if (legacy) delete body.operations.commands.exactCellDependencies;
+          if (!exactBases) delete body.operations.commands.exactCellBases;
+          return { ...response, headers: { ...response.headers, etag: '"older-server"' }, body: JSON.stringify(body) };
         }
         if (commands) {
           calls.push({ request: JSON.parse(request.body), response: JSON.parse(response.body) });
@@ -88,8 +95,8 @@ export async function fixture(cleanup, { legacy = false } = {}) {
     return { client, identity: await signIn(), signIn };
   }
 
-  async function open({ client, identity }, directory = root) {
-    const manager = new ReplicaManager(nodeSql, nodeFiles(directory));
+  async function open({ client, identity }, directory = root, migrations) {
+    const manager = new ReplicaManager(nodeSql, nodeFiles(directory), migrations);
     const replica = await manager.open({ canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId });
     cleanup.push(() => replica.close());
     const transport = connectionTransport(client, identity);
@@ -115,6 +122,9 @@ export async function fixture(cleanup, { legacy = false } = {}) {
     connect,
     open,
     calls,
+    advertiseExactBases: (enabled) => {
+      exactBases = enabled;
+    },
     beforeSend: (hook) => {
       beforeSend = hook;
     },
@@ -150,7 +160,7 @@ export async function follow(model, ...selections) {
   }
 }
 
-async function upload(browser, rowId, name) {
+export async function upload(browser, rowId, name) {
   const boundary = "file-" + randomUUID();
   const body = Buffer.from(
     "--" +

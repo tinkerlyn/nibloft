@@ -172,9 +172,11 @@ it("purges a database projection when its page disappears from the catalog", asy
   const view = model.openView(selection);
   try {
     expect(await view.readRow("row-0")).toBeDefined();
+    await model.setRowPropertiesView(selection, "row-0", "workspace", "hidden");
     await replaceCatalog(replica, session, { ...watermark, seq: "2", frameCount: 1 }, [{ ...sidebar, hidden: [] }], at);
     expect(await view.readRow("row-0")).toBeUndefined();
     expect(await replica.read("SELECT key FROM database_frames")).toEqual([]);
+    expect(await replica.read("SELECT * FROM database_row_properties")).toEqual([]);
   } finally {
     view.close();
   }
@@ -436,7 +438,7 @@ it.each(["birth", "value", "missing target"])("validates the offline %s before d
   await model.setCells(selection, "row-0", { amount: 9 });
   const [stored] = await replica.read<{ base_values: string; effect: string }>("SELECT base_values, effect FROM sync_outbox");
   expect(JSON.parse(stored!.base_values)).toEqual({ "p:amount": 1 });
-  expect(JSON.parse(stored!.effect)).toEqual({ rowBase: { createdAt: at } });
+  expect(JSON.parse(stored!.effect)).toEqual({ rowBase: { createdAt: at }, twinProperties: {} });
   const revision = [at + 1_000, at + (guard === "birth" ? 1 : 0), "0".repeat(64), "0".repeat(64)].join(".");
   const services = { now: () => at, randomBytes };
   const observed = guard === "missing target" ? undefined : { id: "row-0", revision, fields: { "p:amount": { revision, value: guard === "value" ? 11 : 1 } } };
@@ -992,11 +994,11 @@ it("recognizes the queued intent with an ahead-of-row field clock and keeps a si
     { generation, session },
     async () => true,
     new Set(),
-    { now: () => at, randomBytes },
+    { now: () => at, randomBytes, transport: { supportsExactCellBases: () => true } as SyncTransport },
     async () => observed,
   );
   expect(await model.readWriteFailures(selection)).toEqual([]);
-  expect(batch).toMatchObject([{ entry: { id: second }, command: { dependsOn: [], base: { "p:amount": revision } } }]);
+  expect(batch).toMatchObject([{ entry: { id: second }, command: { dependsOn: [], base: { "p:amount": revision }, payload: { exactBases: true } } }]);
   expect(await replica.read("SELECT id FROM sync_command_proofs WHERE id = ?", [first])).toEqual([{ id: first }]);
 });
 

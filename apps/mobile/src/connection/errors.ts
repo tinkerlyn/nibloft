@@ -4,9 +4,6 @@ import { WORKSPACE_ROLES, type WorkspaceRole } from "../reuse/spaces";
 
 const messages = {
   invalid_url: "Enter a valid server address.",
-  approval_declined: "The operator request was declined.",
-  approval_invalid: "The operator approval is no longer valid.",
-  approval_used: "This operator approval was already used.",
   invalid_request: "The request uses an invalid limit.",
   insecure_url: "Enter an HTTPS server address.",
   redirect_confirmation: "Confirm the new server address before connecting.",

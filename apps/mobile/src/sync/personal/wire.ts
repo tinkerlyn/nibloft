@@ -38,8 +38,18 @@ export interface PersonalTransport {
   revalidateTimer?(): Promise<unknown>;
   snapshot(input: StreamRequest, session: string): Promise<PersonalStreamPage>;
   changes(input: StreamRequest & { cursor: Cursor; baseline?: string }, session: string): Promise<PersonalStreamPage>;
-  heads(input: HeadRequest, session: string): Promise<ReturnType<typeof mobilePersonalCommentHeadsResult.parse>>;
-  page(input: PageRequest, session: string): Promise<ReturnType<typeof mobilePersonalCommentPageResult.parse>>;
+  heads(
+    input: HeadRequest,
+    session: string,
+    beforeSend?: RequestOptions["beforeSend"],
+    signal?: AbortSignal,
+  ): Promise<ReturnType<typeof mobilePersonalCommentHeadsResult.parse>>;
+  page(
+    input: PageRequest,
+    session: string,
+    beforeSend?: RequestOptions["beforeSend"],
+    signal?: AbortSignal,
+  ): Promise<ReturnType<typeof mobilePersonalCommentPageResult.parse>>;
   commands(input: { incarnation: string; commands: MobilePersonalCommand[] }, session: string): Promise<ReturnType<typeof mobileCommandResultsSchema.parse>>;
 }
 
@@ -72,13 +82,13 @@ export function personalTransport(
     },
     snapshot: (input, session) => stream("/snapshot", input, session),
     changes: (input, session) => stream("/changes", input, session),
-    async heads(input, session) {
-      return mobilePersonalCommentHeadsResult.parse(await post(session, "/comments/pages", input));
+    async heads(input, session, beforeSend, signal) {
+      return mobilePersonalCommentHeadsResult.parse(await request(session, "/personal/comments/pages", { method: "POST", body: input, beforeSend, signal }));
     },
-    async page({ incarnation, id, cursor }, session) {
+    async page({ incarnation, id, cursor }, session, beforeSend, signal) {
       const query =
         "id=" + encodeURIComponent(id) + "&incarnation=" + encodeURIComponent(incarnation) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
-      return mobilePersonalCommentPageResult.parse(await request(session, "/personal/comments/page?" + query));
+      return mobilePersonalCommentPageResult.parse(await request(session, "/personal/comments/page?" + query, { beforeSend, signal }));
     },
     async commands(input, session) {
       const response = mobileCommandResultsSchema.parse(await post(session, "/commands", input));

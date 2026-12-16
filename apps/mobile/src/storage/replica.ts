@@ -66,6 +66,7 @@ export class Replica {
   #blobOperations = new Queue();
   #listeners = new Set<(commit: Commit) => void>();
   #sequence = 0;
+  #committing?: readonly Change[];
   #inCallback = false;
   #callbackViolation?: ReplicaError;
   #closed = false;
@@ -105,6 +106,11 @@ export class Replica {
     return this.#lifetime.signal;
   }
 
+  /** SQLite may have committed while the native promise is still pending. */
+  isCommitting(tables?: ReadonlySet<string> | ((change: Change) => boolean)): boolean {
+    return this.#committing?.some(typeof tables === "function" ? tables : ({ table }) => !tables || tables.has(table)) ?? false;
+  }
+
   /** Private, account-scoped files owned by a feature. */
   get accountDirectory(): string {
     this.#assertOpen();
@@ -114,10 +120,17 @@ export class Replica {
   /** Call after sync finishes reconciling this replica against the current install. */
   async acknowledgeRestore(): Promise<void> {
     const installId = this.installId;
-    await this.write((tx) =>
-      storageTransaction(tx).runInternal({ table: "replica_metadata" }, "UPDATE replica_metadata SET install_id = ? WHERE singleton = 1", [installId]),
+    await this.#enqueueWrite(
+      function* (tx) {
+        const { changes } = yield* storageTransaction(tx).runInternal(
+          { table: "replica_metadata" },
+          "UPDATE replica_metadata SET install_id = ? WHERE singleton = 1",
+          [installId],
+        );
+        if (changes !== 1) throw new ReplicaError("corrupt", "Missing replica install metadata.");
+      },
+      { restoredFromBackup: false, installMarkerLost: false },
     );
-    this.#restoreStatus = { restoredFromBackup: false, installMarkerLost: false };
   }
 
   #assertOutsideCallback() {
@@ -178,7 +191,7 @@ export class Replica {
     throw this.#failed ?? classify(originalError);
   }
 
-  async #write<T>(work: (tx: WriteTransaction) => Task<T>): Promise<T> {
+  async #write<T>(work: (tx: WriteTransaction) => Task<T>, restoreStatus?: RestoreStatus): Promise<T> {
     const changes = new Map<string, Change>();
     const tx = transactionContext(
       this.#writer,
@@ -188,6 +201,7 @@ export class Replica {
       true,
     );
     let result: T;
+    let committed: readonly Change[] | undefined;
     try {
       await this.#limitWalGrowth();
       await this.#writer.exec("BEGIN IMMEDIATE");
@@ -195,9 +209,36 @@ export class Replica {
         this.#resume(() => work(tx)),
         this.#resume,
       );
-      await this.#writer.exec("COMMIT");
+      const guards = storageTransaction(tx).commitGuards;
+      if (changes.size) committed = Object.freeze([...changes.values()]);
+      this.#committing = committed;
+      if (guards && changes.size) {
+        // The exclusive replica lease and a non-yielding check + commit keep
+        // synchronous file checkpoints on one side of the durable deletion.
+        await this.#writer.commitGuarded(() => this.#resume(() => guards.forEach((check) => check())));
+      } else await this.#writer.exec("COMMIT");
     } catch (error) {
       return this.#rollback(this.#writer, error);
+    } finally {
+      this.#committing = undefined;
+    }
+
+    // Only the durable acknowledgement unlocks the catalog. Subscribers taking
+    // a snapshot from this commit must already see the new install status.
+    if (restoreStatus) this.#restoreStatus = restoreStatus;
+
+    // Invalidate readers before WAL diagnostics yield. A concurrent snapshot
+    // can still hold the old grants or pins after this commit.
+    if (committed) {
+      const commit = Object.freeze({ sequence: ++this.#sequence, changes: committed });
+      for (const listener of [...this.#listeners]) {
+        // Observers run in commit order. Their failures do not change the write result.
+        try {
+          void Promise.resolve(listener(commit)).catch(() => undefined);
+        } catch {
+          /* The commit is already durable. */
+        }
+      }
     }
 
     // A write can cross the soft threshold itself. Signal before returning, but
@@ -208,18 +249,6 @@ export class Replica {
         this.#signalPressure(reader, await this.#walSize());
       } catch {
         // The next admission will check the WAL again.
-      }
-    }
-
-    if (changes.size) {
-      const commit = Object.freeze({ sequence: ++this.#sequence, changes: Object.freeze([...changes.values()]) });
-      for (const listener of [...this.#listeners]) {
-        // Observers run in commit order. Their failures do not change the write result.
-        try {
-          void Promise.resolve(listener(commit)).catch(() => undefined);
-        } catch {
-          /* The commit is already durable. */
-        }
       }
     }
     return result;
@@ -239,7 +268,11 @@ export class Replica {
   }
 
   write<T>(work: (tx: WriteTransaction) => Task<T>): Promise<T> {
-    return this.#request(() => this.#enqueue(this.#writes, () => this.#write(work)));
+    return this.#enqueueWrite(work);
+  }
+
+  #enqueueWrite<T>(work: (tx: WriteTransaction) => Task<T>, restoreStatus?: RestoreStatus): Promise<T> {
+    return this.#request(() => this.#enqueue(this.#writes, () => this.#write(work, restoreStatus)));
   }
 
   read<T extends Row>(sql: string, args?: readonly Binding[]): Promise<T[]> {
@@ -290,6 +323,30 @@ export class Replica {
         signal?.removeEventListener("abort", interrupt);
       }
     }, options);
+  }
+
+  /** Start an operation against a current snapshot. The returned check covers
+   * non-SQL state (e.g. connectivity) in the same turn as dispatch. */
+  async prepareDispatch(read: (tx: ReadTransaction) => Task<() => void>, tables?: ReadonlySet<string>) {
+    const sequence = this.#sequence;
+    const check = await this.readSnapshot(read);
+    return async <T>(start: () => Promise<T>): Promise<T> => {
+      this.#assertOpen();
+      if (sequence === this.#sequence && !this.isCommitting(tables)) {
+        check();
+        return start();
+      }
+      // A commit overlapped the snapshot. Re-evaluate the exact selection once
+      // on the writer lane, after releasing the reader. Never hold the writer
+      // across the operation or even start it inside a transaction.
+      const { pending } = await this.#enqueue(this.#writes, async () => {
+        const current = await this.#write(({ all }) => read({ all }));
+        this.#assertOpen();
+        current();
+        return { pending: start() };
+      });
+      return pending;
+    };
   }
 
   subscribe(listener: (commit: Commit) => void): () => void {

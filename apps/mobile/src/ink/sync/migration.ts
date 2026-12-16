@@ -45,6 +45,87 @@ export const surfaceInkMigration: Migration = {
   ],
 };
 
+// Build 6 could acknowledge strokes without ever committing the sheet's first
+// item read. Preserve the local drawing even when the head cannot establish
+// which strokes are still live. Only a proven base allows further gestures.
+export const legacyAuthoredSheetsMigration: Migration = {
+  owner: "Surface",
+  id: 702,
+  statements: [
+    `UPDATE surface_ink_heads AS head
+      SET manifest = json_patch(head.manifest, json_object(
+        'authoredSheets', json(nullif(recovered.authored, '[]')),
+        'incompleteSheets', json(nullif(recovered.incomplete, '[]'))
+      ))
+      FROM (
+        WITH candidates AS (
+          SELECT h.page_id, h.manifest, s.key, s.value AS sheet, s.value->>'createdBy' = account.account_id AS owned,
+            (SELECT count(*) FROM surface_ink_items i WHERE i.page_id = h.page_id AND i.scope_id = s.value->>'id') AS saved,
+            (SELECT count(*) FROM surface_ink_items i
+              WHERE i.page_id = h.page_id AND i.scope_id = s.value->>'id' AND i.type = 'stroke' AND i.rev = 1) AS first_revisions
+          FROM surface_ink_heads h
+          CROSS JOIN replica_metadata account
+          CROSS JOIN json_each(CASE WHEN json_valid(h.manifest) THEN h.manifest ELSE '{}' END, '$.scopes') s
+          WHERE CASE WHEN json_valid(h.manifest) AND s.type = 'object' THEN
+            h.manifest->>'pageType' = 'notebook' AND h.manifest->>'pageId' = h.page_id
+            AND h.manifest->'authoredSheets' IS NULL
+            AND s.value->>'kind' = 'sheet' AND s.value->'deletedAt' = 'null'
+            AND NOT EXISTS (
+              SELECT 1 FROM surface_ink_cursors c
+              WHERE c.page_id = h.page_id AND c.scope_id = s.value->>'id'
+            )
+          END
+        ), classified AS (
+          SELECT *, coalesce(
+            owned AND sheet->>'rev' = 1 AND sheet->>'seq' > 0
+            AND saved > 0 AND saved = first_revisions AND saved = sheet->>'itemCount'
+            AND sheet->>'itemSeq' BETWEEN (sheet->>'seq') + saved AND manifest->>'seq'
+            AND EXISTS (
+              SELECT 1 FROM surface_ink_cursors c
+              WHERE c.page_id = candidates.page_id AND c.cursor < candidates.sheet->>'seq'
+                AND c.incarnation = candidates.manifest->>'$.epoch.incarnation'
+                AND c.generation = candidates.manifest->>'$.epoch.generation'
+            )
+            AND (
+              -- The latest structural and item events on siblings are distinct.
+              -- If they fill the gap, the target could only have had creates.
+              (sheet->>'itemSeq') - (sheet->>'seq') - saved = (
+                SELECT coalesce(sum(CASE WHEN sibling.type = 'object' AND sibling.key <> candidates.key THEN
+                  CASE WHEN sibling.value->>'seq' BETWEEN (sheet->>'seq') + 1 AND sheet->>'itemSeq' THEN 1 ELSE 0 END
+                  + CASE WHEN sibling.value->>'itemSeq' BETWEEN (sheet->>'seq') + 1 AND sheet->>'itemSeq' THEN 1 ELSE 0 END
+                END), 0)
+                FROM json_each(manifest, '$.scopes') sibling
+              )
+              -- A scope revision and a live item each require a sequence. If
+              -- the lower bound is tight, every item event was a create.
+              OR manifest->>'seq' = (
+                SELECT sum(CASE WHEN sibling.type = 'object' THEN (sibling.value->>'rev') + (sibling.value->>'itemCount') END)
+                FROM json_each(manifest, '$.scopes') sibling
+              )
+            ), 0
+          ) AS complete
+          FROM candidates
+          WHERE (owned AND saved > 0) OR EXISTS (
+            SELECT 1 FROM surface_ink_ops op
+            CROSS JOIN json_each(CASE WHEN json_valid(op.mutations) THEN op.mutations ELSE '[]' END) mutation
+            WHERE op.page_id = candidates.page_id AND op.state = 'queued'
+              AND NOT EXISTS (SELECT 1 FROM ink_recovery r WHERE r.kind = 'surface' AND r.sequence = op.sequence)
+              AND CASE WHEN mutation.type = 'object' THEN
+                mutation.value->>'op' = 'create' AND mutation.value->>'$.item.scopeId' = candidates.sheet->>'id'
+              END
+          )
+        )
+
+        SELECT page_id,
+          json_group_array(sheet->>'id') FILTER (WHERE complete) AS authored,
+          json_group_array(sheet->>'id') FILTER (WHERE NOT complete) AS incomplete
+        FROM classified
+        GROUP BY page_id
+      ) AS recovered
+      WHERE head.page_id = recovered.page_id`,
+  ],
+};
+
 /** File (PDF) ink annotations (docs/READER.md, apps/server/src/mobile/annotations). */
 export const fileInkMigration: Migration = {
   owner: "Annotations",
@@ -79,14 +160,15 @@ export const fileInkMigration: Migration = {
   ],
 };
 
+// Both journals contain only authored work. A refusal stops replay, but is still unsent.
 export const pendingSurfaceInk = {
   owner: "Surface",
-  query: "SELECT 1 FROM surface_ink_ops WHERE state = 'queued' LIMIT 1",
-  salvage: [{ table: "surface_ink_ops", columns: ["op_id", "page_id", "mutations", "frozen", "state", "error", "created_at"] }],
+  query: "SELECT 1 FROM surface_ink_ops LIMIT 1",
+  salvage: [{ table: "surface_ink_ops", columns: ["sequence", "op_id", "page_id", "mutations", "frozen", "state", "error", "created_at"] }],
 };
 
 export const pendingFileInk = {
   owner: "Annotations",
-  query: "SELECT 1 FROM file_ink_commands WHERE state = 'queued' LIMIT 1",
-  salvage: [{ table: "file_ink_commands", columns: ["id", "page_id", "annotation_id", "type", "value", "state", "error", "created_at"] }],
+  query: "SELECT 1 FROM file_ink_commands LIMIT 1",
+  salvage: [{ table: "file_ink_commands", columns: ["sequence", "id", "page_id", "annotation_id", "type", "value", "state", "error", "created_at"] }],
 };

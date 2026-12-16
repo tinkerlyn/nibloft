@@ -21,7 +21,8 @@ import type { InkCommit } from "./store";
  */
 
 type Handler = (commit: InkCommit) => void;
-type Channel = { journal: Handler; live?: Handler; retire?: ReturnType<typeof setTimeout> };
+export type RetainInkChannel = () => () => void;
+type Channel = { journal: Handler; live?: Handler; release?: () => void; retire?: ReturnType<typeof setTimeout> };
 
 /** How long a channel keeps taking commits after its view unmounted: a detached view flushes while it is removed. */
 export const DETACH_GRACE_MS = 30_000;
@@ -83,11 +84,13 @@ function listen() {
 /**
  * Registers a view's channel: `journal` keeps a commit without the page, `live` is the page's own commit handler while
  * the view is mounted. The returned function unmounts: the journal keeps taking commits until the grace period ends.
+ * Release any retained inputs only after delivery stops. A replacement registration acquires its own hold first.
  */
-export function registerInkChannel(channel: string, journal: Handler, live?: Handler): () => void {
+export function registerInkChannel(channel: string, journal: Handler, live?: Handler, retain?: RetainInkChannel): () => void {
   const previous = channels.get(channel);
   if (previous?.retire) clearTimeout(previous.retire);
-  const entry: Channel = { journal, live };
+  const entry: Channel = { journal, live, release: retain?.() };
+  previous?.release?.();
   channels.set(channel, entry);
   return () => {
     entry.live = undefined;
@@ -95,16 +98,17 @@ export function registerInkChannel(channel: string, journal: Handler, live?: Han
       if (channels.get(channel) !== entry) return;
       channels.delete(channel);
       claimed.delete(channel);
+      entry.release?.();
     }, DETACH_GRACE_MS);
   };
 }
 
 /** A channel for this mounted view; pass it to the native view. */
-export function useInkChannel(journal: Handler, live: Handler): string {
+export function useInkChannel(journal: Handler, live: Handler, retain?: RetainInkChannel): string {
   const [channel] = useState(newInkChannel);
   useEffect(() => {
     listen();
-    return registerInkChannel(channel, journal, live);
-  }, [channel, journal, live]);
+    return registerInkChannel(channel, journal, live, retain);
+  }, [channel, journal, live, retain]);
   return channel;
 }

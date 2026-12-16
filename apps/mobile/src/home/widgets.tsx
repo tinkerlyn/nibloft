@@ -3,7 +3,8 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { NativeShellSymbol } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
-import { colors, hitTarget, layout, optionChip, pageTypeGlyph, radius, shadow, space, typography } from "../design/tokens";
+import { ProjectionAction } from "../database/ProjectionAction";
+import { colors, hitTarget, optionChip, pageTypeGlyph, radius, shadow, space, typography } from "../design/tokens";
 import { dateTimeFormat, intlLocale } from "../reuse/i18n";
 import { formatMentionDate } from "../reuse/tasks";
 import { resolvePageType } from "../reuse/sidebar";
@@ -234,7 +235,8 @@ function UpcomingSourceLoader({
   source: CalendarSource;
   report(databaseId: string, value: UpcomingSource | "loading" | "missing"): void;
 }) {
-  const { window, loading } = useDatabaseWindow(identity, source.databaseId, null, online, 250);
+  const { t } = useAccountPresentation();
+  const { model, selection, title, window, loading, failed } = useDatabaseWindow(identity, source.databaseId, null, 250);
   const value = useMemo<UpcomingSource | "loading" | "missing">(
     () =>
       window
@@ -251,18 +253,28 @@ function UpcomingSourceLoader({
     [window, loading, source],
   );
   useEffect(() => report(source.databaseId, value), [report, source.databaseId, value]);
-  return null;
+  return (
+    <>
+      {failed && <EmptyNote>{t("mobileDatabase.loadFailed")}</EmptyNote>}
+      <ProjectionAction {...{ model, selection, online }} refresh={!!window} name={window?.info.schema.database?.title || title || t("common.untitled")} />
+    </>
+  );
 }
 
 /** Dated rows of some databases in the next days, soonest first (web `UpcomingEventsView`). */
 export function UpcomingWidget({ identity, online, offline, sources, days }: DatabaseWidgetProps & { sources: readonly CalendarSource[]; days: number }) {
   const { t, scheme, locale, dateOrder } = useAccountPresentation();
   const { open } = useShell();
-  const [loaded, setLoaded] = useState<Readonly<Record<string, UpcomingSource | "loading" | "missing">>>({});
+  type Sources = Readonly<Record<string, UpcomingSource | "loading" | "missing">>;
+  const [state, setLoaded] = useState<{ identity: AccountIdentity; loaded: Sources }>();
+  const loaded = state?.identity === identity ? state.loaded : {};
   const report = useMemo(
     () => (databaseId: string, value: UpcomingSource | "loading" | "missing") =>
-      setLoaded((current) => (current[databaseId] === value ? current : { ...current, [databaseId]: value })),
-    [],
+      setLoaded((current) => {
+        const previous = current?.identity === identity ? current.loaded : {};
+        return previous[databaseId] === value ? current : { identity, loaded: { ...previous, [databaseId]: value } };
+      }),
+    [identity],
   );
   const format = useMemo(() => intlLocale(locale, dateOrder), [locale, dateOrder]);
   const today = localToday();
@@ -290,8 +302,8 @@ export function UpcomingWidget({ identity, online, offline, sources, days }: Dat
         <EmptyNote>
           {pending && !offline
             ? t("common.loading")
-            : missing === sources.length && offline
-              ? t("mobileHome.connectToLoad")
+            : missing > 0
+              ? t(offline ? "mobileHome.connectToLoad" : "mobileSidebar.notDownloaded")
               : t("widget.upcomingEmpty", { count: days })}
         </EmptyNote>
       ) : (
@@ -333,9 +345,7 @@ export function UpcomingWidget({ identity, online, offline, sources, days }: Dat
           ))}
         </View>
       )}
-      {missing > 0 && !offline && (
-        <Text style={[styles.meta, { color: colors.labelTertiary[scheme] }]}>🔒 {t("calendarBlock.hidden", { count: missing })}</Text>
-      )}
+      {missing > 0 && !!events.length && <Text style={[styles.meta, { color: colors.labelSecondary[scheme] }]}>{t("mobileHome.partial")}</Text>}
     </Widget>
   );
 }
@@ -378,7 +388,7 @@ function DatabaseRows({
 }: DatabaseWidgetProps & { databaseId: string; viewId: string | null; limit: number; send(): void }) {
   const { t, scheme } = useAccountPresentation();
   const { open } = useShell();
-  const { model, selection, window, loading, failed } = useDatabaseWindow(identity, databaseId, viewId, online, limit);
+  const { model, selection, title: name, window, loading, failed } = useDatabaseWindow(identity, databaseId, viewId, limit);
   const info = window?.info;
   const database = info?.schema.database;
   const check = info?.schema.properties.find((property) => property.type === "checkbox");
@@ -390,13 +400,16 @@ function DatabaseRows({
       {info.view && info.views.length > 1 ? ` · ${info.view.name}` : ""}
     </>
   ) : (
-    t("widget.rows")
+    name || t("widget.rows")
   );
   const rows = window?.rows ?? [];
   return (
     <Widget symbol="tablecells" title={title} tools={info && <ToolLink label={t("common.open")} onPress={() => open({ type: "page", id: databaseId })} />}>
+      <ProjectionAction {...{ model, selection, online }} refresh={!!window} />
       {!window ? (
-        <EmptyNote>{loading && !offline && !failed ? t("common.loading") : offline ? t("mobileHome.connectToLoad") : "🔒 " + t("database.private")}</EmptyNote>
+        <EmptyNote>
+          {t(failed ? "mobileDatabase.loadFailed" : loading ? "common.loading" : offline ? "mobileHome.connectToLoad" : "mobileSidebar.notDownloaded")}
+        </EmptyNote>
       ) : !rows.length ? (
         <EmptyNote>{t("widget.rowsEmpty")}</EmptyNote>
       ) : (
@@ -514,5 +527,3 @@ const styles = StyleSheet.create({
   checkSymbol: { width: 20, height: 20 },
   struck: { textDecorationLine: "line-through" },
 });
-
-export const homeLayout = { maxWidth: layout.document.maxWidth };

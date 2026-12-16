@@ -4,8 +4,9 @@ import { annotationColor, blockColor as blockColorTokens, colors, hitTarget, rad
 import { PluginBlock } from "../../plugins/fallback/PluginDocument";
 import { BrowserHandoff } from "../../plugins/fallback/BrowserHandoff";
 import { documentPlugin } from "../../plugins/fallback/document";
+import { ExternalImage } from "./ExternalImage";
 import { InheritedContext, openLink, ProseText, prosePlugins, typeStyle, useReader, type Reader, type TypeToken } from "./Prose";
-import { codeLanguageLabel, listMarker, proseText, type ListItem, type ReadBlock } from "./model";
+import { codeLanguageLabel, linkTarget, listMarker, proseText, type ListItem, type ReadBlock } from "./model";
 
 const headingTokens: Record<1 | 2 | 3, TypeToken> = { 1: typography.heading1, 2: typography.heading2, 3: typography.heading3 };
 /** Space above a heading, after the web's `.nibloft-content h1 { mt-8 }`, `h2 { mt-6 }`, `h3 { mt-4 }`. */
@@ -235,32 +236,69 @@ function CodeBlock({ block }: { block: Extract<ReadBlock, { kind: "code" }> }) {
   );
 }
 
+type ImageSize = { width: number; height: number };
+
 function ImageBlock({ block }: { block: Extract<ReadBlock, { kind: "image" }> }) {
   const reader = useReader();
   const { scheme, t } = reader;
   const [width, setWidth] = useState(0);
-  const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
-  const [failed, setFailed] = useState(false);
   const path = block.attachmentId ? reader.images.get(block.attachmentId) : undefined;
-  const uri = block.attachmentId ? (path ? "file://" + path : null) : block.uri;
   const label = block.alt || block.caption || t("image.quote");
   const align: ViewStyle["alignItems"] = block.align === "center" ? "center" : block.align === "right" ? "flex-end" : "flex-start";
   const onLayout = (event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width));
-  if (!uri || failed) {
-    return (
-      <View onLayout={onLayout} style={{ alignItems: align }}>
-        <View
-          accessible
-          accessibilityRole="image"
-          accessibilityLabel={`${label}. ${t("documentReader.imageMissing")}`}
-          style={[styles.imageMissing, { backgroundColor: colors.fillSecondary[scheme], width: Math.min(block.width ?? width, width) || "100%" }]}
-        >
-          <Text style={[typeStyle(typography.cardMeta), { color: colors.labelSecondary[scheme] }]}>{t("documentReader.imageMissing")}</Text>
-        </View>
-        {!!block.caption && <Caption text={block.caption} align={block.align} />}
-      </View>
-    );
-  }
+  const placeholderWidth = Math.min(block.width ?? width, width) || "100%";
+  const missing = (
+    <View
+      accessible
+      accessibilityRole="image"
+      accessibilityLabel={`${label}. ${t("documentReader.imageMissing")}`}
+      style={[styles.imageMissing, { backgroundColor: colors.fillSecondary[scheme], width: placeholderWidth }]}
+    >
+      <Text style={[typeStyle(typography.cardMeta), { color: colors.labelSecondary[scheme] }]}>{t("documentReader.imageMissing")}</Text>
+    </View>
+  );
+  const show = (uri?: string, failed?: () => void, original?: ImageSize) =>
+    uri && width > 0 ? (
+      <ImageFrame key={path} block={block} label={label} width={width} uri={uri} original={original} onError={failed} missing={missing} />
+    ) : null;
+  return (
+    <View onLayout={onLayout} style={{ alignItems: align }}>
+      {path ? (
+        show("file://" + path)
+      ) : block.preview && reader.previews ? (
+        <ExternalImage profile="document" presentation={reader} preview={block.preview} access={reader.previews} description={label}>
+          {show}
+        </ExternalImage>
+      ) : (
+        missing
+      )}
+      {!!block.caption && <Caption text={block.caption} align={block.align} />}
+    </View>
+  );
+}
+
+function ImageFrame({
+  block,
+  label,
+  width,
+  uri,
+  original,
+  onError,
+  missing,
+}: {
+  block: Extract<ReadBlock, { kind: "image" }>;
+  label: string;
+  width: number;
+  uri: string;
+  original?: ImageSize;
+  onError?: () => void;
+  missing: ReactNode;
+}) {
+  const [localSize, setLocalSize] = useState<ImageSize | null>(null);
+  // RN reports the resampled raster on load. Only local files need that measurement.
+  const natural = original ?? localSize;
+  const [failed, setFailed] = useState(false);
+  if (failed) return missing;
   // The width set on the web, else the image's own, never wider than the page.
   const shownWidth = Math.max(1, Math.min(block.width ?? natural?.width ?? width, width || Infinity));
   const crop = block.crop;
@@ -270,10 +308,11 @@ function ImageBlock({ block }: { block: Extract<ReadBlock, { kind: "image" }> })
       accessible={false}
       source={{ uri }}
       onLoad={(event) => {
+        if (original) return;
         const { width: w, height: h } = event.nativeEvent.source;
-        if (w > 0 && h > 0) setNatural({ width: w, height: h });
+        if (w > 0 && h > 0) setLocalSize({ width: w, height: h });
       }}
-      onError={() => setFailed(true)}
+      onError={onError ?? (() => setFailed(true))}
       resizeMode="cover"
       style={
         crop
@@ -289,13 +328,8 @@ function ImageBlock({ block }: { block: Extract<ReadBlock, { kind: "image" }> })
     />
   );
   return (
-    <View onLayout={onLayout} style={{ alignItems: align }}>
-      {width > 0 && (
-        <View accessible accessibilityRole="image" accessibilityLabel={label} style={[styles.imageFrame, { width: shownWidth, height: shownWidth / ratio }]}>
-          {image}
-        </View>
-      )}
-      {!!block.caption && <Caption text={block.caption} align={block.align} />}
+    <View accessible accessibilityRole="image" accessibilityLabel={label} style={[styles.imageFrame, { width: shownWidth, height: shownWidth / ratio }]}>
+      {image}
     </View>
   );
 }
@@ -510,42 +544,65 @@ function ContentsBlock({ block }: { block: Extract<ReadBlock, { kind: "contents"
   );
 }
 
+/** The web uses an empty alt and drops a broken banner. Keep the whole card a single, usable link. */
+function CardImage({ path }: { path: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return null;
+  return <Image accessible={false} source={{ uri: "file://" + path }} resizeMode="cover" style={styles.cardImage} onError={() => setFailed(true)} />;
+}
+
 function LinkCardsBlock({ block }: { block: Extract<ReadBlock, { kind: "linkCards" }> }) {
   const reader = useReader();
   const { scheme } = reader;
   return (
     <View style={styles.cards}>
       {block.cards.map((card, index) => {
+        const path = card.attachmentId ? reader.images.get(card.attachmentId) : null;
+        const target = card.href.startsWith("/") ? linkTarget(card.href) : null;
         let host = card.href;
         try {
           host = new URL(card.href).host || card.href;
         } catch {
           // Mail and telephone links keep their address.
         }
-        return (
+        const link = (uri?: string, failed?: () => void) => (
           <Pressable
-            key={index}
             accessibilityRole="link"
-            accessibilityLabel={card.title || host}
-            onPress={() => openLink({ kind: "web", href: card.href }, reader)}
-            style={({ pressed }) => [styles.card, { borderColor: colors.separator[scheme] }, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
+            accessibilityLabel={[card.title || host, card.description, card.title && card.title !== host && !target && host].filter(Boolean).join(", ")}
+            onPress={() => openLink(target ?? { kind: "web", href: card.href }, reader)}
+            style={({ pressed }) => [styles.cardLink, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
           >
-            <Text
-              numberOfLines={2}
-              dynamicTypeRamp="subheadline"
-              style={[typeStyle(typography.cardBody), { color: colors.labelPrimary[scheme], fontWeight: "600" }]}
-            >
-              {card.title || host}
-            </Text>
-            {!!card.description && (
-              <Text numberOfLines={2} dynamicTypeRamp="footnote" style={[typeStyle(typography.cardMeta), { color: colors.labelSecondary[scheme] }]}>
-                {card.description}
+            {uri && <Image accessible={false} source={{ uri }} resizeMode="cover" style={styles.cardImage} onError={failed} />}
+            {path && <CardImage key={path} path={path} />}
+            <View style={styles.cardBody}>
+              <Text
+                numberOfLines={2}
+                dynamicTypeRamp="subheadline"
+                style={[typeStyle(typography.cardBody), { color: colors.labelPrimary[scheme], fontWeight: "600" }]}
+              >
+                {card.title || host}
               </Text>
-            )}
-            <Text numberOfLines={1} dynamicTypeRamp="footnote" style={[typeStyle(typography.cardMeta), { color: colors.labelTertiary[scheme] }]}>
-              {host}
-            </Text>
+              {!!card.description && (
+                <Text numberOfLines={2} dynamicTypeRamp="footnote" style={[typeStyle(typography.cardMeta), { color: colors.labelSecondary[scheme] }]}>
+                  {card.description}
+                </Text>
+              )}
+              <Text numberOfLines={1} dynamicTypeRamp="footnote" style={[typeStyle(typography.cardMeta), { color: colors.labelTertiary[scheme] }]}>
+                {host}
+              </Text>
+            </View>
           </Pressable>
+        );
+        return (
+          <View key={index} style={[styles.card, { borderColor: colors.separator[scheme] }]}>
+            {card.preview && reader.previews ? (
+              <ExternalImage profile="link" presentation={reader} preview={card.preview} access={reader.previews}>
+                {link}
+              </ExternalImage>
+            ) : (
+              link()
+            )}
+          </View>
         );
       })}
     </View>
@@ -678,7 +735,10 @@ const styles = StyleSheet.create({
   mathText: { fontFamily: mono, fontSize: typography.contentBody.size },
   contents: { gap: space[0.5] },
   cards: { flexDirection: "row", flexWrap: "wrap", gap: space[3] },
-  card: { width: 240, borderWidth: 1, borderRadius: radius.card, padding: space[3], gap: space[1] },
+  card: { width: 240, maxWidth: "100%", borderWidth: 1, borderRadius: radius.card, overflow: "hidden" },
+  cardLink: { flexGrow: 1, minHeight: hitTarget.min },
+  cardImage: { width: "100%", aspectRatio: 1.91 },
+  cardBody: { padding: space[3], gap: space[1] },
   fallback: {
     minHeight: hitTarget.min + space[2],
     borderRadius: radius.card,

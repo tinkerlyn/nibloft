@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
+import { cellDraftRetention } from "../../src/database/draftRetention";
 import { commitDatabaseCell } from "../../src/database/writes";
 import { amount, device, fakeProjection, row } from "./fixture";
 
@@ -106,13 +107,15 @@ it("does not trim previously protected projections on an unavailable first refre
   }
 });
 
-it("trims after sync loads an open selection and skips an empty slot from a killed session", async () => {
+it("skips closed caches, legacy follows, abandoned slots and open empty views without a pin", async () => {
   const server = fixture();
   const calls = vi.fn(server.transport.page);
-  const { model, replica, close } = await device({ ...server.transport, page: calls });
+  const sessions = vi.fn(server.transport.session);
+  const { model, replica, close } = await device({ ...server.transport, page: calls, session: sessions });
   try {
     const abandoned = { databaseId: "abandoned" };
     server.snapshot(abandoned.databaseId, [{ type: "schema", ...abandoned, role: "full", properties: [amount] }]);
+    await model.follow({ databaseId: "legacy" });
     await fill(model);
     await replica.write(function* (tx) {
       yield* tx.run({ table: "database_selections" },
@@ -120,10 +123,13 @@ it("trims after sync loads an open selection and skips an empty slot from a kill
         [JSON.stringify([abandoned.databaseId, null, null, null]), abandoned.databaseId]);
     });
     const release = await model.retainForViewing(next);
+    const before = await ids(replica);
     calls.mockClear();
+    sessions.mockClear();
+    model.setClock();
     await model.refreshFollowed();
-    expect(calls.mock.calls.map(([selection]) => selection.databaseId)).not.toContain(abandoned.databaseId);
-    expect((await ids(replica)).filter((id) => id !== abandoned.databaseId)).toEqual(selections.slice(1).map(({ databaseId }) => databaseId));
+    expect([sessions.mock.calls.length, calls.mock.calls.length]).toEqual([0, 0]);
+    expect(await ids(replica)).toEqual(before);
     release();
   } finally {
     await close();
@@ -142,6 +148,25 @@ it.each(["space", "row"])("protects the oldest offline projection through its %s
     const release = await model.retainForViewing(next);
     expect(await model.refreshForViewing(next)).toBe("current");
     expect(await ids(replica)).toEqual(["db-0", ...selections.slice(2).map(({ databaseId }) => databaseId)]);
+    release();
+  } finally {
+    await close();
+  }
+});
+
+it("keeps the only cached projection of a checkpointed row and a row with failed ink", async () => {
+  const { model, replica, close } = await device(fixture().transport);
+  try {
+    await fill(model);
+    cellDraftRetention(replica).update("checkpoint", { databaseId: "db-0", rowId: "db-0-row" });
+    await replica.write((tx) => tx.run(
+      { table: "file_ink_commands" },
+      `INSERT INTO file_ink_commands(id, page_id, annotation_id, type, state, created_at)
+       VALUES ('erase', 'db-1-row', 'stroke', 'delete', 'failed', 1)`,
+    ));
+    const release = await model.retainForViewing(next);
+    expect(await model.refreshForViewing(next)).toBe("current");
+    expect(await ids(replica)).toEqual(["db-0", "db-1", ...selections.slice(3).map(({ databaseId }) => databaseId)]);
     release();
   } finally {
     await close();

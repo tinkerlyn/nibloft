@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { isValidElement, useState, type ElementType, type ReactNode } from "react";
 import { Pressable, StyleSheet, Switch, Text, TextInput, View, useWindowDimensions, type TextInputProps } from "react-native";
-import { PopUpButton, SegmentedControl } from "../../../modules/controls";
+import { MenuButton, SegmentedControl } from "../../../modules/controls";
+import { NativeShellSymbol } from "../../../modules/shell";
 import { SettingsCell, SettingsSection, rowKey, rows } from "../../design/SettingsList";
-import { colors, hitTarget, radius, space, typography } from "../../design/tokens";
+import { colors, hitTarget, radius, space, typeScale, typography } from "../../design/tokens";
 import { useAccountPresentation } from "./AccountProvider";
 
 type TextStyle = "body" | "detail" | "header" | "title";
@@ -23,12 +24,24 @@ export function SettingsText({ children, kind = "body" }: { children: ReactNode;
 }
 
 /** A titled section of an inset-grouped list; each child is one row. */
-export function SettingsGroup({ title, footer, children }: { title: string; footer?: string; children: ReactNode }) {
+export function SettingsGroup({
+  title,
+  footer,
+  switchRow = SettingsSwitch,
+  children,
+}: {
+  title?: string;
+  footer?: string;
+  switchRow?: ElementType;
+  children: ReactNode;
+}) {
   const { scheme } = useAccountPresentation();
   return (
     <SettingsSection scheme={scheme} header={title} footer={footer}>
       {rows(children).map((child, index) => (
-        <SettingsCell key={rowKey(child, index)}>{child}</SettingsCell>
+        <SettingsCell key={rowKey(child, index)} style={isValidElement(child) && (child.type === Choices || child.type === switchRow) && styles.controlCell}>
+          {child}
+        </SettingsCell>
       ))}
     </SettingsSection>
   );
@@ -69,7 +82,6 @@ export function SettingsButton({
       accessibilityRole={checked === undefined ? "button" : "radio"}
       accessibilityState={{ disabled, checked }}
       disabled={disabled}
-      hitSlop={4}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}
       onHoverIn={() => setHovered(true)}
@@ -101,58 +113,93 @@ export function SettingsButton({
   );
 }
 
-/** Up to three short choices: a segmented control. More, or longer: a pop-up button (Language, Date order). */
-export function prefersSegments(labels: readonly string[]) {
-  return labels.length <= 3 && labels.every((label) => label.length <= 14);
-}
-
-export function Choices<T>({
+/** Inline segments are opt-in. Let UIKit measure translated segment titles and Yoga wrap the
+ * label independently. A menu keeps the complete selected value visible when segments won't fit. */
+export function Choices<T extends string | number | boolean | null>({
   label,
   choices,
   value,
   onChange,
   disabled,
   hideLabel,
+  segmented,
 }: {
   label: string;
-  choices: readonly { label: string; value: T }[];
+  choices: readonly { label: string; value: T; swatch?: string }[];
   value: T | undefined;
   hideLabel?: boolean;
+  segmented?: boolean;
   onChange: (value: T) => void;
   disabled?: boolean;
 }) {
-  const labels = choices.map((choice) => choice.label);
-  const index = choices.findIndex((choice) => choice.value === value);
-  const control = prefersSegments(labels) ? (
-    <SegmentedControl
-      label={label}
-      choices={choices.map((choice, position) => ({ label: choice.label, value: position }))}
-      value={index}
-      disabled={disabled}
-      onChange={(position) => {
-        const choice = choices[position];
-        if (choice) onChange(choice.value);
-      }}
-    />
-  ) : (
-    <PopUpButton
-      label={label}
-      options={choices.map((choice, position) => ({ value: String(position), label: choice.label }))}
-      value={String(index)}
-      disabled={disabled}
-      onChange={(position) => {
-        const choice = choices[Number(position)];
-        if (choice) onChange(choice.value);
-      }}
-    />
+  const { scheme } = useAccountPresentation();
+  const { fontScale } = useWindowDimensions();
+  const [available, setAvailable] = useState(0);
+  const [measurement, setMeasurement] = useState<{ key: string; width: number }>();
+  const key = JSON.stringify([fontScale, ...choices.map((choice) => choice.label)]);
+  const selected = choices.find((choice) => choice.value === value);
+  const showSegments = segmented && fontScale < typeScale.accessibility && (measurement?.key !== key || !available || measurement.width <= available);
+  // In a wrapping toolbar the host takes its child's width. Keep the measured width
+  // across remounts, and let the menu track the entire row when the pane grows.
+  const standaloneWidth = showSegments && measurement?.key === key ? measurement.width : "100%";
+  const title = !hideLabel && (
+    <View style={styles.choiceLabel} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <SettingsText>{label}</SettingsText>
+    </View>
   );
-  if (hideLabel) return <View style={styles.choiceAlone}>{control}</View>;
   return (
-    <View style={styles.toggle}>
-      <View style={styles.toggleLabel} accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <SettingsText>{label}</SettingsText>
-      </View>
-      {control}
+    <View
+      style={hideLabel && segmented && { width: standaloneWidth, maxWidth: "100%" }}
+      onLayout={segmented ? ({ nativeEvent }) => setAvailable(nativeEvent.layout.width) : undefined}
+    >
+      {showSegments ? (
+        <View style={styles.choiceLine}>
+          {title}
+          <SegmentedControl
+            key={key}
+            label={label}
+            choices={choices}
+            value={value}
+            disabled={disabled}
+            style={styles.segments}
+            onMeasure={({ width }) => setMeasurement({ key, width })}
+            onChange={(next) => {
+              if (!disabled && next !== undefined) onChange(next);
+            }}
+          />
+        </View>
+      ) : (
+        <>
+          {/* The text sizes the row. The real UIButton covers it and is the only accessibility element. */}
+          <View pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.choiceLine}>
+            {title}
+            <View style={[styles.choiceValue, hideLabel && styles.fullWidthValue]}>
+              {selected?.swatch && <View style={[styles.swatch, { backgroundColor: selected.swatch }]} />}
+              <Text
+                dynamicTypeRamp={typography.sidebarRow.textStyle}
+                style={[styles.value, { color: (disabled ? colors.labelSecondary : colors.tint)[scheme] }]}
+              >
+                {selected?.label ?? "—"}
+              </Text>
+              <NativeShellSymbol name="chevron.up.chevron.down" color={(disabled ? colors.labelSecondary : colors.tint)[scheme]} style={styles.indicator} />
+            </View>
+          </View>
+          <MenuButton
+            variant="plain"
+            indicator={false}
+            accessibilityLabel={label}
+            accessibilityValue={selected?.label}
+            disabled={disabled || !choices.length}
+            style={styles.menu}
+            items={choices.map((choice) => ({ id: JSON.stringify(choice.value), title: choice.label, checked: choice === selected }))}
+            onPick={(id) => {
+              // Accounts and other live options can change order while the menu is open.
+              const choice = choices.find((item) => JSON.stringify(item.value) === id);
+              if (!disabled && choice && choice !== selected) onChange(choice.value);
+            }}
+          />
+        </>
+      )}
     </View>
   );
 }
@@ -174,6 +221,7 @@ export function SettingsSwitch({
         <SettingsText>{label}</SettingsText>
       </View>
       <Switch
+        style={styles.switch}
         hitSlop={8}
         accessibilityLabel={label}
         accessibilityRole="switch"
@@ -186,14 +234,19 @@ export function SettingsSwitch({
   );
 }
 
-export function SettingsInput({ label, ...props }: TextInputProps & { label: string }) {
+export function SettingsInput({ label, swatch, ...props }: TextInputProps & { label: string; swatch?: string }) {
   const { scheme } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const minHeight = Math.max(hitTarget.min, Math.ceil(typography.sidebarRow.lineHeight * fontScale) + 2 * space[2]);
   const [focused, setFocused] = useState(false);
   return (
     <View style={styles.field}>
-      <SettingsText>{label}</SettingsText>
+      <View style={styles.fieldLabel} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+        {swatch && <View style={[styles.swatch, { backgroundColor: swatch }]} />}
+        <View style={styles.toggleLabel}>
+          <SettingsText>{label}</SettingsText>
+        </View>
+      </View>
       <TextInput
         {...props}
         accessibilityLabel={label}
@@ -220,8 +273,9 @@ export function SettingsInput({ label, ...props }: TextInputProps & { label: str
 export const styles = StyleSheet.create({
   actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap: space[2] },
   field: { gap: space[1.5] },
+  fieldLabel: { flexDirection: "row", alignItems: "center", gap: space[2] },
   button: {
-    minHeight: 36,
+    minHeight: hitTarget.min,
     minWidth: hitTarget.min,
     maxWidth: "100%",
     justifyContent: "center",
@@ -234,7 +288,27 @@ export const styles = StyleSheet.create({
   },
   fullWidth: { width: "100%", alignItems: "center" },
   input: { borderWidth: 1, borderRadius: radius.row, paddingHorizontal: space[3], paddingVertical: space[2], fontSize: typography.sidebarRow.size },
-  choiceAlone: { alignItems: "flex-start" },
-  toggle: { minHeight: hitTarget.min, flexDirection: "row", alignItems: "center", gap: space[3] },
+  controlCell: { paddingVertical: 0 },
+  switch: { alignSelf: "center" },
+  choiceLine: {
+    minHeight: hitTarget.min,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    alignContent: "center",
+    justifyContent: "space-between",
+    columnGap: space[3],
+    rowGap: space[1],
+    paddingVertical: space[1.5],
+  },
+  choiceLabel: { maxWidth: "100%" },
+  choiceValue: { flexDirection: "row", alignItems: "center", maxWidth: "100%", gap: space[1.5] },
+  fullWidthValue: { flex: 1, justifyContent: "space-between" },
+  value: { flexShrink: 1, fontSize: typography.sidebarRow.size },
+  indicator: { width: 14, height: 18 },
+  swatch: { width: 16, height: 16, borderRadius: radius.capsule },
+  menu: { position: "absolute", top: 0, left: 0, width: "100%", height: "100%" },
+  segments: { maxWidth: "100%", minHeight: hitTarget.min },
+  toggle: { minHeight: hitTarget.min, paddingVertical: space[2], flexDirection: "row", alignItems: "center", gap: space[3] },
   toggleLabel: { flex: 1 },
 });

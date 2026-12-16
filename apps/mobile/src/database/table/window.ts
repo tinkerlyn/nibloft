@@ -59,7 +59,7 @@ export function makeLayout(info: Pick<ViewInfo, "view" | "count" | "groups" | "s
     const segment = segments.find((segment) => !segment.supplement && segment.group === group);
     return segment && segment.start + offset < segment.end ? segment.start + offset : -1;
   }
-  return { count, slotAt, reads, positionOf };
+  return { count, slotAt, reads, positionOf, segments: segments as readonly Segment[] };
 }
 
 export function recycledRowKey(index: number, pool: number, rowId: string | undefined, editingRowId: string | undefined) {

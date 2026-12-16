@@ -1,3 +1,4 @@
+import { gallerySnapshot, type GallerySnapshot } from "../gallery/creation";
 import type { PendingFile } from "../file/create";
 import { pendingFiles } from "../file/queue";
 import { isPageActionCommand, isSidebarCommand } from "../page-actions/commands";
@@ -18,6 +19,8 @@ export type PageTree = {
   recentVisits?: Record<string, string>;
   trashScope?: string;
   catalogStamp?: string;
+  /** Cached navigation can survive a reset while download grants are unavailable. */
+  grantsPending?: boolean;
   fileCreates?: PendingFile[];
   pendingRowCopies?: { id: string; databaseId: string; title: string }[];
   cancellableTrash?: string[];
@@ -35,7 +38,16 @@ export function visibleReceiptTarget(entry: Entry): MobileCommandTarget | undefi
   const receipt = entry.receipt;
   if (!receipt || !entry.receipt_visible) return;
   const target = receipt.outcome === "applied" ? receipt.target : "current" in receipt ? receipt.current : undefined;
-  if (target?.id === targetId(entry.command)) return target;
+  if (target?.id !== targetId(entry.command)) return;
+  const { adoptedRowBases } = entry.effect;
+  if (receipt.outcome !== "applied" || entry.command.type !== "row.setCells" || !adoptedRowBases) return target;
+  // Keep the server receipt exact. Until refresh, the overlay also needs the
+  // matching values and signed bases observed before this partial write.
+  const fields = { ...target.fields };
+  for (const [field, revision] of Object.entries(adoptedRowBases)) {
+    fields[field] = { revision, value: entry.command.payload.values[field.slice(2)] as FieldValue };
+  }
+  return { ...target, fields };
 }
 
 export function receiptFields(entry: Entry): Fields | undefined {
@@ -209,9 +221,9 @@ function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>, comma
   };
 }
 
-export async function readSidebarSnapshot(replica: Replica, frozen = false): Promise<{ catalogReady: boolean; tree: PageTree }> {
+export async function readSidebarSnapshot(replica: Replica, frozen = false): Promise<{ catalogReady: boolean; tree: PageTree; gallery?: GallerySnapshot }> {
   if (frozen) return { catalogReady: false, tree: tree([], new Map()) };
-  const { catalogReady, frames, commands, catalogStamp, trashScope, fileCreates } = await replica.readSnapshot(function* (tx) {
+  const { catalogReady, frames, commands, gallery, catalogStamp, trashScope, fileCreates, grantsPending } = await replica.readSnapshot(function* (tx) {
     const catalog = yield* readCatalogState(tx);
     const recovery = yield* tx.all("SELECT 1 FROM sync_recovery");
     if (recovery.length || !catalog || replica.restoredFromBackup) return { catalogReady: false, frames: [], commands: [] };
@@ -222,16 +234,34 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
       const trashScope = frames.some((frame) => frame.type === "sidebar" && frame.trash)
         ? JSON.stringify([catalog.session, catalog.watermark.incarnation])
         : undefined;
-      return { catalogReady: true, frames, commands, fileCreates, trashScope, catalogStamp: trashScope && catalog.watermark.seq };
+      return {
+        catalogReady: true,
+        frames,
+        commands,
+        gallery: gallerySnapshot(catalog, frames, commands),
+        fileCreates,
+        trashScope,
+        catalogStamp: trashScope && catalog.watermark.seq,
+      };
     }
     return {
       catalogReady: true,
+      grantsPending: true,
       fileCreates,
       frames: frames.map((frame) => (frame.type === "sidebar" ? { ...frame, trash: undefined } : frame)),
       commands: commands.filter(({ command }) => !isSidebarCommand(command) && !isPageActionCommand(command)),
     };
   });
-  return { catalogReady, tree: { ...tree(frames, overlay(frames, commands), commands), ...(fileCreates?.length && { fileCreates }), ...(trashScope && { trashScope, catalogStamp }) } };
+  return {
+    catalogReady,
+    gallery,
+    tree: {
+      ...tree(frames, overlay(frames, commands), commands),
+      ...(grantsPending && { grantsPending }),
+      ...(fileCreates?.length && { fileCreates }),
+      ...(trashScope && { trashScope, catalogStamp }),
+    },
+  };
 }
 
 export async function readLocalFields(replica: Replica, target: string): Promise<Fields> {

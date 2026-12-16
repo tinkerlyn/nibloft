@@ -113,8 +113,8 @@ export function OwnerSampleScreen() {
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  toolbar: { padding: layout.document.marginCompact, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space[3] },
-  scroll: { padding: layout.document.marginCompact },
+  toolbar: { padding: space[5], flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space[3] },
+  scroll: { padding: space[5] },
   menu: { width: "100%", maxWidth: layout.contentMin, alignSelf: "center", gap: space[3] },
   back: { alignSelf: "flex-start" },
   title: { flexShrink: 1, fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight },

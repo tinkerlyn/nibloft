@@ -1,8 +1,12 @@
-import type { Replica, Task, WriteTransaction, ReadTransaction } from "../../storage";
+import type { InkReadGuard } from "../../downloads/queue";
+import { DownloadFenced } from "../../downloads/store";
+import type { Replica, WriteTransaction } from "../../storage";
+import { guardCommit } from "../../storage/transaction";
 import {
   compareByOrder,
   keyBetween,
   type MergePatch,
+  type NewSheet,
   type SurfaceEpoch,
   type SurfaceItemsPage,
   type SurfaceManifest,
@@ -13,6 +17,10 @@ import {
   type StrokePayload,
 } from "../../reuse/surface";
 import type { InkEdit, SurfaceInkItem } from "../store";
+import { InkAccess } from "./access";
+import { activeSurfaceInk } from "./cache";
+import { InkRefresh } from "./refresh";
+import { confirmedItem, sameEpoch } from "./snapshot";
 import { newUuid } from "./uuid";
 
 /**
@@ -25,6 +33,9 @@ import { newUuid } from "./uuid";
  */
 
 export type LocalItem = { id: string; scopeId: string; type: string; order: string; rev: number; payload: Record<string, unknown> };
+// Local evidence only. A complete authored base can be edited before its first
+// read. An incomplete Build 6 drawing can only be previewed.
+type LocalHead = SurfaceManifest & { authoredSheets?: string[]; incompleteSheets?: string[] };
 type Frozen = { incarnation: string; generation: number; baseSeq: number };
 type PendingOp = { sequence: number; opId: string; mutations: SurfaceMutation[]; frozen: Frozen | null };
 
@@ -43,26 +54,35 @@ export class SurfaceUnavailable extends Error {
 }
 
 export interface SurfaceTransport {
-  manifest(pageId: string, etag: string | null): Promise<{ notModified: true } | { notModified: false; manifest: SurfaceManifest; etag: string | null }>;
-  items(pageId: string, scopeId: string, query: { since?: number; epoch?: SurfaceEpoch; next?: string }): Promise<SurfaceItemsPage>;
-  ops(pageId: string, operations: SurfaceOperation[]): Promise<SurfaceOpResult[]>;
+  manifest(
+    pageId: string,
+    etag: string | null,
+    beforeSend?: InkReadGuard["beforeSend"],
+  ): Promise<{ notModified: true } | { notModified: false; manifest: SurfaceManifest; etag: string | null }>;
+  items(
+    pageId: string,
+    scopeId: string,
+    query: { since?: number; epoch?: SurfaceEpoch; next?: string },
+    beforeSend?: InkReadGuard["beforeSend"],
+  ): Promise<SurfaceItemsPage>;
+  ops(pageId: string, operations: SurfaceOperation[], beforeSend: ReturnType<InkAccess["beforeSend"]>): Promise<SurfaceOpResult[]>;
 }
 
 export type SurfaceSnapshot = {
   manifest: SurfaceManifest | null;
   /** Live sheets or the board, in order, including sheets added on this iPad and not yet sent. */
   scopes: readonly SurfaceScope[];
+  incompleteSheets: readonly string[];
   items: readonly LocalItem[];
   pending: number;
   failed: number;
   editable: boolean;
 };
 
-export function* canWriteInk(tx: ReadTransaction): Task<boolean> {
-  const [unlocked] = yield* tx.all("SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM sync_recovery)");
-  return !!unlocked;
-}
-
+type PullGuard = Pick<InkReadGuard, "current" | "commit"> & {
+  beforeSend?: InkReadGuard["beforeSend"];
+  checkProjection(): void;
+};
 type ItemRow = { id: string; scope_id: string; type: string; ord: string; rev: number; payload: string };
 type OpRow = { sequence: number; op_id: string; mutations: string; frozen: string | null };
 
@@ -137,87 +157,175 @@ export function gestureMutations(view: readonly LocalItem[], scopeId: string, ed
   return mutations;
 }
 
+function localSheet(sheet: NewSheet, rev = 0): SurfaceScope {
+  const unknown = new Date(0).toISOString();
+  return { ...sheet, rev, seq: 0, itemSeq: 0, itemCount: 0, createdAt: unknown, updatedAt: unknown, deletedAt: null };
+}
+
 export class SurfaceInkSync {
   private confirmed = new Map<string, LocalItem>();
   private ops: PendingOp[] = [];
   private failed = 0;
-  private manifest: SurfaceManifest | null = null;
+  private manifest: LocalHead | null = null;
   private etag: string | null = null;
   private cursors = new Map<string, { cursor: number; epoch: SurfaceEpoch }>();
   private listeners = new Set<() => void>();
-  private snapshot: SurfaceSnapshot = { manifest: null, scopes: [], items: [], pending: 0, failed: 0, editable: true };
+  private snapshot: SurfaceSnapshot = { manifest: null, scopes: [], incompleteSheets: [], items: [], pending: 0, failed: 0, editable: false };
   private loading?: Promise<void>;
+  private projection = 0;
+  private journalLoaded = false;
   private running?: Promise<void>;
+  private readonly refreshing = new InkRefresh();
   private again = false;
   private readOnly = false;
   /** Gestures are journalled one at a time, each against the view that includes the previous one. */
   private commits: Promise<unknown> = Promise.resolve();
 
   constructor(
-    private readonly replica: Replica,
+    replica: Replica,
     readonly pageId: string,
     private readonly transport: SurfaceTransport,
     private readonly now: () => number = Date.now,
-  ) {}
+  ) {
+    this.access = new InkAccess(replica, pageId, "surface", () => this.clear());
+    // The runtime caches one engine per account/page across pane closes.
+    // Refresh a mounted canvas only for a committed replacement. A clean,
+    // closed engine may also have been evicted by the download DELETE trigger.
+    // In that case the next open must consult SQLite again.
+    this.unsubscribeProjection = replica.subscribe(({ changes }) => {
+      if (this.access.retired) return;
+      const replaced = changes.some(({ table, key }) => table === "surface_ink_heads" && key === "download:" + pageId);
+      const mayHaveEvicted =
+        !this.listeners.size &&
+        !this.ops.length &&
+        !this.failed &&
+        changes.some(({ table, key }) => table === "download_pages" && (key === "unavailable:" + pageId || key === "unavailable"));
+      if (!replaced && !mayHaveEvicted) return;
+      this.projection++;
+      this.loading = undefined;
+      if (this.listeners.size) void this.load().catch(() => undefined);
+    });
+  }
+
+  readonly access: InkAccess;
+  private readonly unsubscribeProjection: () => void;
+
+  private clear() {
+    if (this.access.retired) this.unsubscribeProjection();
+    this.confirmed.clear();
+    this.failed = 0;
+    this.ops = [];
+    this.cursors.clear();
+    this.manifest = null;
+    this.etag = null;
+    this.readOnly = true;
+    this.publish();
+  }
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
+    if (!this.loading && this.projection) void this.load().catch(() => undefined);
     return () => void this.listeners.delete(listener);
   };
 
   getSnapshot = () => this.snapshot;
 
   load() {
-    this.loading ??= this.readLocal().catch((error: unknown) => {
-      this.loading = undefined;
+    if (this.access.retired) return Promise.resolve();
+    const projection = this.projection;
+    this.loading ??= this.readLocal(projection).catch((error: unknown) => {
+      if (projection === this.projection) this.loading = undefined;
       throw error;
     });
     return this.loading;
   }
 
-  private async readLocal() {
+  private async readLocal(projection: number): Promise<void> {
     const pageId = this.pageId;
-    const state = await this.replica.readSnapshot(function* (tx) {
+    const loadJournal = !this.journalLoaded;
+    const state = await this.access.read(function* (tx) {
       const items = yield* tx.all<ItemRow>("SELECT id, scope_id, type, ord, rev, payload FROM surface_ink_items WHERE page_id = ?", [pageId]);
       const [head] = yield* tx.all<{ manifest: string; etag: string | null }>("SELECT manifest, etag FROM surface_ink_heads WHERE page_id = ?", [pageId]);
       const cursors = yield* tx.all<{ scope_id: string; cursor: number; incarnation: string; generation: number }>(
         "SELECT scope_id, cursor, incarnation, generation FROM surface_ink_cursors WHERE page_id = ?",
         [pageId],
       );
+      if (!loadJournal) return { items, head, cursors };
       const ops = yield* tx.all<OpRow>(
-        "SELECT sequence, op_id, mutations, frozen FROM surface_ink_ops WHERE page_id = ? AND state = 'queued' ORDER BY sequence",
+        `SELECT sequence, op_id, mutations, frozen FROM surface_ink_ops WHERE page_id = ? AND state = 'queued' AND ${activeSurfaceInk} ORDER BY sequence`,
         [pageId],
       );
-      const [failed] = yield* tx.all<{ n: number }>("SELECT count(*) AS n FROM surface_ink_ops WHERE page_id = ? AND state = 'failed'", [pageId]);
+      const [failed] = yield* tx.all<{ n: number }>(
+        `SELECT count(*) AS n FROM surface_ink_ops WHERE page_id = ? AND (state = 'failed' OR NOT (${activeSurfaceInk}))`,
+        [pageId],
+      );
       return { items, head, cursors, ops, failed: failed?.n ?? 0 };
     });
-    this.confirmed = new Map(state.items.map((row) => [row.id, rowItem(row)]));
-    if (state.head) {
-      this.manifest = JSON.parse(state.head.manifest) as SurfaceManifest;
-      this.etag = state.head.etag;
+    if (projection !== this.projection) return this.load();
+    if (!state) {
+      this.loading = undefined;
+      return this.clear();
     }
+    this.access.check();
+    if (!state.head && (state.items.length || state.ops?.length || state.cursors.length)) return this.access.replaced();
+    if (state.head) {
+      const manifest = JSON.parse(state.head.manifest) as LocalHead;
+      if (
+        manifest.pageId !== pageId ||
+        manifest.pageType !== this.access.type ||
+        manifest.epoch.incarnation !== this.access.generation ||
+        state.cursors.some((row) => !sameEpoch(row, manifest.epoch)) ||
+        (state.ops
+          ? state.ops.some((row) => row.frozen && !sameEpoch(JSON.parse(row.frozen), manifest.epoch))
+          : this.ops.some((op) => op.frozen && !sameEpoch(op.frozen, manifest.epoch)))
+      )
+        return this.access.replaced();
+      this.manifest = manifest;
+      this.readOnly = !this.manifest.actions.edit;
+      this.etag = state.head.etag;
+    } else {
+      this.manifest = null;
+      this.etag = null;
+      this.readOnly = true;
+    }
+    this.confirmed = new Map(state.items.map((row) => [row.id, rowItem(row)]));
     this.cursors = new Map(
       state.cursors.map((row) => [row.scope_id, { cursor: row.cursor, epoch: { incarnation: row.incarnation, generation: row.generation } }]),
     );
-    this.ops = state.ops.map(opFromRow);
-    this.failed = state.failed;
+    // A replacement cannot change the journal. Never rehydrate it over
+    // an enqueue or receipt already in progress on this engine.
+    if (state.ops) {
+      this.ops = state.ops.map(opFromRow);
+      this.failed = state.failed;
+      this.journalLoaded = true;
+    }
     this.publish();
   }
 
   /** The view: confirmed items with queued operations applied in order. */
   view(): LocalItem[] {
+    if (this.access.retired) return [];
     const items = new Map(this.confirmed);
     for (const op of this.ops) applyMutations(items, op.mutations);
     return sortItems(items.values());
   }
 
+  // A manifest alone cannot supply a drawing. A legacy preview has local
+  // content but still needs a completed read before it can accept gestures.
   scopes(): SurfaceScope[] {
+    if (this.access.retired) return [];
+    const visible = new Set([...(this.manifest?.authoredSheets ?? []), ...(this.manifest?.incompleteSheets ?? [])]);
+    for (const [id, { epoch }] of this.cursors) if (this.manifest && sameEpoch(epoch, this.manifest.epoch)) visible.add(id);
+    for (const op of this.ops) for (const mutation of op.mutations) if (mutation.op === "addScope") visible.add(mutation.scope.id);
+    return this.orderedScopes().filter(({ id }) => visible.has(id));
+  }
+
+  private orderedScopes() {
     const scopes = new Map((this.manifest?.scopes ?? []).map((scope) => [scope.id, scope]));
     for (const op of this.ops) {
       for (const mutation of op.mutations) {
         if (mutation.op !== "addScope" || scopes.has(mutation.scope.id)) continue;
-        const now = new Date(0).toISOString();
-        scopes.set(mutation.scope.id, { ...mutation.scope, rev: 0, seq: 0, itemSeq: 0, itemCount: 0, createdAt: now, updatedAt: now, deletedAt: null });
+        scopes.set(mutation.scope.id, localSheet(mutation.scope));
       }
     }
     return [...scopes.values()].filter((scope) => scope.deletedAt === null).sort(compareByOrder);
@@ -226,7 +334,7 @@ export class SurfaceInkSync {
   /** Journal a new blank sheet after the last one, with the last sheet's paper and height. Returns its ID. */
   async addSheet(): Promise<string> {
     await this.load();
-    const sheets = this.scopes().filter((scope) => scope.kind === "sheet");
+    const sheets = this.orderedScopes().filter((scope) => scope.kind === "sheet");
     const last = sheets.at(-1);
     const id = newUuid(this.now());
     const { kind = "ruled", spacing, margin, color } = last?.paper ?? { kind: "ruled", spacing: 33.33 };
@@ -241,13 +349,15 @@ export class SurfaceInkSync {
   }
 
   private publish() {
+    const scopes = this.scopes();
     this.snapshot = {
       manifest: this.manifest,
-      scopes: this.scopes(),
+      scopes,
+      incompleteSheets: this.manifest?.incompleteSheets ?? [],
       items: this.view(),
       pending: this.ops.length,
       failed: this.failed,
-      editable: !this.readOnly && (this.manifest ? this.manifest.actions.edit : true),
+      editable: scopes.length > 0 && !this.readOnly && (this.manifest ? this.manifest.actions.edit : true),
     };
     for (const listener of this.listeners) listener();
   }
@@ -256,6 +366,7 @@ export class SurfaceInkSync {
   commit(scopeId: string, edits: readonly InkEdit[]): Promise<string | undefined> {
     const next = this.commits.then(async () => {
       await this.load();
+      if (this.manifest?.incompleteSheets?.includes(scopeId)) throw new SurfaceUnavailable("read_only");
       const mutations = gestureMutations(this.view(), scopeId, edits);
       if (!mutations.length) return undefined;
       return this.enqueue(mutations);
@@ -264,23 +375,35 @@ export class SurfaceInkSync {
     return next;
   }
 
+  gesturesSettled() {
+    return this.commits;
+  }
+
   async enqueue(mutations: SurfaceMutation[]): Promise<string> {
     await this.load();
+    this.access.check();
+    if (!this.manifest) throw new Error("Open the surface before editing.");
     const opId = newUuid();
     const pageId = this.pageId;
     const createdAt = this.now();
-    const sequence = await this.replica.write(function* (tx) {
-      if (!(yield* canWriteInk(tx))) throw new Error("This account is locked. Sign in again to keep drawing.");
+    const [sequence] = await this.access.journal(this.manifest.epoch, function* (tx) {
       const result = yield* tx.run(
         { table: "surface_ink_ops", key: opId },
         "INSERT INTO surface_ink_ops(op_id, page_id, mutations, created_at) VALUES (?, ?, ?, ?)",
         [opId, pageId, JSON.stringify(mutations), createdAt],
       );
-      return Number(result.lastInsertRowId);
+      return [Number(result.lastInsertRowId)];
     });
-    this.ops.push({ sequence, opId, mutations, frozen: null });
+    if (this.access.retired) return opId;
+    this.ops.push({ sequence: sequence!, opId, mutations, frozen: null });
     this.publish();
     return opId;
+  }
+
+  /** Mounted clean reads share one pass. They never schedule another pass or send edits. */
+  refresh(guard: InkReadGuard): Promise<void> {
+    if (this.running) return this.running;
+    return this.refreshing.run(guard, () => this.pull(false, guard));
   }
 
   /** Pull, then send queued operations. Concurrent calls coalesce into one more pass. */
@@ -291,12 +414,16 @@ export class SurfaceInkSync {
     }
     this.running = (async () => {
       try {
+        // A gesture may have been journalled during a clean read, even if its pane has since closed.
+        if (this.refreshing.pending) await this.refreshing.pending.catch(() => undefined);
         do {
           this.again = false;
           await this.load();
+          if (!this.access.available) return;
           await this.pull();
+          this.access.check();
           await this.send();
-        } while (this.again);
+        } while (this.again && this.ops.length);
       } finally {
         this.running = undefined;
       }
@@ -305,37 +432,96 @@ export class SurfaceInkSync {
   }
 
   /** Read the manifest and every changed scope (SURFACE_SYNC.md "Items of a scope"). */
-  async pull(force = false): Promise<void> {
-    const answer = await this.transport.manifest(this.pageId, force ? null : this.etag);
+  async pull(force = false, request?: InkReadGuard): Promise<void> {
+    await this.load();
+    const projection = this.projection;
+    const checkProjection = () => {
+      if (projection !== this.projection) throw new DownloadFenced();
+    };
+    const current = (): undefined => {
+      checkProjection();
+      request?.current();
+      this.access.check();
+    };
+    const beforeSend = request?.beforeSend;
+    const guard: PullGuard = {
+      current,
+      checkProjection,
+      beforeSend:
+        beforeSend &&
+        Object.assign(
+          () => {
+            current();
+            return beforeSend();
+          },
+          {
+            checkAtDispatch: () => {
+              current();
+              beforeSend.checkAtDispatch();
+            },
+          },
+        ),
+      *commit(tx: WriteTransaction) {
+        current();
+        guardCommit(tx, current);
+        if (request) yield* request.commit(tx);
+      },
+    };
+    this.access.checkRequest();
+    guard.current();
+    const answer = await this.transport.manifest(this.pageId, force ? null : this.etag, guard.beforeSend);
+    guard.current();
     if (answer.notModified && !force && this.manifest) {
-      await this.readScopes(this.manifest);
+      await this.readScopes(this.manifest, guard);
+      if (this.snapshot.manifest !== this.manifest) this.publish();
       return;
     }
     if (answer.notModified) return;
-    const manifest = answer.manifest;
-    const epochChanged = this.manifest !== null && !sameEpoch(this.manifest.epoch, manifest.epoch);
-    if (epochChanged) {
-      this.cursors.clear();
-      for (const op of this.ops) op.frozen = null;
-    }
+    const manifest: LocalHead = { ...answer.manifest, authoredSheets: undefined, incompleteSheets: undefined };
+    if (manifest.pageId !== this.pageId || manifest.pageType !== this.access.type || manifest.epoch.incarnation !== this.access.generation)
+      throw new Error("Ink generation changed.");
+    if (this.manifest && !sameEpoch(this.manifest.epoch, manifest.epoch)) return this.access.replaced();
+    const live = new Set(manifest.scopes.filter((scope) => scope.deletedAt === null).map((scope) => scope.id));
+    const retired = [...this.cursors.keys()].filter((id) => !live.has(id));
+    // Keep the authored base through an interrupted first item read, but the
+    // server always decides membership, order and paper on the next pull.
+    const authored = this.manifest?.authoredSheets?.filter((id) => {
+      if (!live.has(id) || this.cursors.has(id)) return false;
+      const previous = this.manifest?.scopes.find((scope) => scope.id === id);
+      const current = manifest.scopes.find((scope) => scope.id === id);
+      // The first server manifest replaces provisional metadata. After that,
+      // changed ink needs an item read before it can serve as an editable base.
+      return previous?.seq === 0 || (previous?.seq === current?.seq && previous?.itemSeq === current?.itemSeq);
+    });
+    if (authored?.length) manifest.authoredSheets = authored;
+    const incomplete = this.manifest?.incompleteSheets?.filter((id) => live.has(id) && !this.cursors.has(id));
+    if (incomplete?.length) manifest.incompleteSheets = incomplete;
+    const pageId = this.pageId;
+    await this.access.write(function* (tx) {
+      yield* guard.commit(tx);
+      // Even a 200 can repeat the current manifest. Do not release a
+      // complete download (and cause another transfer) on a no-op poll.
+      yield* tx.run(
+        { table: "surface_ink_heads", key: pageId },
+        `INSERT INTO surface_ink_heads(page_id, manifest, etag) VALUES (?, ?, ?)
+         ON CONFLICT(page_id) DO UPDATE SET manifest=excluded.manifest, etag=excluded.etag
+         WHERE manifest <> excluded.manifest`,
+        [pageId, JSON.stringify(manifest), answer.etag],
+      );
+      if (retired.length)
+        yield* tx.run(
+          { table: "surface_ink_cursors", key: pageId },
+          "DELETE FROM surface_ink_cursors WHERE page_id = ? AND scope_id IN (SELECT value FROM json_each(?))",
+          [pageId, JSON.stringify(retired)],
+        );
+    });
+    guard.checkProjection();
+    for (const id of retired) this.cursors.delete(id);
     this.manifest = manifest;
     this.etag = answer.etag;
-    const pageId = this.pageId;
-    const ops = this.ops;
-    await this.replica.write(function* (tx) {
-      yield* tx.run({ table: "surface_ink_heads", key: pageId }, "INSERT OR REPLACE INTO surface_ink_heads(page_id, manifest, etag) VALUES (?, ?, ?)", [
-        pageId,
-        JSON.stringify(manifest),
-        answer.etag,
-      ]);
-      if (epochChanged) {
-        yield* tx.run({ table: "surface_ink_cursors", key: pageId }, "DELETE FROM surface_ink_cursors WHERE page_id = ?", [pageId]);
-        for (const op of ops) yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET frozen = NULL WHERE op_id = ?", [op.opId]);
-      }
-    });
     this.readOnly = !manifest.actions.edit;
-    await this.readScopes(manifest);
     this.publish();
+    await this.readScopes(manifest, guard);
   }
 
   private needsRead(manifest: SurfaceManifest, scope: SurfaceScope) {
@@ -344,39 +530,49 @@ export class SurfaceInkSync {
     return scope.itemSeq > known.cursor || known.cursor < manifest.lowWater || known.cursor > manifest.seq;
   }
 
-  private async readScopes(manifest: SurfaceManifest) {
+  private async readScopes(manifest: SurfaceManifest, guard: PullGuard) {
+    guard.current();
     const wanted = manifest.scopes.filter((scope) => scope.deletedAt === null && (scope.kind === "sheet" || scope.kind === "board"));
     for (const scope of wanted) {
       if (!this.needsRead(manifest, scope)) continue;
-      await this.readScope(manifest, scope.id);
+      await this.readScope(manifest, scope.id, guard);
     }
     // Items of deleted or unknown scopes are no longer shown.
     const live = new Set(wanted.map((scope) => scope.id));
     const stale = [...this.confirmed.values()].filter((item) => !live.has(item.scopeId));
     if (stale.length) {
-      for (const item of stale) this.confirmed.delete(item.id);
       const pageId = this.pageId;
-      await this.replica.write(function* (tx) {
+      await this.access.write(function* (tx) {
+        yield* guard.commit(tx);
         for (const item of stale)
           yield* tx.run({ table: "surface_ink_items", key: item.id }, "DELETE FROM surface_ink_items WHERE page_id = ? AND id = ?", [pageId, item.id]);
       });
+      guard.checkProjection();
+      for (const item of stale) this.confirmed.delete(item.id);
       this.publish();
     }
   }
 
-  private async readScope(manifest: SurfaceManifest, scopeId: string) {
+  private async readScope(manifest: SurfaceManifest, scopeId: string, guard: PullGuard) {
     const known = this.cursors.get(scopeId);
     let delta = known && sameEpoch(known.epoch, manifest.epoch) && known.cursor >= manifest.lowWater && known.cursor <= manifest.seq ? known.cursor : undefined;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const pages: SurfaceItemsPage[] = [];
-        let page = await this.transport.items(this.pageId, scopeId, delta === undefined ? {} : { since: delta, epoch: manifest.epoch });
+        this.access.checkRequest();
+        guard.current();
+        let page = await this.transport.items(this.pageId, scopeId, delta === undefined ? {} : { since: delta, epoch: manifest.epoch }, guard.beforeSend);
         pages.push(page);
         while (page.next !== null) {
-          page = await this.transport.items(this.pageId, scopeId, { next: page.next });
+          this.access.checkRequest();
+          guard.current();
+          page = await this.transport.items(this.pageId, scopeId, { next: page.next }, guard.beforeSend);
           pages.push(page);
         }
-        await this.applyRead(scopeId, pages, delta === undefined);
+        this.access.check();
+        guard.current();
+        if (pages.some((part) => part.scopeId !== scopeId || !sameEpoch(part.epoch, manifest.epoch))) throw new Error("Ink scope changed.");
+        await this.applyRead(scopeId, pages, delta === undefined, guard);
         return;
       } catch (error) {
         if (!(error instanceof ResyncRequired) || delta === undefined) throw error;
@@ -385,7 +581,7 @@ export class SurfaceInkSync {
     }
   }
 
-  private async applyRead(scopeId: string, pages: SurfaceItemsPage[], full: boolean) {
+  private async applyRead(scopeId: string, pages: SurfaceItemsPage[], full: boolean, guard: PullGuard) {
     const last = pages.at(-1)!;
     const epoch = last.epoch;
     const cursor = last.cursor!;
@@ -393,14 +589,7 @@ export class SurfaceInkSync {
     const deletes = new Set<string>();
     for (const page of pages) {
       for (const item of page.items) {
-        upserts.set(item.id, {
-          id: item.id,
-          scopeId: item.scopeId,
-          type: item.type,
-          order: item.order,
-          rev: item.rev,
-          payload: item.payload as Record<string, unknown>,
-        });
+        upserts.set(item.id, confirmedItem(item));
         deletes.delete(item.id);
       }
       for (const tomb of page.deleted) {
@@ -413,7 +602,24 @@ export class SurfaceInkSync {
     const pageId = this.pageId;
     const confirmed = this.confirmed;
     const write = [...upserts.values()].filter((item) => full || (confirmed.get(item.id)?.rev ?? 0) < item.rev);
-    await this.replica.write(function* (tx: WriteTransaction) {
+    const head = this.manifest;
+    let updatedHead: LocalHead | undefined;
+    if (head && sameEpoch(head.epoch, epoch)) {
+      for (const field of ["authoredSheets", "incompleteSheets"] as const) {
+        const ids = head[field];
+        if (ids?.includes(scopeId)) {
+          updatedHead ??= { ...head };
+          updatedHead[field] = ids.length === 1 ? undefined : ids.filter((id) => id !== scopeId);
+        }
+      }
+    }
+    await this.access.write(function* (tx: WriteTransaction) {
+      yield* guard.commit(tx);
+      if (updatedHead)
+        yield* tx.run({ table: "surface_ink_heads", key: pageId }, "UPDATE surface_ink_heads SET manifest = ? WHERE page_id = ?", [
+          JSON.stringify(updatedHead),
+          pageId,
+        ]);
       for (const item of write) {
         yield* tx.run(
           { table: "surface_ink_items", key: item.id },
@@ -429,9 +635,11 @@ export class SurfaceInkSync {
         [pageId, scopeId, cursor, epoch.incarnation, epoch.generation],
       );
     });
+    guard.checkProjection();
     for (const item of write) confirmed.set(item.id, item);
     for (const id of deletes) confirmed.delete(id);
     this.cursors.set(scopeId, { cursor, epoch });
+    if (updatedHead) this.manifest = updatedHead;
     this.publish();
   }
 
@@ -441,23 +649,26 @@ export class SurfaceInkSync {
       const manifest = this.manifest;
       const limit = Math.min(manifest.limits.opsPerRequest, 50);
       const batch = this.ops.slice(0, limit);
+      const ids = batch.map((op) => op.opId);
       const freeze = batch.filter((op) => !op.frozen);
       if (freeze.length) {
         const frozen: Frozen = { incarnation: manifest.epoch.incarnation, generation: manifest.epoch.generation, baseSeq: this.baseSeq() };
-        for (const op of freeze) op.frozen = frozen;
-        await this.replica.write(function* (tx) {
+        await this.access.write(function* (tx) {
           for (const op of freeze)
             yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET frozen = ? WHERE op_id = ?", [
               JSON.stringify(frozen),
               op.opId,
             ]);
-        });
+        }, ids);
+        for (const op of freeze) op.frozen = frozen;
       }
       let results: SurfaceOpResult[];
       try {
+        this.access.checkRequest();
         results = await this.transport.ops(
           this.pageId,
           batch.map((op) => ({ opId: op.opId, ...op.frozen!, mutations: op.mutations })),
+          this.access.beforeSend(ids),
         );
       } catch (error) {
         if (error instanceof SurfaceUnavailable && error.reason === "read_only") {
@@ -471,12 +682,16 @@ export class SurfaceInkSync {
         }
         throw error;
       }
+      this.access.check();
       let repull = false;
       for (const [index, result] of results.entries()) {
         const op = batch[index];
         if (!op || result.opId !== op.opId) break;
-        if (result.outcome === "applied") await this.acknowledge(op, result);
-        else if (result.outcome === "skipped") repull = true;
+        if (result.outcome === "applied") {
+          await this.acknowledge(op, result);
+          // Reconcile the local projection while online. The receipt is already durable.
+          if (op.mutations.some((mutation) => mutation.op === "addScope")) repull = true;
+        } else if (result.outcome === "skipped") repull = true;
         else if (result.outcome === "rejected" && (result.error === "stale_epoch" || result.error === "rebase_required" || result.error === "base_ahead")) {
           await this.rebase();
           repull = true;
@@ -500,13 +715,30 @@ export class SurfaceInkSync {
   }
 
   private async acknowledge(op: PendingOp, result: Extract<SurfaceOpResult, { outcome: "applied" }>) {
+    // Frozen retries follow a pull. A replay confirms delivery. That pull
+    // may already contain a later edit or deletion of the same target.
+    const mutations = result.replayed ? [] : op.mutations;
     const items = new Map(this.confirmed);
-    applyMutations(items, op.mutations);
+    applyMutations(items, mutations);
     const revs = new Map(result.items.map((target) => [target.id, target]));
     const pageId = this.pageId;
     const changed: LocalItem[] = [];
     const removed: string[] = [];
-    for (const mutation of op.mutations) {
+    const head = this.manifest!;
+    const sheets: SurfaceScope[] = [];
+    for (const mutation of mutations) {
+      if (mutation.op !== "addScope" || head.scopes.some((scope) => scope.id === mutation.scope.id)) continue;
+      const target = result.scopes?.find(({ id }) => id === mutation.scope.id);
+      if (!target?.deleted) sheets.push(localSheet(mutation.scope, target?.rev));
+    }
+    const projected = sheets.length
+      ? {
+          ...head,
+          scopes: [...head.scopes, ...sheets].sort(compareByOrder),
+          authoredSheets: [...(head.authoredSheets ?? []), ...sheets.map((s) => s.id)],
+        }
+      : undefined;
+    for (const mutation of mutations) {
       const id = mutation.op === "create" ? mutation.item.id : mutation.op === "update" || mutation.op === "delete" ? mutation.id : undefined;
       if (!id) continue;
       const target = revs.get(id);
@@ -514,17 +746,31 @@ export class SurfaceInkSync {
       if (target?.deleted || !item) removed.push(id);
       else changed.push({ ...item, rev: target?.rev ?? item.rev });
     }
-    await this.replica.write(function* (tx) {
-      for (const item of changed)
-        yield* tx.run(
-          { table: "surface_ink_items", key: item.id },
-          "INSERT OR REPLACE INTO surface_ink_items(page_id, id, scope_id, type, ord, rev, payload) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          [pageId, item.id, item.scopeId, item.type, item.order, item.rev, JSON.stringify(item.payload)],
-        );
-      for (const id of removed)
-        yield* tx.run({ table: "surface_ink_items", key: id }, "DELETE FROM surface_ink_items WHERE page_id = ? AND id = ?", [pageId, id]);
-      yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "DELETE FROM surface_ink_ops WHERE op_id = ?", [op.opId]);
-    });
+    await this.access.write(
+      function* (tx) {
+        if (projected) {
+          const saved = yield* tx.run({ table: "surface_ink_heads", key: pageId }, "UPDATE surface_ink_heads SET manifest = ?, etag = NULL WHERE page_id = ?", [
+            JSON.stringify(projected),
+            pageId,
+          ]);
+          if (!saved.changes) throw new Error("Missing local notebook manifest");
+        }
+        for (const item of changed)
+          yield* tx.run(
+            { table: "surface_ink_items", key: item.id },
+            "INSERT OR REPLACE INTO surface_ink_items(page_id, id, scope_id, type, ord, rev, payload) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [pageId, item.id, item.scopeId, item.type, item.order, item.rev, JSON.stringify(item.payload)],
+          );
+        for (const id of removed)
+          yield* tx.run({ table: "surface_ink_items", key: id }, "DELETE FROM surface_ink_items WHERE page_id = ? AND id = ?", [pageId, id]);
+        yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "DELETE FROM surface_ink_ops WHERE op_id = ?", [op.opId]);
+      },
+      [op.opId],
+    );
+    if (projected) {
+      this.manifest = projected;
+      this.etag = null;
+    }
     for (const item of changed) this.confirmed.set(item.id, item);
     for (const id of removed) this.confirmed.delete(id);
     this.ops = this.ops.filter((entry) => entry !== op);
@@ -532,10 +778,16 @@ export class SurfaceInkSync {
   }
 
   private async fail(ops: PendingOp[], reason: string) {
-    await this.replica.write(function* (tx) {
-      for (const op of ops)
-        yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET state = 'failed', error = ? WHERE op_id = ?", [reason, op.opId]);
-    });
+    await this.access.write(
+      function* (tx) {
+        for (const op of ops)
+          yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET state = 'failed', error = ? WHERE op_id = ?", [
+            reason,
+            op.opId,
+          ]);
+      },
+      ops.map((op) => op.opId),
+    );
     const failed = new Set(ops);
     this.ops = this.ops.filter((op) => !failed.has(op));
     this.failed += ops.length;
@@ -552,7 +804,7 @@ export class SurfaceInkSync {
     this.cursors.clear();
     this.etag = null;
     const pageId = this.pageId;
-    await this.replica.write(function* (tx) {
+    await this.access.write(function* (tx) {
       yield* tx.run({ table: "surface_ink_cursors", key: pageId }, "DELETE FROM surface_ink_cursors WHERE page_id = ?", [pageId]);
     });
     await this.pull(true);
@@ -572,23 +824,26 @@ export class SurfaceInkSync {
       keep.push({ ...op, opId: newUuid(), mutations, frozen: null });
     }
     const before = this.ops;
-    await this.replica.write(function* (tx) {
-      for (const [index, op] of before.entries()) {
-        const next = keep.find((entry) => entry.sequence === op.sequence);
-        if (next)
-          yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET op_id = ?, mutations = ?, frozen = NULL WHERE sequence = ?", [
-            next.opId,
-            JSON.stringify(next.mutations),
-            op.sequence,
-          ]);
-        else
-          yield* tx.run(
-            { table: "surface_ink_ops", key: op.opId },
-            "UPDATE surface_ink_ops SET state = 'failed', error = 'rebase_conflict' WHERE sequence = ?",
-            [before[index]!.sequence],
-          );
-      }
-    });
+    await this.access.write(
+      function* (tx) {
+        for (const [index, op] of before.entries()) {
+          const next = keep.find((entry) => entry.sequence === op.sequence);
+          if (next)
+            yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET op_id = ?, mutations = ?, frozen = NULL WHERE sequence = ?", [
+              next.opId,
+              JSON.stringify(next.mutations),
+              op.sequence,
+            ]);
+          else
+            yield* tx.run(
+              { table: "surface_ink_ops", key: op.opId },
+              "UPDATE surface_ink_ops SET state = 'failed', error = 'rebase_conflict' WHERE sequence = ?",
+              [before[index]!.sequence],
+            );
+        }
+      },
+      before.map((op) => op.opId),
+    );
     this.ops = keep;
     this.failed += drop.length;
     this.publish();
@@ -607,8 +862,6 @@ function opFromRow(row: OpRow): PendingOp {
     frozen: row.frozen ? (JSON.parse(row.frozen) as Frozen) : null,
   };
 }
-
-const sameEpoch = (a: SurfaceEpoch, b: SurfaceEpoch) => a.incarnation === b.incarnation && a.generation === b.generation;
 
 /** Native ink items of one scope, in drawing order. */
 export function strokeItems(items: readonly LocalItem[], scopeId: string): SurfaceInkItem[] {

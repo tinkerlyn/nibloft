@@ -8,6 +8,7 @@ import {
   Globe,
   Home,
   Inbox,
+  LayoutTemplate,
   Library,
   ListChecks,
   Monitor,
@@ -23,6 +24,7 @@ import {
   Waypoints,
 } from "lucide-react";
 import { appPalette, currentLocale, t, type Locale, type PageDetail } from "@nibloft/shared";
+import { writableSpace } from "../lib/gallery";
 import { useTypedCreation } from "./TypedCreation";
 import { PageTypeIcon } from "../page-types/PageTypeIcon";
 import { api, createPage } from "../lib/api";
@@ -39,7 +41,7 @@ import { startTour } from "../lib/onboarding";
  * The palette's actions of the whole app: create in a space, quick capture, go to a part of the app, theme and
  * language.
  */
-export function useAppActions({ capture, newSpace, hasSync }: { capture: () => void; newSpace: () => void; hasSync: boolean }) {
+export function useAppActions({ capture, newSpace, hasSync, gallery }: { capture: () => void; newSpace: () => void; hasSync: boolean; gallery: () => void }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const refresh = useRefreshPages();
@@ -52,6 +54,7 @@ export function useAppActions({ capture, newSpace, hasSync }: { capture: () => v
     const here = openPage ? qc.getQueryData<PageDetail>(keys.page(openPage))?.workspaceId : undefined;
     const icons = {
       capture: Inbox,
+      gallery: LayoutTemplate,
       "space.new": Plus,
       "go:home": Home,
       "go:reminders": Bell,
@@ -71,6 +74,7 @@ export function useAppActions({ capture, newSpace, hasSync }: { capture: () => v
     };
     const run = {
       capture,
+      gallery,
       "space.new": newSpace,
       tour: startTour,
       "setup-assistant": () => navigate("/admin/setup"),
@@ -82,6 +86,7 @@ export function useAppActions({ capture, newSpace, hasSync }: { capture: () => v
       workspaces,
       role: user?.role,
       hasSync,
+      gallery: workspaces.some(writableSpace),
       wide: () => !!window.matchMedia?.("(min-width: 768px)").matches,
       tabs: () => getTabs().enabled,
       locale: currentLocale,

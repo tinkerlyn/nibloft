@@ -53,6 +53,7 @@ export class PreferenceSession {
   private readonly listeners = new Set<() => void>();
   private stop?: () => void;
   private wake?: (reset?: boolean, discovery?: boolean) => void;
+  private lastRefresh?: Promise<void>;
 
   constructor(
     private readonly identity: AccountIdentity,
@@ -103,7 +104,15 @@ export class PreferenceSession {
         const refresh = async () => {
           const revision = ++readRevision;
           const preferences = await store.snapshot();
-          if (!signal.aborted && revision === readRevision) this.publish({ store, preferences });
+          if (signal.aborted || revision !== readRevision) return;
+          // A receipt often changes only the pending count. Keep the shell's
+          // memoized sidebar model when the visible destinations didn't change.
+          const previous = this.view.preferences.values.sidebarHidden;
+          const hidden = preferences.values.sidebarHidden;
+          if (hidden.length === previous.length && hidden.every((item, index) => item === previous[index])) preferences.values.sidebarHidden = previous;
+          const order = this.view.preferences.shortcutOrder;
+          if (preferences.shortcutOrder.every((item, index) => item === order[index])) preferences.shortcutOrder = order;
+          this.publish({ store, preferences });
         };
 
         const reconcile = async () => {
@@ -164,7 +173,7 @@ export class PreferenceSession {
         };
         this.wake = wake;
         const unsubscribe = store.subscribe(() => {
-          void refresh().catch((error: unknown) => {
+          this.lastRefresh = refresh().catch((error: unknown) => {
             if (!signal.aborted) this.publish({ error });
           });
         });
@@ -218,5 +227,12 @@ export class PreferenceSession {
   async setSidebar(item: SidebarItem, show: boolean) {
     await this.view.store?.setSidebar(nextId(), item, show);
     this.wake?.();
+    // The replica notifies subscribers before resolving the write. A subsequent
+    // commit can supersede that read, so wait for the one that actually publishes.
+    let read: Promise<void> | undefined;
+    do {
+      read = this.lastRefresh;
+      await read;
+    } while (read !== this.lastRefresh);
   }
 }

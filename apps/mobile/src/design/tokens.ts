@@ -634,16 +634,10 @@ export const layout = {
   sidebar: { width: 300, minWidth: 260, maxWidth: 480 },
   /** Inspector column. iPad: the web shows page details in a drawer; 320 holds a property row and a comment. */
   inspector: { width: 320, minWidth: 300, maxWidth: 400, accessibilityWidth: 400 },
-  /**
-   * The narrowest page area next to a docked column. Below it a column is not docked (it overlays). iPad: the width of a
-   * readable Document text column (672) minus its compact margins, rounded.
-   */
+  /** iPad: below this available width, the sidebar or inspector overlays the page instead of docking. */
   contentMin: 600,
-  /**
-   * Document column. Web: apps/web/src/pages/PagePage.tsx `max-w-3xl` (768) with `px-12` margins (48), `px-5` (20) when
-   * narrow, `sm:px-24` (96) for full-width pages; databases `max-w-6xl` (1152).
-   */
-  document: { maxWidth: 768, margin: 48, marginCompact: 20, marginFullWidth: 96, databaseMaxWidth: 1152 },
+  /** iPad pages fill their own safe-area pane, including in Open Beside. Only individual controls and text have insets. */
+  page: { width: "100%", minWidth: 0 },
   /** Cover height. Web: apps/web/src/components/PageCover.tsx BANNER `h-36 sm:h-52` (144/208). */
   cover: { height: 208, heightCompact: 144 },
   /** Open beside. Web: apps/web/src/lib/panes.ts `MIN_PANE_WIDTH 320`; apps/web/src/components/SplitView.tsx ratio default 0.5. */

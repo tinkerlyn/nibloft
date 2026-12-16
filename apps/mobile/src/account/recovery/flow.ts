@@ -1,7 +1,9 @@
 import { captureFromRow, readCaptures } from "../../capture/queue";
 import { isReauthentication, type AccountRecoveryReason } from "../../connection/types";
 import type { FileIntent } from "../../file/create";
-import { purgeReplicaDerivedData, ReplicaError, type AccountIdentity, type Replica } from "../../storage";
+import { purgeInk } from "../../ink/sync/cache";
+import { countInk, readInkExport, salvageInkExport } from "../../ink/sync/recovery";
+import { purgeReplicaDerivedData, ReplicaError, type AccountIdentity, type ReadTransaction, type Replica, type Task } from "../../storage";
 import type { ReplicaManager } from "../../storage/manager";
 import { base64url, readCatalogState } from "../../sync/catalog";
 import type { SyncEngine } from "../../sync/engine";
@@ -14,6 +16,7 @@ export type RecoveryIntent = {
   phase: RecoveryPhase;
   scrubbed?: true;
   personalScrubbed?: true;
+  inkScrubbed?: true;
   deferred?: true;
   expiredSession?: string | null;
   unfinishedImports?: number;
@@ -146,9 +149,18 @@ export class AccountRecovery {
   }
 
   private async prepareChoice(intent: RecoveryIntent) {
+    if (intent.scrubbed && intent.personalScrubbed && intent.inkScrubbed) return this.journal.save(intent);
+    let replica: Replica;
+    try {
+      replica = await this.manager.open(this.identity);
+    } catch (error) {
+      // A quarantined image must remain untouched. Offer read-only salvage
+      // without claiming that the normal scrub completed.
+      if (!(error instanceof ReplicaError) || error.code !== "corrupt") throw error;
+      return this.journal.save(intent);
+    }
+    await this.begin(intent.reason, replica);
     if (!intent.scrubbed) {
-      const replica = await this.manager.open(this.identity);
-      await this.begin(intent.reason, replica);
       await replica.write(function* (tx) {
         yield* purgeReplicaDerivedData(tx);
         yield* tx.run({ table: "sync_catalog" }, "DELETE FROM sync_catalog");
@@ -164,18 +176,18 @@ export class AccountRecovery {
         yield* tx.run({ table: "sync_file_purges" }, "DELETE FROM sync_file_purges");
         yield* tx.run(
           { table: "account_preferences" },
-          "UPDATE account_preferences SET observed = NULL, theme = 'system', reader = '{}', notice = NULL, field_notices = '{}'",
+          "UPDATE account_preferences SET observed = NULL, theme = 'system', reader = '{}', shortcut_order = '[]', notice = NULL, field_notices = '{}'",
         );
       });
       await replica.removeDownloadedFiles();
-      intent = { ...intent, scrubbed: true, personalScrubbed: true };
-    } else if (!intent.personalScrubbed) {
-      const replica = await this.manager.open(this.identity);
-      await this.begin(intent.reason, replica);
-      await replica.write(scrubPersonal);
-      intent = { ...intent, personalScrubbed: true };
+    } else {
+      // A deferred choice may have been scrubbed by an earlier release.
+      await replica.write(function* (tx) {
+        if (!intent.personalScrubbed) yield* scrubPersonal(tx);
+        if (!intent.inkScrubbed) yield* purgeInk(tx);
+      });
     }
-    await this.journal.save(intent);
+    await this.journal.save({ ...intent, scrubbed: true, personalScrubbed: true, inkScrubbed: true });
   }
 
   async confirmation(show: boolean) {
@@ -193,7 +205,7 @@ export class AccountRecovery {
   async export(share: ShareRecovery, summary: (count: number) => string) {
     const intent = await this.journal.load();
     if (intent?.phase !== "choice") return false;
-    if (intent.scrubbed && !intent.personalScrubbed) await this.prepareChoice(intent);
+    if (!intent.scrubbed || !intent.personalScrubbed || !intent.inkScrubbed) await this.prepareChoice(intent);
     const { shared, canPurge } = await this.sharePendingWork(share, summary);
     if (shared && canPurge) {
       await this.journal.save({ ...intent, phase: "discard" });
@@ -210,18 +222,18 @@ export class AccountRecovery {
   async deletionCounts() {
     const replica = await this.manager.open(this.identity);
     const [data, stagedFiles, otherWork] = await Promise.all([
-      readPendingWork(replica),
+      readPendingWork(replica, countInk),
       replica.countAuthoredStaging(),
       this.manager.hasOtherUnsentWork(replica, "R02", "R05"),
     ]);
     const notSent = data.entries.filter(({ state, reason }) => state === "not_sent" || (state === "sent" && reason === "clock_skew")).length;
     return {
-      queued: data.entries.length - notSent,
-      notSent: notSent + data.captures.length,
+      queued: data.entries.length - notSent + data.ink.queued,
+      notSent: notSent + data.captures.length + data.ink.failed,
       documentUpdates: data.updates.length,
       pendingUploads: data.pendingUploads,
       stagedFiles,
-      otherWork,
+      otherWork: otherWork || (await this.manager.hasQuarantine(this.identity)),
     };
   }
 
@@ -229,10 +241,10 @@ export class AccountRecovery {
     let data;
     let coverExport: ReturnType<typeof coverAttachmentExport>;
     let pdfExport: ReturnType<typeof pdfAttachmentExport>;
-    let canPurge = false;
+    let replica: Replica;
     try {
-      const replica = await this.manager.open(this.identity);
-      data = await readPendingWork(replica, true);
+      replica = await this.manager.open(this.identity);
+      data = await readPendingWork(replica, readInkExport, true);
       const paths = new Map<string, string>();
       for (const { hash } of [...data.coverDrafts, ...data.filePages.map(({ file }) => file)]) {
         const path = await replica.originalPath(hash);
@@ -240,17 +252,21 @@ export class AccountRecovery {
       }
       coverExport = coverAttachmentExport(data.coverDrafts, paths);
       pdfExport = pdfAttachmentExport(data.filePages, paths);
-      // The manager also recognizes authored staging files and future features.
-      // Keep that work until explicit confirmation if we cannot include it.
-      canPurge =
-        !includeUpdatesInCount &&
-        !data.pendingUploads &&
-        !(await replica.hasAuthoredStaging()) &&
-        !(await this.manager.hasOtherUnsentWork(replica, "R02", "R05"));
     } catch (error) {
       if (!(error instanceof ReplicaError) || error.code !== "corrupt") throw error;
       const recovered = await this.manager.salvageQuarantined(this.identity);
+      const ink = salvageInkExport(recovered);
+      const unreadable = [...recovered.unreadable, ...ink.unreadable];
       const rows = recovered.featureWork.R02?.sync_outbox?.rows ?? [];
+      const commands = rows.flatMap(({ command, effect, reason }) => {
+        try {
+          if (typeof command === "string") return [{ command: JSON.parse(command), effect: typeof effect === "string" ? JSON.parse(effect) : {}, reason }];
+        } catch {
+          // A damaged command must not hide intact ink and other readable work.
+        }
+        if (!unreadable.includes("sync_outbox")) unreadable.push("sync_outbox");
+        return [];
+      });
       const captures = (recovered.featureWork.R05?.capture_queue?.rows ?? []).map((row) => captureFromRow(row as Parameters<typeof captureFromRow>[0]));
       const coverDrafts = (recovered.featureWork.R02?.page_cover_drafts?.rows ?? []).flatMap((row) =>
         typeof row.command_id === "string" &&
@@ -266,18 +282,9 @@ export class AccountRecovery {
       const pdfs = pdfAttachmentExport(fileIntents(recovered.featureWork.R03?.file_page_outbox?.rows ?? []), paths);
       const updates = [...recovered.documentUpdates, ...(recovered.featureWork.R02?.sync_detached_updates?.rows ?? [])];
       const shared = await share(
-        formatExport(summary(rows.length + captures.length + pdfs.metadata.length + (includeUpdatesInCount ? updates.length : 0)), {
-          commands: rows.flatMap(({ command, effect, reason }) =>
-            typeof command === "string"
-              ? [
-                  {
-                    command: JSON.parse(command),
-                    effect: typeof effect === "string" ? JSON.parse(effect) : {},
-                    reason,
-                  },
-                ]
-              : [],
-          ),
+        formatExport(summary(commands.length + ink.count + captures.length + pdfs.metadata.length + (includeUpdatesInCount ? updates.length : 0)), {
+          commands,
+          ...ink.fields,
           documentUpdates: updates.flatMap(({ page_id, operation_id, bytes }) =>
             bytes instanceof Uint8Array
               ? [
@@ -292,11 +299,11 @@ export class AccountRecovery {
           ...(captures.length && { captures }),
           ...(covers.metadata.length && { coverDrafts: covers.metadata }),
           ...(pdfs.metadata.length && { filePages: pdfs.metadata }),
-          unreadable: recovered.unreadable,
+          unreadable,
         }),
         [...covers.files, ...pdfs.files],
       );
-      return { shared, canPurge: false };
+      return { shared: shared && !unreadable.length, canPurge: false };
     }
     const commands = data.entries.map(({ command, effect, state, reason }) => ({ command, effect, state, reason }));
     const documentUpdates = data.updates.map(({ page_id, operation_id, bytes }) => ({
@@ -304,10 +311,14 @@ export class AccountRecovery {
       operationId: operation_id,
       updateBase64url: base64url(bytes),
     }));
-    const { captures } = data;
+    const { captures, ink } = data;
+    const unreadable = [...ink.unreadable];
+    if (await this.manager.hasQuarantine(this.identity)) unreadable.push("quarantine");
     const shared = await share(
-      formatExport(summary(commands.length + captures.length + pdfExport.metadata.length + (includeUpdatesInCount ? documentUpdates.length : 0)), {
+      formatExport(summary(commands.length + ink.count + captures.length + pdfExport.metadata.length + (includeUpdatesInCount ? documentUpdates.length : 0)), {
         commands,
+        ...ink.fields,
+        ...(unreadable.length && { unreadable }),
         documentUpdates,
         ...(captures.length && { captures }),
         ...(coverExport.metadata.length && { coverDrafts: coverExport.metadata }),
@@ -315,11 +326,21 @@ export class AccountRecovery {
       }),
       [...coverExport.files, ...pdfExport.files],
     );
-    return { shared, canPurge };
+    // A copy of ink isn't permission to discard it. Also check the live
+    // guards after the share sheet closes, in case more work arrived.
+    const complete = shared && !unreadable.length;
+    const canPurge =
+      complete &&
+      !includeUpdatesInCount &&
+      !ink.count &&
+      !data.pendingUploads &&
+      !(await replica.hasAuthoredStaging()) &&
+      !(await this.manager.hasOtherUnsentWork(replica, "R02", "R05"));
+    return { shared: complete, canPurge };
   }
 }
 
-function readPendingWork(replica: Replica, includeFiles = false) {
+function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => Task<T>, includeFiles = false) {
   return replica.readSnapshot(function* (tx) {
     const entries = (yield* readOutbox(tx, true)).filter(
       (entry) => entry.reason !== "conflicted" || entry.command.type === "page.setCover" || entry.command.type === "page.setIcon",
@@ -333,7 +354,8 @@ function readPendingWork(replica: Replica, includeFiles = false) {
       ? yield* tx.all<CoverExportRow>("SELECT command_id, hash, size, filename, content_type FROM page_cover_drafts WHERE hash IS NOT NULL")
       : [];
     const filePages = includeFiles ? fileIntents(yield* tx.all<{ intent: string }>("SELECT intent FROM file_page_outbox ORDER BY sequence")) : [];
-    return { entries, updates, captures: yield* readCaptures(tx), pendingUploads: assets!.count, coverDrafts, filePages };
+    const ink = yield* readInk(tx);
+    return { entries, updates, ink, captures: yield* readCaptures(tx), pendingUploads: assets!.count, coverDrafts, filePages };
   });
 }
 

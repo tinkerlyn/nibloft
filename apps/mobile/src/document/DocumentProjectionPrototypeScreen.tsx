@@ -60,7 +60,7 @@ export function DocumentProjectionPrototypeScreen() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: "#f6f5f0" },
-  content: { padding: 28, gap: 20 },
+  content: { paddingVertical: 28, gap: 20 },
   back: { color: "#175cd3", fontSize: 17 },
   title: { color: "#22211e", fontSize: 28, fontWeight: "600" },
   prose: { color: "#22211e", fontSize: 18 },

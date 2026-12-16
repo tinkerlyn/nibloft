@@ -13,15 +13,15 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
   )?.profile.descriptor.operations.commands?.views === true;
   return {
     supportsViews: supported,
-    async viewRevisions(target, session, signal) {
+    async viewRevisions(target, session, signal, beforeSend) {
       if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
-      const response = await pin.account.request(mobileApiPrefix + viewRevisionQuery(target), { maxResponseBytes: 256 * 1024, signal });
+      const response = await pin.account.request(mobileApiPrefix + viewRevisionQuery(target), { maxResponseBytes: 256 * 1024, signal, beforeSend });
       if (response.notModified) throw new ConnectionError("malformed");
       return mobileCommandRevisionSchema.parse(response.data);
     },
-    async session(signal) {
+    async session(signal, beforeSend) {
       const account = await connection.pinAccount(identity);
-      const response = await account.request(mobileApiPrefix + "/sessions/current", { maxResponseBytes: 64 * 1024, signal });
+      const response = await account.request(mobileApiPrefix + "/sessions/current", { maxResponseBytes: 64 * 1024, signal, beforeSend });
       if (response.notModified) throw new ConnectionError("malformed");
       const { session, user } = record(response.data);
       const id = record(session).id;
@@ -29,7 +29,7 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       pin = { session: id, account };
       return id;
     },
-    async page({ databaseId, rowId, owner }, mode, session, cursor, signal, pendingCommands) {
+    async page({ databaseId, rowId, owner }, mode, session, cursor, signal, pendingCommands, beforeSend) {
       if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
       const query = new URLSearchParams({ databaseId });
       if (rowId) query.set("rowId", rowId);
@@ -45,6 +45,7 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       const response = await pin.account.request(mobileApiPrefix + "/database/" + mode + "?" + query, {
         maxResponseBytes: 600 * 1024,
         signal,
+        beforeSend,
       });
       if (response.notModified) throw new ConnectionError("malformed");
       return readDatabasePage(response.data);

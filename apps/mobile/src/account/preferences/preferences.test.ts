@@ -8,8 +8,10 @@ import { mobileCommandBatchSchema, type MobileCommandOutcome } from "../../reuse
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nodeFiles, nodeSql } from "../../../test/storage/node-driver";
 import { ConnectionError } from "../../connection/errors";
+import { SpaceAdminStore } from "../../spaces/store";
 import type { Replica } from "../../storage";
 import { ReplicaManager } from "../../storage/manager";
+import { replicaMigrations } from "../../storage/migrations";
 import { accountFormatting, defaults, fields, type ObservedPreferences, type PreferenceCommand } from "./model";
 import { SqlitePreferences } from "./queue";
 import { preferenceApi, preferenceCommandId, PreferenceSync, type AccountRequest } from "./sync";
@@ -116,6 +118,32 @@ describe("account preferences", () => {
     return (await open()).store;
   }
 
+  it.each([502, 1002])("upgrades from before migration %i without losing hidden shortcuts or a pending New Space receipt", async (firstPending) => {
+    const prefix = replicaMigrations.slice(
+      0,
+      replicaMigrations.findIndex(({ id }) => id === firstPending),
+    );
+    manager = new ReplicaManager(nodeSql, nodeFiles(directory), prefix);
+    const { replica } = await open();
+    const observed = snapshot();
+    observed.target.fields.sidebarHidden = { revision: revision(), value: ["inbox", "newSpace"] };
+    await replica.write((tx) => tx.run({ table: "account_preferences" }, "UPDATE account_preferences SET observed = ?", [JSON.stringify(observed)]));
+    const attempt = { key: id(), generation: observed.incarnation, change: { kind: "create", name: "Study", icon: null } } as const;
+    await new SpaceAdminStore(replica, () => true).put(attempt);
+    await replica.close();
+
+    manager = new ReplicaManager(nodeSql, nodeFiles(directory));
+    const upgraded = await open();
+    expect(await upgraded.replica.read("SELECT id FROM replica_migrations WHERE id IN (502, 1002) ORDER BY version")).toEqual([{ id: 502 }, { id: 1002 }]);
+    expect(await upgraded.replica.read("SELECT * FROM database_row_properties")).toEqual([]);
+    const { shortcutOrder, values } = await upgraded.store.snapshot();
+    expect(shortcutOrder.slice(0, 3)).toEqual(["home", "inbox", "tasks"]);
+    expect(values.sidebarHidden).toEqual(["inbox", "newSpace"]);
+    await upgraded.store.moveShortcut({ id: "tasks", target: "home", before: true, visible: ["home", "tasks"] });
+    expect((await upgraded.store.snapshot()).shortcutOrder.slice(0, 3)).toEqual(["tasks", "inbox", "home"]);
+    expect(await new SpaceAdminStore(upgraded.replica, () => true).pending(attempt.key)).toEqual(attempt);
+  });
+
   it("switches the shared catalogue and automatic date order as soon as the edit is stored", async () => {
     const { store } = await open();
     await store.observe(snapshot());
@@ -221,6 +249,47 @@ describe("account preferences", () => {
     await Promise.all([store.setSidebar(id(), "graph", false), store.setSidebar(id(), "shared", false)]);
     expect((await store.snapshot()).values.sidebarHidden).toEqual(["graph", "shared"]);
     expect((await store.pending())[1]?.command.payload.sidebarHidden).toEqual(["graph", "shared"]);
+  });
+
+  it("applies only the offline taps when the first signed list arrives after restart", async () => {
+    const { store, replica } = await open();
+    await store.setSidebar(id(), "inbox", false);
+    await store.setSidebar(id(), "search", false);
+    await store.setSidebar(id(), "inbox", true);
+    const restored = await restart(replica);
+    const server = snapshot();
+    server.target.fields.sidebarHidden = { value: ["graph", "plugin:timer", "inbox"], revision: revision() };
+    await restored.observe(server);
+    expect((await restored.snapshot()).values.sidebarHidden).toEqual(["graph", "plugin:timer", "search"]);
+    expect((await restored.pending()).map(({ command }) => command.payload.sidebarHidden)).toEqual([
+      ["graph", "plugin:timer", "inbox"],
+      ["graph", "plugin:timer", "inbox", "search"],
+      ["graph", "plugin:timer", "search"],
+    ]);
+  });
+
+  it("recovers single-item changes in older dependent lists and keeps them through repeated conflicts", async () => {
+    const { store, replica } = await open();
+    await store.observe(snapshot());
+    // Older versions journaled the complete list without the tapped item's name.
+    for (const value of [["inbox"], ["inbox", "search"], ["search"]]) {
+      await store.enqueue(id(), { field: "sidebarHidden", value });
+    }
+    const restored = await restart(replica);
+    async function conflict(clock: number, value: string[]) {
+      const [head] = await restored.readyBatch();
+      const current = snapshot().target;
+      current.fields = { sidebarHidden: { revision: revision(clock), value } };
+      await restored.acknowledge(head!, { id: head!.id, outcome: "conflicted", current });
+    }
+    await conflict(1, ["trash"]);
+    expect((await restored.pending()).map(({ command }) => command.payload.sidebarHidden)).toEqual([
+      ["trash", "search"],
+      ["trash", "search"],
+    ]);
+    await conflict(2, ["graph", "trash", "inbox"]);
+    expect((await restored.snapshot()).values.sidebarHidden).toEqual(["graph", "trash"]);
+    expect((await restored.readyBatch())[0]?.command.payload.sidebarHidden).toEqual(["graph", "trash"]);
   });
 
   it.each(["incarnation", "lineage"] as const)("rebuilds intent with a new command after the %s changes", async (field) => {

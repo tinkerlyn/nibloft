@@ -1,10 +1,12 @@
 import { requireNativeModule } from "expo";
 
 type NativeFailure =
-  "invalid_url" | "cancelled" | "timeout" | "tls" | "offline" | "invalid_request" | "response_too_large" | "request_too_large" | "storage" | "malformed";
+  "invalid_url" | "cancelled" | "timeout" | "tls" | "offline" | "invalid_request" | "response_too_large" | "request_too_large" | "storage";
 
 type Failure = { error: NativeFailure; delivery?: "unsent" | "unknown" };
 type Response = { status: number; headers: Record<string, string>; body: string };
+export type ImageProfile = "link" | "document";
+export type DisplayImage = { base64: string; mime: "image/jpeg" | "image/png"; width: number; height: number };
 type FilePart = { filename: string; contentType: string; base64: string };
 
 export const connectionKeychain = requireNativeModule<{
@@ -29,9 +31,14 @@ export const connectionKeychain = requireNativeModule<{
     timeoutMs: number,
     maxResponseBytes?: number,
   ): Promise<Response | Failure>;
-  requestBackup(id: string, url: string, headers: Record<string, string>, archiveId: string, timeoutMs: number): Promise<Response | Failure>;
-  exportBackup(archiveId: string): Promise<"saved" | "cancelled" | "unavailable">;
-  discardBackup(archiveId: string): Promise<void>;
+  requestCardImage(
+    id: string,
+    url: string,
+    host: string,
+    wifiOnly: boolean,
+    timeoutMs: number,
+    profile: ImageProfile,
+  ): Promise<DisplayImage | Failure | { error: "malformed" | "server_error" | "throttled" }>;
   requestBinary(id: string, url: string, headers: Record<string, string>, timeoutMs: number): Promise<(Response & { base64?: string }) | Failure>;
   requestMultipart(
     id: string,

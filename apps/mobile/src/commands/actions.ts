@@ -49,6 +49,7 @@ export function paletteSupport(support: PaletteSupport) {
     if (action.id.startsWith("theme:")) return support.theme;
     if (action.id.startsWith("language:")) return support.language;
     return [
+      "gallery",
       "capture",
       "go:home",
       "go:reminders",

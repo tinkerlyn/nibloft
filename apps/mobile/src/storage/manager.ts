@@ -1,3 +1,4 @@
+import { purgeInk } from "../ink/sync/cache";
 import { mobileIssuerSchema } from "../reuse/contracts";
 import type { ReplicaFiles, SqlConnection, SqlDriver } from "./driver";
 import { classify, ReplicaError } from "./errors";
@@ -485,6 +486,16 @@ export class ReplicaManager {
           restoreStatus,
           install.id,
         );
+        // An offline restore may never reach catalog reconciliation. Fence
+        // backed-up journals and discard their derived mirrors before admission.
+        if (restoreStatus.restoredFromBackup) {
+          try {
+            await store.write((tx) => purgeInk(tx));
+          } catch (error) {
+            await store[shutdownReplica]();
+            throw error;
+          }
+        }
         try {
           await store[reconcilePublications]();
         } catch (error) {
@@ -553,6 +564,12 @@ export class ReplicaManager {
       }
       throw new ReplicaError("pending-work", "Unsent work could not be checked. Salvage it or explicitly discard it before deleting this replica.", error);
     }
+  }
+
+  /** A misplaced replica may have been parked alongside a live account.
+   * An export of the live snapshot cannot account for that image. */
+  async hasQuarantine(identity: AccountIdentity): Promise<boolean> {
+    return this.#namespace(canonicalIdentity(identity), (roots, key) => this.#file(() => this.files.exists(child(roots.quarantine, key))));
   }
 
   /** Recovery may finish an export only if every other feature is clear. */

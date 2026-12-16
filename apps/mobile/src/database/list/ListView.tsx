@@ -2,7 +2,8 @@ import { useMemo, useRef, useState, type ComponentProps } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { formatCalc } from "../../reuse/database";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
-import { NativeMenuButton, NativePopoverAnchor } from "../../../modules/popover";
+import { PageMenu } from "../../design/PageAction";
+import { NativePopoverAnchor } from "../../../modules/popover";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
 import { Cell, CellEditor, type CellEditorHandle } from "../cells";
 import { cellFormat, cellValue, cellWriteReason, writeReason } from "../cells/core/value";
@@ -195,13 +196,12 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                   })}
               </ScrollView>
               {/* DB-8: the long-press menu on the title also works. Pointer hover events are off in React Native on iOS, so the button always shows. */}
-              <NativeMenuButton
-                menu={menu.menu}
+              <PageMenu
+                scheme={scheme}
+                label={t("mobileDatabase.rowActions") + ", " + title}
                 symbol="ellipsis"
-                label={t("mobileDatabase.rowActions")}
-                color={colors.labelSecondary[scheme]}
-                onMenuAction={({ nativeEvent }) => menu.run(nativeEvent.id)}
-                style={styles.action}
+                menu={menu.menu}
+                onPick={menu.run}
               />
             </View>
           );
@@ -236,6 +236,6 @@ const styles = StyleSheet.create({
   caption: { fontSize: typography.contentBody.size },
   properties: { flex: 1 },
   property: { minHeight: "100%" },
-  action: { width: 36, alignItems: "center", justifyContent: "center" },
+  action: { width: hitTarget.min, alignItems: "center", justifyContent: "center" },
   summary: { paddingHorizontal: space[3], gap: space[3], alignItems: "center", flexGrow: 1 },
 });

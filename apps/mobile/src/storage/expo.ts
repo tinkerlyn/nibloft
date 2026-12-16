@@ -10,6 +10,10 @@ export const expoSql: SqlDriver = {
     const db = await openDatabaseAsync(databaseName, { useNewConnection: true }, directory);
     return {
       exec: (sql) => db.execAsync(sql),
+      async commitGuarded(check) {
+        check();
+        db.execSync("COMMIT");
+      },
       all: <T extends Row>(sql: string, args: readonly Binding[] = []) => db.getAllAsync<T>(sql, [...args]),
       run: (sql, args = []) => db.runAsync(sql, [...args]),
       inTransaction: () => db.isInTransactionAsync(),

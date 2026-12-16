@@ -21,7 +21,7 @@ for free. The rule:
 | Component | Build as | Why |
 | --- | --- | --- |
 | AppShell (split view, columns) | **UIKit** `UISplitViewController` with the inspector column: Expo Router `SplitView`, or a `modules/shell` wrapper if `SplitView` can't drive columns from code | Columns, overlay, glass, sizes and window controls are system behaviour |
-| Sidebar list and rows | **UIKit** `UICollectionView` list, sidebar appearance and diffable data source, in `modules/shell`; data from JS | Thousands of rows, outline disclosure, multi-select, drag and drop, swipe actions, context menu previews, keyboard navigation |
+| Sidebar list and rows | **UIKit** `UICollectionView` list, sidebar appearance and diffable data source, in `modules/shell`; data from JS | Thousands of rows, outline disclosure, multi-select, drag and drop, context menu previews, keyboard navigation |
 | Toolbar, toolbar groups, title and subtitle | **UIKit** navigation bar items (bar button groups, iPadOS 26 subtitle) via react-native-screens / Expo Router header items; `modules/shell` for what they lack | Liquid Glass grouping, overflow, customisation, large content viewer |
 | Menus, context menus | **UIKit** `UIMenu` / `UIContextMenuInteraction` (Expo UI or a context-menu wrapper) | Menu bar, previews, keyboard |
 | Sheet | **UIKit** sheet presentation (react-native-screens `formSheet` with detents) | Detents, grabber, glass, adaptive sizes |
@@ -62,10 +62,11 @@ sidebar toggle) uses SF Symbols.
 ### SidebarList, SidebarRow, SidebarSectionHeader
 
 - **Row anatomy** follows shell.md § 4. Indent pages 20 pt per level under the space. Place a 44 pt disclosure
-  before the icon and title. Space actions (⋯, +) stay visible. Page actions appear on selection, focus or hover.
+  before the icon and title. Spaces show only + when creation is available. Long-press the name for Space
+  settings and other actions. Page actions appear on selection, focus or hover.
 - **Row kinds:** destination (Search, Capture, Home, Reminders, Tasks, Library, Graph, plugin items, footer items),
-  page (tree node), favorite, section header (Favorites, space, Shared), action (New space), account row, brand row,
-  status (sync pill), and an empty space row.
+  page (tree node), favorite, section header (Favorites, space, Shared), account row with optional branding,
+  status (sync pill), and an empty space row. Members can create a shared space from the account menu.
 - **States:** rest, hover (`fillHover`), pressed (`fillPressed`), selected (`fillSelected` + regular `treeTitle`),
   keyboard focused (focus ring), dragging (lifted), drop before/after (`dropLine`), drop inside (`dropInside`), renaming
   (inline field), unavailable offline (`labelQuaternary` + cloud-slash), disabled (guest).
@@ -80,8 +81,11 @@ sidebar toggle) uses SF Symbols.
 
 ### ToolbarGroup, ToolbarButton, TitleBlock
 
-- **Anatomy:** groups of 44 pt icon buttons in system glass capsules (48 high); the prominent button (database New) is a
-  text button with the tint fill; the title block has a 20 pt icon, title (`toolbarTitle`), subtitle (`toolbarSubtitle`).
+- **Anatomy:** groups of 44 pt icon buttons in system glass capsules (48 high). The title block has a 20 pt icon,
+  title (`toolbarTitle`) and subtitle (`toolbarSubtitle`).
+- In page content, use `PageAction` for direct commands and `PageMenu` for UIKit menus. Both use the sidebar's
+  secondary label at rest and a minimum 44 pt target. Database New row always leads with a plus. More uses the
+  plain ellipsis. Use a pull-down for views when the segments would crowd the pane or at accessibility sizes.
 - **States:** normal, selected (toggle on: inspector, focus, find), disabled, badged (comments count: `colors.tint`
   badge with `onTint`), in More menu.
 - **Each button declares:** SF Symbol, title (menu and large content viewer), accessibility label, shortcut, priority
@@ -104,16 +108,18 @@ sidebar toggle) uses SF Symbols.
 
 ### Inspector, InspectorTabs, InspectorSection
 
-- **Inspector:** tab row (segmented control, 44 pt, ✕ at the trailing end) over a scroll view of sections. Same
-  component in the docked column, the overlay panel, the sheet and the page card popover.
-- **InspectorSection:** title (`inspectorSection`) with optional count and trailing action ("Comments · 2", "See all"),
-  then content; sections separated by 24 pt, no boxes. Collapsible sections remember their state per type.
+- **Inspector:** one row of `PageAction` tabs (44 pt minimum) scrolls horizontally when crowded. Each label can
+  wrap within the pane width. Share and the active panel sit below the strip and stay in place as it scrolls.
+  Use the same component in the docked column, the overlay panel, the sheet and the page card popover.
+- **InspectorSection** uses the sidebar's 8 pt inset, 20 pt symbol, semibold `treeHeader` and regular `treeTitle`.
+  Headings, notices and empty states scroll with their panel. Backlink rows and discussion actions use the
+  same neutral hover, press and selection fills as the sidebar. UIKit supplies the column material.
 - **PropertyRow:** glyph 16 (`labelTertiary`) · name (`propertyName`, `labelSecondary`, 120 pt column, or above the value
   at accessibility sizes) · value (`propertyValue`); 44 pt minimum height; tap edits (inline, popover or picker by
   property type, as the web's cells). Read-only rows have no pressed state.
 - **States:** loading (skeleton rows), empty ("No properties"), read-only.
 - **Build:** React Native content inside the native column/sheet/popover.
-- **Tokens:** `layout.inspector`, `typography.inspectorSection`, `typography.property*`.
+- **Tokens:** `layout.inspector`, `layout.sidebarRow`, `typography.tree*`, `typography.property*`, `colors.fill*`.
 
 ### Sheet
 

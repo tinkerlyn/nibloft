@@ -54,7 +54,9 @@ public final class NibloftControlsModule: Module {
 /// Base for a view that hosts one UIKit control: lays it out to fill the React Native frame and reports the control's
 /// preferred size whenever its content or the text size changes.
 class ControlsHostView: ExpoView {
-  let onIntrinsicSize = EventDispatcher()
+  // Expo installs handlers by reflecting only the concrete view's stored properties.
+  // An inherited dispatcher silently leaves React Native at the fallback size.
+  var sizeEvent: EventDispatcher { fatalError("Subclasses supply their onIntrinsicSize dispatcher") }
   private var reported: CGSize = .zero
 
   var hosted: UIView { fatalError("Subclasses return their control") }
@@ -95,7 +97,7 @@ class ControlsHostView: ExpoView {
     let rounded = CGSize(width: ceil(size.width), height: ceil(size.height))
     guard rounded.width > 0, rounded.height > 0, rounded != reported else { return }
     reported = rounded
-    onIntrinsicSize(["width": rounded.width, "height": rounded.height])
+    sizeEvent(["width": rounded.width, "height": rounded.height])
   }
 }
 
@@ -106,6 +108,8 @@ final class ControlsSegmentedView: ControlsHostView {
   let onChange = EventDispatcher()
   private var selected = UISegmentedControl.noSegment
 
+  let onIntrinsicSize = EventDispatcher()
+  override var sizeEvent: EventDispatcher { onIntrinsicSize }
   override var hosted: UIView { control }
 
   required init(appContext: AppContext? = nil) {
@@ -123,7 +127,16 @@ final class ControlsSegmentedView: ControlsHostView {
     control.setTitleTextAttributes([.font: UIFontMetrics(forTextStyle: .footnote).scaledFont(for: .systemFont(ofSize: 13, weight: .semibold), compatibleWith: traitCollection)], for: .selected)
   }
 
-  override func preferredSize() -> CGSize { control.intrinsicContentSize }
+  override func preferredSize() -> CGSize {
+    let intrinsic = control.intrinsicContentSize
+    // Allow room for the bold selected title in every segment, including after a locale change.
+    let attributes = control.titleTextAttributes(for: .selected)
+    let width = (0..<control.numberOfSegments).reduce(CGFloat.zero) { total, index in
+      let title = (control.titleForSegment(at: index) ?? "") as NSString
+      return total + max(44, ceil(title.size(withAttributes: attributes).width) + 24)
+    }
+    return CGSize(width: max(intrinsic.width, width), height: intrinsic.height)
+  }
 
   func setLabels(_ labels: [String]) {
     let current = (0..<control.numberOfSegments).map { control.titleForSegment(at: $0) ?? "" }
@@ -173,6 +186,7 @@ struct ControlsMenuButtonConfiguration: Decodable {
   let style: String?
   let textStyle: String?
   let label: String?
+  let valueText: String?
   let popup: Bool?
   let indicator: Bool?
   let disabled: Bool?
@@ -185,6 +199,8 @@ final class ControlsMenuButtonView: ControlsHostView {
   let onPick = EventDispatcher()
   private var configuration: ControlsMenuButtonConfiguration?
 
+  let onIntrinsicSize = EventDispatcher()
+  override var sizeEvent: EventDispatcher { onIntrinsicSize }
   override var hosted: UIView { button }
 
   required init(appContext: AppContext? = nil) {
@@ -239,13 +255,19 @@ final class ControlsMenuButtonView: ControlsHostView {
       config.image = UIImage(systemName: symbol, withConfiguration: symbolConfiguration)
       config.imagePadding = 6
     }
-    if c.indicator == true {
-      // A pull-down indicator after the title, as iPadOS draws it for pop-up buttons.
-      config.indicator = .popup
+    if let indicator = c.indicator {
+      // A full-row menu supplies its own indicator next to the wrapping value.
+      config.indicator = indicator ? .popup : .none
     }
-    if c.popup != true { config.title = c.title }
+    if c.popup != true {
+      config.title = c.title
+      // The task filter can be a user-supplied space name. Its full text is also
+      // shown below the toolbar and included in the accessibility label.
+      if c.title != nil { config.titleLineBreakMode = .byTruncatingTail }
+    }
     button.configuration = config
     button.accessibilityLabel = c.label
+    button.accessibilityValue = c.popup == true ? c.items.first { $0.state == "on" }?.title : c.valueText
     button.isEnabled = c.disabled != true
     button.menu = UIMenu(title: c.menuTitle ?? "", children: c.items.map(element))
     button.changesSelectionAsPrimaryAction = c.popup == true
@@ -291,6 +313,8 @@ final class ControlsStepperView: ControlsHostView {
   let onChange = EventDispatcher()
   private var value: Double = 0
 
+  let onIntrinsicSize = EventDispatcher()
+  override var sizeEvent: EventDispatcher { onIntrinsicSize }
   override var hosted: UIView { stepper }
 
   required init(appContext: AppContext? = nil) {
@@ -345,6 +369,8 @@ final class ControlsSearchFieldView: ControlsHostView, UITextFieldDelegate {
   private var placeholder = ""
   private var focusedOnce = false
 
+  let onIntrinsicSize = EventDispatcher()
+  override var sizeEvent: EventDispatcher { onIntrinsicSize }
   override var hosted: UIView { field }
 
   required init(appContext: AppContext? = nil) {

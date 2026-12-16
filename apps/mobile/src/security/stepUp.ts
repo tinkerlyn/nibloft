@@ -17,15 +17,9 @@ export type SecurityBrowser = {
 
 export type WithSecurityBrowser = <T>(signal: AbortSignal, run: (browser: SecurityBrowser) => Promise<T>) => Promise<T>;
 
-type OperatorCeremony = {
-  proposalJson: () => string;
-  review: (effect: string, signal: AbortSignal) => Promise<boolean>;
-};
-
 type StepUpOptions = {
-  actionClass?: MobileStepUpActionClass;
+  actionClass?: Extract<MobileStepUpActionClass, "account-security" | "account-deletion">;
   force?: boolean;
-  operator?: OperatorCeremony;
   issuer: string;
   redirect: string | undefined;
   request: AccountRequest;
@@ -35,16 +29,10 @@ type StepUpOptions = {
   allowLoopbackHttp?: boolean;
 };
 
-export async function withStepUp<T>(
-  options: StepUpOptions,
-  signal: AbortSignal,
-  action: (signal: AbortSignal, checkDeadline?: () => void) => Promise<T>,
-): Promise<T> {
+export async function withStepUp<T>(options: StepUpOptions, signal: AbortSignal, action: (signal: AbortSignal) => Promise<T>): Promise<T> {
   assertActive(signal);
-  const { issuer, redirect, request, crypto, withBrowser, elapsed, allowLoopbackHttp, actionClass: classGrant = "account-security", force, operator } = options;
-  const actionClass = operator ? "operator-request" : classGrant;
-  let checkDeadline: (() => void) | undefined;
-  if (!force && !operator) {
+  const { issuer, redirect, request, crypto, withBrowser, elapsed, allowLoopbackHttp, actionClass = "account-security", force } = options;
+  if (!force) {
     try {
       return await action(signal);
     } catch (error) {
@@ -59,31 +47,19 @@ export async function withStepUp<T>(
     const state = crypto.randomToken();
     const started = elapsed();
     const challenge = { actionClass, redirectUri: redirect, state, codeChallengeMethod: "S256", codeChallenge: await crypto.pkceChallenge(verifier) };
-    const { authorizationUrl, expiresAt, effect } = await readSecurityJson<{ authorizationUrl: string; expiresAt: string; effect?: unknown }>(
-      request,
-      path + "/start",
-      {
-        method: "POST",
-        ...(operator
-          ? { jsonBody: `${JSON.stringify(challenge).slice(0, -1)},"request":${operator.proposalJson()}}`, singleAttempt: true }
-          : { body: challenge }),
-        signal,
-      },
-    );
+    const { authorizationUrl, expiresAt } = await readSecurityJson<{ authorizationUrl: string; expiresAt: string }>(request, path + "/start", {
+      method: "POST",
+      body: challenge,
+      signal,
+    });
     if (!Number.isFinite(Date.parse(expiresAt))) throw new ConnectionError("malformed");
-    const page = requestAddress(issuer, operator ? "/api/auth/mobile-step-up/request" : "/oauth/mobile-step-up", allowLoopbackHttp ?? false);
+    const page = requestAddress(issuer, "/oauth/mobile-step-up", allowLoopbackHttp ?? false);
     const authorization = pinnedUrl(issuer, authorizationUrl, allowLoopbackHttp ?? false);
     if (authorization.pathname !== page.pathname) throw new ConnectionError("authorization_failed");
-    if (
-      operator &&
-      (!/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(oneParam(authorization.searchParams, "flow") ?? "") ||
-        [...authorization.searchParams.keys()].some((key) => key !== "flow"))
-    )
-      throw new ConnectionError("authorization_failed");
 
     const deadline = new AbortController();
     const remaining = () => lifetimeMs - (elapsed() - started);
-    checkDeadline = () => {
+    const checkDeadline = () => {
       assertActive(signal);
       if (remaining() <= 0) throw new ConnectionError("timeout", { delivery: "unsent" });
     };
@@ -93,12 +69,6 @@ export async function withStepUp<T>(
     try {
       assertActive(signal);
       checkDeadline();
-      if (operator) {
-        if (typeof effect !== "string" || !effect.trim() || /[\p{Cc}\p{Cf}]/u.test(effect)) throw new ConnectionError("malformed");
-        const approved = await abortable(operator.review(effect, deadline.signal), deadline.signal);
-        checkDeadline();
-        if (!approved) throw new ConnectionError("approval_declined");
-      }
       const callback = await abortable(browser.open(authorization.href, redirect, deadline.signal, state), deadline.signal);
       assertActive(deadline.signal);
       if (!callback) throw new ConnectionError("cancelled");
@@ -106,7 +76,7 @@ export async function withStepUp<T>(
       if (!query) throw new ConnectionError("callback_mismatch");
       if (oneParam(query, "state") !== state) throw new ConnectionError("state_mismatch");
       if (oneParam(query, "iss") !== issuer) throw new ConnectionError("issuer_mismatch");
-      if (oneParam(query, "error") === MOBILE_STEP_UP_DECLINED && !query.has("code")) throw new ConnectionError(operator ? "approval_declined" : "cancelled");
+      if (oneParam(query, "error") === MOBILE_STEP_UP_DECLINED && !query.has("code")) throw new ConnectionError("cancelled");
       const code = oneParam(query, "code");
       if (!code || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(code) || query.has("error")) throw new ConnectionError("authorization_failed");
       if (!(await browser.beginExchange())) throw new ConnectionError("cancelled");
@@ -116,14 +86,12 @@ export async function withStepUp<T>(
         method: "POST",
         body: { code, codeVerifier: verifier, redirectUri: redirect },
         signal: deadline.signal,
-        ...(operator && { singleAttempt: true }),
       });
       if (grant.actionClass !== actionClass || grant.expiresAt !== expiresAt) throw new ConnectionError("authorization_failed");
       checkDeadline();
       assertActive(deadline.signal);
     } catch (error) {
-      if (!signal.aborted && deadline.signal.aborted) throw new ConnectionError("timeout", operator ? { delivery: "unsent" } : {});
-      if (operator && error instanceof ConnectionError && error.details.serverCode === "invalid_step_up") throw new ConnectionError("approval_invalid");
+      if (!signal.aborted && deadline.signal.aborted) throw new ConnectionError("timeout");
       throw error;
     } finally {
       clearTimeout(timer);
@@ -133,5 +101,5 @@ export async function withStepUp<T>(
 
   // The server owns the grant. A second challenge or a failed retry needs another user action.
   assertActive(signal);
-  return operator ? action(signal, checkDeadline) : action(signal);
+  return action(signal);
 }

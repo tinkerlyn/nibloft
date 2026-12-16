@@ -1,12 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import { uuid } from "expo";
-import type { AccountIdentity } from "../connection/types";
-import { colors, syncStatus, type Scheme } from "../design/tokens";
-import { useDownloadQueue, usePageReadiness } from "../downloads/context";
+import { accountKey, type AccountIdentity } from "../connection/types";
+import { PageAction } from "../design/PageAction";
+import { colors, layout, syncStatus, type Scheme } from "../design/tokens";
+import { ReaderActions, usePageReader } from "../downloads/ReaderActions";
+import { pauses } from "../downloads/messages";
+import type { InkReadGuard } from "../downloads/queue";
+import { DownloadFenced } from "../downloads/store";
+import type { MessageKey } from "../reuse/i18n";
 import type { Translate } from "../sidebar/model";
 import type { SurfaceScope } from "../reuse/surface";
-import { claimInkCommit, useInkChannel } from "./channel";
+import { claimInkCommit, useInkChannel, type RetainInkChannel } from "./channel";
 import { InkUpdateQueue, NativeFeed } from "./feed";
 import type { InkCommit, InkItem, InkUpdate } from "./store";
 import type { FileInkSync } from "./sync/annotations";
@@ -16,13 +21,12 @@ import { PDFInkView, SurfaceInkView, type StudyTool } from "./views";
 
 /**
  * Notebook, Whiteboard and File pages on iPad: the native PencilKit views with Apple's tool picker, fed by the
- * offline-first ink engines of ./sync. A finished gesture is journalled on this iPad before anything is sent; the
- * page pulls every five seconds while it is open and in front (SURFACE_SYNC.md "Change notification"). Saving is
- * silent, offline included: the page only speaks up when work could not be kept or cannot be sent without help.
+ * offline-first ink engines of ./sync. Opening a pane hydrates local state only. The foreground timer services
+ * authored edits and effective pins. Other reads require a fresh gesture, even after reconnecting.
  */
 
 type PageProps = { identity: AccountIdentity; pageId: string; scheme: Scheme; t: Translate; focused?: boolean };
-type SyncState = { offline: boolean; error?: string };
+type InkEngine = SurfaceInkSync | FileInkSync;
 
 /** The strings of the tool picker's accessory and of undo, from the shared catalogue. `settles`: updates acknowledge commits. */
 function paletteConfig(kind: "notebook" | "whiteboard" | "file", t: Translate, editable: boolean) {
@@ -33,33 +37,122 @@ function paletteConfig(kind: "notebook" | "whiteboard" | "file", t: Translate, e
 const unusedTool: StudyTool = { mode: "pen", color: "default", annotationColor: "blue", width: 2 };
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-function useResolved<T>(load: () => Promise<T>, deps: readonly unknown[]): { value?: T; error?: string } {
-  const [state, setState] = useState<{ value?: T; error?: string }>({});
+function useLocalEngine<T extends InkEngine>(open: (identity: AccountIdentity, pageId: string) => Promise<T>, { identity, pageId }: PageProps) {
+  const [revision, retry] = useState(0);
+  const key = JSON.stringify([accountKey(identity), pageId, revision]);
+  const [state, setState] = useState<{ key: string; value?: T; error?: string }>();
   useEffect(() => {
     let active = true;
-    setState({});
-    load().then(
-      (value) => active && setState({ value }),
-      (error: unknown) => active && setState({ error: message(error) }),
-    );
+    let detach: (() => void) | undefined;
+    open(identity, pageId)
+      .then(async (engine) => {
+        if (!active) return;
+        const check = () => {
+          if (active && engine.access.retired) retry((n) => n + 1);
+        };
+        detach = engine.subscribe(check);
+        if (engine.access.retired) return check();
+        await engine.load();
+        if (!active || engine.access.retired) return;
+        setState({ key, value: engine });
+      })
+      .catch((error: unknown) => active && setState({ key, error: message(error) }));
     return () => {
       active = false;
+      detach?.();
     };
-  }, deps);
-  return state;
+  }, [open, key]);
+  // Never render the preceding engine with a new pane's props, even for one commit.
+  return state?.key === key && !state.value?.access.retired ? state : { key };
 }
 
-/** Pull and send now, then every five seconds while the app is in front. */
-function useSyncLoop(sync: () => Promise<void>): [SyncState, () => void] {
-  const [state, setState] = useState<SyncState>({ offline: false });
-  const run = useCallback(() => {
-    if (AppState.currentState !== "active") return;
-    sync().then(
-      () => setState((current) => (current.offline || current.error ? { offline: false } : current)),
-      (error: unknown) => setState(isTransient(error) ? { offline: true } : { offline: false, error: message(error) }),
+const subscribeEmpty = () => () => {};
+
+type PageReader = ReturnType<typeof usePageReader>;
+
+function useSyncLoop(engine: InkEngine, kind: "file" | "notebook" | "whiteboard", reader: PageReader) {
+  const { pageId } = engine;
+  const { queue } = reader;
+  const pinned = useSyncExternalStore(queue?.subscribe ?? subscribeEmpty, () => queue?.inkPolicy(pageId, kind) === "pinned");
+  const [error, setError] = useState<string>();
+  const [issue, setIssue] = useState<MessageKey>();
+  const pane = useMemo<{ active: boolean; reading?: InkReadGuard; reads: Set<InkReadGuard> }>(
+    () => ({ active: false, reads: new Set() }),
+    [engine, queue, kind],
+  );
+  const [loading, setLoading] = useState<InkReadGuard>();
+  const busy = useSyncExternalStore(queue?.subscribe ?? subscribeEmpty, () => loading?.isCurrent() ?? false);
+  useLayoutEffect(() => {
+    pane.active = true;
+    return () => {
+      pane.active = false;
+      // An explicit Load can be waiting on this pane's earlier pin poll.
+      for (const guard of pane.reads) guard.close();
+      pane.reads.clear();
+      pane.reading = undefined;
+    };
+  }, [pane]);
+
+  // A detached view still owns its journal. Only pending work can start a send.
+  const syncNow = useCallback(() => {
+    if (AppState.currentState !== "active" || !engine.getSnapshot().pending) return;
+    void engine.sync().then(
+      () => setError(undefined),
+      (error: unknown) => setError(isTransient(error) ? undefined : message(error)),
     );
-  }, [sync]);
+  }, [engine]);
+
+  const read = useCallback(
+    async (explicit: boolean) => {
+      if (!pane.active || engine.access.retired || AppState.currentState !== "active" || !queue) return;
+      // A poll may have joined another pane's now-cancelled read. Let the
+      // engine decide whether an explicit Load can still share that pass.
+      if (pane.reading && (!explicit || (pane.reading.explicit && pane.reading.isCurrent()))) return;
+      const policy = queue.inkPolicy(pageId, kind);
+      if (policy !== "pinned" && !explicit) return;
+      if (policy !== "pinned" && policy !== "manual") {
+        setIssue(pauses[policy]);
+        return;
+      }
+      setIssue(undefined);
+      let guard: InkReadGuard | undefined;
+      try {
+        guard = queue.inkReadGuard(pageId, kind, !explicit, () => pane.active && AppState.currentState === "active");
+        pane.reads.add(guard);
+        pane.reading = guard;
+        if (explicit) setLoading(guard);
+        const start = await guard.beforeSend();
+        await start(engine.refresh.bind(engine, guard));
+      } catch (error) {
+        if (pane.active && explicit && (!guard || (pane.reading === guard && guard.isCurrent()))) {
+          const policy = queue.inkPolicy(pageId, kind);
+          setIssue(
+            policy !== "manual" && policy !== "pinned"
+              ? pauses[policy]
+              : error instanceof DownloadFenced
+                ? "mobileDownloads.accountPaused"
+                : "mobileDownloads.networkError",
+          );
+        }
+      } finally {
+        if (guard) {
+          pane.reads.delete(guard);
+          guard.close();
+        }
+        if (guard && pane.reading === guard) {
+          pane.reading = undefined;
+          if (pane.active && explicit) setLoading(undefined);
+        }
+      }
+    },
+    [engine, pane, queue, pageId, kind],
+  );
+
   useEffect(() => {
+    const run = () => {
+      if (engine.getSnapshot().pending) syncNow();
+      else if (pinned) void read(false);
+    };
     run();
     const timer = setInterval(run, INK_POLL_MS);
     const subscription = AppState.addEventListener("change", (next) => next === "active" && run());
@@ -67,11 +160,46 @@ function useSyncLoop(sync: () => Promise<void>): [SyncState, () => void] {
       clearInterval(timer);
       subscription.remove();
     };
-  }, [run]);
-  return [state, run];
+  }, [engine, pinned, read, syncNow]);
+  // ReaderActions can outlive a render. A stale native tap must not acquire
+  // a new pane's original, even if the page ID is identical.
+  const currentReader = {
+    ...reader,
+    load: () => {
+      if (!pane.active || engine.access.retired || AppState.currentState !== "active" || !queue) return false;
+      const policy = queue.inkPolicy(pageId, kind);
+      if (policy !== "manual" && policy !== "pinned") {
+        setIssue(pauses[policy]);
+        return false;
+      }
+      return reader.load();
+    },
+    keep: () => {
+      if (pane.active && !engine.access.retired) reader.keep();
+    },
+  };
+  return { reader: currentReader, syncNow, error, issue, busy, load: () => void read(true) };
+}
+
+function InkAction({ state, scheme, t, missing }: Pick<PageProps, "scheme" | "t"> & { state: ReturnType<typeof useSyncLoop>; missing?: boolean }) {
+  const title = t(missing ? "documentReader.load" : "mobileTracker.refresh");
+  return (
+    <View style={[styles.action, { alignSelf: missing ? "center" : "flex-end", backgroundColor: colors.background[scheme] }]}>
+      {state.issue && <Text style={{ color: colors.labelSecondary[scheme] }}>{t(state.issue)}</Text>}
+      <PageAction
+        scheme={scheme}
+        symbol={missing ? "arrow.down.circle" : "arrow.clockwise"}
+        title={missing ? title : undefined}
+        label={title}
+        disabled={state.busy || !state.reader.queue}
+        onPress={state.load}
+      />
+    </View>
+  );
 }
 
 type FeedOptions = {
+  retain?: RetainInkChannel;
   /** The engine's items for this view, read when it publishes and when a commit settles. */
   source: () => readonly InkItem[];
   subscribe: (listener: () => void) => () => void;
@@ -91,7 +219,7 @@ type FeedOptions = {
  * engine's items has them applied on top, so a pull that lands first never brings back an erased stroke or hides a
  * new one. Once journalled, the engine's items include them (queued operations apply over the server's items).
  */
-function useInkFeed({ source, subscribe, journal, onJournalled, onError }: FeedOptions) {
+function useInkFeed({ source, subscribe, journal, onJournalled, onError, retain }: FeedOptions) {
   const [state] = useState(() => {
     const feed = new NativeFeed(() => uuid.v4(), source);
     const queue = new InkUpdateQueue();
@@ -134,7 +262,7 @@ function useInkFeed({ source, subscribe, journal, onJournalled, onError }: FeedO
       refused(message(error));
     });
   }, []);
-  const channel = useInkChannel(keep, onCommit);
+  const channel = useInkChannel(keep, onCommit, retain);
   // A commit can arrive twice: as the view's event and, when the view leaves the screen before JavaScript confirmed
   // it, again through the channel (InkViewModel.swift `detach`). Each is kept once.
   const live = useCallback(
@@ -168,17 +296,18 @@ function Centered({ scheme, children }: { scheme: Scheme; children?: string }) {
 }
 
 export function SurfaceInkPage({ board, ...props }: PageProps & { board: boolean }) {
-  const { identity, pageId, scheme, t } = props;
-  const engine = useResolved(() => surfaceSync(identity, pageId), [identity, pageId]);
+  const { scheme, t } = props;
+  // Retain a downloaded base before the asynchronous engine hydration.
+  const reader = usePageReader(props.pageId);
+  const engine = useLocalEngine(surfaceSync, props);
   if (engine.error) return <Centered scheme={scheme}>{engine.error}</Centered>;
   if (!engine.value) return <Centered scheme={scheme}>{t(board ? "whiteboard.loading" : "notebook.loading")}</Centered>;
-  return <SurfaceBody key={pageId} engine={engine.value} board={board} {...props} />;
+  return <SurfaceBody key={engine.key} reader={reader} engine={engine.value} board={board} {...props} />;
 }
 
-function SurfaceBody({ engine, board, scheme, t, focused = true }: PageProps & { engine: SurfaceInkSync; board: boolean }) {
+function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageProps & { engine: SurfaceInkSync; reader: PageReader; board: boolean }) {
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
-  const sync = useCallback(() => engine.sync(), [engine]);
-  const [state, syncNow] = useSyncLoop(sync);
+  const state = useSyncLoop(engine, board ? "whiteboard" : "notebook", reader);
   const scopes = useMemo(() => snapshot.scopes.filter((scope) => scope.kind === (board ? "board" : "sheet")), [snapshot.scopes, board]);
   const [sheetId, setSheetId] = useState<string>();
   const index = Math.max(
@@ -190,30 +319,38 @@ function SurfaceBody({ engine, board, scheme, t, focused = true }: PageProps & {
   const dark = scheme === "dark";
 
   if (!scope) {
-    if (!snapshot.manifest && !state.offline && !state.error)
-      return <Centered scheme={scheme}>{t(board ? "whiteboard.loading" : "notebook.loading")}</Centered>;
-    return <Centered scheme={scheme}>{state.error ?? t(board ? "whiteboard.missing" : "notebook.offline")}</Centered>;
+    return (
+      <View style={styles.center}>
+        <Text style={{ color: colors.labelSecondary[scheme] }}>{state.error ?? t("documentReader.notDownloaded")}</Text>
+        <InkAction state={state} scheme={scheme} t={t} missing />
+      </View>
+    );
   }
   const count = strokeItems(snapshot.items, scope.id).length;
+  const incomplete = snapshot.incompleteSheets.includes(scope.id);
   return (
     <View style={[styles.page, { backgroundColor: board ? (dark ? "#18181b" : "#ffffff") : colors.fillSecondary[scheme] }]}>
       <SurfaceCanvas
         key={scope.id}
+        queue={reader.queue}
         engine={engine}
         scope={scope}
         board={board}
         dark={dark}
         focused={focused}
-        palette={paletteConfig(board ? "whiteboard" : "notebook", t, snapshot.editable)}
+        palette={paletteConfig(board ? "whiteboard" : "notebook", t, snapshot.editable && !incomplete)}
         label={board ? t("whiteboard.label", { count }) : t("notebook.sheetOf", { index: index + 1, total: scopes.length })}
-        onJournalled={syncNow}
+        onJournalled={state.syncNow}
         onError={setNotice}
       />
       <View style={styles.overlay} pointerEvents="box-none">
+        <InkAction state={state} scheme={scheme} t={t} missing={incomplete} />
         <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
-        {!snapshot.editable && (
+        {(incomplete || !snapshot.editable) && (
           <View style={[styles.pill, { backgroundColor: syncStatus.syncing.background[scheme] }]}>
-            <Text style={[styles.pillText, { color: syncStatus.syncing.label[scheme] }]}>{t(board ? "whiteboard.readOnlyRole" : "notebook.readOnlyRole")}</Text>
+            <Text style={[styles.pillText, { color: syncStatus.syncing.label[scheme] }]}>
+              {t(incomplete ? "ink.incompleteSheet" : board ? "whiteboard.readOnlyRole" : "notebook.readOnlyRole")}
+            </Text>
           </View>
         )}
         {notice && (
@@ -224,31 +361,31 @@ function SurfaceBody({ engine, board, scheme, t, focused = true }: PageProps & {
       </View>
       {!board && (
         <View style={[styles.sheets, { backgroundColor: colors.background[scheme] }]}>
-          <SheetButton
+          <PageAction
             scheme={scheme}
-            label="‹"
-            accessibilityLabel={t("notebook.moveUp")}
+            symbol="chevron.backward"
+            label={t("notebook.moveUp")}
             disabled={index === 0}
             onPress={() => setSheetId(scopes[index - 1]?.id)}
           />
           <Text style={[styles.sheetText, { color: colors.labelSecondary[scheme] }]}>{t("notebook.sheetOf", { index: index + 1, total: scopes.length })}</Text>
-          <SheetButton
+          <PageAction
             scheme={scheme}
-            label="›"
-            accessibilityLabel={t("notebook.moveDown")}
+            symbol="chevron.forward"
+            label={t("notebook.moveDown")}
             disabled={index >= scopes.length - 1}
             onPress={() => setSheetId(scopes[index + 1]?.id)}
           />
           {snapshot.editable && (
-            <SheetButton
+            <PageAction
               scheme={scheme}
-              label="+"
-              accessibilityLabel={t("notebook.addSheet")}
+              symbol="plus"
+              label={t("notebook.addSheet")}
               onPress={() =>
                 engine.addSheet().then(
                   (id) => {
                     setSheetId(id);
-                    syncNow();
+                    state.syncNow();
                   },
                   (error: unknown) => setNotice(message(error)),
                 )
@@ -263,6 +400,7 @@ function SurfaceBody({ engine, board, scheme, t, focused = true }: PageProps & {
 
 /** One sheet or the board: its own native view and feed, mounted again for another sheet. */
 function SurfaceCanvas({
+  queue,
   engine,
   scope,
   board,
@@ -273,6 +411,7 @@ function SurfaceCanvas({
   onJournalled,
   onError,
 }: {
+  queue: PageReader["queue"];
   engine: SurfaceInkSync;
   scope: SurfaceScope;
   board: boolean;
@@ -286,7 +425,13 @@ function SurfaceCanvas({
   const scopeId = scope.id;
   const source = useCallback(() => strokeItems(engine.getSnapshot().items, scopeId), [engine, scopeId]);
   const journal = useCallback((commit: InkCommit) => engine.commit(scopeId, commit.edits), [engine, scopeId]);
-  const feed = useInkFeed({ source, subscribe: engine.subscribe, journal, onJournalled, onError });
+  const retain = useCallback<RetainInkChannel>(() => {
+    const lease = queue?.openReader(engine.pageId);
+    return () => {
+      if (lease) void engine.gesturesSettled().then(lease.close);
+    };
+  }, [queue, engine]);
+  const feed = useInkFeed({ source, subscribe: engine.subscribe, journal, onJournalled, onError, retain });
   const sheet = board ? undefined : JSON.stringify({ ...(scope.paper ?? { kind: "blank" }), height: scope.height ?? 1414.2 });
   return (
     <SurfaceInkView
@@ -306,82 +451,66 @@ function SurfaceCanvas({
   );
 }
 
-function SheetButton({
-  scheme,
-  label,
-  accessibilityLabel,
-  disabled,
-  onPress,
-}: {
-  scheme: Scheme;
-  label: string;
-  accessibilityLabel: string;
-  disabled?: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={[styles.sheetButton, { backgroundColor: colors.fillSecondary[scheme], opacity: disabled ? 0.4 : 1 }]}
-    >
-      <Text style={[styles.sheetButtonText, { color: colors.tint[scheme] }]}>{label}</Text>
-    </Pressable>
-  );
-}
-
 export function FileInkPage(props: PageProps) {
-  const { identity, pageId, scheme } = props;
-  const engine = useResolved(() => fileInkSync(identity, pageId), [identity, pageId]);
+  const { scheme } = props;
+  const engine = useLocalEngine(fileInkSync, props);
   if (engine.error) return <Centered scheme={scheme}>{engine.error}</Centered>;
   if (!engine.value) return <Centered scheme={scheme} />;
-  return <FileBody key={pageId} engine={engine.value} {...props} />;
+  return <FileBody key={engine.key} engine={engine.value} {...props} />;
 }
 
 function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { engine: FileInkSync }) {
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
-  const sync = useCallback(() => engine.sync(), [engine]);
-  const [state, syncNow] = useSyncLoop(sync);
-  const queue = useDownloadQueue();
-  const readiness = usePageReadiness(pageId);
-  const [path, setPath] = useState<string | null>();
+  const state = useSyncLoop(engine, "file", usePageReader(pageId));
+  const { reader } = state;
+  const { queue, readiness } = reader;
+  const [local, setLocal] = useState<{ queue: typeof queue; file: typeof snapshot.file; path: string | null }>();
   const [notice, setNotice] = useState<string>();
-  const fileId = snapshot.file?.id;
+  const file = snapshot.file;
 
+  const path = local && local.queue === queue && local.file === file ? local.path : null;
   useEffect(() => {
-    void queue?.recordOpen(pageId).catch(() => undefined);
-  }, [queue, pageId]);
-  useEffect(() => {
-    if (!queue || !fileId) return;
+    if (!queue || !file) return;
     let active = true;
-    queue.readAsset(pageId, fileId).then(
-      (found) => active && setPath(found),
-      () => active && setPath(null),
+    engine.localPath(file, () => queue.readAsset(pageId, file.id, file.sha256)).then(
+      (found) => active && setLocal({ queue, file, path: found }),
+      () => active && setLocal({ queue, file, path: null }),
     );
     return () => {
       active = false;
     };
-  }, [queue, pageId, fileId, readiness]);
+  }, [engine, queue, pageId, file, readiness]);
 
   if (!path) {
-    const waiting = path === undefined || (readiness.status !== "ready" && readiness.status !== "stale" && !state.offline);
-    return <Centered scheme={scheme}>{waiting ? undefined : t("mobileSidebar.notDownloadedMessage")}</Centered>;
+    if (!queue) return <Centered scheme={scheme}>{t("mobileDownloads.accountPaused")}</Centered>;
+    return (
+      <View style={styles.center}>
+        {readiness.status === "ready" ? (
+          <InkAction state={state} scheme={scheme} t={t} missing />
+        ) : (
+          <>
+            <ReaderActions reader={reader} onLoad={state.load} loading={state.busy} />
+            {state.issue && <Text style={{ color: colors.labelSecondary[scheme] }}>{t(state.issue)}</Text>}
+          </>
+        )}
+        {state.error && <Text style={{ color: colors.labelSecondary[scheme] }}>{state.error}</Text>}
+      </View>
+    );
   }
   return (
     <View style={styles.page}>
       <FileCanvas
+        key={path}
         engine={engine}
         path={path}
         dark={scheme === "dark"}
         focused={focused}
         palette={paletteConfig("file", t, true)}
-        onJournalled={syncNow}
+        onJournalled={state.syncNow}
         onError={setNotice}
       />
       <View style={styles.overlay} pointerEvents="box-none">
+        <InkAction state={state} scheme={scheme} t={t} />
         <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
         {notice && (
           <Pressable onPress={() => setNotice(undefined)} style={[styles.pill, { backgroundColor: syncStatus.failed.background[scheme] }]}>
@@ -413,7 +542,7 @@ function FileCanvas({
 }) {
   const source = useCallback(() => engine.getSnapshot().items, [engine]);
   const journal = useCallback((commit: InkCommit) => engine.commit(commit.edits), [engine]);
-  const feed = useInkFeed({ source, subscribe: engine.subscribe, journal, onJournalled, onError });
+  const feed = useInkFeed({ source, subscribe: engine.subscribe, journal, onJournalled, onError, retain: engine.retainCanvas });
   return (
     <PDFInkView
       style={styles.fill}
@@ -432,17 +561,16 @@ function FileCanvas({
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, minHeight: 320 },
+  page: { ...layout.page, flex: 1, minHeight: 0 },
   fill: { flex: 1 },
   center: { flex: 1, minHeight: 240, alignItems: "center", justifyContent: "center", padding: 24 },
   message: { fontSize: 15, textAlign: "center" },
   overlay: { position: "absolute", top: 12, left: 12, right: 12, alignItems: "center", gap: 6 },
+  action: { alignItems: "flex-end", borderRadius: 12 },
   pill: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
   notice: { alignSelf: "flex-end", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
   noticeText: { fontSize: 12 },
   pillText: { fontSize: 13, fontWeight: "600" },
   sheets: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, paddingVertical: 8 },
-  sheetText: { fontSize: 13, fontVariant: ["tabular-nums"], minWidth: 96, textAlign: "center" },
-  sheetButton: { minWidth: 44, minHeight: 44, borderRadius: 22, alignItems: "center", justifyContent: "center" },
-  sheetButtonText: { fontSize: 20, fontWeight: "600" },
+  sheetText: { fontSize: 13, fontVariant: ["tabular-nums"], flexShrink: 1, textAlign: "center" },
 });

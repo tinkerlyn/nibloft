@@ -6,6 +6,7 @@ import { displayHref } from "../../reuse/content";
 import type { tIn } from "../../reuse/i18n";
 import { documentPlugin } from "../../plugins/fallback/document";
 import type { PluginCatalog } from "../../plugins/fallback/catalog";
+import type { cardPreviews } from "./cardPreview";
 import type { LinkTarget, Prose, Span } from "./model";
 
 export type Translate = (key: Parameters<typeof tIn>[1], values?: Parameters<typeof tIn>[2]) => string;
@@ -23,6 +24,7 @@ export type Reader = {
   openPage?: (pageId: string) => void;
   /** File paths of the downloaded images of this page, by attachment ID; null when known missing. */
   images: ReadonlyMap<string, string | null>;
+  previews?: ReturnType<typeof cardPreviews>;
   plugins?: PluginCatalog;
 };
 

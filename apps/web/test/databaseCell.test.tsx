@@ -1,0 +1,128 @@
+import type { DatabaseData, DatabaseProperty, DatabaseViewInfo } from "@nibloft/shared";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { expect, it, vi } from "vitest";
+import { Cell, type CellProps } from "../src/database/Cell";
+import { TableView } from "../src/database/DatabaseTable";
+
+vi.mock("../src/lib/branding", () => ({}));
+vi.mock("../src/lib/mobile", () => ({ useIsMobile: () => false }));
+vi.mock("../src/lib/print", () => ({ usePrinting: () => false }));
+vi.mock("../src/lib/session", () => ({}));
+vi.mock("../src/plugins/registry", () => ({ usePluginPropertyTypes: () => [] }));
+
+function renderCell(type: DatabaseProperty["type"], value: string, variant?: CellProps["variant"]) {
+  const prop = { id: type, name: "Contact", type, config: {}, position: 0 };
+  return renderToStaticMarkup(<Cell prop={prop} value={value} rowId="row" people={{}} editable onChange={vi.fn()} variant={variant} />);
+}
+
+// An inline element ignores overflow. Constrain the value itself, without making the whole cell clickable.
+function expectClipped(html: string, tag: "a" | "span") {
+  const classes = html.match(new RegExp(`<${tag} [^>]*class="([^"]+)"`))?.[1].split(" ");
+  expect(classes).toEqual(expect.arrayContaining(["inline-block", "max-w-full", "truncate"]));
+  expect(classes).not.toContain("w-full");
+}
+
+const token = "x".repeat(60);
+it.each([
+  { type: "url", value: `example.org/${token}?id=42`, href: `https://example.org/${token}?id=42` },
+  { type: "email", value: `${token}@example.org`, href: `mailto:${token}@example.org` },
+  { type: "phone", value: "+31 (20) 123 4567 8901 2345", href: "tel:+3120123456789012345" },
+] as const)("keeps the complete $type label and destination inside the column", ({ type, value, href }) => {
+  const html = renderCell(type, value);
+  expect(html).toContain('role="gridcell"');
+  expect(html).toContain('aria-label="Contact"');
+  expect(html).toContain('tabindex="0"');
+  expect(html).toContain(`href="${href}"`);
+  expect(html).toContain(`>${value}</a>`);
+  if (type === "url") {
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
+  } else {
+    expect(html).not.toContain("target=");
+  }
+  expectClipped(html, "a");
+  expect(html).toContain(`title="${value}"`);
+  expect(html).toMatch(/<a [^>]*focus-visible:outline-2/);
+});
+
+it.each([
+  { type: "url", value: `javascript:${token}` },
+  { type: "phone", value: "extension unavailable".repeat(2) },
+] as const)("contains a non-linkable $type without creating a link", ({ type, value }) => {
+  const html = renderCell(type, value);
+  expect(html).not.toContain("<a ");
+  expect(html).toContain(`>${value}</span>`);
+  expectClipped(html, "span");
+  expect(html).toContain(`title="${value}"`);
+});
+
+it("keeps the full address available in the opened row", () => {
+  const value = `https://example.org/${token}`;
+  const html = renderCell("url", value, "panel");
+  expectClipped(html, "a");
+  expect(html).toContain(`href="${value}"`);
+  expect(html).toContain(`>${value}</a>`);
+  expect(html).toContain(`title="${value}"`);
+});
+
+it("keeps ordinary text on one line with the full value on hover", () => {
+  const text = renderCell("text", token);
+  expect(text).toContain("block truncate");
+  expect(text).toContain(`title="${token}"`);
+  expect(text).toContain(`>${token}</span>`);
+  expect(text).not.toContain("<a ");
+});
+
+it("lets an unbroken row title wrap", () => {
+  const title = renderCell("title", token);
+  expect(title).toContain("wrap-anywhere");
+  expect(title).not.toContain("truncate");
+  expect(title).toContain(`>${token}</span>`);
+});
+
+it.each([
+  { compact: true, width: 80 },
+  { compact: false, width: 360 },
+])("keeps the neighbour and row action when the column is $width px wide (compact=$compact)", ({ compact, width }) => {
+  const view: DatabaseViewInfo = { id: "v", name: "Table", type: "table", position: 0, config: { columns: [{ propertyId: "url", width }] } };
+  const data: DatabaseData = {
+    id: "contacts",
+    title: "Contacts",
+    icon: null,
+    role: "viewer",
+    locked: false,
+    properties: (["title", "url", "text"] as const).map((type, position) => ({ id: type, type, name: type, config: {}, position })),
+    views: [view],
+    rows: [
+      {
+        id: "r",
+        pageType: "document",
+        title: "Example",
+        icon: null,
+        values: { url: `https://example.org/${token}`, text: "Next column" },
+        cover: null,
+        coverPosition: 0,
+        createdAt: "",
+        updatedAt: "",
+        createdBy: null,
+      },
+    ],
+    people: {},
+    related: {},
+    rollupTargets: {},
+    templates: [],
+    defaultTemplateId: null,
+  };
+  const html = renderToStaticMarkup(
+    <MemoryRouter>
+      <TableView data={data} rows={data.rows} ctx={data} view={view} compact={compact} rowHref={(row) => `/page/${row.id}`} />
+    </MemoryRouter>,
+  );
+  expect(html.match(new RegExp(`style="width:${width}px"`, "g"))).toHaveLength(2);
+  expect(html).toContain('href="/page/r"');
+  const urlCell = html.match(/<div [^>]*aria-label="url"[^>]*>.*?<\/div>/)?.[0];
+  expect(urlCell).toContain('tabindex="-1"');
+  expectClipped(urlCell!, "a");
+  expect(html).toContain(">Next column</span>");
+});

@@ -60,3 +60,17 @@ export const downloadsMigration: Migration = {
     ) STRICT`,
   ],
 };
+
+export const downloadRowMigration: Migration = {
+  owner: "R04",
+  id: 305,
+  statements: [
+    "ALTER TABLE download_pages ADD COLUMN properties_checked_at INTEGER",
+    "ALTER TABLE download_pages ADD COLUMN properties_attempts INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE download_pages ADD COLUMN properties_retry_at INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE download_pages ADD COLUMN properties_reason TEXT",
+    "ALTER TABLE download_pages ADD COLUMN properties_estimate INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE database_selections ADD COLUMN download_owned INTEGER NOT NULL DEFAULT 0 CHECK (download_owned IN (0, 1))",
+    "CREATE INDEX database_row_subject ON database_frames(subject) WHERE kind = 'row'",
+  ],
+};

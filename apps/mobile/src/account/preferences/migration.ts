@@ -30,3 +30,9 @@ export const preferenceRecoveryMigration: Migration = {
     "CREATE INDEX preference_commands_field ON preference_commands(field, sequence)",
   ],
 };
+
+export const shortcutOrderMigration: Migration = {
+  owner: "A03",
+  id: 1002,
+  statements: ["ALTER TABLE account_preferences ADD COLUMN shortcut_order TEXT NOT NULL DEFAULT '[]'"],
+};

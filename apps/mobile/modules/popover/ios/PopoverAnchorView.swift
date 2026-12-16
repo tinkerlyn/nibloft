@@ -203,10 +203,10 @@ final class MenuButtonView: ExpoView {
   }
 
   func setColor(_ color: UIColor) {
-    button.tintColor = color
+    button.configuration?.baseForegroundColor = color
   }
 
-  /// A visible title turns the button into a pull-down: the title, then the symbol.
+  /// New row leads with a plus like its direct-action counterpart. View names end in a chevron.
   func setTitle(_ value: String) {
     title = value
     applySymbol()
@@ -220,13 +220,20 @@ final class MenuButtonView: ExpoView {
       configuration.contentInsets = .zero
     } else {
       configuration.title = title
-      configuration.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(textStyle: .footnote, scale: .small))
-      configuration.imagePlacement = .trailing
+      configuration.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15))
+      configuration.imagePlacement = symbol == "chevron.down" ? .trailing : .leading
       configuration.imagePadding = 4
-      configuration.titleLineBreakMode = .byTruncatingTail
+      configuration.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+        var attributes = incoming
+        attributes.font = UIFont.preferredFont(forTextStyle: .subheadline)
+        return attributes
+      }
+      configuration.titleLineBreakMode = symbol == "chevron.down" ? .byTruncatingTail : .byWordWrapping
       configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
     }
     button.configuration = configuration
+    button.titleLabel?.adjustsFontForContentSizeCategory = true
+    button.titleLabel?.numberOfLines = symbol == "chevron.down" ? 1 : 0
   }
 }
 
@@ -235,18 +242,29 @@ private struct SegmentItem: Decodable, Equatable {
   let title: String
 }
 
+/// UIKit can keep its own visual height. The full host remains tappable.
+private final class ViewSegments: UISegmentedControl {
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    bounds.insetBy(dx: 0, dy: min(0, (bounds.height - 44) / 2)).contains(point)
+  }
+}
+
 /// A UISegmentedControl. It reports its natural width so React can lay it out.
 final class SegmentedView: ExpoView {
   let onSelect = EventDispatcher()
   let onContentWidth = EventDispatcher()
-  private let control = UISegmentedControl()
+  private let control = ViewSegments()
   private var items: [SegmentItem] = []
   private var selected: String?
   private var reportedWidth: CGFloat = 0
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
-    control.apportionsSegmentWidthsByContent = true
+    // Equal segments let the host reserve at least 44 pt even for a one-letter view.
+    control.apportionsSegmentWidthsByContent = false
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self, UITraitLegibilityWeight.self]) { (view: SegmentedView, _: UITraitCollection) in
+      view.updateFonts()
+    }
     control.addAction(UIAction { [weak self] _ in
       guard let self, self.items.indices.contains(self.control.selectedSegmentIndex) else { return }
       let id = self.items[self.control.selectedSegmentIndex].id
@@ -259,10 +277,20 @@ final class SegmentedView: ExpoView {
   override func layoutSubviews() {
     super.layoutSubviews()
     control.frame = bounds
+    control.center = CGPoint(x: bounds.midX, y: bounds.midY)
   }
 
-  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-    super.traitCollectionDidChange(previousTraitCollection)
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    updateFonts()
+  }
+
+  private func updateFonts() {
+    let metrics = UIFontMetrics(forTextStyle: .footnote)
+    for (state, weight) in [(UIControl.State.normal, UIFont.Weight.medium), (.selected, .semibold)] {
+      let font = metrics.scaledFont(for: .systemFont(ofSize: 13, weight: weight), compatibleWith: traitCollection)
+      control.setTitleTextAttributes([.font: font], for: state)
+    }
     report()
   }
 
@@ -288,8 +316,11 @@ final class SegmentedView: ExpoView {
   }
 
   private func report() {
-    let width = ceil(control.intrinsicContentSize.width)
-    guard width != reportedWidth else { return }
+    guard window != nil else { return }
+    let attributes = control.titleTextAttributes(for: .selected)
+    let widest = items.map { ceil(($0.title as NSString).size(withAttributes: attributes).width) }.max() ?? 0
+    let width = max(max(44, widest + 24) * CGFloat(items.count), ceil(control.intrinsicContentSize.width))
+    guard width > 0, width != reportedWidth else { return }
     reportedWidth = width
     onContentWidth(["width": width])
   }

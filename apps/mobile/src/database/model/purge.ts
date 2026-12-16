@@ -1,5 +1,6 @@
 import { viewCommandSql } from "../view-config/command";
 import type { Task, WriteTransaction } from "../../storage";
+import type { DatabaseSelection } from "./types";
 
 const selectTable = { table: "database_selections" };
 export const unavailableSelectionKey = (key: string) => JSON.stringify(["unavailable", key]);
@@ -19,15 +20,30 @@ export function* clearSelection(tx: WriteTransaction, key: string): Task<void> {
   yield* tx.run(receiptTable, "DELETE FROM database_receipt_coverage WHERE selection = ?", [key]);
 }
 
-export function* clearDatabaseProjections(tx: WriteTransaction): Task<void> {
+// Source manifests are independent of row and linked selectors. Keep the
+// verified owner until a fresh manifest confirms or removes its grant.
+export function* suspendSourceAssets(tx: WriteTransaction, scope?: DatabaseSelection): Task<void> {
+  if (scope?.rowId || scope?.owner) return;
+  yield* tx.run(
+    { table: "download_assets", key: scope?.databaseId },
+    `UPDATE download_assets SET grant_pending = 1 WHERE page_id IN
+       (SELECT page_id FROM download_pages WHERE kind = 'database' AND (? IS NULL OR page_id = ?))`,
+    [scope?.databaseId ?? null, scope?.databaseId ?? null],
+  );
+}
+
+export function* clearDatabaseProjections(tx: WriteTransaction, scope?: DatabaseSelection): Task<void> {
+  yield* suspendSourceAssets(tx, scope);
   yield* tx.run(selectTable, "UPDATE database_selections SET session = NULL, generation = NULL, position = NULL, state = NULL, fence = fence + 1");
   yield* tx.run({ table: framesTable }, "DELETE FROM database_frames");
   yield* tx.run(receiptTable, "DELETE FROM database_receipt_coverage");
 }
 
 /** A grant reset carries no affected IDs. Clear every potentially exposed projection and receipt. */
-export function* revokeDatabaseGrants(tx: WriteTransaction): Task<void> {
-  yield* clearDatabaseProjections(tx);
+export function* revokeDatabaseGrants(tx: WriteTransaction, scope?: DatabaseSelection): Task<void> {
+  // Cross-references can span every selection. Clearing the selections also
+  // fences ink readers. Only a scoped denial or replacement can detach ink.
+  yield* clearDatabaseProjections(tx, scope);
   yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE (${commands} OR ${viewCommandSql}) AND state = 'applied'`);
   yield* tx.run(
     { table: "sync_outbox" },
@@ -38,12 +54,15 @@ export function* revokeDatabaseGrants(tx: WriteTransaction): Task<void> {
   );
 }
 
-export function* purgeDatabasePage(tx: WriteTransaction, pageId: string, exceptKey?: string): Task<void> {
+export function* purgeDatabasePage(tx: WriteTransaction, pageId: string, exceptKey?: string, rowSource?: string): Task<void> {
+  yield* tx.run({ table: "database_row_properties", key: pageId }, "DELETE FROM database_row_properties WHERE database_id = ?", [pageId]);
+  // Fence a pre-omission pull even if its row has not yet been published.
   const matches = yield* tx.all<{ key: string }>(
     `SELECT key FROM database_selections WHERE database_id = ? OR owner_page = ? OR row_scope = ?
+       OR (database_id = ? AND owner_page IS NULL AND row_scope IS NULL)
        UNION SELECT selection AS key FROM database_frames
        WHERE (source = ? AND kind IN ('relatedRow', 'relatedSchema')) OR (subject = ? AND kind IN ('row', 'relatedRow'))`,
-    [pageId, pageId, pageId, pageId, pageId],
+    [pageId, pageId, pageId, rowSource ?? null, pageId, pageId],
   );
   for (const { key } of matches) if (key !== exceptKey) yield* clearSelection(tx, key);
   const affectsView = `(${viewCommandSql} AND (${DB} = ? OR json_extract(command, '$.payload.owner.pageId') = ?))`;

@@ -1,3 +1,4 @@
+import { readLinkCards, type LinkCardsBlock } from "../document/read/model";
 import type { ProseMirrorNode } from "../reuse/discovery";
 import {
   calendarDateProp,
@@ -14,6 +15,7 @@ import type { TaskRow } from "../tasks/model";
 
 /** One block of the Home page as the iPad shows it, in the page's order. */
 export type HomeBlock =
+  | LinkCardsBlock
   | { kind: "recentPages"; key: string }
   | { kind: "favoritesList"; key: string }
   | { kind: "tasksList"; key: string; limit: number }
@@ -108,13 +110,16 @@ function textBlocks(node: ProseMirrorNode, key: string, depth: number, out: Home
 }
 
 /** The Home page's blocks, in order; the default widgets when its body isn't on the device. */
-export function homeBlocks(doc: ProseMirrorNode | undefined): readonly HomeBlock[] {
+export function homeBlocks(doc: ProseMirrorNode | undefined, issuer?: string): readonly HomeBlock[] {
   if (!doc) return DEFAULT_HOME_BLOCKS;
   const out: HomeBlock[] = [];
   (doc.content ?? []).forEach((node, index) => {
     const key = String(index);
     const attrs = node.attrs ?? {};
     switch (node.type) {
+      case "linkCards":
+        out.push(readLinkCards(attrs.cards, key, issuer));
+        return;
       case "recentPages":
       case "favoritesList":
         out.push({ kind: node.type, key });

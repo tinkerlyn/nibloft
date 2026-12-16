@@ -191,7 +191,7 @@ it("compares a recovered row creation's cell revision before posting the depende
   expect(await engine.readNotSent()).toMatchObject([{ command: { id: second }, reason: "conflicted", values: { [field]: { intent: 2, current: 5 } } }]);
 });
 
-it("keeps a later draft for deliberate replacement after its prerequisite conflicts", async () => {
+it("prevents a conflicted prerequisite from overwriting its replacement", async () => {
   const { f, engine, model, route, selection, row, kinds } = await cells(cleanup);
   const key = kinds.number[0].id;
   await model.setCells(selection, row.id, { [key]: 1 });
@@ -206,18 +206,147 @@ it("keeps a later draft for deliberate replacement after its prerequisite confli
     { command: { id: second }, reason: "conflicted" },
     { command: { id: third }, reason: "dependency_failed", values: { ["p:" + key]: { intent: 3 } } },
   ]);
-  expect(await engine.discardNotSent(second)).toBe(true);
-  const [held] = await engine.readNotSent();
+  const [earlier, held] = await engine.readNotSent();
   const review = await reviewCellReplacement(engine, held);
   expect(review.values["p:" + key]).toMatchObject({ intent: 3, current: 5 });
   ok(await f.browser.patch(route, { values: { [key]: 6 } }));
   await expect(review.replace()).rejects.toThrow("changed");
+  expect(await engine.readNotSentCount()).toBe(2);
+  const stale = await reviewCellReplacement(engine, earlier);
   const next = await reviewCellReplacement(engine, held);
   expect(next.values["p:" + key].current).toBe(6);
   const replacement = await next.replace();
+  await expect(stale.replace()).rejects.toThrow("no longer available");
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(f.calls.at(-1).request.commands).toMatchObject([{ id: replacement, base: { ["p:" + key]: expect.any(String) }, dependsOn: [] }]);
   expect(await engine.readNotSent()).toEqual([]);
+  expect(ok(await f.browser.get(route)).row.values[key]).toBe(3);
+});
+
+it("keeps the original order when a replacement conflicts again under a fresh command ID", async () => {
+  const { f, engine, model, route, selection, row, kinds } = await cells(cleanup);
+  const key = kinds.number[0].id;
+  await model.setCells(selection, row.id, { [key]: 1 });
+  const later = await model.setCells(selection, row.id, { [key]: 2 });
+  ok(await f.browser.patch(route, { values: { [key]: 5 } }));
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  for (const value of [6, 7]) {
+    const older = (await engine.readNotSent()).find(({ command }) => command.id !== later);
+    const review = await reviewCellReplacement(engine, older);
+    const retry = await review.replace();
+    ok(await f.browser.patch(route, { values: { [key]: value } }));
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect((await engine.readNotSent()).map(({ command }) => command.id)).toEqual([later, retry]);
+  }
+  const review = await reviewCellReplacement(engine, (await engine.readNotSent())[0]);
+  await review.replace();
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await engine.readNotSent()).toEqual([]);
+  expect(ok(await f.browser.get(route)).row.values[key]).toBe(2);
+});
+
+it("retires only older drafts on the same row when the chosen value already matches", async () => {
+  const { f, engine, model, route, selection, row, kinds, sourceRows } = await cells(cleanup, { all: true });
+  const key = kinds.number[0].id;
+  const edit = (id, value) => model.setCells(selection, id, { [key]: value });
+  const other = await edit(sourceRows[1], 9);
+  const text = kinds.text[0].id;
+  const unrelated = await model.setCells(selection, row.id, { [text]: "keep" });
+  await edit(row.id, 1);
+  const chosen = await edit(row.id, 2);
+  const later = await edit(row.id, 3);
+  ok(await f.browser.patch(route, { values: { [key]: 5, [text]: "browser" } }));
+  ok(await f.browser.patch(dbRow(selection.databaseId, sourceRows[1]), { values: { [key]: 6 } }));
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const held = await engine.readNotSent();
+  expect(held).toHaveLength(5);
+  ok(await f.browser.patch(route, { values: { [key]: 2 } }));
+  const review = await reviewCellReplacement(
+    engine,
+    held.find(({ command }) => command.id === chosen),
+  );
+  expect(await review.replace()).toBeNull();
+  expect((await engine.readNotSent()).map(({ command }) => command.id)).toEqual([other, unrelated, later]);
+  expect(f.calls).toEqual([]);
+});
+
+it("keeps the other cells and their shared prerequisite through replacement, restart and a lost reply", async () => {
+  const { f, engine, model, route, selection, row, kinds, replica, credentials } = await cells(cleanup, { all: true });
+  const key = kinds.number[0].id;
+  const text = kinds.text[0].id;
+  const first = await model.setCells(selection, row.id, { [key]: 1, [text]: "old" });
+  const second = await model.setCells(selection, row.id, { [key]: 2, [text]: "keep" });
+  await model.setCells(selection, row.id, { [key]: 3 });
+  ok(await f.browser.patch(route, { values: { [key]: 5, [text]: "browser" } }));
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const held = await engine.readNotSent();
+  const review = await reviewCellReplacement(engine, held[2]);
+  const write = replica.write.bind(replica);
+  replica.write = (work) =>
+    write(function* (tx) {
+      yield* work(tx);
+      throw new Error("Interrupted before commit");
+    });
+  await expect(review.replace()).rejects.toThrow("Interrupted before commit");
+  replica.write = write;
+  expect(await engine.readNotSent()).toEqual(held);
+  const replacement = await review.replace();
+  f.dropReply();
+  expect(await engine.sync()).toMatchObject({ phase: "retry" });
+  await replica.close();
+  const reopened = await f.open(credentials);
+  f.skew(10_000);
+  expect(await reopened.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.calls.map(({ request }) => request.commands.map(({ id }) => id))).toEqual([[replacement], [replacement]]);
+  const remaining = await reopened.model.readWriteFailures(selection);
+  expect(remaining.map(({ command }) => [command.id, command.payload.values])).toEqual([
+    [first, { [text]: "old" }],
+    [second, { [text]: "keep" }],
+  ]);
+  expect(remaining[1].command.base).toEqual({ ["p:" + text]: { commandId: first } });
+  expect(remaining[1].command.dependsOn).toEqual([first]);
+  const retry = await reviewCellReplacement(reopened.engine, remaining[1]);
+  expect(Object.keys(retry.values)).toEqual(["p:" + text]);
+  await retry.replace();
+  expect(await reopened.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.calls.at(-1).request.commands[0].payload.values).toEqual({ [text]: "keep" });
+  expect(await reopened.engine.readNotSent()).toEqual([]);
+  expect(ok(await f.browser.get(route)).row.values).toMatchObject({ [key]: 3, [text]: "keep" });
+});
+
+it("rejects a stale confirmation when a concurrent replacement removes one cell and its only dependency", async () => {
+  const { f, engine, model, route, selection, row, kinds, transport, replica } = await cells(cleanup, { all: true });
+  const key = kinds.number[0].id;
+  const text = kinds.text[0].id;
+  await model.setCells(selection, row.id, { [key]: 1 });
+  f.dropReply();
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  f.skew(10_000);
+  const mixed = await model.setCells(selection, row.id, { [key]: 2, [text]: "keep" });
+  await model.setCells(selection, row.id, { [key]: 3 });
+  f.onReply(() => f.beforeSend(async () => ok(await f.browser.patch(route, { values: { [key]: 5 } }))));
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const attempt = () => replica.read("SELECT wire_command, receipt FROM sync_outbox WHERE id = ?", [mixed]);
+  const original = await attempt();
+  expect(JSON.parse(original[0].wire_command).payload.values).toEqual({ [key]: 2, [text]: "keep" });
+  const held = await engine.readNotSent();
+  const stale = await reviewCellReplacement(engine, held[0]);
+  const latest = await reviewCellReplacement(engine, held[1]);
+  const revisions = transport.revisions;
+  transport.revisions = async (...args) => {
+    transport.revisions = revisions;
+    const observed = await revisions(...args);
+    await latest.replace();
+    return observed;
+  };
+  await expect(stale.replace()).rejects.toThrow("no longer available");
+  await expect(stale.replace()).rejects.toThrow("edit changed");
+  expect(await attempt()).toEqual(original);
+  const [remaining] = await engine.readNotSent();
+  expect(remaining.command).toMatchObject({ id: mixed, dependsOn: [] });
+  expect(remaining.command.payload.values).toEqual({ [text]: "keep" });
+  expect(remaining.values).toEqual({ ["p:" + text]: { intent: "keep", base: null } });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(ok(await f.browser.get(route)).row.values[key]).toBe(3);
 });
 

@@ -1,4 +1,5 @@
 export {
+  DEFAULT_APP_NAME,
   LOCALES,
   LOCALE_NAMES,
   type MessageKey,

@@ -44,11 +44,8 @@ enum FileInkOutline {
       dot.addEllipse(in: CGRect(x: first.x - width / 2, y: first.y - width / 2, width: width, height: width))
       return dot
     }
-    let pressure = stroke.points.map { $0.count > 2 ? $0[2] : nil }
-    let available = pressure.compactMap { $0 }
-    let usePressure = stroke.tool != .highlighter && (available.max() ?? 0) - (available.min() ?? 0) > 0.05
     let path = CGMutablePath()
-    if !usePressure {
+    if !stroke.usesPressure {
       path.move(to: first)
       appendSide(centers, to: path)
       return path.copy(strokingWithWidth: width, lineCap: .round, lineJoin: .round, miterLimit: 10)
@@ -59,7 +56,8 @@ enum FileInkOutline {
       let a = centers[max(0, index - 1)], b = centers[min(centers.count - 1, index + 1)]
       let x = a.y - b.y, y = b.x - a.x
       let length = hypot(x, y)
-      let radius = width * (0.5 + (pressure[index] ?? 0.5)) / 2
+      let pressure = stroke.points[index].count > 2 ? stroke.points[index][2] : 0.5
+      let radius = width * (0.5 + pressure) / 2
       let offset = length > 0 ? CGPoint(x: x / length * radius, y: y / length * radius) : .zero
       left.append(CGPoint(x: center.x + offset.x, y: center.y + offset.y))
       right.append(CGPoint(x: center.x - offset.x, y: center.y - offset.y))

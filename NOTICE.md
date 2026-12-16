@@ -63,3 +63,27 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-07: Docker and desktop releases carry licence texts and generated third-party notices. The web app links
   to the AGPL licence and the third-party notices.
 - 2026-12-09: started Nibloft for iPad and its bundled licence notices.
+- 2026-12-16: adapted database row suggestions and pasted page mentions from Boris Tronquoy’s
+  [Nootion commit `e430d75fb57276eb87fe87534a108eccd4e96356`](https://github.com/btronquo/Nootion/commit/e430d75fb57276eb87fe87534a108eccd4e96356)
+  for Nibloft’s editor, with permission-checked title search and same-instance clipboard handling (AGPL-3.0-only).
+- 2026-12-16: kept drags inside embedded databases from selecting and dragging the whole editor block, adapted from
+  Boris Tronquoy's [Nootion commit `dd7b8a649f7734ab8817ed315767e1cc878777a1`](https://github.com/btronquo/Nootion/commit/dd7b8a649f7734ab8817ed315767e1cc878777a1) (AGPL-3.0-only).
+- 2026-12-16: restored drag and drop in the Windows desktop app. Adapted for Windows only from
+  [Nootion commit `da32f08a572208a4cf74642e348dcb14c3b8fab2`](https://github.com/btronquo/Nootion/commit/da32f08a572208a4cf74642e348dcb14c3b8fab2)
+  by Boris Tronquoy (2026-12-06, AGPL-3.0-only).
+- 2026-12-16: adapted pinch zoom and one-finger panning for Nibloft’s web graph from Boris Tronquoy’s
+  [Nootion commit `0ba41f02f576d2d7f48656c36d14f4d135338da0`](https://github.com/btronquo/Nootion/commit/0ba41f02f576d2d7f48656c36d14f4d135338da0)
+  (14 December 2026, AGPL-3.0-only).
+- 2026-12-16: adapted the web database fix for long links and unbroken titles from
+  [Nootion commit `80357688b74c81b7e910bf1d684eb73c21ad1179`](https://github.com/btronquo/Nootion/commit/80357688b74c81b7e910bf1d684eb73c21ad1179)
+  by Boris Tronquoy (2026-12-08, AGPL-3.0-only).
+- 2026-12-16: adapted the template gallery and seven localized built-ins from Boris Tronquoy’s
+  [Nootion at 3161f7606c3cac73ac2ec87e1d4ddeb762d15a1d](https://github.com/btronquo/Nootion/tree/3161f7606c3cac73ac2ec87e1d4ddeb762d15a1d)
+  (AGPL-3.0-only) for Nibloft’s shared spaces, typed pages and retry-safe live document updates.
+- 2026-12-16: ported Boris Tronquoy’s
+  [Nootion web template gallery](https://github.com/btronquo/Nootion/blob/3161f7606c3cac73ac2ec87e1d4ddeb762d15a1d/apps/web/src/components/TemplateGallery.tsx)
+  (AGPL-3.0-only), its palette and empty-page actions and five translations. Added a Nibloft sidebar entry,
+  destination checks and account-specific retries that preserve the original language.
+- 2026-12-16: adapted individual block restore in page history from Boris Tronquoy's Nootion commit
+  [6f4079073d3dab376e252d10705cf769f8e3acf9](https://github.com/btronquo/Nootion/commit/6f4079073d3dab376e252d10705cf769f8e3acf9)
+  (11 December 2026, AGPL-3.0-only) to Nibloft's live web editor and collaborative undo.

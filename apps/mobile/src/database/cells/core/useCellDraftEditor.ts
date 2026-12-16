@@ -231,22 +231,27 @@ export function useCellDraftEditor({
   }, [slot]);
   useLayoutEffect(() => {
     mounted.current = true;
-    const release = retainDraft?.();
+    const releaseView = retainDraft?.();
+    const releaseEditor = slot?.retainEditor?.();
+    const release = () => {
+      releaseEditor?.();
+      releaseView?.();
+    };
     return () => {
       mounted.current = false;
       // React can immediately remount effects in development. Only a genuine removal closes this draft.
       queueMicrotask(() => {
         if (mounted.current) {
-          release?.();
+          release();
           return;
         }
         const editor = latest.current;
         if (editor) void editor.submit("unmount").finally(release);
-        else release?.();
+        else release();
         editor?.close();
       });
     };
-  }, [retainDraft]);
+  }, [retainDraft, slot]);
   function blur() {
     void submit("blur").then((saved) => {
       if (saved && mounted.current && !keepOpenOnBlur) cancel();

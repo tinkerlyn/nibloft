@@ -5,18 +5,16 @@ import { replicaStorage } from "../../storage/expo";
 import type { Replica } from "../../storage";
 import { openAccountSync } from "../../sync/native";
 import { FileInkSync } from "./annotations";
-import { pendingFileInk, pendingSurfaceInk } from "./migration";
+import { activeFileInk, activeSurfaceInk } from "./cache";
 import { SurfaceInkSync, SurfaceUnavailable } from "./surface";
 import { inkTransports } from "./transport";
-
-replicaStorage.registerUnsentWork(pendingSurfaceInk);
-replicaStorage.registerUnsentWork(pendingFileInk);
 
 /** Foreground page refresh without server hints (SURFACE_SYNC.md "Change notification"). */
 export const INK_POLL_MS = 5_000;
 
 type Account = {
   replica: Replica;
+  current: () => boolean;
   transports: ReturnType<typeof inkTransports>;
   surfaces: Map<string, SurfaceInkSync>;
   files: Map<string, FileInkSync>;
@@ -32,9 +30,37 @@ function openAccount(identity: AccountIdentity): Promise<Account> {
       const engine = await openAccountSync(identity);
       const replica = await replicaStorage.open({ canonicalOrigin: identity.issuer, instanceId: identity.instanceId, accountId: identity.userId });
       const transports = inkTransports(connection, identity, async () => (await engine.onlineWriteContext())?.generation);
-      return { replica, transports, surfaces: new Map(), files: new Map() };
+      const surfaces = new Map<string, SurfaceInkSync>();
+      const files = new Map<string, FileInkSync>();
+      const current = () => {
+        const entry = connection.getSnapshot().accounts.find(({ identity }) => accountKey(identity) === key);
+        return (
+          accounts.get(key) === account &&
+          !replica.closeSignal.aborted &&
+          engine.personalDataAvailable() &&
+          !!entry &&
+          !entry.recoveryPending &&
+          entry.deletionIntent !== "confirmed" &&
+          !["signed_out", "needs_sign_in", "server_identity_changed"].includes(entry.state)
+        );
+      };
+      const check = () => {
+        if (current()) return;
+        if (accounts.get(key) === account) accounts.delete(key);
+        disconnect();
+        detach();
+        replica.closeSignal.removeEventListener("abort", check);
+        for (const sync of [...surfaces.values(), ...files.values()]) sync.access.retire();
+      };
+      const disconnect = connection.subscribe(check);
+      const detach = engine.subscribe(check);
+      replica.closeSignal.addEventListener("abort", check, { once: true });
+      check();
+      return { replica, transports, surfaces, files, current };
     })();
-    account.catch(() => accounts.delete(key));
+    account.catch(() => {
+      if (accounts.get(key) === account) accounts.delete(key);
+    });
     accounts.set(key, account);
   }
   return account;
@@ -43,7 +69,8 @@ function openAccount(identity: AccountIdentity): Promise<Account> {
 export async function surfaceSync(identity: AccountIdentity, pageId: string): Promise<SurfaceInkSync> {
   const account = await openAccount(identity);
   let sync = account.surfaces.get(pageId);
-  if (!sync) {
+  if (!account.current()) throw new Error("Ink is unavailable for this account.");
+  if (!sync || sync.access.retired) {
     sync = new SurfaceInkSync(account.replica, pageId, account.transports.surfaces);
     account.surfaces.set(pageId, sync);
   }
@@ -53,7 +80,8 @@ export async function surfaceSync(identity: AccountIdentity, pageId: string): Pr
 export async function fileInkSync(identity: AccountIdentity, pageId: string): Promise<FileInkSync> {
   const account = await openAccount(identity);
   let sync = account.files.get(pageId);
-  if (!sync) {
+  if (!account.current()) throw new Error("Ink is unavailable for this account.");
+  if (!sync || sync.access.retired) {
     sync = new FileInkSync(account.replica, pageId, account.transports.annotations);
     account.files.set(pageId, sync);
   }
@@ -73,8 +101,8 @@ export async function drainInk(identity: AccountIdentity): Promise<void> {
   if (AppState.currentState !== "active") return;
   const account = await openAccount(identity);
   const pages = await account.replica.readSnapshot(function* (tx) {
-    const surfaces = yield* tx.all<{ page_id: string }>("SELECT DISTINCT page_id FROM surface_ink_ops WHERE state = 'queued'");
-    const files = yield* tx.all<{ page_id: string }>("SELECT DISTINCT page_id FROM file_ink_commands WHERE state = 'queued'");
+    const surfaces = yield* tx.all<{ page_id: string }>(`SELECT DISTINCT page_id FROM surface_ink_ops WHERE state = 'queued' AND ${activeSurfaceInk}`);
+    const files = yield* tx.all<{ page_id: string }>(`SELECT DISTINCT page_id FROM file_ink_commands WHERE state = 'queued' AND ${activeFileInk}`);
     return { surfaces: surfaces.map((row) => row.page_id), files: files.map((row) => row.page_id) };
   });
   await Promise.allSettled([

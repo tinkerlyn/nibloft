@@ -1,4 +1,6 @@
 import { clearTrackingCache } from "../../plugins/timer/tracking/cache";
+import { recentWindow } from "../../downloads/model";
+import { readableRows } from "../../downloads/store";
 import { ConnectionError } from "../../connection/errors";
 import { fenceTimer } from "../../plugins/timer/core/store";
 import type { MobilePersonalFrame, MobilePersonalLimit, MobilePersonalPage } from "../../reuse/personal";
@@ -116,29 +118,52 @@ export function* setRetained(tx: WriteTransaction, pageId: string, retained: boo
   );
 }
 
-/** Rows maintained by the download queue are optional until its migration is installed. */
-function* downloadedScope(tx: ReadTransaction): Task<string> {
-  const installed = (yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'download_pages' AND type = 'table'")).length > 0;
-  return `SELECT page_id FROM document_snapshots
-    UNION SELECT holder_id AS page_id FROM replica_blob_holds WHERE holder_kind = 'page' AND reason = 'offline_pin'
-    UNION SELECT page_id FROM personal_comment_pages WHERE retained = 1
-    ${installed ? "UNION SELECT page_id FROM download_pages WHERE body IS NOT NULL" : ""}`;
+// A page pin needs its own grant. A space pin expands only to catalog pages,
+// never incidental row projections or the sources of a quote. Restrict both
+// branches to indexed keys when checking a batch or a single fragment.
+function pinnedScope(subset: boolean) {
+  // Projection-only rows can lose and regain access without a catalog purge.
+  // Remember which unscoped projection authorized the request, including its cursor.
+  return `SELECT p.id AS page_id,
+      CASE WHEN EXISTS (SELECT 1 FROM sync_frames WHERE key = 'page:' || p.id) THEN ''
+        ELSE (SELECT json_array(s.registration, s.fence, s.position) ${readableRows} AND r.subject = p.id LIMIT 1) END AS source
+    FROM download_pins p
+    WHERE p.kind = 'page' AND (p.dormant_at IS NULL OR p.dormant_at > ?)
+      AND p.id ${subset ? "IN (SELECT value FROM json_each(?))" : "> ?"}
+      AND source IS NOT NULL
+    UNION SELECT substr(f.key, 6), '' FROM sync_frames f
+    JOIN download_pins p ON p.kind = 'space' AND p.id = f.frame->>'workspaceId'
+    JOIN sync_frames space ON space.key = 'space:' || p.id
+    WHERE (p.dormant_at IS NULL OR p.dormant_at > ?)
+      AND f.key ${subset ? "IN (SELECT 'page:' || value FROM json_each(?))" : "> 'page:' || ? AND f.key GLOB 'page:*'"}`;
 }
 
-export function* downloadedPages(tx: ReadTransaction, after: string, limit: number): Task<string[]> {
-  const scope = yield* downloadedScope(tx);
-  const rows = yield* tx.all<{ page_id: string }>(`SELECT page_id FROM (${scope}) WHERE page_id > ? ORDER BY page_id LIMIT ?`, [after, limit]);
-  return rows.map(({ page_id }) => page_id);
+export function* pinnedCommentPages(tx: ReadTransaction, now: number, scope: string[] | { after: string; limit: number }): Task<Map<string, string>> {
+  const cutoff = now - recentWindow;
+  const filter = Array.isArray(scope) ? JSON.stringify(scope) : scope.after;
+  const rows = yield* tx.all<{ page_id: string; source: string }>(pinnedScope(Array.isArray(scope)) + " ORDER BY page_id LIMIT ?", [
+    cutoff,
+    filter,
+    cutoff,
+    filter,
+    Array.isArray(scope) ? scope.length : scope.limit,
+  ]);
+  return new Map(rows.map(({ page_id, source }) => [page_id, source]));
 }
 
-export function* pruneCommentPages(tx: WriteTransaction, watched: string[]): Task<void> {
-  const scope = yield* downloadedScope(tx);
+export function* pruneCommentPages(tx: WriteTransaction, watched: string[], now: number): Task<void> {
+  const cutoff = now - recentWindow;
   yield* tx.run(
     pages,
     `DELETE FROM personal_comment_pages
-    WHERE page_id NOT IN (${scope}) AND page_id NOT IN (SELECT value FROM json_each(?))
+    WHERE retained = 0 AND page_id NOT IN (
+      SELECT page_id FROM document_snapshots
+      UNION SELECT holder_id FROM replica_blob_holds WHERE holder_kind = 'page' AND reason = 'offline_pin'
+      UNION SELECT page_id FROM download_pages WHERE body IS NOT NULL
+      UNION SELECT page_id FROM (${pinnedScope(false)})
+    ) AND page_id NOT IN (SELECT value FROM json_each(?))
     AND NOT EXISTS (SELECT 1 FROM sync_outbox WHERE state IN ('queued', 'sent', 'applied') AND json_extract(effect, '$.personal.pageId') = page_id)`,
-    [JSON.stringify(watched)],
+    [cutoff, "", cutoff, "", JSON.stringify(watched)],
   );
 }
 

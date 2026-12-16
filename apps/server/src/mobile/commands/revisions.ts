@@ -18,7 +18,7 @@ import { canonicalPayloadHash } from "../../page-creation.js";
 import { newerSyncClock } from "../../sync.js";
 
 export type Actor = { userId: string; sessionId: string; incarnation: string };
-type Write = Pick<MobileStructuredCommand, "id" | "base"> & { type: string; payload: { id: string } };
+type Write = Pick<MobileStructuredCommand, "id" | "base"> & { type: string; payload: { id: string; exactBases?: true } };
 type Applied = Extract<MobileCommandOutcome, { outcome: "applied" }>;
 type FieldState = MobileCommandTarget["fields"][string];
 type ReadDependency = (id: string) => Applied | undefined;
@@ -294,7 +294,7 @@ export function createRevisions(actor: Actor, secret: string) {
 
   function compareFields(
     state: ReturnType<typeof project>, command: Write, base: Record<string, string>, fields: string[], workspaceMoveClock?: number,
-    exactDependencies = false,
+    reciprocalFields?: ReadonlySet<string>,
   ) {
     if (Object.keys(base).length !== fields.length) throw invalidCommand("Supply a base revision for each field being edited.");
     const id = command.payload.id;
@@ -312,9 +312,12 @@ export function createRevisions(actor: Actor, secret: string) {
       const current =
         field === "location" && !fresh && cell.clock === Number(revision.split(".", 1)[0]) ? Math.max(cell.clock, workspaceMoveClock ?? 0) : cell.clock;
       const incoming = fresh ? Math.max(editedAt, current + 1) : editedAt;
-      // A signed page edit can also be an uncertain retry whose first POST never arrived.
-      // Its UUID time says nothing about whether it observed a later browser change.
-      const needsExactBase = command.type === "page.rename" || command.type === "page.move" || (exactDependencies && typeof command.base[field] === "object");
+      // Receipt replay has already run. Even an old, frozen envelope can be a
+      // first delivery, so identify reciprocal edits from the live schema.
+      const needsExactBase =
+        command.type === "page.rename" ||
+        command.type === "page.move" ||
+        (command.type === "row.setCells" && (command.payload.exactBases || reciprocalFields?.has(field) || typeof command.base[field] === "object"));
       if ((!fresh && needsExactBase) || !newerSyncClock(incoming, current)) lost.push(field);
       else changed.set(field, incoming);
     }
@@ -322,10 +325,10 @@ export function createRevisions(actor: Actor, secret: string) {
     return changed;
   }
 
-  function compare(db: DbLike, command: Write, base: Record<string, string>, fields: string[], exactDependencies = false) {
+  function compare(db: DbLike, command: Write, base: Record<string, string>, fields: string[], reciprocalFields?: ReadonlySet<string>) {
     const id = command.payload.id;
     const state = target(db, id);
-    const changed = compareFields(state, command, base, fields, state.syncClock, exactDependencies);
+    const changed = compareFields(state, command, base, fields, state.syncClock, reciprocalFields);
     return () => {
       const { clocks } = db.select({ clocks: pages.fieldClock }).from(pages).where(eq(pages.id, id)).get()!;
       const { now } = db.get<{ now: number }>(sql`SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now`)!;

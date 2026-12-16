@@ -78,6 +78,16 @@ it("uses fresh PKCE, exchanges a matching callback and retries the original acti
   expect(browser.beginExchange).toHaveBeenCalledOnce();
 });
 
+it("forces an account challenge before acting and keeps the normal browser and retry policy", async () => {
+  const { options, run, request, action, browser, scope } = setup();
+  options.force = true;
+  await expect(run()).resolves.toBe("done");
+  expect(browser.open).toHaveBeenCalledWith(authorizationUrl, redirect, expect.any(AbortSignal), "nonce-2");
+  expect(request.mock.calls[0][1]).toMatchObject({ method: "POST", body: { actionClass: "account-security", redirectUri: redirect, state: "nonce-2" } });
+  for (const [, options] of request.mock.calls) expect(options).not.toHaveProperty("singleAttempt");
+  expect(action).toHaveBeenCalledExactlyOnceWith(scope.signal);
+});
+
 it("uses the existing grant until the server challenges again after expiry", async () => {
   const { run, browser, action, expireGrant, elapse, request } = setup();
   await run();
@@ -103,6 +113,7 @@ it.each([
   ["ordinary forbidden", apiError(403, { error: "forbidden", actionClass: "account-security" })],
   ["unrecognised class", apiError(403, { error: "step_up_required", actionClass: "unknown" })],
   ["another action class", apiError(403, { error: "step_up_required", actionClass: "account-deletion" })],
+  ["an administration challenge", apiError(403, { error: "step_up_required", actionClass: "administration-settings" })],
   ["non-403 response", apiError(400, { error: "step_up_required", actionClass: "account-security" })],
   ["uncertain delivery", new ConnectionError("timeout", { delivery: "unknown" })],
 ])("never starts or retries the action for %s", async (_name, error) => {

@@ -1,5 +1,5 @@
 import { documentPalette } from "@nibloft/shared";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -53,6 +53,7 @@ import { PrintDialog } from "../components/PrintDialog";
 import { Backlinks } from "../components/Backlinks";
 import { IconPicker } from "../components/IconPicker";
 import { AddCoverButton, PageCover } from "../components/PageCover";
+import { TemplateGallery, usePageGallery } from "../components/TemplateGallery";
 import { PageEditor } from "../editor/PageEditor";
 import { DatabaseTable } from "../database/DatabaseTable";
 import { RowProperties } from "../database/RowProperties";
@@ -117,6 +118,12 @@ function PageView({ page }: { page: PageDetail }) {
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const [empty, setEmpty] = useState(false);
+  const [blank, setBlank] = useState(false);
+  const reportEmpty = useCallback((empty: boolean, blank: boolean) => {
+    setEmpty(empty);
+    setBlank(blank);
+  }, []);
+  const [galleryAccount, setGalleryAccount] = useState<string>();
   // In a narrow pane of the split view, the margins of a phone; "Open to the side" from the main pane.
   const narrow = usePaneNarrow();
   const pane = usePane();
@@ -327,7 +334,15 @@ function PageView({ page }: { page: PageDetail }) {
         {page.kind === "database" && <DatabaseIntro page={page} canEdit={canEdit} onSave={(description) => save({ description })} />}
         {page.template && <TemplateBanner page={page} canEdit={canEdit} />}
         {page.kind === "row" && page.parentId && <RowProperties databaseId={page.parentId} rowId={page.id} locked={page.locked} view={page.propertiesView} />}
-        {offerTemplates && empty && <TemplatePicker page={page} />}
+        {((offerTemplates && (empty || blank)) || galleryAccount) && (
+          <TemplatePicker
+            page={page}
+            showChips={offerTemplates && empty}
+            blank={offerTemplates && blank}
+            galleryAccount={galleryAccount}
+            setGalleryAccount={setGalleryAccount}
+          />
+        )}
         <div className="mt-4">
           {page.kind === "database" ? (
             <DatabaseTable id={page.id} />
@@ -335,7 +350,7 @@ function PageView({ page }: { page: PageDetail }) {
             <PageEditor
               page={page}
               canEdit={canEdit}
-              onEmpty={offerTemplates ? setEmpty : undefined}
+              onEmpty={offerTemplates || galleryAccount ? reportEmpty : undefined}
               comments={{
                 // The passage of a comment being written shows as the open one.
                 threads:
@@ -597,13 +612,31 @@ function TemplateBanner({ page, canEdit }: { page: PageDetail; canEdit: boolean 
 }
 
 /** Page templates offered on an empty page. */
-function TemplatePicker({ page }: { page: PageDetail }) {
+function TemplatePicker({
+  page,
+  showChips,
+  blank,
+  galleryAccount,
+  setGalleryAccount,
+}: {
+  page: PageDetail;
+  showChips: boolean;
+  blank: boolean;
+  galleryAccount?: string;
+  setGalleryAccount: (id?: string) => void;
+}) {
+  const { account, eligible, checking, recheck } = usePageGallery(page, blank);
   const qc = useQueryClient();
   const refresh = useRefreshPages();
-  const templates = useQuery({ queryKey: ["page-templates"], queryFn: async () => (await api<{ pages: PageSummary[] }>("/pages/templates")).pages });
+  const templates = useQuery({
+    enabled: showChips,
+    queryKey: ["page-templates"],
+    queryFn: async () => (await api<{ pages: PageSummary[] }>("/pages/templates")).pages,
+  });
   const [applying, setApplying] = useState<string | null>(null);
-  const list = (templates.data ?? []).filter((tpl) => tpl.id !== page.id);
-  if (!list.length) return null;
+  const list = showChips ? (templates.data ?? []).filter((tpl) => tpl.id !== page.id) : [];
+  const open = account && galleryAccount === account;
+  if (!list.length && !eligible && !open) return null;
 
   async function apply(templateId: string) {
     setApplying(templateId);
@@ -616,23 +649,42 @@ function TemplatePicker({ page }: { page: PageDetail }) {
   }
 
   return (
-    <div className="mt-4 text-sm" data-template-picker>
-      <div className="mb-2 flex items-center gap-1.5 text-neutral-500">
-        <LayoutTemplate size={14} /> {t("template.startFrom")}
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {list.map((tpl) => (
-          <button
-            key={tpl.id}
-            disabled={!!applying}
-            onClick={() => apply(tpl.id)}
-            className="flex items-center gap-2 rounded-lg border border-neutral-200 px-3 py-2 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
-          >
-            <span>{pageIcon(tpl.icon) ?? "📄"}</span>
-            <span className="max-w-48 truncate">{applying === tpl.id ? t("template.applying") : pageTitle(tpl.title)}</span>
-          </button>
-        ))}
-      </div>
-    </div>
+    <>
+      {open && <TemplateGallery account={account} destination={{ page, eligible, checking, blank }} onClose={() => setGalleryAccount()} />}
+      {(list.length > 0 || eligible) && (
+        <div className="mt-4 text-sm" data-template-picker>
+          <div className="mb-2 flex items-center gap-1.5 text-neutral-500">
+            <LayoutTemplate size={14} /> {t("template.startFrom")}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {list.map((tpl) => (
+              <button
+                key={tpl.id}
+                disabled={!!applying}
+                onClick={() => apply(tpl.id)}
+                className="flex items-center gap-2 rounded-lg border border-neutral-200 px-3 py-2 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              >
+                <span>{pageIcon(tpl.icon) ?? "📄"}</span>
+                <span className="max-w-48 truncate">{applying === tpl.id ? t("template.applying") : pageTitle(tpl.title)}</span>
+              </button>
+            ))}
+            {eligible && (
+              <button
+                type="button"
+                disabled={!!applying}
+                onClick={() => {
+                  void recheck();
+                  setGalleryAccount(account);
+                }}
+                className="flex items-center gap-2 rounded-lg border border-dashed border-neutral-300 px-3 py-2 text-neutral-600 hover:bg-neutral-50 disabled:opacity-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
+                data-open-gallery
+              >
+                <LayoutTemplate size={15} /> {t("gallery.browse")}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </>
   );
 }

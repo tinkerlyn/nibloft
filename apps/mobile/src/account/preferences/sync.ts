@@ -113,7 +113,7 @@ export class PreferenceSync {
         await this.reconcile(version, signal);
       } catch (error) {
         if (!isReset(error)) throw error;
-        await this.store.observe(await this.api.read(signal));
+        await this.store.refresh(() => this.api.read(signal));
         // Retry against the new signed bases on the scheduled pass.
         throw new PreferenceRetryNeeded();
       }
@@ -121,43 +121,43 @@ export class PreferenceSync {
   }
 
   private async reconcile(version: string, signal?: AbortSignal) {
-    await this.store.observe(await this.api.read(signal));
+    await this.store.refresh(() => this.api.read(signal));
     await this.store.retryParked(version);
     const deferred = new Set<string>();
     let sent = false;
     for (;;) {
       const batch = (await this.store.readyBatch()).filter((item) => !deferred.has(item.command.id));
       if (!batch.length || signal?.aborted) break;
-      try {
-        const outcomes = await this.api.sendBatch(batch, signal);
-        for (const [index, outcome] of outcomes.entries()) await this.apply(batch[index]!, outcome, version, deferred);
-      } catch (error) {
-        if (isReset(error) || !canIsolate(error)) throw error;
-        if (batch.length === 1) await this.store.park(batch[0]!, version);
-        else {
-          for (const item of batch) {
-            try {
-              await this.apply(item, (await this.api.sendBatch([item], signal))[0]!, version, deferred);
-            } catch (singleError) {
-              if (isReset(singleError) || !canIsolate(singleError)) throw singleError;
-              await this.store.park(item, version);
-            }
-          }
-        }
-      }
+      await this.send(batch, version, deferred, signal);
       sent = true;
     }
     // A replay receipt can predate a subsequent web edit. Read the current server values after draining.
-    if (sent) await this.store.observe(await this.api.read(signal));
+    if (sent) await this.store.refresh(() => this.api.read(signal));
     if (deferred.size) throw new PreferenceRetryNeeded();
   }
 
-  private async apply(item: QueuedPreference, outcome: MobileCommandOutcome, version: string, deferred: Set<string>) {
+  private async send(batch: QueuedPreference[], version: string, deferred: Set<string>, signal?: AbortSignal) {
+    let outcomes: MobileCommandOutcome[];
+    try {
+      outcomes = await this.api.sendBatch(batch, signal);
+    } catch (error) {
+      if (isReset(error) || !canIsolate(error)) throw error;
+      if (batch.length === 1) await this.store.park(batch[0]!, version);
+      else for (const item of batch) await this.send([item], version, deferred, signal);
+      return;
+    }
+    for (const [index, outcome] of outcomes.entries()) await this.apply(batch[index]!, outcome, version, deferred, signal);
+  }
+
+  private async apply(item: QueuedPreference, outcome: MobileCommandOutcome, version: string, deferred: Set<string>, signal?: AbortSignal) {
     if (outcome.outcome === "blocked" && outcome.reason !== "dependency_missing") {
       await this.store.park(item, version);
       return;
     }
-    await this.store.acknowledge(item, outcome);
+    if ((await this.store.acknowledge(item, outcome)) === "refresh") {
+      await this.store.refresh(() => this.api.read(signal));
+      await this.store.acknowledge(item, outcome, true);
+    }
     if (outcome.outcome === "blocked" || (outcome.outcome === "refused" && outcome.reason === "clock_skew")) deferred.add(item.command.id);
   }
 }

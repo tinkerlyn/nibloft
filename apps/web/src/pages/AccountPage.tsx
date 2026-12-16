@@ -21,6 +21,7 @@ import {
 import { api, ApiError } from "../lib/api";
 import { useSession } from "../lib/session";
 import { getTheme, setTheme, type ThemeChoice } from "../lib/theme";
+import { setSidebarBranding, useSidebarBranding } from "../lib/sidebarBranding";
 import { setTabsEnabled, useTabs } from "../lib/tabs";
 import { pickFiles } from "../editor/upload";
 import { Avatar } from "../components/Avatar";
@@ -144,7 +145,7 @@ function AccountSection({ id, user, services }: { id: string; user: PublicUser; 
     case "appearance":
       return (
         <>
-          <ThemeSection />
+          <ThemeSection userId={user.id} />
           <SidebarSection user={user} />
         </>
       );
@@ -652,7 +653,8 @@ function LanguageSection({ user }: { user: PublicUser }) {
   );
 }
 
-function ThemeSection() {
+function ThemeSection({ userId }: { userId: string }) {
+  const showBrand = useSidebarBranding(userId);
   const [theme, setChoice] = useState(getTheme());
   const tabs = useTabs();
   return (
@@ -675,6 +677,10 @@ function ThemeSection() {
         ))}
       </div>
       <p className="mt-2 text-xs text-neutral-500">{t("account.themeHelp")}</p>
+      <label className="mt-5 flex min-h-11 items-center gap-2 text-sm">
+        <input type="checkbox" className="size-4 shrink-0 accent-blue-600" checked={showBrand} onChange={(e) => setSidebarBranding(userId, e.target.checked)} />
+        {t("account.sidebarBranding")}
+      </label>
       {/* The tab bar is only on wide screens. */}
       <label className="mt-5 hidden items-start gap-2 text-sm md:flex">
         <input

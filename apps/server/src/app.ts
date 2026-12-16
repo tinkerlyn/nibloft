@@ -47,6 +47,7 @@ import { inboxRoutes } from "./routes/inbox.js";
 import { adminRoutes } from "./routes/admin.js";
 import { invitationRoutes } from "./routes/invitations.js";
 import { workspaceRoutes } from "./routes/workspaces.js";
+import { galleryRoutes } from "./routes/gallery.js";
 import { pageRoutes } from "./routes/pages.js";
 import { commentRoutes } from "./routes/comments.js";
 import { syncedBlockRoutes } from "./routes/synced-blocks.js";
@@ -566,6 +567,7 @@ export async function buildApp(opts: {
   await app.register(auditRoutes, { prefix: "/api/admin/audit" });
   await app.register(invitationRoutes, { prefix: "/api/invitations" });
   await app.register(workspaceRoutes, { prefix: "/api/workspaces" });
+  await app.register(galleryRoutes, { prefix: "/api" });
   await app.register(pageRoutes, { prefix: "/api/pages" });
   await app.register(filePageRoutes, { prefix: "/api" });
   await app.register(surfaceRoutes, { prefix: "/api" });

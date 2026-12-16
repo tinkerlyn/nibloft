@@ -1,3 +1,4 @@
+import { pendingFileInk, pendingSurfaceInk } from "../ink/sync/migration";
 import { pendingFileWork } from "../file/queue";
 import { pendingCaptureWork } from "../capture/queue";
 import { CryptoDigestAlgorithm, digest, getRandomValues, randomUUID } from "expo-crypto";
@@ -7,7 +8,7 @@ import { fileJournal } from "../account/recovery/native";
 import { DatabaseModel } from "../database/model";
 import { databaseTransport } from "../database/model/wire";
 import { type AccountRecoveryReason } from "../connection/client";
-import { connection, onConnectionPathChanged, partitionId } from "../connection/runtime";
+import { connection, downloadNetwork, onConnectionPathChanged, partitionId } from "../connection/runtime";
 import { nativeCellDrafts } from "../database/nativeDrafts";
 import { accountKey, isReauthentication, profileKey, type AccountIdentity, type ConnectionState, type DeletedAccountRecoveryReason } from "../connection/types";
 import { pluginsForProfile } from "../plugins/fallback/catalog";
@@ -24,6 +25,9 @@ import { nibloftCore } from "../../modules/nibloft-core";
 replicaStorage.registerUnsentWork(pendingSyncWork);
 replicaStorage.registerUnsentWork(pendingFileWork);
 replicaStorage.registerUnsentWork(pendingCaptureWork);
+// Sign-out can resume on launch before any ink view has loaded.
+replicaStorage.registerUnsentWork(pendingSurfaceInk);
+replicaStorage.registerUnsentWork(pendingFileInk);
 
 type Slot = {
   state?: ConnectionState;
@@ -113,6 +117,7 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       transport: connectionTransport(connection, identity),
       digest: async (value) => new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, new TextEncoder().encode(value))),
       randomBytes: (length) => getRandomValues(new Uint8Array(length)),
+      discussionNetwork: () => (foreground && available && !slot.ending ? downloadNetwork() : { available: false, wifi: false }),
       coverPreparationAllowed: () => foreground && available && !slot.ending && slot.coverUsers > 0,
       coverPreparationFinished: () => updateAccount(identity, slot.state ?? "online"),
     });
@@ -123,6 +128,13 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       sync: engine,
       transport: databaseTransport(connection, identity),
       canRead,
+      allowPeriodicRefresh: (wifiOnly) => {
+        if (!foreground || !available) return false;
+        const account = connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === accountKey(identity));
+        if (!account || account.recoveryPending || account.deletionIntent === "confirmed" || account.state !== "online") return false;
+        const network = downloadNetwork();
+        return network.available && (!wifiOnly || network.wifi);
+      },
       plugins: () => pluginsForProfile(connection.getSnapshot().profiles.find(({ profile }) => profileKey(profile) === profileKey(identity))),
       cellDraft: nativeCellDrafts(replica, canRead),
     });

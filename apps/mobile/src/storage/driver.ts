@@ -3,6 +3,8 @@ export type Row = Record<string, Binding>;
 
 export interface SqlConnection {
   exec(sql: string): Promise<void>;
+  /** Run check and COMMIT in the same JS turn, without yielding between them. */
+  commitGuarded(check: () => void): Promise<void>;
   all<T extends Row>(sql: string, args?: readonly Binding[]): Promise<T[]>;
   run(sql: string, args?: readonly Binding[]): Promise<{ changes: number; lastInsertRowId: number }>;
   inTransaction(): Promise<boolean>;

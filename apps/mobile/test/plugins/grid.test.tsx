@@ -1,5 +1,6 @@
 import { Children, isValidElement, type ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
+import { PageAction, PageMenu } from "../../src/design/PageAction";
 import { TableView } from "../../src/database/table/TableView";
 import { ListView } from "../../src/database/list/ListView";
 import { DatabaseRowPage } from "../../src/database/DatabaseRowPage";
@@ -8,7 +9,8 @@ import { databaseRowParent } from "../../src/shell/state";
 import { tIn } from "../../src/reuse/i18n";
 import { property, row } from "../database/fixture";
 
-const { hooks, plugins, useDatabaseRow } = vi.hoisted(() => ({
+const { hooks, plugins, useDatabaseRow, setRowPropertiesView } = vi.hoisted(() => ({
+  setRowPropertiesView: vi.fn(async () => {}),
   hooks: { values: [] as unknown[], refs: [] as { current: unknown }[], next: 0, nextRef: 0 },
   plugins: vi.fn(),
   useDatabaseRow: vi.fn(),
@@ -27,6 +29,7 @@ vi.mock("react", async (original) => ({
   useEffect: () => undefined,
 }));
 vi.mock("react-native", () => ({
+  useWindowDimensions: () => ({ fontScale: 3.571 }),
   AccessibilityInfo: { announceForAccessibility: vi.fn() },
   Animated: { Value: class {}, ScrollView: "AnimatedScrollView", View: "AnimatedView", event: vi.fn() },
   Pressable: "Pressable",
@@ -45,7 +48,10 @@ vi.mock("../../src/sync/native", () => ({ nativePageId: () => "page-id" }));
 vi.mock("../../src/database/table/RecyclingRows", () => ({ RecyclingRows: "RecyclingRows" }));
 vi.mock("../../src/database/cells", () => ({ Cell: "Cell", CellEditor: "CellEditor" }));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: plugins }));
-vi.mock("../../src/database/useDatabase", () => ({ useDatabase: () => ({ model: {} }), useDatabaseRow }));
+vi.mock("../../src/database/useDatabase", () => ({
+  useDatabase: () => ({ model: { setRowPropertiesView, supportsPropertyCommands: () => false, cellDraft: () => undefined } }),
+  useDatabaseRow,
+}));
 vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: "DocumentReader" }));
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({ PluginPage: "PluginPage" }));
 
@@ -73,6 +79,7 @@ beforeEach(() => {
   hooks.nextRef = 0;
   plugins.mockReturnValue(catalog(true));
   commit.mockClear();
+  setRowPropertiesView.mockClear();
 });
 
 function grid(input = props) {
@@ -116,7 +123,7 @@ it("leaves adjustment and resumes arrows when the plugin is disabled", () => {
   expect(commit).toHaveBeenCalledExactlyOnceWith("c", rating, "4", "3");
 });
 
-function find(element: ReactNode, type: string): Record<string, unknown> | undefined {
+function find(element: ReactNode, type: string | typeof PageMenu | typeof PageAction): Record<string, unknown> | undefined {
   if (!isValidElement<{ children?: ReactNode }>(element)) return;
   if (element.type === type) return element.props;
   for (const child of Children.toArray(element.props.children)) {
@@ -124,6 +131,32 @@ function find(element: ReactNode, type: string): Record<string, unknown> | undef
     if (match) return match;
   }
 }
+
+it.each([TableView, ListView])("keeps the row overflow and long-press menu in sync in %s", (renderer) => {
+  const open = vi.fn();
+  const inspect = vi.fn();
+  const createBelow = vi.fn();
+  const input = {
+    ...props,
+    info: { ...props.info, canEditCells: false },
+    rowActions: { ...props.rowActions, open, inspect, createBelow },
+  };
+  const render = find(renderer(input as never), "RecyclingRows")!.render as (index: number, slot: unknown, item: unknown) => ReactNode;
+  const row = <>{render(0, source.slotAt(0), rows.get(0))}</>;
+  const context = find(row, "PopoverAnchor")!;
+  const button = find(row, PageMenu)!;
+  expect(button).toMatchObject({ symbol: "ellipsis", menu: context.menu, label: expect.stringContaining(tIn("en", "mobileDatabase.rowActions")) });
+  expect(JSON.parse(String(button.menu))).toContainEqual(
+    expect.objectContaining({ id: "below", disabled: true, subtitle: tIn("en", "mobileDatabase.readOnly") }),
+  );
+  const pick = button.onPick as (id: string) => void;
+  pick("open");
+  pick("below");
+  (context.onMenuAction as (event: unknown) => void)({ nativeEvent: { id: "inspect" } });
+  expect(open).toHaveBeenCalledExactlyOnceWith("a");
+  expect(inspect).toHaveBeenCalledExactlyOnceWith("a");
+  expect(createBelow).not.toHaveBeenCalled();
+});
 
 it("opens an advanced editor from the grid and shares navigation, Escape, and Tab with rating cells", async () => {
   const date = property("date", "date", "Observed");
@@ -229,4 +262,125 @@ it("distinguishes a refused row creation from a missing row or a failure on anot
   expect(message("b")).toContain("This row could not be created");
   expect(message("b")).toContain("Changes not sent");
   expect(message("other")).toBe(tIn("en", "mobileSidebar.accessLost"));
+});
+
+function propertiesPage(view: "all" | "filled" | "hidden", canChange = true, canEdit = true, openFull?: () => void) {
+  hooks.next = hooks.nextRef = 0;
+  const properties = [
+    title,
+    property("note", "text"),
+    property("checked", "checkbox"),
+    property("links", "relation"),
+    property("amount", "number"),
+    property("empty", "formula"),
+    property("failed", "formula"),
+    property("list", "rollup"),
+    property("count", "rollup"),
+    property("run", "button"),
+    rating,
+  ];
+  const record = row("b", null, {
+    note: "",
+    checked: false,
+    links: [],
+    amount: 0,
+    empty: { kind: "boolean", value: false },
+    failed: { kind: "error", value: "Oops" },
+    list: { kind: "list", values: [null, ""] },
+    count: { kind: "count", value: 0 },
+    stars: "3",
+  });
+  useDatabaseRow.mockReturnValue({
+    window: {
+      rows: [{ row: record.row, marks: {} }],
+      info: { ...props.info, schema: { properties } },
+      people: {},
+      related: {},
+      rowProperties: { view, canChange, workspaceId: "space" },
+    },
+  });
+  const page = DatabaseRowPage({ databaseId: "db", rowId: "b", canEdit, offline: true, openFull } as never);
+  const fields = Children.toArray(page.props.children).flatMap((element) => {
+    const cell = find(element, "Cell");
+    return cell ? [(cell.prop as { id: string }).id] : [];
+  });
+  return { page, fields };
+}
+
+it("filters the opened row's values like web, keeps zeroes, errors and actions, and never repeats the title", () => {
+  expect(propertiesPage("filled").fields).toEqual(["amount", "failed", "count", "run", "stars"]);
+  expect(propertiesPage("all").fields).toEqual(["note", "checked", "links", "amount", "empty", "failed", "list", "count", "run", "stars"]);
+  const hidden = propertiesPage("hidden");
+  expect(hidden.fields).toEqual([]);
+  expect(hidden.page.props.contentContainerStyle).toMatchObject({ width: "100%", minWidth: 0 });
+  expect(find(hidden.page, "DocumentReader")?.pageId).toBe("b");
+});
+
+it("reveals hidden fields for editing without changing the saved mode, and preserves a live editor when hiding", () => {
+  const hidden = propertiesPage("hidden");
+  const section = Children.toArray(hidden.page.props.children).find((child) => find(child, "MenuButton"));
+  (find(section, "Pressable")!.onPress as () => void)();
+  const expanded = propertiesPage("hidden");
+  expect(expanded.fields).toContain("note");
+  (find(expanded.page, "Cell")!.onEdit as () => void)();
+  expect(setRowPropertiesView).not.toHaveBeenCalled();
+  const controls = Children.toArray(expanded.page.props.children).find((child) => find(child, "MenuButton"));
+  (find(controls, "Pressable")!.onPress as () => void)();
+  const collapsed = propertiesPage("hidden");
+  expect(collapsed.fields).toEqual([]);
+  expect(find(collapsed.page, "CellEditor")?.prop).toMatchObject({ id: "note" });
+  expect(setRowPropertiesView).not.toHaveBeenCalled();
+});
+
+it("edits the heading even with all property rows hidden", () => {
+  const { page } = propertiesPage("hidden");
+  (find(page, "Pressable")!.onPress as () => void)();
+  expect(find(propertiesPage("hidden").page, "CellEditor")?.prop).toBe(title);
+});
+
+it("can undo hide on a locked row and leaves read-only rows without a settings menu or cell edits", () => {
+  const { page } = propertiesPage("hidden", true, false);
+  const menu = find(page, "MenuButton")!;
+  expect(JSON.parse(menu.menu as string)).toMatchObject([
+    { id: "all", title: "Show all" },
+    { id: "filled", title: "Hide empty" },
+    { id: "hidden", title: "Hide all", symbol: "checkmark" },
+  ]);
+  (menu.onMenuAction as (event: { nativeEvent: { id: string } }) => void)({ nativeEvent: { id: "all" } });
+  expect(setRowPropertiesView).toHaveBeenCalledExactlyOnceWith({ databaseId: "db" }, "b", "space", "all");
+  const readOnly = propertiesPage("hidden", false, false);
+  expect(find(readOnly.page, "MenuButton")).toBeUndefined();
+  (find(readOnly.page, "Pressable")!.onPress as () => void)();
+  expect(find(propertiesPage("hidden", false, false).page, "Cell")).toMatchObject({ onEdit: undefined, reason: "mobileDatabase.readOnly" });
+});
+
+it("keeps the row preview properties and Open full action at accessibility sizes", () => {
+  useDatabaseRow.mockReturnValue({ window: { rows: [records[1]], info: props.info, related: {}, people: {} } });
+  const openFull = vi.fn();
+  const preview = DatabaseRowPage({ databaseId: "database", rowId: "b", canEdit: false, openFull } as never);
+  const fields = Children.toArray(preview.props.children).filter((node) => find(node, "Cell"));
+  const field = fields.find((node) => find(node, "Cell")?.prop === rating)!;
+  expect(find(field, "View")?.style).toContainEqual(expect.objectContaining({ flexDirection: "column" }));
+  expect(find(field, "Cell")?.onEdit).toBeUndefined();
+  expect(find(preview, "DocumentReader")).toBeUndefined();
+  (find(preview, PageAction)!.onPress as () => void)();
+  expect(openFull).toHaveBeenCalledOnce();
+});
+
+it("reveals hidden properties in a large-text row preview without changing the saved mode or opening the document", () => {
+  const openFull = vi.fn();
+  const preview = () => propertiesPage("hidden", false, false, openFull);
+  const hidden = preview();
+  expect(hidden.fields).toEqual([]);
+  expect(find(hidden.page, "MenuButton")).toBeUndefined();
+  (find(hidden.page, "Pressable")!.onPress as () => void)();
+  const revealed = preview();
+  expect(revealed.fields).toContain("note");
+  expect(revealed.fields).not.toContain("title");
+  const field = Children.toArray(revealed.page.props.children).find((node) => find(node, "Cell"));
+  expect(find(field, "View")?.style).toContainEqual(expect.objectContaining({ flexDirection: "column" }));
+  expect(find(revealed.page, "DocumentReader")).toBeUndefined();
+  expect(setRowPropertiesView).not.toHaveBeenCalled();
+  (find(revealed.page, PageAction)!.onPress as () => void)();
+  expect(openFull).toHaveBeenCalledOnce();
 });

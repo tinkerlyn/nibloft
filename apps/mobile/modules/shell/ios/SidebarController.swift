@@ -44,6 +44,9 @@ struct SidebarRow: Decodable {
   let actions: [ShellAction]
   let parentRow: String?
   let note: String?
+  let brandName: String?
+  let brandIcon: String?
+  let brandCredit: String?
   let drag: Bool?
   let drop: Bool?
   let nest: Bool?
@@ -64,14 +67,12 @@ final class SidebarIconCache {
   private init() { images.countLimit = 256; failures.countLimit = 128 }
 
   func image(at url: URL) async -> UIImage? {
+    guard SidebarIcon.isLocalImage(url) else { return nil }
     if let image = images.object(forKey: url as NSURL) { return image }
     if let failed = failures.object(forKey: url as NSURL), failed.timeIntervalSinceNow > 0 { return nil }
     if let task = pending[url] { return await task.value }
     let task = Task {
-      if url.scheme == "data" { return (try? Data(contentsOf: url)).flatMap(UIImage.init(data:)) }
-      guard let (data, response) = try? await URLSession.shared.data(from: url),
-            let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
-      return UIImage(data: data)
+      (try? Data(contentsOf: url)).flatMap(UIImage.init(data:))
     }
     pending[url] = task
     let image = await task.value
@@ -134,7 +135,8 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
       title.topAnchor.constraint(greaterThanOrEqualTo: main.topAnchor),
       title.bottomAnchor.constraint(lessThanOrEqualTo: main.bottomAnchor)
     ])
-    [emoji, icon, detail, more, add].forEach { $0.setContentHuggingPriority(.required, for: .horizontal) }
+    // The 44 pt button constraints must win over the symbols' smaller intrinsic widths.
+    [emoji, icon, detail].forEach { $0.setContentHuggingPriority(.required, for: .horizontal) }
     title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     editor.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     icon.contentMode = .scaleAspectFit
@@ -232,9 +234,9 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     let page = row.kind == "page" || row.kind == "favorite" || row.kind == "empty"
     let inset = section || page ? 0 : m["inset"] ?? 0
     directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset)
-    body.spacing = m[row.kind == "brand" ? "padding" : "gap"] ?? 0
+    body.spacing = m["gap"] ?? 0
     for view in [indent, disclosure, more] { body.setCustomSpacing(0, after: view) }
-    body.setCustomSpacing(section || page ? 0 : UIStackView.spacingUseDefault, after: main)
+    body.setCustomSpacing(page ? 0 : UIStackView.spacingUseDefault, after: main)
     fill.layer.cornerRadius = m[row.kind == "status" ? "pillRadius" : "radius"] ?? 0
     let iconSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: m["iconSize"] ?? 0)
     disclosure.isHidden = !(section || page)
@@ -293,14 +295,13 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
       row.untitled == true || row.kind == "empty" ? config.color("tertiary", fallback: .tertiaryLabel) :
       config.color("label", fallback: .label)
     detail.font = .preferredFont(forTextStyle: .caption1)
-    detail.numberOfLines = row.kind == "brand" ? 0 : 1
+    detail.numberOfLines = 1
     main.accessibilityIdentifier = row.id
     main.accessibilityValue = row.hasChildren ? config.labels[row.expanded ? "expanded" : "collapsed"] : nil
-    // Give the title itself a secondary menu as well as the surrounding collection cell.
-    main.menu = row.kind == "section" && !row.actions.isEmpty ? makeMenu(row.actions) { callback($0, nil) } : nil
-    let actions = SidebarActions(row.actions, types: row.pageType == "database" ? config.rowTypes : config.createTypes)
+    let actions = SidebarActions(row.actions, types: row.pageType == "database" ? config.rowTypes : config.createTypes,
+                                 isSection: row.kind == "section")
     more.menu = actions.more.isEmpty ? nil : makeMenu(actions.more) { callback($0, nil) }
-    more.accessibilityLabel = config.labels[row.kind == "section" ? "more" : "options"].map { "\($0), \(row.title)" }
+    more.accessibilityLabel = config.labels["options"].map { "\($0), \(row.title)" }
     more.accessibilityIdentifier = row.id + ":options"
     add.accessibilityIdentifier = row.id + ":new"
     add.accessibilityLabel = actions.command.map { "\($0.title), \(row.title)" }
@@ -314,7 +315,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
       add.menu = nil
     }
     add.showsMenuAsPrimaryAction = add.menu != nil
-    var voiceActions = row.actions.filter { $0.reason == nil && $0.id != "open" }
+    var voiceActions = actions.voice
     if row.hasChildren, let label = config.labels[row.expanded ? "collapse" : "expand"] {
       voiceActions.insert(ShellAction(id: "toggle", title: label), at: 0)
     }
@@ -344,8 +345,10 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
 
   private func setIcon(_ row: SidebarRow, config: ShellConfiguration) {
     iconTask?.cancel()
+    iconTask = nil
     icon.isHidden = true
     emoji.isHidden = true
+    emoji.text = nil
     icon.image = nil
     let symbol = row.symbol ?? row.pageType.flatMap { config.labels["symbol:" + $0] ?? config.labels["symbol:unknown"] }
     if let symbol {
@@ -353,18 +356,20 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
       icon.tintColor = config.color(row.pageType == nil ? "secondary" : "tertiary", fallback: .tertiaryLabel)
       icon.isHidden = icon.image == nil
     }
-    guard let image = row.icon else { return }
-    if let url = URL(string: image), url.scheme == "https" || url.scheme == "data" {
+    switch SidebarIcon(row.icon) {
+    case .inline(let url):
       iconTask = Task { [weak self] in
-        guard let downloaded = await SidebarIconCache.shared.image(at: url), !Task.isCancelled, let self else { return }
-        self.icon.image = downloaded
+        guard let image = await SidebarIconCache.shared.image(at: url), !Task.isCancelled, let self else { return }
+        self.icon.image = image
         self.icon.isHidden = false
       }
-    } else if !image.hasPrefix("/") {
+    case .glyph(let glyph):
       emoji.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: config.metrics["iconSize"] ?? 0))
-      emoji.text = image
+      emoji.text = glyph
       emoji.isHidden = false
       icon.isHidden = true
+    case nil:
+      break
     }
   }
 
@@ -376,6 +381,18 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
 
 private final class SidebarCell: UICollectionViewListCell {
   let rowView = SidebarRowView()
+
+  // Keep the title button for accessibility and keyboard activation. Route pointer and
+  // finger presses through the cell so UIKit coordinates selection, context menu and drag.
+  // Disclosure, options, creation and inline editing keep their own hit targets.
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    let hit = super.hitTest(point, with: event)
+    return hit === rowView.titleButton ? rowView : hit
+  }
+
+  override var isHighlighted: Bool {
+    didSet { rowView.titleButton.isHighlighted = isHighlighted }
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -392,7 +409,7 @@ private final class SidebarCell: UICollectionViewListCell {
   required init?(coder: NSCoder) { nil }
 }
 
-final class SidebarController: UIViewController, UIDragInteractionDelegate, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate, UIEditMenuInteractionDelegate {
+final class SidebarController: UIViewController, UIDragInteractionDelegate, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate {
   private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
   private let headerScroll = UIScrollView()
   private let header = UIStackView()
@@ -408,8 +425,6 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
   private var badges: [String: String] = [:]
   private var editingRow: String?
   private var keyboardRow: String?
-  private var addressedMenu: String?
-  private lazy var swipeMenu = UIEditMenuInteraction(delegate: self)
   private var dragActive = false
   private var deferred: [SidebarUpdate] = []
   private var currentDrop: (id: String, zone: String)?
@@ -474,7 +489,6 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
     collection.dropDelegate = self
     collection.backgroundColor = .clear
     collection.contentInsetAdjustmentBehavior = .never
-    collection.addInteraction(swipeMenu)
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: SidebarController, _) in
       controller.reconfigureVisible()
       controller.view.setNeedsLayout()
@@ -486,18 +500,6 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
     var list = UICollectionLayoutListConfiguration(appearance: .sidebar)
     list.backgroundColor = .clear
     list.showsSeparators = false
-    list.trailingSwipeActionsConfigurationProvider = { [weak self] path in
-      guard let self, let id = self.dataSource?.itemIdentifier(for: path),
-            let row = self.rows[id], !row.actions.isEmpty, self.editingRow == nil else { return nil }
-      let more = UIContextualAction(style: .normal, title: self.config?.labels["more"]) { [weak self] _, _, done in
-        done(true)
-        DispatchQueue.main.async { self?.showSwipeMenu(id) }
-      }
-      more.image = UIImage(systemName: "ellipsis")
-      let actions = UISwipeActionsConfiguration(actions: [more])
-      actions.performsFirstActionWithFullSwipe = false
-      return actions
-    }
     return UICollectionViewCompositionalLayout { [weak self] index, environment in
       let section = NSCollectionLayoutSection.list(using: list, layoutEnvironment: environment)
       if index > 0 { section.contentInsets.top += self?.config?.metrics["sectionGap"] ?? 0 }
@@ -507,7 +509,7 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
 
   private func updateHeader(changed: Set<String>) {
     let shortcuts = order.ids.prefix(order.bodyStart).compactMap { rows[$0] }
-    let messages = shortcuts.filter { $0.kind == "brand" || $0.kind == "status" }
+    let messages = shortcuts.filter { $0.kind == "status" }
     if notices.arrangedSubviews.compactMap(\.accessibilityIdentifier) != messages.map(\.id) {
       notices.arrangedSubviews.forEach { $0.removeFromSuperview() }
       for row in messages {
@@ -523,7 +525,7 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
     }
     notices.isHidden = messages.isEmpty
     let tiles = shortcuts.filter { $0.kind == "destination" || $0.kind == "tool" }
-    toolbar.configure(tiles, changed: changed)
+    toolbar.configure(tiles.map { SidebarShortcut(id: $0.id, kind: $0.kind, title: $0.title, symbol: $0.symbol) })
     for row in tiles where row.kind == "destination" {
       if let button = toolbar.tile(row.id) { configureDestination(button, row: row) }
     }
@@ -740,18 +742,6 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
       self?.handle("prepare", id: id)
       return self?.menu(id)
     }
-  }
-
-  private func showSwipeMenu(_ id: String) {
-    guard let path = dataSource.indexPath(for: id), let cell = collection.cellForItem(at: path) else { return }
-    addressedMenu = id
-    handle("prepare", id: id)
-    let point = cell.convert(CGPoint(x: cell.bounds.midX, y: cell.bounds.midY), to: collection)
-    swipeMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: id as NSString, sourcePoint: point))
-  }
-
-  func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
-    addressedMenu.flatMap(menu)
   }
 
   // Destinations outside the collection use the same commands and local drag payload as tree rows.

@@ -52,6 +52,8 @@ export interface CellProps {
   rowHref?: (id: string) => string;
 }
 
+// Inline text ignores overflow. Cap the link at the cell width but leave space after short links for editing.
+const LINK_VALUE = "inline-block max-w-full truncate align-top";
 const EMPTY = <span className="text-neutral-300 dark:text-neutral-600">{t("cell.empty")}</span>;
 
 /** Displays a cell and edits it in place, with an editor suited to the column type. */
@@ -142,7 +144,7 @@ function Display(props: CellProps) {
   if (value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0)) return variant === "panel" ? EMPTY : null;
   switch (prop.type) {
     case "title":
-      return <span className="font-medium">{String(value)}</span>;
+      return <span className="font-medium wrap-anywhere">{String(value)}</span>;
     case "checkbox":
       return <span>{value ? "☑" : "☐"}</span>;
     case "percent":
@@ -153,36 +155,39 @@ function Display(props: CellProps) {
       return <div className={`tabular-nums ${variant === "panel" ? "" : "text-right"}`}>{formatNumber(value as number, prop)}</div>;
     case "unique_id":
       return <span className="tabular-nums text-neutral-500">{uniqueIdText(prop, value)}</span>;
-    case "phone": {
-      const href = phoneHref(String(value));
-      return href ? (
-        <a href={href} onClick={(e) => e.stopPropagation()} className="truncate text-blue-600 underline dark:text-blue-400">
-          {String(value)}
-        </a>
-      ) : (
-        <span className="truncate">{String(value)}</span>
-      );
-    }
     case "date":
       return <span>{formatDate(value as DateValue)}</span>;
     case "created_time":
     case "last_edited_time":
       return <span className="text-neutral-500">{formatDateString(value as string)}</span>;
-    case "url": {
-      const href = linkHref(String(value));
-      if (!href) return <span className="truncate">{String(value)}</span>;
+    case "url":
+    case "email":
+    case "phone": {
+      const text = String(value);
+      const href = prop.type === "url" ? linkHref(text) : prop.type === "phone" ? phoneHref(text) : `mailto:${text}`;
+      if (!href)
+        return (
+          <span title={text} className={LINK_VALUE}>
+            {text}
+          </span>
+        );
       return (
-        <a href={href} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} className="truncate text-blue-600 underline dark:text-blue-400">
-          {String(value)}
+        <a
+          href={href}
+          title={text}
+          target={prop.type === "url" ? "_blank" : undefined}
+          rel={prop.type === "url" ? "noopener noreferrer" : undefined}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            // Enter on the link activates it. Enter on the gridcell opens the editor.
+            if (e.key === "Enter") e.stopPropagation();
+          }}
+          className={`${LINK_VALUE} text-blue-600 underline focus-visible:outline-2 focus-visible:outline-offset-2 dark:text-blue-400`}
+        >
+          {text}
         </a>
       );
     }
-    case "email":
-      return (
-        <a href={`mailto:${value}`} onClick={(e) => e.stopPropagation()} className="truncate text-blue-600 underline dark:text-blue-400">
-          {String(value)}
-        </a>
-      );
     case "select":
     case "status": {
       const o = prop.config.options?.find((x) => x.id === value);
@@ -277,7 +282,11 @@ function Display(props: CellProps) {
         </div>
       );
     default:
-      return <span className="block truncate">{String(value)}</span>;
+      return (
+        <span title={String(value)} className="block truncate">
+          {String(value)}
+        </span>
+      );
   }
 }
 

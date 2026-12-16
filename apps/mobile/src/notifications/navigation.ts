@@ -28,9 +28,35 @@ export function acceptsNotificationLink(account: AccountIdentity, destination: P
   return candidates.some((candidate) => accountKey(candidate) === accountKey(account));
 }
 
-export function queueNotificationTarget(next: OpenTarget) {
+export type NavigationGuard = (proceed: () => void) => void;
+
+// AccountNavigation calls select(tap.account) and queues the page synchronously.
+// Hold that exact tap out of the shared store until the originating window agrees
+// to switch accounts. A cancelled decision drops both actions together.
+const selections = new WeakMap<AccountIdentity, { page?: OpenTarget }>();
+export function requestAccountChange(currentKey: string | undefined, identity: AccountIdentity, select: () => void, guard?: NavigationGuard | null) {
+  if (!guard || currentKey === accountKey(identity)) return select();
+  const selection: { page?: OpenTarget } = {};
+  selections.set(identity, selection);
+  const release = () => {
+    if (selections.get(identity) === selection) selections.delete(identity);
+  };
+  queueMicrotask(release);
+  guard(() => {
+    release();
+    select();
+    if (selection.page) publishTarget(selection.page);
+  });
+}
+
+function publishTarget(next: OpenTarget) {
   target = next;
   publish();
+}
+export function queueNotificationTarget(next: OpenTarget) {
+  const selection = selections.get(next.account);
+  if (selection) selection.page = next;
+  else publishTarget(next);
 }
 export function openNotificationTarget(
   next: OpenTarget | undefined,
@@ -38,11 +64,17 @@ export function openNotificationTarget(
   focused: boolean,
   closeSheet: () => void,
   goToPage: (pageId: string) => void,
+  beforeOpen?: NavigationGuard,
 ) {
   if (!focused || !next || accountKey(next.account) !== accountKey(account.identity) || account.recoveryPending || account.deletionIntent) return;
-  closeSheet();
-  goToPage(next.destination.pageId);
+  // Claim the tap once. Keeping a draft must not reopen the prompt on the next render.
   clearNotificationTarget(next);
+  const open = () => {
+    closeSheet();
+    goToPage(next.destination.pageId);
+  };
+  if (beforeOpen) beforeOpen(open);
+  else open();
 }
 
 export function clearNotificationTarget(opened: OpenTarget) {

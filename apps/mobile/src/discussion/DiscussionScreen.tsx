@@ -2,14 +2,20 @@ import { useEffect, useState } from "react";
 import { Button, FlatList, Modal, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
-import type { AccountIdentity } from "../connection/types";
+import { accountKey, type AccountIdentity } from "../connection/types";
 import { colors, layoutClass, space } from "../design/tokens";
 import { tIn } from "../reuse/i18n";
 import { openAccountSync } from "../sync/native";
 import type { PageNode } from "../sync/view";
 import { DiscussionPanel } from "./DiscussionPanel";
 
-export function DiscussionScreen({ account, onClose }: { account: AccountIdentity; onClose: () => void }) {
+type ScreenProps = { account: AccountIdentity; onClose: () => void };
+
+export function DiscussionScreen(props: ScreenProps) {
+  return <AccountDiscussionScreen key={accountKey(props.account)} {...props} />;
+}
+
+function AccountDiscussionScreen({ account, onClose }: ScreenProps) {
   const { scheme, locale } = useAccountPresentation();
   const { width } = useWindowDimensions();
   const [pages, setPages] = useState<{ id: string; title: string }[]>([]);

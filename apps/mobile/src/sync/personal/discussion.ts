@@ -3,6 +3,7 @@ import type { ReadTransaction, Replica, Task } from "../../storage";
 import { readCatalogState } from "../catalog";
 import { readOutbox, recoveryLocked, type Entry } from "../outbox";
 import type { CommandContext, PageFrame } from "../types";
+import { discussionAccess, type DiscussionAccess } from "./foreground";
 import { hasCommentHead, readCommentHead, readCommentThreads } from "./store";
 import type { PersonalThread } from "./wire";
 
@@ -11,15 +12,21 @@ export type DiscussionCache = {
   threads: PersonalThread[];
   entries: Entry[];
   context?: CommandContext;
+  access?: DiscussionAccess;
   names?: Record<string, string>;
   canComment: boolean;
 };
 
 const empty: DiscussionCache = { status: "unavailable", threads: [], entries: [], canComment: false };
 
-export async function readDiscussion(replica: Replica, id: string, active: () => boolean): Promise<DiscussionCache> {
+export async function readDiscussion(replica: Replica, id: string, active: () => boolean, panel = false): Promise<DiscussionCache> {
   if (replica.restoredFromBackup) return empty;
-  const snapshot = await replica.readSnapshot((tx) => readDiscussionSnapshot(tx, id));
+  const snapshot = await replica.readSnapshot(function* (tx) {
+    const cache = yield* readDiscussionSnapshot(tx, id);
+    if (!panel) return cache;
+    const access = yield* discussionAccess(tx, id, Date.now());
+    return access ? { ...cache, access } : { ...empty, entries: cache.entries };
+  });
   return active() ? snapshot : empty;
 }
 

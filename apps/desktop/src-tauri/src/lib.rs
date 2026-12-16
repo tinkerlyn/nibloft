@@ -146,7 +146,12 @@ fn is_launcher(app: &AppHandle, url: &Url) -> bool {
 fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let handle = app.clone();
     let opener = app.clone();
-    WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()));
+    // Tauri replaces WebView2's drop handler, intercepting even drags within the page.
+    // Let the web app handle both HTML drags and files from Explorer.
+    #[cfg(windows)]
+    let builder = builder.disable_drag_drop_handler();
+    builder
         .title("Nibloft")
         .inner_size(1280.0, 840.0)
         .min_inner_size(400.0, 500.0)

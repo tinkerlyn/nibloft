@@ -15,18 +15,19 @@ const CACHED_PAGES = 6;
  * The body is the verified Yjs snapshot the download queue keeps for offline use (`download_pages.body`); this reads
  * nothing from the network. A body that cannot be decoded reads as null rather than as an empty page.
  */
-export async function loadDocument(queue: Queue, pageId: string): Promise<LoadedDocument | null> {
+export async function loadDocument(queue: Queue, pageId: string, issuer?: string): Promise<LoadedDocument | null> {
   const snapshot = await queue.readDocument(pageId);
   if (!snapshot) return null;
   let pages = cache.get(queue);
   if (!pages) cache.set(queue, (pages = new Map()));
-  const cached = pages.get(pageId);
+  const key = JSON.stringify([issuer, pageId]);
+  const cached = pages.get(key);
   if (cached?.version === snapshot.version) return cached;
   const doc = readReferenceDocument(snapshot.body);
   if (!doc) return null;
-  const loaded = { version: snapshot.version, blocks: readBlocks(doc) };
-  pages.delete(pageId);
+  const loaded = { version: snapshot.version, blocks: readBlocks(doc, issuer) };
+  pages.delete(key);
   if (pages.size >= CACHED_PAGES) pages.delete(pages.keys().next().value!);
-  pages.set(pageId, loaded);
+  pages.set(key, loaded);
   return loaded;
 }

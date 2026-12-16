@@ -13,7 +13,8 @@ import {
   type PropertyConfig,
 } from "./databases.js";
 import { mobileCatalogWatermarkSchema, mobileCommandFieldRevisionSchema as revision } from "./mobile-catalog.js";
-import { updateMeInput } from "./auth.js";
+import { localeSchema, updateMeInput } from "./auth.js";
+import { BUILTIN_TEMPLATES } from "./gallery.js";
 import { emailPrefsInput } from "./mail.js";
 import { sidebarInput } from "./sidebar.js";
 import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType } from "./mobile-actions.js";
@@ -152,7 +153,7 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
   command("page.rename", z.strictObject({ id, title: updatePageInput.shape.title.unwrap() })),
   command("page.move", movePageInput.strict().extend({ id })),
   command("row.create", createRowInput.omit({ templateId: true }).strict().extend({ id: targetId, databaseId: id })),
-  command("row.setCells", z.strictObject({ id, databaseId: id, values: rowInput.shape.values.unwrap() })),
+  command("row.setCells", z.strictObject({ id, databaseId: id, values: rowInput.shape.values.unwrap(), exactBases: z.literal(true).optional() })),
   command(
     "preferences.set",
     updateMeInput.pick({ locale: true, dateOrder: true }).extend({
@@ -253,11 +254,32 @@ const pageCommands = [
   command("row.duplicate", z.strictObject({ id, databaseId: id, copyId: targetId })),
 ] as const;
 export const mobilePageCommandSchema = z.discriminatedUnion("type", pageCommands);
+// Separate opt-in keeps existing clients' exhaustive page-action maps valid.
+export const mobileGalleryCommandSchema = command(
+  "gallery.create",
+  z.strictObject({
+    id: targetId,
+    workspaceId: id,
+    templateId: z.templateLiteral(["builtin:", z.enum(BUILTIN_TEMPLATES)]),
+    locale: localeSchema,
+    // Leave room for sample dates on either side of the anchor.
+    anchorDate: z.iso.date().refine((value) => value >= "0001-01-01" && value < "9999-01-01"),
+    blueprintVersion: z.int().positive(),
+  }),
+);
+export type MobileGalleryCommand = z.infer<typeof mobileGalleryCommandSchema>;
 export const mobileCaptureCommandSchema = command("inbox.capture", captureInput.strict().safeExtend({ id: targetId }));
 export const mobileDeviceCommandBatchSchema = mobileCommandBatchSchema.extend({
   commands: z
     .array(
-      z.discriminatedUnion("type", [...mobileCommandSchema.options, ...sidebarCommands, ...mobileDatabaseCommandSchema.options, ...pageCommands, mobileCaptureCommandSchema]),
+      z.discriminatedUnion("type", [
+        ...mobileCommandSchema.options,
+        ...sidebarCommands,
+        ...mobileDatabaseCommandSchema.options,
+        ...pageCommands,
+        mobileGalleryCommandSchema,
+        mobileCaptureCommandSchema,
+      ]),
     )
     .min(1)
     .max(MOBILE_COMMAND_BATCH_MAX),
@@ -348,7 +370,7 @@ export type MobileSidebarCommand = z.infer<typeof mobileSidebarCommandSchema>;
 export type MobileCaptureCommand = z.infer<typeof mobileCaptureCommandSchema>;
 export type MobileCaptureResult = z.infer<typeof mobileCaptureResultSchema>;
 export type MobilePageCommand = z.infer<typeof mobilePageCommandSchema>;
-export type MobileDeviceCommand = MobileCommand | MobileSidebarCommand | MobileDatabaseCommand | MobilePageCommand | MobileCaptureCommand;
+export type MobileDeviceCommand = MobileCommand | MobileSidebarCommand | MobileDatabaseCommand | MobilePageCommand | MobileGalleryCommand | MobileCaptureCommand;
 export type MobileActionCommand = Extract<MobileCommand, { type: MobileActionType }>;
 export type MobileStructuredCommand = Exclude<MobileCommand, MobileActionCommand>;
 export type MobileCommandBatch = z.infer<typeof mobileCommandBatchSchema>;

@@ -1,8 +1,9 @@
-import { type ComponentRef, type ReactNode, useRef } from "react";
+import { type ComponentRef, type ReactNode, useRef, useState } from "react";
 import { ActionSheetIOS, findNodeHandle, Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { NativeSearchField, NativeSearchGlyph } from "../../modules/shell";
+import { NativeSearchField, NativeSearchGlyph, NativeShellSymbol } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
-import { colors, hitTarget, pageTypeGlyph, radius, space, typography } from "../design/tokens";
+import { PageAction } from "../design/PageAction";
+import { colors, hitTarget, layout, pageTypeGlyph, radius, space, typography } from "../design/tokens";
 import { resolvePageType } from "../reuse/sidebar";
 import type { DiscoveryPage } from "./replica";
 
@@ -53,18 +54,7 @@ export function DiscoveryButton({
   disabled?: boolean;
 }) {
   const { scheme } = useAccountPresentation();
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ selected, disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [styles.chip, { backgroundColor: pressed || selected ? colors.fillSelected[scheme] : colors.fillSecondary[scheme] }]}
-    >
-      <Text style={{ color: disabled ? colors.labelSecondary[scheme] : colors.tint[scheme], fontSize: typography.button.size }}>{title}</Text>
-    </Pressable>
-  );
+  return <PageAction scheme={scheme} label={label ?? title} title={title} selected={selected} disabled={disabled} onPress={onPress} />;
 }
 
 export function DiscoveryPicker<T extends string>({
@@ -82,12 +72,13 @@ export function DiscoveryPicker<T extends string>({
   const { scheme, t } = useAccountPresentation();
   const title = options.find(([key]) => key === value)?.[1] ?? options[0]?.[1] ?? label;
   return (
-    <Pressable
+    <PageAction
       ref={anchor}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityValue={{ text: title }}
-      style={({ pressed }) => [styles.chip, { backgroundColor: pressed ? colors.fillSelected[scheme] : colors.fillSecondary[scheme] }]}
+      scheme={scheme}
+      label={label}
+      title={title}
+      value={title}
+      symbol="chevron.down"
       onPress={() => {
         ActionSheetIOS.showActionSheetWithOptions(
           {
@@ -102,26 +93,27 @@ export function DiscoveryPicker<T extends string>({
           },
         );
       }}
-    >
-      <Text style={{ color: colors.tint[scheme], fontSize: typography.button.size }}>{title}</Text>
-    </Pressable>
+    />
   );
 }
 
 export function DiscoveryRow({
   page,
+  inspector,
   onPress,
   details = [],
   column,
   selected,
 }: {
   page: DiscoveryPage;
+  inspector?: boolean;
   onPress(): void;
   details?: readonly string[];
   column?: { value: string; label: string };
   selected?: boolean;
 }) {
   const { scheme, t } = useAccountPresentation();
+  const [hovered, setHovered] = useState(false);
   const title = page.unresolvedRow ? t("search.kind.row") : page.title.trim() || t("common.untitled");
   const type = resolvePageType(page.kind, page.pageType);
   const glyph = page.kind === "row" ? "rectangle.split.3x1" : (pageTypeGlyph[type as keyof typeof pageTypeGlyph] ?? pageTypeGlyph.unknown).sfSymbol;
@@ -138,20 +130,50 @@ export function DiscoveryRow({
       accessibilityState={{ selected, disabled: !!page.unresolvedRow }}
       disabled={!!page.unresolvedRow}
       onPress={onPress}
+      onHoverIn={inspector ? () => setHovered(true) : undefined}
+      onHoverOut={inspector ? () => setHovered(false) : undefined}
       style={({ pressed }) => [
         styles.row,
-        {
-          backgroundColor: pressed || selected ? colors.fillSelected[scheme] : colors.background[scheme],
-          borderColor: colors.separator[scheme],
-        },
+        inspector
+          ? [
+              styles.inspectorRow,
+              {
+                backgroundColor: pressed
+                  ? colors.fillPressed[scheme]
+                  : selected
+                    ? colors.fillSelected[scheme]
+                    : hovered && !page.unresolvedRow
+                      ? colors.fillHover[scheme]
+                      : undefined,
+              },
+            ]
+          : {
+              backgroundColor: pressed || selected ? colors.fillSelected[scheme] : colors.background[scheme],
+              borderColor: colors.separator[scheme],
+            },
       ]}
     >
-      <NativeSearchGlyph symbol={glyph} style={styles.glyph} />
+      {inspector ? (
+        <NativeShellSymbol name={glyph} color={colors.labelSecondary[scheme]} style={styles.glyph} />
+      ) : (
+        <NativeSearchGlyph symbol={glyph} style={styles.glyph} />
+      )}
       <View style={styles.details}>
-        <Text style={[styles.title, { color: colors.labelPrimary[scheme] }]}>{title}</Text>
-        {lines.map((line, index) => (
-          <DiscoveryText key={index}>{line}</DiscoveryText>
-        ))}
+        <Text
+          dynamicTypeRamp={inspector ? typography.treeTitle.textStyle : undefined}
+          style={[inspector ? styles.inspectorTitle : styles.title, { color: colors.labelPrimary[scheme] }]}
+        >
+          {title}
+        </Text>
+        {lines.map((line, index) =>
+          inspector ? (
+            <Text key={index} dynamicTypeRamp={typography.cardMeta.textStyle} style={[styles.excerpt, { color: colors.labelSecondary[scheme] }]}>
+              {line}
+            </Text>
+          ) : (
+            <DiscoveryText key={index}>{line}</DiscoveryText>
+          ),
+        )}
       </View>
       {column && (
         <View style={styles.column}>
@@ -164,6 +186,7 @@ export function DiscoveryRow({
 
 export const discoveryStyles = StyleSheet.create({
   content: { padding: space[4], gap: space[2] },
+  page: { paddingVertical: space[4], gap: space[2] },
   group: { gap: space[2], marginBottom: space[2] },
   actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap: space[2] },
 });
@@ -172,16 +195,10 @@ const styles = StyleSheet.create({
   heading: { fontSize: typography.stateTitle.size, fontWeight: "600" },
   detail: { fontSize: typography.stateMessage.size },
   title: { fontSize: typography.sidebarRow.size, fontWeight: "500" },
-  chip: {
-    maxWidth: "100%",
-    justifyContent: "center",
-    alignSelf: "flex-start",
-    paddingHorizontal: space[3],
-    paddingVertical: space[1],
-    minHeight: hitTarget.min,
-    borderRadius: radius.row,
-  },
   row: { minHeight: hitTarget.min, flexDirection: "row", gap: space[2], padding: space[2], borderBottomWidth: StyleSheet.hairlineWidth },
+  inspectorRow: { borderBottomWidth: 0, borderRadius: radius.row, paddingHorizontal: layout.sidebarRow.horizontalPadding, gap: layout.sidebarRow.iconGap },
+  inspectorTitle: { fontSize: typography.treeTitle.size },
+  excerpt: { fontSize: typography.cardMeta.size },
   column: { width: "25%", maxWidth: 200 },
   details: { flex: 1, gap: space[1] },
   glyph: { width: 20, height: 20, marginTop: 2 },

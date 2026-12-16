@@ -1,5 +1,5 @@
-import type { Editor } from "@tiptap/core";
-import type { JSONContent } from "@tiptap/core";
+import type { HocuspocusProvider } from "@hocuspocus/provider";
+import type { Editor, JSONContent } from "@tiptap/core";
 import type { PaneId } from "./panes";
 
 /**
@@ -9,6 +9,7 @@ import type { PaneId } from "./panes";
  */
 interface OpenEditor {
   editor: Editor;
+  provider: Pick<HocuspocusProvider, "isSynced" | "isAuthenticated" | "authorizedScope">;
   pageId: string;
   pane: PaneId | null;
   /** The cursor's last place while the editor had the focus (null: never placed). */
@@ -17,8 +18,8 @@ interface OpenEditor {
 
 const open = new Set<OpenEditor>();
 
-export function registerEditor(editor: Editor, pageId: string, pane: PaneId | null): () => void {
-  const entry: OpenEditor = { editor, pageId, pane, lastPos: null };
+export function registerEditor(editor: Editor, pageId: string, pane: PaneId | null, provider: OpenEditor["provider"]): () => void {
+  const entry: OpenEditor = { editor, pageId, pane, provider, lastPos: null };
   open.add(entry);
   const remember = () => {
     if (editor.isFocused) entry.lastPos = editor.state.selection.to;
@@ -36,6 +37,16 @@ export function registerEditor(editor: Editor, pageId: string, pane: PaneId | nu
     editor.off("focus", remember);
     editor.off("transaction", follow);
   };
+}
+
+/** History must edit the live document in this pane, even if a different pane has the same page open. */
+export function liveEditor(pageId: string, pane: PaneId | null): Editor | null {
+  for (const entry of open) {
+    if (entry.pageId !== pageId || entry.pane !== pane) continue;
+    const { editor, provider } = entry;
+    if (!editor.isDestroyed && editor.isEditable && provider.isSynced && provider.isAuthenticated && provider.authorizedScope === "read-write") return editor;
+  }
+  return null;
 }
 
 /** The editor of a page, in a pane (the one given first, then any). Null when the page isn't open or can't be edited. */

@@ -4,15 +4,30 @@
 
 ## How the body gets here
 
-1. Opening a page calls `recordOpen(pageId)`. With automatic downloads on (the default), the queue fetches the page's verified Yjs snapshot from `GET /api/mobile/v1/documents/snapshot` and stores it in `download_pages.body`. A pinned page or space is fetched the same way. The queue also fetches the page's attachment manifest and the bytes of every attachment the body refers to.
-2. `loadDocument(queue, pageId)` reads that snapshot with `queue.readDocument`, decodes it with Yjs, converts the `default` XML fragment to TipTap JSON (`readReferenceDocument`, shared with backlinks) and maps it with `readBlocks`. The result is cached per version, so reopening a recent page skips the parse.
-3. Images resolve through `queue.readAsset(pageId, attachmentId)` to a verified local file. Until it is downloaded, an image shows a labelled placeholder.
+1. Opening a pane records a visit for ranking and checks the account's local copy. **Load** asks the queue for a temporary verified Yjs snapshot, dependencies and manifest assets. **Keep offline** pins the page. A space pin also selects its catalog pages. Both paths use the same account, authorization, Wi-Fi and storage checks.
+2. `loadDocument(queue, pageId, issuer)` reads that snapshot with `queue.readDocument`, decodes it with Yjs, converts the `default` XML fragment to TipTap JSON (`readReferenceDocument`, shared with backlinks) and maps it with `readBlocks`. The result is cached per version, so reopening a recent page skips the parse.
+3. Attachment images resolve through `queue.readAsset(pageId, attachmentId)` to a verified local file. Until it is downloaded, an image shows a labelled placeholder.
+
+Documents, full rows and top-level Home cards use the same native renderer for `linkCards`. Each banner comes from `attrs.cards[].image`. A relative attachment path or an absolute one under the current issuer resolves through the page’s downloaded assets. Cards keep their title, description and link when a banner is missing or fails to decode. Opening a card grid never contacts external image or favicon hosts. The separate `icon` field, inline link chips, plugin embeds and database galleries do not supply card banners.
+
+For external HTTPS document images, card banners, page covers and pending photo covers, **Load image** names the actual image host. Tapping the card itself still opens its destination. Only the image button sends an image request. Each tap contacts that host directly, so it can see the iPad’s network address and the image URL, including any query string. There is no background retry or saved permission. While offline or waiting for Wi-Fi, the reader keeps the link and its text.
+
+The reader checks the signed-in account, the page or row grant and the downloaded version before dispatch and again before display. Covers use the catalog page grant and the current saved or pending cover, even when the body has never been downloaded. The anonymous native GET uses the connection module’s ephemeral transport without cookies, credentials, referrer or redirect following. The address filter excludes literal IPs, local names, nonstandard ports, this account’s host and attachment routes. It does not inspect DNS answers.
+
+External images must be a direct HTTP 200 response with a matching JPEG, PNG or WebP content type and a single, complete frame. Both profiles reject more than 16 megapixels or 8,192 pixels on either side. The byte limit applies to both the download and the re-encoded display copy.
+
+| Use | Byte limit | Longest display edge |
+| --- | ---: | ---: |
+| Document images, saved covers and pending photo covers | 8 MiB | 2,048 px |
+| Link card banners, including Home | 2 MiB | 720 px |
+
+At most two document or cover requests can hold source data at a time. A further tap offers a manual retry. A serial ImageIO decoder applies orientation and re-encodes each image. Transparent images and document PNGs stay lossless PNGs after scaling. Opaque photos use JPEG. Only the display copy and the oriented original dimensions cross the native bridge. The original size determines layout unless the author set a width. Resizing the display copy never narrows the frame. Covers continue to fill their fixed banner. External images stay in memory and never enter the offline attachment manifest, replica or disk cache. Unsupported images show the accepted formats and limits.
 
 Full database rows mount the reader below their properties. Most rows have no catalog frame, so the queue checks the current database replica for the opened row and its readable parent before fetching or reading it. The properties inspector keeps its **Open full page** action.
 
-The reader uses the local copy. Offline, a downloaded page opens as before. While the first copy downloads, the reader shows the queue's progress. A page that was never downloaded and cannot be fetched now, for example offline, shows the shell's "Not available yet" message. With automatic downloads off, the reader offers **Keep offline**, which pins the page. Sign-out, recovery and lost access fence the stored body (`readDocument` returns null), and the reader shows the shell's message.
+An existing copy opens offline. A missing copy offers Load and Keep offline. Only queued or active work shows progress. Pauses and failures show a message. The last pane to close releases temporary bytes unless a pin, an existing cache entry or local work still needs them. A reconnect never recreates a temporary request. Sign-out, recovery and lost access fence stored reads.
 
-Routine checks bring a newer version. The reader re-reads when the page's download state changes, so a new version replaces the old one in place. Changes are not live while the page is open on another device; they arrive with the next check.
+Routine checks for pins bring a newer version. The reader reads again when the download state changes. A temporary copy receives no background refresh.
 
 ## What it draws
 

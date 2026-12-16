@@ -10,6 +10,7 @@ import type {
   MobileDatabaseCursor,
   MobileDatabaseFrame,
   MobileDatabasePage,
+  PropertiesView,
   RelatedRow,
 } from "../../reuse/database";
 
@@ -17,10 +18,11 @@ export type DatabaseSelection = Readonly<
   { databaseId: string } & ({ owner?: never; rowId?: never } | { owner: { pageId: string; blockId: string }; rowId?: never } | { owner?: never; rowId: string })
 >;
 
+export type BeforeSend = (() => void | Promise<void>) & { checkAtDispatch?: () => void };
 export type DatabaseTransport = {
-  session(signal?: AbortSignal): Promise<string>;
+  session(signal?: AbortSignal, beforeSend?: BeforeSend): Promise<string>;
   supportsViews?(): boolean;
-  viewRevisions?(view: ViewTarget, session: string, signal: AbortSignal): Promise<MobileCommandTarget & { incarnation: string }>;
+  viewRevisions?(view: ViewTarget, session: string, signal: AbortSignal, beforeSend?: BeforeSend): Promise<MobileCommandTarget & { incarnation: string }>;
   page(
     selection: DatabaseSelection,
     mode: "projection" | "changes",
@@ -28,11 +30,15 @@ export type DatabaseTransport = {
     cursor?: MobileDatabaseCursor,
     signal?: AbortSignal,
     pendingCommands?: readonly string[],
+    beforeSend?: BeforeSend,
   ): Promise<MobileDatabasePage>;
 };
 
 export type DatabaseSchema = Extract<MobileDatabaseFrame, { type: "schema" }>;
-export type RowFrame = Extract<MobileDatabaseFrame, { type: "row" }>;
+export type RowFrame = Extract<MobileDatabaseFrame, { type: "row" }> & {
+  /** Locally retained, signed observations from covered two-way relation receipts. */
+  twinRevisions?: Record<string, string>;
+};
 export type CellMark = {
   source: "server" | "missing";
   partial: "unavailable" | "plugin-function" | "different-result" | "revision";
@@ -70,7 +76,12 @@ export type ViewInfo = {
   partial: boolean;
 };
 
+export type RowProperties = { workspaceId: string; view: PropertiesView; canChange: boolean };
+
 export type ViewWindow = {
+  /** A row page can use a narrower grant than the cached source database. */
+  rowOrigin?: { individual: boolean; databaseCached: boolean; databaseHasRow: boolean };
+  rowProperties?: RowProperties;
   info: ViewInfo;
   rows: ViewRow[];
   people: Record<string, string>;

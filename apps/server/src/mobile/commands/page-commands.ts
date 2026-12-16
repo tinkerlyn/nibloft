@@ -1,22 +1,46 @@
-import type { MobileCommandOutcome, MobileCommandTarget, MobileDeviceCommand, MobilePageCommand } from "@nibloft/shared";
+import {
+  BUILTIN_TEMPLATES,
+  GALLERY_BLUEPRINT_VERSION,
+  type MobileCommandOutcome,
+  type MobileCommandTarget,
+  type MobileDeviceCommand,
+  type MobileGalleryCommand,
+  type MobilePageCommand,
+} from "@nibloft/shared";
+import { eq } from "drizzle-orm";
 import { audit } from "../../audit.js";
 import { rowSnapshot } from "../../automations.js";
+import { writeInitialContent } from "../../collab.js";
 import type { DbLike } from "../../db/index.js";
+import { users, workspaces } from "../../db/schema.js";
+import { insertBuiltin } from "../../gallery.js";
+import { builtinTemplate } from "../../gallery-builtins.js";
+import { notFound } from "../../http.js";
 import { assertUnlocked } from "../../locks.js";
 import { assertPageCover, writePageEdit } from "../../page-editing.js";
 import { reservedPageId } from "../../page-ids.js";
+import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../../permissions.js";
 import { requireRow } from "../../row-creation.js";
 import { requireRowDuplicate } from "../../row-duplication.js";
 import { deleteTrashedPage } from "../../sidebar-actions.js";
+import { definitionEdited } from "../parity/actions/definitions.js";
 import { enqueueEffect, enqueueRowEffect } from "./effects.js";
 import { recordDatabaseReceipt } from "./database-receipts.js";
 import type { CommandContext } from "./handlers.js";
 import { createRevisions, type Actor } from "./revisions.js";
 import { assertCopyId, PrepareSidebarCommand, requireEmptyBase, requireLifecyclePage, sidebarTarget } from "./sidebar.js";
 
+type PageCommand = MobilePageCommand | MobileGalleryCommand;
 type PageHandlers = {
-  [K in MobilePageCommand["type"]]: (ctx: CommandContext, command: Extract<MobilePageCommand, { type: K }>) => MobileCommandTarget;
+  [K in PageCommand["type"]]: (ctx: CommandContext, command: Extract<PageCommand, { type: K }>) => MobileCommandTarget;
 };
+
+function requireGalleryAccess(tx: DbLike, userId: string, workspaceId: string) {
+  const user = tx.select({ role: users.role, disabled: users.disabled }).from(users).where(eq(users.id, userId)).get();
+  if (!user || user.disabled || (user.role !== "member" && user.role !== "admin")) throw notFound();
+  const space = tx.select({ kind: workspaces.kind }).from(workspaces).where(eq(workspaces.id, workspaceId)).get();
+  if (space?.kind !== "shared") throw notFound();
+}
 
 function editPageField(ctx: CommandContext, command: Extract<MobilePageCommand, { type: "page.setIcon" | "page.setCover" }>, field: "icon" | "cover") {
   const { tx, revisions, dependency } = ctx;
@@ -29,6 +53,18 @@ function editPageField(ctx: CommandContext, command: Extract<MobilePageCommand, 
 }
 
 export const pageHandlers: PageHandlers = {
+  "gallery.create": ({ tx, actor, revisions }, { base, payload }) => {
+    const { id, workspaceId, templateId, locale, anchorDate, blueprintVersion } = payload;
+    const { userId } = actor;
+    requireEmptyBase(base);
+    requireGalleryAccess(tx, userId, workspaceId);
+    requireWorkspaceRole(tx, userId, workspaceId, CAN_CREATE_ROOT_PAGES);
+    const key = BUILTIN_TEMPLATES.find((name) => `builtin:${name}` === templateId);
+    if (!key || blueprintVersion !== GALLERY_BLUEPRINT_VERSION) throw definitionEdited();
+    assertCopyId(tx, id);
+    insertBuiltin(tx, builtinTemplate(key, locale, anchorDate), { workspaceId, userId, newRootId: id }, writeInitialContent);
+    return revisions.frameSnapshot(tx, id, []);
+  },
   "page.deletePermanently": (ctx, command) => {
     const { tx, actor, revisions, dependency, request } = ctx;
     const { id } = command.payload;
@@ -95,6 +131,13 @@ export function replayPageCommand(
   outcome: Extract<MobileCommandOutcome, { outcome: "applied" | "conflicted" }>,
   secret: string,
 ) {
+  if (command.type === "gallery.create" && outcome.outcome === "applied") {
+    const { page } = requirePageRole(tx, actor.userId, outcome.target.id, "viewer");
+    requireGalleryAccess(tx, actor.userId, page.workspaceId);
+    if (page.kind !== "page" || page.template) throw notFound();
+    createRevisions(actor, secret).assertTargetIdentity(tx, outcome.target);
+    return outcome;
+  }
   if (
     outcome.outcome === "applied" &&
     (command.type === "page.create" ||

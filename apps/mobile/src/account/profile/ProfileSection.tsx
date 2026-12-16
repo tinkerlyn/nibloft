@@ -83,7 +83,8 @@ export function ProfileSection({ identity, online, onProfile }: { identity: Acco
   }
 
   return (
-    <SettingsGroup title={t("account.profile")}>
+    <SettingsGroup title={t("account.profile")} footer={t("mobileAccount.securitySettings")}>
+      {online && !profile && error === undefined && <SettingsText kind="detail">{t("common.loading")}</SettingsText>}
       {!online && <SettingsText kind="detail">{t("mobileAccount.profileOnline")}</SettingsText>}
       {profile && (
         <>
@@ -127,6 +128,9 @@ export function ProfileSection({ identity, online, onProfile }: { identity: Acco
               setSaved(false);
             }}
             editable={canEdit}
+            multiline
+            scrollEnabled={false}
+            submitBehavior="blurAndSubmit"
             autoComplete="name"
             maxLength={100}
           />
@@ -139,7 +143,6 @@ export function ProfileSection({ identity, online, onProfile }: { identity: Acco
           </View>
         </>
       )}
-      <SettingsText kind="detail">{t("mobileAccount.securitySettings")}</SettingsText>
       {error !== undefined && (
         <View accessibilityLiveRegion="polite">
           <SettingsText kind="detail">{errorText}</SettingsText>

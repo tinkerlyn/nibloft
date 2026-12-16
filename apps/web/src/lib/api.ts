@@ -66,8 +66,8 @@ export async function api<T>(path: string, init: RequestOptions = {}): Promise<T
   return (await request<T>(path, init)).data as T;
 }
 
-export async function apiWithSource<T>(path: string): Promise<{ data: T; fromOffline: boolean }> {
-  const { data, fromOffline } = await request<T>(path, {});
+export async function apiWithSource<T>(path: string, signal?: AbortSignal): Promise<{ data: T; fromOffline: boolean }> {
+  const { data, fromOffline } = await request<T>(path, { signal });
   return { data: data as T, fromOffline };
 }
 

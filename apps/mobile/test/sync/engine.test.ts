@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MobileCatalogEntry, MobileCatalogWatermark, MobileCommand, MobileCommandOutcome } from "../../src/reuse/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SqlitePreferences } from "../../src/account/preferences/queue";
+import { PreferenceSync } from "../../src/account/preferences/sync";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
 import { apiError, ConnectionError } from "../../src/connection/errors";
 import { pendingFileWork } from "../../src/file/queue";
@@ -342,7 +344,7 @@ describe("File page journal", () => {
     await replica.close();
     ({ replica, engine } = await f.open());
     const tree = await engine.readPageTree();
-    const model = buildSidebar({ tree, t: (key) => key, open: new Set(["page:" + pageId]), closed: new Set(), guest: false, admin: false,
+    const model = buildSidebar({ tree, t: (key) => key, open: new Set(["page:" + pageId]), closed: new Set(), guest: false,
       account: "Account", commands: true, creatable: ["file"] });
     expect(model.rows.find((row) => row.id === "file:" + id)).toMatchObject({
       title: "Chapter 1", parentRow: "page:" + pageId, pageType: "file", symbol: "clock",
@@ -880,6 +882,77 @@ describe("sync journal", () => {
     expect(await replica.read("SELECT * FROM sync_detached_updates")).toEqual([]);
   });
 
+  it.each([false, true])("publishes the original Inbox only after restore acknowledgement and respects its synced visibility (hidden %s)", async (hidden) => {
+    const f = await fixture();
+    f.setFrames([page, { ...sidebar, hidden: [], inboxPageId: pageId }, space]);
+    const original = await f.open();
+    await original.engine.sync();
+    await original.replica.close();
+    await f.files.remove((await f.files.root()) + "/install-id");
+    const manager = new ReplicaManager(nodeSql, f.files);
+    const replica = await manager.open(testIdentity);
+    cleanups.push(() => replica.close());
+    const other = await manager.open({ ...testIdentity, accountId: "another" });
+    cleanups.push(() => other.close());
+    const unrelated = new SqlitePreferences(other, randomUUID);
+    const changed = vi.fn();
+    const detach = unrelated.subscribe(changed);
+    const engine = SyncEngine.open(replica, { transport: f.transport, digest: async (value) => createHash("sha256").update(value).digest(), randomBytes });
+    const store = new SqlitePreferences(replica, randomUUID);
+    let published = store.snapshot();
+    const unsubscribe = store.subscribe(() => {
+      published = store.snapshot();
+    });
+    const sync = new PreferenceSync(store, {
+      read: async () => ({
+        lineage: context.session,
+        incarnation: generation,
+        target: { id: "preferences", revision, fields: { sidebarHidden: { revision, value: hidden ? ["inbox", "newSpace"] : [] } } },
+      }),
+      send: vi.fn(),
+      sendBatch: vi.fn(),
+    });
+    await sync.run();
+    expect(replica.restoredFromBackup).toBe(true);
+    expect((await published).hasInbox).toBeUndefined();
+    expect((await engine.readPageTree()).sidebar).toBeUndefined();
+
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect((await engine.readPageTree()).sidebar?.inboxPageId).toBe(pageId);
+    expect((await store.snapshot()).hasInbox).toBe(true);
+    expect(await published).toMatchObject({ hasInbox: true, catalogGuest: false });
+    const restored = buildSidebar({
+      tree: await engine.readPageTree(),
+      t: (key) => key,
+      open: new Set(),
+      closed: new Set(),
+      guest: false,
+      account: "Account",
+      commands: true,
+      creatable: [],
+      hidden: (await published).values.sidebarHidden,
+    });
+    expect(restored.rows.some(({ id }) => id === "inbox")).toBe(!hidden);
+    expect(restored.rows[restored.footerStart]?.actions.map(({ id }) => id)).toContain("newSpace");
+
+    await replica.write((tx) => tx.run({ table: "sync_recovery" }, "INSERT INTO sync_recovery VALUES (1, 'session_expired', 'purge')"));
+    expect((await published).hasInbox).toBeUndefined();
+    expect((await engine.readPageTree()).sidebar).toBeUndefined();
+    await replica.write((tx) => tx.run({ table: "sync_recovery" }, "DELETE FROM sync_recovery"));
+    expect((await published).hasInbox).toBe(true);
+
+    const removed = { ...sidebar, hidden: [] };
+    f.setFrames([page, removed, space]);
+    f.changes(async () => f.reply([{ type: "upsert", entry: removed }]));
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect((await engine.readPageTree()).sidebar?.inboxPageId).toBeNull();
+    expect((await published).hasInbox).toBe(false);
+    expect((await unrelated.snapshot()).hasInbox).toBeUndefined();
+    expect(changed).not.toHaveBeenCalled();
+    detach();
+    unsubscribe();
+  });
+
   it("forces a fresh snapshot after an install marker changes even within the same generation", async () => {
     const f = await fixture();
     let { engine, replica } = await f.open();
@@ -946,7 +1019,7 @@ describe("sync journal", () => {
     expect(catalogReady).toBe(true);
     const catalog = indexCatalog(tree);
     const readable = (id: string) => catalog.pages.has(id);
-    const sidebar = buildSidebar({ tree, t: (key) => key, open: new Set(), closed: new Set(), guest: false, admin: false, account: "Account", commands: true, creatable: [] });
+    const sidebar = buildSidebar({ tree, t: (key) => key, open: new Set(), closed: new Set(), guest: false, account: "Account", commands: true, creatable: [] });
     const visible = sidebar.rows.find(({ id }) => id === "page:" + pageId);
     expect(visible?.target).toEqual(target);
     const opened = updatePane(defaults, "main", (pane) => follow(pane, visible!.target!));
@@ -1463,6 +1536,7 @@ describe("account recovery", () => {
     const authoredStage = await replica.createStaging({ authored: true });
     await replica.appendStaging(authoredStage, authoredBytes);
     await replica.write(function* (tx) {
+      yield* tx.run({ table: "account_preferences" }, "UPDATE account_preferences SET shortcut_order = ?", [JSON.stringify(["search", "home"])]);
       yield* tx.run({ table: "personal_sync" }, "INSERT INTO personal_sync VALUES (1, ?, ?, ?)", [context.session, "{}", "[]"]);
       yield* tx.run({ table: "personal_frames" }, "INSERT INTO personal_frames VALUES ('event', 'mention', ?, ?)", [pageId, "{}"]);
       yield* tx.run({ table: "personal_comment_pages" }, "INSERT INTO personal_comment_pages(page_id, retained) VALUES (?, 1)", [pageId]);
@@ -1488,6 +1562,7 @@ describe("account recovery", () => {
     expect(await recovery.finish()).toBe(false);
     expect(await recovery.getIntent()).toMatchObject({ phase: "choice", scrubbed: true });
     expect(await replica.read("SELECT * FROM sync_frames")).toEqual([]);
+    expect(await replica.read("SELECT shortcut_order FROM account_preferences")).toEqual([{ shortcut_order: "[]" }]);
     for (const table of ["personal_sync", "personal_frames", "personal_comment_pages", "personal_comment_threads"]) {
       expect(await replica.read("SELECT * FROM " + table), table).toEqual([]);
     }
@@ -1627,5 +1702,218 @@ describe("account recovery", () => {
     expect(await recovery.discard()).toBe(true);
     expect(await recovery.getIntent()).toBeNull();
     expect(await b.replica.read("SELECT id FROM sync_outbox")).toEqual([{ id: otherId }]);
+  });
+});
+
+describe("gallery.create", () => {
+  const active = () => true;
+  async function ready() {
+    const f = await fixture();
+    f.transport.supportsGallery = () => true;
+    f.transport.checkGalleryAccess = async () => undefined;
+    const { engine, replica } = await f.open();
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    const selection = { workspaceId, id: randomUUID(), locale: "es" as const, templateId: "builtin:meeting" };
+    const status = async () => (await engine.readSidebarSnapshot()).gallery?.status;
+    const queue = () => engine.queueGallery(selection, context, active);
+    return { ...f, engine, replica, status, queue, selection };
+  }
+
+  it("serializes confirmations and refuses stale scopes, unsupported servers and unauthorized targets", async () => {
+    const f = await ready();
+    const { engine, selection } = f;
+    await expect(engine.queueGallery(selection, context, () => false)).rejects.toThrow();
+    let activeAtCommit = true;
+    await expect(
+      engine.queueGallery(selection, context, () => {
+        const wasActive = activeAtCommit;
+        activeAtCommit = false;
+        return wasActive;
+      }),
+    ).rejects.toThrow();
+    expect(await f.status()).toBeUndefined();
+    await expect(engine.queueGallery(selection, { ...context, session: "other" }, active)).rejects.toThrow();
+    await expect(engine.queueGallery({ ...selection, workspaceId: "other" }, context, active)).rejects.toThrow();
+    await expect(engine.queueGallery({ ...selection, templateId: "space:custom" }, context, active)).rejects.toThrow();
+    f.transport.supportsGallery = () => false;
+    await expect(f.queue()).rejects.toThrow();
+    f.transport.supportsGallery = () => true;
+    const results = await Promise.allSettled([f.queue(), f.queue()]);
+    expect(results.map(({ status }) => status)).toEqual(["fulfilled", "rejected"]);
+    expect(await f.status()).toMatchObject({ state: "queued", command: { payload: selection } });
+    expect((await engine.readPageTree()).spaces[0]!.roots.map(({ page }) => page.id)).toEqual([pageId]);
+    expect(await engine.readPendingPageCommands()).toEqual([]);
+  });
+
+  it("retries the identical envelope through a backward clock correction", async () => {
+    const f = await ready();
+    f.advance(10 * 60_000);
+    const id = await f.queue();
+    f.outcomes(() => ({ id, outcome: "refused", reason: "clock_skew", message: "clock" }));
+    expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
+    f.advance(-10 * 60_000);
+    f.outcomes();
+    await f.engine.sync();
+    expect(f.submissions).toEqual([f.submissions[0], f.submissions[0]]);
+  });
+
+  it("never releases the intent on the strength of a stale clock refusal after an uncertain replay", async () => {
+    const f = await ready();
+    f.advance(86_400_000);
+    const id = await f.queue();
+    f.outcomes(() => ({ id, outcome: "refused", reason: "clock_skew", message: "clock" }));
+    await f.engine.sync();
+    f.advance(-86_400_000);
+    f.outcomes();
+    f.loseReply();
+    expect(await f.engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+    expect(f.writes.get(id)).toBe(1);
+    await f.engine.dismissGallery(id, active);
+    expect(await f.status()).toMatchObject({ state: "sent", command: { id } });
+    await expect(f.queue()).rejects.toThrow();
+    f.advance(60_000);
+    await f.engine.sync();
+    expect(await f.status()).toMatchObject({ state: "applied", command: { id } });
+    expect(new Set(f.submissions).size).toBe(1);
+    expect(f.writes.get(id)).toBe(1);
+  });
+
+  it("defers the gallery POST once per pass and keeps its dependents behind it", async () => {
+    const f = await ready();
+    const id = await f.queue();
+    const child = await f.engine.enqueue(create(randomUUID(), [id]));
+    const other = await f.engine.enqueue(create());
+    f.failCommand(([command]) => {
+      if (command?.type === "gallery.create") throw apiError(500, { error: "internal" });
+    });
+    expect(await f.engine.sync()).toEqual({ phase: "retry", reason: "receipt_deferred", retryAt: f.now() + 30_000 });
+    expect(f.submissions.map((body) => JSON.parse(body).map((cmd: MobileCommand) => cmd.id))).toEqual([[id], [other]]);
+    expect(f.writes.has(child)).toBe(false);
+    f.failCommand();
+    f.advance(30_000);
+    expect(await f.engine.sync()).toEqual({ phase: "idle" });
+    expect([...f.writes.keys()]).toEqual([other, id, child]);
+    expect(f.submissions[2]).toBe(f.submissions[0]);
+  });
+
+  it.each([
+    apiError(401, { error: "session_revoked" }),
+    apiError(429, {}, 90_000),
+    apiError(500, { error: "internal" }, 90_000),
+    apiError(500, {}),
+    apiError(503, { error: "internal" }),
+    new ConnectionError("offline"),
+    new ConnectionError("timeout"),
+  ])("stops independent dispatch on $code ($details.status) during gallery creation", async (failure) => {
+    const f = await ready();
+    await f.queue();
+    await f.engine.enqueue(create());
+    f.failCommand(() => {
+      throw failure;
+    });
+    const state = await f.engine.sync();
+    expect(state).toMatchObject({ reason: failure.code });
+    if (failure.details.retryAfterMs) expect(state).toMatchObject({ retryAt: f.now() + failure.details.retryAfterMs });
+    expect(f.submissions).toHaveLength(1);
+    expect(f.writes.size).toBe(0);
+  });
+
+  it.each(["preflight", "pull"] as const)("stops dispatch if the gallery %s fails globally", async (stage) => {
+    const f = await ready();
+    await f.queue();
+    await f.engine.enqueue(create());
+    const fail = async () => {
+      throw apiError(500, { error: "internal" });
+    };
+    if (stage === "preflight") f.transport.checkGalleryAccess = fail;
+    else
+      f.failCommand(() => {
+        f.changes(fail);
+        throw apiError(500, { error: "internal" });
+      });
+    expect(await f.engine.sync()).toMatchObject({ phase: "retry", reason: "server_error" });
+    expect(f.submissions).toHaveLength(stage === "preflight" ? 0 : 1);
+    expect(f.writes.size).toBe(0);
+  });
+
+  it.each(["session", "reset", "expired", "viewer", "guest", "downgrade", "corrupt"] as const)(
+    "holds an uncertain original after %s without rebinding or blocking other edits",
+    async (fault) => {
+      const f = await ready();
+      const id = await f.queue();
+      f.loseReply();
+      expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
+      f.advance(60_000);
+      const original = (await f.status())!.command;
+      if (fault === "session") f.setSession("session-b");
+      if (fault === "reset") f.restore();
+      if (fault === "expired") f.advance(31 * 86400_000);
+      if (fault === "viewer") f.changes(async () => f.reply([{ type: "upsert", entry: { ...space, role: "viewer" } }]));
+      if (fault === "guest") f.transport.checkGalleryAccess = async () => "no_permission";
+      if (fault === "downgrade") f.transport.supportsGallery = () => false;
+      if (fault === "corrupt")
+        await f.replica.write(function* (tx) {
+          yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET wire_command = json_set(wire_command, '$.payload.locale', 'fr')");
+        });
+      expect(await f.engine.sync()).toEqual({ phase: "idle" });
+      expect(await f.status()).toMatchObject({ state: "not_sent", command: original });
+      expect(f.submissions).toHaveLength(1);
+      expect(await f.engine.discardNotSent(id)).toBe(false);
+      await expect(f.engine.resubmitNotSent(id, { overwrite: true })).rejects.toThrow();
+      await expect(f.queue()).rejects.toThrow();
+      if (fault !== "viewer") {
+        await f.engine.enqueue(create());
+        await f.engine.sync();
+        expect(JSON.parse(f.submissions[1]!)).toMatchObject([{ type: "page.create" }]);
+      }
+      expect(await f.replica.read("SELECT generation, session FROM sync_outbox WHERE id = ?", [id])).toEqual([context]);
+    },
+  );
+
+  it.each(["validation", "id_reused", "definition_edited", "no_permission", "wrongRoot", "wrongCommand", "fields"] as const)(
+    "never adopts a matching catalog ID on %s and requires explicit reconciliation",
+    async (fault) => {
+      const f = await ready();
+      const id = await f.queue();
+      const root = { ...page, id: f.selection.id };
+      f.setFrames([page, root, { ...sidebar, hidden: [] }, space]);
+      f.changes(async () => f.reply([{ type: "upsert", entry: root }]));
+      f.outcomes((): MobileCommandOutcome => {
+        if (fault === "wrongRoot" || fault === "wrongCommand" || fault === "fields")
+          return {
+            id: fault === "wrongCommand" ? randomUUID() : id,
+            outcome: "applied",
+            target: { id: fault === "wrongRoot" ? pageId : root.id, revision, fields: fault === "fields" ? { title: { revision, value: "" } } : {} },
+          };
+        return { id, outcome: "refused", reason: fault, message: "refused" };
+      });
+      await f.engine.sync();
+      expect(await f.status()).toMatchObject({ state: "not_sent" });
+      expect((await f.status())?.openId).toBeUndefined();
+      expect(await f.replica.read("SELECT * FROM sync_command_proofs")).toEqual([]);
+      await expect(f.queue()).rejects.toThrow();
+      await f.engine.dismissGallery(id, active);
+      expect(await f.status()).toBeUndefined();
+      expect(f.submissions).toHaveLength(1);
+    },
+  );
+
+  it("requires the actual authorized root, and ignores another account with the same server and session", async () => {
+    const f = await ready();
+    await f.queue();
+    const other = await f.open({ ...testIdentity, accountId: "other" });
+    await other.engine.sync();
+    expect((await other.engine.readSidebarSnapshot()).gallery?.status).toBeUndefined();
+    expect(f.submissions).toHaveLength(0);
+    await f.engine.sync();
+    expect(await f.status()).toMatchObject({ state: "applied" });
+    expect((await f.status())?.openId).toBeUndefined();
+    const root = { ...page, id: f.selection.id };
+    f.setFrames([page, root, { ...sidebar, hidden: [] }, space]);
+    for (const workspace of ["wrong", workspaceId]) {
+      f.changes(async () => f.reply([{ type: "upsert", entry: { ...root, workspaceId: workspace } }]));
+      await f.engine.sync();
+      expect((await f.status())?.openId).toBe(workspace === workspaceId ? root.id : undefined);
+    }
   });
 });

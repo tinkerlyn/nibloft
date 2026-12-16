@@ -89,7 +89,6 @@ it("maps quotes, callouts, code, images, tables and toggles with their content",
   expect(find("code")).toEqual({ kind: "code", key: "b.10", language: "typescript", text: 'const greeting = "hello";\nconsole.log(greeting);', wrap: false });
   expect(find("image")).toMatchObject({
     attachmentId: ids.attachment,
-    uri: null,
     alt: "A mountain lake",
     caption: "The lake at dawn",
     width: 480,
@@ -170,17 +169,25 @@ it("reads columns, tabs, file quotes, equations, link cards and a table of conte
 });
 
 it("reads block colours, alignment and the image crop", () => {
-  const [paragraph, quote, image] = readBlocks({
-    type: "doc",
-    content: [
-      { type: "paragraph", attrs: { color: "blue", textAlign: "center" }, content: [{ type: "text", text: "x" }] },
-      { type: "blockquote", attrs: { color: "green-bg" }, content: [{ type: "paragraph" }] },
-      { type: "image", attrs: { src: "https://img.example/a.png", align: "center", crop: { x: 0.1, y: 0, w: 0.5, h: 1, r: 1.5 } } },
-    ],
-  });
+  const [paragraph, quote, image] = readBlocks(
+    {
+      type: "doc",
+      content: [
+        { type: "paragraph", attrs: { color: "blue", textAlign: "center" }, content: [{ type: "text", text: "x" }] },
+        { type: "blockquote", attrs: { color: "green-bg" }, content: [{ type: "paragraph" }] },
+        { type: "image", attrs: { src: "https://img.example/a.png", align: "center", crop: { x: 0.1, y: 0, w: 0.5, h: 1, r: 1.5 } } },
+      ],
+    },
+    "https://notes.example",
+  );
   expect(paragraph).toMatchObject({ prose: { color: "blue", align: "center" } });
   expect(quote).toMatchObject({ background: "green" });
-  expect(image).toMatchObject({ attachmentId: null, uri: "https://img.example/a.png", align: "center", crop: { x: 0.1, w: 0.5, r: 1.5 } });
+  expect(image).toMatchObject({
+    attachmentId: null,
+    preview: { url: "https://img.example/a.png", host: "img.example" },
+    align: "center",
+    crop: { x: 0.1, w: 0.5, r: 1.5 },
+  });
 });
 
 it("finds attachments and page links by their web addresses", () => {
@@ -200,4 +207,85 @@ it("numbers ordered lists like the web's list styles", () => {
   expect(listMarker("A", 2)).toBe("B.");
   expect(listMarker("i", 4)).toBe("iv.");
   expect(listMarker("I", 1994)).toBe("MCMXCIV.");
+});
+
+it("projects only this server's link-card banners from nested Yjs blocks, independently of icons and destinations", () => {
+  const issuer = "https://notes.example";
+  const cards = [
+    { href: "https://a.example", title: "A", description: "First", image: "/api/attachments/first?w=640", icon: "/api/attachments/icon" },
+    { href: "https://b.example", image: issuer + "/file/second#part" },
+    { href: "https://c.example", image: "/file/first" },
+    { href: "https://d.example", image: issuer + ".other.example/api/attachments/first" },
+    { href: "https://e.example", image: "https://notes.example@other.example/file/first" },
+    { href: "https://f.example", image: "file:///private/first" },
+    { href: "https://g.example", image: null, icon: "custom:icon" },
+    { href: "javascript:alert(1)", image: "/file/ignored" },
+  ];
+  const block = { type: "linkCards", attrs: { cards } };
+  const doc = { type: "doc", content: [{ type: "columns", content: [{ type: "column", content: [block] }] }] };
+  const restored = readReferenceDocument(documentBytes(doc));
+  const result = readBlocks(restored, issuer);
+  expect(result).toEqual(readBlocks(doc, issuer));
+  expect([...imageAttachments(result)]).toEqual(["first", "second"]);
+  expect([...imageAttachments(readBlocks(restored))]).toEqual(["first"]);
+  const [grid] = readBlocks({ type: "doc", content: [block] }, issuer);
+  if (grid?.kind !== "linkCards") throw new Error("Missing card grid");
+  expect(grid.cards.map((card) => card.attachmentId)).toEqual(["first", "second", "first", null, null, null, null]);
+  expect(grid.cards[0]).toMatchObject({ href: cards[0]!.href, title: "A", description: "First" });
+  expect(restored?.content?.[0]?.content?.[0]?.content?.[0]?.attrs?.cards).toEqual(cards);
+});
+
+it("keeps a pasted Open Graph banner separate from the destination, icon and downloaded files", () => {
+  const issuer = "https://notes.example";
+  const cards = [
+    { href: "https://article.example", image: "https://CDN.example:443/media/photo?width=640&sig=a%2Bb", icon: "https://icons.example/favicon" },
+    { href: "https://article.example", image: "/file/photo" },
+  ];
+  const [grid] = readBlocks(readReferenceDocument(documentBytes({ type: "doc", content: [{ type: "linkCards", attrs: { cards } }] })), issuer);
+  if (grid?.kind !== "linkCards") throw new Error("Missing card grid");
+  expect(grid.cards[0]).toMatchObject({
+    href: cards[0]!.href,
+    attachmentId: null,
+    preview: { host: "cdn.example", url: "https://cdn.example/media/photo?width=640&sig=a%2Bb" },
+  });
+  expect(grid.cards[1]?.preview).toBeUndefined();
+  expect([...imageAttachments([grid])]).toEqual(["photo"]);
+});
+
+it("retains the link alone for unsafe, malformed, truncated or non-external image addresses", () => {
+  const cards = [
+    "http://cdn.example/image",
+    "data:image/png;base64,abc",
+    "file:///private/image",
+    "//cdn.example/image",
+    "https:///cdn.example/image",
+    "https://user@cdn.example/img",
+    "https://name:password@cdn.example/img",
+    "https://cdn.example\\@bad.example/img",
+    "https://cdn.example/\nimage",
+    "https://cdn.example/%2fimage",
+    "https://cdn.example/a%ZZ",
+    "https://cdn.example/a#fragment",
+    "https://localhost/a",
+    "https://foo.local/a",
+    "https://router/a",
+    "https://127.1/a",
+    "https://[::1]/a",
+    "https://0x7f000001/a",
+    "https://10.1.1.2/a",
+    "https://[::ffff:192.168.10.1]/a",
+    "https://foo..example/a",
+    "https://cdn.example:8080/a",
+    "https://notes.example/private",
+    "https://elsewhere.example/api/attachments/photo",
+    "https://elsewhere.example/file/photo",
+    "https://cdn.example/" + "a".repeat(2200),
+  ].map((image) => ({ href: "https://article.example", image }));
+  const [grid] = readBlocks({ type: "doc", content: [{ type: "linkCards", attrs: { cards } }] }, "https://notes.example");
+  if (grid?.kind !== "linkCards") throw new Error("Missing card grid");
+  expect(grid.cards).toHaveLength(cards.length);
+  for (const card of grid.cards) {
+    expect(card.preview).toBeUndefined();
+    expect(card.attachmentId).toBeNull();
+  }
 });

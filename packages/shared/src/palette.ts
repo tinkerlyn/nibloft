@@ -29,6 +29,8 @@ export function appPalette(
     types: readonly TypedCreation[];
     role?: "admin" | "member" | "guest";
     hasSync: boolean;
+    /** Only clients with a gallery host opt in. */
+    gallery?: boolean;
     wide: () => boolean;
     tabs: () => boolean;
     locale: () => Locale;
@@ -68,6 +70,8 @@ export function appPalette(
       keywords: () => `${create} ${space} table`,
     });
   });
+  if (options.gallery && (role === "admin" || role === "member"))
+    actions.push({ id: "gallery", title: () => t("gallery.title"), keywords: () => `${create} ${t("gallery.keywords")}`, section: "create" });
   if (!guest)
     actions.push(
       { id: "capture", title: () => t("inbox.capture"), keywords: () => t("palette.kwCapture"), section: "create" },

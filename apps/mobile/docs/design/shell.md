@@ -122,37 +122,43 @@ Both registrations return a cleanup function for the feature to call on unmount.
 
 ## 4. Sidebar
 
-The iPad sidebar shows the same items as the web sidebar (apps/web/src/components/AppShell.tsx), in the same order,
-honouring the person's hidden items (`user.sidebarHidden`, My account › Sidebar) and the guest variant.
+The iPad sidebar honours the account's hidden items (`user.sidebarHidden`, My account › Sidebar) and the guest variant.
+Shortcut order can be customised per account on this iPad.
 
 ```
 ┌──────────────────────────────┐
-│ [logo] Instance name         │  1  only when Administration › Branding sets a name or logo
-│        Powered by Nibloft    │
-│ ( ⚠ Offline, 2 changes … )   │  2  sync status pill, only when something is unsent or failed
+│ ( ⚠ Offline, 2 changes … )   │  1  sync status pill, only when something is unsent or failed
 │    ⌂         ☑        🔔 3   │
-│   Home      Tasks  Reminders │  3  guests see Shared and Reminders
+│   Home      Tasks  Reminders │  2  guests see Shared and Reminders
 │    ▤         ⋰               │
 │  Library    Graph            │
 │    ⌕         ⇩        ⏱ •    │
-│  Search    Capture   Timer   │  4  guests see Search only
+│  Search    Capture   Timer   │  3  guests see Search only
 │ ───────── scrolls ────────── │
-│ ▾ ★ Favorites                │  5  only when there are favorites
+│ ▾ ★ Favorites                │  4  only when there are favorites
 │   📅 Exam plan — January     │
-│ ▾ 👤 Personal         ⋯   +  │  6  one section per space, in the person's order
+│ ▾ 👤 Personal             +  │  5  one section per space, in the person's order
 │   ▸ 📚 Courses               │
 │     ▾ 🧫 Cell Biology        │
 │         ▦ Lectures           │      databases are tree nodes; their rows are not listed
 │         ▢ Reading notes      │
-│ ▸ 👥 Biology BSc      ⋯   +  │
-│ ▾ ⇄ Shared                   │  7  only when pages are shared with the person
+│ ▸ 👥 Biology BSc          +  │
+│ ▾ ⇄ Shared                   │  6  only when pages are shared with the person
 │ ─────── pinned footer ────── │
 │ (AO) Amara Osei        ⌃⌄  🗑 │
+│      [logo] Nibloft          │  7  optional caption within the same account button
 └──────────────────────────────┘
 ```
 
 The toolbar has up to three tiles per row. Each tile is at least 48 pt tall, with an 18 pt symbol above a
 Dynamic Type caption. Only destinations stay selected. Hidden shortcuts leave no gaps or empty groups.
+My account › Sidebar uses the same native toolbar and layout rules. With destinations followed by tools, the
+two groups start on separate rows. Drag a tile onto another to take its position, including across groups.
+Mixed shortcuts flow in reading order. Narrow widths and larger text sizes reduce the number of columns.
+The Reorder menu and VoiceOver actions move a tile earlier or later. Tap a minus tile to hide it or a plus tile
+under Hidden shortcuts to restore it. Inbox appears once the account has an Inbox page. Timer appears only
+when enabled. Favorites, Shared and supported Trash retain their own switches below the grid.
+
 The Reminders badge counts due reminders and unread activity from the local inbox. It displays up to 99+
 and exposes the full count to VoiceOver. A running Timer shows a dot. Tap the tile for the sheet or hold
 for available controls. Shortcuts start at the window-control-aware safe area. There is no navigation bar or
@@ -162,23 +168,31 @@ The sidebar toggle is the first button in the page toolbar. It stays available i
 sidebar as an overlay. In compact windows, choosing a page pushes it over the sidebar root. The toggle returns
 to the sidebar. The leading-edge swipe and keyboard commands remain available.
 
-The profile button shows an avatar or initials and opens My account, Offline, Administration (admins only),
-New shared space (members only) and Sign out. The adjacent Trash shortcut respects server support, guest access
-and the person's sidebar preferences.
+On web and iPad, **My account › Appearance** shows the app name and logo by default. The caption fits inside the
+existing account button. On iPad at larger Dynamic Type sizes the mark sits beside the account name and the full
+app name remains in the menu and VoiceOver label. A custom instance keeps its “Powered by Nibloft” menu credit.
+The switch works offline, independently of shortcuts. Each browser stores it per user in local storage and each
+iPad stores it with the account’s collapsed spaces in UserDefaults. This allows different choices per device, so
+the setting does not sync. The iPad uses the bundled nib until the instance logo is available.
+
+The profile button shows an avatar or initials and opens My account, Offline, New shared space (members only)
+and Sign out. Legacy `newSpace` flags never hide the menu action. The adjacent Trash shortcut respects
+server support, guest access and the person's sidebar preferences.
 
 **Deviation** from mockup A. The sidebar lists all spaces as sections. Database rows appear inside the database.
 
 **Deviation** from the web. Offline covers downloads, storage and Wi-Fi preferences in place of desktop Sync.
-New shared space lives in the menu to keep the tree clear on smaller iPad windows.
+New shared space lives in the menu to keep the tree clear on smaller iPad windows. The iPad app omits
+instance administration.
 
 ### Row anatomy
 
 ```
-▾  👤  Personal space                       ⋯   +
+▾  👤  Personal space                           +
     ▾  📚  Courses
         ▸  🧫  Cell Biology                 ⋯   +
            📄  Reading notes
-▸  👥  Learning Hub                         ⋯   +
+▸  👥  Learning Hub                             +
 ```
 
 **Space headers** keep the exact case of the space name. Use a semibold 17 pt Dynamic Type headline
@@ -195,7 +209,7 @@ and individual page branches still restore with the window.
 | Disclosure | A 44 × 44 pt leading button in secondary label colour for sections and tertiary for pages. Leaves reserve the same space with no button. |
 | Icon | The space or page icon, or a 20 pt symbol for the space or page type. |
 | Title | Regular 15 pt Dynamic Type subheadline (`typography.treeTitle`), including when selected. Selection uses `fillSelected` and `radius.row`. Untitled pages use `labelTertiary`. |
-| Actions | After the unsent dot, show ⋯ then +, each 44 × 44 pt. Space actions stay visible. Pages reveal actions on selection, keyboard focus or pointer hover. Hide them while renaming. |
+| Actions | Space headers show only + when available. Pages reveal ⋯ and any + after the unsent dot on selection, keyboard focus or pointer hover. Each control is 44 × 44 pt. Hide them while renaming. |
 
 **Creation** uses one + with no adjacent arrow. If Document is the only type, tapping + creates it immediately.
 Otherwise a native menu lists only the types enabled by server discovery, in order of Document, File (PDF)…,
@@ -203,9 +217,11 @@ Notebook and Whiteboard. On writable pages it adds a subpage. On databases it ad
 row types. The mobile contract treats a database as a structure and has no create-database command. Hide +
 when no creation command or type is available, including on read-only spaces and leaf page types.
 
-**Options** opens a native menu. Spaces offer settings and supported imports. Pages keep navigation, favorites,
-copy link, duplicate, rename, move, import, trash and sharing as allowed by permissions and server support.
-Long press and swipe retain the full menu, including creation where available.
+**Context menus** open on a long press or secondary click anywhere on the row title or icon. Space names
+offer Space settings, creation and supported imports. Pages, subpages, databases and favorited database rows
+offer navigation, favorites, copy link, duplicate, rename, move, import, trash, sharing and creation as allowed by
+permissions and server support. The page ⋯ menu omits creation because + sits beside it. Inside a database,
+long-press a row title for that row’s menu. Swiping a tree row reveals no actions.
 
 **Interactions**
 
@@ -214,8 +230,6 @@ Long press and swipe retain the full menu, including creation where available.
 | Tap a row | Opens the page in the focused pane. In overlay mode the sidebar closes. |
 | Tap the disclosure | Expands or collapses without opening. |
 | Long press / secondary click | Show the full menu, including Open in New Tab and Open on the Side on readable pages. |
-| Swipe left (trailing) | More opens the same menu. |
-| Swipe right (leading) | Reserved for Favorite once the mobile command is available. |
 | Drag to the content area | Open on the highlighted half (section 9). Read-only items support this too. |
 | Drag within the tree | Drop before or after a row (`dropLine`), onto a page to nest (`dropInside`), or onto a space header to make it a root page. Cross-space moves ask for confirmation. VoiceOver offers move up and down on sibling rows. |
 | Rename | Inline text field in the row; Return saves, Esc cancels (web). |
@@ -258,7 +272,7 @@ automatically). Leading to trailing:
 | Page type | Groups (leading → trailing) | Move to More first → last as space runs out |
 | --- | --- | --- |
 | Document | [Comments² · Share] [Inspector ◨ · More ⋯] | Share, Comments |
-| Database | [Search · Filter · Sort] [**New** (prominent)] [Inspector · More] | Sort, Filter, Search |
+| Database | [Search · Filter · Sort] [+ New row] [Inspector · More] | Sort, Filter, Search |
 | File (PDF), not in focus | [Find] [Comments · Share] [Focus ⤢ · Inspector · More] | Share, Find, Comments |
 | Notebook, not in focus | [Comments · Share] [Focus · Inspector · More] | Share, Comments |
 | Whiteboard, not in focus | [Comments · Share] [Focus · Inspector · More] | Share, Comments |
@@ -277,9 +291,10 @@ automatically). Leading to trailing:
 
 ## 6. Inspector
 
-The inspector is the details panel of the page in the focused pane. Contents are tabs (a segmented control at the top,
-44 pt), then scrolling sections (`InspectorSection`, components.md). The close button ✕ sits at the trailing end of
-the tab row.
+The inspector is the details panel of the page in the focused pane. Its tabs occupy one horizontally scrolling
+row (44 pt minimum). Selecting or restoring a tab brings its full label into view. Share, when available, sits
+below the tabs and above the scrolling sections (`InspectorSection`, components.md). UIKit places the close button
+at the trailing end of the inspector navigation bar.
 
 | Page type | Tabs (first is the default the first time; later, the last used) |
 | --- | --- |
@@ -292,9 +307,11 @@ the tab row.
 - **Details** (every type): title and type line ("Notebook · 5 pages · in Lectures"); the row's properties for a
   database row (name, value; tap a value to edit it in place or in a popover, as the web's RowProperties); Backlinks
   (count, tap to list); Info (created, last edited by and when, location); page actions that have no other home on
-  touch (Lock, Full width for Documents, Keep Offline). Pages that aren't rows have no properties section.
-- **Comments:** open threads, newest activity first; a Resolved toggle; a reply field pinned at the bottom (44 pt,
-  `radius.capsule`). On a Document, tapping a thread scrolls the page to its passage and marks it
+  touch (Lock, Keep Offline). Pages that aren't rows have no properties section.
+- **Comments** shows open threads with the newest activity first. Start thread, the resolved filter and status
+  messages scroll with the list. The pinned reply field scrolls multiline drafts internally. Cancel and Send or Save
+  have 44 pt targets. When height is tight, the field keeps the full recipient label for VoiceOver and uses it as
+  the empty reply placeholder. On a Document, tapping a thread scrolls the page to its passage and marks it
   (`commentHighlightActive`); on a canvas, to its pin.
 - **Outline** (Document): headings, indented by level; tap jumps (web's table of contents).
 - **View** (database): layout (Table, Board, Gallery, List, Calendar, Timeline), visible properties, filter, sort,
@@ -317,7 +334,12 @@ the same place in every orientation. At accessibility text sizes the docked insp
 ## 7. Page frame
 
 Every page has the same frame (docs/PAGE_TYPES.md: ID, title, icon, access, lock, sharing, comments, trash); only the
-body differs by type. Where each frame element appears:
+body differs by type. On iPad every page fills the safe-area width of its own pane, including a database row opened
+as a page. Rotation, docking and Open Beside change the available width. There is no reading-column limit or outer
+side padding. Text, controls, cells, cards and the inspector keep their own insets. A document’s web width preference
+does not affect the iPad layout. Paper and PDFs keep their aspect ratio and zoom relative to fit width.
+
+Where each frame element appears:
 
 | Element | Document and database | File, Notebook, Whiteboard |
 | --- | --- | --- |
@@ -492,10 +514,10 @@ Regions: sidebar · toolbar (Document groups) · page (cover, icon, title, prope
 
 | Class | Sidebar | Page | Inspector |
 | --- | --- | --- | --- |
-| wide | docked | column max 768 with 48 margins, centred in the page area; full-width pages use 96 margins | docked when open |
+| wide | docked | full pane width | docked when open |
 | regular | docked; steps aside while the inspector is open | same | docked when open |
-| medium | overlay | column fills the width with 48 margins | overlay panel |
-| compact | stack root | 20 pt margins; cover 144 | sheet |
+| medium | overlay | full pane width | overlay panel |
+| compact | stack root | full pane width, cover 144 | sheet |
 
 - Body text `contentBody`, headings `heading1–3`, blocks as the native editor work items define (R06, E01–E06). Blocks
   the app can't edit yet show the **unsupported block** placeholder (section 11) and are preserved.
@@ -511,7 +533,7 @@ then the view · inspector (View · Details · Comments).
 
 | Class | Content |
 | --- | --- |
-| wide, regular | Table at full width up to 1152 (`databaseMaxWidth`), scrolling sideways when columns don't fit; the Name column stays pinned. |
+| wide, regular | The table fills the pane. When columns overflow, scroll sideways with the Name column pinned. |
 | medium | Same; the view tabs scroll sideways. |
 | compact | Table shows Name and the first two visible properties; the rest scroll sideways. View tabs become a menu button with the current view's name. Toolbar keeps Search and New; Filter and Sort go to More. |
 
@@ -550,7 +572,7 @@ scrubber (focus, bottom) · palette · inspector or page card (Details · Commen
 
 | Class | Sheets | Pages | Palette |
 | --- | --- | --- | --- |
-| wide, regular | one sheet fit to height in landscape; two side by side when the page area is wider than two sheets at 90 % height | scrubber (focus) | bottom centre |
+| wide, regular | one sheet fit to pane width | scrubber (focus) | bottom centre |
 | medium (portrait) | fit width | scrubber | bottom centre |
 | compact | fit width | scrubber collapses to "3 / 5" with ‹ › | bottom, minimised under 400 wide |
 
@@ -612,7 +634,7 @@ Portrait is not a separate layout; it is the size classes above. For full screen
 
 | Device | Size | Class | Shell |
 | --- | --- | --- | --- |
-| 11″ portrait | 820 × 1180 (Air), 834 × 1210 (Pro) | medium | Sidebar overlays (from ◧, ⌘\, edge swipe) and closes on choosing a page (mockup A7). Inspector overlays as a trailing panel. Document column fills the width with 48 margins. Open beside stacks vertically. |
+| 11″ portrait | 820 × 1180 (Air), 834 × 1210 (Pro) | medium | Sidebar overlays (from ◧, ⌘\, edge swipe) and closes on choosing a page (mockup A7). Inspector overlays as a trailing panel. The document fills the pane width. Open beside stacks vertically. |
 | 13″ portrait | 1024 × 1366, 1032 × 1376 | regular | Sidebar docked; the inspector docks while the sidebar steps aside. Open beside: stacked (area < 900 once the sidebar collapses). |
 
 In portrait on ink pages, the Notebook sheet fits the width and the palette sits at the bottom; the PDF fits width.
@@ -641,7 +663,6 @@ shared translations; where the web has a string, use it.
 | Access lost | Page | EmptyState "You no longer have access to this page"; the local copy is removed (owner's decision on revoked data) | Back |
 | Sync failed | Toolbar, sidebar | Red pill "n changes couldn't be saved" (web string); tap lists them | Retry, Dismiss |
 | Error loading | Page area | EmptyState with the error text and the page ID | Try again |
-| Update available (admin) | Sidebar Administration row | ⚠ glyph | — |
 
 ## 12. Appearance and accessibility
 
@@ -715,7 +736,7 @@ menu bar command (iPadOS 26 menu bar), so people find them with ⌘-hold or the 
 Only matters of taste; each has a default the work proceeds with.
 
 1. **Primary buttons: blue or black?** The web's primary button is black (white in dark mode); iPadOS prominent buttons
-   use the app tint. **Default: blue tint** (`colors.tint`) for prominent buttons (database New, sheet Create), as the
+   use the app tint. **Default: blue tint** (`colors.tint`) for prominent buttons such as sheet Create, as the
    mockups showed; `buttonNeutralFill` stays available if you prefer the web's black.
 2. **Type glyph colours in the sidebar.** The web draws File, Notebook and Whiteboard glyphs in grey; the mockups gave
    each type a colour (red, orange, teal). **Default: grey, as the web** (`pageTypeGlyph`, `labelTertiary`).

@@ -1,3 +1,5 @@
+import { externalCardImage } from "../../connection/urls";
+import { documentAttachmentId } from "../../downloads/attachment";
 import type { ProseMirrorNode } from "../../reuse/discovery";
 import { linkCards, safeHref } from "../../reuse/content";
 
@@ -54,6 +56,32 @@ export type TableCell = {
 export type ImageCrop = { x: number; y: number; w: number; h: number; r: number };
 export type FallbackKind = "database" | "linkedDatabase" | "calendar" | "synced" | "button" | "video" | "drawing" | "widget" | "file" | "plugin" | "unknown";
 
+export type CardPreview = { url: string; host: string };
+export type LinkCardsBlock = {
+  kind: "linkCards";
+  key: string;
+  cards: readonly { href: string; title: string; description: string; attachmentId: string | null; preview?: CardPreview }[];
+};
+
+function imageSource(src: string | null, issuer?: string) {
+  const attachmentId = documentAttachmentId(src, issuer) ?? null;
+  const preview = !attachmentId && externalCardImage(src, issuer);
+  return { attachmentId, ...(preview && { preview }) };
+}
+
+/** A card's optional banner is separate from its icon. Never contact preview or favicon hosts on page open. */
+export function readLinkCards(value: unknown, key: string, issuer?: string): LinkCardsBlock {
+  return {
+    kind: "linkCards",
+    key,
+    cards: linkCards(value).flatMap(({ href: raw, title, description, image }) => {
+      const href = safeHref(raw);
+      if (!href) return [];
+      return [{ href, title, description, ...imageSource(image, issuer) }];
+    }),
+  };
+}
+
 export type ReadBlock =
   | { kind: "paragraph"; key: string; prose: Prose }
   | { kind: "heading"; key: string; level: 1 | 2 | 3; prose: Prose }
@@ -66,7 +94,7 @@ export type ReadBlock =
       kind: "image";
       key: string;
       attachmentId: string | null;
-      uri: string | null;
+      preview?: CardPreview;
       alt: string;
       caption: string;
       width: number | null;
@@ -80,7 +108,7 @@ export type ReadBlock =
   | { kind: "fileQuote"; key: string; quote: string; page: number; color: string }
   | { kind: "math"; key: string; latex: string }
   | { kind: "contents"; key: string; headings: readonly { key: string; level: 1 | 2 | 3; text: string }[] }
-  | { kind: "linkCards"; key: string; cards: readonly { href: string; title: string; description: string }[] }
+  | LinkCardsBlock
   | { kind: "fallback"; key: string; type: FallbackKind; name: string; title: string; pageId: string | null; href: string | null };
 
 export type NumberingType = "1" | "a" | "A" | "i" | "I";
@@ -394,7 +422,7 @@ function fallback(node: ProseMirrorNode, key: string): ReadBlock {
   return { kind: "fallback", key, type, name: node.type, title: type === "widget" ? string(attrs.label) || string(attrs.name) : "", pageId: null, href: null };
 }
 
-type Context = { headings: { key: string; level: 1 | 2 | 3; text: string }[]; contents: boolean };
+type Context = { issuer?: string; headings: { key: string; level: 1 | 2 | 3; text: string }[]; contents: boolean };
 
 function keyOf(node: ProseMirrorNode, path: string) {
   const id = node.attrs?.blockId ?? node.attrs?.id;
@@ -454,13 +482,11 @@ function block(node: ProseMirrorNode, path: string, context: Context): ReadBlock
       return { kind: "divider", key };
     case "image": {
       const src = string(attrs.src).trim();
-      const attachmentId = attachmentIdOf(src);
       const width = typeof attrs.width === "number" && Number.isFinite(attrs.width) && attrs.width >= 48 ? Math.round(attrs.width) : null;
       return {
         kind: "image",
         key,
-        attachmentId,
-        uri: !attachmentId && /^https:\/\//i.test(src) ? src : null,
+        ...imageSource(src, context.issuer),
         alt: string(attrs.alt),
         caption: string(attrs.caption),
         width,
@@ -543,22 +569,15 @@ function block(node: ProseMirrorNode, path: string, context: Context): ReadBlock
       context.contents = true;
       return { kind: "contents", key, headings: [] };
     case "linkCards":
-      return {
-        kind: "linkCards",
-        key,
-        cards: linkCards(attrs.cards).flatMap((card) => {
-          const href = safeHref(card.href);
-          return href ? [{ href, title: card.title ?? "", description: card.description ?? "" }] : [];
-        }),
-      };
+      return readLinkCards(attrs.cards, key, context.issuer);
     default:
       return fallback(node, key);
   }
 }
 
 /** The blocks of a Document, from its TipTap JSON (`{ type: "doc", content }`). */
-export function readBlocks(doc: ProseMirrorNode | undefined): ReadBlock[] {
-  const context: Context = { headings: [], contents: false };
+export function readBlocks(doc: ProseMirrorNode | undefined, issuer?: string): ReadBlock[] {
+  const context: Context = { issuer, headings: [], contents: false };
   const blocks = children(doc?.content, "b", context);
   // A table of contents lists every heading of the page, before and after it.
   const fill = (list: ReadBlock[]): ReadBlock[] =>
@@ -585,6 +604,9 @@ export function readBlocks(doc: ProseMirrorNode | undefined): ReadBlock[] {
 export function imageAttachments(blocks: readonly ReadBlock[], found = new Set<string>()): Set<string> {
   for (const item of blocks) {
     switch (item.kind) {
+      case "linkCards":
+        for (const card of item.cards) if (card.attachmentId) found.add(card.attachmentId);
+        break;
       case "image":
         if (item.attachmentId) found.add(item.attachmentId);
         break;

@@ -1,38 +1,43 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { AccountIdentity } from "../connection/types";
 import { useDatabase } from "../database/useDatabase";
 import type { DatabaseSelection, ViewWindow } from "../database/model";
-import { useDownloadQueue, usePageReadiness } from "../downloads/context";
+import { useDownloadQueue } from "../downloads/context";
+import { usePageReader } from "../downloads/ReaderActions";
 import { readReferenceDocument } from "../library/document";
-import type { ProseMirrorNode } from "../reuse/discovery";
+import { DEFAULT_HOME_BLOCKS, homeBlocks, type HomeBlock } from "./model";
 import type { SyncEngine } from "../sync";
 import type { TasksSnapshot } from "../tasks/model";
 
-/** The Home page's downloaded body, read again whenever its download changes; undefined until it is on the device. */
-export function useHomeDocument(pageId: string | undefined) {
-  const queue = useDownloadQueue();
-  const readiness = usePageReadiness(pageId ?? "");
-  const [loaded, setLoaded] = useState<{ pageId: string; doc: ProseMirrorNode | undefined }>();
-  useEffect(() => {
-    // Opening Home counts as opening its page, so automatic downloads keep its body on the device.
-    if (pageId) void queue?.recordOpen(pageId).catch(() => undefined);
-  }, [queue, pageId]);
+/** Read Home and its link-card images from the same account and page. */
+export function useHomeDocument(pageId: string | undefined, issuer?: string) {
+  const reader = usePageReader(pageId);
+  const { queue, readiness } = reader;
+  const [loaded, setLoaded] = useState<{ queue: typeof queue; pageId: string; issuer?: string; version: string; blocks: readonly HomeBlock[] }>();
   useEffect(() => {
     if (!queue || !pageId) return;
     let current = true;
     void queue
       .readDocument(pageId)
       .then((snapshot) => {
-        if (current) setLoaded({ pageId, doc: snapshot ? readReferenceDocument(snapshot.body) : undefined });
+        if (!current) return;
+        if (!snapshot) return setLoaded(undefined);
+        setLoaded((previous) =>
+          previous?.queue === queue && previous.pageId === pageId && previous.issuer === issuer && previous.version === snapshot.version
+            ? previous
+            : { queue, pageId, issuer, version: snapshot.version, blocks: homeBlocks(readReferenceDocument(snapshot.body), issuer) },
+        );
       })
       .catch(() => {
-        if (current) setLoaded({ pageId, doc: undefined });
+        if (current) setLoaded(undefined);
       });
     return () => {
       current = false;
     };
-  }, [queue, pageId, readiness]);
-  return loaded && loaded.pageId === pageId ? loaded.doc : undefined;
+  }, [queue, pageId, readiness, issuer]);
+  const document = loaded && loaded.queue === queue && loaded.pageId === pageId && loaded.issuer === issuer ? loaded : undefined;
+  const blocks = document?.blocks ?? DEFAULT_HOME_BLOCKS;
+  return { reader, blocks, version: document?.version };
 }
 
 /** Open to-dos from the device's task list, refreshed as it changes. */
@@ -66,39 +71,53 @@ export function useHomeTasks(engine: SyncEngine | undefined, available: boolean)
   return { snapshot: snapshot?.engine === engine ? snapshot?.value : undefined, failed };
 }
 
-/** The first rows of one database view from the device's database replica, refreshed from the server when online. */
-export function useDatabaseWindow(identity: AccountIdentity, databaseId: string, viewId: string | null, online: boolean, limit: number) {
+const emptySubscribe = () => () => {};
+
+/** The first rows of one database view from the local replica. The widget owns its Load button. */
+export function useDatabaseWindow(identity: AccountIdentity, databaseId: string, viewId: string | null, limit: number) {
   const selection = useMemo<DatabaseSelection>(() => ({ databaseId }), [databaseId]);
-  const { model, failed, refreshing } = useDatabase(identity, selection, online);
-  const [state, setState] = useState<{ key: string; window: ViewWindow | undefined; failed: boolean }>();
-  const key = `${databaseId}:${viewId ?? ""}:${limit}`;
+  const { model, failed } = useDatabase(identity, selection);
+  const queue = useDownloadQueue();
+  const title = useSyncExternalStore(queue?.subscribe ?? emptySubscribe, () => {
+    const page = queue?.getSnapshot().catalog.get(databaseId);
+    return page?.kind === "database" ? page.title : undefined;
+  });
+  const [state, setState] = useState<{ key: object; window: ViewWindow | undefined; failed: boolean }>();
+  const key = useMemo(() => ({ model, selection, viewId, limit }), [model, selection, viewId, limit]);
   useEffect(() => {
     if (!model) return;
     const view = model.openView(selection, { viewId: viewId ?? undefined, fallbackToFirst: true });
     let current = true;
-    const read = () =>
+    let revision = 0;
+    const read = () => {
+      const reading = ++revision;
       void view.read(0, limit).then(
         (window) => {
-          if (current) setState({ key, window, failed: false });
+          if (current && revision === reading) setState({ key, window, failed: false });
         },
         () => {
-          if (current) setState({ key, window: undefined, failed: true });
+          if (current && revision === reading) setState({ key, window: undefined, failed: true });
         },
       );
-    const unsubscribe = view.subscribe(read);
+    };
+    const unsubscribe = view.subscribe((change) => {
+      if (change.unavailable) setState(undefined);
+      read();
+    });
     read();
     return () => {
       current = false;
       unsubscribe();
       view.close();
     };
-  }, [model, selection, viewId, limit, key, refreshing]);
+  }, [model, selection, viewId, limit, key]);
   const shown = state?.key === key ? state : undefined;
   return {
     model,
     selection,
+    title,
     window: shown?.window,
-    loading: !shown || refreshing,
+    loading: !shown && !failed,
     failed: failed || !!shown?.failed,
   };
 }

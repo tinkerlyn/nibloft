@@ -2,7 +2,8 @@ import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type Com
 import { AccessibilityInfo, Alert, Animated, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { formatCalc } from "../../reuse/database";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
-import { NativeMenuButton, NativePopoverAnchor } from "../../../modules/popover";
+import { PageMenu } from "../../design/PageAction";
+import { NativePopoverAnchor } from "../../../modules/popover";
 import { NativeShellSymbol } from "../../../modules/shell";
 import { colors, hitTarget, optionChip, radius, space, typography } from "../../design/tokens";
 import { Cell, CellEditor, type CellEditorHandle } from "../cells";
@@ -13,7 +14,7 @@ import { ratingEdits } from "../../plugins/rating/save";
 import { usePluginCatalog } from "../../plugins/usePluginCatalog";
 import type { ViewInfo } from "../model";
 import { rowMenu, type RowActions } from "../rowActions";
-import { tableColumns } from "./columns";
+import { minimumTitleWidth, tableColumns } from "./columns";
 import { DatabaseKeys, type GridKeysHandle } from "./DatabaseKeys";
 import { nextCell, type GridKey, type GridPosition } from "./keyboard";
 import { RecyclingRows } from "./RecyclingRows";
@@ -287,7 +288,7 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
         />
       );
       return (
-        <View style={[styles.rowContent, column.pinned && { paddingLeft: Math.min(row.depth, 3) * space[2] }]}>
+        <View style={[styles.rowContent, column.pinned && { paddingLeft: Math.min(row.depth * space[2], space[6], column.width - minimumTitleWidth) }]}>
           {column.pinned && row.childCount > 0 && (
             <Pressable
               accessibilityRole="button"
@@ -328,13 +329,12 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
           )}
           {/* DB-8: the long-press menu also works. Pointer hover events are off in React Native on iOS, so the button always shows. */}
           {column.pinned && !isEditing && (
-            <NativeMenuButton
-              menu={menu.menu}
+            <PageMenu
+              scheme={scheme}
+              label={t("mobileDatabase.rowActions") + ", " + (row.row.title || t("common.untitled"))}
               symbol="ellipsis"
-              label={t("mobileDatabase.rowActions")}
-              color={colors.labelSecondary[scheme]}
-              onMenuAction={({ nativeEvent }) => menu.run(nativeEvent.id)}
-              style={styles.more}
+              menu={menu.menu}
+              onPick={menu.run}
             />
           )}
         </View>
@@ -529,9 +529,8 @@ const styles = StyleSheet.create({
   },
   header: { paddingHorizontal: space[2], fontSize: typography.contentBody.size, fontWeight: "600" },
   rowContent: { flex: 1, flexDirection: "row", alignItems: "stretch" },
-  disclosure: { width: 28, alignItems: "center", justifyContent: "center" },
+  disclosure: { width: hitTarget.min, alignItems: "center", justifyContent: "center" },
   anchor: { flex: 1, flexDirection: "row", alignItems: "stretch", minWidth: 0 },
-  more: { width: 32 },
   group: { flexDirection: "row", alignItems: "stretch", borderBottomWidth: StyleSheet.hairlineWidth },
   groupButton: { flex: 1, flexDirection: "row", alignItems: "center", gap: space[2], paddingHorizontal: space[2] },
   chevron: { width: 14, height: 14 },

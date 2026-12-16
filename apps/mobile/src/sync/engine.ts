@@ -1,9 +1,13 @@
+import { galleryDestination, type GallerySelection } from "../gallery/creation";
+import { localDay } from "../reuse/database";
+import { needsInkSnapshot } from "../ink/sync/cache";
 import { FilePageQueue } from "../file/queue";
 import { assertCoverImage, canRetryCoverPreparation, coverFailure, coverRetryDelay, coverRoom, deferCover, keepCoverDraft, latestCover, nextCoverRetry, uploadCoverDraft, type CoverPreparation, type StagedCover } from "../page-actions/covers";
 import { coverAssetLimit, type CoverImage } from "../connection/assets";
 import type { SearchFilters } from "../reuse/search";
 import { SavedSearches } from "../library/savedSearches";
 import { LibraryLinkSync } from "../library/links";
+import type { BeforeSend } from "../database/model/types";
 import type { PropertyRevisionReader } from "../database/schema/projection";
 import { TIMER_COMMENT_LIMIT, timerLogLongEnough, trackerFieldsReady, trackerFieldsSchema, validateTimerReview } from "../reuse/timer";
 import type { TimerLogReview } from "../plugins/timer/tracking/model";
@@ -33,12 +37,21 @@ import { isInboxCommand } from "../reminders/model";
 import { queueInboxAction, readDownloadedReminders, readReminderInbox } from "../reminders/replica";
 import { isCommentWrite, isPersonalCommand } from "./personal/commands";
 import { queueDiscussionIn, type DiscussionAction, type DiscussionAuthor } from "./personal/journal";
+import { pageDispatch, type PageCheck } from "./personal/foreground";
 import { PersonalReplica } from "./personal/replica";
 import { isTimerCommand, parseTimerCommand, type PlannedTimerDraft } from "../plugins/timer/core/wire";
 import { SharingCache } from "../sharing/cache";
 import { SpaceAdminStore } from "../spaces/store";
-import { MOBILE_COMMAND_BATCH_MAX, MOBILE_COMMAND_RETENTION_MS, type MobileCatalogEntry, type MobileCatalogWatermark } from "../reuse/contracts";
-import { ConnectionError } from "../connection/errors";
+import {
+  GALLERY_BLUEPRINT_VERSION,
+  MOBILE_COMMAND_BATCH_MAX,
+  MOBILE_COMMAND_RETENTION_MS,
+  mobileGalleryCommandSchema,
+  type MobileCatalogEntry,
+  type MobileCatalogWatermark,
+  type MobileGalleryCommand,
+} from "../reuse/contracts";
+import { canRetry, ConnectionError } from "../connection/errors";
 import { compareEdit, equalValue, fieldValues, matchesIntent } from "./editValues";
 import type { Replica, Task, WriteTransaction } from "../storage";
 import {
@@ -51,6 +64,7 @@ import {
   readFrames,
   removeConfirmedSpace,
   replaceCatalog,
+  withCatalogRead,
 } from "./catalog";
 import {
   acknowledge,
@@ -61,6 +75,7 @@ import {
   cancelPermanentDelete,
   type CancelPermanentDelete,
   newCommandId,
+  needsExactCellDependencies,
   notSent,
   notSentFilter,
   recoveryLocked,
@@ -71,6 +86,8 @@ import {
   ResetRequired,
   restoreRejectedDispatch,
   rowAccessProbe,
+  hasEarlierBacklink,
+  supersedeHeldCells,
   targetId,
   type Entry,
   uuid7,
@@ -169,6 +186,7 @@ export class SyncEngine {
         () => !this.frozen && !replica.restoredFromBackup,
         this.now,
         this.claimTimerLog,
+        services.discussionNetwork,
       );
   }
 
@@ -268,7 +286,7 @@ export class SyncEngine {
   readSidebarSnapshot = () => readSidebarSnapshot(this.replica, this.frozen);
   readPageTree = async () => (await this.readSidebarSnapshot()).tree;
   /** Read the page and its scoped journal from the same SQLite snapshot. */
-  readDiscussion = (id: string) => readDiscussion(this.replica, id, () => !this.frozen);
+  readDiscussion = (id: string, panel = false) => readDiscussion(this.replica, id, () => !this.frozen, panel);
   supportsTasks = () => this.services.transport.personal?.support().tasks === true;
 
   readTasks = () => readTasks(this.replica, this.personalDataAvailable);
@@ -292,7 +310,14 @@ export class SyncEngine {
 
   subscribeTasks = (listener: () => void) => this.subscribePersonalProjection(listener);
 
-  subscribeDiscussion = (listener: () => void) => this.subscribePersonalProjection(listener);
+  subscribeDiscussion = (listener: () => void, pageId?: string) => {
+    const stop = this.subscribePersonalProjection(listener);
+    const close = pageId && this.personal?.openPanel(pageId, listener);
+    return () => {
+      stop();
+      if (close) close();
+    };
+  };
   subscribeReminders = (listener: () => void) => this.subscribePersonalProjection(listener, true);
 
   private subscribePersonalProjection(listener: () => void, includeDownloads = false) {
@@ -401,16 +426,21 @@ export class SyncEngine {
       if (changes.some(({ table }) => table === "sync_outbox" || table === "capture_queue" || table === "sync_recovery")) listener();
     });
 
-  discardNotSent = (id: string) =>
+  discardNotSent = (id: string) => this.removeHeldEdit(id);
+
+  private removeHeldEdit = (id: string, beforeDiscard?: (tx: WriteTransaction) => Task<void>) =>
     this.frozen
       ? Promise.resolve(false)
-      : this.replica.write(function* (tx) {
-          if (yield* recoveryLocked(tx)) return false;
-          return yield* discardNotSent(tx, id);
-        }).then(async (discarded) => {
-          if (discarded) await finishFilePurges(this.replica).catch(() => undefined);
-          return discarded;
-        });
+      : this.replica
+          .write(function* (tx) {
+            if (yield* recoveryLocked(tx)) return false;
+            if (beforeDiscard) yield* beforeDiscard(tx);
+            return yield* discardNotSent(tx, id);
+          })
+          .then(async (discarded) => {
+            if (discarded) await finishFilePurges(this.replica).catch(() => undefined);
+            return discarded;
+          });
 
   /** Return null when the live values already satisfy the held intent. */
   async resubmitNotSent(
@@ -434,12 +464,24 @@ export class SyncEngine {
     } = {},
   ): Promise<string | null> {
     if (this.frozen) throw new Error("Finish account recovery before editing.");
-    const { entry, frames } = await this.replica.readSnapshot(function* (tx) {
+    const { entries, frames } = await this.replica.readSnapshot(function* (tx) {
       if (yield* recoveryLocked(tx)) throw new Error("Finish account recovery before editing.");
-      return { entry: (yield* readOutbox(tx, true)).find((candidate) => candidate.id === id && candidate.state === "not_sent"), frames: yield* readFrames(tx) };
+      return { entries: yield* readOutbox(tx, true), frames: yield* readFrames(tx) };
     });
+    const entry = entries.find((candidate) => candidate.id === id && candidate.state === "not_sent");
     if (!entry) throw new Error("The edit is no longer available for review.");
     const { command } = entry;
+    // The native Retry action calls send next. Let the planner recover the
+    // original receipt instead of replacing an edit that may already exist.
+    if (command.type === "row.setCells" && entry.reason === "exact_cell_bases_unavailable") {
+      const { transport } = this.services;
+      await transport.revalidateCellSupport?.();
+      if (!transport.supportsExactCellBases?.() || (needsExactCellDependencies(entry) && !transport.supportsExactCellDependencies?.())) {
+        throw new ConnectionError("update_server");
+      }
+      return id;
+    }
+    if (command.type === "gallery.create") throw new ConnectionError("cancelled");
     if (command.type === "page.setCover" && canRetryCoverPreparation(entry.reason, entry.effect.coverDraft?.kind)) return this.retryCoverPreparation(entry);
     if (command.type === "timer.log") return this.reviewTimerLog(id);
     if (command.type === "task.check") {
@@ -499,6 +541,7 @@ export class SyncEngine {
     }
     if (isViewCommand(command) || isSidebarCommand(command) || isPageActionCommand(command)) throw new Error("Review the current page before performing the action again.");
     const edited = Object.keys(compareEdit(command, entry.base_values, {}));
+    if (expectedCells && edited.length !== Object.keys(expectedCells).length) throw new Error("The edit changed. Review it before replacing it.");
     const fields = edited.length ? edited : Object.keys(command.base);
     let observation: RevisionObservation | undefined;
     let discussionContext: CommandContext | undefined;
@@ -548,8 +591,9 @@ export class SyncEngine {
     }
     const values = fieldValues(observation?.target);
     const comparison = compareEdit(command, entry.base_values, values);
-    if (matchesIntent(comparison, frames)) {
-      if (!(await this.discardNotSent(id))) throw new Error("The edit is no longer available for review.");
+    const replaceCells = command.type === "row.setCells" ? (tx: WriteTransaction) => supersedeHeldCells(tx, entry) : undefined;
+    if (matchesIntent(comparison, frames) && !(observation && hasEarlierBacklink(entries, entry, observation.target))) {
+      if (!(await this.removeHeldEdit(id, replaceCells))) throw new Error("The edit is no longer available for review.");
       return null;
     }
     if (expectedCells && edited.some((field) => !expectedCells[field] || expectedCells[field] !== observation?.target.fields[field]?.revision)) {
@@ -578,7 +622,8 @@ export class SyncEngine {
     }
     const { id: _oldId, ...draft } = command;
     const effect = entry.effect.personal ? { ...entry.effect, personal: { ...entry.effect.personal, replyId: undefined, awaitBody: undefined } } : entry.effect;
-    return enqueue(this.replica, this.services, { ...draft, base, dependsOn: [] }, effect, observation ?? discussionContext, id);
+    if (replaceCells) effect.rowEditSequence ??= entry.sequence;
+    return enqueue(this.replica, this.services, { ...draft, base, dependsOn: [] }, effect, observation ?? discussionContext, id, undefined, replaceCells);
   }
 
   enqueue(
@@ -590,6 +635,7 @@ export class SyncEngine {
     supersedes?: string,
   ) {
     if (this.frozen) return Promise.reject(new Error("Finish account recovery before editing."));
+    if (command.type === "gallery.create") return Promise.reject(new ConnectionError("cancelled"));
     if (isViewCommand(command)) return Promise.reject(new Error("Review view changes in the database model."));
     if (isSidebarCommand(command) && !this.services.transport.supportsSidebarCommands?.()) {
       return Promise.reject(new Error("Page commands are unavailable on this server."));
@@ -601,6 +647,81 @@ export class SyncEngine {
       return Promise.reject(new Error("Property commands are unavailable on this server."));
     }
     return enqueue(this.replica, this.services, command, effect, context, supersedes, project, guard);
+  }
+
+  queueGallery(selection: GallerySelection, context: CommandContext, active: () => boolean) {
+    const allowed = () => this.personalDataAvailable() && active() && this.services.transport.supportsGallery?.() === true;
+    const { session, generation } = context;
+    const input = { ...selection };
+    const { now, services } = this;
+    return this.replica.write(function* (tx) {
+      if (!allowed()) throw new ConnectionError("cancelled");
+      const queuedAt = now();
+      const payload = mobileGalleryCommandSchema.shape.payload.parse({
+        ...input,
+        anchorDate: localDay(new Date(queuedAt)),
+        blueprintVersion: GALLERY_BLUEPRINT_VERSION,
+      });
+      const clock = { randomBytes: services.randomBytes, now: () => queuedAt };
+      const id = yield* enqueueIn(tx, clock, { type: "gallery.create", payload, base: {}, dependsOn: [] }, {}, { session, generation });
+      // A stale sheet or an account switch during the SQLite steps rolls back the insert.
+      if (!allowed()) throw new ConnectionError("cancelled");
+      return id;
+    });
+  }
+
+  async dismissGallery(id: string, active: () => boolean) {
+    // Reconcile even an ambiguous attempt before unlocking a fresh selection.
+    if (!active()) throw new ConnectionError("cancelled");
+    const context = await this.refreshSpaceCatalog(true);
+    const available = () => active() && this.personalDataAvailable();
+    await this.replica.write(function* (tx) {
+      const current = yield* readCatalogState(tx);
+      if (
+        !current ||
+        current.reset ||
+        current.session !== context.session ||
+        current.watermark.incarnation !== context.generation ||
+        (yield* recoveryLocked(tx)) ||
+        !available()
+      )
+        throw new ConnectionError("cancelled");
+      yield* tx.run(
+        { table: "sync_outbox" },
+        "DELETE FROM sync_outbox WHERE id = ? AND state IN ('not_sent','applied') AND json_extract(command, '$.type') = 'gallery.create'",
+        [id],
+      );
+    });
+  }
+
+  private async sendGallery(command: MobileGalleryCommand, { session, generation }: CommandContext) {
+    const { transport } = this.services;
+    const denied = transport.checkGalleryAccess ? await transport.checkGalleryAccess(session) : "gallery_unavailable";
+    if (denied) throw new ConnectionError("forbidden", { serverCode: denied });
+    const beforeSend = async () => {
+      const catalog = await this.readSpaceCatalog();
+      if (this.frozen || !catalog || catalog.reset || catalog.session !== session || catalog.generation !== generation) throw new ConnectionError("cancelled");
+      if (!transport.supportsGallery?.()) throw new ConnectionError("forbidden", { serverCode: "gallery_unavailable" });
+      if (!catalog.spaces.some((space) => space.id === command.payload.workspaceId && galleryDestination(space)))
+        throw new ConnectionError("forbidden", { serverCode: "no_permission" });
+      if (commandTime(command.id) <= this.now() - MOBILE_COMMAND_RETENTION_MS) throw new ConnectionError("forbidden", { serverCode: "expired" });
+    };
+    await beforeSend();
+    try {
+      return await transport.commands({ incarnation: generation, commands: [command] }, session, { beforeSend });
+    } catch (error) {
+      // A late SQLite rollback returns the application's internal error. Keep
+      // the sent envelope uncertain and isolate only this POST, never preflight.
+      if (
+        error instanceof ConnectionError &&
+        error.code === "server_error" &&
+        error.details.status === 500 &&
+        error.details.serverCode === "internal" &&
+        error.details.retryAfterMs === undefined
+      )
+        return "defer_gallery" as const;
+      throw error;
+    }
   }
 
   async stageCoverImage(pageId: string, pick: (path: string, limit: number) => Promise<CoverImage | null>): Promise<StagedCover | undefined> {
@@ -965,12 +1086,15 @@ export class SyncEngine {
     const frozen = () => this.frozen;
     return replica.write(function* (tx) {
       if (frozen() || replica.restoredFromBackup) throw new Error("Refresh the account before editing.");
+      const relatedRowTargets = { ...effect.relatedRowTargets };
       const relatedRowCreates: string[] = [];
       for (const { draft, context, guard } of rows) {
-        relatedRowCreates.push(yield* enqueueIn(tx, services, draft, {}, context, undefined, guard));
+        const id = yield* enqueueIn(tx, services, draft, {}, context, undefined, guard);
+        relatedRowCreates.push(id);
+        relatedRowTargets[id] = draft.payload.id;
       }
       const dependsOn = [...link.draft.dependsOn, ...relatedRowCreates];
-      return yield* enqueueIn(tx, services, { ...link.draft, dependsOn }, { ...effect, relatedRowCreates }, link.context, undefined, link.guard);
+      return yield* enqueueIn(tx, services, { ...link.draft, dependsOn }, { ...effect, relatedRowCreates, relatedRowTargets }, link.context, undefined, link.guard);
     });
   }
 
@@ -998,13 +1122,16 @@ export class SyncEngine {
     return this.services.transport.supportsPropertyCommands?.() === true;
   }
 
-  async propertyRevisionReader(): Promise<PropertyRevisionReader> {
+  async propertyRevisionReader(beforeSend?: BeforeSend, expectedSession?: string, signal?: AbortSignal): Promise<PropertyRevisionReader> {
     const { transport } = this.services;
     if (this.frozen || !this.supportsPropertyCommands() || !transport.propertyRevision) throw new Error("Property revisions are unavailable.");
-    const session = await transport.session();
+    if (beforeSend) await beforeSend();
+    const session = await transport.session({ beforeSend, signal });
+    if (expectedSession && session !== expectedSession) throw new ConnectionError("cancelled");
     return async (databaseId, id, signal) => {
+      if (beforeSend) await beforeSend();
       if (this.frozen) throw new ConnectionError("cancelled");
-      const target = await transport.propertyRevision!(databaseId, id, session, signal);
+      const target = await transport.propertyRevision!(databaseId, id, session, signal, beforeSend);
       return { session, generation: target.incarnation, target };
     };
   }
@@ -1116,22 +1243,23 @@ export class SyncEngine {
     return upload ? Promise.all([pass, upload]).then(([result]) => result) : pass;
   }
 
-  /** Opening the comments inspector refreshes its page without polling other streams. */
-  async refreshDiscussion(id: string): Promise<void> {
+  /** A deliberate request or a live pin refreshes just this discussion. */
+  async refreshDiscussion(id: string, check?: PageCheck): Promise<void> {
     if (!this.personal) return;
     while (this.running || this.checkingDiscussion || this.checkingSpaces || this.removingSpace) {
       await this.drain()?.catch(() => undefined);
     }
-    if (this.frozen || this.replica.restoredFromBackup) return;
+    if (this.frozen || this.replica.restoredFromBackup || check?.signal?.aborted) return;
     this.checkingDiscussion = (async () => {
       const catalog = await this.replica.readSnapshot(function* (tx) {
+        if (check) yield* check(tx);
         if (!(yield* recoveryLocked(tx))) return yield* readCatalogState(tx);
       });
       if (!catalog || catalog.reset || this.frozen) return;
-      const session = await this.services.transport.session();
-      if (catalog.session !== session || this.frozen) return;
+      const session = await this.services.transport.session(check && { signal: check.signal, beforeSend: pageDispatch(this.replica, check) });
+      if (catalog.session !== session || this.frozen || check?.signal?.aborted) return;
       try {
-        await this.personal!.refreshPage(id, { session, generation: catalog.watermark.incarnation });
+        await this.personal!.refreshPage(id, { session, generation: catalog.watermark.incarnation }, check);
       } catch (error) {
         if (error instanceof ConnectionError && error.details.serverCode === "personal_reset" && error.details.reason === "generation_changed") {
           await this.reset("generation_changed");
@@ -1261,18 +1389,20 @@ export class SyncEngine {
     const { sidebarVersion, ...flags } = this.catalogProjection();
     const snapshot = (cursor?: string) =>
       flags.libraryMetadata ? transport.snapshot(cursor, session, sidebarVersion, flags) : transport.snapshot(cursor, session, sidebarVersion);
-    let page = await snapshot();
-    const watermark = page.watermark;
-    for (;;) {
-      if (!sameWatermark(watermark, page.watermark)) throw new ConnectionError("malformed");
-      entries.push(...page.entries);
-      if (entries.length > watermark.frameCount) throw new ConnectionError("malformed");
-      if (!page.nextCursor) break;
-      if (!page.entries.length || seen.has(page.nextCursor)) throw new ConnectionError("malformed");
-      seen.add(page.nextCursor);
-      page = await snapshot(page.nextCursor);
-    }
-    await replaceCatalog(this.replica, session, watermark, entries, this.now(), reauthenticated);
+    await withCatalogRead(this.replica, async (read) => {
+      let page = await snapshot();
+      const watermark = page.watermark;
+      for (;;) {
+        if (!sameWatermark(watermark, page.watermark)) throw new ConnectionError("malformed");
+        entries.push(...page.entries);
+        if (entries.length > watermark.frameCount) throw new ConnectionError("malformed");
+        if (!page.nextCursor) break;
+        if (!page.entries.length || seen.has(page.nextCursor)) throw new ConnectionError("malformed");
+        seen.add(page.nextCursor);
+        page = await snapshot(page.nextCursor);
+      }
+      await replaceCatalog(this.replica, session, watermark, entries, this.now(), reauthenticated, read);
+    });
     await finishFilePurges(this.replica);
     if (this.replica.restoredFromBackup) await this.replica.acknowledgeRestore();
     void this.resumeSearch().catch(() => undefined);
@@ -1335,14 +1465,17 @@ export class SyncEngine {
   private async pull(session: string, announce = true): Promise<number> {
     let retryAfter = 0;
     for (let attempt = 0; attempt < 4; attempt++) {
-      const { state, frames } = await this.replica.readSnapshot(function* (tx) {
-        return { state: yield* readCatalogState(tx), frames: yield* readFrames(tx) };
+      const { state, frames, fencedInk } = await this.replica.readSnapshot(function* (tx) {
+        const frames = yield* readFrames(tx);
+        const fencedInk = frames.some((frame) => frame.type === "page" && frame.kind === "row") && (yield* needsInkSnapshot(tx));
+        return { state: yield* readCatalogState(tx), frames, fencedInk };
       });
       try {
         const extended = frames.some((frame) => frame.type === "sidebar" && frame.plugins !== undefined);
         const projection = this.catalogProjection();
         const needsSnapshot =
           !state ||
+          fencedInk ||
           state.reset ||
           this.replica.restoredFromBackup ||
           extended !== (projection.sidebarVersion === 2) ||
@@ -1357,8 +1490,10 @@ export class SyncEngine {
             })
           : { state, frames };
         if (announce) this.publish({ phase: "pulling" });
-        const batch = await this.delta(current.state, current.frames, session);
-        const verify = await applyChanges(this.replica, session, current.frames, batch, this.now());
+        const verify = await withCatalogRead(this.replica, async (read) => {
+          const batch = await this.delta(current.state, current.frames, session);
+          return applyChanges(this.replica, session, current.frames, batch, this.now(), read);
+        });
         await finishFilePurges(this.replica);
         if (!verify) {
           void this.resumeSearch().catch(() => undefined);
@@ -1480,31 +1615,64 @@ export class SyncEngine {
           const incarnation = context.generation;
           const first = batch[0]!.command;
           const commands = batch.map(({ command }) => command);
-          const response = isTimerCommand(first)
-            ? await transport.timerCommand?.(
-                {
-                  incarnation,
-                  command: first,
-                  ...(first.type === "timer.log" && batch[0]?.entry.effect.timer?.log?.retry && { retry: true }),
-                },
-                session,
-              )
-            : isPersonalCommand(first)
-              ? await personal?.commands({ incarnation, commands: commands.filter(isPersonalCommand) }, session)
-              : await transport.commands(
-                  { incarnation, commands: commands.filter((command) => !isTimerCommand(command) && !isPersonalCommand(command)) },
-                  session,
-                );
+          const response =
+            first.type === "gallery.create"
+              ? await this.sendGallery(first, context)
+              : isTimerCommand(first)
+                ? await transport.timerCommand?.(
+                    {
+                      incarnation,
+                      command: first,
+                      ...(first.type === "timer.log" && batch[0]?.entry.effect.timer?.log?.retry && { retry: true }),
+                    },
+                    session,
+                  )
+                : isPersonalCommand(first)
+                  ? await personal?.commands({ incarnation, commands: commands.filter(isPersonalCommand) }, session)
+                  : await transport.commands(
+                      { incarnation, commands: commands.filter((command) => !isTimerCommand(command) && !isPersonalCommand(command)) },
+                      session,
+                    );
           if (!response) throw new ConnectionError("malformed");
-          await acknowledge(this.replica, batch, context, response, deferred, this.now(), () => newCommandId(this.services));
+          if (response === "defer_gallery") deferred.add(first.id);
+          else await acknowledge(this.replica, batch, context, response, deferred, this.now(), () => newCommandId(this.services));
           if (commands.some(({ type }) => type === "page.deletePermanently" || type === "page.setCover")) await finishFilePurges(this.replica);
           taskWriteSincePull ||= commands.some(({ type }) => type === "task.check");
           otherPersonalWriteSincePull ||= commands.some((command) => command.type !== "task.check" && (isPersonalCommand(command) || isTimerCommand(command)));
           pulledAfterSend = false;
         } catch (error) {
           if (!(error instanceof ConnectionError)) throw error;
+          if (error.code === "update_server" && error.details.delivery === "unsent") {
+            await restoreRejectedDispatch(this.replica, batch, true);
+            continue;
+          }
+          if (batch[0]!.command.type === "gallery.create" && (error.code === "forbidden" || error.code === "malformed" || error.details.status === 404)) {
+            await reportContentFailure(this.replica, batch[0]!, error.details.serverCode ?? error.code, this.now());
+            pulledAfterSend = false;
+            continue;
+          }
           const badContent = contentFailure(error);
           if (badContent) {
+            // Older servers reject the whole batch before receipt lookup.
+            // Check for a rollback before splitting the batch or recording a permanent failure.
+            const { transport } = this.services;
+            if (
+              badContent === "invalid_input" &&
+              transport.revalidateCellSupport &&
+              batch.some(({ command }) => command.type === "row.setCells" && command.payload.exactBases)
+            ) {
+              try {
+                await transport.revalidateCellSupport();
+              } catch (failure) {
+                await restoreRejectedDispatch(this.replica, batch);
+                if (failure instanceof ConnectionError && canRetry(failure) && !transport.supportsExactCellBases?.()) continue;
+                throw failure;
+              }
+              if (!transport.supportsExactCellBases?.()) {
+                await restoreRejectedDispatch(this.replica, batch);
+                continue;
+              }
+            }
             if (batch.length > 1) {
               await restoreRejectedDispatch(this.replica, batch, error.details.delivery === "unsent");
               singles = true;
@@ -1522,9 +1690,13 @@ export class SyncEngine {
           singles = false;
         }
         if (delay || this.frozen) break;
-        if (!singles) {
+        // Even when splitting a rejected batch, require a successful authenticated
+        // pull after a deferred gallery POST. Global failures still stop the pass.
+        const galleryDeferred = batch[0]!.command.type === "gallery.create" && deferred.has(batch[0]!.entry.id);
+        if (!singles || galleryDeferred) {
           delay = await this.pull(session);
           pulledAfterSend = true;
+          if (delay && galleryDeferred) break;
         }
       }
       if (!pulledAfterSend && !delay && !this.frozen) delay = await this.pull(session);

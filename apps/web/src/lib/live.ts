@@ -36,6 +36,9 @@ export function useLiveEvents(signedIn: boolean) {
       Promise.all([
         qc.invalidateQueries({ queryKey: workspaceId ? keys.pages(workspaceId) : ["pages"] }),
         qc.invalidateQueries({ queryKey: keys.shared }),
+        qc.invalidateQueries({ queryKey: ["gallery"] }),
+        // Discard even an in-flight first decision if the page moved or access changed.
+        qc.resetQueries({ queryKey: keys.galleryDestinations }),
         qc.invalidateQueries({ queryKey: keys.favorites }),
         qc.invalidateQueries({ queryKey: ["trash"] }),
         qc.invalidateQueries({ queryKey: ["library"] }),
@@ -94,7 +97,11 @@ export function useLiveEvents(signedIn: boolean) {
       else if (event.type === "pages") void refreshTree(event.workspaceId);
       // Locked or unlocked elsewhere: the page (or database) shows read-only, or editable again, at once.
       else if (event.type === "page")
-        void Promise.all([qc.invalidateQueries({ queryKey: keys.page(event.pageId) }), qc.invalidateQueries({ queryKey: ["database", event.pageId] })]);
+        void Promise.all([
+          qc.invalidateQueries({ queryKey: keys.page(event.pageId) }),
+          qc.resetQueries({ queryKey: [...keys.galleryDestinations, event.pageId] }),
+          qc.invalidateQueries({ queryKey: ["database", event.pageId] }),
+        ]);
       // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
       else if (event.type === "annotations")
         void Promise.all([

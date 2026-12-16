@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { NativeMenuItem } from "../../modules/popover";
 import type { DatabaseProperty } from "../../src/reuse/database";
 import { PAGE_TYPE_FILTER_ID, dateOrderFor, formatDate, formatNumber, formatValue, intlLocale, LOCALES, tIn } from "../../src/reuse/database";
 import {
@@ -13,7 +14,7 @@ import {
   parseCellText,
   reorderReason,
 } from "../../src/database/cells/core/value";
-import { newRowChoices } from "../../src/database/rowActions";
+import { newRowChoices, rowMenu } from "../../src/database/rowActions";
 import { createDatabaseRow } from "../../src/database/writes";
 import { rowDefaults } from "../../src/database/defaults";
 import type { ViewInfo } from "../../src/database/model";
@@ -135,6 +136,33 @@ it("permits rows of locked databases and gates read-only roles, row scope, advan
   expect(reorderReason(info)).toBe("mobileDatabase.reorderUnavailable");
   expect(reorderReason(viewInfo({ ordering: "disabled" }))).toBe("mobileDatabase.orderingUncertain");
   expect(reorderReason(viewInfo({ view: { ...info.view!, config: { sorts: [{ propertyId: amount.id, direction: "desc" }] } } }))).toBe("table.rowHandleSorted");
+});
+
+it("keeps database row context actions and VoiceOver in sync with edit permissions", () => {
+  const record = { row: row("record", null, {}).row, marks: {}, depth: 0, childCount: 0, context: false };
+  const duplicate = vi.fn();
+  const rename = vi.fn();
+  const actions = { open: vi.fn(), inspect: vi.fn(), createBelow: vi.fn(), commit: vi.fn(), canEdit: () => true };
+  const menu = rowMenu((key) => key, viewInfo(), record, { ...actions, duplicate: () => duplicate }, "group", { label: "Rename", run: rename });
+  const items: NativeMenuItem[] = JSON.parse(menu.menu);
+  expect(items.map(({ id }) => id)).toEqual(["open", "inspect", "rename", "duplicate", "below", "reorder"]);
+  expect(items.at(-1)).toMatchObject({ disabled: true, subtitle: "mobileDatabase.reorderUnavailable" });
+  expect(menu.actions.map(({ label }) => label)).toEqual(items.filter((item) => !item.disabled).map(({ title }) => title));
+  menu.run("rename");
+  menu.run("duplicate");
+  menu.run("below");
+  expect(rename).toHaveBeenCalledOnce();
+  expect(duplicate).toHaveBeenCalledOnce();
+  expect(actions.createBelow).toHaveBeenCalledWith("record", "group");
+
+  const viewer = rowMenu((key) => key, viewInfo({ canEditCells: false, canCreate: false }), record, { ...actions, canEdit: () => false });
+  expect(viewer.actions.map(({ label }) => label)).toEqual(["database.openFull", "mobileDatabase.openInspector"]);
+  viewer.run("open");
+  viewer.run("inspect");
+  viewer.run("below");
+  expect(actions.open).toHaveBeenCalledWith("record");
+  expect(actions.inspect).toHaveBeenCalledWith("record");
+  expect(actions.createBelow).toHaveBeenCalledOnce();
 });
 
 it("keeps the title pinned and visible even when the saved settings hide it", () => {

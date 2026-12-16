@@ -11,7 +11,6 @@ public final class ConnectionKeychainModule: Module {
   private let owner = UUID()
   private var picker: (any UIDocumentPickerDelegate)?
   private var importPicker: ImportFilePicker?
-  private var backupPicker: OperatorBackupPicker?
   private var monitor: NWPathMonitor?
 
   private static func downloadPath(_ path: NWPath?) -> [String: Bool] {
@@ -23,7 +22,6 @@ public final class ConnectionKeychainModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("ConnectionKeychain")
-    View(OperatorTokenShieldView.self) {}
     Events("connectionPathChanged", "importUploadProgress")
     View(ImportSheetBar.self) {
       Events("onClose", "onPrimary")
@@ -76,11 +74,14 @@ public final class ConnectionKeychainModule: Module {
     AsyncFunction("releaseLock") { (key: String, id: String) in
       ConnectionGate.shared.release(key, owner: self.owner, id: id)
     }
-    OnCreate { OperatorBackup.discardPreviousExports() }
+    OnCreate {
+      // Remove any temporary archive left by an interrupted export on an older app version.
+      let staging = FileManager.default.temporaryDirectory.appendingPathComponent("nibloft-operator-exports", isDirectory: true)
+      try? FileManager.default.removeItem(at: staging)
+    }
     OnDestroy {
       self.stopMonitor()
       self.http.shutdown()
-      DispatchQueue.main.async { self.backupPicker?.cancel() }
       ConnectionGate.shared.close(owner: self.owner)
     }
 
@@ -97,39 +98,34 @@ public final class ConnectionKeychainModule: Module {
       self.http.start(id: id, request: request, limit: limit) { promise.resolve($0) }
     }
 
-    AsyncFunction("requestBackup") { (id: String, url: String, headers: [String: String], archiveId: String, timeoutMs: Double, promise: Promise) in
-      guard (1 ... OperatorBackup.totalTimeout * 1000).contains(timeoutMs), let archive = OperatorBackup(id: archiveId),
-        let request = ConnectionHTTP.request(url, method: "GET", headers: headers, body: nil, timeoutMs: timeoutMs),
-        request.url?.path.hasSuffix("/api/admin/backup") == true, request.url?.query == nil else {
-        promise.resolve(["error": "invalid_request", "delivery": "unsent"])
+    AsyncFunction("requestCardImage") { (id: String, url: String, host: String, wifiOnly: Bool, timeoutMs: Double, kind: String, promise: Promise) in
+      guard let profile = CardImage.Profile(rawValue: kind),
+        let request = CardImage.request(url, host: host, wifiOnly: wifiOnly, timeoutMs: timeoutMs) else {
+        promise.resolve(["error": "invalid_url"])
         return
       }
-      self.http.start(id: id, request: request, limit: 256 * 1024, archive: archive) { promise.resolve($0) }
+      let slots = profile == .document ? CardImage.documentSlots : nil
+      if slots?.wait(timeout: .now()) == .timedOut {
+        promise.resolve(["error": "throttled"])
+        return
+      }
+      self.http.start(id: id, request: request, limit: profile.byteLimit, responseBody: .nativeImage) { response in
+        guard let image = CardImage(response) else {
+          slots?.signal()
+          let failure = response["status"] as? Int == 200 ? "malformed" : "server_error"
+          promise.resolve(["error": response["error"] as? String ?? failure])
+          return
+        }
+        CardImage.decoding.async {
+          defer { slots?.signal() }
+          guard let display = image.display(profile) else {
+            promise.resolve(["error": "malformed"])
+            return
+          }
+          promise.resolve(["base64": display.base64, "mime": display.mime, "width": display.width, "height": display.height] as [String: Any])
+        }
+      }
     }
-
-    AsyncFunction("exportBackup") { (id: String, promise: Promise) in
-      guard self.backupPicker == nil, let archive = OperatorBackup(id: id),
-        FileManager.default.fileExists(atPath: archive.file.path),
-        let presenter = self.appContext?.utilities?.currentViewController(),
-        presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil else {
-        promise.resolve("unavailable")
-        return
-      }
-      let picker = OperatorBackupPicker(id: id) { [weak self] result in
-        self?.backupPicker = nil
-        archive.discard()
-        promise.resolve(result)
-      }
-      self.backupPicker = picker
-      let controller = picker.controller(for: archive.file)
-      presenter.present(controller, animated: true)
-      controller.presentationController?.delegate = picker
-    }.runOnQueue(.main)
-
-    AsyncFunction("discardBackup") { (id: String) in
-      if self.backupPicker?.id == id { self.backupPicker?.cancel() }
-      OperatorBackup(id: id)?.discard()
-    }.runOnQueue(.main)
 
     AsyncFunction("requestBinary") { (id: String, url: String, headers: [String: String], timeoutMs: Double, promise: Promise) in
       guard (1 ... 120_000).contains(timeoutMs) else { promise.resolve(["error": "invalid_request"]); return }
@@ -137,7 +133,7 @@ public final class ConnectionKeychainModule: Module {
         promise.resolve(["error": "invalid_url"])
         return
       }
-      self.http.start(id: id, request: request, limit: ConnectionHTTP.accountAssetLimit, binary: true) { promise.resolve($0) }
+      self.http.start(id: id, request: request, limit: ConnectionHTTP.accountAssetLimit, responseBody: .base64) { promise.resolve($0) }
     }
 
     AsyncFunction("requestMultipart") { (id: String, url: String, headers: [String: String], file: [String: String],

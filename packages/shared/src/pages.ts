@@ -259,6 +259,9 @@ export const createSyncedBlockInput = z.object({
   content: z.array(z.unknown()).max(5000).optional(),
 });
 
+/** Fold case and accents the same way in the editor and in SQLite's mention ranking. */
+export const normalizeSearchText = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
 /** A page found by the search. */
 export interface SearchResult {
   id: string;

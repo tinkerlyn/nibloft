@@ -6,6 +6,7 @@ import {
   documentPageReferenceIds,
   editedSinceTime,
   hasSearchFilters,
+  normalizeSearchText,
   savedSearchInput,
   searchFiltersSchema,
   t,
@@ -25,13 +26,15 @@ import { refreshCellsText } from "../search-index.js";
 import { prosemirrorToText, type ProseMirrorNode } from "../collab.js";
 
 /** FTS5 query from what the user typed: every word must appear, the last one may be unfinished. */
-export function ftsQuery(input: string): string | null {
+export function ftsQuery(input: string, rowTitles = false): string | null {
   const words = input
     .normalize("NFC")
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)
     .slice(0, 12);
   if (!words.length) return null;
+  // For @ suggestions every word may be partial. Rank title matches before applying the candidate limit.
+  if (rowTitles) return `title : (${words.map((w) => `"${w}"*`).join(" ")})`;
   return words.map((w, i) => `"${w}"${i === words.length - 1 ? "*" : ""}`).join(" ");
 }
 
@@ -163,7 +166,7 @@ function reach(db: Db, userId: string) {
 type Reach = ReturnType<typeof reach>;
 
 /** Pages and files matching the words and the filters, among those in reach, best first, before the permission check. */
-function findCandidates(db: Db, query: string | null, filters: SearchFilters, scope: Reach): Row[] {
+function findCandidates(db: Db, query: string | null, filters: SearchFilters, scope: Reach, rowTitle?: string): Row[] {
   const client = db.$client;
   const wantPages = filters.kind !== "file";
   const wantFiles = !filters.kind || filters.kind === "file";
@@ -175,6 +178,8 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
   if (query) {
     if (wantPages) {
       const c = conditions(filters, false);
+      // Even a title-only BM25 score penalizes a long body. Promote exact mentions before the candidate cap.
+      const order = rowTitle ? "(mention_title(p.title) = @rowTitle) DESC, score, f.rowid" : "score";
       rows = client
         .prepare(
           `${scope.cte}
@@ -182,10 +187,11 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
                   p.updated_at AS updatedAt, bm25(pages_fts, 0, 8, 1, 2) AS score
              FROM pages_fts f CROSS JOIN pages p ON p.id = f.page_id
             WHERE pages_fts MATCH ? ${scope.early("f.page_id")} AND ${c.where} AND ${scope.where}
-            ORDER BY score
+            ORDER BY ${order}
             LIMIT ${CANDIDATES}`,
         )
-        .all(scope.params, query, ...c.params) as Row[];
+        .all({ ...scope.params, rowTitle }, query, ...c.params) as Row[];
+      if (rowTitle) return rows; // No files to merge for mentions. Keep the exact matches first.
     }
     // Matches in attached files (their name, or the text read from them) lead to the page holding the file.
     if (wantFiles) {
@@ -337,20 +343,23 @@ function describe(r: Row): Pick<SearchResult, "snippet" | "match"> {
 
 export const searchRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
+  db.$client.function("mention_title", { deterministic: true }, (title: string) => normalizeSearchText(title.trim()));
 
   // Full-text search over titles, content, values of database rows and attached files, limited to pages the user
   // can read. Filters: workspaceId, kind (page, database, row, file), databaseId, authorId, editedSince.
   // Without words, the filters alone list the most recently changed pages.
   app.get<{ Querystring: Record<string, string | undefined> }>("/", async (req) => {
     const user = requireUser(req);
-    const query = ftsQuery(String(req.query.q ?? "").slice(0, 200));
     const filters = readFilters(req.query);
-    if (!query && !hasSearchFilters(filters)) return { results: [] };
+    const rowTitles = filters.kind === "row" && req.query.rowTitles === "1";
+    const input = String(req.query.q ?? "").slice(0, 200);
+    const query = ftsQuery(input, rowTitles);
+    if (!query && (rowTitles || !hasSearchFilters(filters))) return { results: [] };
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
     const scope = reach(db, user.id);
     // Rows changed a moment ago are found at once, without waiting for the background indexer: those in reach.
-    refreshCellsText(db, 2000, scope.spaceIds());
-    const merged = findCandidates(db, query, filters, scope);
+    if (!rowTitles) refreshCellsText(db, 2000, scope.spaceIds());
+    const merged = findCandidates(db, query, filters, scope, rowTitles ? normalizeSearchText(input.trim()) : undefined);
 
     const kept: Row[] = [];
     const paths: string[][] = [];
@@ -367,7 +376,8 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
       }
       const roleOf = pageRolesFromChains(db, [user.id], allChains);
       const readable = batch.filter((row) => atLeast(roleOf(user.id, row.id), "viewer"));
-      const readerExtract = readerExtracts(db, user.id, query, readable);
+      // Row suggestions never read content, references or cells and never return an extract.
+      const readerExtract = rowTitles ? (row: Row) => row : readerExtracts(db, user.id, query, readable);
       for (const found of readable) {
         const source = chains.get(found.id)!;
         // Words found in a synced block lead to the page where it lives.
@@ -388,7 +398,7 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
         if (kept.length >= limit) break;
       }
     }
-    const results: SearchResult[] = (query ? withExtracts(db, query, kept) : kept).map((r, i) => ({
+    const results: SearchResult[] = (query && !rowTitles ? withExtracts(db, query, kept) : kept).map((r, i) => ({
       id: r.id,
       title: r.title,
       icon: r.icon,

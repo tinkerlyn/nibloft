@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, useWindowDimensions, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, View } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { documentInputModule } from "../../../modules/document-input";
@@ -30,8 +30,6 @@ export function DocumentInputPrototypeScreen() {
   const currentPoint = useRef<Point | undefined>(undefined);
   const navigation = useNavigation();
   const theme = useColorScheme() === "dark" ? "dark" : "light";
-  const { width } = useWindowDimensions();
-  const margin = width < 600 ? layout.document.marginCompact : layout.document.margin;
 
   const log = useCallback((line: string) => setLines((prior) => [line, ...prior].slice(0, 40)), []);
   const deliver = useCallback(
@@ -135,7 +133,7 @@ export function DocumentInputPrototypeScreen() {
 
   return (
     <SafeAreaView style={[styles.page, { backgroundColor: colors.background[theme] }]}>
-      <View style={[styles.column, { paddingHorizontal: margin }]}>
+      <View style={styles.column}>
         <View style={styles.toolbar}>
           {control("‹ Home", () => navigation.goBack(), "Back to Home")}
           <Text accessibilityRole="header" style={[styles.title, { color: colors.labelPrimary[theme] }]}>
@@ -176,7 +174,7 @@ export function DocumentInputPrototypeScreen() {
 
 const styles = StyleSheet.create({
   page: { flex: 1 },
-  column: { width: "100%", maxWidth: layout.document.maxWidth + 2 * layout.document.margin, alignSelf: "center", flex: 1 },
+  column: { ...layout.page, flex: 1 },
   toolbar: { alignItems: "center", flexDirection: "row", flexWrap: "wrap", gap: space[2], marginVertical: space[1] },
   title: { flex: 1, fontSize: typography.toolbarTitle.size, fontWeight: typography.toolbarTitle.weight },
   control: { alignItems: "center", justifyContent: "center", borderRadius: radius.control, minHeight: 44, paddingHorizontal: space[3] },

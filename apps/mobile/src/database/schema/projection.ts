@@ -6,13 +6,13 @@ import { decodeOutbox, type Entry } from "../../sync/outbox";
 import type { CommandContext, RevisionObservation } from "../../sync/types";
 import { visibleReceiptTarget } from "../../sync/view";
 import type { ProjectionState } from "../model/replica";
-import type { DatabaseSchema, DatabaseSelection } from "../model/types";
+import type { BeforeSend, DatabaseSchema, DatabaseSelection } from "../model/types";
 import { canConfigureProperties } from "./choices";
 import { propertyCommandSql, propertyDefinition, schemaTypes } from "./definition";
 
 export type PropertyRevisions = Record<string, string>;
 export type PropertyRevisionReader = (databaseId: string, id: string, signal?: AbortSignal) => Promise<RevisionObservation>;
-export type OpenPropertyRevisionReader = () => Promise<PropertyRevisionReader>;
+export type OpenPropertyRevisionReader = (beforeSend?: BeforeSend, expectedSession?: string, signal?: AbortSignal) => Promise<PropertyRevisionReader>;
 
 export function* propertyEntries(tx: ReadTransaction, databaseId: string, state: ProjectionState) {
   return decodeOutbox(
@@ -67,6 +67,12 @@ export function retainedPropertyRevisions(schema: DatabaseSchema | undefined, co
   return retained;
 }
 
+export function uncachedProperties(schema: DatabaseSchema, revisions: PropertyRevisions) {
+  return schema.properties.filter(
+    (property) => !Object.hasOwn(revisions, property.id) && (property.type === "button" || schemaTypes.some((type) => type === property.type)),
+  );
+}
+
 export async function capturePropertyRevisions(
   openReader: OpenPropertyRevisionReader | undefined,
   selection: DatabaseSelection,
@@ -74,12 +80,11 @@ export async function capturePropertyRevisions(
   signal: AbortSignal,
   schema: DatabaseSchema | undefined,
   previous?: PreviousPropertyRevisions,
+  only?: readonly string[],
 ): Promise<PropertyRevisions | undefined> {
   if (!openReader || !schema || !canConfigureProperties(selection, schema)) return;
   const captured = retainedPropertyRevisions(schema, context, previous);
-  const uncached = schema.properties.filter(
-    (property) => !Object.hasOwn(captured, property.id) && (property.type === "button" || schemaTypes.some((type) => type === property.type)),
-  );
+  const uncached = uncachedProperties(schema, captured).filter(({ id }) => !only || only.includes(id));
   if (!uncached.length) return captured;
   try {
     const read = await openReader();

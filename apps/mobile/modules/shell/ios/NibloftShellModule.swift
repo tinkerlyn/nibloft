@@ -37,6 +37,14 @@ public final class NibloftShellModule: Module {
       MainActor.assumeIsolated { WorkspaceSceneState.openWindow(account: account) }
     }.runOnQueue(.main)
 
+    Function("showsSidebarBrand") { (account: String) -> Bool in
+      SidebarPreferences().showsBrand(account)
+    }
+
+    Function("setShowsSidebarBrand") { (account: String, show: Bool) in
+      SidebarPreferences().setShowsBrand(show, account: account)
+    }
+
     Function("collapsedSpaces") { (account: String) -> [String] in
       SidebarPreferences().collapsed(account)
     }
@@ -69,6 +77,10 @@ public final class NibloftShellModule: Module {
       AsyncFunction("applySidebar") { (view: ShellView, value: String) in
         view.sidebar.apply(try JSONDecoder().decode(SidebarUpdate.self, from: Data(value.utf8)))
       }.runOnQueue(.main)
+    }
+    View(SidebarGridView.self) {
+      Events("onGridHeight", "onShortcut")
+      Prop("configuration") { (view: SidebarGridView, value: String) in view.configure(value) }
     }
     View(TabStrip.self) {
       Events("onTabAction")
@@ -134,6 +146,10 @@ public final class NibloftShellModule: Module {
       Prop("leading") { (view: SheetBarView, value: String?) in view.setLeading(value ?? "cancel") }
     }
 
+    View(DiscussionViewport.self) {
+      Events("onKeyboardInset")
+    }
+
     View(ReplyKeysView.self) {
       ViewName("ReplyKeys")
       Events("onReplyKey")
@@ -191,6 +207,7 @@ struct ShellConfiguration: Decodable, Equatable {
   let createTypes: [String]
   let rowTypes: [String]
   let toolbarGroups: [ShellToolbarGroup]
+  var pageDownload: PageDownloadAction?
   let title: String
   let subtitle: String
   let symbol: String

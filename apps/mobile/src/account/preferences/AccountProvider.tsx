@@ -1,10 +1,23 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Appearance, useColorScheme } from "react-native";
 import { connectionKeychain } from "../../../modules/connection-keychain";
 import { accountKey, profileKey, useConnectionSnapshot, type AccountIdentity, type AccountConnection, type ConnectionErrorCode } from "../../connection";
 import type { ProfileConnection } from "../../connection/types";
 import { matchLocale, setDateOrder, setLocaleResolver } from "../../reuse/i18n";
 import { DownloadsProvider } from "../../downloads/context";
+import { requestAccountChange, type NavigationGuard } from "../../notifications/navigation";
 import { startLocalReminderAlerts } from "../../reminders/alerts";
 import { signedIn, windowAccount } from "../../scenes/policy";
 import type { Scheme } from "../../design/tokens";
@@ -17,6 +30,7 @@ type AccountContextValue = {
   accounts: readonly AccountConnection[];
   account?: AccountConnection;
   profile?: ProfileConnection;
+  beforeAccountChange: RefObject<NavigationGuard | null>;
   select: (identity: AccountIdentity) => void;
   session?: PreferenceSession;
   view: ReturnType<PreferenceSession["getSnapshot"]>;
@@ -25,6 +39,7 @@ type AccountContextValue = {
 const AccountContext = createContext<AccountContextValue>({
   ready: false,
   accounts: [],
+  beforeAccountChange: { current: null },
   select() {},
   view: { preferences: initialPreferences },
 });
@@ -109,10 +124,21 @@ export function AccountProvider({ children, restoredAccount }: { children: React
   const session = account && sessions.get(accountKey(account.identity));
   const view = useSyncExternalStore(session?.subscribe ?? subscribeEmpty, session?.getSnapshot ?? emptyPreferenceView);
   const profile = account ? profiles.find(({ profile }) => profileKey(profile) === profileKey(account.identity)) : undefined;
-  const select = useCallback((identity: AccountIdentity) => {
-    setWindowKey(accountKey(identity));
-    void saveAccountSelection(identity).catch(() => undefined);
-  }, []);
+  const beforeAccountChange = useRef<NavigationGuard>(null);
+  const select = useCallback(
+    (identity: AccountIdentity) => {
+      requestAccountChange(
+        windowKey,
+        identity,
+        () => {
+          setWindowKey(accountKey(identity));
+          void saveAccountSelection(identity).catch(() => undefined);
+        },
+        beforeAccountChange.current,
+      );
+    },
+    [windowKey],
+  );
 
   const { values, theme } = view.preferences;
   const { dateOrder } = values;
@@ -135,7 +161,7 @@ export function AccountProvider({ children, restoredAccount }: { children: React
   }, [theme]);
 
   return (
-    <AccountContext.Provider value={{ ready: selectionReady, startupError, accounts: available, account, profile, select, session, view }}>
+    <AccountContext.Provider value={{ ready: selectionReady, startupError, accounts: available, account, profile, select, beforeAccountChange, session, view }}>
       <PresentationContext.Provider value={presentation}>
         <DownloadsProvider identity={account?.identity}>{children}</DownloadsProvider>
       </PresentationContext.Provider>

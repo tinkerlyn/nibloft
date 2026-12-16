@@ -24,7 +24,7 @@ import { useCommandRunner } from "../commands/useCommandRunner";
 import { canRestoreScene } from "../scenes/policy";
 import { catalogNavigation, prepareSceneRestore, sceneActivity } from "../scenes/state";
 import { runTabAction, TabBar, tabActions } from "../tabs/TabBar";
-import { PaneScroll } from "../tabs/PaneScroll";
+import { paneContentStyle, PaneScroll } from "../tabs/PaneScroll";
 import {
   canFollow,
   closeBeside,
@@ -44,12 +44,16 @@ import {
   type Pane,
   type PaneId,
 } from "../tabs/model";
+import { Toast } from "../design/feedback";
+import { UnavailableInspector } from "../design/InspectorSection";
+import { InspectorPane } from "./InspectorPane";
+import { TemplateGallery } from "../gallery/TemplateGallery";
+import { useTemplateGallery } from "../gallery/useTemplateGallery";
 import { SearchSheet } from "../search/SearchSheet";
 import { SearchPassage } from "../search/SearchPassage";
 import { confirmDismissTimerNotice, SidebarTimer, TimerFeedback, TimerSheet } from "../plugins/timer/core/TimerPanel";
 import { canToggleTimer, trackedTimer } from "../plugins/timer/core/controller";
 import { hasTimerTracking } from "../plugins/timer/tracking/remote";
-import { AdministrationEntry } from "../admin/AdministrationEntry";
 import { useTimer } from "../plugins/timer/core/TimerProvider";
 import { sharingClient } from "../sharing/client";
 import { canReadShares, pageShareDestination, supportsSharing } from "../sharing/model";
@@ -99,7 +103,8 @@ import {
   windowMinimum,
 } from "../design/tokens";
 import { useDiscussionInspector } from "../discussion/DiscussionInspector";
-import { useDownloadStatuses } from "../downloads/context";
+import { downloadTarget } from "./pageDownload";
+import { usePageDownload, usePaneStatus } from "./usePageDownload";
 import { ImportSheet, type ImportEntry } from "../import/ImportSheet";
 import { countUnfinishedImports } from "../import/native";
 import { importActions } from "../import/entries";
@@ -136,9 +141,12 @@ import {
   type SidebarRow,
   type Target,
 } from "../sidebar/model";
+import { shortcutGrants } from "../sidebar/readAccess";
 import { sidebarUpdate } from "../sidebar/updates";
 import { describeNotSent } from "../sidebar/notSent";
 import { isCommentWrite } from "../sync/personal/commands";
+import { useSidebarBranding } from "../account/preferences/sidebarBranding";
+import { useSidebarLogo } from "../sidebar/useSidebarLogo";
 import { useReplicaSidebar } from "../sidebar/useReplicaSidebar";
 import { ShellContext, type InspectorTab, type Shell, type ShellToolbarGroup } from "./context";
 import { backDestination, canOpenTarget, columnModes, databaseRowParent, escapeShell, home, sameTarget, sidebarToggle } from "./state";
@@ -170,7 +178,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const sceneKey = accountKey(account.identity);
   const windowSize = useWindowDimensions();
   const replica = useReplicaSidebar(account);
-  const downloads = useDownloadStatuses();
+  const templates = useTemplateGallery(account, replica, server);
+  const [showBrand] = useSidebarBranding(sceneKey);
+  const brandIcon = useSidebarLogo(account.identity.issuer, showBrand ? server?.descriptor.branding.logoUrl : null, replica.canPrefetch);
   const { captures, supported: captureSupported } = useCaptures(replica.engine, server?.descriptor.operations, replica.offline);
   // Ink journalled for pages that are not open (after a relaunch or reconnecting) is sent once the account is online.
   useEffect(() => {
@@ -183,8 +193,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const importMenus = useMemo(() => importActions(imports.files, imports.csv, !imports.online, t), [imports.files, imports.csv, imports.online, t]);
   const { snapshot: timer, controller: timerController, selectReview: selectTimerReview, tracking: timerTracking } = useTimer();
   const [timerOpen, setTimerOpen] = useState(false);
-  const [adminOpen, setAdminOpen] = useState(false);
-  const dismissAdmin = useCallback(() => setAdminOpen(false), []);
   const [size, setSize] = useState({
     width: 0,
     pageWidth: 0,
@@ -218,6 +226,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const [pendingPage, setPendingPage] = useState<{ id: string; pane: PaneId }>();
   const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set(collapsedSpaces(sceneKey)));
   const [sharingId, setSharingId] = useState<string>();
+  const spaceTransition = preferences.beforeAccountChange;
   const [spaceSettings, setSpaceSettings] = useState<{ id?: string }>();
   const [move, setMove] = useState<PageFrame>();
   const [query, setQuery] = useState("");
@@ -305,11 +314,13 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     const timer = setTimeout(() => setNotice(0), motion.toast);
     return () => clearTimeout(timer);
   }, [notice, t]);
-  const guest = replica.profile
-    ? replica.profile.role === "guest"
-    : // Before the profile is known: a guest is never in a space.
-      Boolean(replica.tree.sidebar && replica.tree.spaces.length === 0);
-  const allowDiscovery = !guest && (!!replica.profile || !!replica.tree.sidebar);
+  const { guest, sidebarGuest, signedGuest } = replica;
+  const readable = useMemo(() => {
+    const { home, inbox } = shortcutGrants(replica.tree.sidebar, catalog.pages, signedGuest || replica.tree.grantsPending);
+    return { home: !!home, inbox: !!inbox };
+  }, [replica.tree, catalog.pages, signedGuest]);
+  const sharedHome = guest && !readable.home;
+  const allowDiscovery = !sidebarGuest;
   const canShowBacklinks = (frame: PageFrame) => frame.id !== replica.tree.sidebar?.homePageId;
   const inspectorType = page ? (page.kind === "database" ? "database" : (page.pageType ?? "document")) : "destination";
   const registeredTabs = registeredInspectors.get(inspectorType);
@@ -323,17 +334,17 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     const expanded = new Map(registeredTabs?.map((tab) => [tab.id, tab]));
     if (!expanded.has("comments")) expanded.set("comments", discussionTab);
     if (inspectorType !== "document") return [...expanded.values()];
-    const placeholder = (id: string, title: string): InspectorTab => ({
+    const placeholder = (id: string, title: string, symbol: string): InspectorTab => ({
       id,
       title,
       Content() {
-        return <Text style={{ color: colors.labelSecondary[scheme] }}>{t("mobileSidebar.notAvailable")}</Text>;
+        return <UnavailableInspector title={title} symbol={symbol} />;
       },
     });
-    const details = expanded.get("details") ?? placeholder("details", t("mobileDiscussion.details"));
-    const outline = expanded.get("outline") ?? placeholder("outline", t("reader.outline"));
+    const details = expanded.get("details") ?? placeholder("details", t("mobileDiscussion.details"), "info.circle");
+    const outline = expanded.get("outline") ?? placeholder("outline", t("reader.outline"), "list.bullet.indent");
     return [details, expanded.get("comments")!, outline, ...[...expanded.values()].filter(({ id }) => !["details", "comments", "outline"].includes(id))];
-  }, [registeredTabs, discussionTab, inspectorType, scheme, t]);
+  }, [registeredTabs, discussionTab, inspectorType, t]);
   const inspectorTabItems = page && canShowBacklinks(page) ? [...(tabs ?? []), { id: "backlinks", title: t("mobileDiscovery.backlinks") }] : tabs;
   const activeTab = inspectorTabItems?.find(({ id }) => id === inspectorTabs[inspectorType]) ?? inspectorTabItems?.[0];
   const tab = activeTab?.id ?? inspectorTabs[inspectorType];
@@ -413,43 +424,48 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         t,
         open: opened,
         closed,
-        guest,
-        admin: replica.profile?.role === "admin",
+        guest: sidebarGuest,
+        gallery: templates.allowed,
+        readable,
         account: replica.profile?.name ?? account.displayName ?? t("account.title"),
         avatar: replica.avatar,
-        brand:
-          server?.descriptor.branding && (server.descriptor.branding.name !== "Nibloft" || server.descriptor.branding.logoUrl)
-            ? server.descriptor.branding
-            : undefined,
+        brand: server?.descriptor.branding,
+        brandIcon,
+        showBrand,
         version: server?.descriptor.version,
         status,
         timer: timer.enabled,
+        shortcutOrder: preferences.view.preferences.shortcutOrder,
         commands,
         sidebarCommands,
         trash: trashSupported,
         creatable: types,
         rowTypes,
-        hidden: allowDiscovery ? hidden : [...(hidden ?? replica.tree.sidebar?.hidden ?? []), "library", "graph"],
+        hidden,
       }),
     [
       replica.tree,
       t,
       opened,
       closed,
-      guest,
       replica.profile,
       account.displayName,
       replica.avatar,
+      brandIcon,
+      showBrand,
       server,
       status,
       timer.enabled,
+      preferences.view.preferences.shortcutOrder,
       commands,
       sidebarCommands,
       trashSupported,
       types,
       rowTypes,
       hidden,
-      allowDiscovery,
+      sidebarGuest,
+      templates.allowed,
+      readable,
       importMenus,
     ],
   );
@@ -501,12 +517,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         return;
       }
       if (target.id === "account") return openAccount();
-      if (target.id === "admin" && replica.profile?.role === "admin") {
-        if (!server || account.state !== "online") return Alert.alert(t("admin.title"), t("mobileAdmin.offline"));
-        setAdminOpen(true);
+      if (target.id === "newSpace") {
+        if (!sidebarGuest) setSpaceSettings({});
         return;
       }
-      if (target.id === "newSpace") return setSpaceSettings({});
       if (target.id === "offline") return openOffline();
       if (target.id === "logout") {
         void countUnfinishedImports(account.identity)
@@ -603,6 +617,24 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const handlers = useRef({ go, openBeside, back, setSidebar, showInspector, swap, focusOther });
   const notificationTarget = useNotificationTarget();
   const isFocused = useIsFocused();
+  const mainStatus = usePaneStatus(visiblePanes.includes("main") ? main : undefined);
+  const sideStatus = usePaneStatus(visiblePanes.includes("side") ? side : undefined);
+  const offlinePage = usePageDownload({
+    account,
+    visible: isFocused && restored && !pendingRestore && catalogReady && !replica.tree.grantsPending && !replica.error,
+    target: downloadTarget(selected, catalog.pages, replica.tree.sidebar, signedGuest === true),
+    tree: replica.tree,
+    signedGuest,
+    signed: replica.signed,
+    grantsCurrent: replica.grantsCurrent,
+    pane: focusedPane,
+    tab: history.id,
+    entry: selected,
+    title: targetTitle(selected),
+    locale,
+    t,
+    openOffline,
+  });
   useEffect(() => {
     openNotificationTarget(
       notificationTarget,
@@ -610,8 +642,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       isFocused && restored && catalogReady,
       () => setSpaceSettings(undefined),
       (id) => handlers.current.go({ type: "page", id }),
+      spaceTransition.current ?? undefined,
     );
-  }, [account, catalogReady, isFocused, notificationTarget, restored]);
+  }, [account, catalogReady, isFocused, notificationTarget, restored, spaceTransition]);
   useEffect(() => {
     if (!notifications || !isFocused) return;
     let active = true;
@@ -934,6 +967,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
 
   function navigateEvent(event: ShellEvent) {
     const { action } = event;
+    if (action === "pageDownload" || action === "manageDownload") return offlinePage.press(event.text, action === "manageDownload");
     if (action === "renameCancel") return setRenameId(undefined);
     if (action === "bounds") {
       setSize({
@@ -1014,6 +1048,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     const row = event.row ? rows.get(event.row) : undefined;
     if (row?.id === "profile" && row.actions.some(({ id }) => id === action)) {
       setOverlay(false);
+      if (action === "gallery") return templates.open();
       return go({ type: "destination", id: action });
     }
     if (action === "open" && row?.kind === "tool") setOverlay(false);
@@ -1140,7 +1175,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (row?.kind === "section") return row.title;
     if (target.id === "status") return t("mobileSidebar.changesNotSent");
     const keys = {
-      home: guest ? "sidebar.shared" : "home.title",
+      home: sharedHome ? "sidebar.shared" : "home.title",
       search: "search.button",
       capture: "inbox.capture",
       trash: "trash.title",
@@ -1165,7 +1200,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         workspaces: [...catalog.spaces.values()],
         here: page?.workspaceId,
         types: OPTIONAL_PAGE_TYPES.filter((type) => types.includes(type)),
-        role: replica.profile?.role ?? (guest ? "guest" : undefined),
+        role: templates.role,
+        gallery: templates.allowed,
         hasSync: false,
         wide: () => true,
         tabs: () => navigation.visible,
@@ -1294,6 +1330,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     smokeWidth,
     canBack,
     canForward,
+    pageDownload: offlinePage.button,
     toolbarGroups: [...toolbarGroups.values()].map(({ id, placement, items }) => ({
       placement,
       items: items.map(({ id: item, title, symbol, disabled }) => ({ id: "toolbar:" + JSON.stringify([id, item]), title, symbol, disabled })),
@@ -1392,7 +1429,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     <NativeTabControl style={styles.paneButton} configuration={JSON.stringify({ title: "", symbol, label })} onTabAction={press} />
   );
 
-  function body(target: Target) {
+  function body(target: Target, paneId: PaneId) {
     if (target.type === "destination" && target.id === "home") {
       const homeId = replica.tree.sidebar?.homePageId;
       return (
@@ -1400,7 +1437,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           identity={account.identity}
           engine={replica.engine}
           tree={replica.tree}
-          guest={guest}
+          guest={sharedHome}
           name={replica.profile?.name ?? account.displayName ?? ""}
           offline={replica.offline}
           online={replica.canPrefetch}
@@ -1473,6 +1510,13 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           ))}
           {replica.held.map((record) => {
             const { command } = record;
+            if (command.type === "gallery.create") return (
+              <View key={command.id} style={styles.held}>
+                <Text style={[styles.title, foreground]}>{t("gallery.title")}</Text>
+                <Text style={foreground}>{t(record.reason === "clock_skew" ? "mobileAccount.checkClock" : "mobileGallery.unconfirmed")}</Text>
+                {templates.allowed && button(t("gallery.title"), templates.open)}
+              </View>
+            );
             const existingTimerEntry = savedTimerEntry(record);
             const write = isCommentWrite(command);
             const readableTask = command.type === "task.check" && catalog.pages.has(command.payload.pageId);
@@ -1677,7 +1721,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
     if (target.type === "page") {
       const frame = catalog.pages.get(target.id);
-      const readiness = downloads.get(target.id);
+      const readiness = paneId === "main" ? mainStatus : sideStatus;
       // A block locator was produced from a cached body, even if its attachments are still incomplete.
       const needsDownload = replica.offline && !target.locator?.block && readiness !== "ready" && readiness !== "stale";
       const pluginType = frame && fallbackPageType(frame);
@@ -1843,7 +1887,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           key={key}
           account={account.identity}
           open={(id) => go({ type: "page", id }, false, paneId)}
-          contentStyle={styles.content}
+          contentStyle={paneContentStyle}
           accessibilityLabel={label}
           initialOffset={offset}
           saveOffset={saveScroll}
@@ -1861,15 +1905,15 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           offline={replica.offline}
           spaces={replica.tree.spaces.map(({ space }) => space)}
           open={(id, locator) => go({ type: "page", id, locator }, false, paneId)}
-          contentStyle={styles.content}
+          contentStyle={paneContentStyle}
         />
       );
     }
     return (
       databaseBody(target, paneId) ??
       surfaceBody(target, paneId) ?? (
-        <PaneScroll key={key} label={label} initialOffset={offset} saveOffset={saveScroll} contentStyle={styles.content}>
-          {body(target)}
+        <PaneScroll key={key} label={label} initialOffset={offset} saveOffset={saveScroll}>
+          {body(target, paneId)}
         </PaneScroll>
       )
     );
@@ -1932,31 +1976,18 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 </Text>
               )}
               {paneContent(id, navigation[id]!)}
+              {focusedPane === id && offlinePage.notice && <Toast key={offlinePage.notice.token} message={offlinePage.notice.message} scheme={scheme} />}
             </View>
           ))}
         </View>
-        <View collapsable={false} style={[styles.slot, styles.content, { width: size.inspectorWidth, height: size.inspectorHeight }]}>
-          {inspectorTabItems && (inspectorTabItems.length > 1 || inspectedRow) && (
-            <View style={styles.paneHeader}>
-              {inspectorTabItems.map(({ id, title }) => (
-                <Pressable
-                  key={id}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: !inspectedRow && id === tab }}
-                  onPress={() => showInspector(id)}
-                  style={styles.button}
-                >
-                  <Text
-                    maxFontSizeMultiplier={2}
-                    style={{ color: id === tab ? colors.labelPrimary[scheme] : colors.tint[scheme], fontSize: typography.propertyName.size }}
-                  >
-                    {title}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-          )}
-          {page && canReadShares(page.role) && button(t("share.button"), () => openSharing(page))}
+        <InspectorPane
+          width={size.inspectorWidth}
+          height={size.inspectorHeight}
+          tabs={inspectorTabItems}
+          selected={inspectedRow ? undefined : tab}
+          onSelect={showInspector}
+          onShare={page && canReadShares(page.role) ? () => openSharing(page) : undefined}
+        >
           {inspectorVisible && inspectedRow ? (
             <DatabaseRowPage
               key={inspectedRow.rowId}
@@ -1976,32 +2007,37 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               pageId={page.id}
               source={replica.engine?.discovery}
               open={(id, databaseId) => go({ type: "page", id, databaseId })}
-              showTitle={inspectorTabItems?.length === 1}
+              inspector
             />
           ) : InspectorContent ? (
             <InspectorContent target={selected} />
           ) : (
-            <>
-              <Text style={[styles.title, foreground]}>{tab ?? t("mobileSidebar.inspector")}</Text>
-              <Text style={[styles.message, foreground]}>{t("mobileSidebar.notAvailable")}</Text>
-            </>
+            <UnavailableInspector title={activeTab?.title ?? t("mobileSidebar.inspector")} symbol="sidebar.right" />
           )}
-        </View>
+        </InspectorPane>
       </NativeShell>
       <SidebarTimer shell={nativeShell} />
-      {adminOpen && server && replica.profile?.role === "admin" && (
-        <AdministrationEntry identity={account.identity} profile={server} online={account.state === "online"} onDismiss={dismissAdmin} />
-      )}
       {spaceSettings && (
         <SpaceSettingsSheet
           account={account}
           server={server}
+          transitionRef={spaceTransition}
           initialSpace={spaceSettings.id}
           engine={replica.engine}
           guest={guest}
-          instanceAdmin={replica.profile?.role === "admin"}
           close={() => setSpaceSettings(undefined)}
         />
+      )}
+      {templates.visible && (
+        <TemplateGallery key={sceneKey} close={templates.close} creation={templates.creation && {
+          ...templates.creation,
+          newId: nativePageId,
+          open: (id) => {
+            if (!catalog.pages.has(id)) return;
+            templates.close();
+            go({ type: "page", id });
+          },
+        }} />
       )}
       {search && (
         <SearchSheet
@@ -2009,7 +2045,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           engine={replica.engine}
           offline={replica.offline}
           actions={palette.filter(({ id }) => id !== "palette:open")}
-          run={runCommand}
+          // Dismissal must keep the original gallery access scope even if another member is now active.
+          run={(id) => (id === "gallery" ? templates.open() : runCommand(id))}
           close={() => setSearch(false)}
           open={({ id, locator }) => {
             setSearch(false);
@@ -2098,7 +2135,6 @@ const styles = StyleSheet.create({
   paneTitle: { flex: 1 },
   notice: { padding: space[2], fontSize: typography.stateMessage.size },
   slot: { position: "absolute", top: 0, left: 0 },
-  content: { paddingTop: layout.document.marginCompact, paddingHorizontal: layout.document.marginCompact, gap: space[2] },
   pageTitle: { fontSize: typography.pageTitle.size, fontWeight: typography.pageTitle.weight },
   inkTitle: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8 },
   title: { fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight, flexShrink: 1 },

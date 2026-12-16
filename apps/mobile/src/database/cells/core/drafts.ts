@@ -4,6 +4,7 @@ export type DraftInput = string | string[];
 export type CellDraft = { base: string; input: DraftInput };
 
 export type CellDraftSlot = {
+  retainEditor?(): () => void;
   read(): CellDraft | undefined;
   write(draft: CellDraft | null): void;
   fingerprint(value: CellValue): string;

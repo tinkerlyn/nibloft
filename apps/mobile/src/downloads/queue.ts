@@ -1,17 +1,24 @@
+import { canDisplayPdf, pdfCanvases, rememberPdf } from "../ink/sync/fileCheckpoint";
+import { inkGrant, inkInvalidated } from "../ink/sync/cache";
+import { cellDraftRetention } from "../database/draftRetention";
 import { indexableDocument } from "../search/document";
 import { finishSearchPurges, indexDocumentEntries } from "../search/indexing";
 import { ConnectionError } from "../connection/errors";
-import { ReplicaError, type Replica, type Task, type WriteTransaction } from "../storage";
+import { readCatalogState } from "../sync/catalog";
+import { ReplicaError, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
 import type { FileFingerprint } from "../storage/driver";
-import { Queue } from "../storage/transaction";
+import { guardCommit, Queue } from "../storage/transaction";
 import {
   bodyKind,
+  matchesPdf,
   defaultBudget,
   freeSpaceFloor,
   downloadView,
   emptyView,
   noRetry,
   planDownloads,
+  refreshAfter,
+  type BodyKind,
   type DownloadPage,
   type DownloadView,
   type FetchJob,
@@ -21,14 +28,19 @@ import {
   type Selection,
   type Settings,
 } from "./model";
-import { downloadOwner, removeAsset, removePage, removePages } from "./purge";
+import { PdfChanged } from "./pdf";
+import { attachmentGrantKey, downloadOwner, removeAsset, removePage, removePages } from "./purge";
+import { settingsSource } from "./settingsSource";
+import { ReaderScopes, type ReadFailure } from "./readers";
+import { dirtyPages, retentionTables } from "./retention";
 import {
+  completeCopy,
   DownloadFenced,
-  dirtyPages,
   downloadGate,
   ensurePage,
   fence,
   hasDownloadTarget,
+  missingPdf,
   readableRows,
   readData,
   readableGeneration,
@@ -38,17 +50,86 @@ import {
 } from "./store";
 import { DownloadFailure, type BodyRequest, type DownloadWire } from "./wire";
 
+const readableDocument = `FROM download_pages p
+       JOIN sync_catalog c ON c.singleton = 1 AND p.generation = json_extract(c.watermark, '$.incarnation')
+       LEFT JOIN sync_frames f ON f.key = 'page:' || p.page_id WHERE p.page_id = ? AND p.kind = 'document' AND p.body IS NOT NULL
+       AND p.reason IS NOT 'body_unavailable' AND ${readableGeneration} AND NOT EXISTS (SELECT 1 FROM sync_recovery)
+       AND CASE WHEN f.key IS NOT NULL THEN f.frame->>'kind' <> 'database' AND coalesce(f.frame->>'pageType', 'document') = 'document'
+         ELSE EXISTS (SELECT 1 ${readableRows} AND r.subject = p.page_id AND coalesce(r.body->>'$.row.pageType', 'document') = 'document') END`;
+
+const dispatchTables = new Set(["download_pins", "sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
+const refreshTables = new Set([...dispatchTables, "download_pages"]);
+
+// A page can still be selected after a move or a replacement of the source
+// that authorized the original response. Don't carry a result across grants.
+function sameTarget(data: DownloadData, live: DownloadData, id: string) {
+  if (data === live) return true;
+  const before = data.catalog.get(id);
+  const after = live.catalog.get(id);
+  return (
+    !!before &&
+    !!after &&
+    data.session === live.session &&
+    data.generation === live.generation &&
+    bodyKind(before) === bodyKind(after) &&
+    !live.restrictedSurfaces?.has(id) &&
+    data.projectionGrants.get(id) === live.projectionGrants.get(id) &&
+    before.kind === after.kind &&
+    (before.kind !== "database" || JSON.stringify(before) === JSON.stringify(after)) &&
+    (before.kind !== "row" || (before.parentId === after.parentId && before.workspaceId === after.workspaceId))
+  );
+}
+
+function sameRefreshTarget(data: DownloadData, live: DownloadData, id: string) {
+  const before = data.stored.get(id);
+  const after = live.stored.get(id);
+  return (
+    !!before &&
+    !!after &&
+    before.generation === after.generation &&
+    before.kind === after.kind &&
+    before.version === after.version &&
+    before.checkedAt === after.checkedAt &&
+    before.wantedVersion === after.wantedVersion &&
+    before.manifestDue === after.manifestDue &&
+    sameTarget(data, live, id)
+  );
+}
+
+const currentAsset = `NOT (${missingPdf})
+  AND (p.kind <> 'file' OR p.version NOT GLOB 'pdf:*' OR a.asset_id IS NOT p.required_assets->>0 OR a.hash = substr(p.version,5,64))`;
+
 const concurrency = 3;
 const metadataBatchSize = 48;
 const chunkSize = 1024 * 1024;
 const retryBase = 1_000;
 const maxBackoff = 5 * 60_000;
-const refreshAfter = 5 * 60_000;
+const selectionTables = new Set([...dispatchTables, "download_settings", "ink_access"]);
 const auditInterval = 7 * 24 * 60 * 60_000;
 type Network = "wifi" | "metered" | "offline";
 type MetadataWrite = { key: string; job: Exclude<FetchJob, { kind: "asset" }>; write: (tx: WriteTransaction) => Task<void> };
+function propertyTarget(job: FetchJob, data: DownloadData, live: DownloadData, plan: ReturnType<typeof planDownloads>) {
+  if (job.kind !== "properties") return true;
+  const {
+    databaseId,
+    page: { id },
+  } = job;
+  const parent = live.catalog.get(databaseId);
+  return (
+    plan.individual.has(id) &&
+    !(plan.roots.has(databaseId) && live.parentRowProperties?.has(id)) &&
+    (!live.rowProperties?.has(id) || !!data.rowProperties?.has(id)) &&
+    live.catalog.get(id)?.role === data.catalog.get(id)?.role &&
+    parent?.kind === "database" &&
+    parent.role === data.catalog.get(databaseId)?.role &&
+    parent.workspaceId === data.catalog.get(databaseId)?.workspaceId
+  );
+}
+
+const needsPin = (job: FetchJob) => job.kind === "body" && job.refresh;
+class MissingAdapter extends DownloadFailure {}
 type Progress = { pageId: string; assetId?: string; bytes: number };
-type Geometry = { additional: number; remaining: number };
+type Geometry = { delta: number; remaining: number };
 export type DownloadServices = {
   wire: DownloadWire;
   now: () => number;
@@ -60,6 +141,30 @@ export type DownloadServices = {
   digest: (path: string) => Promise<{ hash: string; size: number }>;
 };
 
+// Include every input to the live grant and effective pin, including a
+// projected row or a dependency inherited from a downloaded document.
+const inkSelectionTables = new Set([
+  "sync_catalog",
+  "sync_recovery",
+  "sync_frames",
+  "database_frames",
+  "database_selections",
+  "download_settings",
+  "download_pins",
+  "download_pages",
+  "ink_access",
+]);
+
+export type InkReadGuard = {
+  readonly explicit: boolean;
+  readonly closed: Promise<void>;
+  isCurrent(): boolean;
+  current(): void;
+  beforeSend: (() => ReturnType<Replica["prepareDispatch"]>) & { checkAtDispatch: () => void };
+  commit(tx: WriteTransaction): Task<void>;
+  close(): void;
+};
+
 export class DownloadQueue {
   private view = emptyView;
   private listeners = new Set<() => void>();
@@ -67,15 +172,34 @@ export class DownloadQueue {
   private pending = false;
   private stopped = false;
   private detach: () => void;
+  private readonly canvases: ReturnType<typeof pdfCanvases>;
+  private readonly drafts: ReturnType<typeof cellDraftRetention>;
   private timer?: ReturnType<typeof setTimeout>;
   private abort?: AbortController;
   private data?: DownloadData;
   private defaultBudgetBytes?: number;
   private budget?: number;
   private seed = true;
+  private hasSurfaceDownload = true;
+  private readers = new ReaderScopes((cancel) => {
+    if (cancel) this.abort?.abort();
+    this.invalid = true;
+    this.wake();
+  });
+
   private reconcileAfter = -Infinity;
   private refreshDue = new Map<string, number>();
   private invalid = true;
+  private recheckingProjection = false;
+  private selectionRevision = 0;
+  private projectionRevocation = 0;
+  private plannedRevision = -1;
+  private publishedRevision = -1;
+  private lastPlanChange = 0;
+  private inkInterruption = 0;
+  private revoked = new Set<string>();
+  private pendingAttachmentGrants = new Set<string>();
+  private revocationCount = 0;
   private gate?: string;
   private statuses: ReadonlyMap<string, Readiness["status"]> = new Map();
   private pause?: Pause;
@@ -95,9 +219,112 @@ export class DownloadQueue {
     private readonly replica: Replica,
     private readonly services: DownloadServices,
   ) {
-    this.detach = replica.subscribe(({ changes }) => {
+    this.drafts = cellDraftRetention(replica);
+    this.canvases = pdfCanvases(replica);
+    const retentionChanged = () => {
+      this.invalid = true;
+      this.wake();
+    };
+    const detachDrafts = this.drafts.subscribe(retentionChanged);
+    const detachCanvases = this.canvases.subscribe(retentionChanged);
+    const detachReplica = replica.subscribe(({ changes }) => {
+      if (changes.some(({ table, key }) => table === "database_selections" && (!key || key.startsWith('["unavailable",')))) this.projectionRevocation++;
       const frames = changes.some(({ table }) => table === "sync_frames");
       if (frames) this.seed = true;
+      // Remember revocations even when the page returns before a worker can
+      // commit. Retire the purged copy from the published snapshot immediately.
+      const lost = new Set<string>();
+      const previousPending = this.pendingAttachmentGrants.size;
+      for (const { table, key } of changes) {
+        if (table === "download_pages" && key?.startsWith(attachmentGrantKey)) {
+          for (const id of JSON.parse(key.slice(attachmentGrantKey.length)) as string[]) this.pendingAttachmentGrants.add(id);
+        }
+        if (table !== "download_settings" || !key?.startsWith("grant:")) continue;
+        const id = key.slice("grant:".length);
+        lost.add(id);
+        this.revoked.add(id);
+        this.refreshDue.delete(id);
+        this.revocationCount++;
+        this.selectionRevision++;
+      }
+      let retired = this.retireCopies(lost) || this.pendingAttachmentGrants.size !== previousPending;
+      // A PDF identity can change while an unrelated transfer delays the next
+      // planning snapshot. Retire the old match until SQLite confirms it again.
+      const identities = changes.filter(({ table }) => table === "file_ink_reads");
+      const identityChanged = identities.length > 0 && (this.view.supportedBodies.has("file") || this.supportsBody("file"));
+      if (identityChanged) {
+        for (const page of this.data?.stored.values() ?? []) {
+          if (!page.fileIdentityMatches || !identities.some(({ key }) => !key || key === page.id)) continue;
+          page.fileIdentityMatches = false;
+          retired = true;
+        }
+      }
+      // Notifications run in commit order before the next writer starts.
+      // Byte progress and owner bookkeeping cannot change selection. Avoid
+      // rereading the account on every asset or batch of a large space pin.
+      const planChanged =
+        frames ||
+        changes.some(
+          ({ table }) =>
+            table === "download_pins" ||
+            table === "database_frames" ||
+            table === "database_selections" ||
+            table === "ink_access" ||
+            (table === "download_pages" && (this.plan?.required.size || this.plan?.fetch.length === 0)),
+        );
+      if (planChanged || changes.some(({ table }) => table === "sync_catalog")) this.selectionRevision++;
+      if (planChanged) this.lastPlanChange = this.selectionRevision;
+      const reset = changes.some(({ table, key }) => table === "download_settings" && key === "reset");
+      if (
+        changes.some(
+          ({ table, key }) =>
+            table === "sync_recovery" ||
+            (table === "sync_catalog" && key === "reset") ||
+            (table === "download_settings" && key !== "audit" && !key?.startsWith("grant:")),
+        )
+      )
+        this.inkInterruption++;
+      // A stalled worker must not leave row titles or IDs on screen after
+      // the granting projection disappears. Only a fresh plan can restore them.
+      const projection = this.data;
+      if (
+        projection &&
+        (projection.projectionGrants.size || projection.rowProperties?.size) &&
+        !this.recheckingProjection &&
+        changes.some(
+          ({ table, key }) =>
+            table === "database_frames" ||
+            table === "sync_recovery" ||
+            (table === "database_selections" && (!key || key.startsWith('["unavailable",'))) ||
+            (table === "sync_catalog" && key === "reset") ||
+            (table === "sync_frames" &&
+              (!key || (key.startsWith("page:") && (projection.projectionGrants.has(key.slice(5)) || projection.rowProperties?.has(key.slice(5)))))),
+        )
+      ) {
+        this.recheckingProjection = true;
+        retired = true;
+      }
+      if (retired && !reset && this.accountAllowed() && this.view.paused !== "account" && !this.replica.restoredFromBackup) {
+        if (this.recheckingProjection && projection && !projection.blocked) {
+          const catalog = new Map([...projection.catalog].filter(([, frame]) => !frame.retentionOnly));
+          const pending = {
+            ...projection,
+            catalog,
+            pins: projection.pins.filter((pin) => pin.kind !== "page" || catalog.has(pin.id)),
+            databaseRows: undefined,
+            retainedRows: new Set([...(projection.retainedRows ?? [])].filter((id) => catalog.has(id))),
+            rowProperties: new Set<string>(),
+          };
+          this.setView(downloadView(pending, planDownloads(pending), this.view, this.progress.values(), this.pendingAttachmentGrants));
+        } else this.publish();
+      }
+      if (reset) this.readers.finish(this.view, "account");
+      // A purge can make a page pin dormant. Its own work is fenced above.
+      if (reset || changes.some(({ table, key }) => table === "download_pins" && (!key || !lost.has(key)))) {
+        this.abort?.abort();
+        this.invalid = true;
+        this.wake();
+      }
       if (changes.some(({ table }) => table === "sync_recovery")) this.abort?.abort();
       if (changes.some(({ table }) => table === "sync_catalog" || table === "sync_recovery")) {
         void replica
@@ -113,22 +340,39 @@ export class DownloadQueue {
       }
       if (
         frames ||
+        identityChanged ||
+        this.revoked.size ||
         changes.some(
           ({ table }) =>
             table === "sync_recovery" ||
-            table === "sync_outbox" ||
+            table === "ink_access" ||
+            table === "file_ink_reads" ||
+            retentionTables.has(table) ||
+            // SQLite trigger updates to download_pages have no separate notification.
+            ((table === "surface_ink_heads" || table === "surface_ink_items" || table === "surface_ink_cursors") && this.hasSurfaceDownload) ||
             table === "database_frames" ||
             table === "database_selections" ||
-            table === "document_updates" ||
-            table === "replica_metadata" ||
-            table.startsWith("replica_blob_hold"),
+            table === "replica_metadata",
         )
       ) {
         this.invalid = true;
         this.wake();
       }
     });
+    this.detach = () => {
+      detachDrafts();
+      detachCanvases();
+      detachReplica();
+    };
   }
+
+  // Read-only, on-demand presentation data for Offline settings.
+  settingsSource = () => settingsSource(this.replica, () => this.accountAllowed() && !this.replica.restoredFromBackup);
+
+  supportsBody = (kind: BodyKind) => {
+    const adapter = this.services.wire.bodies.get(kind);
+    return !!adapter && !adapter.originalOnly && kind !== "unsupported";
+  };
 
   getSnapshot = () => this.view;
   subscribe = (listener: () => void) => {
@@ -156,11 +400,24 @@ export class DownloadQueue {
     for (const listener of this.listeners) listener();
   }
 
+  private retireCopies(lost: ReadonlySet<string>) {
+    const data = this.data;
+    if (!data || !lost.size) return false;
+    const stored = new Map(data.stored);
+    let retired = false;
+    for (const id of lost) retired = stored.delete(id) || this.view.pages.has(id) || retired;
+    for (const [key, progress] of this.progress) {
+      if (lost.has(progress.pageId)) retired = this.progress.delete(key) || retired;
+    }
+    if (retired) this.data = { ...data, stored };
+    return retired;
+  }
+
   private publish(throttle = false) {
     const time = performance.now();
     if (throttle && time - this.lastProgress < 100) return;
     this.lastProgress = time;
-    if (!this.data || this.stopped) return;
+    if (!this.data || this.stopped || this.recheckingProjection) return;
     this.setView(
       downloadView(
         this.data,
@@ -173,6 +430,7 @@ export class DownloadQueue {
           error: this.error,
         },
         this.progress.values(),
+        this.pendingAttachmentGrants,
       ),
     );
   }
@@ -188,17 +446,28 @@ export class DownloadQueue {
   }
 
   private networkPause(): Pause | undefined {
-    if (!this.accountAllowed() || this.data?.locked) return "account";
+    if (!this.accountAllowed() || this.data?.blocked) return "account";
     const path = this.services.network();
     if (path === "offline") return "offline";
     if ((this.data?.settings.wifiOnly ?? true) && path !== "wifi") return "wifi";
   }
 
+  /** Share the live path and account policy with explicit foreground requests. */
+  foregroundPause = (): Pause | undefined => {
+    if (!this.data || this.replica.restoredFromBackup) return "account";
+    return this.networkPause();
+  };
+
+  allowsProjection = (replica: Replica, wifiOnly: boolean) =>
+    replica === this.replica && !this.foregroundPause() && (!wifiOnly || this.services.network() === "wifi");
+
   environmentChanged = () => {
     this.pause = this.networkPause();
     if (this.pause) {
+      this.inkInterruption++;
       this.abort?.abort();
       this.progress.clear();
+      this.readers.finish(this.view, this.pause);
     }
     if (this.pause === "account") this.setView({ ...emptyView, paused: "account" });
     else this.publish();
@@ -232,40 +501,75 @@ export class DownloadQueue {
   private async loop() {
     while (this.pending && !this.stopped) {
       this.pending = false;
+      this.abort = undefined;
       try {
         await this.pass();
         this.error = undefined;
       } catch (error) {
-        if (error instanceof DownloadFenced || this.abort?.signal.aborted || this.stopped) continue;
+        this.invalid = true;
+        if (error instanceof DownloadFenced || this.stopped) continue;
         this.error = reasonFor(error, false);
+        this.readers.finish(this.view, this.error);
         this.publish();
         this.schedule(this.services.now() + Math.max(retryBase, error instanceof ConnectionError ? (error.details.retryAfterMs ?? 0) : 0));
       }
     }
   }
 
+  private get selectionChanged() {
+    return this.selectionRevision !== this.plannedRevision;
+  }
+
   private readData(now: number) {
-    return this.replica.readSnapshot((tx) => readData(tx, now));
+    return this.replica.readSnapshot((tx) => readData(tx, now, this.drafts.current, this.readers.current, this.canvases.current));
   }
 
   private async pass() {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) {
+      this.readers.finish(this.view, "account");
       this.setView({ ...emptyView, paused: "account" });
       if (this.accountAllowed()) this.schedule(this.services.now() + retryBase);
       return;
     }
     const now = this.services.now();
+    const supportedBodies = new Set<BodyKind>();
+    for (const kind of this.services.wire.bodies.keys()) if (this.supportsBody(kind)) supportedBodies.add(kind);
+    const previous = this.data?.supportedBodies;
+    if (!previous || previous.size !== supportedBodies.size || [...supportedBodies].some((kind) => !previous.has(kind))) this.invalid = true;
     const clockWentBack = !!this.data && now < this.data.now;
     if (clockWentBack) this.reconcileAfter = -Infinity;
     const replan = this.invalid || !this.data || !this.plan || clockWentBack || now >= this.plan.next;
     this.invalid = false;
+    if (replan) {
+      this.plannedRevision = this.selectionRevision;
+      this.revoked.clear();
+      this.revocationCount = 0;
+      // A foreground commit can race the first snapshot of a newly downloaded page.
+      this.hasSurfaceDownload = true;
+    }
     const data = replan ? await this.readData(now) : this.data!;
-    data.now = now;
-    this.data = data;
     this.gate ??= await this.replica.readSnapshot(downloadGate);
+    // A snapshot opened before a purge must never replace its invalidation.
+    if (this.invalid) return;
+    // The writer's pending grants are now in the snapshot.
+    if (replan) this.pendingAttachmentGrants.clear();
+    data.supportedBodies = supportedBodies;
+    data.acquireRowProperties = !!this.services.wire.bodies.get("database")?.rowProperties;
+    data.now = now;
+    // Deadlines belong to the checked version and grant. Validate them against
+    // the next planning snapshot before reuse, even if this pass exits early.
+    if (replan && this.data) {
+      for (const id of this.refreshDue.keys()) if (!sameRefreshTarget(this.data, data, id)) this.refreshDue.delete(id);
+    }
+    if (this.data?.generation && (data.generation !== this.data.generation || data.session !== this.data.session)) this.readers.finish(this.view, "account");
+    this.data = data;
+    if (replan && this.selectionRevision === this.plannedRevision) {
+      this.hasSurfaceDownload = [...data.stored.values()].some((state) => state.version?.startsWith("surface:"));
+    }
     const previousPause = this.pause;
     this.pause = this.networkPause();
     if (data.locked || !this.accountAllowed()) {
+      this.readers.finish(this.view, "account");
       this.setView({ ...emptyView, paused: "account" });
       return;
     }
@@ -289,29 +593,54 @@ export class DownloadQueue {
     const dormantExpiry = expiryDue ? this.reconcileAfter : data.dormantExpiry;
     const plan = replan ? planDownloads({ ...data, dormantExpiry }) : this.plan!;
     this.plan = plan;
+    this.publishedRevision = this.plannedRevision;
+    if (replan && !this.invalid) this.recheckingProjection = false;
+    if (replan) for (const id of this.refreshDue.keys()) if (!plan.pinned.has(id)) this.refreshDue.delete(id);
     if (data.blocked) {
+      this.readers.finish(this.view, "account");
       this.publish();
       return;
     }
-    if (plan.remove.length) {
-      // The write re-plans against the latest edits, pins and grants before evicting.
-      await this.replica.write(function* (tx) {
-        yield* fence(tx, data.generation);
-        const live = yield* readData(tx, now);
+    if (plan.remove.length || plan.abandonedStages.length || plan.removeRowProjections.length) {
+      await this.evict(data, undefined, function* (tx, _live, plan) {
         yield* removePages(
           tx,
-          planDownloads(live).remove.map(({ id }) => id),
+          plan.remove.map(({ id }) => id),
         );
+        if (plan.removeRowProjections.length)
+          yield* tx.run(
+            { table: "database_selections" },
+            "DELETE FROM database_selections WHERE download_owned = 1 AND viewed_order = 0 AND row_scope IN (SELECT value FROM json_each(?))",
+            [JSON.stringify(plan.removeRowProjections)],
+          );
+        if (plan.abandonedStages.length) {
+          const stages = [JSON.stringify(plan.abandonedStages)];
+          yield* tx.run({ table: "download_gc" }, "INSERT OR IGNORE INTO download_gc SELECT 'stage', value FROM json_each(?)", stages);
+          yield* tx.run(
+            { table: "download_assets" },
+            "UPDATE download_assets SET stage = NULL, staged_bytes = 0 WHERE stage IN (SELECT value FROM json_each(?))",
+            stages,
+          );
+        }
       });
       this.invalid = this.pending = true;
     }
     if (replan) await this.collect();
     if (!this.audit && (this.nextAudit ?? 0) <= now) this.integrityCheck(false);
-    if (this.pending || !this.accountAllowed()) return;
+    if (this.pending || !this.accountAllowed()) {
+      // A network change can wake the queue between reading a new plan
+      // and publishing it. The next pass must publish that change.
+      if (replan) this.invalid = true;
+      return;
+    }
 
     const waiting = (reason: Reason, pinnedOnly = false) =>
       [...data.stored.values()].some(
-        (page) => (!pinnedOnly || plan.pinned.has(page.id)) && (page.reason === reason || page.assets.some((asset) => asset.reason === reason)),
+        (page) =>
+          (pinnedOnly ? plan.pinned : plan.selected).has(page.id) &&
+          (page.reason === reason ||
+            (plan.individual.has(page.id) && !data.rowProperties?.has(page.id) && page.properties?.reason === reason) ||
+            page.assets.some((asset) => asset.reason === reason)),
       );
     const lowSpace =
       !this.pause &&
@@ -323,7 +652,27 @@ export class DownloadQueue {
     this.error = undefined;
     if (replan || previousPause !== this.pause) this.publish();
     this.schedule(Math.min(plan.next, reconcileDue ? this.reconcileAfter : Infinity, this.nextAudit ?? Infinity, lowSpace ? now + 15_000 : Infinity));
-    if (networkBlocked || lowSpace || !this.accountAllowed()) return;
+    if (this.pending || !this.accountAllowed()) return;
+    this.readers.finish(this.view, networkBlocked || lowSpace ? this.pause : undefined, (id) => {
+      const page = data.stored.get(id);
+      const retry = plan.fetch.some((job) => {
+        if (job.page.id !== id) return false;
+        if (job.kind === "asset") return !!job.asset.reason;
+        return job.kind === "body" || !!page?.manifestReason;
+      });
+      if (retry) return "retry";
+      if (
+        page?.kind === "file" &&
+        page.version === "file" &&
+        !supportedBodies.has("file") &&
+        page.manifest &&
+        !page.reason &&
+        page.assets.length &&
+        page.assets.every((asset) => asset.verified && !asset.grantPending)
+      )
+        return "original";
+    });
+    if (networkBlocked || lowSpace || this.pending) return;
 
     const controller = new AbortController();
     this.abort = controller;
@@ -346,7 +695,7 @@ export class DownloadQueue {
       this.consumed = this.view.account.used;
       const metadata = tasks.filter((job) => job.kind !== "asset");
       const assets = tasks.filter((job) => job.kind === "asset");
-      for (let offset = 0; offset < metadata.length && !signal.aborted; offset += metadataBatchSize) {
+      for (let offset = 0; offset < metadata.length && !signal.aborted && !this.selectionChanged; offset += metadataBatchSize) {
         const batch: MetadataWrite[] = [];
         await this.workers(metadata.slice(offset, offset + metadataBatchSize), signal, (job) => this.work(job, data, signal, batch));
         await this.saveMetadata(batch, data, signal);
@@ -355,48 +704,89 @@ export class DownloadQueue {
       this.invalid = true;
       if (!signal.aborted && this.accountAllowed()) this.pending = true;
     } else {
-      await this.refresh(data, plan.selected, signal);
+      await this.refresh(data, plan.pinned, signal);
     }
   }
 
   private async workers<T>(tasks: T[], signal: AbortSignal, work: (job: T) => Promise<void>) {
     let next = 0;
     const worker = async () => {
-      while (!signal.aborted && this.accountAllowed() && this.services.network() !== "offline" && next < tasks.length) await work(tasks[next++]!);
+      // Finish the active jobs and publish still-selected results. The next
+      // pass rebuilds the remaining queue from the new roots and edges.
+      while (!signal.aborted && !this.selectionChanged && this.accountAllowed() && this.services.network() !== "offline" && next < tasks.length)
+        await work(tasks[next++]!);
     };
     const workers = await Promise.allSettled(Array.from({ length: Math.min(concurrency, tasks.length) }, worker));
     for (const result of workers) if (result.status === "rejected") throw result.reason;
   }
 
-  private async saveMetadata(batch: MetadataWrite[], data: DownloadData, signal: AbortSignal) {
+  // Rebuild roots and dependency edges under the writer lock. A pin, source
+  // projection or workspace can change while a response is in flight. Closing
+  // the last pane is synchronous, so also fence the final native COMMIT.
+  private liveSelection = (tx: WriteTransaction, generation: string, guard: () => void, fresh = false) => {
+    const readers = this.readers.current;
+    const clock = () => this.services.now();
+    const now = clock();
+    const data = this.data!;
+    const current = !fresh && !this.selectionChanged && readers === data.readers && (data.dormantExpiry ?? Infinity) > now ? this.plan : undefined;
+    return (function* () {
+      guard();
+      yield* fence(tx, generation, undefined, data.session);
+      const live = current ? data : yield* readData(tx, now, undefined, readers);
+      guardCommit(tx, () => {
+        guard();
+        if ((live.dormantExpiry ?? Infinity) <= clock()) throw new DownloadFenced();
+      });
+      if (fresh && (live.settings.budget !== data.settings.budget || live.settings.wifiOnly !== data.settings.wifiOnly)) throw new DownloadFenced();
+      return { ...(current ?? planDownloads(live)), live };
+    })();
+  };
+
+  private async saveMetadata(batch: MetadataWrite[], data: DownloadData, signal: AbortSignal, staged = false) {
     try {
       if (!batch.length || signal.aborted) return;
       const guard = this.guard({ pageId: "", generation: data.generation, signal });
-      const evicted = this.evicted;
+      const { evicted, revoked, liveSelection, held, budget } = this;
+      const getRevocationCount = () => this.revocationCount;
       const accepted = await this.replica.write(function* (tx) {
-        guard();
-        yield* fence(tx, data.generation);
+        const plan = yield* liveSelection(tx, data.generation, guard, staged);
+        const { selected, pinned, roots, live } = plan;
         const accepted: string[] = [];
-        const [live] = yield* tx.all<{ grant_epoch: number }>("SELECT grant_epoch FROM download_settings");
+        const [settings] = yield* tx.all<{ grant_epoch: number }>("SELECT grant_epoch FROM download_settings");
+        // A feature stage can span grants. It needs the exact epoch. For
+        // page-local metadata allow only known revocations on other pages.
+        if (settings?.grant_epoch !== data.grantEpoch + (staged ? 0 : getRevocationCount())) return accepted;
         for (const { key, job, write } of batch) {
-          if (job.kind === "manifest" && live?.grant_epoch !== data.grantEpoch) continue;
-          if (evicted.has(job.page.id)) continue;
+          if (revoked.has(job.page.id) || ((job.kind === "manifest" || job.kind === "properties") && revoked.size)) continue;
+          if (!propertyTarget(job, data, live, plan)) continue;
+          if (needsPin(job) && !pinned.has(job.page.id)) continue;
+          if (job.page.kind === "database" && (!roots.has(job.page.id) || revoked.size)) continue;
+          if (evicted.has(job.page.id) || !selected.has(job.page.id) || !sameTarget(data, live, job.page.id)) continue;
+          // A foreground read may have grown another source after reservation.
+          // Under the writer lock count its live bytes and all pending growth.
+          if (staged && (held.get(key)?.delta ?? 0) > 0) {
+            let used = downloadView(live, plan, { catalogSpaces: live.catalogSpaces, settings: live.settings, budget: budget! }, []).account.used;
+            for (const reservation of held.values()) used += Math.max(0, reservation.delta);
+            if (used > budget!) throw new DownloadFailure("budget", false, held.get(key)!.remaining);
+          }
           const state = data.stored.get(job.page.id);
           try {
             // Validate the frame before replacing the old row.
             yield* fence(tx, data.generation, job.page.id);
-            if (state && (state.generation !== data.generation || state.kind !== bodyKind(job.page))) yield* removePage(tx, job.page.id);
-            yield* ensurePage(tx, job.page, data.generation);
-            yield* write(tx);
-            accepted.push(key);
           } catch (error) {
             if (!(error instanceof DownloadFenced)) throw error;
+            continue;
           }
+          // Once a mutation starts, even a fence from a feature must roll back.
+          if (state && (state.generation !== data.generation || state.kind !== bodyKind(job.page))) yield* removePage(tx, job.page.id);
+          yield* ensurePage(tx, job.page, data.generation);
+          yield* write(tx);
+          accepted.push(key);
         }
         guard();
         return accepted;
       });
-      for (const key of accepted) this.consumed += this.held.get(key)?.additional ?? 0;
+      for (const key of accepted) this.consumed += this.held.get(key)?.delta ?? 0;
     } finally {
       for (const { key } of batch) this.held.delete(key);
     }
@@ -407,50 +797,87 @@ export class DownloadQueue {
     const jobs = await this.replica.read<{ kind: "stage" | "blob"; id: string }>("SELECT kind, id FROM download_gc ORDER BY rowid");
     for (const { kind, id } of jobs) {
       if (!this.accountAllowed()) return;
-      if (kind === "stage") await this.replica.discardDownloadedStaging(id);
-      else await this.replica.collectBlob(id);
+      if (kind === "stage") {
+        // A previous run can leave a cleanup job behind. A live stage owner
+        // takes responsibility for cleanup, just like owners of shared blobs.
+        const [owner] = await this.replica.read(
+          `SELECT 1 FROM sync_page_staging WHERE stage_id = ?
+           UNION ALL SELECT 1 FROM download_assets WHERE stage = ?
+           UNION ALL SELECT 1 FROM replica_blob_publications WHERE stage_id = ? LIMIT 1`,
+          [id, id, id],
+        );
+        if (!this.accountAllowed()) return;
+        if (!owner) await this.replica.discardDownloadedStaging(id);
+      } else await this.replica.collectBlob(id);
       await this.replica.write(function* (tx) {
         yield* tx.run({ table: "download_gc" }, "DELETE FROM download_gc WHERE kind = ? AND id = ?", [kind, id]);
       });
     }
   }
 
-  private reserve(key: string, pageId: string, additional: number, remaining: number) {
-    return this.capacity.add(async () => {
-      let budgetHeld = 0;
-      let spaceHeld = 0;
-      for (const reservation of this.held.values()) {
-        budgetHeld += reservation.additional;
-        spaceHeld += reservation.remaining;
-      }
-      const over = () => this.consumed + budgetHeld + additional - (this.budget ?? 0);
-      if (additional > 0 && over() > 0) await this.reclaimBudget(pageId, over());
-      if (additional > 0 && over() > 0) throw new DownloadFailure("budget");
-      if (remaining > 0 && freeSpaceFloor + remaining + spaceHeld > (await this.services.freeBytes())) throw new DownloadFailure("free_space");
-      this.held.set(key, { additional, remaining });
+  // Called under capacity. An asset can finish or release its reservation
+  // while reclamation or the disk query is waiting on I/O.
+  private async reserve(key: string, pageId: string, delta: number, remaining: number, guard: () => void) {
+    guard();
+    const over = () => {
+      let used = this.consumed;
+      // A pending shrink frees nothing until its writer commits.
+      for (const reservation of this.held.values()) used += Math.max(0, reservation.delta);
+      return used + delta - (this.budget ?? 0);
+    };
+    if (delta > 0 && over() > 0) {
+      await this.reclaimBudget(pageId, over, guard);
+      guard();
+      if (over() > 0) throw new DownloadFailure("budget");
+    }
+    if (remaining > 0) {
+      const free = await this.services.freeBytes();
+      guard();
+      let needed = freeSpaceFloor + remaining;
+      for (const reservation of this.held.values()) needed += reservation.remaining;
+      if (needed > free) throw new DownloadFailure("free_space");
+    }
+    this.held.set(key, { delta, remaining });
+  }
+
+  // Both ordinary cleanup and budget eviction must decide and delete in the
+  // same writer transaction. A native checkpoint can change between SQL steps.
+  private evict<T>(
+    data: DownloadData,
+    target: string | undefined,
+    cleanup: (tx: WriteTransaction, live: DownloadData, plan: ReturnType<typeof planDownloads>) => Task<T>,
+  ) {
+    const { drafts, canvases, replica, readers: scopes } = this;
+    const allowed = () => this.accountAllowed() && !replica.restoredFromBackup;
+    return replica.write(function* (tx) {
+      if (!allowed()) throw new DownloadFenced();
+      yield* fence(tx, data.generation, target);
+      const before = drafts.current;
+      const readers = scopes.current;
+      const views = canvases.current;
+      const live = yield* readData(tx, data.now, before, readers, views);
+      guardCommit(tx, () => {
+        if (!allowed() || before !== drafts.current || readers !== scopes.current || views !== canvases.current) throw new DownloadFenced();
+      });
+      return yield* cleanup(tx, live, planDownloads(live));
     });
   }
 
-  private async reclaimBudget(target: string, needed: number) {
+  private async reclaimBudget(target: string, over: () => number, guard: () => void) {
     const data = this.data!;
     const busy = new Set([...this.progress.values()].map(({ pageId }) => pageId));
     for (const key of this.held.keys()) busy.add(JSON.parse(key)[1]);
-    const evicted = this.evicted;
-    const outcome = await this.replica.write(function* (tx) {
-      yield* fence(tx, data.generation, target);
-      const live = yield* readData(tx, data.now);
-      const plan = planDownloads(live);
-      const demand = live.visits.get(target)?.at ?? -Infinity;
+    const { evicted } = this;
+    const outcome = await this.evict(data, target, function* (tx, live, plan) {
+      guard();
+      guardCommit(tx, () => {
+        guard();
+      });
+      if (!plan.selected.has(target) || live.settings.budget !== data.settings.budget) throw new DownloadFenced();
+      const needed = over();
+      if (needed <= 0) return;
       const candidates = [...live.stored.values()]
-        .filter(
-          ({ id }) =>
-            id !== target &&
-            !busy.has(id) &&
-            !evicted.has(id) &&
-            !plan.protectedPages.has(id) &&
-            !plan.required.has(id) &&
-            (plan.pinned.has(target) || (live.visits.get(id)?.at ?? -Infinity) < demand),
-        )
+        .filter(({ id }) => id !== target && !busy.has(id) && !evicted.has(id) && !plan.protectedPages.has(id) && !plan.required.has(id))
         .sort((a, b) => (live.visits.get(a.id)?.at ?? 0) - (live.visits.get(b.id)?.at ?? 0));
       if (!candidates.length) return;
       // Removing one of several owners only frees its body and its own stage.
@@ -463,7 +890,7 @@ export class DownloadQueue {
       let released = 0;
       for (const page of candidates) {
         ids.push(page.id);
-        released += page.bodyBytes;
+        if (!live.databaseBytes?.has(page.id)) released += page.bodyBytes;
         for (const item of page.assets) {
           released += item.stagedBytes;
           if (!item.verified || !item.hash) continue;
@@ -490,37 +917,116 @@ export class DownloadQueue {
     const pageId = job.page.id;
     const key = JSON.stringify([job.kind, pageId, job.kind === "asset" && job.asset.id]);
     const state = data.stored.get(pageId);
-    const input = { pageId, generation: data.generation, signal };
+    const request = { pageId, generation: data.generation, signal };
+    const allowed = this.guard(request);
+    const projectionRevocation = this.projectionRevocation;
+    let inkRetired = false;
+    const detach =
+      job.kind === "body" && job.kindOfBody === "file"
+        ? this.replica.subscribe(({ changes }) => {
+            inkRetired ||= changes.some((change) => inkInvalidated(change, pageId));
+          })
+        : undefined;
+    const guard = (): undefined => {
+      allowed();
+      if (inkRetired || (job.kind === "properties" && projectionRevocation !== this.projectionRevocation)) throw new DownloadFenced();
+      return undefined;
+    };
+    const input = { ...request, beforeSend: this.requestGuard(job, data, guard) };
     const progress: Progress = { pageId, assetId: job.kind === "asset" ? job.asset.id : undefined, bytes: 0 };
-    const guard = this.guard(input);
+    let replacedPdf = false;
     this.progress.set(key, progress);
     this.publish(true);
     try {
       guard();
       if (this.evicted.has(pageId)) return;
       if (job.kind === "asset") {
-        await this.asset(key, input, job.asset, progress, guard);
-        this.consumed += this.held.get(key)?.additional ?? 0;
-      } else {
-        const write = job.kind === "body" ? await this.body(key, job.kindOfBody, state, input, guard) : await this.manifest(input, state, guard);
-        batch!.push({ key, job, write });
-      }
-    } catch (error) {
-      if (signal.aborted || !this.accountAllowed() || error instanceof DownloadFenced) return;
+        await this.asset(key, input, job.asset, progress, guard, data);
+        this.consumed += this.held.get(key)?.delta ?? 0;
+      } else if (job.kind === "body") {
+        const { write, staged, size, replacement } = await this.body(job.kindOfBody, state, input, guard);
+        replacedPdf = replacement;
+        const entry = { key, job, write };
+        // Fetch concurrently, but keep the capacity slot through isolated
+        // feature COMMIT or rollback. The next worker sees its actual cost.
+        await this.capacity.add(async () => {
+          try {
+            await this.reserve(key, pageId, size - (data.databaseBytes?.get(pageId) ?? state?.bodyBytes ?? 0), size, guard);
+          } catch (error) {
+            if (error instanceof DownloadFailure) throw new DownloadFailure(error.reason, error.permanent, size);
+            throw error;
+          }
+          if (staged) await this.saveMetadata([entry], data, signal, true);
+          else batch!.push(entry);
+        });
+      } else if (job.kind === "properties") {
+        const stage = await this.services.wire.bodies.get("database")!.rowProperties!(input, job.databaseId, bodyKind(job.page));
+        if (!Number.isSafeInteger(stage.bytes) || stage.bytes <= 0 || stage.bytes > Number.MAX_SAFE_INTEGER - freeSpaceFloor)
+          throw new DownloadFailure("integrity");
+        const checkedAt = this.services.now();
+        const supported = this.supportsBody(bodyKind(job.page));
+        function* write(tx: WriteTransaction) {
+          guard();
+          guardCommit(tx, guard);
+          yield* stage.publish(tx);
+          yield* tx.run(
+            { table: "download_pages", key: pageId },
+            `UPDATE download_pages SET properties_checked_at = ?, properties_attempts = 0, properties_retry_at = 0,
+               properties_reason = NULL, properties_estimate = 0, copy_pending = max(copy_pending, ?), manifest_due = max(manifest_due, ?),
+               manifest_retry_at = CASE WHEN ? THEN 0 ELSE manifest_retry_at END WHERE page_id = ?`,
+            [checkedAt, Number(stage.changed), Number(stage.filesChanged), Number(stage.filesChanged), pageId],
+          );
+          if (stage.changed && !stage.filesChanged && supported) yield* completeCopy(tx, pageId, checkedAt);
+        }
+        await this.capacity.add(async () => {
+          try {
+            await this.reserve(key, pageId, stage.bytes - stage.previousBytes, stage.bytes, guard);
+          } catch (error) {
+            if (error instanceof DownloadFailure) throw new DownloadFailure(error.reason, error.permanent, stage.bytes);
+            throw error;
+          }
+          await this.saveMetadata([{ key, job, write }], data, signal, true);
+        });
+      } else batch!.push({ key, job, write: await this.manifest(input, state, guard) });
+    } catch (failure) {
+      const error = failure instanceof PdfChanged ? failure.cause : failure;
+      replacedPdf ||= failure instanceof PdfChanged;
+      if (signal.aborted || !this.accountAllowed() || this.revoked.has(pageId) || error instanceof DownloadFenced) return;
       const reason = reasonFor(error, job.kind === "asset");
-      const previousAttempts = job.kind === "asset" ? job.asset.attempts : job.kind === "manifest" ? state?.manifestAttempts : state?.attempts;
+      const previousAttempts =
+        job.kind === "asset"
+          ? job.asset.attempts
+          : job.kind === "manifest"
+            ? state?.manifestAttempts
+            : job.kind === "properties"
+              ? state?.properties?.attempts
+              : state?.missingAdapter
+                ? 0
+                : state?.attempts;
       const attempts = (previousAttempts ?? 0) + 1;
       const permanent =
         (error instanceof DownloadFailure && error.permanent) ||
         (error instanceof ConnectionError && ["asset_unavailable", "unsupported_page_type"].includes(error.details.serverCode ?? ""));
       const retryAt = permanent ? noRetry : this.retryAt(reason === "free_space" ? Math.min(attempts, 4) : attempts, error);
       const estimate = error instanceof DownloadFailure ? (error.estimatedBytes ?? null) : null;
+      const missingAdapter = error instanceof MissingAdapter;
+      const invalidate = error instanceof DownloadFailure && error.invalidate;
       function* write(tx: WriteTransaction): Task<void> {
         if (job.kind === "asset") {
           yield* tx.run(
             { table: "download_assets", key: pageId },
-            "UPDATE download_assets SET attempts = ?, retry_at = ?, reason = ? WHERE page_id = ? AND asset_id = ? AND verified = 0",
-            [attempts, retryAt, reason, pageId, job.asset.id],
+            `UPDATE download_assets SET attempts = ?, retry_at = ?, reason = ?
+             WHERE page_id = ? AND asset_id = ? AND hash = ? AND verified = 0 AND grant_pending = 0`,
+            [attempts, retryAt, reason, pageId, job.asset.id, job.asset.hash],
+          );
+        } else if (bodyKind(job.page) === "file" && (replacedPdf || reason === "body_unavailable")) {
+          // Keep the old owner and any journal evidence, but withhold its
+          // bytes until both a complete read and a matching manifest return.
+          yield* tx.run({ table: "download_assets", key: pageId }, "UPDATE download_assets SET grant_pending = 1 WHERE page_id = ?", [pageId]);
+          yield* tx.run(
+            { table: "download_pages", key: "unavailable:" + pageId },
+            "UPDATE download_pages SET wanted_version = version, attempts = ?, retry_at = ?, reason = ?, body_estimate = coalesce(?,body_estimate) WHERE page_id = ?",
+            [attempts, retryAt, reason, estimate, pageId],
           );
         } else if (job.kind === "manifest") {
           yield* tx.run(
@@ -528,22 +1034,36 @@ export class DownloadQueue {
             "UPDATE download_pages SET manifest_attempts = ?, manifest_retry_at = ?, manifest_reason = ? WHERE page_id = ?",
             [attempts, retryAt, reason, pageId],
           );
+        } else if (job.kind === "properties") {
+          guard();
+          guardCommit(tx, guard);
+          if (invalidate) yield* invalidate(tx);
+          yield* tx.run(
+            { table: "download_pages", key: pageId },
+            `UPDATE download_pages SET properties_attempts = ?, properties_retry_at = ?, properties_reason = ?,
+               properties_estimate = coalesce(?, properties_estimate) WHERE page_id = ?`,
+            [attempts, retryAt, reason, estimate, pageId],
+          );
         } else {
+          if (invalidate) yield* invalidate(tx);
           yield* tx.run(
             { table: "download_pages", key: reason === "body_unavailable" ? "unavailable:" + pageId : pageId },
-            "UPDATE download_pages SET attempts = ?, retry_at = ?, reason = ?, body_estimate = coalesce(?, body_estimate) WHERE page_id = ?",
-            [attempts, retryAt, reason, estimate, pageId],
+            "UPDATE download_pages SET attempts = ?, retry_at = ?, reason = ?, body_estimate = coalesce(?, body_estimate), missing_adapter = ? WHERE page_id = ?",
+            [attempts, retryAt, reason, estimate, Number(missingAdapter), pageId],
           );
         }
       }
       if (job.kind === "asset") {
+        const { liveSelection } = this;
         await this.replica.write(function* (tx) {
-          guard();
-          yield* fence(tx, data.generation, pageId);
+          const { selected, live } = yield* liveSelection(tx, data.generation, guard);
+          if (!selected.has(pageId) || !sameTarget(data, live, pageId)) return;
           yield* write(tx);
         });
-      } else batch!.push({ key, job, write });
+      } else if (invalidate || job.kind === "properties") await this.saveMetadata([{ key, job, write }], data, signal, true);
+      else batch!.push({ key, job, write });
     } finally {
+      detach?.();
       if (!batch?.some((entry) => entry.key === key)) this.held.delete(key);
       this.progress.delete(key);
     }
@@ -557,51 +1077,151 @@ export class DownloadQueue {
     return Math.min(noRetry - 1, this.services.now() + delay);
   }
 
-  private guard({ signal }: BodyRequest) {
+  private guard({ signal, pageId }: BodyRequest) {
     return () => {
-      if (signal.aborted || this.networkPause()) throw new DownloadFenced();
+      if (signal.aborted || this.revoked.has(pageId) || this.networkPause() || this.replica.restoredFromBackup) throw new DownloadFenced();
     };
   }
 
-  private async body(key: string, kind: DownloadPage["kind"], state: DownloadPage | undefined, input: BodyRequest, guard: () => void) {
+  private selectionCommitting() {
+    // The weekly audit can overlap the very first continuations. Its timestamp
+    // shares a table with grant epochs but cannot invalidate any selection.
+    return this.replica.isCommitting(({ table, key }) =>
+      table === "download_pages" ? !!this.plan?.required.size : selectionTables.has(table) && !(table === "download_settings" && key === "audit"),
+    );
+  }
+
+  // A worker can cross several awaits, ranges, cursors and transport retries.
+  // Reuse its selection only until an input changes. Recheck active jobs
+  // individually so an unrelated move doesn't restart a large transfer.
+  private requestGuard(job: FetchJob, data: DownloadData, guard: () => void) {
+    let checked = this.plannedRevision;
+    let readers = data.readers;
+    let expiry = data.dormantExpiry ?? Infinity;
+    const id = job.page.id;
+    const checkAtDispatch = () => {
+      guard();
+      if (
+        this.evicted.has(id) ||
+        ((job.kind === "manifest" || job.kind === "properties" || job.page.kind === "database") && this.revoked.size) ||
+        checked !== this.selectionRevision ||
+        readers !== this.readers.current ||
+        this.services.now() >= expiry ||
+        this.selectionCommitting()
+      )
+        throw new DownloadFenced();
+    };
+    const beforeSend = () => {
+      guard();
+      const revision = this.selectionRevision;
+      const now = this.services.now();
+      if (checked === revision && readers === this.readers.current && now < expiry) return checkAtDispatch();
+      return this.readData(now).then((live) => {
+        guard();
+        const plan = planDownloads(live);
+        if (
+          revision !== this.selectionRevision ||
+          live.readers !== this.readers.current ||
+          live.blocked ||
+          live.session !== data.session ||
+          live.generation !== data.generation ||
+          live.grantEpoch !== data.grantEpoch + this.revocationCount ||
+          (job.page.kind === "database" && !plan.roots.has(id)) ||
+          !(needsPin(job) ? plan.pinned : plan.selected).has(id) ||
+          !sameTarget(data, live, id) ||
+          !propertyTarget(job, data, live, plan)
+        )
+          throw new DownloadFenced();
+        if (job.kind === "asset") {
+          const asset = live.stored.get(id)?.assets.find((item) => item.id === job.asset.id);
+          if (!asset || asset.grantPending || asset.verified || asset.hash !== job.asset.hash || asset.size !== job.asset.size) throw new DownloadFenced();
+        }
+        checked = revision;
+        readers = live.readers;
+        expiry = live.dormantExpiry ?? Infinity;
+        checkAtDispatch();
+      });
+    };
+    return Object.assign(beforeSend, { checkAtDispatch });
+  }
+
+  private async body(kind: DownloadPage["kind"], state: DownloadPage | undefined, input: BodyRequest, guard: () => void) {
     const adapter = this.services.wire.bodies.get(kind);
-    if (!adapter) throw new DownloadFailure("body_unavailable", true);
+    if (!adapter || kind === "unsupported") throw new MissingAdapter("body_unavailable", true);
     const [existing] =
       state?.generation === input.generation && state.kind === kind
         ? await this.replica.read<{ body: Uint8Array | null }>("SELECT body FROM download_pages WHERE page_id = ?", [input.pageId])
         : [];
     if (kind !== "file" && (await this.services.freeBytes()) < freeSpaceFloor + 2) throw new DownloadFailure("free_space");
-    const result = await adapter.fetch({ ...input, previous: existing?.body ?? undefined });
-    const size = adapter.bytes(result);
-    if (!result.version || !Number.isSafeInteger(size) || size < 0 || !adapter.verify(result)) throw new DownloadFailure("integrity");
+    await input.beforeSend?.();
+    const result = await adapter.fetch({
+      ...input,
+      previous: existing?.body ?? undefined,
+      previousVersion: existing?.body ? (state?.version ?? undefined) : undefined,
+      previousRequiredAssets: existing?.body ? state?.requiredAssets : undefined,
+      canPublishFile: (id, hash, replacing) => {
+        if (replacing && this.readers.current.has(input.pageId)) return false;
+        return canDisplayPdf(this.replica, input.pageId, input.generation, id, hash);
+      },
+      canReplaceSurface: () => !this.readers.current.has(input.pageId),
+    });
+    const payload = adapter.bytes(result);
+    const stage = result.stage;
+    const size = payload + (stage?.bytes ?? 0);
+    if (
+      !result.version ||
+      !Number.isSafeInteger(payload) ||
+      payload < result.bytes.byteLength ||
+      (stage && (!Number.isSafeInteger(stage.bytes) || stage.bytes <= 0)) ||
+      !Number.isSafeInteger(size) ||
+      (!adapter.originalOnly && size === 0) ||
+      size > Number.MAX_SAFE_INTEGER - freeSpaceFloor ||
+      (kind === "file" && !adapter.originalOnly && (result.version === "file" || !result.requiredAssets.length)) ||
+      !adapter.verify(result)
+    )
+      throw new DownloadFailure("integrity");
     guard();
+    if (stage) await input.beforeSend?.();
+    const replacement =
+      !!state?.manifest &&
+      kind === "file" &&
+      result.version.startsWith("pdf:") &&
+      ((state.version?.startsWith("pdf:") && state.requiredAssets[0] !== result.requiredAssets[0]) ||
+        !matchesPdf({ kind, version: result.version, requiredAssets: result.requiredAssets }, state.assets));
     const entries = kind === "document" ? indexableDocument(result.bytes) : undefined;
-    try {
-      await this.reserve(key, input.pageId, Math.max(0, size - (state?.bodyBytes ?? 0)), size);
-    } catch (error) {
-      if (error instanceof DownloadFailure) throw new DownloadFailure(error.reason, error.permanent, size);
-      throw error;
-    }
-    return function* (tx: WriteTransaction) {
+    function* write(tx: WriteTransaction) {
+      guard();
+      if (stage) yield* stage.publish(tx);
+      if (replacement)
+        yield* tx.run({ table: "download_assets", key: input.pageId }, "UPDATE download_assets SET grant_pending = 1 WHERE page_id = ?", [input.pageId]);
       yield* tx.run(
         { table: "download_pages", key: input.pageId },
         `UPDATE download_pages SET version = ?, wanted_version = NULL, body = coalesce(?, x''),
-        bytes = ?, body_estimate = ?, dependencies = ?, required_assets = ?, manifest_due = 1, manifest_retry_at = 0, attempts = 0, retry_at = 0, reason = NULL WHERE page_id = ?`,
-        [result.version, result.bytes, size, size, JSON.stringify(result.dependencies), JSON.stringify(result.requiredAssets), input.pageId],
+        copy_pending = max(copy_pending, version IS NOT ?),
+        bytes = ?, body_estimate = ?, dependencies = ?, required_assets = ?, manifest_due = 1, manifest_retry_at = 0,
+        missing_adapter = 0, attempts = 0, retry_at = 0, reason = NULL WHERE page_id = ?`,
+        [result.version, result.bytes, result.version, size, size, JSON.stringify(result.dependencies), JSON.stringify(result.requiredAssets), input.pageId],
       );
       if (entries) yield* indexDocumentEntries(tx, input.pageId, entries.passages, entries.targets);
-    };
+    }
+    return { write, staged: !!stage, size, replacement };
   }
 
   private async manifest(input: BodyRequest, state: DownloadPage | undefined, guard: () => void) {
+    await input.beforeSend?.();
     const items = await this.services.wire.manifest(input);
+    if (state && !matchesPdf(state, items)) throw new DownloadFailure("body_unavailable");
     if (state?.kind === "file" && !items.length) throw new DownloadFailure("object_unavailable");
     const previous = new Map(state?.assets.map((asset) => [asset.id, asset]));
-    const now = this.services.now();
+    const { services, supportsBody } = this;
+    const now = services.now();
     guard();
     return function* (tx: WriteTransaction) {
+      if (state?.kind === "file" && (yield* tx.all(`SELECT 1 FROM download_pages p WHERE p.page_id = ? AND ${missingPdf}`, [input.pageId])).length) return;
+      let changed = items.length !== previous.size;
       for (const item of items) {
         const old = previous.get(item.id);
+        changed ||= !old || old.hash !== item.hash || old.size !== item.size;
         previous.delete(item.id);
         if (old && old.hash === item.hash && old.size === item.size && (old.verified || old.reason === item.reason || old.retryAt !== noRetry)) {
           if (old.grantPending)
@@ -625,11 +1245,13 @@ export class DownloadQueue {
         manifest_reason = NULL WHERE page_id = ?`,
         [now, input.pageId],
       );
+      if (state && supportsBody(state.kind) && (changed || state.copyPending)) yield* completeCopy(tx, input.pageId, services.now());
     };
   }
 
-  private async asset(key: string, input: BodyRequest, asset: DownloadPage["assets"][number], progress: Progress, guard: () => void) {
+  private async asset(key: string, input: BodyRequest, asset: DownloadPage["assets"][number], progress: Progress, guard: () => void, data: DownloadData) {
     const { replica, services } = this;
+    const { liveSelection, supportsBody } = this;
     const { id, hash, size } = asset;
     if (!hash) return;
     const stage = asset.stage ?? services.randomId();
@@ -638,11 +1260,11 @@ export class DownloadQueue {
       guard();
       yield* fence(tx, input.generation, input.pageId);
       if (
-        !(yield* tx.all("SELECT 1 FROM download_assets WHERE page_id = ? AND asset_id = ? AND hash = ? AND verified = 0 AND grant_pending = 0", [
-          input.pageId,
-          id,
-          hash,
-        ])).length
+        !(yield* tx.all(
+          `SELECT 1 FROM download_assets a JOIN download_pages p USING(page_id)
+           WHERE p.page_id = ? AND a.asset_id = ? AND a.hash = ? AND a.verified = 0 AND a.grant_pending = 0 AND ${currentAsset}`,
+          [input.pageId, id, hash],
+        )).length
       ) {
         throw new DownloadFenced();
       }
@@ -660,7 +1282,7 @@ export class DownloadQueue {
             throw error;
           })
         : 0;
-      await this.reserve(key, input.pageId, Math.max(0, size - asset.stagedBytes), Math.max(0, size - present));
+      await this.capacity.add(() => this.reserve(key, input.pageId, Math.max(0, size - asset.stagedBytes), Math.max(0, size - present), guard));
       await replica.createStaging({ resumeId: stage });
       let offset = await replica.stagingSize(stage);
       progress.bytes = Math.max(0, offset - asset.stagedBytes);
@@ -672,8 +1294,9 @@ export class DownloadQueue {
         guard();
         const length = Math.min(size - offset, chunkSize);
         if (freeSpaceFloor + length > (await services.freeBytes())) throw new DownloadFailure("free_space");
+        await input.beforeSend?.();
         const result = await services.wire.chunk(input, asset, offset, length);
-        guard();
+        await input.beforeSend?.();
 
         if (result.bytes.length !== (result.restart ? size : length)) throw new DownloadFailure("integrity");
         if (result.restart) {
@@ -698,8 +1321,11 @@ export class DownloadQueue {
       }
     }
     try {
+      guard();
       await replica.publishBlob(stage, { hash, size, owner: downloadOwner(input.pageId) }, function* (tx, fingerprint) {
         yield* assertAsset(tx);
+        const { selected, live } = yield* liveSelection(tx, input.generation, guard);
+        if (!selected.has(input.pageId) || !sameTarget(data, live, input.pageId)) throw new DownloadFenced();
         if (fingerprint) yield* saveFingerprint(tx, hash, fingerprint);
         yield* tx.run(
           update,
@@ -707,8 +1333,12 @@ export class DownloadQueue {
           WHERE page_id = ? AND asset_id = ?`,
           [input.pageId, id],
         );
+        if (supportsBody(bodyKind(live.catalog.get(input.pageId)!))) yield* completeCopy(tx, input.pageId, services.now());
       });
     } catch (error) {
+      // A fenced publication can already have moved a copy. A retained
+      // dirty page may never enter page GC, so collect the unowned original.
+      if (error instanceof DownloadFenced && this.accountAllowed()) await replica.collectBlob(hash);
       if (error instanceof ReplicaError && error.code === "blob-integrity") {
         await replica.discardDownloadedStaging(stage);
         await replica.write(function* (tx) {
@@ -779,7 +1409,7 @@ export class DownloadQueue {
     // Reserve the weekly pass before I/O, even if the app stops halfway.
     await this.replica.write(function* (tx) {
       yield* fence(tx);
-      yield* tx.run({ table: "download_settings" }, "UPDATE download_settings SET audit_at = ?", [now]);
+      yield* tx.run({ table: "download_settings", key: "audit" }, "UPDATE download_settings SET audit_at = ?", [now]);
     });
     this.nextAudit = now + auditInterval;
     const files = await this.replica.read<{ hash: string; size: number }>(
@@ -797,6 +1427,7 @@ export class DownloadQueue {
     let next = this.plan!.next;
     for (const id of selected) {
       const page = data.stored.get(id);
+      if (page?.kind !== "document" && !(page?.kind === "file" && page.version === "file" && !data.supportedBodies?.has("file"))) continue;
       if (!page?.manifest || !page.version || page.wantedVersion || page.manifestDue || page.checkedAt === null) continue;
       const at = Math.max(page.checkRetryAt, this.refreshDue.get(id) ?? page.checkedAt + refreshAfter);
       if (at <= now) due.push(page);
@@ -804,29 +1435,43 @@ export class DownloadQueue {
     }
     const updates: { id: string; version?: string; unavailable?: boolean; manifest?: boolean; attempts?: number; retry?: number }[] = [];
     const documents = due.filter((page) => page.kind === "document");
-    // The Document change feed is the authority for updates. File and extension
-    // bodies lack a corresponding feed, so their manifest is checked separately.
+    // Only the original-only File fallback needs a manifest-only refresh.
     for (const page of due) {
       if (page.kind !== "document") updates.push({ id: page.id, manifest: true });
     }
+    // A changed selection can split a batch. Commit completed checks and
+    // rebuild the remainder from current pins (never temporary readers).
+    const allowed = this.guard({ pageId: "", generation, signal });
+    const checked: string[] = [];
+    const checkAtDispatch = () => {
+      allowed();
+      if (this.replica.isCommitting(refreshTables) || this.selectionChanged || this.plan!.next <= this.services.now()) throw new DownloadFenced();
+    };
+    const beforeSend = Object.assign(() => checkAtDispatch(), { checkAtDispatch });
     for (let offset = 0; offset < documents.length && !signal.aborted; offset += 64) {
       const batch = documents.slice(offset, offset + 64);
       try {
+        beforeSend();
         const response = await this.services.wire.changes(
           generation,
           batch.map(({ id, version }) => ({ id, sequence: version! })),
           signal,
+          beforeSend,
         );
         if (signal.aborted) return;
         for (const { id, sequence } of response.changed) updates.push({ id, version: sequence });
         for (const id of response.unavailable) updates.push({ id, version: batch.find((page) => page.id === id)?.version ?? undefined, unavailable: true });
         for (const page of batch) {
-          this.refreshDue.set(page.id, now + refreshAfter);
+          checked.push(page.id);
           if (page.checkAttempts) updates.push({ id: page.id, attempts: 0, retry: 0 });
         }
         next = Math.min(next, now + refreshAfter);
       } catch (error) {
         if (signal.aborted) return;
+        if (error instanceof DownloadFenced) {
+          this.invalid = this.pending = true;
+          break;
+        }
         for (const page of batch) {
           const attempts = page.checkAttempts + 1;
           const retry = this.retryAt(attempts, error);
@@ -844,14 +1489,28 @@ export class DownloadQueue {
     }
     if (signal.aborted) return;
     this.schedule(next);
-    if (!updates.length) return;
-    const allowed = this.guard({ pageId: "", generation, signal });
+    // Keep an interrupted round due if its changes never commit.
+    const markChecked = () => {
+      if (signal.aborted) return;
+      // A revision can also land during the last batch. Replan before using
+      // these deadlines so unrelated syncs don't restart the completed prefix.
+      if (this.selectionChanged) this.invalid = this.pending = true;
+      for (const id of checked) {
+        if (this.revoked.has(id)) continue;
+        this.refreshDue.set(id, now + refreshAfter);
+      }
+    };
+    if (!updates.length && !this.replica.isCommitting(refreshTables)) return markChecked();
     const combined = new Map<string, (typeof updates)[number]>();
     for (const row of updates) combined.set(row.id, { ...combined.get(row.id), ...row });
-    const rows = JSON.stringify([...combined.values()]);
+    const { liveSelection, revoked } = this;
     await this.replica.write(function* (tx) {
-      allowed();
-      yield* fence(tx, generation);
+      const { pinned, live } = yield* liveSelection(tx, generation, allowed);
+      for (const id of combined.keys()) {
+        if (!pinned.has(id) || revoked.has(id) || !sameRefreshTarget(data, live, id)) combined.delete(id);
+      }
+      if (!combined.size) return;
+      const rows = JSON.stringify([...combined.values()]);
       yield* tx.run(
         { table: "download_pages", key: updates.some(({ unavailable }) => unavailable) ? "unavailable" : undefined },
         `UPDATE download_pages SET
@@ -871,7 +1530,8 @@ export class DownloadQueue {
         [rows],
       );
     });
-    for (const { id, attempts, retry } of updates) {
+    markChecked();
+    for (const { id, attempts, retry } of combined.values()) {
       const page = data.stored.get(id);
       if (page && attempts !== undefined && retry !== undefined) {
         page.checkAttempts = attempts;
@@ -879,6 +1539,26 @@ export class DownloadQueue {
       }
     }
     if (updates.some(({ version, manifest }) => version || manifest)) this.invalid = this.pending = true;
+  }
+
+  // Mounting is passive, including Home and restored tabs. Load belongs to
+  // the mounted pane and never changes the account's offline selections.
+  openReader(pageId: string, failed: (reason: ReadFailure) => void = () => {}) {
+    const pane = this.readers.open(pageId, failed);
+    return {
+      close: pane.close,
+      load: () => {
+        const network = this.services.network();
+        if (!this.accountAllowed() || this.replica.restoredFromBackup) failed("account");
+        else if (network === "offline") failed("offline");
+        else if (network === "metered" && (this.data?.settings.wifiOnly ?? true)) failed("wifi");
+        else {
+          pane.load();
+          return true;
+        }
+        return false;
+      },
+    };
   }
 
   recordOpen = async (pageId: string, openedAt = this.services.now()) => {
@@ -889,15 +1569,24 @@ export class DownloadQueue {
       yield* tx.run(
         { table: "download_visits", key: pageId },
         `INSERT INTO download_visits(page_id, opened_at) VALUES (?, ?)
-        ON CONFLICT(page_id) DO UPDATE SET opened_at = max(min(opened_at, ?), excluded.opened_at), removed = 0, budget_evicted = 0`,
+        ON CONFLICT(page_id) DO UPDATE SET opened_at = max(min(opened_at, ?), excluded.opened_at)`,
         [pageId, timestamp, now],
       );
     });
   };
 
-  pin = async ({ kind, id }: Selection, on: boolean) => {
+  pin = async ({ kind, id }: Selection, on: boolean, fromPage?: string) => {
     await this.mutate(function* (tx) {
       if (!(yield* hasDownloadTarget(tx, { kind, id }))) return;
+      // A catalog writer may already be ahead of a confirmed Manage action.
+      if (fromPage !== undefined) {
+        const [included] = yield* tx.all(
+          `SELECT 1 FROM sync_frames JOIN sync_catalog ON singleton = 1 AND reset IS NULL
+           WHERE key = ? AND frame->>'workspaceId' = ?`,
+          ["page:" + fromPage, id],
+        );
+        if (!included) return;
+      }
       yield* tx.run(
         { table: "download_pins", key: id },
         on
@@ -905,100 +1594,256 @@ export class DownloadQueue {
           : "DELETE FROM download_pins WHERE kind = ? AND id = ?",
         [kind, id],
       );
-    });
+    }, !on);
   };
 
   removeDownloads = async ({ kind, id }: Selection) => {
-    const now = this.services.now();
+    const { drafts } = this;
     await this.mutate(function* (tx) {
-      if (kind === "page" && (yield* dirtyPages(tx)).has(id)) throw new DownloadFailure("unsent");
-      yield* seedVisits(tx, now);
       yield* tx.run({ table: "download_pins", key: id }, "DELETE FROM download_pins WHERE kind = ? AND id = ?", [kind, id]);
-      if (kind === "page") yield* tx.run({ table: "download_visits", key: id }, "UPDATE download_visits SET removed = 1 WHERE page_id = ?", [id]);
-    });
+      if (kind === "page") {
+        yield* tx.run({ table: "download_pages", key: id }, "UPDATE download_pages SET cached = 0 WHERE page_id = ?", [id]);
+        const before = drafts.current;
+        if ((yield* dirtyPages(tx, before)).has(id) || drafts.current.pages.has(id) || (before !== drafts.current && drafts.current.unresolved))
+          throw new DownloadFailure("unsent");
+      }
+    }, true);
   };
 
   retry = async (pageId: string) => {
     await this.mutate(function* (tx) {
       yield* tx.run(
         { table: "download_pages", key: pageId },
-        "UPDATE download_pages SET manifest_due = 1, manifest_retry_at = 0, attempts = 0, retry_at = 0, reason = NULL WHERE page_id = ?",
+        `UPDATE download_pages SET manifest_due = 1, manifest_retry_at = 0, attempts = 0, retry_at = 0,
+          wanted_version = CASE WHEN kind <> 'document' AND reason IS NOT NULL AND version IS NOT NULL THEN version ELSE wanted_version END,
+          reason = NULL, properties_retry_at = 0, properties_attempts = 0,
+          properties_reason = NULL, properties_checked_at = 0 WHERE page_id = ?`,
         [pageId],
       );
       yield* tx.run({ table: "download_assets", key: pageId }, "UPDATE download_assets SET attempts = 0, retry_at = 0 WHERE page_id = ? AND verified = 0", [
         pageId,
       ]);
-    });
+    }, true);
   };
 
   settings = async (settings: Settings) => {
     if (settings.budget !== null && (!Number.isSafeInteger(settings.budget) || settings.budget < 0)) throw new TypeError("Invalid byte budget.");
     const before = this.data?.settings;
-    await this.mutate(
-      function* (tx) {
-        yield* tx.run({ table: "download_settings" }, "UPDATE download_settings SET automatic = ?, wifi = ?, budget = ?", [
-          Number(settings.automatic),
-          Number(settings.wifiOnly),
-          settings.budget,
-        ]);
-        if (before && settings.budget !== before.budget) {
-          yield* tx.run({ table: "download_visits" }, "UPDATE download_visits SET budget_evicted = 0 WHERE budget_evicted = 1");
-          yield* tx.run({ table: "download_pages" }, "UPDATE download_pages SET retry_at = 0 WHERE reason = 'budget'");
-          yield* tx.run({ table: "download_assets" }, "UPDATE download_assets SET retry_at = 0 WHERE reason = 'budget'");
-        }
-      },
-      before?.wifiOnly !== undefined && before.wifiOnly !== settings.wifiOnly,
-    );
+    await this.mutate(function* (tx) {
+      yield* tx.run({ table: "download_settings" }, "UPDATE download_settings SET wifi = ?, budget = ?", [Number(settings.wifiOnly), settings.budget]);
+      if (before && settings.budget !== before.budget) {
+        yield* tx.run({ table: "download_visits" }, "UPDATE download_visits SET budget_evicted = 0 WHERE budget_evicted = 1");
+        yield* tx.run({ table: "download_pages" }, "UPDATE download_pages SET retry_at = 0 WHERE reason = 'budget'");
+        yield* tx.run({ table: "download_assets" }, "UPDATE download_assets SET retry_at = 0 WHERE reason = 'budget'");
+        yield* tx.run({ table: "download_pages" }, "UPDATE download_pages SET properties_retry_at = 0 WHERE properties_reason = 'budget'");
+      }
+    }, true);
   };
 
   private async mutate(write: (tx: WriteTransaction) => Task<void>, abort = false) {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) throw new DownloadFenced();
     const allowed = () => this.accountAllowed();
-    await this.replica.write(function* (tx) {
-      if (!allowed()) throw new DownloadFenced();
-      yield* fence(tx);
-      yield* write(tx);
-    });
+    // An unpin can be waiting behind the very publication it should cancel.
+    // Interrupt its guarded COMMIT now and replan even on a failed mutation.
     if (abort) this.abort?.abort();
-    this.invalid = true;
-    this.wake();
+    try {
+      await this.replica.write(function* (tx) {
+        if (!allowed()) throw new DownloadFenced();
+        yield* fence(tx);
+        yield* write(tx);
+      });
+    } finally {
+      if (abort) this.abort?.abort();
+      this.invalid = true;
+      this.wake();
+    }
+  }
+
+  // Temporary reader selections and journal retention never authorize ink polling.
+  inkPolicy(pageId: string, kind: "file" | "notebook" | "whiteboard"): Pause | "manual" | "pinned" {
+    const page = this.view.catalog.get(pageId);
+    if (!page || bodyKind(page) !== kind || this.revoked.has(pageId) || this.replica.restoredFromBackup) return "account";
+    return this.networkPause() ?? this.view.paused ?? (this.plan?.pinned.has(pageId) ? "pinned" : "manual");
+  }
+
+  /** Fence a single foreground ink pull, including any subsequent scope or annotation pages. */
+  inkReadGuard(pageId: string, kind: "file" | "notebook" | "whiteboard", pinnedOnly: boolean, active: () => boolean): InkReadGuard {
+    const interruption = this.inkInterruption;
+    const generation = this.data?.generation;
+    if (!generation) throw new DownloadFenced();
+    const pinned = pinnedOnly || this.inkPolicy(pageId, kind) === "pinned";
+    const workspace = this.view.catalog.get(pageId)?.workspaceId;
+    let cancelled = false;
+    let notifyClosed: () => void;
+    const closed = new Promise<void>((resolve) => {
+      notifyClosed = resolve;
+    });
+    const close = () => {
+      if (cancelled) return;
+      cancelled = true;
+      unsubscribe();
+      notifyClosed();
+    };
+    // Remember a loss across a regrant, even if the planner has caught up by
+    // the time a delayed response (or transport retry) returns.
+    const unsubscribe = this.replica.subscribe(({ changes }) => {
+      if (
+        changes.some(
+          ({ table, key }) =>
+            (table === "download_settings" && key === "grant:" + pageId) ||
+            inkInvalidated({ table, key }, pageId) ||
+            (pinned && table === "download_pins" && (!key || key === pageId || key === workspace)),
+        )
+      )
+        close();
+    });
+    const isCurrent = () => {
+      const policy = this.inkPolicy(pageId, kind);
+      return (
+        !cancelled &&
+        active() &&
+        interruption === this.inkInterruption &&
+        generation === this.data?.generation &&
+        (policy === "pinned" || (!pinned && policy === "manual"))
+      );
+    };
+    const current = () => {
+      if (!isCurrent()) throw new DownloadFenced();
+    };
+    // Revalidate after a catalog watermark write without cancelling the read.
+    // Recheck the live session and grant. Only rebuild a stale selection if
+    // something other than the watermark could have changed the plan.
+    let session: string | undefined;
+    const validate = function* (this: DownloadQueue, tx: ReadTransaction) {
+      current();
+      yield* fence(tx, generation, pageId);
+      const catalog = yield* readCatalogState(tx);
+      if (!catalog || (session !== undefined && session !== catalog.session)) throw new DownloadFenced();
+      session = catalog.session;
+      const now = this.services.now();
+      const stale = this.publishedRevision < this.lastPlanChange || (this.data?.dormantExpiry ?? Infinity) <= now;
+      const live = stale ? yield* readData(tx, now, undefined, this.readers.current) : this.data!;
+      const page = live.catalog.get(pageId);
+      if (live.blocked || !page || bodyKind(page) !== kind) throw new DownloadFenced();
+      if ((yield* inkGrant(tx, pageId))?.type !== kind) throw new DownloadFenced();
+      if (pinned) {
+        const plan = stale ? planDownloads(live) : this.plan;
+        if (!plan?.pinned.has(pageId)) throw new DownloadFenced();
+      }
+      const expiry = live.dormantExpiry ?? Infinity;
+      return (): undefined => {
+        if (pinned && now < expiry && this.services.now() >= expiry) throw new DownloadFenced();
+        current();
+      };
+    }.bind(this);
+    // Each attempt, including a continuation or an HTTP retry, gets its own
+    // snapshot. A native COMMIT can precede its JS notification. In that case
+    // prepareDispatch rechecks once on the writer lane before starting I/O.
+    const beforeSend = () => {
+      current();
+      return this.replica.prepareDispatch(validate, inkSelectionTables);
+    };
+    return {
+      explicit: !pinnedOnly,
+      closed,
+      isCurrent,
+      current,
+      beforeSend: Object.assign(beforeSend, { checkAtDispatch: current }),
+      *commit(tx) {
+        // Publication already owns the writer. Check its own snapshot and
+        // fence pane/account changes right up to the guarded SQLite commit.
+        guardCommit(tx, yield* validate(tx));
+      },
+      close,
+    };
+  }
+
+  /** Covers belong to catalog pages, even when there is no downloaded document body. */
+  previewAvailable(pageId: string, version: string | null) {
+    if (this.networkPause() || this.view.paused || this.revoked.has(pageId) || this.replica.restoredFromBackup) return false;
+    if (version === null) return this.view.catalog.has(pageId) && !this.view.catalog.get(pageId)?.retentionOnly;
+    return this.view.pages.has(pageId) && this.data?.stored.get(pageId)?.version === version;
+  }
+
+  /** Recheck the live grant on a tap and before showing a preview, without copying the whole body across the bridge. */
+  async canPreview(pageId: string, version: string | null) {
+    if (!this.data || !this.previewAvailable(pageId, version)) return false;
+    const rows =
+      version === null
+        ? await this.replica.read(
+            `SELECT 1 FROM sync_frames f JOIN sync_catalog c ON c.singleton = 1
+           WHERE f.key = ? AND c.reset IS NULL AND c.watermark->>'incarnation' = ? AND NOT EXISTS (SELECT 1 FROM sync_recovery)`,
+            ["page:" + pageId, this.data.generation],
+          )
+        : await this.replica.read(`SELECT 1 ${readableDocument} AND c.reset IS NULL AND p.version = ?`, [pageId, version]);
+    return rows.length > 0 && this.previewAvailable(pageId, version);
   }
 
   async readDocument(pageId: string, pluginCandidate = false) {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) return null;
     const [result] = await this.replica.read<{ body: Uint8Array; version: string }>(
-      `SELECT p.body, p.version FROM download_pages p
-       JOIN sync_catalog c ON c.singleton = 1 AND p.generation = json_extract(c.watermark, '$.incarnation')
-       LEFT JOIN sync_frames f ON f.key = 'page:' || p.page_id WHERE p.page_id = ? AND p.kind = 'document' AND p.body IS NOT NULL
-       AND p.reason IS NOT 'body_unavailable' AND ${readableGeneration} AND NOT EXISTS (SELECT 1 FROM sync_recovery)
-       AND CASE WHEN f.key IS NOT NULL THEN f.frame->>'kind' <> 'database' AND coalesce(f.frame->>'pageType', 'document') = 'document'
-         ELSE EXISTS (SELECT 1 ${readableRows} AND r.subject = p.page_id AND coalesce(r.body->>'$.row.pageType', 'document') = 'document') END
+      `SELECT p.body, p.version ${readableDocument}
        ${pluginCandidate ? "AND instr(p.body, CAST('plugin_' AS BLOB)) > 0" : ""}`,
       [pageId],
     );
-    return this.accountAllowed() ? (result ?? null) : null;
+    return this.accountAllowed() && !this.replica.restoredFromBackup ? (result ?? null) : null;
   }
 
-  async readAsset(pageId: string, id: string) {
+  // Supplying a PDF digest also binds this read to the primary attachment.
+  // An old PDF can remain an authorized secondary asset on a replacement page.
+  async readAsset(pageId: string, id: string, expectedHash?: string) {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) return null;
     const authorized = () =>
-      this.replica.read<{ hash: string; size: number }>(
-        `SELECT a.hash, a.size FROM download_assets a JOIN download_pages p USING(page_id)
+      this.replica.readSnapshot(function* (tx) {
+        const [asset] = yield* tx.all<{ hash: string; size: number; generation: string; kind: BodyKind }>(
+          `SELECT a.hash, a.size, p.generation, p.kind FROM download_assets a JOIN download_pages p USING(page_id)
       JOIN sync_catalog c ON c.singleton = 1 AND p.generation = json_extract(c.watermark, '$.incarnation')
       WHERE p.manifest = 1 AND a.verified = 1 AND a.grant_pending = 0 AND p.page_id = ? AND a.asset_id = ?
+      AND ${currentAsset}
+      AND (p.kind <> 'file' OR p.version <> 'file' OR NOT EXISTS (
+        SELECT 1 FROM file_ink_reads i WHERE i.page_id = p.page_id
+          AND (i.incarnation <> p.generation OR i.file_id <> a.asset_id OR i.file_sha256 <> a.hash)))
+      ${expectedHash === undefined ? "" : "AND p.kind = 'file' AND (p.version = 'file' OR p.required_assets->>0 = a.asset_id)"}
       AND (EXISTS (SELECT 1 FROM sync_frames WHERE key = 'page:' || p.page_id) OR EXISTS (SELECT 1 ${readableRows} AND r.subject = p.page_id))
       AND ${readableGeneration} AND NOT EXISTS (SELECT 1 FROM sync_recovery)`,
-        [pageId, id],
-      );
-    const [asset] = await authorized();
-    if (!asset) return null;
-    const path = await this.verifiedPath(asset.hash, asset.size);
-    if (!path && this.accountAllowed()) {
-      await this.invalidateAsset(asset.hash);
+          [pageId, id],
+        );
+        if (asset?.kind === "file" && (yield* inkGrant(tx, pageId))?.type !== "file") return;
+        return asset;
+      });
+    const invalidates = (change: Parameters<typeof inkInvalidated>[0]) => inkInvalidated(change, pageId);
+    let retired = false;
+    const detach =
+      expectedHash === undefined
+        ? undefined
+        : this.replica.subscribe(({ changes }) => {
+            retired ||= changes.some(invalidates);
+          });
+    try {
+      const asset = await authorized();
+      if (!asset || (expectedHash !== undefined && asset.hash !== expectedHash)) return null;
+      const path = await this.verifiedPath(asset.hash, asset.size);
+      if (!path && this.accountAllowed() && !retired) await this.invalidateAsset(asset.hash);
+      if (!path || !this.accountAllowed() || retired) return null;
+      const stillAuthorized = await authorized();
+      if (
+        !this.accountAllowed() ||
+        this.replica.restoredFromBackup ||
+        stillAuthorized?.hash !== asset.hash ||
+        stillAuthorized.generation !== asset.generation
+      )
+        return null;
+      if (expectedHash !== undefined) {
+        if (retired || this.replica.isCommitting(invalidates)) return null;
+        if (this.readers.current.has(pageId)) {
+          if (!canDisplayPdf(this.replica, pageId, asset.generation, id, asset.hash)) return null;
+          rememberPdf(this.replica, pageId, asset.generation, id, asset.hash);
+        }
+      }
+      return path;
+    } finally {
+      detach?.();
     }
-    if (!path || !this.accountAllowed()) return null;
-    const [stillAuthorized] = await authorized();
-    return this.accountAllowed() && stillAuthorized?.hash === asset.hash ? path : null;
   }
 }
 

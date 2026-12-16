@@ -1,3 +1,4 @@
+import { acceptCatalogInk, invalidateInk, purgeInk, purgeSourceInk } from "../ink/sync/cache";
 import { removeSavedSearchAuthority } from "../library/savedSearchCommands";
 import { clearLibraryLinks, fenceLibraryScope, removeLibraryPage } from "../library/links";
 import { propertyCommandSql } from "../database/schema/definition";
@@ -17,7 +18,7 @@ import {
 } from "../reuse/contracts";
 import { ConnectionError } from "../connection/errors";
 import { purgePageData, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
-import type { CatalogCursor, CatalogState, CompleteChanges, SyncServices } from "./types";
+import type { CatalogCursor, CatalogState, CompleteChanges, PageFrame, SyncServices } from "./types";
 
 export function frameKey(frame: MobileCatalogEntry): string {
   switch (frame.type) {
@@ -47,7 +48,13 @@ export function* readFrames(tx: ReadTransaction): Task<MobileCatalogEntry[]> {
   return rows.map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry);
 }
 
+export function isGenerationReset(reason: string | null): boolean {
+  return reason !== null && ["generation_changed", "incarnation_changed", "mobile_generation_changed", "commands_reset"].includes(reason);
+}
+
 export function* markReset(tx: WriteTransaction, reason: string): Task<void> {
+  if (isGenerationReset(reason)) yield* purgeInk(tx);
+  if (reason === "grants_changed") invalidateInk(tx);
   if (reason === "generation_changed") yield* clearLibraryLinks(tx);
   else if (reason === "access_changed" || reason === "grants_changed") yield* fenceLibraryScope(tx);
   if (reason === "grants_changed") yield* revokeDatabaseGrants(tx);
@@ -65,13 +72,37 @@ function* saveCatalogState(tx: WriteTransaction, session: string, watermark: Mob
   );
 }
 
-function* putFrame(tx: WriteTransaction, entry: MobileCatalogEntry): Task<void> {
+// Observe the entire request, including continuations and the wait for the
+// SQLite writer. Every committed denial invalidates even an already fenced
+// row. The restriction itself survives restart in ink_sources.
+type CatalogRead = { superseded: boolean; invalidated: Set<string | undefined> };
+export async function withCatalogRead<T>(replica: Replica, work: (read: CatalogRead) => Promise<T>): Promise<T> {
+  const read: CatalogRead = { superseded: false, invalidated: new Set() };
+  const stop = replica.subscribe(({ changes }) => {
+    for (const { table, key } of changes) {
+      if (table === "sync_catalog") read.superseded = true;
+      if (table === "ink_access") read.invalidated.add(key);
+    }
+  });
+  try {
+    return await work(read);
+  } finally {
+    stop();
+    read.superseded = true;
+  }
+}
+
+function* putFrame(tx: WriteTransaction, entry: MobileCatalogEntry, read?: CatalogRead): Task<void> {
   const key = frameKey(entry);
   yield* tx.run({ table: "sync_frames", key }, "INSERT INTO sync_frames VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET frame = excluded.frame", [
     key,
     JSON.stringify(entry),
   ]);
   if (entry.type === "page") {
+    if (entry.kind === "row" && read) {
+      const current = !read.invalidated.has(undefined) && !read.invalidated.has(entry.id);
+      if (!(yield* acceptCatalogInk(tx, entry.id, current))) throw new ConnectionError("cancelled");
+    }
     yield* indexCatalogTitle(tx, entry);
     if (!hasDocumentBody(entry)) yield* removeEntries(tx, { pageId: entry.id, kind: "document" });
   }
@@ -83,7 +114,15 @@ function* schedulePurge(tx: WriteTransaction, kind: FilePurge["kind"], id: strin
   yield* tx.run({ table: "sync_file_purges" }, "INSERT OR IGNORE INTO sync_file_purges VALUES (?, ?)", [kind, id]);
 }
 
-function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now: number, deferSearch: boolean): Task<void> {
+// A favorite or recent can leave the catalog while its database remains.
+// In that case the next source projection decides row access.
+function omittedRowSource(frame: PageFrame, kept: ReadonlyMap<string, MobileCatalogEntry>) {
+  if (frame.kind !== "row" || !frame.parentId || !["file", "notebook", "whiteboard"].includes(frame.pageType ?? "")) return;
+  const parent = kept.get("page:" + frame.parentId);
+  if (parent?.type === "page" && parent.kind === "database" && parent.workspaceId === frame.workspaceId) return parent.id;
+}
+
+function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now: number, deferSearch: boolean, rowSource?: string): Task<void> {
   if (removed)
     yield* tx.run(
       { table: "sync_detached_updates", key: pageId },
@@ -94,7 +133,7 @@ function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now:
   if (removed) {
     yield* removeLibraryPage(tx, pageId);
     yield* removeSavedSearchAuthority(tx, "databaseId", pageId);
-    yield* purgeDatabasePage(tx, pageId);
+    yield* purgeDatabasePage(tx, pageId, undefined, rowSource);
     yield* tx.run({ table: "sidebar_revisions", key: pageId }, "DELETE FROM sidebar_revisions WHERE page_id IN (?, ?)", [pageId, lifecycleKey(pageId)]);
     yield* removePersonalPage(tx, pageId);
     yield* tx.run(
@@ -113,7 +152,7 @@ function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now:
       [pageId, pageId],
     );
   }
-  for (const hash of yield* purgePageData(tx, pageId, !removed, now, deferSearch)) yield* schedulePurge(tx, "blob", hash);
+  for (const hash of yield* purgePageData(tx, pageId, !removed, now, deferSearch, rowSource)) yield* schedulePurge(tx, "blob", hash);
   const stages = yield* tx.all<{ stage_id: string }>("SELECT stage_id FROM sync_page_staging WHERE page_id = ?", [pageId]);
   for (const { stage_id } of stages) yield* schedulePurge(tx, "stage", stage_id);
   yield* tx.run({ table: "sync_page_staging", key: pageId }, "DELETE FROM sync_page_staging WHERE page_id = ?", [pageId]);
@@ -135,6 +174,7 @@ export function* purgeConfirmedPermanentDelete(tx: WriteTransaction, id: string,
       )`, [page.id],
     );
     yield* purgePage(tx, page.id, true, now, pages.length > 1);
+    yield* purgeSourceInk(tx, page.id);
   }
 }
 
@@ -180,10 +220,12 @@ export async function removeConfirmedSpace(replica: Replica, id: string, generat
         yield* tx.run({ table: "sync_frames", key }, "DELETE FROM sync_frames WHERE key = ?", [key]);
         if (frame.type === "page") {
           if (kind === "leave") {
+            invalidateInk(tx, frame.id);
             yield* tx.run({ table: "space_departed_pages", key }, "INSERT OR REPLACE INTO space_departed_pages VALUES (?, ?)", [key, JSON.stringify(frame)]);
           } else {
             yield* tx.run({ table: "space_departed_pages", key }, "DELETE FROM space_departed_pages WHERE key = ?", [key]);
             yield* purgePage(tx, frame.id, true, now, pages.size > 1);
+            if (frame.kind === "database") yield* purgeSourceInk(tx, frame.id);
           }
         }
       }
@@ -203,12 +245,16 @@ export async function replaceCatalog(
   frames: MobileCatalogEntry[],
   now: number,
   reauthenticated = false,
+  read?: CatalogRead,
 ) {
-  const kept = new Set(frames.map(frameKey));
+  const kept = new Map(frames.map((frame) => [frameKey(frame), frame]));
   if (frames.length !== watermark.frameCount || kept.size !== frames.length || !kept.has("sidebar")) throw new ConnectionError("malformed");
   await replica.write(function* (tx) {
+    if (read?.superseded) throw new ConnectionError("cancelled");
     const previous = yield* readCatalogState(tx);
     const changedGeneration = previous && previous.watermark.incarnation !== watermark.incarnation;
+    if (changedGeneration || replica.restoredFromBackup) yield* purgeInk(tx);
+    else if (previous && previous.session !== session) invalidateInk(tx);
     if (changedGeneration || (previous && previous.session !== session) || replica.restoredFromBackup) {
       yield* clearDatabaseProjections(tx);
       yield* clearLibraryLinks(tx);
@@ -227,21 +273,27 @@ export async function replaceCatalog(
       yield* tx.run({ table: "sync_outbox" }, `UPDATE sync_outbox SET state = 'not_sent', receipt_visible = 0,
         reason = CASE WHEN wire_command IS NOT NULL AND receipt IS NULL THEN 'delivery_unconfirmed_after_reset' ELSE 'edit_base_requires_review' END
         WHERE state IN ('queued', 'sent') AND json_extract(command, '$.type') IN
-          ('page.deletePermanently', 'page.setIcon', 'page.setCover', 'row.duplicate')`);
+          ('page.deletePermanently', 'page.setIcon', 'page.setCover', 'row.duplicate', 'gallery.create')`);
     }
     const departed = yield* tx.all<{ frame: string }>("SELECT frame FROM space_departed_pages");
     const hidden = new Set(departed.map(({ frame }) => (JSON.parse(frame) as { id: string }).id));
     const previousFrames = yield* readFrames(tx);
     const before = [...previousFrames, ...departed.map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry)].filter((frame) => frame.type === "page");
     const after = frames.filter((frame) => frame.type === "page");
+    const previousTypes = new Map(before.map((frame) => [frame.id, frame.pageType]));
+    for (const frame of after)
+      if (previousTypes.has(frame.id) && previousTypes.get(frame.id) !== frame.pageType) yield* purgeInk(tx, frame.id);
     const lost = before.filter((frame) => !kept.has(frameKey(frame)));
     const purge = changedGeneration || replica.restoredFromBackup ? before : lost;
     for (const frame of purge) {
-      yield* purgePage(tx, frame.id, !kept.has(frameKey(frame)), now, purge.length > 1);
+      const source = changedGeneration || replica.restoredFromBackup ? undefined : omittedRowSource(frame, kept);
+      yield* purgePage(tx, frame.id, !kept.has(frameKey(frame)), now, purge.length > 1, source);
     }
     yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
     yield* tx.run({ table: "space_departed_pages" }, "DELETE FROM space_departed_pages");
-    for (const frame of frames) yield* putFrame(tx, frame);
+    for (const frame of frames) yield* putFrame(tx, frame, read);
+    // A row can receive its own grant in the same snapshot that drops its database.
+    for (const frame of lost) if (frame.kind === "database") yield* purgeSourceInk(tx, frame.id);
     const lostSpaces = previousFrames.flatMap((frame) => (frame.type === "space" && !kept.has(frameKey(frame)) ? [frame.id] : []));
     for (const id of lostSpaces) yield* removeSavedSearchAuthority(tx, "workspaceId", id);
     if (lost.length || lostSpaces.length) yield* fenceLibraryScope(tx);
@@ -268,7 +320,8 @@ function* clearVisibleReceipts(tx: WriteTransaction): Task<void> {
     )) OR ${viewCommandSql} OR ${propertyCommandSql}
     OR json_extract(command, '$.type') GLOB 'savedSearch.*'
     OR json_extract(effect, '$.personal.pageId') IS NOT NULL)`;
-  yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE state = 'applied' AND NOT ${other}`);
+  // Keep the single gallery acknowledgment until explicitly dismissed. It has no optimistic page.
+  yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE state = 'applied' AND json_extract(command, '$.type') <> 'gallery.create' AND NOT ${other}`);
   yield* tx.run({ table: "sync_outbox" }, `UPDATE sync_outbox SET receipt_visible = 0 WHERE receipt_visible = 1 AND NOT ${other}`);
 }
 
@@ -325,7 +378,14 @@ export function removedPositions(mask: string, count: number): number[] {
   return removed;
 }
 
-export async function applyChanges(replica: Replica, session: string, frames: MobileCatalogEntry[], batch: CompleteChanges, now: number): Promise<boolean> {
+export async function applyChanges(
+  replica: Replica,
+  session: string,
+  frames: MobileCatalogEntry[],
+  batch: CompleteChanges,
+  now: number,
+  read?: CatalogRead,
+): Promise<boolean> {
   const upserts = new Map<string, MobileCatalogEntry>();
   const removed = new Map<string, MobileCatalogEntry>();
   for (const change of batch.changes) {
@@ -339,18 +399,21 @@ export async function applyChanges(replica: Replica, session: string, frames: Mo
       upserts.set(key, change.entry);
     }
   }
-  const keys = new Set(frames.map(frameKey));
-  for (const key of removed.keys()) keys.delete(key);
-  for (const key of upserts.keys()) keys.add(key);
-  if (keys.size !== batch.watermark.frameCount || !keys.has("sidebar")) throw new ConnectionError("malformed");
+  const kept = new Map(frames.map((frame) => [frameKey(frame), frame]));
+  for (const key of removed.keys()) kept.delete(key);
+  for (const [key, frame] of upserts) kept.set(key, frame);
+  if (kept.size !== batch.watermark.frameCount || !kept.has("sidebar")) throw new ConnectionError("malformed");
 
   // A page replacement in the same batch is an update. A missing page or an
   // explicit role change can signal grant loss and calls for revalidation.
   let verifyGrants = false;
   const toPurge = [...removed].filter(([key, frame]) => frame.type === "page" && !upserts.has(key)).length;
   await replica.write(function* (tx) {
+    if (read?.superseded) throw new ConnectionError("cancelled");
     const previous = yield* readCatalogState(tx);
+    if (previous && previous.watermark.incarnation !== batch.watermark.incarnation) yield* purgeInk(tx);
     if (previous && previous.session !== session) {
+      invalidateInk(tx);
       yield* clearLibraryLinks(tx);
       yield* fencePersonal(tx);
     }
@@ -363,7 +426,7 @@ export async function applyChanges(replica: Replica, session: string, frames: Mo
       }
       yield* tx.run({ table: "sync_frames", key }, "DELETE FROM sync_frames WHERE key = ?", [key]);
       if (frame.type === "page") {
-        yield* purgePage(tx, frame.id, true, now, toPurge > 1);
+        yield* purgePage(tx, frame.id, true, now, toPurge > 1, omittedRowSource(frame, kept));
         titlesChanged.push(frame.id);
       }
       if (frame.type === "space") yield* removeSavedSearchAuthority(tx, "workspaceId", frame.id);
@@ -372,10 +435,13 @@ export async function applyChanges(replica: Replica, session: string, frames: Mo
     for (const [key, frame] of upserts) {
       if (frame.type === "page") {
         const old = removed.get(key);
+        if (old?.type === "page" && old.pageType !== frame.pageType) yield* purgeInk(tx, frame.id);
         if (old?.type !== "page" || old.title !== frame.title) titlesChanged.push(frame.id);
       }
-      yield* putFrame(tx, frame);
+      yield* putFrame(tx, frame, read);
     }
+    for (const [key, frame] of removed)
+      if (frame.type === "page" && frame.kind === "database" && !upserts.has(key)) yield* purgeSourceInk(tx, frame.id);
     yield* pruneSpaceMembership(tx, session, batch.watermark.incarnation);
     yield* refreshLinkedDocuments(tx, titlesChanged);
     yield* saveCatalogState(tx, session, batch.watermark, batch.cursor, now);

@@ -67,7 +67,7 @@ it("a pinned page that is trashed and restored stays pinned", async () => {
 it("a download does not take the device's last free bytes", async () => {
   const f = await open();
   await catalog(f.replica, [space(), page("file")]);
-  await f.queue.settings({ automatic: true, wifiOnly: true, budget: 1024 ** 3 });
+  await f.queue.settings({ wifiOnly: true, budget: 1024 ** 3 });
   f.disk(content.length + 2);
   await f.queue.pin({ kind: "page", id: "file" }, true);
   await f.queue.settled();

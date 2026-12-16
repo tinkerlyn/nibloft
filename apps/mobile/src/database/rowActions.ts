@@ -9,6 +9,7 @@ import type { CellDraftSlot } from "./cells/core/drafts";
 export type RowActions = {
   open(rowId: string): void;
   inspect(rowId: string): void;
+  create?: (group?: string) => void;
   createBelow(after: string, group?: string): void;
   commit(rowId: string, prop: DatabaseProperty, value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[]): Promise<void>;
   canEdit(rowId: string): boolean;

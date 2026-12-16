@@ -93,6 +93,15 @@ it("wires both the instance and account into the real replica used by the sessio
   expect(mocks.request).not.toHaveBeenCalled();
 });
 
+it("hands the switch back to the published SQLite snapshot after rapid offline edits", async () => {
+  const session = await start(identity());
+  const store = session.getSnapshot().store!;
+  await Promise.all([session.setSidebar("inbox", false), session.setSidebar("trash", false), session.setSidebar("inbox", true)]);
+  expect(session.getSnapshot().preferences).toMatchObject({ pending: 3, values: { sidebarHidden: ["trash"] } });
+  expect((await store.snapshot()).values.sidebarHidden).toEqual(["trash"]);
+  expect(mocks.request).not.toHaveBeenCalled();
+});
+
 it("keeps edits without the capability and reconciles a contract v2 profile through the v1 API prefix", async () => {
   const account = identity();
   const session = await start(account);
@@ -179,4 +188,29 @@ it("wakes after the same account signs in again and delivers both queued command
   expect(posts).toHaveLength(2);
   expect(posts[1]?.map(({ payload }) => payload)).toEqual(queued.map(({ command }) => command.payload));
   expect(posts[1]?.every(({ id }, index) => id !== posts[0]?.[index]?.id)).toBe(true);
+});
+
+it("serializes shortcut moves across windows without sharing them with another account or sending them to the server", async () => {
+  const first = await start(identity());
+  const second = await start(identity());
+  const other = await start(identity("a".repeat(32), "b"));
+  const initial = first.getSnapshot().preferences.shortcutOrder;
+  const visible = initial.filter((id) => id !== "inbox");
+  await Promise.all([
+    first.getSnapshot().store!.moveShortcut({ id: "timer", target: "home", before: true, visible }),
+    second.getSnapshot().store!.moveShortcut({ id: "search", target: "tasks", before: true, visible }),
+    first.setSidebar("inbox", false),
+    second.setSidebar("plugin:timer", false),
+    first.setSidebar("inbox", true),
+  ]);
+  for (const session of [first, second]) {
+    await vi.waitFor(() => {
+      const current = session.getSnapshot().preferences;
+      expect(current.shortcutOrder.slice(0, 5)).toEqual(["timer", "inbox", "home", "search", "tasks"]);
+      expect(current.values.sidebarHidden).toEqual(["plugin:timer"]);
+      expect(current.pending).toBe(3);
+    });
+  }
+  expect(other.getSnapshot().preferences).toMatchObject({ shortcutOrder: initial, pending: 0 });
+  expect(mocks.request).not.toHaveBeenCalled();
 });

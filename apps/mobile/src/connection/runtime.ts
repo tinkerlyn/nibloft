@@ -1,13 +1,14 @@
 import { CryptoDigestAlgorithm, CryptoEncoding, digestStringAsync, getRandomValues } from "expo-crypto";
-import { connectionKeychain } from "../../modules/connection-keychain";
+import { connectionKeychain, type DisplayImage, type ImageProfile } from "../../modules/connection-keychain";
 import { nibloftCore } from "../../modules/nibloft-core";
 import type { AssetTransport } from "./assets";
 import { decodeCatalog } from "./catalog";
 import { ConnectionClient } from "./client";
 import type { Credentials, CredentialVault, OwedRevocation } from "./credentials";
 import { ConnectionError } from "./errors";
-import { assertActive, type WireRequest, type WireResponse, type WireTransport } from "./http";
+import { assertActive, defaultTimeoutMs, type WireRequest, type WireResponse, type WireTransport } from "./http";
 import { accountKey, type AccountIdentity } from "./types";
+import { externalCardImage } from "./urls";
 
 const base64url = (encoded: string) => encoded.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
@@ -50,7 +51,7 @@ const vault: CredentialVault = {
 let requestId = 0;
 type NativeFailure = { error: ConstructorParameters<typeof ConnectionError>[0]; delivery?: "unsent" | "unknown" };
 
-function nativeRequest<T>({ signal, timeoutMs }: WireRequest, send: (id: string) => Promise<T | NativeFailure>) {
+function nativeRequest<T>({ signal, timeoutMs }: Pick<WireRequest, "signal" | "timeoutMs">, send: (id: string) => Promise<T | NativeFailure>) {
   assertActive(signal);
   const id = String(++requestId);
   return new Promise<T>((resolve, reject) => {
@@ -74,6 +75,19 @@ function nativeRequest<T>({ signal, timeoutMs }: WireRequest, send: (id: string)
         signal?.removeEventListener("abort", abort);
       });
   });
+}
+
+/** No bearer client, custom headers, redirects or retry. Recheck the exact host shown on the button. */
+export async function requestCardImage(issuer: string, preview: { url: string; host: string }, wifiOnly: boolean, signal: AbortSignal, profile: ImageProfile) {
+  const target = externalCardImage(preview.url, issuer);
+  if (!target || target.host !== preview.host) throw new ConnectionError("invalid_url");
+  const { base64, mime, width, height } = await nativeRequest<DisplayImage>({ signal, timeoutMs: defaultTimeoutMs }, (id) =>
+    connectionKeychain.requestCardImage(id, target.url, target.host, wifiOnly, defaultTimeoutMs, profile),
+  );
+  assertActive(signal);
+  if ((mime !== "image/jpeg" && mime !== "image/png") || !base64 || !Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1)
+    throw new ConnectionError("malformed");
+  return { uri: `data:${mime};base64,${base64}`, width, height };
 }
 
 export const nativeWireTransport: WireTransport = (request) => {
@@ -111,9 +125,6 @@ const assetTransport: AssetTransport = async (request) => {
       // Also remove it if the signal was already aborted before the native call.
       if (!started || request.signal?.aborted) await nibloftCore.replicaRemove(path).catch(() => undefined);
     }
-  }
-  if (asset.kind === "backup") {
-    return nativeRequest<WireResponse>(request, (id) => connectionKeychain.requestBackup(id, url, headers, asset.archiveId, timeoutMs));
   }
   if (asset.kind === "cover" || asset.kind === "filePage") {
     const file = { ...asset.upload, size: String(asset.upload.size) };
@@ -170,6 +181,7 @@ export const createNativeConnection = () =>
   });
 
 export const connection = createNativeConnection();
+export const downloadNetwork = () => connectionKeychain.downloadNetwork();
 export const onConnectionPathChanged = (listener: (available: boolean) => void) =>
   connectionKeychain.addListener("connectionPathChanged", ({ available }) => listener(available));
 

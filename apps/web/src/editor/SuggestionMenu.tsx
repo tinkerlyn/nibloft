@@ -14,7 +14,9 @@ export interface SuggestionMenuHandle {
 /** Keyboard-driven popup list used by the "/" and "@" menus. */
 export const SuggestionMenu = forwardRef<SuggestionMenuHandle, { items: MenuItem[]; empty: string }>(function SuggestionMenu({ items, empty }, ref) {
   const [selected, setSelected] = useState(0);
-  useEffect(() => setSelected(0), [items]);
+  // Appending row results for the same query preserves keyboard selection.
+  const first = items[0];
+  useEffect(() => setSelected(0), [first]);
 
   useImperativeHandle(ref, () => ({
     onKeyDown(event) {

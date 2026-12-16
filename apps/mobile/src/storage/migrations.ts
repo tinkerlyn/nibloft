@@ -2,21 +2,26 @@ import { fileCreateMigration, fileRetryMigration } from "../file/migration";
 import { coverDraftMigration, preloadBudgetMigration } from "../page-actions/migration";
 import { discoveryMigration, libraryDeviceMigration } from "../library/migration";
 import { captureMigration } from "../capture/migration";
-import { databaseMigration, databaseViewingMigration } from "../database/model/migration";
+import { databaseMigration, databaseViewingMigration, rowPropertiesMigration } from "../database/model/migration";
 import { searchMigration } from "../search/migration";
 import { personalMigration } from "../sync/personal/migration";
+import { downloadCompletionMigration } from "../downloads/completion-migration";
+import { surfaceDownloadMigration } from "../downloads/surface-migration";
+import { downloadAdapterMigration } from "../downloads/adapter-migration";
 import { downloadRecheckMigration } from "../downloads/recheck-migration";
-import { downloadsMigration } from "../downloads/migration";
+import { downloadSelectionMigration } from "../downloads/selection-migration";
+import { downloadsMigration, downloadRowMigration } from "../downloads/migration";
 import { pushMigration } from "../notifications/migration";
 import { timerTrackingMigration } from "../plugins/timer/tracking/migration";
 import { timerMigration } from "../plugins/timer/core/migration";
-import { preferencesMigration, preferenceRecoveryMigration } from "../account/preferences/migration";
+import { preferencesMigration, preferenceRecoveryMigration, shortcutOrderMigration } from "../account/preferences/migration";
 import { sharingMigration } from "../sharing/migration";
 import { spaceAdminMigration, spaceReplayMigration } from "../spaces/store";
 import { sidebarRevisionMigration } from "../sidebar/migration";
 import { syncMigration, syncRecoveryMigration, syncReauthorizationMigration, syncRowReceiptMigration } from "../sync/migrations";
 import { abandonedUploadsMigration, baseMigration } from "./base/migrations";
-import { fileInkMigration, surfaceInkMigration } from "../ink/sync/migration";
+import { inkCacheMigration } from "../ink/sync/cache";
+import { fileInkMigration, legacyAuthoredSheetsMigration, surfaceInkMigration } from "../ink/sync/migration";
 import type { ReplicaFiles, Row, SqlConnection } from "./driver";
 import { classify, ReplicaError } from "./errors";
 
@@ -77,6 +82,15 @@ export const replicaMigrations: readonly Migration[] = [
   fileInkMigration,
   fileCreateMigration,
   fileRetryMigration,
+  rowPropertiesMigration,
+  shortcutOrderMigration,
+  downloadSelectionMigration,
+  downloadAdapterMigration,
+  downloadCompletionMigration,
+  downloadRowMigration,
+  inkCacheMigration,
+  surfaceDownloadMigration,
+  legacyAuthoredSheetsMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

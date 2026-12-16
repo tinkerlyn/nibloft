@@ -1,23 +1,24 @@
 import { useRef, type ReactNode } from "react";
-import { ScrollView, StyleSheet, type ScrollViewInstance, type StyleProp, type ViewStyle } from "react-native";
+import { ScrollView, StyleSheet, type ScrollViewInstance } from "react-native";
+import { layout, space } from "../design/tokens";
 import { useScrollPosition } from "./useScrollPosition";
 
 type Props = {
   label: string;
   initialOffset: number;
   saveOffset(offset: number): void;
-  contentStyle: StyleProp<ViewStyle>;
   children: ReactNode;
 };
 
-export function PaneScroll({ label, initialOffset, saveOffset, contentStyle, children }: Props) {
+export function PaneScroll({ label, initialOffset, saveOffset, children }: Props) {
   const scroll = useRef<ScrollViewInstance>(null);
   const position = useScrollPosition(initialOffset, (y) => scroll.current?.scrollTo({ y, animated: false }), saveOffset);
   return (
-    <ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={contentStyle} accessibilityLabel={label} scrollEventThrottle={64} {...position}>
+    <ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={paneContentStyle} accessibilityLabel={label} scrollEventThrottle={64} {...position}>
       {children}
     </ScrollView>
   );
 }
 
+export const paneContentStyle = { ...layout.page, paddingTop: space[5], gap: space[2] };
 const styles = StyleSheet.create({ scroll: { flex: 1 } });

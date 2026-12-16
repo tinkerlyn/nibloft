@@ -1,11 +1,11 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useIsFocused } from "@react-navigation/native";
 import { AccessibilityInfo, AppState, FlatList, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
-import { MenuButton, SearchField, SegmentedControl, type MenuItem } from "../../modules/controls";
+import { MenuButton, SearchField, type MenuItem } from "../../modules/controls";
 import { NativeShellSymbol, NativeTaskKeys } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { subscribeEmpty } from "../account/preferences/runtime";
-import { SettingsText } from "../account/preferences/SettingsUI";
+import { Choices, SettingsText } from "../account/preferences/SettingsUI";
 import { EmptyState } from "../design/feedback";
 import { colors, hitTarget, layout, radius, space, typography } from "../design/tokens";
 import { dateTimeFormat, intlLocale } from "../reuse/i18n";
@@ -223,7 +223,9 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
                 })}
           </Text>
           <View style={styles.controls}>
-            <SegmentedControl
+            <Choices
+              hideLabel
+              segmented
               label={t("tasks.title")}
               choices={[
                 { label: t("tasks.byPage"), value: "page" as const },
@@ -233,6 +235,7 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
               onChange={setGroupBy}
             />
             <MenuButton
+              style={styles.filter}
               title={filter.title}
               symbol="line.3.horizontal.decrease"
               accessibilityLabel={filter.label}
@@ -560,12 +563,13 @@ const rowRadius = radius.row;
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   keys: { height: 1, width: 1, position: "absolute" },
-  content: { width: "100%", maxWidth: layout.document.maxWidth + 2 * layout.document.marginCompact, alignSelf: "center", paddingBottom: space[16] },
+  content: { ...layout.page, paddingBottom: space[16] },
   header: { gap: space[2], marginBottom: space[1] },
   count: { fontSize: typography.cardMeta.size, lineHeight: typography.cardMeta.lineHeight },
   note: { fontSize: typography.cardMeta.size, lineHeight: typography.cardMeta.lineHeight },
   controls: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space[2], marginTop: space[2] },
-  search: { flexGrow: 1, flexBasis: 240, alignSelf: "center" },
+  filter: { maxWidth: "100%", minHeight: hitTarget.min },
+  search: { flexGrow: 1, flexBasis: 240, maxWidth: "100%", alignSelf: "center" },
   emptyGlyph: { width: 44, height: 44 },
   groupHeader: { minHeight: 36, flexDirection: "row", alignItems: "center", gap: space[2], paddingBottom: space[1] },
   groupGap: { marginTop: space[5] },

@@ -50,11 +50,13 @@ import {
 } from "lucide-react";
 import {
   currentDateOrder,
+  normalizeSearchText as norm,
   parseNaturalDate,
   pluginNodeName,
   type ClientPluginInfo,
   type GroupSummary,
   type PageSummary,
+  type SearchResult,
   type UserDirectoryEntry,
 } from "@nibloft/shared";
 import { formatMentionDate } from "../lib/reminders";
@@ -84,8 +86,6 @@ export interface CommandContext {
   /** Groups who can be mentioned with "@" (everyone in them is told). */
   groups?: () => GroupSummary[];
 }
-
-const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
 /** `omit`: titles of commands left out (inside a synced block). */
 export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new Set()) {
@@ -363,19 +363,44 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
   };
 }
 
+function pageItem(page: PageSummary | SearchResult, hint = "") {
+  return item(pageTitle(page.title), hint, <PageGlyph icon={page.icon} kind={page.kind} pageType={page.pageType} size={16} />, (e, r) =>
+    e.chain().focus().deleteRange(r).insertPageLink({ pageId: page.id, title: page.title }).run(),
+  );
+}
+
+/** Only take rows from a fresh permission-checked search, never from a cached database or share. */
+export function mentionRowItems(ctx: CommandContext) {
+  return async ({ query, signal }: { query: string; signal: AbortSignal }) => {
+    const q = query.trim();
+    const normalized = norm(q);
+    const words = normalized.match(/[\p{L}\p{N}]+/gu);
+    if (!words || q.length > 200 || signal.aborted) return [];
+    const { results } = await api<{ results: SearchResult[] }>(`/search?kind=row&rowTitles=1&limit=20&q=${encodeURIComponent(q)}`, { signal });
+    const seen = new Set([ctx.pageId]);
+    const exact: SearchResult[] = [];
+    const partial: SearchResult[] = [];
+    // Older servers can rank partial matches above an exact title, or return matches in a cell or the body.
+    for (const row of results) {
+      if (row.kind !== "row" || row.file || seen.has(row.id)) continue;
+      const title = norm(row.title.trim());
+      if (!words.every((word) => title.includes(word))) continue;
+      seen.add(row.id);
+      (title === normalized ? exact : partial).push(row);
+    }
+    return [...exact, ...partial].slice(0, 6).map((row) => pageItem(row, row.path.at(-1) ?? t("search.kind.row")));
+  };
+}
+
 /** "@": pages to link to, and dates written in words ("@tomorrow 9am", "@rappel vendredi"). */
 export function mentionItems(ctx: CommandContext) {
   return ({ query }: { query: string }) => {
     const q = norm(query);
     const pages = ctx
       .linkablePages()
-      .filter((p) => p.id !== ctx.pageId && norm(pageTitle(p.title)).includes(q))
+      .filter((p) => p.kind !== "row" && p.id !== ctx.pageId && norm(pageTitle(p.title)).includes(q))
       .slice(0, 12)
-      .map((p) =>
-        item(pageTitle(p.title), "", <PageGlyph icon={p.icon} kind={p.kind} pageType={p.pageType} size={16} />, (e, r) =>
-          e.chain().focus().deleteRange(r).insertPageLink({ pageId: p.id, title: p.title }).run(),
-        ),
-      );
+      .map((p) => pageItem(p));
     const date = (text: string) => {
       const found = parseNaturalDate(text, new Date(), currentDateOrder());
       if (!found) return [];

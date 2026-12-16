@@ -18,6 +18,16 @@ export type ShellEvent = {
   keepFocus?: boolean;
 };
 
+export type ShortcutEvent = { action: "show" | "hide" | "move"; id: string; target?: string };
+
+export const NativeSidebarGrid = requireNativeView<
+  ViewProps & {
+    configuration: string;
+    onGridHeight: (event: { nativeEvent: { height: number } }) => void;
+    onShortcut: (event: { nativeEvent: ShortcutEvent }) => void;
+  }
+>("NibloftShell", "SidebarGridView");
+
 export interface NativeShellHandle {
   updateTimer(json: string): Promise<void>;
   applySidebar(json: string): Promise<void>;
@@ -38,6 +48,8 @@ export const NativeShell = requireNativeView<
 
 const shell = requireNativeModule<{
   openWindow(account: string): Promise<void>;
+  showsSidebarBrand(account: string): boolean;
+  setShowsSidebarBrand(account: string, show: boolean): void;
   collapsedSpaces(account: string): string[];
   setSpaceCollapsed(account: string, space: string, collapsed: boolean): void;
   retainSceneAccounts(accounts: string[]): Promise<void>;
@@ -48,6 +60,8 @@ const shell = requireNativeModule<{
 }>("NibloftShell");
 
 export const openShellWindow = shell.openWindow;
+export const showsSidebarBrand = shell.showsSidebarBrand;
+export const setShowsSidebarBrand = shell.setShowsSidebarBrand;
 export const collapsedSpaces = shell.collapsedSpaces;
 export const setSpaceCollapsed = shell.setSpaceCollapsed;
 export const retainSceneAccounts = shell.retainSceneAccounts;
@@ -96,6 +110,13 @@ export const NativeSheetBar = requireNativeView<
     onSheetCommand(event: SheetEvent): void;
   }
 >("NibloftShell", "SheetBarView");
+
+export const NativeDiscussionViewport = requireNativeView<
+  ViewProps & {
+    children?: ReactNode;
+    onKeyboardInset: (event: { nativeEvent: { bottom: number } }) => void;
+  }
+>("NibloftShell", "DiscussionViewport");
 
 export const NativeReplyKeys = requireNativeView<
   ViewProps & {

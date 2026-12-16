@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AccessibilityInfo, Linking, View } from "react-native";
+import { AccessibilityInfo, Linking } from "react-native";
 import { useLinkTo } from "@react-navigation/native";
 import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
-import { SettingsButton, SettingsGroup, SettingsSwitch, SettingsText, styles } from "../account/preferences/SettingsUI";
+import { SettingsRow, SettingsSection, SettingsToggleRow } from "../design/SettingsList";
 import { accountKey, type AccountIdentity } from "../connection/types";
 import { pushConfig } from "./config";
 import { categories } from "./protocol";
@@ -30,7 +30,7 @@ const statusKeys: Record<PushStatus, MessageKey> = {
 };
 
 export function NotificationSettings({ identity }: { identity: AccountIdentity }) {
-  const { t } = useAccountPresentation();
+  const { t, scheme } = useAccountPresentation();
   const go = useLinkTo();
   const { accounts } = useAccountPreferences();
   const selected = accounts.find((account) => accountKey(account.identity) === accountKey(identity));
@@ -55,10 +55,10 @@ export function NotificationSettings({ identity }: { identity: AccountIdentity }
   }, [identity]);
   const localOnly = !pushConfig || view.status === "relayMismatch";
   return (
-    <SettingsGroup title={title}>
-      <SettingsText kind="detail">{t("mobilePush.help")}</SettingsText>
+    <SettingsSection scheme={scheme} header={title} footer={[t("mobilePush.help"), status, view.quiet && t("mobilePush.quiet")].filter(Boolean).join("\n")}>
       {(localOnly ? (["reminder_due"] as const) : categories).map((kind) => (
-        <SettingsSwitch
+        <SettingsToggleRow
+          scheme={scheme}
           key={kind}
           label={t(categoryLabels[kind])}
           value={view.categories.includes(kind)}
@@ -69,22 +69,24 @@ export function NotificationSettings({ identity }: { identity: AccountIdentity }
           }}
         />
       ))}
-      <View>
-        <SettingsText kind="detail">{status}</SettingsText>
-        {view.quiet && <SettingsText kind="detail">{t("mobilePush.quiet")}</SettingsText>}
-      </View>
-      <View style={styles.actions}>
-        {view.status === "denied" && (
-          <SettingsButton label={t("mobilePush.openSettings")} onPress={() => void Linking.openSettings().catch(() => setFailed(true))} />
-        )}
-        <SettingsButton
-          label={t("mobilePush.inbox")}
-          onPress={() => {
-            setNotificationNotice();
-            go("/notifications");
-          }}
+
+      {view.status === "denied" && (
+        <SettingsRow
+          scheme={scheme}
+          tinted
+          chevron={false}
+          label={t("mobilePush.openSettings")}
+          onPress={() => void Linking.openSettings().catch(() => setFailed(true))}
         />
-      </View>
-    </SettingsGroup>
+      )}
+      <SettingsRow
+        scheme={scheme}
+        label={t("mobilePush.inbox")}
+        onPress={() => {
+          setNotificationNotice();
+          go("/notifications");
+        }}
+      />
+    </SettingsSection>
   );
 }

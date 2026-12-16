@@ -26,7 +26,7 @@ import { PrepareCaptureCommand, type CapturePreparation } from "./capture.js";
 import { applyCommand, type ActionHandler, type CommandApplication, type CommandContext } from "./handlers.js";
 import { CommandAlreadyCreated, CommandConflict, commandTime, createRevisions, invalidCommand, InvalidCommandCell, type Actor } from "./revisions.js";
 import { PrepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
-import { RelationBases } from "./relation-bases.js";
+import { signedRelationBases } from "./relation-bases.js";
 import { replayPageCommand } from "./page-commands.js";
 
 type Refused = Extract<MobileCommandOutcome, { outcome: "refused" }>;
@@ -43,6 +43,7 @@ type CommandRequest = {
   excessReorders: ReadonlySet<Command>;
 };
 type ReceiptHooks<C extends Command> = {
+  signedRelationBases?: (commands: C[]) => CommandContext["signedBases"];
   replay?: Replay<C>;
   encode?: (command: C, outcome: MobileCommandOutcome) => MobileCommandOutcome;
   recoverCreate?: typeof recoverDatabaseCreate;
@@ -165,12 +166,12 @@ function applyBatch<C extends Command>(
   hashes: Map<C, string>,
   now: number,
   apply: Apply<C>,
-  { replay, encode, accountCaptures, accountSavedSearches, recoverCreate, recoverDependency, retryRefusal }: ReceiptHooks<C>,
+  { replay, encode, accountCaptures, accountSavedSearches, recoverCreate, recoverDependency, retryRefusal, signedRelationBases }: ReceiptHooks<C>,
   request?: CommandRequest,
 ) {
   const cutoff = advanceCommandRetention(tx, now);
   const revisions = createRevisions(actor, secret);
-  const relationBases = new RelationBases();
+  const signedBases = signedRelationBases?.(batch.commands);
   const { read, save } = commandReceipts(tx, actor);
   const captureGuest = accountCaptures && isGuest(tx.select({ role: users.role }).from(users).where(eq(users.id, actor.userId)).get());
   const captures = accountCaptures && !captureGuest ? accountReceipts(tx, actor, "mobile_capture_receipts") : undefined;
@@ -286,7 +287,7 @@ function applyBatch<C extends Command>(
               now,
               payloadHash,
               revisions,
-              relationBases,
+              signedBases,
               dependency: (id) => dependencies.get(id),
               request: request?.request,
               preparation: preparation?.type === "capture" ? undefined : preparation,
@@ -348,6 +349,7 @@ export function createScopedCommandStore<C extends Command>(db: Db, secret: stri
 
 export function createCommandStore(db: Db, secret: string, action?: ActionHandler) {
   return createScopedCommandStore<MobileDeviceCommand>(db, secret, (ctx, command) => applyCommand(ctx, command, action), {
+    signedRelationBases,
     accountCaptures: true,
     recoverCreate: recoverDatabaseCreate,
     recoverDependency: recoverDatabaseDependency,

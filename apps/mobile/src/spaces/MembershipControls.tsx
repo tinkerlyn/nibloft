@@ -1,16 +1,16 @@
-import { useEffect, useRef, useState } from "react";
-import { emailSchema } from "../reuse/account";
-import { GROUP_WORKSPACE_ROLES, WORKSPACE_ROLES, type WorkspaceRole } from "../reuse/spaces";
+import { useEffect, useState } from "react";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
-import { Choices, SettingsButton, SettingsGroup, SettingsInput, SettingsText } from "../account/preferences/SettingsUI";
+import { SettingsButton, SettingsText } from "../account/preferences/SettingsUI";
 import { connection, type AccountIdentity } from "../connection";
 import { ConnectionError } from "../connection/errors";
-import { dateTimeFormat, intlLocale } from "../reuse/i18n";
-import { SecurityRow, useDestructiveConfirmation } from "../security/SecurityUI";
+import { SettingsCell, SettingsRow, SettingsSection } from "../design/SettingsList";
+import { collator, dateTimeFormat, intlLocale } from "../reuse/i18n";
+import { useDestructiveConfirmation } from "../security/SecurityUI";
 import type { SyncEngine } from "../sync";
-import { isLastOwner, spaceAdminClient, type Candidate, type MembershipSnapshot, type SpaceChange } from "./admin";
+import { isLastOwner, spaceAdminClient, type MembershipSnapshot, type SpaceChange } from "./admin";
+import { GrantForm, grantDraft, type GrantDraft } from "./GrantForm";
 import type { SpaceScope } from "./store";
-import { spaceFailure, useAnnounce, useRetryWait, type SpaceFailure } from "./useSpaceAdmin";
+import { spaceFailure, type SpaceFailure } from "./useSpaceAdmin";
 
 type Props = {
   identity: AccountIdentity;
@@ -21,22 +21,24 @@ type Props = {
   lookup: boolean;
   blocked: boolean;
   revision: number;
+  draft?: GrantDraft;
+  edit: (draft: GrantDraft) => void;
+  cancel?: () => void;
   run: (change: SpaceChange) => Promise<boolean>;
 };
 
-export function MembershipControls({ identity, scope, engine, online, canWrite, lookup, blocked, revision, run }: Props) {
-  const { t, locale } = useAccountPresentation();
+export function MembershipControls({ identity, scope, engine, online, canWrite, lookup, blocked, revision, draft, edit, cancel, run }: Props) {
+  const { t, locale, scheme } = useAccountPresentation();
   const confirm = useDestructiveConfirmation();
   const [snapshot, setSnapshot] = useState<MembershipSnapshot>();
   const [live, setLive] = useState<number>();
   const [loadError, setLoadError] = useState<SpaceFailure>();
   const [refresh, setRefresh] = useState(0);
-  const [editing, setEditing] = useState<string>();
   const { space, role, generation, session } = scope;
   const owner = role === "owner";
   const self = snapshot?.members.find(({ userId }) => userId === identity.userId);
   const alone = isLastOwner(snapshot, self?.role ?? null);
-  const disabled = blocked || live !== revision || !!loadError;
+  const disabled = !online || !canWrite || blocked || live !== revision || !!loadError;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -50,14 +52,17 @@ export function MembershipControls({ identity, scope, engine, online, canWrite, 
         if (!signal.aborted) setSnapshot((previous) => saved ?? previous);
         if (!online || signal.aborted) return;
         const remote = await connection.pinAccount(identity);
+        if (signal.aborted) return;
         const membership = await spaceAdminClient(remote.request).read(space, signal);
         const next = { ...membership, readAt: Date.now() };
         const written = await engine.spaceAdmin.save(key, next, signal);
+        if (!signal.aborted && !written) setLoadError({ message: "mobileSpaces.membersReadFailed" });
         if (!signal.aborted && written) {
           setSnapshot(next);
           setLive(revision);
         }
       } catch (error) {
+        if (signal.aborted) return;
         if (error instanceof ConnectionError && (error.details.status === 403 || error.details.status === 404 || error.details.status === 401)) {
           await engine.spaceAdmin.clearMembership(space).catch(() => undefined);
           if (!signal.aborted) setSnapshot(undefined);
@@ -68,300 +73,159 @@ export function MembershipControls({ identity, scope, engine, online, canWrite, 
     return () => controller.abort();
   }, [engine, generation, identity, online, refresh, revision, role, session, space]);
 
+  // Only a direct owner can change grants. The catalog role can be inherited or stale.
+  const manage = canWrite && owner && self?.role === "owner";
+  const compare = collator({ sensitivity: "base" }, intlLocale(locale)).compare;
+  const members = snapshot?.members
+    .slice()
+    .sort((a, b) => Number(b.role === "owner") - Number(a.role === "owner") || compare(a.name, b.name) || compare(a.email, b.email));
+  const last = isLastOwner(snapshot, "owner");
   const leaveLabel = t("workspace.leave");
-  const lossNotice = t("mobileSpaces.localWork");
+  const editor = draft && snapshot && manage && (
+    <SettingsCell key={draft.kind + ":editor"}>
+      <GrantForm
+        key={draft.kind}
+        identity={identity}
+        space={space}
+        snapshot={snapshot}
+        draft={draft}
+        disabled={disabled || (draft.kind === "member" && !draft.expectedRole && !lookup)}
+        update={edit}
+        cancel={cancel}
+        run={run}
+      />
+    </SettingsCell>
+  );
   return (
-    <SettingsGroup title={t("workspace.members")}>
-      <SettingsText kind="detail">{t("workspace.membersHelp")}</SettingsText>
-      {!online && snapshot && (
-        <SettingsText kind="detail">
-          {t("mobileSharing.asOf", {
-            date: dateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, intlLocale(locale)).format(snapshot.readAt),
-          })}
-        </SettingsText>
+    <>
+      <SettingsSection scheme={scheme} header={t("mobileSpaces.direct")} footer={t("mobileSpaces.roles")}>
+        {snapshot && (!online || live !== revision || loadError) && (
+          <SettingsCell>
+            <SettingsText kind="detail">
+              {t("mobileSharing.asOf", {
+                date: dateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, intlLocale(locale)).format(snapshot.readAt),
+              })}
+            </SettingsText>
+          </SettingsCell>
+        )}
+        {loadError ? (
+          <SettingsCell>
+            <SettingsText kind="detail">{t(loadError.message)}</SettingsText>
+            <SettingsButton label={t("mobileAuth.tryAgain")} disabled={!online} onPress={() => setRefresh((value) => value + 1)} />
+          </SettingsCell>
+        ) : (
+          !snapshot && (
+            <SettingsCell>
+              <SettingsText kind="detail">{t(online ? "common.loading" : "mobileSpaces.offline")}</SettingsText>
+            </SettingsCell>
+          )
+        )}
+        {cancel && draft && owner && canWrite && !manage && (
+          <SettingsCell>
+            <SettingsButton label={t("common.cancel")} onPress={cancel} />
+          </SettingsCell>
+        )}
+        {manage &&
+          !(draft?.kind === "member" && !draft.expectedRole) &&
+          (lookup ? (
+            <SettingsRow
+              scheme={scheme}
+              label={t("workspace.addPerson")}
+              symbol="person.badge.plus"
+              tinted
+              chevron={false}
+              disabled={disabled || !!draft}
+              onPress={() => edit(grantDraft("member"))}
+            />
+          ) : (
+            <SettingsCell>
+              <SettingsText kind="detail">{t("mobileSpaces.lookupUnavailable")}</SettingsText>
+            </SettingsCell>
+          ))}
+        {draft?.kind === "member" && !draft.expectedRole && editor}
+        {members?.map(({ userId, name, email, role }) => {
+          const label = userId === identity.userId ? `${name} (${t("common.you")})` : name;
+          const protectedOwner = last && role === "owner";
+          return draft?.kind === "member" && draft.expectedRole && draft.target?.id === userId && editor ? (
+            editor
+          ) : (
+            <SettingsRow
+              key={userId}
+              scheme={scheme}
+              label={label}
+              detail={protectedOwner && manage ? email + "\n" + t("error.lastOwner") : email}
+              value={t(`role.workspace.${role}`)}
+              accessibilityLabel={`${label}, ${email}, ${t(`role.workspace.${role}`)}`}
+              onPress={
+                manage && !protectedOwner && !disabled && !draft ? () => edit({ ...grantDraft("member", { id: userId, name }, role), email }) : undefined
+              }
+            />
+          );
+        })}
+        {draft?.kind === "member" && draft.expectedRole && !members?.some((member) => member.userId === draft.target?.id) && editor}
+        {snapshot && !self && (
+          <SettingsCell>
+            <SettingsText kind="detail">{t("error.memberThroughGroup")}</SettingsText>
+          </SettingsCell>
+        )}
+      </SettingsSection>
+      {snapshot && (
+        <SettingsSection scheme={scheme} header={t("workspace.groupsTitle")} footer={t("mobileSpaces.inherited")}>
+          {manage && !(draft?.kind === "group" && !draft.expectedRole) && (
+            <SettingsRow
+              scheme={scheme}
+              label={t("mobileSpaces.addGroup")}
+              symbol="person.2.badge.plus"
+              tinted
+              chevron={false}
+              disabled={disabled || !!draft}
+              onPress={() => edit(grantDraft("group"))}
+            />
+          )}
+          {draft?.kind === "group" && !draft.expectedRole && editor}
+          {snapshot.groups.map(({ groupId, name, memberCount, role }) =>
+            draft?.kind === "group" && draft.expectedRole && draft.target?.id === groupId && editor ? (
+              editor
+            ) : (
+              <SettingsRow
+                key={groupId}
+                scheme={scheme}
+                label={name}
+                detail={t("group.memberCount", { count: memberCount })}
+                value={t(`role.workspace.${role}`)}
+                accessibilityLabel={`${name}, ${t("group.memberCount", { count: memberCount })}, ${t(`role.workspace.${role}`)}`}
+                onPress={manage && !disabled && !draft ? () => edit(grantDraft("group", { id: groupId, name }, role)) : undefined}
+              />
+            ),
+          )}
+          {draft?.kind === "group" && draft.expectedRole && !snapshot.groups.some((group) => group.groupId === draft.target?.id) && editor}
+          {!snapshot.groups.length && !manage && (
+            <SettingsCell>
+              <SettingsText kind="detail">{t("mobileSpaces.noGroups")}</SettingsText>
+            </SettingsCell>
+          )}
+        </SettingsSection>
       )}
-      {loadError ? (
-        <>
-          <SettingsText kind="detail">{t(loadError.message)}</SettingsText>
-          <SettingsButton label={t("mobileAuth.tryAgain")} disabled={!online} onPress={() => setRefresh((value) => value + 1)} />
-        </>
-      ) : (
-        !snapshot && <SettingsText kind="detail">{t(online ? "common.loading" : "mobileSpaces.offline")}</SettingsText>
-      )}
-      {canWrite && owner && snapshot && <GrantPicker identity={identity} space={space} lookup={lookup} disabled={disabled} snapshot={snapshot} run={run} />}
-      {!!snapshot?.groups.length && (
-        <>
-          <SettingsText kind="header">{t("workspace.groupsTitle")}</SettingsText>
-          <SettingsText kind="detail">{t("workspace.groupsHelp")}</SettingsText>
-        </>
-      )}
-      {snapshot?.groups.map((group) => {
-        const { groupId, name, memberCount, role: expectedRole } = group;
-        const label = t("workspace.groupRoleOf", { name });
-        const key = "group:" + groupId;
-        return (
-          <SecurityRow key={key}>
-            <SettingsText>{name}</SettingsText>
-            <SettingsText kind="detail">{t("group.memberCount", { count: memberCount })}</SettingsText>
-            <SettingsText kind="detail">{t(`role.workspace.${expectedRole}`)}</SettingsText>
-            {canWrite && owner && (
-              <>
-                {editing === key ? (
-                  <RoleChoices
-                    group
-                    label={label}
-                    value={expectedRole}
-                    disabled={disabled}
-                    onChange={(role) => {
-                      if (role === "owner") return;
-                      setEditing(undefined);
-                      void run({ kind: "group", space, grant: { id: groupId, expectedRole, role } });
-                    }}
-                  />
-                ) : (
-                  <SettingsButton label={label} disabled={disabled} onPress={() => setEditing(key)} />
-                )}
-                <SettingsButton
-                  label={t("workspace.removeGroup")}
-                  accessibilityLabel={`${t("workspace.removeGroup")} · ${name}`}
-                  destructive
-                  disabled={disabled}
-                  onPress={() => void run({ kind: "group", space, grant: { id: groupId, expectedRole, role: null } })}
-                />
-              </>
-            )}
-          </SecurityRow>
-        );
-      })}
-      {snapshot?.members.map((member) => {
-        const { userId, name, email, role: expectedRole } = member;
-        const label = t("workspace.roleOf", { name });
-        const last = isLastOwner(snapshot, expectedRole);
-        return (
-          <SecurityRow key={userId}>
-            <SettingsText>{userId === identity.userId ? `${name} (${t("common.youLower")})` : name}</SettingsText>
-            <SettingsText kind="detail">{email}</SettingsText>
-            <SettingsText kind="detail">{t(`role.workspace.${expectedRole}`)}</SettingsText>
-            {canWrite && owner && (
-              <>
-                {last ? (
-                  <SettingsText kind="detail">{t("error.lastOwner")}</SettingsText>
-                ) : editing === userId ? (
-                  <RoleChoices
-                    label={label}
-                    value={expectedRole}
-                    disabled={disabled}
-                    onChange={(role) => {
-                      setEditing(undefined);
-                      void run({ kind: "member", space, grant: { id: userId, expectedRole, role } });
-                    }}
-                  />
-                ) : (
-                  <SettingsButton label={label} disabled={disabled} onPress={() => setEditing(userId)} />
-                )}
-                {userId !== identity.userId && !last && (
-                  <SettingsButton
-                    label={t("workspace.removeMember")}
-                    accessibilityLabel={`${t("workspace.removeMember")} · ${name}`}
-                    destructive
-                    disabled={disabled}
-                    onPress={() => void run({ kind: "member", space, grant: { id: userId, expectedRole, role: null } })}
-                  />
-                )}
-              </>
-            )}
-          </SecurityRow>
-        );
-      })}
-      {canWrite && (
-        <>
-          <SettingsButton
+      {canWrite && self && (
+        <SettingsSection scheme={scheme}>
+          <SettingsRow
+            scheme={scheme}
             label={leaveLabel}
             destructive
-            disabled={disabled || !self || alone}
-            accessibilityHint={alone ? t("error.lastOwner") : snapshot && !self ? t("error.memberThroughGroup") : undefined}
+            chevron={false}
+            disabled={disabled || !!draft || alone}
+            accessibilityHint={alone ? t("error.lastOwner") : undefined}
             onPress={() => {
-              if (!self || alone || disabled) return;
+              if (alone || disabled || draft) return;
               confirm(
                 leaveLabel,
-                `${t("workspace.confirmLeave")}\n\n${lossNotice}`,
+                [t("workspace.confirmLeave"), t("mobileSpaces.inherited"), t("mobileSpaces.localWork")].join("\n\n"),
                 () => void run({ kind: "member", space, grant: { id: self.userId, expectedRole: self.role, role: null } }),
               );
             }}
           />
-          {snapshot && !self && <SettingsText kind="detail">{t("error.memberThroughGroup")}</SettingsText>}
-        </>
+        </SettingsSection>
       )}
-    </SettingsGroup>
-  );
-}
-
-function RoleChoices({
-  group,
-  label,
-  value,
-  disabled,
-  onChange,
-}: {
-  group?: boolean;
-  label: string;
-  value: WorkspaceRole;
-  disabled: boolean;
-  onChange: (role: WorkspaceRole) => void;
-}) {
-  const { t } = useAccountPresentation();
-  return (
-    <Choices
-      label={label}
-      value={value}
-      disabled={disabled}
-      onChange={onChange}
-      choices={(group ? GROUP_WORKSPACE_ROLES : WORKSPACE_ROLES).map((role) => ({ value: role, label: t(`role.workspace.${role}`) }))}
-    />
-  );
-}
-
-function GrantPicker({
-  identity,
-  space,
-  lookup,
-  disabled,
-  snapshot,
-  run,
-}: {
-  identity: AccountIdentity;
-  space: string;
-  lookup: boolean;
-  disabled: boolean;
-  snapshot: MembershipSnapshot;
-  run: Props["run"];
-}) {
-  const { t } = useAccountPresentation();
-  const [email, setEmail] = useState("");
-  const [target, setTarget] = useState<Candidate & { kind: "member" | "group" }>();
-  const [role, setRole] = useState<WorkspaceRole>("editor");
-  const [groups, setGroups] = useState<Candidate[]>();
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<SpaceFailure>();
-  const request = useRef<AbortController | null>(null);
-  const wait = useRetryWait(failure?.retryAt);
-  useEffect(
-    () => () => {
-      request.current?.abort();
-      request.current = null;
-    },
-    [],
-  );
-  useEffect(() => {
-    if (disabled) request.current?.abort();
-  }, [disabled]);
-  const notice = failure && (wait ? t("mobileSpaces.retrySeconds", { count: wait }) : t(failure.message));
-  useAnnounce(failure && t(failure.message));
-  const parsed = emailSchema.safeParse(email);
-  const unavailable = disabled || busy || wait > 0;
-  const choices = groups?.filter((group) => !snapshot.groups.some(({ groupId }) => groupId === group.id));
-  const existing =
-    target?.kind === "member" ? snapshot.members.some(({ userId }) => userId === target.id) : snapshot.groups.some(({ groupId }) => groupId === target?.id);
-
-  async function pick(kind: "member" | "group") {
-    if (unavailable || request.current || (kind === "member" && (!lookup || !parsed.success))) return;
-    const controller = new AbortController();
-    request.current = controller;
-    const { signal } = controller;
-    setBusy(true);
-    setFailure(undefined);
-    setTarget(undefined);
-    setGroups(undefined);
-    try {
-      const remote = await connection.pinAccount(identity);
-      const client = spaceAdminClient(remote.request);
-      if (kind === "group") {
-        const options = await client.groups(signal);
-        if (!signal.aborted) setGroups(options);
-      } else if (parsed.success) {
-        const user = await client.lookup(space, parsed.data, signal);
-        if (!signal.aborted) setTarget({ ...user, kind });
-      }
-    } catch (error) {
-      if (!signal.aborted) setFailure(spaceFailure(error, "mobileSpaces.membersReadFailed"));
-    } finally {
-      if (request.current === controller) {
-        request.current = null;
-        setBusy(false);
-      }
-    }
-  }
-
-  return (
-    <SecurityRow>
-      {lookup && (
-        <>
-          <SettingsInput
-            label={t("auth.email")}
-            value={email}
-            editable={!disabled && !busy}
-            maxLength={254}
-            keyboardType="email-address"
-            autoCapitalize="none"
-            autoCorrect={false}
-            returnKeyType="search"
-            onChangeText={(text) => {
-              setEmail(text);
-              setTarget(undefined);
-            }}
-            onSubmitEditing={() => void pick("member")}
-          />
-          <SettingsButton label={t("mobileSpaces.findPerson")} disabled={unavailable || !parsed.success} onPress={() => void pick("member")} />
-        </>
-      )}
-      <SettingsButton label={t("mobileSpaces.chooseGroup")} disabled={unavailable} onPress={() => void pick("group")} />
-      {!!choices?.length && (
-        <Choices
-          label={t("workspace.groupsTitle")}
-          value={target?.kind === "group" ? target.id : undefined}
-          choices={choices.map(({ id, name }) => ({ value: id, label: name }))}
-          disabled={unavailable}
-          onChange={(id) => {
-            const choice = choices.find((group) => group.id === id);
-            if (choice) setTarget({ ...choice, kind: "group" });
-            if (role === "owner") setRole("editor");
-          }}
-        />
-      )}
-      {choices?.length === 0 && <SettingsText kind="detail">{t("mobileSharing.noGroups")}</SettingsText>}
-      {busy && <SettingsText kind="detail">{t("common.loading")}</SettingsText>}
-      {notice && <SettingsText kind="detail">{notice}</SettingsText>}
-      {target && (
-        <>
-          <SettingsText>{target.name}</SettingsText>
-          {existing ? (
-            <SettingsText kind="detail">{t("guest.alreadyMember")}</SettingsText>
-          ) : (
-            <>
-              <RoleChoices label={t("admin.role")} group={target.kind === "group"} value={role} disabled={unavailable} onChange={setRole} />
-              <SettingsButton
-                label={t("common.add")}
-                disabled={unavailable}
-                onPress={() => {
-                  const change: SpaceChange | undefined =
-                    target.kind === "member"
-                      ? { kind: "member", space, grant: { id: target.id, expectedRole: null, role } }
-                      : role !== "owner"
-                        ? { kind: "group", space, grant: { id: target.id, expectedRole: null, role } }
-                        : undefined;
-                  if (change)
-                    void run(change).then((saved) => {
-                      if (saved) {
-                        setTarget(undefined);
-                        setEmail("");
-                      }
-                    });
-                }}
-              />
-            </>
-          )}
-        </>
-      )}
-    </SecurityRow>
+    </>
   );
 }

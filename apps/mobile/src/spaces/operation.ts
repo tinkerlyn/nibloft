@@ -1,12 +1,16 @@
 import { ConnectionError, isTerminal } from "../connection/errors";
-import { assertActive } from "../connection/http";
+import { abortable, assertActive } from "../connection/http";
 import type { SyncEngine } from "../sync";
+import type { CommandContext } from "../sync/types";
 import { spaceWriteScope, type SpaceAdminClient, type SpaceAttempt, type SpaceChange } from "./admin";
 
 type Services = {
   engine: Pick<SyncEngine, "spaceAdmin" | "refreshSpaceCatalog" | "removeConfirmedSpace" | "newSpaceAdminKey">;
   client: SpaceAdminClient;
   accountId: string;
+  scope?: CommandContext;
+  beforeReserve?: () => Promise<void>;
+  onCreated?: (id: string) => void;
   guard: (change: SpaceChange) => void | Promise<void>;
 };
 
@@ -28,7 +32,12 @@ export class SettledSpaceWrite extends ConnectionError {
 }
 
 /** The server's receipt, and never an observed catalog change, settles a dispatched write. */
-export async function writeSpace({ engine, client, accountId, guard }: Services, change: SpaceChange | undefined, signal: AbortSignal, retryKey?: string) {
+export async function writeSpace(
+  { engine, client, accountId, guard, scope, beforeReserve, onCreated }: Services,
+  change: SpaceChange | undefined,
+  signal: AbortSignal,
+  retryKey?: string,
+) {
   const store = engine.spaceAdmin;
   if (store.sending) throw new ConnectionError("locked");
   store.sending = true;
@@ -38,13 +47,18 @@ export async function writeSpace({ engine, client, accountId, guard }: Services,
     if (change) {
       if ((await store.attempts()).some((saved) => spaceWriteScope(saved.change) === spaceWriteScope(change))) throw new ConnectionError("locked");
       await guard(change);
-      const catalog = await engine.refreshSpaceCatalog();
+      const catalog = await abortable(engine.refreshSpaceCatalog(), signal);
       assertActive(signal);
+      if (scope && (catalog.session !== scope.session || catalog.generation !== scope.generation)) {
+        throw new ConnectionError("cancelled", { serverCode: "mobile_generation_changed" });
+      }
       const space = "space" in change && catalog.spaces.find(({ id }) => id === change.space);
       const selfLeave = change.kind === "member" && change.grant.id === accountId && change.grant.role === null;
       if (change.kind !== "create" && (!space || (!selfLeave && space.role !== "owner"))) {
         throw new ConnectionError("forbidden");
       }
+      await beforeReserve?.();
+      assertActive(signal);
       await guard(change);
       assertActive(signal);
       attempt = { key: engine.newSpaceAdminKey(), generation: catalog.generation, change, spaceName: space ? space.name : undefined };
@@ -83,6 +97,8 @@ export async function writeSpace({ engine, client, accountId, guard }: Services,
           spaceName: current.change.name,
         };
         await store.put(attempt, current.key);
+        // Creation is settled even if the separate icon request loses its reply.
+        onCreated?.(created);
         continue;
       }
       const completed = current.change;

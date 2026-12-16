@@ -20,6 +20,7 @@ import type {
   MobileDatabaseCommand,
   MobileSidebarCommand,
   MobilePageCommand,
+  MobileGalleryCommand,
   MobileCatalogTrashedPage,
   mobileCatalogRevisionsSchema,
   MobileCatalogTrashPage,
@@ -40,7 +41,7 @@ export type ChangesRequest = CatalogProjection & {
 } & ({ watermark: MobileCatalogWatermark } | { cursor: MobileChangeCursor });
 
 export type PropertyCommand = Extract<MobileDatabaseCommand, { type: "property.create" | "property.update" }>;
-export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePageCommand | MobilePersonalCommand | PropertyCommand | ViewCommand;
+export type JournalCommand = MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | MobilePersonalCommand | PropertyCommand | ViewCommand;
 export type CommandDraft = JournalCommand extends infer C ? (C extends JournalCommand ? Omit<C, "id"> : never) : never;
 export type CommandContext = { session: string; generation: string };
 export type RowCommandWrite<T extends "row.create" | "row.setCells"> = {
@@ -65,10 +66,24 @@ export type LocalEffect = {
   propertyBase?: MobileCommandTarget["fields"][string]["value"];
   /** Database projection values to check before obtaining signed row revisions. */
   rowBase?: { createdAt: number; values?: Record<string, MobileCommandTarget["fields"][string]["value"]> };
+  /** Two-way relation cells in this edit, as identified by the offline schema. */
+  twinFields?: string[];
+  /** Fields whose base came from a refreshed projection's retained revision at edit time. */
+  projectedTwinFields?: string[];
+  /** Signed observations for cells omitted from this frozen row write. */
+  adoptedRowBases?: Record<string, string>;
+  /** Signed bases read from cells skipped by an already settled edit. */
+  skippedBaseFields?: string[];
+  /** Reciprocal properties by edited field. Absent on older drafts, empty when no edited field has a twin. */
+  twinProperties?: Record<string, { databaseId: string; propertyId: string }>;
+  /** Original journal position when a reviewed cell edit is queued again under a fresh ID. */
+  rowEditSequence?: number;
   /** Wire ID sent with its cell prerequisites in a single transaction on a legacy server. */
   atomicRowWire?: string;
   /** IDs of new rows created alongside this relation edit. */
   relatedRowCreates?: string[];
+  /** Creation command to linked row, retained when the command proof expires. */
+  relatedRowTargets?: Record<string, string>;
   relatedRowCreated?: true;
   /** JSON field values owned by this command, using the server's target and field names. */
   fields?: Readonly<Record<string, MobileCommandTarget["fields"][string]["value"]>>;
@@ -115,12 +130,15 @@ export interface SyncTransport {
   sendFilePage?: SendFilePage;
   personal?: PersonalTransport;
   /** Revalidate the authenticated account and refresh an expired access credential. */
-  session(): Promise<string>;
+  session(guard?: Pick<RequestOptions, "signal" | "beforeSend">): Promise<string>;
   snapshot(cursor?: string, session?: string, sidebarVersion?: 1 | 2, options?: Omit<CatalogProjection, "sidebarVersion">): Promise<MobileCatalogSnapshot>;
   changes(input: ChangesRequest, session?: string): Promise<MobileCatalogChanges>;
+  supportsGallery?(): boolean;
+  checkGalleryAccess?(session: string): Promise<"no_permission" | "gallery_unavailable" | undefined>;
   commands(
-    input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | PropertyCommand | ViewCommand)[] },
+    input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | PropertyCommand | ViewCommand)[] },
     session?: string,
+    guard?: Pick<RequestOptions, "beforeSend">,
   ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   sidebarCommands?(
     input: { incarnation: string; commands: MobileSidebarCommand[] },
@@ -141,7 +159,9 @@ export interface SyncTransport {
   prepareCover?: PrepareCover;
   supportsPropertyCommands?(): boolean;
   supportsExactCellDependencies?(): boolean;
-  propertyRevision?(databaseId: string, id: string, session: string, signal?: AbortSignal): Promise<MobileCommandTarget & { incarnation: string }>;
+  supportsExactCellBases?(): boolean;
+  revalidateCellSupport?(): Promise<unknown>;
+  propertyRevision?(databaseId: string, id: string, session: string, signal?: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileCommandTarget & { incarnation: string }>;
   supportsViewCommands?(): boolean;
   viewRevisions?(target: ViewTarget, session: string): Promise<MobileCommandTarget & { incarnation: string }>;
   catalogRevisions?(ids: string[], session: string): Promise<ReturnType<typeof mobileCatalogRevisionsSchema.parse>>;
@@ -155,6 +175,7 @@ export type SyncServices = {
   randomBytes: (length: number) => Uint8Array;
   now?: () => number;
   jitter?: () => number;
+  discussionNetwork?: () => { available: boolean; wifi: boolean };
   coverPreparationAllowed?: () => boolean;
   coverPreparationFinished?: () => void;
 };

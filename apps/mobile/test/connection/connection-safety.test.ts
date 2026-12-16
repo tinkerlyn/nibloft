@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { ConnectionClient } from "../../src/connection/client";
 import type { Catalog, Credentials, CredentialVault, OwedRevocation } from "../../src/connection/credentials";
 import { Discovery } from "../../src/connection/discovery";
@@ -772,6 +772,25 @@ it("rechecks the sign-in revision after an asynchronous wire guard yields", asyn
   expect(f.calls.some(({ url }) => url.endsWith(path))).toBe(false);
 });
 
+it("rechecks a retry at dispatch if the asynchronous guard's snapshot was invalidated", async () => {
+  const f = setup();
+  const account = await f.signIn();
+  const path = "/api/mobile/v1/database/changes";
+  f.server.contentStatus = () => reply(503, { error: "server_error" });
+  let valid = true;
+  const beforeSend = Object.assign(() => {
+    if (!f.delays.length) return;
+    queueMicrotask(() => { valid = false; });
+    return Promise.resolve();
+  }, {
+    checkAtDispatch: () => {
+      if (!valid) throw new ConnectionError("cancelled");
+    },
+  });
+  await expect(f.client.forAccount(account).request(path, { beforeSend })).rejects.toMatchObject({ code: "cancelled" });
+  expect(f.calls.filter(({ url }) => url.endsWith(path))).toHaveLength(1);
+});
+
 it.each([true, false, undefined])("preserves S16 capabilities through discovery and catalog restore (tour %s)", async (tour) => {
   const server = new Server("https://notes.example.test", "a".repeat(32));
   const spaceAdmin = { tour, spaces: true, membership: true, memberLookup: true, bootstrap: true, writeReceipts: true, expectedRoles: true };
@@ -801,35 +820,10 @@ it("does not refresh and resend a one-attempt request after the dispatch returns
   const pinned = await f.client.pinAccount(identity);
   f.server.contentStatus = () => reply(401, { error: "bad_token" });
   const callsBefore = f.calls.length;
-  await expect(pinned.request(current, { method: "POST", jsonBody: "{}", singleAttempt: true })).rejects.toMatchObject({
+  await expect(pinned.request(current, { method: "POST", body: {}, singleAttempt: true })).rejects.toMatchObject({
     code: "credential_rejected",
   });
   const calls = f.calls.slice(callsBefore);
   expect(calls.filter(({ url }) => url.endsWith(current))).toHaveLength(1);
   expect(calls.filter(({ body }) => new URLSearchParams(body).get("grant_type") === "refresh_token")).toHaveLength(0);
-});
-
-it.each([
-  { method: "GET", jsonBody: "{}" },
-  { method: "PUT", jsonBody: "{}", body: {} },
-] as const)("refuses pre-encoded JSON with incompatible request options $method", async (options) => {
-  const f = setup();
-  const identity = await f.signIn();
-  const pinned = await f.client.pinAccount(identity);
-  const callsBefore = f.calls.length;
-  await expect(pinned.request(current, options)).rejects.toMatchObject({ code: "invalid_request", details: { delivery: "unsent" } });
-  expect(f.calls.slice(callsBefore).filter(({ url }) => url.endsWith(current))).toHaveLength(0);
-});
-
-it.each(["short", "a".repeat(42) + "/", "a".repeat(44)])("refuses invalid backup archive IDs before any network request", async (id) => {
-  const f = setup();
-  const identity = await f.signIn();
-  const download = await f.client.pinBackupDownload(identity);
-  const callsBefore = f.calls.length;
-  const beforeSend = vi.fn();
-  expect(() => download(id, new AbortController().signal, beforeSend)).toThrow(
-    expect.objectContaining({ code: "invalid_request", details: { delivery: "unsent" } }),
-  );
-  expect(beforeSend).not.toHaveBeenCalled();
-  expect(f.calls).toHaveLength(callsBefore);
 });

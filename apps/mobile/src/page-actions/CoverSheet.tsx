@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Image, Pressable, StyleSheet, Text, View } from "react-native";
-import { SearchField, SegmentedControl } from "../../modules/controls";
+import { SearchField } from "../../modules/controls";
+import { Choices } from "../account/preferences/SettingsUI";
 import { COVER_GRADIENTS, COVER_SOURCE_NAMES, type CoverSource } from "../reuse/covers";
 import { Sheet } from "../design/Sheet";
 import { SettingsRow, SettingsSection } from "../design/SettingsList";
@@ -181,13 +182,14 @@ export function CoverSheet({ t, scheme, online, canUpload, gallery, setCover, ch
             {t("cover.gallery").toLocaleUpperCase()}
           </Text>
           {sources.length > 1 && (
-            <SegmentedControl
+            <Choices
+              hideLabel
+              segmented
               label={t("cover.gallery")}
               choices={sources.map((item) => ({ label: COVER_SOURCE_NAMES[item], value: item }))}
               value={source}
               onChange={chooseSource}
               disabled={busy}
-              style={styles.segments}
             />
           )}
           <SearchField
@@ -234,7 +236,6 @@ const styles = StyleSheet.create({
   options: { flexDirection: "row", flexWrap: "wrap", gap: space[2] },
   capsule: { minHeight: 36, paddingHorizontal: space[4], justifyContent: "center", alignSelf: "flex-start", borderRadius: radius.capsule },
   capsuleLabel: { fontSize: 15, fontWeight: "600" },
-  segments: { alignSelf: "flex-start" },
   photos: { flexDirection: "row", flexWrap: "wrap", gap: space[3] },
   photo: { width: 168, gap: space[1] },
   thumbnail: { width: 168, height: 104, borderRadius: radius.card },

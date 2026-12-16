@@ -108,14 +108,15 @@ import PencilKit
         let known = CGPoint(x: vector.point[0], y: vector.point[1]).applying(space.normalizedToCanvas)
         maxReprojectionError = max(maxReprojectionError, hypot(expected.x - known.x, expected.y - known.y))
         let stroke = nativeLine([expected, CGPoint(x: expected.x + 3, y: expected.y + 2)])
-        let portable = try PencilInk.captureFile(stroke, space: space)
+        let diameter = InkNib.renderedDiameter(stroke.path[0], ink: stroke.ink.inkType)
+        let portable = try PencilInk.captureFile(stroke, space: space, tool: InkToolState(width: 20))
         try require(!portable.isEmpty && abs(portable[0].points[0][0] - vector.point[0]) < 0.00001,
                     "PDF stroke at rotation \(page.rotation), zoom \(zoom)")
         let rebuilt = PencilInk.rebuildFile(portable[0], space: space).path[0].location
         try require(hypot(rebuilt.x - expected.x, rebuilt.y - expected.y) < 0.05, "PDF stroke reprojection")
-        try require(abs(portable[0].width * space.pageWidth - 14) < 0.001, "PDF unrotated width")
+        try require(abs(portable[0].width * space.pageWidth - diameter) < 0.001, "PDF unrotated painted width")
         let coverage = FileInkOutline.path(portable[0], space: space)
-        try require(coverage.contains(expected) && !coverage.contains(CGPoint(x: expected.x - 7.1, y: expected.y)),
+        try require(coverage.contains(expected) && !coverage.contains(CGPoint(x: expected.x - diameter / 2 - 0.1, y: expected.y)),
                     "File web width at rotated viewport")
       }
     }

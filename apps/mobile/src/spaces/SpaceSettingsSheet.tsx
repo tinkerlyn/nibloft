@@ -1,22 +1,35 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Linking, StyleSheet, View } from "react-native";
+import { useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { AccessibilityInfo, Pressable, StyleSheet, View } from "react-native";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
-import { SettingsButton, SettingsGroup, SettingsText } from "../account/preferences/SettingsUI";
+import { Choices, SettingsButton, SettingsGroup, SettingsText } from "../account/preferences/SettingsUI";
 import { accountKey, connection, type AccountConnection, type ServerProfile } from "../connection";
 import { onConnectionPathChanged } from "../connection/runtime";
-import { space as spacing } from "../design/tokens";
+import { NativeShellSymbol } from "../../modules/shell";
+import { SettingsList, SettingsRow, SettingsSection } from "../design/SettingsList";
+import { Sheet } from "../design/Sheet";
+import { colors, hitTarget, space as spacing } from "../design/tokens";
+import type { NavigationGuard } from "../notifications/navigation";
 import { dateTimeFormat, intlLocale, type MessageKey } from "../reuse/i18n";
-import { SecurityRow, SecuritySheet, useDestructiveConfirmation } from "../security/SecurityUI";
+import { useDestructiveConfirmation } from "../security/SecurityUI";
 import type { SyncEngine } from "../sync";
-import { openAccountSync } from "../sync/native";
-import type { SpaceFrame } from "../sync/types";
+import type { SpaceCatalog, SpaceFrame } from "../sync/types";
 import { createSpaceOrder, prepareSpaceMove, spaceOrderBlock, SpaceOrderBlocked, supportsSpaceList, type OrderContext, type OrderResult } from "./order";
 import { catalogDate, guestView, moveDisabledReason, spaceManagement } from "./presentation";
 import { useSpaceCatalog } from "./useSpaceCatalog";
 import { spaceAdminCapabilities, type SpaceChange } from "./admin";
 import { MembershipControls } from "./MembershipControls";
-import { SpaceIdentityForm } from "./SpaceIdentityForm";
+import type { GrantDraft } from "./GrantForm";
+import { useSpaceTransition } from "./useSpaceTransition";
+import { identityDraft, identityInput, SpaceIdentityForm, type IdentityDraft } from "./SpaceIdentityForm";
 import { useAnnounce, useSpaceAdmin } from "./useSpaceAdmin";
+
+type Draft = IdentityDraft | GrantDraft;
+
+function changed(draft: Draft | undefined) {
+  if (!draft) return false;
+  if ("originalName" in draft) return draft.name !== draft.originalName || draft.icon !== draft.originalIcon;
+  return draft.expectedRole === null ? !!draft.email || !!draft.target : draft.role !== draft.expectedRole;
+}
 
 const orderMessage = {
   guest: "error.guestNoSpace",
@@ -61,7 +74,7 @@ function pendingAction(change: SpaceChange, accountId: string): MessageKey {
       return change.grant.role === null
         ? "workspace.removeGroup"
         : change.grant.expectedRole === null
-          ? "mobileSpaces.chooseGroup"
+          ? "mobileSpaces.addGroup"
           : "mobileSpaces.changeGroupRole";
   }
 }
@@ -69,40 +82,53 @@ function pendingAction(change: SpaceChange, accountId: string): MessageKey {
 type Props = {
   account: AccountConnection;
   server?: ServerProfile;
+  /** The footer opens creation directly. Only a space menu passes an ID. */
   initialSpace?: string;
+  transitionRef?: Ref<NavigationGuard>;
   engine?: SyncEngine;
   guest?: boolean;
-  instanceAdmin?: boolean;
   close: () => void;
 };
 
 export function SpaceSettingsSheet(props: Props) {
-  return <AccountSpaceSettingsSheet key={accountKey(props.account.identity)} {...props} />;
+  const key = accountKey(props.account.identity);
+  const { catalog, revision } = useSpaceCatalog(props.engine, supportsSpaceList(props.server?.descriptor.operations), key);
+  return <AccountSpaceSettingsSheet key={JSON.stringify([key, revision])} {...props} catalog={catalog} />;
 }
 
-function AccountSpaceSettingsSheet({ account, server, initialSpace, engine: shellEngine, guest: guestRole, instanceAdmin, close }: Props) {
-  const { t, locale } = useAccountPresentation();
+function AccountSpaceSettingsSheet({
+  account,
+  server,
+  initialSpace,
+  engine,
+  guest: guestRole,
+  close,
+  transitionRef,
+  catalog,
+}: Props & { catalog?: SpaceCatalog }) {
+  const { t, locale, scheme } = useAccountPresentation();
   const confirm = useDestructiveConfirmation();
   const key = accountKey(account.identity);
   const operations = server?.descriptor.operations;
-  const [openedEngine, setOpenedEngine] = useState<{ account: string; engine: SyncEngine }>();
-  const engine = shellEngine ?? (openedEngine?.account === key ? openedEngine.engine : undefined);
   const [selected, setSelected] = useState(initialSpace);
-  const [form, setForm] = useState<"rename" | "icon">();
+  const [draft, setDraft] = useState<Draft | undefined>(initialSpace ? undefined : identityDraft("create"));
   const [path, setPath] = useState(true);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<OrderResult>();
   const [loadError, setLoadError] = useState(false);
-  const [linkError, setLinkError] = useState(false);
+  const [refresh, setRefresh] = useState(0);
   const canList = supportsSpaceList(operations);
-  const online = path && account.state === "online";
-  const catalog = useSpaceCatalog(engine, canList, key);
+  const accountReady = !account.recoveryPending && !account.deletionIntent;
+  const online = path && accountReady && account.state === "online";
   // Only non-guests have spaces of their own. A complete device catalog is also
   // available after a cold launch offline, when the profile endpoint is unreachable.
   const guest = guestView(guestRole, catalog);
   const admin = spaceAdminCapabilities(operations);
-  const write = useSpaceAdmin(account, engine, online, guest);
-  const blocked = write.blocked(selected) || busy;
+  const write = useSpaceAdmin(account, engine, online, guest, catalog);
+  const locked = write.locked(selected);
+  const dirty = !locked && (changed(draft) || (!!draft && write.busy));
+  const { scrollRef, transition } = useSpaceTransition(dirty, write.beginDecision, transitionRef);
+  const blocked = !online || write.blocked(selected) || busy || !catalog || !!catalog.reset;
   const roleAfterConflict = write.failure?.role;
   const writeNotice = write.failure
     ? roleAfterConflict !== undefined
@@ -112,8 +138,12 @@ function AccountSpaceSettingsSheet({ account, server, initialSpace, engine: shel
       t(write.result.accessLost ? "mobileSpaces.createdAccessLost" : write.result.refreshed ? "common.saved" : "mobileSpaces.changeSavedRefresh");
   useAnnounce(writeNotice);
   useEffect(() => {
-    if (write.result?.created && write.result.refreshed) setSelected(write.result.created);
-  }, [write.result]);
+    if (write.created) {
+      setSelected(write.created);
+      setDraft(undefined);
+      if (!write.result?.refreshed) setRefresh((value) => value + 1);
+    }
+  }, [write.created, write.result?.refreshed]);
   const current = useRef<OrderContext>({ account: key, online, guest, operations });
   const lifetime = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
@@ -131,22 +161,6 @@ function AccountSpaceSettingsSheet({ account, server, initialSpace, engine: shel
   }, []);
   const identity = account.identity;
   useEffect(() => {
-    if (shellEngine || !canList) return;
-    let active = true;
-    void openAccountSync(identity).then(
-      (opened) => {
-        if (active) setOpenedEngine({ account: key, engine: opened });
-      },
-      () => {
-        if (active) setLoadError(true);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [canList, identity, key, shellEngine]);
-
-  useEffect(() => {
     if (!engine || !canList || !online) return;
     let active = true;
     void engine.refreshSpaceCatalog().then(
@@ -160,7 +174,7 @@ function AccountSpaceSettingsSheet({ account, server, initialSpace, engine: shel
     return () => {
       active = false;
     };
-  }, [canList, engine, online]);
+  }, [canList, engine, online, refresh]);
 
   const notice = result && t(orderMessage[result.notice]);
   useEffect(() => {
@@ -201,23 +215,52 @@ function AccountSpaceSettingsSheet({ account, server, initialSpace, engine: shel
     }
   }
 
-  function openBrowser(path: string) {
-    setLinkError(false);
-    void Linking.openURL(account.identity.issuer + path).catch(() => setLinkError(true));
-  }
-
   const orderBlock = spaceOrderBlock({ account: key, guest, online, operations }, catalog);
   const spaces = catalog?.spaces ?? [];
   const selectedSpace = spaces.find(({ id }) => id === selected);
   const management = selectedSpace && spaceManagement(selectedSpace);
   const readAt = catalogDate(catalog);
-  const managementReason = t("mobileSpaces.managementUnavailable");
-  const role = (frame: SpaceFrame) => t(`role.workspace.${frame.role}`);
+  const creating = !selected;
+  const grant = draft && "expectedRole" in draft ? draft : undefined;
+  const form = draft && "originalName" in draft ? draft : undefined;
+  const input = form && identityInput(form);
+  const canEdit = accountReady && admin.spaces && canList && !guest && (creating || management?.rename);
+  const canSave = !!canEdit && !blocked && !!input?.valid;
+  const editing = !!draft && !creating;
+  const cancel = locked ? undefined : () => transition(() => setDraft(undefined));
+
+  function select(id?: string) {
+    setSelected(id);
+    setDraft(id ? undefined : identityDraft("create"));
+    scrollRef.current?.scrollTo({ y: 0, animated: false });
+  }
+
+  async function save(change: SpaceChange, retryKey?: string) {
+    const saved = await write.run(retryKey ? undefined : change, retryKey);
+    if (!saved) return false;
+    if (change.kind === "delete" || (change.kind === "member" && change.grant.id === identity.userId && change.grant.role === null)) {
+      if (change.space === selected) select(spaces.find(({ id }) => id !== selected)?.id);
+    } else if (change.kind !== "create" && change.space === selected) {
+      setDraft(undefined);
+    } else if (change.kind === "create" && creating) {
+      setDraft(identityDraft("create"));
+    }
+    return true;
+  }
+
+  function submit() {
+    if (!canSave || !form || !input) return;
+    if (form.kind === "create") void save({ kind: "create", name: input.name, icon: input.icon });
+    else if (selected) void save({ kind: "identity", space: selected, ...(form.kind === "rename" ? { name: input.name } : { icon: input.icon }) });
+  }
+
+  const identityForm = form && <SpaceIdentityForm key={form.kind} draft={form} update={setDraft} disabled={blocked} submit={submit} cancel={cancel} />;
+
   const orderControls = (frame: SpaceFrame, index: number) => (
     <View style={styles.actions}>
       {([-1, 1] as const).map((offset) => {
         const label = t(offset === -1 ? "mobileSidebar.moveEarlier" : "mobileSidebar.moveLater");
-        const reason = moveDisabledReason(orderBlock, !!result?.check, busy || write.busy, index + offset, spaces.length);
+        const reason = moveDisabledReason(orderBlock, !!result?.check, busy || write.busy || editing, index + offset, spaces.length);
         return (
           <SettingsButton
             key={offset}
@@ -233,202 +276,200 @@ function AccountSpaceSettingsSheet({ account, server, initialSpace, engine: shel
   );
 
   return (
-    <SecuritySheet title={t("workspace.settings")} close={close} dismiss={close} swipe>
-      {typeof readAt === "number" && (
-        <SettingsText kind="detail">
-          {t("mobileSharing.asOf", { date: dateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, intlLocale(locale)).format(readAt) })}
-        </SettingsText>
-      )}
-      {readAt === "unknown" && <SettingsText kind="detail">{t("mobileSpaces.unknownDate")}</SettingsText>}
-      {!online && <SettingsText kind="detail">{t("mobileSpaces.offline")}</SettingsText>}
-      {loadError && online && <SettingsText kind="detail">{t("mobileSpaces.readFailed")}</SettingsText>}
-      {notice && <SettingsText>{notice}</SettingsText>}
-      {writeNotice && <SettingsText>{writeNotice}</SettingsText>}
-      {write.failure?.settled && <SettingsButton label={t("mobileSpaces.discard")} onPress={write.discard} />}
-      {write.wait > 0 && <SettingsText kind="detail">{t("mobileSpaces.retrySeconds", { count: write.wait })}</SettingsText>}
-      {!guest &&
-        write.pending?.map(({ key, change, spaceName }) => {
-          const frame = "space" in change && spaces.find(({ id }) => id === change.space);
-          const spaceLabel = change.kind === "create" ? change.name : frame ? frame.name : (spaceName ?? change.space);
-          const action = t("mobileSpaces.pendingAction", { action: t(pendingAction(change, identity.userId)), name: spaceLabel });
-          return (
-            <SettingsGroup key={key} title={t("mobileSpaces.unconfirmed")}>
-              <SettingsText>{action}</SettingsText>
-              <SettingsText kind="detail">{t("mobileSpaces.unconfirmedHelp")}</SettingsText>
-              <SettingsButton
-                label={t("mobileAuth.tryAgain")}
-                accessibilityLabel={t("mobileSpaces.pendingAction", { action: t("mobileAuth.tryAgain"), name: action })}
-                disabled={!online || write.busy || write.wait > 0}
-                onPress={() => void write.run(undefined, key)}
-              />
-            </SettingsGroup>
-          );
-        })}
-      {(busy || write.busy) && <SettingsText kind="detail">{t("common.loading")}</SettingsText>}
-      {result?.check && online && (
-        <SettingsButton
-          label={t("mobileSpaces.checkOrder")}
-          onPress={() => {
-            const pending = result.check;
-            if (pending) run((operation, signal) => operation.reconcile(pending, signal));
-          }}
-        />
-      )}
-      {linkError && <SettingsText kind="detail">{t("credits.linkError")}</SettingsText>}
-      {guest ? (
-        <SettingsGroup title={t("mobileSpaces.guest")}>
-          <SettingsText>{t("mobileSpaces.guestHelp")}</SettingsText>
-        </SettingsGroup>
-      ) : selected ? (
-        <>
+    <Sheet
+      scheme={scheme}
+      title={t(creating ? "workspace.new" : "workspace.settings")}
+      grouped
+      dirty={dirty}
+      leading={creating && !locked ? "cancel" : "close"}
+      cancelLabel={t(creating && !locked ? "common.cancel" : "common.close")}
+      onCancel={() => transition(close)}
+      primary={creating && canEdit ? { label: t("common.create"), enabled: canSave, onPress: submit } : undefined}
+      scrollRef={scrollRef}
+    >
+      <SettingsList>
+        {accountReady && !guest && !creating && spaces.length > 0 && (
+          <SettingsGroup>
+            <View style={styles.identity}>
+              {selectedSpace && (
+                <Pressable
+                  accessibilityRole={canEdit ? "button" : "image"}
+                  accessibilityLabel={t(canEdit ? "link.chooseIcon" : "library.space")}
+                  accessibilityValue={
+                    selectedSpace.icon ? { text: selectedSpace.icon.startsWith("custom:") ? t("mobileSpaces.customIcon") : selectedSpace.icon } : undefined
+                  }
+                  disabled={!canEdit || blocked || editing}
+                  style={styles.symbolButton}
+                  onPress={() => setDraft(identityDraft("icon", selectedSpace.name, selectedSpace.icon))}
+                >
+                  {selectedSpace.icon && !selectedSpace.icon.startsWith("custom:") ? (
+                    <SettingsText kind="header">{selectedSpace.icon}</SettingsText>
+                  ) : (
+                    <NativeShellSymbol name={selectedSpace.icon ? "photo" : "square.stack"} color={colors.tint[scheme]} style={styles.symbol} />
+                  )}
+                </Pressable>
+              )}
+              <View style={styles.name}>
+                <Choices
+                  label={t("library.space")}
+                  hideLabel
+                  disabled={write.busy || busy}
+                  value={selected}
+                  choices={spaces.map(({ id, name }) => ({ value: id, label: name }))}
+                  onChange={(id) =>
+                    transition(() => {
+                      write.discard();
+                      select(id);
+                    })
+                  }
+                />
+                {selectedSpace && <SettingsText kind="detail">{t(`role.workspace.${selectedSpace.role}`)}</SettingsText>}
+              </View>
+              {selectedSpace && canEdit && (
+                <Pressable
+                  style={styles.symbolButton}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("common.rename")}
+                  disabled={blocked || editing}
+                  onPress={() => setDraft(identityDraft("rename", selectedSpace.name, selectedSpace.icon))}
+                >
+                  <NativeShellSymbol name="pencil" color={(blocked || editing ? colors.labelTertiary : colors.tint)[scheme]} style={styles.symbol} />
+                </Pressable>
+              )}
+            </View>
+            {canEdit && identityForm}
+          </SettingsGroup>
+        )}
+        {(!online || loadError) && typeof readAt === "number" && (
+          <SettingsText kind="detail">
+            {t("mobileSharing.asOf", { date: dateTimeFormat({ dateStyle: "medium", timeStyle: "short" }, intlLocale(locale)).format(readAt) })}
+          </SettingsText>
+        )}
+        {(!online || loadError) && readAt === "unknown" && <SettingsText kind="detail">{t("mobileSpaces.unknownDate")}</SettingsText>}
+        {!online && <SettingsText kind="detail">{t("mobileSpaces.offline")}</SettingsText>}
+        {loadError && online && (
+          <View style={styles.actions}>
+            <SettingsText kind="detail">{t("mobileSpaces.readFailed")}</SettingsText>
+            <SettingsButton label={t("mobileAuth.tryAgain")} onPress={() => setRefresh((value) => value + 1)} />
+          </View>
+        )}
+        {notice && <SettingsText>{notice}</SettingsText>}
+        {cancel && editing && ((form && !canEdit) || (grant && (!admin.readMembers || !admin.writeMembers || !management?.rename))) && (
+          <SettingsButton label={t("common.cancel")} onPress={cancel} />
+        )}
+        {writeNotice && <SettingsText>{writeNotice}</SettingsText>}
+        {write.failure?.settled && <SettingsButton label={t("common.close")} onPress={write.discard} />}
+        {write.wait > 0 && <SettingsText kind="detail">{t("mobileSpaces.retrySeconds", { count: write.wait })}</SettingsText>}
+        {accountReady &&
+          !guest &&
+          write.pending?.map(({ key, change, spaceName }) => {
+            const frame = "space" in change && spaces.find(({ id }) => id === change.space);
+            const spaceLabel = change.kind === "create" ? change.name : frame ? frame.name : (spaceName ?? change.space);
+            const action = t("mobileSpaces.pendingAction", { action: t(pendingAction(change, identity.userId)), name: spaceLabel });
+            return (
+              <SettingsGroup key={key} title={t("mobileSpaces.unconfirmed")}>
+                <SettingsText>{action}</SettingsText>
+                <SettingsText kind="detail">{t("mobileSpaces.unconfirmedHelp")}</SettingsText>
+                <SettingsButton
+                  label={t("mobileAuth.tryAgain")}
+                  accessibilityLabel={t("mobileSpaces.pendingAction", { action: t("mobileAuth.tryAgain"), name: action })}
+                  disabled={!online || busy || write.busy || write.wait > 0 || (dirty && (change.kind === "create" ? !creating : change.space !== selected))}
+                  onPress={() => void save(change, key)}
+                />
+              </SettingsGroup>
+            );
+          })}
+        {(busy || write.busy) && <SettingsText kind="detail">{t("common.loading")}</SettingsText>}
+        {result?.check && online && (
           <SettingsButton
-            label={t("tokens.spaces")}
+            label={t("mobileSpaces.checkOrder")}
             onPress={() => {
-              setSelected(undefined);
-              setForm(undefined);
+              const pending = result.check;
+              if (pending) run((operation, signal) => operation.reconcile(pending, signal));
             }}
           />
-          {selectedSpace && management ? (
-            <>
-              <SettingsGroup title={selectedSpace.name}>
-                <SettingsText kind="detail">{role(selectedSpace)}</SettingsText>
-                {management.icon && admin.spaces ? (
-                  <SecurityRow>
-                    {management.rename && <SettingsButton label={t("common.rename")} disabled={blocked} onPress={() => setForm("rename")} />}
-                    <SettingsButton label={t("link.chooseIcon")} disabled={blocked} onPress={() => setForm("icon")} />
-                    {form && (
-                      <SpaceIdentityForm
-                        key={selectedSpace.id + form}
-                        mode={form}
-                        name={selectedSpace.name}
-                        icon={selectedSpace.icon}
-                        disabled={blocked}
-                        cancel={() => setForm(undefined)}
-                        save={async (name, icon) => {
-                          const saved = await write.run({
-                            kind: "identity",
-                            space: selectedSpace.id,
-                            ...(form === "rename" ? { name } : { icon }),
-                          });
-                          if (saved) setForm(undefined);
-                          return saved;
-                        }}
-                      />
-                    )}
-                    {management.delete && (
-                      <SettingsButton
-                        label={t("workspace.delete")}
-                        destructive
-                        disabled={blocked}
-                        onPress={() =>
-                          confirm(
-                            t("workspace.delete"),
-                            t("workspace.confirmDelete", { name: selectedSpace.name }) + "\n\n" + t("mobileSpaces.localWork"),
-                            () =>
-                              void write.run({ kind: "delete", space: selectedSpace.id }).then((saved) => {
-                                if (saved) {
-                                  setSelected(undefined);
-                                  setForm(undefined);
-                                }
-                              }),
-                          )
-                        }
-                      />
-                    )}
-                  </SecurityRow>
-                ) : (
-                  !management.icon && <SettingsText kind="detail">{t("mobileSpaces.ownerOnly")}</SettingsText>
-                )}
-                {((management.icon && !admin.spaces) || (management.members && !admin.writeMembers)) && (
-                  <>
-                    <SettingsText kind="detail">{managementReason}</SettingsText>
-                    <SettingsButton
-                      label={t("mobileSpaces.openBrowser")}
-                      disabled={!online}
-                      onPress={() => openBrowser(management.members ? "/workspace/" + encodeURIComponent(selectedSpace.id) : "/")}
-                    />
-                  </>
-                )}
-              </SettingsGroup>
-              {management.members && admin.readMembers && engine && catalog && (!catalog.reset || catalog.reset === "access_changed") && (
-                <MembershipControls
-                  key={JSON.stringify([selectedSpace.id, selectedSpace.role, catalog.session, catalog.generation, catalog.reset])}
-                  identity={identity}
-                  scope={{ space: selectedSpace.id, role: selectedSpace.role, session: catalog.session, generation: catalog.generation }}
-                  engine={engine}
-                  online={online}
-                  canWrite={admin.writeMembers}
-                  lookup={admin.lookup}
-                  blocked={blocked}
-                  revision={write.revision}
-                  run={async (change) => {
-                    const saved = await write.run(change);
-                    if (saved && change.kind === "member" && change.grant.id === identity.userId && change.grant.role === null) {
-                      setSelected(undefined);
-                      setForm(undefined);
-                    }
-                    return saved;
-                  }}
-                />
-              )}
-              {management.members && (
-                <SettingsGroup title={t("mobileSpaces.invitations")}>
-                  {!admin.readMembers && (
-                    <SecurityRow>
-                      <SettingsText kind="detail">{t("mobileSpaces.membersUnavailable")}</SettingsText>
-                    </SecurityRow>
-                  )}
-                  <SettingsText kind="detail">{t("mobileSpaces.invitesUnavailable")}</SettingsText>
-                  {instanceAdmin && <SettingsButton label={t("mobileSpaces.openBrowser")} disabled={!online} onPress={() => openBrowser("/admin/invite")} />}
-                  {!admin.lookup && admin.writeMembers && management.icon && (
-                    <SettingsButton
-                      label={t("workspace.addPerson")}
-                      disabled={!online}
-                      onPress={() => openBrowser("/workspace/" + encodeURIComponent(selectedSpace.id))}
-                    />
-                  )}
-                </SettingsGroup>
-              )}
-            </>
+        )}
+        {guest ? (
+          <SettingsGroup title={t("mobileSpaces.guest")}>
+            <SettingsText>{t("mobileSpaces.guestHelp")}</SettingsText>
+          </SettingsGroup>
+        ) : !canList || !accountReady ? (
+          <SettingsText kind="detail">{t("mobileSpaces.managementUnavailable")}</SettingsText>
+        ) : creating ? (
+          canEdit ? (
+            <SettingsGroup footer={t("workspace.newHelp")}>{identityForm}</SettingsGroup>
           ) : (
-            <SettingsText>{t(catalog ? "workspace.notFound" : canList && online ? "common.loading" : "mobileSpaces.noList")}</SettingsText>
-          )}
-        </>
-      ) : (
-        <>
-          <SettingsGroup title={t("tokens.spaces")}>
-            {!catalog && <SettingsText kind="detail">{t(canList && online && !loadError ? "common.loading" : "mobileSpaces.noList")}</SettingsText>}
-            {orderBlock && orderBlock !== "offline" && catalog && <SettingsText kind="detail">{t(orderMessage[orderBlock])}</SettingsText>}
-            {spaces.map((frame, index) => (
-              <SecurityRow key={frame.id}>
-                <SettingsButton
-                  label={frame.icon && !frame.icon.startsWith("custom:") ? `${frame.icon} ${frame.name}` : frame.name}
-                  accessibilityLabel={frame.name}
-                  accessibilityValue={role(frame)}
-                  accessibilityHint={t("workspace.settings")}
-                  onPress={() => setSelected(frame.id)}
-                />
-                <SettingsText kind="detail">{role(frame)}</SettingsText>
-                {spaces.length > 1 && orderControls(frame, index)}
-              </SecurityRow>
-            ))}
-          </SettingsGroup>
-          <SettingsGroup title={t("workspace.new")}>
-            {admin.spaces ? (
-              <SpaceIdentityForm mode="create" disabled={blocked} save={(name, icon) => write.run({ kind: "create", name, icon })} />
-            ) : (
-              <>
-                <SettingsText kind="detail">{managementReason}</SettingsText>
-                <SettingsButton label={t("mobileSpaces.openBrowser")} disabled={!online} onPress={() => openBrowser("/")} />
-              </>
+            <SettingsText kind="detail">{t("mobileSpaces.managementUnavailable")}</SettingsText>
+          )
+        ) : selectedSpace && management && catalog ? (
+          <>
+            {!management.rename && <SettingsText kind="detail">{t("mobileSpaces.ownerOnly")}</SettingsText>}
+            {((management.rename && !admin.spaces) || (admin.readMembers && !admin.writeMembers)) && (
+              <SettingsText kind="detail">{t("mobileSpaces.managementUnavailable")}</SettingsText>
             )}
-          </SettingsGroup>
-        </>
-      )}
-    </SecuritySheet>
+            {spaces.length > 1 && (
+              <SettingsGroup title={t("account.sidebar")} footer={orderBlock && orderBlock !== "offline" ? t(orderMessage[orderBlock]) : undefined}>
+                {orderControls(selectedSpace, spaces.indexOf(selectedSpace))}
+              </SettingsGroup>
+            )}
+            {admin.readMembers && engine && (!catalog.reset || catalog.reset === "access_changed") ? (
+              <MembershipControls
+                key={JSON.stringify([selectedSpace.id, selectedSpace.role, catalog.session, catalog.generation, catalog.reset])}
+                identity={identity}
+                scope={{ space: selectedSpace.id, role: selectedSpace.role, session: catalog.session, generation: catalog.generation }}
+                engine={engine}
+                online={online}
+                canWrite={admin.writeMembers}
+                lookup={admin.lookup}
+                blocked={blocked || !!form}
+                revision={write.revision}
+                draft={grant}
+                edit={setDraft}
+                cancel={cancel}
+                run={save}
+              />
+            ) : (
+              <SettingsText kind="detail">{t("mobileSpaces.membersUnavailable")}</SettingsText>
+            )}
+            {management.delete && admin.spaces && (
+              <SettingsSection scheme={scheme} footer={t("mobileSpaces.deleteHelp")}>
+                <SettingsRow
+                  scheme={scheme}
+                  label={t("workspace.delete")}
+                  symbol="trash"
+                  destructive
+                  chevron={false}
+                  disabled={blocked || editing}
+                  onPress={() =>
+                    confirm(
+                      t("workspace.delete"),
+                      [t("workspace.confirmDelete", { name: selectedSpace.name }), t("mobileSpaces.deleteHelp"), t("mobileSpaces.localWork")].join("\n\n"),
+                      () => void save({ kind: "delete", space: selectedSpace.id }),
+                    )
+                  }
+                />
+              </SettingsSection>
+            )}
+          </>
+        ) : (
+          <>
+            {selected === write.created ? (
+              <SettingsButton label={t("mobileAuth.tryAgain")} disabled={!online} onPress={() => setRefresh((value) => value + 1)} />
+            ) : (
+              <SettingsText>{t(catalog ? "workspace.notFound" : online && !loadError ? "common.loading" : "mobileSpaces.noList")}</SettingsText>
+            )}
+            {catalog && !spaces.length && admin.spaces && <SettingsButton label={t("workspace.new")} onPress={() => transition(() => select())} />}
+          </>
+        )}
+      </SettingsList>
+    </Sheet>
   );
 }
 
 const styles = StyleSheet.create({
-  actions: { flexDirection: "row", flexWrap: "wrap", gap: spacing[2] },
+  actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: spacing[2] },
+  identity: { flexDirection: "row", alignItems: "center", gap: spacing[3] },
+  symbolButton: { width: hitTarget.min, minHeight: hitTarget.min, alignItems: "center", justifyContent: "center" },
+  symbol: { width: 23, height: 23 },
+  name: { flex: 1 },
 });

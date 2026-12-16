@@ -4,17 +4,19 @@ import type { WorkspaceRole } from "../reuse/spaces";
 import { type AccountConnection, accountKey, connection, profileKey } from "../connection";
 import type { ConnectionClient } from "../connection/client";
 import { ConnectionError } from "../connection/errors";
+import { assertActive } from "../connection/http";
 import type { MessageKey } from "../reuse/i18n";
 import type { SyncEngine } from "../sync";
+import type { CommandContext } from "../sync/types";
 import { assertSpaceWrite, spaceAdminClient, spaceWriteScope, type SpaceAttempt, type SpaceChange } from "./admin";
 import { SettledSpaceWrite, writeSpace } from "./operation";
 
 const reasons: Record<string, MessageKey> = {
   last_owner: "error.lastOwner",
   guest_forbidden: "error.guestForbidden",
-  guest_not_member: "error.guestNoSpace",
-  unknown_person: "error.unknownEmail",
-  user_not_found: "error.userNotFound",
+  guest_not_member: "mobileSpaces.noMatch",
+  unknown_person: "mobileSpaces.noMatch",
+  user_not_found: "mobileSpaces.noMatch",
   group_not_found: "error.groupNotFound",
   member_through_group: "error.memberThroughGroup",
   idempotency_key_reused: "error.creationKeyReused",
@@ -61,23 +63,27 @@ export function useRetryWait(retryAt?: number) {
 
 type WriteResult = { created?: string; accessLost?: boolean; refreshed: boolean };
 
-export function useSpaceAdmin(account: AccountConnection, engine: SyncEngine | undefined, online: boolean, guest: boolean) {
+export function useSpaceAdmin(account: AccountConnection, engine: SyncEngine | undefined, online: boolean, guest: boolean, scope?: CommandContext) {
   const current = useRef({ online, guest });
   useLayoutEffect(() => {
     current.current = { online, guest };
   }, [online, guest]);
   const lifetime = useRef<AbortController | null>(null);
-  const [busy, setBusy] = useState(false);
+  const active = useRef<{ controller: AbortController; reserved: boolean } | null>(null);
+  const decision = useRef<Promise<void> | null>(null);
+  const [phase, setPhase] = useState<"preparing" | "reserved" | "unknown">();
+  const busy = phase === "preparing" || phase === "reserved";
   const [pending, setPending] = useState<SpaceAttempt[]>();
   const [failure, setFailure] = useState<SpaceFailure>();
   const [result, setResult] = useState<WriteResult>();
+  const [created, setCreated] = useState<string>();
   const [revision, setRevision] = useState(0);
   const wait = useRetryWait(failure?.retryAt);
   useLayoutEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
     setPending(undefined);
-    setBusy(false);
+    setPhase(undefined);
     if (engine) {
       void engine.spaceAdmin.attempts().then(
         (saved) => {
@@ -88,12 +94,35 @@ export function useSpaceAdmin(account: AccountConnection, engine: SyncEngine | u
         },
       );
     }
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      active.current?.controller.abort();
+      active.current = null;
+    };
   }, [engine]);
 
+  // Once reservation starts the request can survive this sheet. Never promise
+  // to discard it, even in the interval before React disables the controls.
+  function beginDecision() {
+    const operation = active.current;
+    if (operation?.reserved || decision.current) return;
+    let resume!: () => void;
+    decision.current = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    return (discard: boolean) => {
+      if (discard) operation?.controller.abort();
+      decision.current = null;
+      resume();
+    };
+  }
+
   async function run(change?: SpaceChange, retryKey?: string): Promise<boolean> {
-    const signal = lifetime.current?.signal;
-    if (!engine || !signal || signal.aborted || pending === undefined || wait || engine.spaceAdmin.sending) return false;
+    const sheet = lifetime.current?.signal;
+    if (!engine || !sheet || sheet.aborted || active.current || decision.current || pending === undefined || wait || engine.spaceAdmin.sending) return false;
+    const operation = { controller: new AbortController(), reserved: !change };
+    active.current = operation;
+    const { signal } = operation.controller;
     const { identity } = account;
     const key = accountKey(identity);
     const guard = (intent: SpaceChange) => {
@@ -103,47 +132,67 @@ export function useSpaceAdmin(account: AccountConnection, engine: SyncEngine | u
       if (signal.aborted || !state || state.recoveryPending || state.deletionIntent) throw new ConnectionError("cancelled");
       assertSpaceWrite(operations, intent, current.current.online && state.state === "online", current.current.guest);
     };
-    setBusy(true);
+    setPhase(operation.reserved ? "reserved" : "preparing");
+    setCreated(undefined);
     setFailure(undefined);
     setResult(undefined);
+    let createdSpace: string | undefined;
     try {
       // Wiring the pin lazily lets the durable attempt reserve the write before any async send.
       let pinned: ReturnType<ConnectionClient["pinAccount"]> | undefined;
       const client = spaceAdminClient(async (path, options) => (await (pinned ??= connection.pinAccount(identity))).request(path, options));
-      const next = await writeSpace({ engine, client, accountId: identity.userId, guard }, change, signal, retryKey);
+      const next = await writeSpace(
+        {
+          engine,
+          client,
+          accountId: identity.userId,
+          guard,
+          scope,
+          beforeReserve: async () => {
+            while (decision.current) await decision.current;
+            assertActive(signal);
+            operation.reserved = true;
+            setPhase("reserved");
+          },
+          onCreated: (id) => {
+            createdSpace = id;
+          },
+        },
+        change,
+        signal,
+        retryKey,
+      );
       if (!next || signal.aborted) return false;
+      createdSpace = next.created;
       setResult(next);
-      return true;
     } catch (error) {
       if (!signal.aborted) setFailure(spaceFailure(error, "mobileSpaces.refused"));
       return false;
     } finally {
-      if (!signal.aborted) {
-        try {
-          const saved = await engine.spaceAdmin.attempts();
-          if (!signal.aborted) setPending(saved);
-        } catch {
-          if (!signal.aborted) setPending(undefined);
-        }
-        if (!signal.aborted) {
-          setBusy(false);
-          setRevision((value) => value + 1);
+      if (!sheet.aborted) {
+        const saved = await engine.spaceAdmin.attempts().catch(() => undefined);
+        if (!sheet.aborted) {
+          active.current = null;
+          setPending(saved);
+          setCreated(createdSpace);
+          // A failed local read cannot prove that a reserved attempt was settled.
+          setPhase(!saved && operation.reserved ? "unknown" : undefined);
+          if (!signal.aborted) setRevision((value) => value + 1);
         }
       }
     }
+    return !signal.aborted;
   }
 
-  const blocked = (space?: string) =>
-    !online ||
-    busy ||
-    wait > 0 ||
-    pending === undefined ||
-    pending.some(({ change }) => spaceWriteScope(change) === (space === undefined ? "create" : "space:" + space));
+  const unconfirmed = (space?: string) => pending?.some(({ change }) => spaceWriteScope(change) === (space === undefined ? "create" : "space:" + space));
+  const locked = (space?: string) => phase === "reserved" || phase === "unknown" || !!unconfirmed(space);
+  const blocked = (space?: string) => !online || busy || wait > 0 || pending === undefined || !!unconfirmed(space);
   const discard = () => {
+    setCreated(undefined);
     setFailure(undefined);
     setResult(undefined);
   };
-  return { busy, pending, failure, result, revision, wait, run, blocked, discard };
+  return { busy, created, pending, failure, result, revision, wait, run, blocked, locked, beginDecision, discard };
 }
 
 export function useAnnounce(message: string | undefined) {

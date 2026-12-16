@@ -2,6 +2,7 @@ import { mergeAttributes, Node, type Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { Details } from "@tiptap/extension-details";
 import { ReactNodeViewRenderer } from "@tiptap/react";
+import { copiedPageLink, pastedPageLink, preservePastedLink, type PageTitleLookup } from "./pageLinks";
 import { PageLinkView } from "./PageLinkView";
 import { DatabaseBlockView } from "../database/DatabaseBlockView";
 import { CalendarBlockView } from "../database/CalendarBlockView";
@@ -107,7 +108,7 @@ export const FileAttachment = Node.create({
  * Inline link to another page. In the app the title is looked up live (and hidden when the reader
  * has no access); in public views the stored attributes are rendered as-is.
  */
-export const PageLink = Node.create<{ live: boolean; hrefFor: (pageId: string) => string }>({
+export const PageLink = Node.create<{ live: boolean; hrefFor: (pageId: string) => string; titleFor?: PageTitleLookup }>({
   name: "pageLink",
   group: "inline",
   inline: true,
@@ -117,21 +118,28 @@ export const PageLink = Node.create<{ live: boolean; hrefFor: (pageId: string) =
     return { live: true, hrefFor: (id: string) => `/page/${id}` };
   },
   addAttributes() {
-    return { pageId: { default: null }, title: { default: "" } };
+    // Only read the validated attributes below, never the anchor's title tooltip or a raw pageId.
+    return { pageId: { default: null, parseHTML: () => null }, title: { default: "", parseHTML: () => null } };
   },
   parseHTML() {
-    return [{ tag: "a[data-page-link]" }];
+    // Before the ordinary a[href] mark, after link chips.
+    return ["a[data-page-link]", "a.page-link[href]"].map((tag) => ({ tag, priority: 60, getAttrs: pastedPageLink }));
   },
   renderHTML({ node }) {
-    const { pageId, title } = node.attrs;
+    const { pageId, title } = copiedPageLink(node.attrs, this.options.titleFor);
     return [
       "a",
-      { "data-page-link": pageId ?? "", class: `page-link${pageId ? "" : " page-link-private"}`, href: pageId ? this.options.hrefFor(pageId) : undefined },
+      {
+        "data-page-link": pageId ?? "",
+        "data-title": title,
+        class: `page-link${pageId ? "" : " page-link-private"}`,
+        href: pageId ? new URL(this.options.hrefFor(pageId), location.origin).href : undefined,
+      },
       `📄 ${title || t("common.untitled")}`,
     ];
   },
   renderText({ node }) {
-    return node.attrs.title || t("common.untitled");
+    return copiedPageLink(node.attrs, this.options.titleFor).title || t("common.untitled");
   },
   addNodeView() {
     return this.options.live ? ReactNodeViewRenderer(PageLinkView, { as: "span" }) : null;
@@ -873,9 +881,10 @@ export const Video = Node.create<{ pageId: string | null }>({
       new Plugin({
         key: new PluginKey("videoPaste"),
         props: {
-          handlePaste(view, event) {
+          handlePaste(view, event, slice) {
             const text = event.clipboardData?.getData("text/plain")?.trim() ?? "";
             if (!text || /\s/.test(text) || videoSource(text, window.location.hostname, brandingNow().peertubeOrigins)?.kind !== "player") return false;
+            if (preservePastedLink(slice, text)) return false;
             const { $from, empty } = view.state.selection;
             if (!empty || $from.parent.type.name !== "paragraph" || $from.parent.content.size > 0) return false;
             const pos = $from.before();

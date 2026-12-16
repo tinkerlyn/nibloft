@@ -88,11 +88,11 @@ enum InkSpace {
           for stroke in survivors[index] { strokes += InkMask.file(parent, ranges: stroke.maskedPathRanges) }
         }
       }
-      if strokes.isEmpty { return InkEdit(replace: item.id, items: []) }
+      if strokes.isEmpty { return InkEdit(replace: item.id, items: [], base: item) }
       anchor.strokes = strokes
       anchor.native = nil
       try anchor.validate()
-      return InkEdit(replace: item.id, items: [InkItem(id: item.id, anchor: anchor, color: item.color)])
+      return InkEdit(replace: item.id, items: [InkItem(id: item.id, anchor: anchor, color: item.color)], base: item)
     case .surface:
       guard let payload = item.payload else { return nil }
       if !partial { return InkEdit(replace: item.id, items: []) }

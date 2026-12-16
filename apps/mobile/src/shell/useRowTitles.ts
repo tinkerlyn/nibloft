@@ -20,7 +20,7 @@ export function historyEntries(tab: Tab, direction: "back" | "forward") {
 function rowKey(target: Target, pages: ReadonlyMap<string, PageFrame>) {
   if (target.type !== "page") return;
   const database = databaseRowParent(target, pages.get(target.id));
-  if (database) return JSON.stringify([database, target.id]);
+  if (database) return JSON.stringify([database, target.id, !pages.has(database)]);
 }
 
 class RowTitles {
@@ -66,8 +66,8 @@ class RowTitles {
       void model
         .then((opened) => {
           if (this.rows.get(key) !== stop) return;
-          const [databaseId, rowId] = JSON.parse(key) as [string, string];
-          cancel = opened.observeRowTitle(databaseId, rowId, receive);
+          const [databaseId, rowId, scoped] = JSON.parse(key) as [string, string, boolean];
+          cancel = opened.observeRowTitle(databaseId, rowId, receive, scoped);
         })
         .catch(() => receive(undefined));
     }
@@ -91,7 +91,7 @@ export function useRowTitles(identity: AccountIdentity, navigation: WindowTabs, 
   return (target: Extract<Target, { type: "page" }>) => {
     const databaseId = databaseRowParent(target, pages.get(target.id));
     if (!databaseId) return;
-    const key = JSON.stringify([databaseId, target.id]);
+    const key = rowKey(target, pages)!;
     if (!titles.has(key)) return t("common.loading");
     const title = titles.get(key);
     if (title === null) {

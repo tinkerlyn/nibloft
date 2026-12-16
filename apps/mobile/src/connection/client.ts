@@ -3,7 +3,6 @@ import { emailSchema, setupInput, type SetupInput } from "../reuse/account";
 import { mobileDeviceDetailsInput } from "../reuse/contracts";
 import {
   accountAssetLimit,
-  backupTotalTimeoutMs,
   exchangeAsset,
   type AccountAsset,
   type AssetChunk,
@@ -68,13 +67,13 @@ function terminalReason(error: ConnectionError): AccountRecoveryReason {
   return error.code === "session_expired" || error.code === "session_revoked" ? error.code : "needs_sign_in";
 }
 
-export type SmallAssetOptions = Pick<RequestOptions, "signal" | "timeoutMs" | "beforeSend">;
+type SmallAssetOptions = Pick<RequestOptions, "signal" | "timeoutMs">;
+
+type DispatchGuard = <T>(start: () => Promise<T>) => Promise<T>;
 
 export type RequestOptions = {
   method?: "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
-  /** Already encoded JSON. A request-bound approval uses the same bytes at start and execution. */
-  jsonBody?: string;
   /** Do not resend after any response or transport loss, including rejected credentials. */
   singleAttempt?: boolean;
   /** Background reads leave credential rotation and terminal recovery to foreground sync. */
@@ -89,7 +88,8 @@ export type RequestOptions = {
   signal?: AbortSignal;
   timeoutMs?: number;
   maxResponseBytes?: number;
-  beforeSend?: () => void | Promise<void>;
+  /** An async check can guard the last step from its snapshot to transport dispatch. */
+  beforeSend?: (() => void | Promise<void | DispatchGuard>) & { checkAtDispatch?: () => void };
   retryRead?: boolean;
   observeServerClock?: (date: number, reading: ClockReading) => void;
 };
@@ -551,42 +551,13 @@ export class ConnectionClient {
     const account = { ...identity };
     return {
       request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options),
-      ...this.smallAssets(account),
-    };
-  }
-
-  private smallAssets(account: AccountIdentity, revision?: number) {
-    return {
       getSmallAsset: async (path: string, options?: SmallAssetOptions) => {
-        const result = await this.request<AccountAsset>(account, path, options, { kind: "binary" }, revision);
+        const result = await this.request<AccountAsset>(account, path, options, { kind: "binary" });
         if (result.notModified || !result.data) throw new ConnectionError("malformed", { status: result.status });
         return result.data;
       },
       postSmallAsset: <T>(path: string, upload: AccountMultipart, options?: SmallAssetOptions) =>
-        this.request<T>(account, path, { ...options, method: "POST" }, { kind: "multipart", upload }, revision),
-    };
-  }
-
-  /** Keep asset reads and uploads on the same account authorization. */
-  async pinAccountAssets(identity: AccountIdentity) {
-    await this.initialize();
-    const account = { ...identity };
-    return this.smallAssets(account, this.revisions.get(accountKey(account)) ?? 0);
-  }
-
-  async pinBackupDownload(identity: AccountIdentity) {
-    await this.initialize();
-    const account = { ...identity };
-    const revision = this.revisions.get(accountKey(account)) ?? 0;
-    return (archiveId: string, signal: AbortSignal, beforeSend: () => void) => {
-      if (!/^[a-zA-Z0-9_-]{43}$/.test(archiveId)) throw new ConnectionError("invalid_request", { delivery: "unsent" });
-      return this.request(
-        account,
-        "/api/admin/backup",
-        { signal, beforeSend, singleAttempt: true, timeoutMs: backupTotalTimeoutMs },
-        { kind: "backup", archiveId },
-        revision,
-      );
+        this.request<T>(account, path, { ...options, method: "POST" }, { kind: "multipart", upload }),
     };
   }
 
@@ -659,7 +630,15 @@ export class ConnectionClient {
         if (result.notModified || !result.data) throw new ConnectionError("malformed");
         return result.data;
       },
-      readAssetChunk: (assetId: string, incarnation: string, start: number, end: number, hash: string, signal?: AbortSignal) => {
+      readAssetChunk: (
+        assetId: string,
+        incarnation: string,
+        start: number,
+        end: number,
+        hash: string,
+        signal?: AbortSignal,
+        beforeSend?: RequestOptions["beforeSend"],
+      ) => {
         if (
           !/^[A-Za-z0-9-]{1,64}$/.test(assetId) ||
           !/^[a-f0-9]{32}$/.test(incarnation) ||
@@ -675,7 +654,7 @@ export class ConnectionClient {
         return this.request<AssetChunk>(
           account,
           path,
-          { signal, timeoutMs: 60_000 },
+          { signal, beforeSend, timeoutMs: 60_000 },
           {
             kind: "binary",
             range: { start, end, etag: `"sha256-${hash}"` },
@@ -974,40 +953,39 @@ export class ConnectionClient {
       headers["x-nibloft-generation"] = options.contentWrite.generation;
       headers["idempotency-key"] = options.contentWrite.id;
     }
-    if (options.jsonBody !== undefined && (options.body !== undefined || push || ["GET", "HEAD", "OPTIONS"].includes(method)))
-      throw new ConnectionError("invalid_request", { delivery: "unsent" });
-    if (options.body !== undefined || options.jsonBody !== undefined || push?.body !== undefined) headers["content-type"] = "application/json";
+    if (options.body !== undefined || push?.body !== undefined) headers["content-type"] = "application/json";
     if (push?.signature !== undefined) headers["nibloft-push-signature"] = push.signature;
     const request = {
       url: url.href,
       method,
       headers,
-      body: push?.body ?? options.jsonBody ?? JSON.stringify(options.body),
+      body: push?.body ?? JSON.stringify(options.body),
       timeoutMs: options.timeoutMs ?? defaultTimeoutMs,
       maxResponseBytes: options.maxResponseBytes,
       signal: options.signal,
     };
     assertActive(options.signal);
     const guard = options.beforeSend?.();
-    if (guard) {
-      await abortable(guard, options.signal);
+    const dispatch = guard && (await abortable(guard, options.signal));
+    const start = () => {
       assertRevision?.();
-    }
-    if (asset) {
-      if (!this.deps.assetTransport) throw new ConnectionError("invalid_request");
-      if (asset.kind === "backup") headers.accept = "application/zip";
-      if (asset.kind === "binary") {
-        headers.accept = "*/*";
-        if (asset.range) {
-          const { start, end, etag } = asset.range;
-          headers.range = `bytes=${start}-${end}`;
-          headers["if-range"] = etag;
-          headers["accept-encoding"] = "identity";
+      options.beforeSend?.checkAtDispatch?.();
+      if (asset) {
+        if (!this.deps.assetTransport) throw new ConnectionError("invalid_request");
+        if (asset.kind === "binary") {
+          headers.accept = "*/*";
+          if (asset.range) {
+            const { start, end, etag } = asset.range;
+            headers.range = `bytes=${start}-${end}`;
+            headers["if-range"] = etag;
+            headers["accept-encoding"] = "identity";
+          }
         }
+        return exchangeAsset(this.deps.assetTransport, { ...request, asset });
       }
-      return exchangeAsset(this.deps.assetTransport, { ...request, asset });
-    }
-    return exchangeHttp(this.deps.transport, request);
+      return exchangeHttp(this.deps.transport, request);
+    };
+    return typeof dispatch === "function" ? dispatch(start) : start();
   }
 
   private refresh(identity: AccountIdentity, profile: ServerProfile, rejected: Credentials, revision: number) {

@@ -44,6 +44,7 @@ export function SegmentedControl<T>({
   choices,
   value,
   onChange,
+  onMeasure,
   disabled,
   style,
 }: {
@@ -52,6 +53,7 @@ export function SegmentedControl<T>({
   choices: readonly { label: string; value: T }[];
   value: T;
   onChange(value: T): void;
+  onMeasure?(size: Size): void;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
@@ -63,7 +65,10 @@ export function SegmentedControl<T>({
       labels={choices.map((choice) => choice.label)}
       selectedIndex={choices.findIndex((choice) => choice.value === value)}
       enabled={!disabled}
-      onIntrinsicSize={onIntrinsicSize}
+      onIntrinsicSize={(event) => {
+        onIntrinsicSize(event);
+        onMeasure?.(event.nativeEvent);
+      }}
       onChange={({ nativeEvent }) => {
         const choice = choices[nativeEvent.index];
         if (choice && choice.value !== value) onChange(choice.value);
@@ -118,7 +123,15 @@ type NativeNode = {
 export function nativeMenu(items: readonly MenuItem[]): NativeNode[] {
   return items.map((item) =>
     item.type === "menu"
-      ? { type: "menu", title: item.title, subtitle: item.subtitle, symbol: item.symbol, inline: item.inline, single: item.single, children: nativeMenu(item.children) }
+      ? {
+          type: "menu",
+          title: item.title,
+          subtitle: item.subtitle,
+          symbol: item.symbol,
+          inline: item.inline,
+          single: item.single,
+          children: nativeMenu(item.children),
+        }
       : {
           type: "action",
           id: item.id,
@@ -140,6 +153,7 @@ export function MenuButton({
   title,
   symbol,
   accessibilityLabel,
+  accessibilityValue,
   items,
   onPick,
   variant = "gray",
@@ -154,6 +168,7 @@ export function MenuButton({
   symbol?: string;
   /** Required when the button has only a symbol. */
   accessibilityLabel?: string;
+  accessibilityValue?: string;
   items: readonly MenuItem[];
   onPick(id: string): void;
   variant?: ButtonVariant;
@@ -172,6 +187,7 @@ export function MenuButton({
     style: variant,
     textStyle,
     label: accessibilityLabel,
+    valueText: accessibilityValue,
     indicator,
     disabled,
     menuTitle,
@@ -219,7 +235,13 @@ export function PopUpButton<T extends string>({
     popup: true,
     indicator: true,
     disabled,
-    items: options.map((option) => ({ type: "action", id: option.value, title: option.label, symbol: option.symbol, state: option.value === value ? "on" : "off" })),
+    items: options.map((option) => ({
+      type: "action",
+      id: option.value,
+      title: option.label,
+      symbol: option.symbol,
+      state: option.value === value ? "on" : "off",
+    })),
   });
   return (
     <NativeMenuButton

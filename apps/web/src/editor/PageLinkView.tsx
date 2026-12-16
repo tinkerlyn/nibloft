@@ -18,7 +18,7 @@ export function PageLinkView({ node }: NodeViewProps) {
   const title = page.data ? pageTitle(page.data.title) : pageTitle(String(node.attrs.title ?? ""));
   return (
     <NodeViewWrapper as="span" contentEditable={false}>
-      <Link to={`/page/${pageId}`} className="page-link" data-page-link={pageId}>
+      <Link to={`/page/${pageId}`} className="page-link" data-page-link={pageId} data-title={page.data?.title ?? node.attrs.title}>
         <RowGlyph row={page.data} fallback="📄" /> {title}
       </Link>
     </NodeViewWrapper>

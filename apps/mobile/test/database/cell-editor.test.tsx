@@ -344,7 +344,10 @@ it("keeps a failed background write recoverable and leaves the editor open", asy
   const f = await fixture();
   try {
     f.commit.mockRejectedValueOnce(new Error("replica unavailable"));
-    await f.render(f.slot);
+    const release = vi.fn();
+    const retainEditor = vi.fn(() => release);
+    await f.render({ ...f.slot, retainEditor });
+    expect(retainEditor).toHaveBeenCalledOnce();
     await f.type("42");
     await act(async () => {
       await native.state!("background");
@@ -352,9 +355,14 @@ it("keeps a failed background write recoverable and leaves the editor open", asy
     expect(f.dismissed).not.toHaveBeenCalled();
     expect(await f.queue()).toEqual([]);
     expect(slotAt(f.draftPath).read()?.input).toBe("42");
+    expect(release).not.toHaveBeenCalled();
     await act(async () => {
       f.editor.current?.cancel();
     });
+    await f.remove();
+    expect(release).toHaveBeenCalledOnce();
+    expect(f.slot.read()).toBeUndefined();
+    expect(f.commit).toHaveBeenCalledOnce();
   } finally {
     await f.close();
   }

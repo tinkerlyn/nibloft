@@ -1,13 +1,14 @@
 import { expect, it, vi } from "vitest";
 import type { RecoveryIntent } from "../../src/account/recovery/flow";
 import type { AccountRecoveryReason } from "../../src/connection/client";
-import type { AccountIdentity } from "../../src/connection/types";
+import type { AccountConnection, AccountIdentity } from "../../src/connection/types";
 import type { DatabaseTransport } from "../../src/database/model";
 import { nativeCellDrafts } from "../../src/database/nativeDrafts";
 import type { Replica } from "../../src/storage";
 import { SyncEngine } from "../../src/sync";
 import { openAccountDatabaseModel, openAccountSync, retainCoverPreparation, startAccountSync } from "../../src/sync/native";
 import { dataset, device, fakeProjection, follow, property, selection } from "../database/fixture";
+import { page } from "../downloads/fixtures";
 import { testIdentity } from "../storage/storage.corpus";
 
 const mocks = vi.hoisted(() => ({
@@ -21,13 +22,16 @@ const mocks = vi.hoisted(() => ({
   endCellSave: vi.fn<(_task: number) => Promise<void>>(),
   copy: vi.fn(),
   dismissDatabaseFile: vi.fn(async () => {}),
-  snapshot: vi.fn<() => { accounts: []; profiles: unknown[] }>(() => ({ accounts: [], profiles: [] })),
+  network: vi.fn(() => ({ available: true, wifi: true })),
+  snapshot: vi.fn<() => { accounts: AccountConnection[]; profiles: unknown[] }>(() => ({ accounts: [], profiles: [] })),
   appListener: vi.fn(),
   networkListener: vi.fn(),
 }));
 
 vi.mock("../../modules/nibloft-core", () => ({
   nibloftCore: {
+    replicaList: async () => [],
+    cellDraftFingerprint: (key: string) => key,
     readCellDraft: mocks.readDraft,
     writeCellDraft: mocks.writeDraft,
     beginCellSave: mocks.beginCellSave,
@@ -50,6 +54,7 @@ vi.mock("../../src/connection/runtime", () => ({
     subscribe: () => () => undefined,
     subscribeAuthorization: () => () => undefined,
   },
+  downloadNetwork: mocks.network,
   onConnectionPathChanged: mocks.networkListener.mockReturnValue({ remove() {} }),
   partitionId: async () => "account",
 }));
@@ -209,6 +214,44 @@ it("uses refreshed enablement for the existing native model and only reads the m
     }
   } finally {
     mocks.snapshot.mockReset();
+    await d.close();
+  }
+});
+
+it("checks live account and Wi-Fi policy for pins while allowing required receipt coverage on metered networks", async () => {
+  const identity = { issuer: testIdentity.canonicalOrigin, userId: "periodic", instanceId: testIdentity.instanceId };
+  const server = fakeProjection(dataset(1, 5));
+  const d = await device(server.transport, undefined, { catalog: [{ ...page(selection.databaseId), kind: "database" }] });
+  const session = vi.fn(server.transport.session);
+  mocks.open.mockResolvedValue(d.replica);
+  mocks.transport.mockReturnValue({ ...server.transport, session });
+  mocks.snapshot.mockReturnValue({ accounts: [{ identity, state: "online" }], profiles: [] });
+  mocks.network.mockReturnValue({ available: true, wifi: false });
+  try {
+    const model = await openAccountDatabaseModel(identity);
+    await model.follow(selection);
+    await d.replica.write((tx) => tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('page',?)", [selection.databaseId]));
+    await model.refreshFollowed();
+    expect(session).not.toHaveBeenCalled();
+    mocks.network.mockReturnValue({ available: true, wifi: true });
+    await model.refreshFollowed();
+    expect(session).toHaveBeenCalledTimes(1);
+    mocks.network.mockReturnValue({ available: true, wifi: false });
+    await d.model.setCells(selection, "row-0", { amount: 4 });
+    await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied', receipt_visible = 1"));
+    await model.refreshFollowed();
+    expect(await d.replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+    await model.refreshFollowed();
+    expect(session).toHaveBeenCalledTimes(2);
+    await d.replica.write((tx) => tx.run({ table: "download_settings" }, "UPDATE download_settings SET wifi = 0"));
+    await model.refreshFollowed();
+    expect(session).toHaveBeenCalledTimes(3);
+    mocks.snapshot.mockReturnValue({ accounts: [{ identity, state: "signed_out" }], profiles: [] });
+    await model.refreshFollowed();
+    expect(session).toHaveBeenCalledTimes(3);
+  } finally {
+    mocks.snapshot.mockReset();
+    mocks.network.mockReset();
     await d.close();
   }
 });

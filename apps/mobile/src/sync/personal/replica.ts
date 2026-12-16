@@ -2,15 +2,16 @@ import type { ClaimTimerLog } from "../../plugins/timer/tracking/journal";
 import { ConnectionError } from "../../connection/errors";
 import { applyTimerFrame, changeTimerCapability, readTimer } from "../../plugins/timer/core/store";
 import { MOBILE_PERSONAL_FRAME_MAX, type MobilePersonalFrame } from "../../reuse/personal";
-import type { Replica } from "../../storage";
+import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
+import { guardCommit } from "../../storage/transaction";
 import { base64url, decodeBase64url, removedPositions } from "../catalog";
 import { recoveryLocked } from "../outbox";
-import type { CommandContext } from "../types";
+import type { CommandContext, SyncServices } from "../types";
 import {
   assertPersonalContext,
   clearPersonalReceipts,
-  downloadedPages,
   hasCommentHead,
+  pinnedCommentPages,
   pruneCommentPages,
   readPersonalFrames,
   readPersonalState,
@@ -21,6 +22,7 @@ import {
   type CommentHead,
   type PersonalState,
 } from "./store";
+import { DiscussionCancelled, pageDispatch, type PageCheck } from "./foreground";
 import type { PersonalThread, PersonalTransport } from "./wire";
 
 const HEAD_LIMIT = 64;
@@ -29,14 +31,34 @@ const BACKFILL_READS = 20;
 const BACKFILL_INTERVAL = 15 * 60_000;
 type PageRead = AsyncGenerator<void, { sequence: string; threads: PersonalThread[] }>;
 
+type BeforeSend = () => ReturnType<Replica["prepareDispatch"]>;
+class SelectionChanged extends Error {}
+class PinRemoved extends SelectionChanged {}
+
+function* guardPageWrite(tx: WriteTransaction, context: CommandContext, active: () => boolean, check?: PageCheck): Task<void> {
+  if (!check) return yield* assertPersonalContext(tx, context, active);
+  // SQLite holds the selection stable, but the network, watches or engine can change between writes.
+  guardCommit(tx, yield* check(tx));
+}
+
+function* discussionSettings(tx: ReadTransaction) {
+  const [settings] = yield* tx.all<{ grant_epoch: number; wifi: number }>("SELECT grant_epoch, wifi FROM download_settings");
+  return settings!;
+}
+
+const pendingComments = `SELECT DISTINCT json_extract(effect, '$.personal.pageId') AS id FROM sync_outbox
+  WHERE state IN ('queued', 'sent', 'applied') AND json_extract(effect, '$.personal.pageId') IS NOT NULL
+  AND json_extract(command, '$.type') LIKE 'comment.%'`;
+
 const frameKey = (frame: Pick<MobilePersonalFrame, "kind" | "id">) => JSON.stringify([frame.kind, frame.id]);
 const gone = (error: unknown) => error instanceof ConnectionError && (error.details.status === 404 || error.details.serverCode === "not_a_page");
 const changedHead = (error: unknown) => error instanceof ConnectionError && error.details.serverCode === "personal_comments_changed";
 const refreshGeneration = () => new ConnectionError("api_error", { serverCode: "personal_reset", reason: "generation_changed" });
 
-async function commentRequest<T>(request: Promise<T>): Promise<T> {
+async function commentRequest<T>(beforeSend: BeforeSend | undefined, send: () => Promise<T>): Promise<T> {
   try {
-    return await request;
+    const dispatch = await beforeSend?.();
+    return await (dispatch ? dispatch(send) : send());
   } catch (error) {
     if (error instanceof ConnectionError && error.details.serverCode === "commands_reset") throw refreshGeneration();
     throw error;
@@ -50,14 +72,19 @@ function baseline(frames: MobilePersonalFrame[]) {
 }
 
 export class PersonalReplica {
+  private readonly panels = new Map<() => void, string>();
+  private readonly pinnedPanels = new Map<PageCheck, string>();
   private readonly watched = new Map<string, number>();
   private backfill?: {
     context: CommandContext;
     after: string;
     changed: string[];
+    epoch: number;
+    pins: Map<string, string>;
     current?: AsyncGenerator<void, void>;
   };
   private nextBackfillAt = 0;
+  private nextPruneAt = 0;
   private backfillRetryAt = 0;
 
   constructor(
@@ -66,6 +93,7 @@ export class PersonalReplica {
     private readonly active: () => boolean,
     private readonly now = Date.now,
     private readonly claimTimerLog?: ClaimTimerLog,
+    private readonly network?: SyncServices["discussionNetwork"],
   ) {}
 
   subscribe = (listener: () => void) =>
@@ -93,7 +121,25 @@ export class PersonalReplica {
     return this.replica.write((tx) => setRetained(tx, id, retained));
   }
 
-  watchPage(id: string) {
+  // Viewing protects local comments from pruning but never schedules a probe.
+  openPanel(id: string, read: () => void) {
+    const stop = this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => ["download_pins", "download_settings", "database_selections", "database_frames"].includes(table))) read();
+    });
+    this.panels.set(stop, id);
+    return () => {
+      this.panels.delete(stop);
+      stop();
+    };
+  }
+
+  watchPage(id: string, check?: PageCheck) {
+    if (check) {
+      this.pinnedPanels.set(check, id);
+      return () => {
+        this.pinnedPanels.delete(check);
+      };
+    }
     this.watched.set(id, (this.watched.get(id) ?? 0) + 1);
     return () => {
       const remaining = this.watched.get(id)! - 1;
@@ -109,30 +155,69 @@ export class PersonalReplica {
     if (support.pages) {
       try {
         priority = await this.pullPriorityPages(context);
+        // Pending work already reconciles this page independently. Never mix
+        // cancellable panel reads into a batch that acknowledges sent writes.
+        for (const [check, id] of [...this.pinnedPanels]) {
+          if (priority.has(id)) continue;
+          try {
+            await this.refreshPage(id, context, check);
+            priority.add(id);
+          } catch (error) {
+            if (!(error instanceof DiscussionCancelled) && !check.signal?.aborted) throw error;
+          }
+        }
       } catch (error) {
         pageError = error;
       }
     }
     if (support.stream && !skipStream) await this.pullStream(context);
     if (pageError) throw pageError;
-    if (priority) await this.pullBackfill(context, priority);
+    if (!priority) return;
+    await this.pullBackfill(context, priority);
+    // Local cleanup must still run when Wi-Fi policy pauses a pinned sweep.
+    const now = this.now();
+    if (now >= this.nextPruneAt) {
+      const { active, watched, panels } = this;
+      try {
+        await this.replica.write(function* (tx) {
+          yield* assertPersonalContext(tx, context, active);
+          const retained = new Set([...watched.keys(), ...panels.values()]);
+          yield* pruneCommentPages(tx, [...retained], now);
+          // A panel can mount while SQLite is deleting its cached threads.
+          guardCommit(tx, () => {
+            for (const id of panels.values()) if (!retained.has(id)) throw new SelectionChanged();
+            for (const id of watched.keys()) if (!retained.has(id)) throw new SelectionChanged();
+          });
+        });
+        this.nextPruneAt = now + BACKFILL_INTERVAL;
+      } catch (error) {
+        if (!(error instanceof SelectionChanged)) throw error;
+      }
+    }
   }
 
   /** Refresh a single visible page after the engine has fenced earlier sends. */
-  async refreshPage(id: string, context: CommandContext) {
+  async refreshPage(id: string, context: CommandContext, check?: PageCheck) {
     if (!this.transport.support().pages) return;
     const [uncertain] = await this.replica.read("SELECT 1 FROM sync_outbox WHERE state = 'sent' AND json_extract(effect, '$.personal.pageId') = ? LIMIT 1", [
       id,
     ]);
     if (uncertain) return;
     if (this.backfill?.changed[0] === id) this.backfill.current = undefined;
-    const changed = await this.probe([id], context);
-    for (const id of changed) await this.pullPage(id, context);
+    try {
+      const changed = await this.probe([id], context, check);
+      for (const id of changed) await this.pullPage(id, context, check);
+    } catch (error) {
+      // A stale generation error must not reset the replacement context.
+      if (check) await this.replica.readSnapshot(check);
+      throw error;
+    }
   }
 
   cancelBackfill() {
     this.backfill = undefined;
     this.nextBackfillAt = 0;
+    this.nextPruneAt = 0;
     this.backfillRetryAt = 0;
   }
 
@@ -258,15 +343,52 @@ export class PersonalReplica {
     }
   }
 
+  // Keep the grant epoch from the head request through the final write. A
+  // revoke and regrant can otherwise look identical to uninterrupted access.
+  private checkPages(context: CommandContext, ids: string[], epoch: number, pins?: ReadonlyMap<string, string>): PageCheck {
+    const { active, now, network, watched } = this;
+    return function* (tx) {
+      yield* assertPersonalContext(tx, context, active);
+      const settings = yield* discussionSettings(tx);
+      if (settings.grant_epoch !== epoch) throw new SelectionChanged();
+      let pending: Set<string> | undefined;
+      if (pins) {
+        const live = yield* pinnedCommentPages(tx, now(), ids);
+        if (ids.some((id) => !live.has(id))) throw new PinRemoved();
+        if (ids.some((id) => live.get(id) !== pins.get(id))) throw new SelectionChanged();
+      } else {
+        // A watch can close during the snapshot. Pending work still authorizes confirmation.
+        const edits = yield* tx.all<{ id: string }>(pendingComments + " AND json_extract(effect, '$.personal.pageId') IN (SELECT value FROM json_each(?))", [
+          JSON.stringify(ids),
+        ]);
+        pending = new Set(edits.map(({ id }) => id));
+      }
+      const check = (): undefined => {
+        if (!active()) throw new ConnectionError("cancelled");
+        if (pins) {
+          const path = network?.();
+          if (!path?.available || (settings.wifi && !path.wifi)) throw new SelectionChanged();
+        } else if (ids.some((id) => !watched.has(id) && !pending?.has(id))) throw new SelectionChanged();
+      };
+      check();
+      return check;
+    };
+  }
+
   private async pullPriorityPages(context: CommandContext) {
-    const edits = await this.replica.read<{ id: string }>(`SELECT DISTINCT json_extract(effect, '$.personal.pageId') AS id FROM sync_outbox
-      WHERE state IN ('queued', 'sent', 'applied') AND json_extract(effect, '$.personal.pageId') IS NOT NULL
-      AND json_extract(command, '$.type') LIKE 'comment.%'`);
+    const { edits, epoch } = await this.replica.readSnapshot(function* (tx) {
+      return { edits: yield* tx.all<{ id: string }>(pendingComments), epoch: (yield* discussionSettings(tx)).grant_epoch };
+    });
     const priority = new Set([...this.watched.keys(), ...edits.map(({ id }) => id)]);
     const ids = [...priority];
     for (let i = 0; i < ids.length; i += HEAD_LIMIT) {
-      const changed = await this.probe(ids.slice(i, i + HEAD_LIMIT), context);
-      for (const id of changed) await this.pullPage(id, context);
+      const batch = ids.slice(i, i + HEAD_LIMIT);
+      try {
+        const changed = await this.probe(batch, context, this.checkPages(context, batch, epoch));
+        for (const id of changed) await this.pullPage(id, context, this.checkPages(context, [id], epoch));
+      } catch (error) {
+        if (!(error instanceof SelectionChanged)) throw error;
+      }
     }
     return priority;
   }
@@ -274,7 +396,7 @@ export class PersonalReplica {
   private async pullBackfill(context: CommandContext, priority: Set<string>) {
     if (this.backfill && (this.backfill.context.session !== context.session || this.backfill.context.generation !== context.generation)) this.cancelBackfill();
     if (this.now() < Math.max(this.nextBackfillAt, this.backfillRetryAt)) return;
-    const sweep = (this.backfill ??= { context, after: "", changed: [] });
+    const sweep = (this.backfill ??= { context, after: "", changed: [], epoch: 0, pins: new Map<string, string>() });
     let heads = 0;
     let reads = 0;
     try {
@@ -283,23 +405,28 @@ export class PersonalReplica {
         if (id) {
           // A foreground probe supersedes any partial background read of this page.
           if (!priority.has(id)) {
-            sweep.current ??= this.pageRead(id, context);
+            sweep.current ??= this.pageRead(id, context, this.checkPages(context, [id], sweep.epoch, sweep.pins));
             reads++;
-            if (!(await sweep.current.next()).done) continue;
+            try {
+              if (!(await sweep.current.next()).done) continue;
+            } catch (error) {
+              // Losing this page alone leaves the other checked heads usable.
+              if (!(error instanceof PinRemoved)) throw error;
+            }
           }
           sweep.current = undefined;
           sweep.changed.shift();
           continue;
         }
         if (heads === BACKFILL_HEADS) return;
-        const ids = await this.replica.readSnapshot((tx) => downloadedPages(tx, sweep.after, HEAD_LIMIT));
+        const now = this.now();
+        const { pins, epoch } = await this.replica.readSnapshot(function* (tx) {
+          const pins = yield* pinnedCommentPages(tx, now, { after: sweep.after, limit: HEAD_LIMIT });
+          return { pins, epoch: (yield* discussionSettings(tx)).grant_epoch };
+        });
+        const ids = [...pins.keys()];
         if (!ids.length) {
-          const active = this.active;
-          const watched = [...this.watched.keys()];
-          await this.replica.write(function* (tx) {
-            yield* assertPersonalContext(tx, context, active);
-            yield* pruneCommentPages(tx, watched);
-          });
+          sweep.pins.clear();
           sweep.after = "";
           this.nextBackfillAt = this.now() + BACKFILL_INTERVAL;
           return;
@@ -307,7 +434,9 @@ export class PersonalReplica {
         const candidates = ids.filter((id) => !priority.has(id));
         if (candidates.length) {
           heads++;
-          sweep.changed = await this.probe(candidates, context);
+          sweep.epoch = epoch;
+          sweep.pins = pins;
+          sweep.changed = await this.probe(candidates, context, this.checkPages(context, candidates, epoch, pins));
         }
         sweep.after = ids[ids.length - 1]!;
       }
@@ -315,12 +444,16 @@ export class PersonalReplica {
       // An interrupted page starts again from its head. Other pages can still
       // make progress and catalog and command work keep their regular cadence.
       sweep.current = undefined;
+      if (error instanceof SelectionChanged) {
+        this.backfill = undefined;
+        return;
+      }
       if (!(error instanceof ConnectionError) || error.details.status !== 429) throw error;
       this.backfillRetryAt = this.now() + (error.details.retryAfterMs ?? 60_000);
     }
   }
 
-  private async probe(ids: string[], context: CommandContext) {
+  private async probe(ids: string[], context: CommandContext, check?: PageCheck) {
     const { session, generation } = context;
     const rows = await this.replica.read<CommentHead>(`SELECT * FROM personal_comment_pages WHERE page_id IN (${ids.map(() => "?").join(",")})`, ids);
     const byId = new Map(rows.map((head) => [head.page_id, head]));
@@ -328,7 +461,10 @@ export class PersonalReplica {
       const head = byId.get(id);
       return { id, ...(head && hasCommentHead(head, context) && { sequence: head.sequence! }) };
     });
-    const { incarnation, changed, unavailable } = await commentRequest(this.transport.heads({ incarnation: generation, pages }, session));
+    const beforeSend = check && pageDispatch(this.replica, check);
+    const { incarnation, changed, unavailable } = await commentRequest(beforeSend, () =>
+      this.transport.heads({ incarnation: generation, pages }, session, beforeSend, check?.signal),
+    );
     const requested = new Set(ids);
     const updated = [...changed.map(({ id }) => id), ...unavailable];
     if (incarnation !== generation || updated.some((id) => !requested.delete(id)) || pages.some(({ id, sequence }) => requested.has(id) && !sequence))
@@ -336,7 +472,7 @@ export class PersonalReplica {
     const active = this.active;
     if (unavailable.length || requested.size) {
       await this.replica.write(function* (tx) {
-        yield* assertPersonalContext(tx, context, active);
+        yield* guardPageWrite(tx, context, active, check);
         for (const id of unavailable) yield* removePersonalPage(tx, id);
         // A successful post-replay probe is authoritative even when the head is unchanged.
         for (const id of requested) yield* clearPersonalReceipts(tx, id);
@@ -345,17 +481,17 @@ export class PersonalReplica {
     return changed.map(({ id }) => id);
   }
 
-  private async pullPage(id: string, context: CommandContext) {
-    for await (const _ of this.pageRead(id, context)) {
+  private async pullPage(id: string, context: CommandContext, check?: PageCheck) {
+    for await (const _ of this.pageRead(id, context, check)) {
       // Foreground work drains all fragments. Background work can yield after one request.
     }
   }
 
-  private async *pageRead(id: string, context: CommandContext): AsyncGenerator<void, void> {
+  private async *pageRead(id: string, context: CommandContext, check?: PageCheck): AsyncGenerator<void, void> {
     const active = this.active;
     for (let attempt = 0; ; attempt++) {
       try {
-        const reader = this.pageFragments(id, context);
+        const reader = this.pageFragments(id, context, check);
         let next = await reader.next();
         while (!next.done) {
           yield;
@@ -363,7 +499,7 @@ export class PersonalReplica {
         }
         const { sequence, threads } = next.value;
         await this.replica.write(function* (tx) {
-          yield* assertPersonalContext(tx, context, active);
+          yield* guardPageWrite(tx, context, active, check);
           yield* replaceCommentPage(tx, id, sequence, context, threads);
         });
         return;
@@ -374,7 +510,7 @@ export class PersonalReplica {
         }
         if (!gone(error)) throw error;
         await this.replica.write(function* (tx) {
-          yield* assertPersonalContext(tx, context, active);
+          yield* guardPageWrite(tx, context, active, check);
           yield* removePersonalPage(tx, id);
         });
         return;
@@ -390,9 +526,11 @@ export class PersonalReplica {
     }
   }
 
-  private async *pageFragments(id: string, { generation, session }: CommandContext): PageRead {
-    const input = { id, incarnation: generation };
-    let page = await commentRequest(this.transport.page(input, session));
+  private async *pageFragments(id: string, { generation, session }: CommandContext, check?: PageCheck): PageRead {
+    const beforeSend = check && pageDispatch(this.replica, check);
+    const fetch = (cursor?: string) =>
+      commentRequest(beforeSend, () => this.transport.page({ id, incarnation: generation, ...(cursor && { cursor }) }, session, beforeSend, check?.signal));
+    let page = await fetch();
     const sequence = page.sequence;
     const seen = new Set<string>();
     const threads = new Map<string, { first: PersonalThread; comments: Map<string, PersonalThread["comments"][number]> }>();
@@ -416,7 +554,7 @@ export class PersonalReplica {
       seen.add(page.cursor);
       yield;
       if (!this.active()) throw new ConnectionError("cancelled");
-      page = await commentRequest(this.transport.page({ ...input, cursor: page.cursor }, session));
+      page = await fetch(page.cursor);
     }
     return { sequence, threads: [...threads.values()].map(({ first, comments }) => ({ ...first, comments: [...comments.values()] })) };
   }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -24,6 +24,8 @@ interface Node extends SimulationNodeDatum {
   degree: number;
 }
 type Link = SimulationLinkDatum<Node> & { kind: "child" | "link" };
+type ClientPoint = Pick<PointerEvent, "clientX" | "clientY">;
+type Point = { x: number; y: number };
 
 const radius = (n: Node) => 5 + Math.sqrt(n.degree) * 2.5;
 
@@ -63,19 +65,23 @@ export function GraphPage() {
 }
 
 function GraphCanvas({ nodes, links }: { nodes: Node[]; links: Link[] }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
   const navigate = useNavigate();
+  const canvas = useMemo(() => graphCanvasRef(nodes, links, navigate), [nodes, links, navigate]);
+  return <canvas ref={canvas} className="absolute inset-0 cursor-grab touch-none" data-graph aria-label={t("graph.title")} />;
+}
 
-  useEffect(() => {
-    const el = canvas.current!;
+export function graphCanvasRef(nodes: Node[], links: Link[], navigate: (path: string) => void) {
+  return (el: HTMLCanvasElement | null) => {
+    if (!el) return;
     const ctx = el.getContext("2d")!;
     const view = { x: 0, y: 0, k: 1 };
     let width = 0;
     let height = 0;
     let hover: Node | null = null;
     let dragging: Node | null = null;
-    let panning: { x: number; y: number } | null = null;
-    let moved = false;
+    const pointers = new Map<number, ClientPoint>();
+    let pinch: { distance: number; anchor: Point; k: number } | null = null;
+    let tap: ClientPoint | null = null;
     // Until the reader moves or zooms, the view keeps the whole graph in sight.
     let touched = false;
     function fit() {
@@ -227,7 +233,7 @@ function GraphCanvas({ nodes, links }: { nodes: Node[]; links: Link[] }) {
       if (!settled && !frame) frame = requestAnimationFrame(() => ((frame = 0), draw()));
     }
 
-    function resize() {
+    const resize = () => {
       const rect = el.parentElement!.getBoundingClientRect();
       width = rect.width;
       height = rect.height;
@@ -237,17 +243,24 @@ function GraphCanvas({ nodes, links }: { nodes: Node[]; links: Link[] }) {
       el.style.width = `${width}px`;
       el.style.height = `${height}px`;
       draw();
-    }
+    };
     const observer = new ResizeObserver(resize);
     observer.observe(el.parentElement!);
     resize();
 
-    const toWorld = (e: { clientX: number; clientY: number }) => {
+    const local = (e: ClientPoint) => {
       const rect = el.getBoundingClientRect();
-      return { x: (e.clientX - rect.left - width / 2 - view.x) / view.k, y: (e.clientY - rect.top - height / 2 - view.y) / view.k };
+      return { x: e.clientX - rect.left - width / 2, y: e.clientY - rect.top - height / 2 };
     };
-    const nodeAt = (e: { clientX: number; clientY: number }) => {
-      const p = toWorld(e);
+    const world = (p: Point) => ({ x: (p.x - view.x) / view.k, y: (p.y - view.y) / view.k });
+    const zoom = (point: Point, anchor: Point, k: number) => {
+      view.k = Math.min(4, Math.max(0.2, k));
+      view.x = point.x - anchor.x * view.k;
+      view.y = point.y - anchor.y * view.k;
+      draw();
+    };
+    const nodeAt = (e: ClientPoint) => {
+      const p = world(local(e));
       let best: Node | null = null;
       for (const n of nodes) {
         const r = radius(n) + 3 / view.k;
@@ -256,61 +269,97 @@ function GraphCanvas({ nodes, links }: { nodes: Node[]; links: Link[] }) {
       return best;
     };
 
+    const release = () => {
+      if (!dragging) return;
+      dragging.fx = dragging.fy = null;
+      dragging = null;
+      tap = null;
+      sim.alphaTarget(0);
+    };
+    const fingers = () => {
+      const [a, b] = pointers.values();
+      const midpoint = local({ clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 });
+      return { midpoint, distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) };
+    };
+    const startPinch = () => {
+      const { midpoint, distance } = fingers();
+      pinch = { distance: distance || 1, anchor: world(midpoint), k: view.k };
+    };
     const onDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
       el.setPointerCapture(e.pointerId);
-      moved = false;
+      const point = { clientX: e.clientX, clientY: e.clientY };
+      pointers.set(e.pointerId, point);
+      touched = true;
+      if (pointers.size >= 2) {
+        release();
+        if (pointers.size === 2) startPinch();
+        return;
+      }
       const n = nodeAt(e);
       if (n) {
         dragging = n;
+        tap = point;
         n.fx = n.x;
         n.fy = n.y;
         sim.alphaTarget(0.3).restart();
-      } else panning = { x: e.clientX - view.x, y: e.clientY - view.y };
-      touched = true;
+      }
     };
+    // Allow a little finger jitter on a tap, but never turn a drag back into a tap.
+    const isTap = (e: PointerEvent) => tap && Math.hypot(e.clientX - tap.clientX, e.clientY - tap.clientY) <= (e.pointerType === "touch" ? 5 : 0);
     const onMove = (e: PointerEvent) => {
-      if (dragging) {
-        moved = true;
-        const p = toWorld(e);
-        dragging.fx = p.x;
-        dragging.fy = p.y;
-      } else if (panning) {
-        moved = true;
-        view.x = e.clientX - panning.x;
-        view.y = e.clientY - panning.y;
-        draw();
-      } else {
+      const previous = pointers.get(e.pointerId);
+      if (!previous) {
+        if (pointers.size || e.pointerType === "touch") return;
         const n = nodeAt(e);
         if (n !== hover) {
           hover = n;
           el.style.cursor = n ? "pointer" : "grab";
           draw();
         }
+        return;
+      }
+      pointers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+      if (pinch) {
+        // Keep the original graph point under the moving midpoint, even at the zoom limits.
+        const { midpoint, distance } = fingers();
+        zoom(midpoint, pinch.anchor, (pinch.k * distance) / pinch.distance);
+      } else if (dragging) {
+        if (isTap(e)) return;
+        tap = null;
+        const p = world(local(e));
+        dragging.fx = p.x;
+        dragging.fy = p.y;
+      } else {
+        view.x += e.clientX - previous.clientX;
+        view.y += e.clientY - previous.clientY;
+        draw();
       }
     };
-    const onUp = () => {
-      if (dragging) {
-        if (!moved) navigate(`/page/${dragging.id}`);
-        dragging.fx = null;
-        dragging.fy = null;
-        sim.alphaTarget(0);
+    const onUp = (e: PointerEvent) => {
+      if (e.type === "lostpointercapture" && el.hasPointerCapture(e.pointerId)) return;
+      if (!pointers.delete(e.pointerId)) return;
+      if (pinch) {
+        // Rebase a replacement pair. A lone finger continues panning from its last position.
+        if (pointers.size >= 2) startPinch();
+        else pinch = null;
+        return;
       }
-      dragging = null;
-      panning = null;
+      const open = e.type === "pointerup" && isTap(e) ? dragging : null;
+      release();
+      if (open) navigate(`/page/${open.id}`);
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       touched = true;
-      const rect = el.getBoundingClientRect();
-      const mx = e.clientX - rect.left - width / 2;
-      const my = e.clientY - rect.top - height / 2;
-      const k = Math.min(4, Math.max(0.2, view.k * Math.exp(-e.deltaY * 0.0015)));
-      // Zooms around the mouse.
-      view.x = mx - ((mx - view.x) * k) / view.k;
-      view.y = my - ((my - view.y) * k) / view.k;
-      view.k = k;
-      draw();
+      const point = local(e);
+      zoom(point, world(point), view.k * Math.exp(-e.deltaY * 0.0015));
     };
+    // Some mobile browsers still zoom the document despite touch-action: none.
+    const onTouch = (e: TouchEvent) => {
+      if (e.cancelable && (e.type === "touchmove" || e.touches.length > 1)) e.preventDefault();
+    };
+    const onGesture = (e: Event) => e.preventDefault();
     const onLeave = () => {
       if (hover && !dragging) {
         hover = null;
@@ -320,19 +369,30 @@ function GraphCanvas({ nodes, links }: { nodes: Node[]; links: Link[] }) {
     el.addEventListener("pointerdown", onDown);
     el.addEventListener("pointermove", onMove);
     el.addEventListener("pointerup", onUp);
+    el.addEventListener("pointercancel", onUp);
+    el.addEventListener("lostpointercapture", onUp);
     el.addEventListener("pointerleave", onLeave);
+    el.addEventListener("touchstart", onTouch, { passive: false });
+    el.addEventListener("touchmove", onTouch, { passive: false });
+    el.addEventListener("gesturestart", onGesture);
+    el.addEventListener("gesturechange", onGesture);
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => {
+      release();
       cancelAnimationFrame(frame);
       sim.stop();
       observer.disconnect();
       el.removeEventListener("pointerdown", onDown);
       el.removeEventListener("pointermove", onMove);
       el.removeEventListener("pointerup", onUp);
+      el.removeEventListener("pointercancel", onUp);
+      el.removeEventListener("lostpointercapture", onUp);
       el.removeEventListener("pointerleave", onLeave);
+      el.removeEventListener("touchstart", onTouch);
+      el.removeEventListener("touchmove", onTouch);
+      el.removeEventListener("gesturestart", onGesture);
+      el.removeEventListener("gesturechange", onGesture);
       el.removeEventListener("wheel", onWheel);
     };
-  }, [nodes, links, navigate]);
-
-  return <canvas ref={canvas} className="absolute inset-0 cursor-grab touch-none" data-graph aria-label={t("graph.title")} />;
+  };
 }

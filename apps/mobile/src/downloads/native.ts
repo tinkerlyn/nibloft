@@ -4,8 +4,10 @@ import { connectionKeychain } from "../../modules/connection-keychain";
 import { connection } from "../connection/runtime";
 import { accountKey, type AccountIdentity } from "../connection/types";
 import { expoReplicaFiles, replicaStorage } from "../storage/expo";
-import { getRecoverySnapshot, openAccountSync, subscribeRecovery } from "../sync/native";
+import { getRecoverySnapshot, openAccountDatabaseModel, subscribeRecovery } from "../sync/native";
+import { pdfDownloader, supportsPdf } from "./pdf";
 import { DownloadQueue } from "./queue";
+import { surfaceDownloaders } from "./surfaces";
 import { downloadWire } from "./wire";
 
 const running = new Map<string, { users: Set<(queue?: DownloadQueue) => void>; stop: () => void; queue?: DownloadQueue }>();
@@ -21,6 +23,7 @@ export function observeAccountDownloads(identity: AccountIdentity, update: (queu
     let active = AppState.currentState !== "background";
     let stopped = false;
     let opening = false;
+    let updateBodies: (() => void) | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const allowed = () => {
       const account = connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === key);
@@ -35,25 +38,31 @@ export function observeAccountDownloads(identity: AccountIdentity, update: (queu
       if (stopped) return;
       if (!allowed()) {
         if (entry.queue) {
+          updateBodies = undefined;
           entry.queue.stop();
           entry.queue = undefined;
           for (const user of users) user();
         }
         return;
       }
-      if (entry.queue || opening) return;
+      if (entry.queue) return updateBodies?.();
+      if (opening) return;
       clearTimeout(retry);
       opening = true;
-      void openAccountSync(identity)
-        .then(() => replicaStorage.open({ canonicalOrigin: identity.issuer, instanceId: identity.instanceId, accountId: identity.userId }))
-        .then((replica) => {
+      void openAccountDatabaseModel(identity)
+        .then(async (model) => {
+          const replica = await replicaStorage.open({ canonicalOrigin: identity.issuer, instanceId: identity.instanceId, accountId: identity.userId });
           if (stopped || !allowed()) return;
+          const adapters = [model.downloadAdapter(), ...surfaceDownloaders(replica, connection, identity)];
+          const pdf = pdfDownloader(replica, connection, identity);
+          const fileBodies = () => (supportsPdf(connection, identity) ? [pdf] : []);
+          const digestBytes = async (bytes: Uint8Array) =>
+            Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, new Uint8Array(bytes))), (byte) => byte.toString(16).padStart(2, "0")).join(
+              "",
+            );
+          const wire = downloadWire(connection, identity, [...adapters, ...fileBodies()], undefined, digestBytes);
           const queue = new DownloadQueue(replica, {
-            wire: downloadWire(connection, identity, [], undefined, async (bytes) =>
-              Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, new Uint8Array(bytes))), (byte) => byte.toString(16).padStart(2, "0")).join(
-                "",
-              ),
-            ),
+            wire,
             now: Date.now,
             freeBytes: async () => connectionKeychain.downloadFreeBytes(),
             randomId: expoReplicaFiles.randomId,
@@ -62,6 +71,12 @@ export function observeAccountDownloads(identity: AccountIdentity, update: (queu
             network: () => (active ? network : "offline"),
             account: allowed,
           });
+          updateBodies = () => {
+            if (supportsPdf(connection, identity) === (wire.bodies.get("file") === pdf)) return;
+            const file = downloadWire(connection, identity, fileBodies()).bodies.get("file")!;
+            wire.bodies = new Map(wire.bodies).set("file", file);
+            queue.wake();
+          };
           entry.queue = queue;
           for (const user of users) user(queue);
           queue.wake();

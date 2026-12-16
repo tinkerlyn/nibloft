@@ -3,7 +3,7 @@ import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { catalogGuest, catalogMember, catalogSpace, ok } from "../../../server/test/fixtures/mobile-catalog.ts";
 import { ADMIN, Client } from "../../../server/test/helpers.ts";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
@@ -23,8 +23,7 @@ import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 const roles = ["admin", "owner", "editor", "commenter", "viewer", "guest"];
 const cleanup = [];
-let fixture;
-beforeAll(async () => {
+async function startFixture() {
   const local = await startConnectionServers();
   cleanup.push(local.close);
   const instance = local.instances[0];
@@ -51,6 +50,13 @@ beforeAll(async () => {
   const groupId = ok(await admin.post("/api/admin/groups", { name: "Study team" })).group.id;
   const targetId = await (await catalogMember(instance.app, admin, "Target")).id();
   instance.app.db.$client.prepare("UPDATE users SET email_verified = 1 WHERE id = ?").run(targetId);
+  for (const [name, disabled] of [
+    ["Hidden", 0],
+    ["Disabled", 1],
+  ]) {
+    const id = await (await catalogMember(instance.app, admin, name)).id();
+    instance.app.db.$client.prepare("UPDATE users SET email_verified = ?, disabled = ? WHERE id = ?").run(disabled, disabled, id);
+  }
   const root = await mkdtemp(join(tmpdir(), "nibloft-real-spaces-"));
   cleanup.push(() => removeTestTempDir(root));
 
@@ -140,7 +146,12 @@ beforeAll(async () => {
 
   const db = instance.app.db.$client;
   const storedOrder = (userId) => JSON.parse(db.prepare("SELECT space_order FROM users WHERE id = ?").pluck().get(userId));
-  fixture = { device, browsers, db, storedOrder, team, other, groupId, targetId };
+  return { device, browsers, db, storedOrder, team, other, groupId, targetId };
+}
+
+let fixture;
+beforeAll(async () => {
+  fixture = await startFixture();
 }, 120_000);
 
 afterAll(async () => {
@@ -387,6 +398,14 @@ it("replays the persisted create after relaunch and applies the icon exactly onc
     name: renamed.name,
     icon: renamed.icon,
   });
+  // A rename must omit the icon entirely. Only an explicit null removes an uploaded icon.
+  ok(await browsers.owner.patch("/api/workspaces/" + created, { icon: "custom:kept" }));
+  await writeSpace(adminServices(ipad, engine), { kind: "identity", space: created, name: "New name" }, signal);
+  expect(ipad.wire.writes.at(-1).body).toBe('{"name":"New name"}');
+  const current = async () => (await engine.readSpaceCatalog()).spaces.find(({ id }) => id === created);
+  expect(await current()).toMatchObject({ name: "New name", icon: "custom:kept" });
+  await writeSpace(adminServices(ipad, engine), { kind: "identity", space: created, icon: null }, signal);
+  expect(await current()).toMatchObject({ name: "New name", icon: null });
   const generation = (await engine.readSpaceCatalog()).generation;
   ipad.wire.adminWrite = undefined;
   await expect(
@@ -405,6 +424,12 @@ it("adds by exact email, replays a lost membership reply once, confirms a concur
   const ipad = await device("owner", "manage-members");
   const services = adminServices(ipad);
   const space = await catalogSpace(browsers.owner, "Native membership");
+  for (const name of ["absent", "hidden", "disabled", "guest"]) {
+    await expect(services.client.lookup(space, name + "@example.com", signal)).rejects.toMatchObject({
+      details: { status: 404, serverCode: "unknown_person" },
+    });
+  }
+  expect(ipad.wire.writes).toEqual([]);
   const target = await services.client.lookup(space, "target@example.com", signal);
   expect(target.id).toBe(targetId);
   let lost = true;
@@ -654,4 +679,180 @@ it.each([false, true])("hides pages after leave before another sync and reconcil
   expect(await ipad.replica.read("SELECT key FROM sync_frames WHERE key = ?", ["page:" + page])).toHaveLength(keepGroup ? 1 : 0);
   expect(await ipad.replica.read("SELECT operation_id FROM document_updates WHERE page_id = ?", [page])).toHaveLength(keepGroup ? 1 : 0);
   expect(await ipad.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toHaveLength(keepGroup ? 0 : 1);
+});
+
+function delayNextRefresh(engine) {
+  const refresh = engine.refreshSpaceCatalog;
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  engine.refreshSpaceCatalog = async () => {
+    engine.refreshSpaceCatalog = refresh;
+    entered.resolve();
+    await resume.promise;
+    const catalog = await refresh();
+    finished.resolve();
+    return catalog;
+  };
+  return { entered: entered.promise, resume: resume.resolve, finished: finished.promise };
+}
+
+// Mounting a sheet opens another authenticated device and syncs its catalog.
+// Keep these authorizations out of the role and rate-limit fixtures above.
+describe("Space settings cancellation", () => {
+  let settings;
+  let mountSettings;
+  beforeAll(async () => {
+    settings = await startFixture();
+    ({ mountSettings } = await import("./settings-ui.mjs"));
+  }, 120_000);
+
+  async function findPerson(ui) {
+    ui.press("workspace.addPerson");
+    ui.type("auth.email", "target@example.com");
+    ui.press("mobileSpaces.findPerson");
+    await ui.wait(() => expect(ui.control("common.add")?.disabled).toBe(false));
+  }
+
+  it.each(["grant", "rename"])("prevents a discarded inline %s from reaching the server after catalog refresh", async (kind) => {
+    const { device, browsers, targetId } = settings;
+    const name = "Discard " + kind;
+    const space = await catalogSpace(browsers.owner, name);
+    const ipad = await device("owner", "discard-" + kind);
+    const ui = mountSettings(ipad, space);
+    let delay;
+    try {
+      await ui.wait(() => expect(ui.control("workspace.addPerson")?.disabled).toBe(false));
+      if (kind === "grant") {
+        await findPerson(ui);
+      } else {
+        ui.press("common.rename");
+        ui.type("workspace.name", "Discarded rename");
+      }
+      delay = delayNextRefresh(ipad.engine);
+      ui.press(kind === "grant" ? "common.add" : "common.save");
+      await delay.entered;
+      ui.press("common.cancel");
+      expect(ui.prompt.mock.lastCall[0].options[0]).toBe("mobileSpaces.discardChanges");
+      ui.decide(0);
+      expect(ui.control("sheet").dirty).toBe(false);
+      expect(ipad.wire.writes).toEqual([]);
+      delay.resume();
+      await delay.finished;
+      await ui.wait(() => expect(ui.control("common.rename")?.disabled).toBe(false));
+      expect(ipad.wire.writes).toEqual([]);
+      expect(await ipad.engine.spaceAdmin.attempts()).toEqual([]);
+      expect((await adminServices(ipad).client.read(space, signal)).members.some(({ userId }) => userId === targetId)).toBe(false);
+      expect(ok(await browsers.owner.get("/api/workspaces")).workspaces.find(({ id }) => id === space).name).toBe(name);
+    } finally {
+      delay?.resume();
+      await ui.unmount();
+    }
+  });
+
+  it("waits for the inline decision, then protects the dispatched rename and its exact retry", async () => {
+    const { device, browsers } = settings;
+    const space = await catalogSpace(browsers.owner, "Keep editing");
+    const ipad = await device("owner", "keep-editing");
+    const ui = mountSettings(ipad, space);
+    const reply = Promise.withResolvers();
+    let delay;
+    try {
+      await ui.wait(() => expect(ui.control("workspace.addPerson")?.disabled).toBe(false));
+      ui.press("common.rename");
+      ui.type("workspace.name", "Accepted rename");
+      delay = delayNextRefresh(ipad.engine);
+      ipad.wire.adminWrite = async (stage) => {
+        if (stage === "after") {
+          await reply.promise;
+          throw new ConnectionError("timeout", { delivery: "unknown" });
+        }
+      };
+      ui.press("common.save");
+      await delay.entered;
+      ui.press("common.cancel");
+      const stale = ui.prompt.mock.lastCall[1];
+      delay.resume();
+      await delay.finished;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(ipad.wire.writes).toEqual([]);
+      expect(await ipad.engine.spaceAdmin.attempts()).toEqual([]);
+      ui.decide(1);
+      await ui.wait(() => expect(ipad.wire.writes).toHaveLength(1));
+      expect(ui.control("common.cancel")).toBeUndefined();
+      expect(ui.control("sheet")).toMatchObject({ dirty: false, leading: "close" });
+      stale(0);
+      expect(ui.control("workspace.name").value).toBe("Accepted rename");
+      reply.resolve();
+      await ui.wait(() => expect(ui.control("mobileAuth.tryAgain")?.disabled).toBe(false));
+      expect(ui.control("common.cancel")).toBeUndefined();
+      expect(ui.control("sheet").dirty).toBe(false);
+      expect(await ipad.engine.spaceAdmin.pending()).toMatchObject({ key: ipad.wire.writes[0].key });
+      ipad.wire.adminWrite = undefined;
+      // A lost transport reply marks the account offline. Reconnect before retrying.
+      await adminServices(ipad).client.read(space, signal);
+      ui.press("mobileAuth.tryAgain");
+      await ui.wait(() => expect(ui.control("common.rename")?.disabled).toBe(false));
+      expect(ipad.wire.writes).toEqual([ipad.wire.writes[0], ipad.wire.writes[0]]);
+      expect(await ipad.engine.spaceAdmin.attempts()).toEqual([]);
+      ui.press("common.rename");
+      expect(ui.control("workspace.name").value).toBe("Accepted rename");
+      ui.type("workspace.name", "Another draft");
+      ui.press("common.cancel");
+      stale(0);
+      ui.decide(1);
+      expect(ui.control("workspace.name").value).toBe("Another draft");
+      ui.press("common.cancel");
+      ui.decide(0);
+      expect(ui.control("workspace.name")).toBeUndefined();
+    } finally {
+      delay?.resume();
+      reply.resolve();
+      await ui.unmount();
+    }
+  });
+
+  it("keeps a failed grant editable and closes a dispatched grant without discarding its receipt", async () => {
+    const { device, browsers, targetId } = settings;
+    const space = await catalogSpace(browsers.owner, "Grant after refresh failure");
+    const ipad = await device("owner", "grant-reentry");
+    const ui = mountSettings(ipad, space);
+    const reply = Promise.withResolvers();
+    try {
+      await ui.wait(() => expect(ui.control("workspace.addPerson")?.disabled).toBe(false));
+      await findPerson(ui);
+      const refresh = ipad.engine.refreshSpaceCatalog;
+      ipad.engine.refreshSpaceCatalog = async () => {
+        throw new ConnectionError("offline");
+      };
+      ui.press("common.add");
+      await ui.wait(() => expect(ui.control("common.add")?.disabled).toBe(false));
+      expect(ipad.wire.writes).toEqual([]);
+      ui.press("common.cancel");
+      ui.decide(1);
+      ipad.engine.refreshSpaceCatalog = refresh;
+      const applied = Promise.withResolvers();
+      ipad.wire.adminWrite = async (stage) => {
+        if (stage === "after") {
+          applied.resolve();
+          await reply.promise;
+        }
+      };
+      ui.press("common.add");
+      await applied.promise;
+      expect(ipad.wire.writes).toHaveLength(1);
+      expect(ui.control("common.cancel")).toBeUndefined();
+      ui.control("sheet").onCancel();
+      expect(ui.prompt).toHaveBeenCalledOnce();
+      expect(ui.close).toHaveBeenCalledOnce();
+    } finally {
+      await ui.unmount();
+      reply.resolve();
+    }
+    await ui.wait(() => expect(ipad.engine.spaceAdmin.sending).toBe(false));
+    expect(await ipad.engine.spaceAdmin.pending()).toMatchObject({
+      key: ipad.wire.writes[0].key,
+      change: { kind: "member", grant: { id: targetId, role: "viewer", expectedRole: null } },
+    });
+  });
 });

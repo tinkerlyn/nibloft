@@ -1,12 +1,11 @@
 import { LOCALES, LOCALE_NAMES, type MessageKey } from "../../reuse/i18n";
-import { useFocusEffect, useIsFocused, useLinkTo, useNavigation } from "@react-navigation/native";
-import { DATE_ORDERS, EMAIL_KINDS, SIDEBAR_ITEMS } from "../../reuse/account";
+import { useIsFocused, useLinkTo, useNavigation } from "@react-navigation/native";
+import { DATE_ORDERS, EMAIL_KINDS } from "../../reuse/account";
 import Constants from "expo-constants";
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { AccessibilityInfo, KeyboardAvoidingView, Linking, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { nibloftAbout } from "../../../modules/nibloft-about";
-import { AdministrationEntry } from "../../admin/AdministrationEntry";
 import { accountKey, connection, ConnectionError, type AccountIdentity } from "../../connection";
 import { record } from "../../connection/errors";
 import { NotificationSettings } from "../../notifications/NotificationSettings";
@@ -16,35 +15,23 @@ import { AccountImport } from "../../import/AccountImport";
 import { AccountSecurity } from "../../security/AccountSecurity";
 import { supportsSecurity } from "../../security/api";
 import { SettingsRow, SettingsSection } from "../../design/SettingsList";
-import { SpaceSettingsSheet } from "../../spaces/SpaceSettingsSheet";
-import { showAccountSpaces } from "../../spaces/presentation";
 import { AccountDeletionRow } from "../deletion/AccountDeletionRow";
 import { ProfileSection } from "../profile/ProfileSection";
 import type { Profile } from "../profile/api";
+import { useAccountProfile } from "../profile/current";
 import { useAccountPreferences, useAccountPresentation } from "./AccountProvider";
 import { themes, type Field, type Notice } from "./model";
+import { useSidebarBranding } from "./sidebarBranding";
 import { SettingsHeader } from "./SettingsHeader";
+import { SidebarShortcuts } from "./SidebarShortcuts";
+import { SidebarSwitch } from "./SidebarSwitch";
 import { ReaderPreferences } from "./ReaderPreferences";
 import { Choices, SettingsButton, SettingsGroup, SettingsSwitch, SettingsText, styles as controlStyles } from "./SettingsUI";
 import { accountJson } from "./sync";
 
 const themeLabels = { system: "account.themeSystem", light: "account.themeLight", dark: "account.themeDark" } as const;
 const orderLabels = { dmy: "account.dateOrderDmy", mdy: "account.dateOrderMdy" } as const;
-const sidebarLabels: Record<(typeof SIDEBAR_ITEMS)[number], MessageKey> = {
-  search: "search.button",
-  capture: "inbox.capture",
-  home: "home.title",
-  inbox: "inbox.title",
-  reminders: "reminders.title",
-  tasks: "tasks.title",
-  library: "library.title",
-  graph: "graph.title",
-  favorites: "favorites.title",
-  shared: "sidebar.shared",
-  newSpace: "workspace.new",
-  trash: "trash.title",
-};
-const guestSidebar = ["search", "reminders", "favorites", "shared"] as const;
+const sidebarLabels = { favorites: "favorites.title", shared: "sidebar.shared", trash: "trash.title" } as const;
 const noticeLabels: Record<Notice, MessageKey> = {
   conflict: "mobileAccount.conflict",
   refused: "mobileAccount.refused",
@@ -127,30 +114,20 @@ export function AccountScreen() {
 }
 
 function SignedInSettings({ identity, online, onSignedOut }: { identity: AccountIdentity; online: boolean; onSignedOut: () => void }) {
-  const { t, scheme } = useAccountPresentation();
+  const { t } = useAccountPresentation();
   const {
     view: { preferences, store, error, updateNeeded },
     session,
     profile: discovered,
-    account,
   } = useAccountPreferences();
+  const [showBrand, setShowBrand] = useSidebarBranding(accountKey(identity));
   const { values, notices, unknown, reset } = preferences;
   const focused = useIsFocused();
-  const [profile, setProfile] = useState<Profile>();
-  const [authorization, setAuthorization] = useState(0);
-  const key = accountKey(identity);
-  useLayoutEffect(() => {
-    const stop = connection.subscribeAuthorization((entry) => {
-      if (accountKey(entry) !== key) return;
-      setProfile(undefined);
-      setAuthorization((current) => current + 1);
-    });
-    return () => {
-      stop();
-    };
-  }, [key]);
-  const [showSpaces, setShowSpaces] = useState(false);
-  useFocusEffect(useCallback(() => () => setShowSpaces(false), []));
+  const { profile: current, authorization, requiresProfile } = useAccountProfile(identity, connection);
+  // Security still requires the settings screen's own profile for this authorization.
+  const [confirmed, setConfirmed] = useState<{ profile: Profile; authorization: number }>();
+  const setProfile = useCallback((profile: Profile) => setConfirmed({ profile, authorization }), [authorization]);
+  const profile = confirmed?.authorization === authorization ? confirmed.profile : undefined;
   const [emailEnabled, setEmailEnabled] = useState<boolean>();
   const [saveError, setSaveError] = useState(false);
   const [linkError, setLinkError] = useState(false);
@@ -180,7 +157,10 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
     setSaveError(false);
     void work?.catch(() => setSaveError(true));
   };
-  const sidebar = profile?.role === "guest" ? guestSidebar : SIDEBAR_ITEMS;
+  const role = current?.role ?? profile?.role;
+  const guest = !!requiresProfile || (role ? role === "guest" : (preferences.catalogGuest ?? true));
+  const catalog = discovered?.profile.descriptor.operations.catalog;
+  const sidebar = ["favorites", "shared", ...(!guest && catalog?.trash && catalog.sidebarExtras ? ["trash" as const] : [])] as const;
   const canEdit = preferences.ready && !!session;
   const fieldStatus = (field: Field) => {
     const notice = notices[field];
@@ -203,7 +183,6 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
     <>
       {reset && <SettingsText kind="detail">{t("mobileAccount.reset")}</SettingsText>}
       {updateNeeded && <SettingsText kind="detail">{t("mobileAccount.updateNeeded")}</SettingsText>}
-      {preferences.pending > 0 && <SettingsText kind="detail">{t("mobileAccount.pending", { count: preferences.pending })}</SettingsText>}
       {(saveError || error !== undefined) && (
         <View style={styles.status}>
           <SettingsText kind="detail">
@@ -223,38 +202,22 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
         </View>
       )}
       <ProfileSection key={authorization} identity={identity} online={online && focused} onProfile={setProfile} />
-      {discovered && <AdministrationEntry key={authorization} identity={identity} profile={discovered.profile} online={online} />}
-      {showAccountSpaces(account) && (
-        <>
-          <SettingsSection scheme={scheme}>
-            <SettingsRow scheme={scheme} symbol="square.stack" label={t("workspace.settings")} onPress={() => setShowSpaces(true)} />
-          </SettingsSection>
-          {showSpaces && (
-            <SpaceSettingsSheet
-              account={account}
-              server={discovered?.profile}
-              guest={profile && profile.role === "guest"}
-              instanceAdmin={profile?.role === "admin"}
-              close={() => setShowSpaces(false)}
-            />
-          )}
-        </>
-      )}
       <NotificationSettings identity={identity} />
       <SettingsGroup title={t("account.appearance")}>
         <Choices
           label={t("account.theme")}
+          segmented
           choices={themes.map((value) => ({ value, label: t(themeLabels[value]) }))}
           value={unknown.includes("theme") ? undefined : preferences.theme}
           onChange={(value) => save(store?.setTheme(value))}
           disabled={!store}
         />
         {unknown.includes("theme") && <SettingsText kind="detail">{t("mobileAccount.unknownValue")}</SettingsText>}
+        <SettingsSwitch label={t("account.sidebarBranding")} value={showBrand} onChange={setShowBrand} />
       </SettingsGroup>
-      <SettingsGroup title={t("account.language")}>
+      <SettingsGroup footer={t("account.dateOrderHelp")}>
         <Choices
           label={t("account.language")}
-          hideLabel
           choices={LOCALES.map((value) => ({ value, label: LOCALE_NAMES[value] }))}
           value={unknown.includes("locale") ? undefined : values.locale}
           onChange={(value) => save(session?.edit({ field: "locale", value }))}
@@ -269,17 +232,18 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
           disabled={!canEdit}
         />
         {fieldStatus("dateOrder")}
-        <SettingsText kind="detail">{t("account.dateOrderHelp")}</SettingsText>
       </SettingsGroup>
-      <SettingsGroup title={t("account.sidebar")}>
+      <SettingsGroup title={t("account.sidebar")} switchRow={SidebarSwitch}>
+        <SidebarShortcuts guest={guest} save={save} />
         {fieldStatus("sidebarHidden")}
         {sidebar.map((item) => (
-          <SettingsSwitch
+          <SidebarSwitch
             key={item}
+            item={item}
             label={t(sidebarLabels[item])}
             value={!values.sidebarHidden.includes(item)}
-            disabled={!canEdit}
-            onChange={(show) => save(session?.setSidebar(item, show))}
+            session={canEdit ? session : undefined}
+            save={save}
           />
         ))}
       </SettingsGroup>
@@ -287,7 +251,7 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
       <SettingsGroup title={t("account.emails")}>
         <SettingsText kind="detail">{t(emailEnabled === false ? "account.emailsOff" : "account.emailsHelp")}</SettingsText>
         {EMAIL_KINDS.map((kind) => (
-          <View key={kind}>
+          <Fragment key={kind}>
             {emailEnabled !== false && (
               <SettingsSwitch
                 label={t(`account.email_${kind}`)}
@@ -297,16 +261,18 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
               />
             )}
             {fieldStatus(`email.${kind}`)}
-          </View>
+          </Fragment>
         ))}
       </SettingsGroup>
+      {/* Keep transient sync counts below the switches so a save cannot move them under the finger. */}
+      {preferences.pending > 0 && <SettingsText kind="detail">{t("mobileAccount.pending", { count: preferences.pending })}</SettingsText>}
       <AccountImport />
       {discovered && supportsSecurity(discovered.profile.descriptor.operations) ? (
         <AccountSecurity
           identity={identity}
           profile={discovered.profile}
           online={online}
-          member={!!profile && profile.role !== "guest"}
+          member={!!profile && profile.role !== "guest" && !guest}
           appUpdate={discovered.state === "upgrade_required"}
           onSignedOut={onSignedOut}
         />

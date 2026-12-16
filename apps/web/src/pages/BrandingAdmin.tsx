@@ -14,7 +14,9 @@ import {
 } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { BrandLogo, useBranding, useSetBranding } from "../lib/branding";
+import { useSession } from "../lib/session";
 import { pickFiles } from "../editor/upload";
+import { SidebarAccountLabel } from "../components/SidebarFooter";
 import { Button, ErrorText } from "../components/ui";
 
 const settingsKey = ["admin", "settings"];
@@ -25,9 +27,11 @@ const input =
 export function BrandingAdmin() {
   const qc = useQueryClient();
   const branding = useBranding();
+  const { user } = useSession();
   const setBranding = useSetBranding();
   const settings = useQuery({ queryKey: settingsKey, queryFn: async () => (await api<{ settings: InstanceSettings }>("/admin/settings")).settings });
-  const [name, setName] = useState("");
+  const [name, setName] = useState(settings.data?.appName ?? "");
+  const previewName = name.trim() || DEFAULT_APP_NAME;
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -174,20 +178,16 @@ export function BrandingAdmin() {
           )}
           <ErrorText error={error} />
         </div>
-        {/* What people see: the top of the sidebar and the sign-in card. */}
+        {/* Always show the draft in the account row, even if this browser hides the caption. */}
         <div aria-label={t("branding.preview")}>
           <span className="mb-1 block text-sm font-medium">{t("branding.preview")}</span>
           <div className="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800" data-branding-preview>
-            <div className="flex items-center gap-2 bg-neutral-50 px-3 py-2.5 dark:bg-neutral-950">
-              <BrandLogo className="h-7 w-7 shrink-0 rounded" />
-              <span className="min-w-0 leading-tight">
-                <span className="block truncate text-[15px] font-bold tracking-tight">{name.trim() || DEFAULT_APP_NAME}</span>
-                <span className="block truncate text-[11px] text-neutral-400">{t("branding.poweredBy")}</span>
-              </span>
+            <div className="flex min-h-11 items-center gap-2 bg-neutral-50 px-3 py-1 text-sm font-medium dark:bg-neutral-950">
+              <SidebarAccountLabel user={user ?? { name: t("account.title"), avatarUrl: null }} brandName={previewName} />
             </div>
-            <div className="flex flex-col items-center gap-2 border-t border-neutral-200 px-3 py-5 dark:border-neutral-800">
+            <div className="flex flex-col items-center gap-2 border-t border-neutral-200 px-3 py-5 dark:border-neutral-800" data-branding-sign-in>
               <BrandLogo className="h-10 w-10" />
-              <span className="text-sm font-semibold">{name.trim() || DEFAULT_APP_NAME}</span>
+              <span className="max-w-full text-center text-sm font-semibold wrap-anywhere">{previewName}</span>
               <span className="h-2 w-32 rounded bg-neutral-200 dark:bg-neutral-800" />
               <span className="h-2 w-24 rounded bg-neutral-200 dark:bg-neutral-800" />
               <span className="mt-1 text-[11px] text-neutral-400">{t("branding.poweredBy")}</span>

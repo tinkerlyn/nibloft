@@ -73,6 +73,7 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
   private let dropLabel = UILabel()
   private let page = ContentColumn()
   private let inspector = ContentColumn()
+  private let pageDownload = PageDownloadButton()
   private lazy var back = button("back", symbol: "chevron.left", label: "back")
   private lazy var forward = button("forward", symbol: "chevron.right", label: "forward")
   private var config: ShellConfiguration?
@@ -196,6 +197,15 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
     guard config != next else { return }
     let previous = config
     config = next
+    pageDownload.update(next.pageDownload) { [weak self] action, token in
+      self?.onShellEvent(["action": action, "text": token])
+    }
+    // A transfer can publish several progress updates per second. Leave the
+    // window, title, history menus and registered groups alone in that case.
+    if var before = previous, before.pageDownload != nil, next.pageDownload != nil {
+      before.pageDownload = next.pageDownload
+      if before == next { return }
+    }
     split.canCloseTab = next.workspaceCommands.contains { $0.id == "command:tab:close" }
     sidebar.config = next
     split.labels = next.labels
@@ -312,11 +322,14 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
     updateHistory(forward, actions: config.forwardHistory, previousActions: previous?.forwardHistory, enabled: config.canForward, label: config.labels["forward"] ?? "forward")
     // Rebuild groups only for changes to item membership, labels, or registered groups.
     // History actions and enabled states update above without replacing their buttons.
-    guard previous?.focus != config.focus || previous?.labels != config.labels || previous?.toolbarGroups != config.toolbarGroups else { return }
+    let downloadVisibilityChanged = (previous?.pageDownload == nil) != (config.pageDownload == nil)
+    guard downloadVisibilityChanged || previous?.focus != config.focus || previous?.labels != config.labels ||
+          previous?.toolbarGroups != config.toolbarGroups else { return }
     // Focus hides history, but still needs a way to open the sidebar overlay.
     let sidebarToggle = button("sidebar", symbol: "sidebar.left", config: config)
     let leading = config.focus ? [sidebarToggle] : [sidebarToggle, back, forward]
-    let trailing = config.focus ? [] : [button("inspector", symbol: "sidebar.right", config: config)]
+    var trailing = config.pageDownload == nil ? [] : [pageDownload.item]
+    if !config.focus { trailing.append(button("inspector", symbol: "sidebar.right", config: config)) }
     let groups = config.focus ? [] : config.toolbarGroups
     item.leadingItemGroups = [UIBarButtonItemGroup(barButtonItems: leading, representativeItem: nil)] +
       groups.filter { $0.placement == "leading" }.map(makeToolbarGroup)
@@ -355,6 +368,7 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
   private func button(_ action: String, symbol: String, label: String) -> UIBarButtonItem {
     let item = UIBarButtonItem(title: label, image: UIImage(systemName: symbol), primaryAction: UIAction { [weak self] _ in self?.route(action) })
     item.accessibilityLabel = label
+    item.tintColor = .secondaryLabel
     return item
   }
 

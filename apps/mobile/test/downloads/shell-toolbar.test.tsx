@@ -1,0 +1,603 @@
+import { createRequire } from "node:module";
+import { act, type ReactNode } from "react";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import type { ShellEvent } from "../../modules/shell";
+import { observeProfile } from "../../src/account/profile/current";
+import { accountKey, type ServerProfile } from "../../src/connection/types";
+import type { DownloadQueue } from "../../src/downloads/queue";
+import type { GalleryStatus } from "../../src/gallery/creation";
+import { tIn } from "../../src/reuse/i18n";
+import { AppShell } from "../../src/shell/AppShell";
+import type { Translate } from "../../src/sidebar/model";
+import type { Replica } from "../../src/storage";
+import type { PageFrame } from "../../src/sync/types";
+import { markReset, replaceCatalog } from "../../src/sync/catalog";
+import { readSidebarSnapshot } from "../../src/sync/view";
+import { makeWindow, openBeside, openTab } from "../../src/tabs/model";
+import { catalog, fixture, identity, generation, now, page, space } from "./fixtures";
+import { independentAsset, linkedAsset, linkedAttachment } from "./linked-attachment";
+
+type ShellProps = { configuration: string; onShellEvent(event: { nativeEvent: ShellEvent }): void };
+const native = vi.hoisted(() => ({
+  shell: vi.fn((_props: ShellProps) => null),
+  button: vi.fn((_props: { label: string; onPress(): void }) => null),
+  queue: undefined as DownloadQueue | undefined,
+  engine: vi.fn(),
+  open: vi.fn<() => Promise<Replica>>(),
+  authorize: vi.fn(),
+  alert: vi.fn<(...args: [string, string?, { onPress?: () => void }[]?]) => void>(),
+}));
+vi.mock("react", async () => {
+  const { createRequire } = await import("node:module");
+  return createRequire(new URL("../../../web/package.json", import.meta.url))("react");
+});
+vi.mock("react-native", () => ({
+  Alert: { alert: native.alert },
+  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+  AccessibilityInfo: { announceForAccessibility() {} },
+  StyleSheet: { create: (rules: unknown) => rules },
+  useWindowDimensions: () => ({ width: 1200, height: 900 }),
+  Modal: () => null,
+  View: () => null,
+  Text: () => null,
+  Pressable: () => null,
+  FlatList: () => null,
+  TextInput: () => null,
+}));
+vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: () => null }));
+vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
+vi.mock("../../modules/shell", () => ({ NativeShell: native.shell, NativeTabControl: () => null, smokeShellWidth: () => 0, collapsedSpaces: () => [] }));
+vi.mock("../../modules/controls", () => ({ SearchField: () => null }));
+function Container({ children }: { children: ReactNode }) {
+  return children;
+}
+vi.mock("../../src/design/Sheet", () => ({ Sheet: Container }));
+vi.mock("../../src/design/SettingsList", () => ({ SettingsList: Container }));
+vi.mock("../../src/account/preferences/SettingsUI", () => ({
+  SettingsButton: native.button,
+  SettingsGroup: Container,
+  SettingsText: () => null,
+  Choices: () => null,
+}));
+vi.mock("../../modules/connection-keychain", () => ({ connectionKeychain: {} }));
+vi.mock("../../modules/notifications", () => ({ notifications: undefined }));
+vi.mock("../../src/downloads/context", () => ({ useDownloadQueue: () => native.queue }));
+vi.mock("../../src/storage/expo", () => ({ replicaStorage: { open: native.open } }));
+vi.mock("../../src/connection/runtime", () => ({
+  connection: { forAccount: () => ({}), subscribeAuthorization: native.authorize },
+  onConnectionPathChanged: () => ({ remove() {} }),
+}));
+vi.mock("../../src/sync/native", () => ({
+  openAccountSync: native.engine,
+  nativePageId: vi.fn(),
+  openAccountDatabaseModel: async () => ({ observeRowTitle: () => () => {} }),
+  retainCoverPreparation: () => () => {},
+}));
+vi.mock("../../src/account/preferences/AccountProvider", () => ({
+  useAccountPreferences: () => ({ beforeAccountChange: {}, view: { preferences: {} } }),
+  useAccountPresentation: () => ({ scheme: "light", locale: "en", t }),
+}));
+vi.mock("../../src/account/preferences/sidebarBranding", () => ({ useSidebarBranding: () => [false] }));
+vi.mock("../../src/sidebar/useSidebarLogo", () => ({ useSidebarLogo: vi.fn() }));
+vi.mock("../../src/sidebar/useReminderCount", () => ({ useReminderCount: vi.fn() }));
+vi.mock("../../src/notifications/reminder-source", () => ({ reminderAccountAvailable: () => false }));
+vi.mock("../../src/notifications/navigation", () => ({ useNotificationTarget: vi.fn(), openNotificationTarget: vi.fn() }));
+vi.mock("../../src/capture/useCaptures", () => ({ useCaptures: () => ({ captures: [] }) }));
+vi.mock("../../src/import/useImports", () => ({ useImports: () => ({ files: [], csv: [] }) }));
+vi.mock("../../src/import/native", () => ({ countUnfinishedImports: () => 0 }));
+vi.mock("../../src/database/savedViews", () => ({ useSavedViews: () => [{}] }));
+vi.mock("../../src/database/useWeekStart", () => ({ useWeekStart: vi.fn() }));
+vi.mock("../../src/discussion/DiscussionInspector", () => ({ useDiscussionInspector: vi.fn() }));
+vi.mock("../../src/file/useFilePages", () => ({ useFilePages: vi.fn() }));
+vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => [] }));
+vi.mock("../../src/plugins/timer/core/TimerProvider", () => ({ useTimer: () => ({ snapshot: {} }) }));
+vi.mock("../../src/plugins/timer/core/TimerPanel", () => ({ TimerSheet: () => null, SidebarTimer: () => null, TimerFeedback: () => null }));
+vi.mock("../../src/ink/sync/runtime", () => ({}));
+vi.mock("../../src/tabs/TabBar", () => ({ TabBar: () => null, tabActions: () => [] }));
+vi.mock("../../src/tabs/PaneScroll", () => ({ PaneScroll: () => null }));
+vi.mock("../../src/design/feedback", () => ({ Toast: () => null }));
+vi.mock("../../src/design/InspectorSection", () => ({ UnavailableInspector: () => null }));
+vi.mock("../../src/shell/InspectorPane", () => ({ InspectorPane: () => null }));
+vi.mock("../../src/home/HomeView", () => ({ HomeView: () => null }));
+vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: () => null }));
+vi.mock("../../src/library/BacklinksPanel", () => ({ BacklinksPanel: () => null }));
+vi.mock("../../src/library/LibraryScreen", () => ({}));
+vi.mock("../../src/graph/GraphScreen", () => ({}));
+vi.mock("../../src/page-actions/CoverPreview", () => ({}));
+vi.mock("../../src/page-actions/CoverSheet", () => ({}));
+vi.mock("../../src/page-actions/TrashView", () => ({}));
+vi.mock("../../src/capture/CaptureSheet", () => ({}));
+vi.mock("../../src/search/SearchSheet", () => ({}));
+vi.mock("../../src/search/SearchPassage", () => ({}));
+vi.mock("../../src/sharing/SharingSheet", () => ({}));
+vi.mock("../../src/spaces/SpaceSettingsSheet", () => ({}));
+vi.mock("../../src/import/ImportSheet", () => ({}));
+vi.mock("../../src/tasks/TasksView", () => ({}));
+vi.mock("../../src/reminders/ReminderInbox", () => ({}));
+vi.mock("../../src/database/DatabasePage", () => ({ DatabasePage: () => null }));
+vi.mock("../../src/database/DatabaseRowPage", () => ({ DatabaseRowPage: () => null }));
+vi.mock("../../src/ink/pages", () => ({}));
+vi.mock("../../src/plugins/fallback/PluginPage", () => ({}));
+
+const t: Translate = (key, vars) => tIn("en", key, vars);
+let nextAccount = 0;
+const target = (id: string) => ({ type: "page" as const, id });
+const shared = (role: PageFrame["role"] = "full"): PageFrame => ({
+  ...page("note", "a"),
+  role,
+  tree: { parentId: null, section: "shared", sharedGrant: null, spaceRow: null, createdAt: 0 },
+});
+const member = { ...shared(), tree: { ...shared().tree!, section: "space" as const } };
+const sidebar = { type: "sidebar" as const, hidden: [], homePageId: "home-id", inboxPageId: "inbox-id", captureTargetPageId: null };
+const shortcuts = [sidebar, page("home-id", "personal"), page("inbox-id", "personal")];
+
+async function mount(frames: Parameters<typeof catalog>[1], offline = false, galleryStatus?: GalleryStatus) {
+  const document = { nodeType: 9, addEventListener() {} };
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("window", { document, HTMLIFrameElement: class {} });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const requireWeb = createRequire(new URL("../../../web/package.json", import.meta.url));
+  const { createRoot } = requireWeb("react-dom/client") as {
+    createRoot: (container: unknown) => { render: (node: ReactNode) => void; unmount: () => void };
+  };
+  const root = createRoot({ nodeType: 1, tagName: "DIV", ownerDocument: document, addEventListener() {} });
+  const dir = makeTestTempDir("shell-toolbar-");
+  const accountId = "shell-" + ++nextAccount;
+  const f = await fixture(dir, { accountId });
+  const account = { identity: { issuer: identity.canonicalOrigin, instanceId: identity.instanceId, userId: accountId }, state: "offline" as const };
+  const server = galleryStatus
+    ? ({
+        ...account.identity,
+        descriptor: { operations: { commands: { galleryCreate: true, galleryBlueprintVersion: 1 } }, pageTypes: { creatable: [] } },
+      } as unknown as ServerProfile)
+    : undefined;
+  if (offline) f.network("offline");
+  const release = Promise.withResolvers<void>();
+  onTestFinished(async () => {
+    release.resolve();
+    await act(async () => root.unmount());
+    await f.close();
+    await removeTestTempDir(dir);
+    native.queue = undefined;
+    vi.unstubAllGlobals();
+    vi.resetAllMocks();
+  });
+  if (frames.some((frame) => frame.type === "sidebar"))
+    await replaceCatalog(f.replica, "session", { incarnation: generation, seq: "1", frameCount: frames.length, proof: "x".repeat(43) }, frames, now);
+  else await catalog(f.replica, frames);
+  await f.queue.settled();
+  native.queue = f.queue;
+  native.open.mockResolvedValue(f.replica);
+  native.authorize.mockReturnValue(() => {});
+  native.engine.mockResolvedValue({
+    readSidebarSnapshot: async () => {
+      const snapshot = await readSidebarSnapshot(f.replica);
+      if (snapshot.gallery && galleryStatus) snapshot.gallery.status = galleryStatus;
+      return snapshot;
+    },
+    readPendingPageCommands: async () => [],
+    readNotSent: async () => [],
+    subscribeSidebar: (update: () => void) =>
+      f.replica.subscribe(({ changes }) => {
+        if (changes.some(({ table }) => table === "sync_catalog" || table === "sync_frames")) update();
+      }),
+  });
+  const pins = vi.spyOn(f.queue, "pin");
+  const manage = vi.fn();
+  const props = () => native.shell.mock.lastCall![0];
+  const config = () => JSON.parse(props().configuration);
+  const event = (action: string, text?: string, shell = props()) => shell.onShellEvent({ nativeEvent: { action, text } });
+  const restore = async (id?: string, databaseId?: string) => {
+    const nav = makeWindow();
+    const navigation = id ? { ...nav, main: openTab(nav.main, { ...target(id), databaseId }) } : nav;
+    await act(async () => event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation })));
+  };
+  const role = async (role: "member" | "guest") => {
+    await act(async () => {
+      await observeProfile(account.identity, async () => ({ role, id: accountId, name: "Owner", email: "", avatarUrl: null }));
+    });
+  };
+  const render = async (userId = accountId) => {
+    const current = userId === accountId ? account : { ...account, identity: { ...account.identity, userId } };
+    await act(async () => root.render(<AppShell account={current} server={server} openAccount={vi.fn()} openOffline={manage} />));
+  };
+  await render();
+  return { f, account, event, props, config, restore, pins, role, manage, release, render };
+}
+
+it("opens a confirmed gallery page only in the focused pane and waits for an explicit pin", async () => {
+  const created = { ...member, id: "created", title: "Meeting notes" };
+  const { f, account, event, props, config, role, pins } = await mount([space("a"), member, created, page("other", "a")], true, {
+    state: "applied",
+    reason: null,
+    openId: created.id,
+    command: {
+      id: "command",
+      type: "gallery.create",
+      base: {},
+      dependsOn: [],
+      payload: { id: created.id, workspaceId: "a", templateId: "builtin:meeting", locale: "en", blueprintVersion: 1, anchorDate: "2026-03-01" },
+    },
+  });
+  await role("member");
+  const nav = makeWindow();
+  const navigation = openBeside({ ...nav, main: openTab(nav.main, target("other")) }, target("note"));
+  await act(async () => event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation })));
+  const before = config().pageDownload.token;
+  await act(async () => props().onShellEvent({ nativeEvent: { row: "profile", action: "gallery" } }));
+  expect(config().pageDownload.label).toContain("note");
+  const open = native.button.mock.calls.find(([button]) => button.label === t("common.open"))![0];
+  await act(async () => open.onPress());
+  expect(config()).toMatchObject({ title: created.title, pageDownload: { label: expect.stringContaining(created.title), checked: false } });
+  event("pageDownload", before);
+  await act(async () => event("otherPane"));
+  expect(config().pageDownload.label).toContain("other");
+  await act(async () => event("otherPane"));
+  expect(config().pageDownload.label).toContain(created.title);
+  expect(pins).not.toHaveBeenCalled();
+  expect(f.calls).toEqual({ bodies: [], changes: [], manifests: [], chunks: [] });
+  await act(async () => {
+    event("pageDownload", config().pageDownload.token);
+    await pins.mock.results[0]!.value;
+    await f.queue.settled();
+  });
+  expect(pins.mock.calls).toEqual([[{ kind: "page", id: created.id }, true]]);
+  expect(f.calls).toEqual({ bodies: [], changes: [], manifests: [], chunks: [] });
+});
+
+it("drops a removed space pin and rejects a stale dialog during another space's transfer", async () => {
+  const other = [space("b"), page("busy", "b"), space("c")];
+  const { f, restore, config, event, props, pins, manage, release } = await mount([space("a"), member, ...other]);
+  await restore("note");
+  await act(async () => {
+    await f.queue.pin({ kind: "space", id: "a" }, true);
+    await f.queue.settled();
+  });
+  const started = Promise.withResolvers<void>();
+  f.wire.manifest = async () => {
+    started.resolve();
+    await release.promise;
+    return [];
+  };
+  await act(async () => {
+    await f.queue.pin({ kind: "page", id: "busy" }, true);
+    await started.promise;
+  });
+  const old = props();
+  const { token, checked } = config().pageDownload;
+  expect(checked).toBe(true);
+  event("pageDownload", token);
+  const choices = native.alert.mock.lastCall![2]!;
+  pins.mockClear();
+  await act(async () => {
+    await catalog(f.replica, [space("a"), { ...member, workspaceId: "c" }, ...other], "2");
+  });
+  expect(f.queue.getSnapshot().catalog.get("note")?.workspaceId).toBe("a");
+  expect(config().pageDownload).toBeUndefined();
+  event("manageDownload", token, old);
+  event("pageDownload", token, old);
+  expect(manage).not.toHaveBeenCalled();
+  expect(pins).not.toHaveBeenCalled();
+  await act(async () => {
+    await catalog(f.replica, [shared(), ...other], "3");
+  });
+  expect(f.queue.getSnapshot().catalogSpaces.has("a")).toBe(true);
+  expect(config().subtitle).toBe(t("sidebar.shared"));
+  expect.soft(config().pageDownload).toMatchObject({ checked: false, label: expect.stringContaining("Keep offline") });
+  expect.soft(config().pageDownload.token).not.toBe(token);
+  expect.soft(config().pageDownload.value).not.toContain("this space");
+  await act(async () => {
+    event("manageDownload", token, old);
+    choices[0]!.onPress!();
+    await Promise.all(pins.mock.results.map(({ value }) => value));
+  });
+  expect.soft(manage).not.toHaveBeenCalled();
+  expect(pins).not.toHaveBeenCalled();
+  await act(async () => {
+    event("pageDownload", config().pageDownload.token);
+    await pins.mock.results[0]!.value;
+    release.resolve();
+    await f.queue.settled();
+  });
+  expect(pins.mock.calls).toEqual([[{ kind: "page", id: "note" }, true]]);
+});
+
+it("restores granted Home and Inbox offline with zero listed spaces, then fences the account workspace on invalidation", async () => {
+  const { f, account, restore, config, event, pins, manage } = await mount([...shortcuts, { ...page("child", "personal"), parentId: "home-id" }], true);
+  await restore();
+  expect.soft(config().title).toBe(t("home.title"));
+  expect.soft(config().pageDownload?.label).toContain(t("documentReader.keepOffline"));
+  await restore("inbox-id");
+  expect.soft(config().pageDownload?.label).toContain("inbox-id");
+  const token = config().pageDownload.token;
+  await act(async () => {
+    native.authorize.mock.lastCall![0](account.identity);
+    event("manageDownload", token);
+    event("pageDownload", token);
+  });
+  expect(pins).not.toHaveBeenCalled();
+  expect(manage).not.toHaveBeenCalled();
+  expect(config().pageDownload).toBeUndefined();
+  await restore("child");
+  expect(config().pageDownload).toBeUndefined();
+  expect(f.calls).toEqual({ bodies: [], changes: [], manifests: [], chunks: [] });
+});
+
+it("requires a fresh copy before checking the toolbar after a page is regranted", async () => {
+  const remaining = [space("a"), space("b"), page("file", "b")];
+  const frames = [member, ...remaining];
+  const { f, restore, config, release } = await mount(frames);
+  await restore("note");
+  await act(async () => {
+    await f.queue.pin({ kind: "space", id: "a" }, true);
+    await f.queue.pin({ kind: "page", id: "note" }, true);
+    await f.queue.settled();
+  });
+  expect(config().pageDownload?.checked).toBe(true);
+
+  const started = Promise.withResolvers<AbortSignal>();
+  let signal: AbortSignal | undefined;
+  const chunk = f.wire.chunk;
+  f.wire.chunk = async (...args) => {
+    started.resolve(args[0].signal);
+    await release.promise;
+    return chunk(...args);
+  };
+  try {
+    await act(async () => {
+      await f.queue.pin({ kind: "space", id: "b" }, true);
+      signal = await started.promise;
+    });
+    await act(async () => catalog(f.replica, remaining, "2"));
+    expect(config().pageDownload).toBeUndefined();
+    await act(async () => catalog(f.replica, frames, "3"));
+    await restore("note");
+    expect(signal?.aborted).toBe(false);
+    expect(await f.queue.readDocument("note")).toBeNull();
+    expect(config().pageDownload).toMatchObject({ checked: false });
+  } finally {
+    await act(async () => {
+      release.resolve();
+      await f.queue.settled();
+    });
+  }
+  expect(config().pageDownload?.checked).toBe(true);
+});
+
+it("clears the toolbar check for a linked attachment until its manifest is reauthorized", async () => {
+  const owner = page("owner", "a");
+  const remaining = [space("a"), space("b"), page("file", "b"), space("c"), page("linked", "c"), page("independent", "c")];
+  const frames = [owner, ...remaining];
+  const { f, restore, config, release } = await mount(frames);
+  linkedAttachment(f);
+  await restore("linked");
+  await act(async () => {
+    for (const id of ["owner", "linked", "independent"]) await f.queue.pin({ kind: "page", id }, true);
+    await f.queue.settled();
+  });
+  expect(config().pageDownload).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
+  const independent = await f.queue.readAsset("independent", independentAsset.id);
+  expect(independent).toBeTruthy();
+
+  const started = Promise.withResolvers<AbortSignal>();
+  const chunk = f.wire.chunk;
+  f.wire.chunk = async (...args) => {
+    started.resolve(args[0].signal);
+    await release.promise;
+    return chunk(...args);
+  };
+  try {
+    await act(async () => {
+      await f.queue.pin({ kind: "space", id: "b" }, true);
+      await started.promise;
+    });
+    await act(async () => catalog(f.replica, remaining, "2"));
+    expect.soft(config().pageDownload?.checked).toBe(false);
+    await act(async () => catalog(f.replica, frames, "3"));
+    await restore("independent");
+    expect(config().pageDownload?.checked).toBe(true);
+    await restore("linked");
+    expect((await started.promise).aborted).toBe(false);
+    expect(await f.queue.readAsset("linked", linkedAsset.id)).toBeNull();
+    expect(await f.queue.readAsset("independent", independentAsset.id)).toBe(independent);
+    expect(config().pageDownload).toMatchObject({ checked: false });
+  } finally {
+    await act(async () => {
+      release.resolve();
+      await f.queue.settled();
+    });
+  }
+  expect(f.calls.chunks).toHaveLength(6);
+  expect(config().pageDownload).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
+});
+
+it.each(["member to guest", "full to viewer", "move"])("discards stale taps and Manage after %s while retaining a fresh share action", async (change) => {
+  const { f, restore, config, event, role, props, pins, manage } = await mount([shared()]);
+  await role("member");
+  await restore("note");
+  const old = props();
+  const token = config().pageDownload.token;
+  if (change === "member to guest") await role("guest");
+  else
+    await act(async () => {
+      await catalog(f.replica, [change === "move" ? { ...shared(), workspaceId: "b" } : shared("viewer")], "2");
+    });
+  expect.soft(config().pageDownload.token).not.toBe(token);
+  await act(async () => {
+    event("manageDownload", token, old);
+    event("pageDownload", token, old);
+    event("pageDownload", token);
+    await Promise.all(pins.mock.results.map(({ value }) => value));
+    await f.queue.settled();
+  });
+  expect.soft(manage).not.toHaveBeenCalled();
+  expect(pins).not.toHaveBeenCalled();
+  await act(async () => {
+    event("pageDownload", config().pageDownload.token);
+    event("pageDownload", config().pageDownload.token);
+    await pins.mock.results[0]!.value;
+    await f.queue.settled();
+  });
+  expect(pins.mock.calls).toEqual([[{ kind: "page", id: "note" }, true]]);
+});
+
+it("keeps the active split and tab action in Focus and rejects delayed choices after a pane switch and a move between pinned spaces", async () => {
+  const spaces = [space("a"), space("b")];
+  const { f, account, config, event, pins, manage } = await mount([...spaces, member, page("other", "b")]);
+  const nav = makeWindow();
+  const navigation = openBeside({ ...nav, main: openTab(nav.main, target("other")) }, target("note"));
+  await act(async () => {
+    event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation, focus: true }));
+  });
+  expect(config()).toMatchObject({ focus: true, title: "note", pageDownload: { checked: false } });
+  expect(pins).not.toHaveBeenCalled();
+  expect(f.calls).toEqual({ bodies: [], manifests: [], chunks: [], changes: [] });
+  await act(async () => {
+    for (const { id } of spaces) await f.queue.pin({ kind: "space", id }, true);
+    await f.queue.settled();
+  });
+  pins.mockClear();
+  const first = config().pageDownload.token;
+  event("pageDownload", first);
+  const old = native.alert.mock.lastCall![2]!;
+  await act(async () => event("otherPane"));
+  expect(config().pageDownload.label).toContain("other");
+  await act(async () => event("otherPane"));
+  expect(config().pageDownload.token).not.toBe(first);
+  old[1]!.onPress!();
+  event("pageDownload", first);
+  const second = config().pageDownload.token;
+  event("pageDownload", second);
+  const confirm = native.alert.mock.lastCall![2]![0]!.onPress!;
+  await act(async () => {
+    await catalog(f.replica, [...spaces, { ...member, workspaceId: "b" }, page("other", "b")], "2");
+    await f.queue.settled();
+  });
+  expect(config().pageDownload).toMatchObject({ checked: true, label: expect.stringContaining("Manage") });
+  expect(config().pageDownload.token).not.toBe(second);
+  confirm();
+  event("manageDownload", second);
+  expect(manage).not.toHaveBeenCalled();
+  expect(pins).not.toHaveBeenCalled();
+  event("pageDownload", config().pageDownload.token);
+  await act(async () => {
+    native.alert.mock.lastCall![2]![0]!.onPress!();
+    await pins.mock.results[0]!.value;
+    await f.queue.settled();
+  });
+  expect(config().pageDownload).toMatchObject({ checked: true, label: expect.stringContaining("separately"), value: expect.stringContaining("also kept") });
+  expect(pins.mock.calls).toEqual([[{ kind: "page", id: "note" }, true]]);
+});
+
+it("does not revive the first A subscription or token after A → B → A", async () => {
+  const { render, config, restore, event, props, pins, manage } = await mount([shared()]);
+  await restore("note");
+  const initial = props();
+  const token = config().pageDownload.token;
+  const opening = Promise.withResolvers<unknown>();
+  native.engine.mockReturnValueOnce(opening.promise);
+  await render("second");
+  expect(config().pageDownload).toBeUndefined();
+  const returning = Promise.withResolvers<unknown>();
+  native.engine.mockReturnValueOnce(returning.promise);
+  await render();
+  expect(config().pageDownload).toBeUndefined();
+  const original = await native.engine.mock.results[0]!.value;
+  const staleSubscribe = vi.fn();
+  await act(async () => opening.resolve({ ...original, subscribeSidebar: staleSubscribe }));
+  expect(staleSubscribe).not.toHaveBeenCalled();
+  expect(config().pageDownload).toBeUndefined();
+  await act(async () => returning.resolve(original));
+  expect(config().pageDownload.token).not.toBe(token);
+  event("manageDownload", token, initial);
+  event("pageDownload", token, initial);
+  event("pageDownload", token);
+  expect(manage).not.toHaveBeenCalled();
+  expect(pins).not.toHaveBeenCalled();
+});
+
+it("requires the source database grant even for an unscoped projection and hides account descendants on demotion", async () => {
+  const database = { ...page("db", "personal"), kind: "database" as const, parentId: "home-id" };
+  const { f, restore, config, role, event, pins, manage } = await mount([...shortcuts, database, shared()]);
+  await role("member");
+  await restore("row", "db");
+  expect(config().pageDownload).toBeUndefined();
+  await act(async () => {
+    await f.replica.write(function* (tx) {
+      yield* tx.run(
+        { table: "database_selections" },
+        "INSERT INTO database_selections(key, database_id, session, generation, state) VALUES ('source', 'db', 'session', ?, '{}')",
+        [generation],
+      );
+      yield* tx.run(
+        { table: "database_frames" },
+        `INSERT INTO database_frames(selection, key, kind, subject, source, body, bytes)
+        VALUES ('source','row:row','row','row','db','{"row":{"pageType":"document","title":"Row"}}',45)`,
+      );
+    });
+    await f.queue.settled();
+  });
+  const token = config().pageDownload.token;
+  await role("guest");
+  expect(config().pageDownload).toBeUndefined();
+  event("manageDownload", token);
+  event("pageDownload", token);
+  await restore("db");
+  expect(config().pageDownload).toBeUndefined();
+  await restore();
+  expect(config().title).toBe(t("sidebar.shared"));
+  expect(config().pageDownload).toBeUndefined();
+  await restore("note");
+  expect(config().pageDownload.label).toContain("note");
+  expect(manage).not.toHaveBeenCalled();
+  expect(pins).not.toHaveBeenCalled();
+  expect(f.calls).toEqual({ bodies: [], manifests: [], chunks: [], changes: [] });
+});
+
+it("does not grant a missing shortcut or its unlisted descendants from stale IDs", async () => {
+  const { restore, config } = await mount([
+    sidebar,
+    { ...page("child", "personal"), parentId: "home-id" },
+    { ...page("grandchild", "personal"), parentId: "child" },
+    shared(),
+  ]);
+  await restore();
+  expect(config().title).toBe(t("sidebar.shared"));
+  expect(config().pageDownload).toBeUndefined();
+  await restore("grandchild");
+  expect(config().pageDownload).toBeUndefined();
+  await restore("note");
+  expect(config().pageDownload.label).toContain("note");
+});
+
+it("withholds the toolbar during a catalog grant reset even when a transfer delays queue publication", async () => {
+  const { f, config, restore, event, pins, manage, release } = await mount([...shortcuts, page("busy", "personal")]);
+  await restore();
+  const started = Promise.withResolvers<void>();
+  f.wire.manifest = async () => {
+    started.resolve();
+    await release.promise;
+    return [];
+  };
+  await act(async () => {
+    await f.queue.pin({ kind: "page", id: "busy" }, true);
+    await started.promise;
+  });
+  const token = config().pageDownload.token;
+  pins.mockClear();
+  await act(async () => {
+    await f.replica.write((tx) => markReset(tx, "grants_changed"));
+    event("manageDownload", token);
+    event("pageDownload", token);
+  });
+  expect(config().pageDownload).toBeUndefined();
+  event("manageDownload", token);
+  event("pageDownload", token);
+  expect(manage).not.toHaveBeenCalled();
+  expect(pins).not.toHaveBeenCalled();
+  await act(async () => {
+    release.resolve();
+    await f.queue.settled();
+  });
+});

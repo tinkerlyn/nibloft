@@ -17,6 +17,7 @@ import {
   type LinkCard,
   type LinkStyle,
 } from "@nibloft/shared";
+import { preservePastedLink } from "./pageLinks";
 import { LinkCardsView } from "./LinkCardsView";
 import { brandingNow } from "../lib/branding";
 
@@ -523,9 +524,9 @@ export const LinkPaste = Extension.create({
           },
         },
         props: {
-          handlePaste: (view, event) => {
+          handlePaste: (view, event, slice) => {
             const text = event.clipboardData?.getData("text/plain")?.trim() ?? "";
-            if (!view.editable || !isBareUrl(text) || event.clipboardData?.files.length) return false;
+            if (!view.editable || !isBareUrl(text) || event.clipboardData?.files.length || preservePastedLink(slice, text)) return false;
             const { state } = view;
             const { $from, empty } = state.selection;
             if (!empty || !$from.parent.isTextblock || $from.parent.type.spec.code) return false;

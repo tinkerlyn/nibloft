@@ -121,7 +121,7 @@ export function GraphScreen({ source, open }: { source?: DiscoveryReplica; open(
   return (
     <FlatList
       style={{ flex: 1, backgroundColor: colors.background[scheme] }}
-      contentContainerStyle={discoveryStyles.content}
+      contentContainerStyle={discoveryStyles.page}
       data={mode === "nodes" ? nodes : empty}
       keyExtractor={({ id }) => id}
       initialNumToRender={12}

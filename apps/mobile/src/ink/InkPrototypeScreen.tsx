@@ -249,7 +249,7 @@ function Control({ children, onPress, active, tint }: { children: ReactNode; onP
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, paddingHorizontal: 16, paddingTop: 6, paddingBottom: 8, gap: 7, backgroundColor: "#f6f5f0" },
+  page: { flex: 1, paddingTop: 6, paddingBottom: 8, gap: 7, backgroundColor: "#f6f5f0" },
   header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" },
   row: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 },
   title: { color: "#192334", fontSize: 24, fontWeight: "700" },

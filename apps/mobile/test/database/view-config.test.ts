@@ -172,6 +172,18 @@ it("journals an optimistic create, configuration, and delete with whole-view and
   expect(await restarted.replica.readSnapshot((tx) => readOutbox(tx))).toHaveLength(3);
 });
 
+it("retains a new gallery and its per-view card options in the offline journal", async () => {
+  const f = await setup();
+  const id = randomUUID();
+  await f.model.changeView(selection, { kind: "create", id, type: "gallery", name: "Courses" });
+  const config: DatabaseViewInfo["config"] = { showPreview: false, cardSize: "small", columns: [{ propertyId: "amount", hidden: true }] };
+  await f.model.changeView(selection, { kind: "update", id, patch: { config } });
+  await f.replica.close();
+  const reopened = await f.open();
+  const info = await f.read(reopened.model);
+  expect(info.views).toEqual([base, expect.objectContaining({ id, type: "gallery", config })]);
+});
+
 it("persists only named settings and uses an exact revision for a saved null versus absent key", async () => {
   const f = await setup();
   await f.model.changeView(selection, { kind: "update", id: base.id, patch: { config: { groupBy: null }, unsetConfig: ["filters"] } });

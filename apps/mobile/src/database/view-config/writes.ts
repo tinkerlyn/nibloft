@@ -5,7 +5,7 @@ import { equalValue, type FieldValues } from "../../sync/editValues";
 import type { CommandDraft } from "../../sync/types";
 import { frameBodies, readableProjection } from "../model/replica";
 import type { DatabaseSelection } from "../model/types";
-import { isViewCommand, viewField, viewIntent, viewScopeKey, type ViewCommand, type ViewPatch } from "./command";
+import { isNativeView, isViewCommand, viewField, viewIntent, viewScopeKey, type ViewCommand, type ViewPatch } from "./command";
 import { canConfigureViews, projectViews, storedViews, viewEntries, viewLocks } from "./projection";
 
 export type ViewAction =
@@ -13,8 +13,6 @@ export type ViewAction =
   | { kind: "update"; id: string; patch: ViewPatch; placementId?: string; expected?: FieldValues }
   | { kind: "delete"; id: string }
   | { kind: "move"; id: string; direction: -1 | 1 };
-
-const editable = (view: DatabaseViewInfo) => view.type === "table" || view.type === "list";
 
 export function writeView(
   enqueue: SyncEngine["enqueueViews"],
@@ -138,7 +136,7 @@ export function writeView(
       }
       return view.id;
     }
-    if (!editable(view) && (action.patch.config || action.patch.unsetConfig)) throw new Error("This view cannot be configured on iPad.");
+    if (!isNativeView(view.type) && (action.patch.config || action.patch.unsetConfig)) throw new Error("This view cannot be configured on iPad.");
     const update: Extract<ViewCommand, { type: "view.update" }> = {
       id: "",
       type: "view.update",

@@ -36,6 +36,10 @@ export const nodeSql: SqlDriver = {
       async exec(sql) {
         db.exec(sql);
       },
+      async commitGuarded(check) {
+        check();
+        db.exec("COMMIT");
+      },
       async all<T extends Row>(sql: string, args: readonly Binding[] = []) {
         return db.prepare(sql).all(...args) as T[];
       },

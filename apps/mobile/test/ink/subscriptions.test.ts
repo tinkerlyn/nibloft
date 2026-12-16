@@ -6,18 +6,19 @@ import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { FileInkSync } from "../../src/ink/sync/annotations";
 import { SurfaceInkSync } from "../../src/ink/sync/surface";
 import { ReplicaManager } from "../../src/storage/manager";
+import { catalog, identity, page, space } from "../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 vi.mock("expo-crypto", () => ({ getRandomValues: vi.fn() }));
 
-it.each(["surface", "file"])("subscribes to an empty %s like React does before the first pull", async (kind) => {
+it.each([
+  ["surface", "whiteboard"],
+  ["file", "file"],
+] as const)("subscribes to an empty %s like React does before the first pull", async (kind, pageType) => {
   const root = await mkdtemp(join(tmpdir(), "ink-store-"));
-  const replica = await new ReplicaManager(nodeSql, nodeFiles(root)).open({
-    canonicalOrigin: "https://nibloft.example.test",
-    instanceId: "0123456789abcdef0123456789abcdef",
-    accountId: "owner",
-  });
+  const replica = await new ReplicaManager(nodeSql, nodeFiles(root)).open(identity);
   try {
+    await catalog(replica, [space(), { ...page("new"), pageType }]);
     const engine =
       kind === "surface"
         ? new SurfaceInkSync(replica, "new", { manifest: vi.fn(), items: vi.fn(), ops: vi.fn() })
@@ -32,6 +33,8 @@ it.each(["surface", "file"])("subscribes to an empty %s like React does before t
     subscribe(removed)();
     vi.spyOn(replica, "readSnapshot").mockRejectedValueOnce(new Error("storage busy"));
     await expect(engine.load()).rejects.toThrow("storage busy");
+    expect(getSnapshot()).toBe(initial);
+    expect(changed).not.toHaveBeenCalled();
     await engine.load();
     expect(removed).not.toHaveBeenCalled();
     expect(changed).toHaveBeenCalledOnce();

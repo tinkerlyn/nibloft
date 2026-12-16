@@ -158,12 +158,12 @@ enum PencilInk {
 
   static func capturePacked(_ stroke: PKStroke, scale: CGFloat, origin: CGPoint = .zero,
                             tool: InkToolState? = nil) throws -> [InkStroke] {
+    guard scale.isFinite, scale > 0 else { throw InkFailure("Invalid PencilKit capture scale") }
     let kind = tool?.mode == .highlighter ? "highlighter" : packedInk(stroke.ink.inkType)
     let authored = tool?.storedColor ?? rgba(stroke.ink.color)
     let date = (stroke.path.creationDate.timeIntervalSince1970 * 1000).rounded(.toNearestOrAwayFromZero)
     guard date.isFinite, (0...Double(InkCodec.maxTimestamp)).contains(date) else { throw InkFailure("PencilKit timestamp out of range") }
     return try visiblePoints(stroke).map { samples in
-      let nominal = tool.map { $0.width } ?? InkNib.renderedDiameter(samples[samples.count / 2], ink: stroke.ink.inkType) / scale
       var previousTime = 0.0
       var points = try samples.map { sample -> InkPoint in
         let offset = sample.timeOffset
@@ -175,13 +175,21 @@ enum PencilInk {
         guard sample.force.isFinite, sample.altitude.isFinite, sample.azimuth.isFinite else {
           throw InkFailure("PencilKit sample channel is nonfinite")
         }
+        let size = diameter(sample)
+        guard sample.size.width > 0, sample.size.height > 0, size.isFinite, size > 0 else {
+          throw InkFailure("Invalid PencilKit sample size")
+        }
+        // A valid taper can paint at zero, and zoom can shrink a fine nib below one v1 width tick.
+        // Apply the minimum in ink units, after removing zoom, so the entire stroke remains encodable.
+        let width = max(1.0 / 20, InkNib.renderedDiameter(size: size, ink: stroke.ink.inkType) / scale)
         let azimuth = sample.azimuth.truncatingRemainder(dividingBy: turn)
         let wrapped = azimuth < 0 ? azimuth + turn : azimuth
         let direction = UInt8(Int((wrapped / turn * 256).rounded(.toNearestOrAwayFromZero)) % 256)
         return InkPoint(x: (sample.location.x - origin.x) / scale, y: (sample.location.y - origin.y) / scale,
-                        w: InkNib.renderedDiameter(sample, ink: stroke.ink.inkType) / scale, dt: Int(dt),
+                        w: width, dt: Int(dt),
                         force: channel(sample.force), altitude: channel(sample.altitude / halfPi), azimuth: direction)
       }
+      let nominal = tool?.width ?? points[points.count / 2].w
       // Keep all ordinary captures, including straight stretches with varying
       // pressure. RDP is reserved for point-limit recovery on exceptional gestures.
       if points.count > InkCodec.maxPoints { points = simplify(points, tolerance: 0.05) }
@@ -215,22 +223,31 @@ enum PencilInk {
     let matrix = stroke.transform
     let scale = sqrt(abs(matrix.a * matrix.d - matrix.b * matrix.c))
     let toStored = matrix.concatenating(space.canvasToNormalized)
+    func pageFraction(_ diameter: Double) -> Double { min(0.2, max(0.0001, diameter / space.pageWidth)) }
     return try visiblePoints(stroke).flatMap { samples in
       let nativeWidth = tool.map { $0.screenWidth } ?? InkNib.renderedDiameter(samples[samples.count / 2], ink: inkType) * scale
-      let width = min(0.2, max(0.0001, nativeWidth / space.pageWidth))
+      let width = pageFraction(nativeWidth)
       let start = samples[0].timeOffset
       let points = samples.map { sample in
         let location = sample.location.applying(toStored)
         let rendered = InkNib.renderedDiameter(sample, ink: inkType) * scale
         let pressure = kind == .pen ? clamp(rendered / (width * space.pageWidth) - 0.5) : clamp(sample.force)
-        return FileInkClip.Sample(x: location.x, y: location.y, pressure: pressure, time: max(0, (sample.timeOffset - start) * 1000))
+        return FileInkClip.Sample(x: location.x, y: location.y, pressure: pressure,
+                                  time: max(0, (sample.timeOffset - start) * 1000), diameter: rendered)
       }
       // PDFKit clips the visible overlay. Store no points beyond the page box;
       // interpolate intersections instead of pinning outside runs to the edge.
       return FileInkClip.runs(points).map { run in
         let first = run[0].time ?? 0
         let tuples = run.map { sample in [clamp(sample.x), clamp(sample.y), sample.pressure ?? 0.5, ((sample.time ?? 0) - first).rounded()] }
-        return FileInkStroke(tool: kind, color: authored, width: width, points: tuples)
+        var path = FileInkStroke(tool: kind, color: authored, width: width, points: tuples)
+        // Each clipped run renders independently. Both readers ignore nearly constant pressure,
+        // so store the run's mean painted diameter directly. Highlighters keep the selected width.
+        if kind == .pen && !path.usesPressure {
+          let diameter = run.reduce(0) { $0 + $1.diameter } / Double(run.count)
+          if diameter.isFinite && diameter > 0 { path.width = pageFraction(diameter) }
+        }
+        return path
       }
     }.map { stroke in
       try stroke.validate()
@@ -240,8 +257,7 @@ enum PencilInk {
 
   static func rebuildFile(_ stroke: FileInkStroke, space: PDFInkSpace, seed: UInt32 = 0) -> PKStroke {
     let width = stroke.width * space.pageWidth
-    let pressures = stroke.points.compactMap { $0.count > 2 ? $0[2] : nil }
-    let variableWidth = stroke.tool != .highlighter && (pressures.max() ?? 0) - (pressures.min() ?? 0) > 0.05
+    let variableWidth = stroke.usesPressure
     let inkType = nativeInk(stroke.tool.rawValue)
     let points = stroke.points.map { sample in
       let location = CGPoint(x: sample[0], y: sample[1]).applying(space.normalizedToCanvas)

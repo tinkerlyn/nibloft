@@ -1,7 +1,9 @@
 import { storageTransaction, type Task, type WriteTransaction } from "../storage/transaction";
 import { releaseBlobOwner } from "../storage/base/blobs";
+import { activeFileInk } from "../ink/sync/cache";
 
 export const downloadOwner = (pageId: string) => "download:" + pageId;
+export const attachmentGrantKey = "attachment-grants:";
 
 export function* removeAsset(tx: WriteTransaction, pageId: string, assetId: string, hash: string | null, stage: string | null): Task<void> {
   const change = { table: "download_assets", key: pageId };
@@ -20,6 +22,30 @@ export function* removePage(tx: WriteTransaction, pageId: string): Task<void> {
 export function* removePages(tx: WriteTransaction, ids: string[]): Task<void> {
   if (!ids.length) return;
   const pages = JSON.stringify(ids);
+  const recovery = (yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'ink_recovery'")).length > 0;
+  // Only release the exact confirmed cache this download published. A
+  // foreground acknowledgement changes the set of (id, revision) pairs
+  // without moving the cursor. Older cursor-only bodies prove no ownership.
+  // A scalar subquery can return the nested JSON as plain text.
+  const pdfs = yield* tx.all<{ page_id: string }>(
+    `SELECT p.page_id FROM json_each(?) j
+    JOIN download_pages p ON p.page_id = j.value JOIN file_ink_reads i ON i.page_id = p.page_id
+    WHERE p.kind = 'file' AND p.version GLOB 'pdf:*' AND i.incarnation = p.generation
+      AND i.file_id = p.required_assets->>0 AND i.file_sha256 = substr(p.version,5,64)
+      AND i.cursor IS NOT NULL AND CAST(p.body AS TEXT) = json_array(i.cursor, json((
+        SELECT json_group_array(json_array(id,revision)) FROM (
+          SELECT id,revision FROM file_ink_annotations WHERE page_id = p.page_id ORDER BY id
+        )
+      )))
+      AND NOT EXISTS (SELECT 1 FROM file_ink_commands c WHERE c.page_id = p.page_id ${recovery ? "AND " + activeFileInk : ""})`,
+    [pages],
+  );
+  if (pdfs.length) {
+    const targets = JSON.stringify(pdfs.map(({ page_id }) => page_id));
+    for (const table of ["file_ink_annotations", "file_ink_reads"]) {
+      yield* tx.run({ table }, "DELETE FROM " + table + " WHERE page_id IN (SELECT value FROM json_each(?))", [targets]);
+    }
+  }
   yield* tx.run(
     { table: "download_gc" },
     `INSERT OR IGNORE INTO download_gc
@@ -41,24 +67,45 @@ export function* removePages(tx: WriteTransaction, ids: string[]): Task<void> {
   );
 }
 
+// A projection refusal can leave the row's independent manifest grant
+// intact. Fence old requests and require fresh proof for this owner only.
+export function* suspendPageAssets(tx: WriteTransaction, pageId: string): Task<void> {
+  yield* tx.run({ table: "download_settings", key: "grant:" + pageId }, "UPDATE download_settings SET grant_epoch = grant_epoch + 1");
+  yield* tx.run({ table: "download_assets", key: pageId }, "UPDATE download_assets SET grant_pending = 1 WHERE page_id = ?", [pageId]);
+  yield* tx.run(
+    { table: "download_pages", key: pageId },
+    "UPDATE download_pages SET manifest_due = 1, manifest_retry_at = 0 WHERE page_id = ?",
+    [pageId],
+  );
+}
+
 /** Execute inside the existing page grant-loss or generation-reset transaction. */
 export function* purgePageDownloads(tx: WriteTransaction, pageId: string, keepSelection: boolean, now: number): Task<void> {
   if (!(yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'download_pages'")).length) return;
   if (!keepSelection) {
-    yield* tx.run({ table: "download_settings" }, "UPDATE download_settings SET grant_epoch = grant_epoch + 1");
+    yield* tx.run({ table: "download_settings", key: "grant:" + pageId }, "UPDATE download_settings SET grant_epoch = grant_epoch + 1");
     // Attachment identity is the authority boundary. Different attachments
     // can have the same digest but retain independent grants.
-    yield* tx.run(
-      { table: "download_assets" },
-      `UPDATE download_assets SET grant_pending = 1
-      WHERE page_id <> ? AND asset_id IN (SELECT asset_id FROM download_assets WHERE page_id = ?)`,
+    const linked = yield* tx.all<{ page_id: string }>(
+      `SELECT DISTINCT linked.page_id FROM download_assets owner
+      JOIN download_assets linked USING (asset_id) WHERE linked.page_id <> ? AND owner.page_id = ?`,
       [pageId, pageId],
     );
-    yield* tx.run(
-      { table: "download_pages" },
-      `UPDATE download_pages SET manifest_due = 1, manifest_retry_at = 0
-      WHERE EXISTS (SELECT 1 FROM download_assets a WHERE a.page_id = download_pages.page_id AND a.grant_pending = 1)`,
-    );
+    if (linked.length) {
+      yield* tx.run(
+        { table: "download_assets" },
+        `UPDATE download_assets SET grant_pending = 1
+        WHERE page_id <> ? AND asset_id IN (SELECT asset_id FROM download_assets WHERE page_id = ?)`,
+        [pageId, pageId],
+      );
+      const pages = JSON.stringify(linked.map(({ page_id }) => page_id));
+      yield* tx.run(
+        { table: "download_pages", key: attachmentGrantKey + pages },
+        `UPDATE download_pages SET manifest_due = 1, manifest_retry_at = 0
+        WHERE page_id IN (SELECT value FROM json_each(?))`,
+        [pages],
+      );
+    }
     yield* tx.run({ table: "download_pins", key: pageId }, "UPDATE download_pins SET dormant_at = coalesce(dormant_at, ?) WHERE kind = 'page' AND id = ?", [
       now,
       pageId,
@@ -78,7 +125,7 @@ export function* purgeReplicaDownloads(tx: WriteTransaction): Task<void> {
   yield* tx.run({ table: "download_gc" }, "DELETE FROM download_gc");
   yield* tx.run({ table: "download_fingerprints" }, "DELETE FROM download_fingerprints");
   yield* tx.run(
-    { table: "download_settings" },
-    "UPDATE download_settings SET automatic = 1, wifi = 1, budget = NULL, audit_at = NULL, grant_epoch = grant_epoch + 1",
+    { table: "download_settings", key: "reset" },
+    "UPDATE download_settings SET wifi = 1, budget = NULL, audit_at = NULL, grant_epoch = grant_epoch + 1",
   );
 }

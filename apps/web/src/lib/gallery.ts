@@ -1,0 +1,134 @@
+import {
+  atLeast,
+  hasDocumentBody,
+  normalize,
+  t,
+  useGalleryTemplateInput,
+  type GalleryTemplate,
+  type PageDetail,
+  type PublicUser,
+  type UseGalleryTemplateInput,
+  type UseGalleryTemplateResult,
+  type WorkspaceSummary,
+} from "@nibloft/shared";
+import { api, ApiError, apiWithSource, creationError } from "./api";
+import { sessionChanging, sessionStamp, stableSession } from "./session-change";
+import { pageTitle } from "./tree";
+
+export const canBrowse = (role?: PublicUser["role"]) => role === "member" || role === "admin";
+export const writableSpace = (space: WorkspaceSummary) => space.kind === "shared" && (space.role === "owner" || space.role === "editor");
+
+export function blankDocument(doc: { childCount: number; firstChild: { type: { name: string }; childCount: number } | null }) {
+  return doc.childCount === 0 || (doc.childCount === 1 && doc.firstChild?.type.name === "paragraph" && doc.firstChild.childCount === 0);
+}
+
+/** Local prerequisites only. The server checks the full ancestry, children and live content. */
+export function galleryCandidate(page: PageDetail, blank: boolean) {
+  return blank && page.kind === "page" && hasDocumentBody(page) && atLeast(page.role, "editor") && !page.home && !page.template && !page.locked;
+}
+
+export const filters = ["all", "builtin", "work", "personal", "space"] as const;
+export type GalleryFilter = (typeof filters)[number];
+
+export function galleryMatches(tpl: GalleryTemplate, filter: GalleryFilter, query = "") {
+  if (filter !== "all" && tpl.source !== filter && tpl.category !== filter) return false;
+  if (!query.trim()) return true;
+  const text = normalize([pageTitle(tpl.name), tpl.description, ...tpl.contents.map((c) => c.title)].join(" "));
+  return normalize(query)
+    .trim()
+    .split(/\s+/)
+    .every((word) => text.includes(word));
+}
+
+export function availableTemplates(templates: GalleryTemplate[], page?: PageDetail) {
+  return templates.filter((tpl) => !page || (page.id !== tpl.id && !page.breadcrumb.some((p) => p.id === tpl.id)));
+}
+
+// A gallery is personal even when two accounts can write in the same space. Verify the live
+// cookie under the same lock used by sign-in, then check again before delivering a result.
+export async function galleryRequest<T>(account: string, active: () => boolean, signal: AbortSignal, send: (signal: AbortSignal) => Promise<T>) {
+  const stamp = sessionStamp();
+  const check = () => {
+    signal.throwIfAborted();
+    if (!active() || sessionChanging() || sessionStamp() !== stamp) throw new ApiError(401, "unauthorized", t("error.unauthorized"));
+  };
+  let result!: T;
+  await stableSession(async () => {
+    check();
+    const session = await apiWithSource<{ user: PublicUser }>("/auth/me", signal);
+    check();
+    if (session.fromOffline) throw new ApiError(0, "offline", t("offline.unavailable"));
+    if (session.data.user.id !== account || !canBrowse(session.data.user.role)) throw new ApiError(403, "forbidden", t("error.forbidden"));
+    result = await send(signal);
+    check();
+  }, signal);
+  check();
+  return result;
+}
+
+export type GalleryAttempt = { key: string; body: UseGalleryTemplateInput; started: number };
+const pending = new Map<string, GalleryAttempt>();
+const slot = (account: string, pageId?: string) => "nibloft-gallery:" + JSON.stringify([account, pageId]);
+
+/** Retain IDs and the listed locale, never page names or contents. Receipts expire after 30 days. */
+export function pendingGallery(account: string, pageId?: string): GalleryAttempt | undefined {
+  const name = slot(account, pageId);
+  try {
+    const saved = pending.get(name) ?? JSON.parse(sessionStorage.getItem(name) ?? "null");
+    if (!saved || typeof saved.key !== "string" || !/^[0-9a-f-]{36}$/.test(saved.key) || !(saved.started > Date.now() - 30 * 86400000)) return;
+    const body = useGalleryTemplateInput.parse(saved.body);
+    if (body.locale && ("pageId" in body ? body.pageId : undefined) === pageId) return saved;
+  } catch {
+    // Invalid or unavailable browser storage.
+  }
+}
+
+export function startGallery(account: string, body: UseGalleryTemplateInput): GalleryAttempt {
+  const pageId = "pageId" in body ? body.pageId : undefined;
+  const previous = pendingGallery(account, pageId);
+  if (previous) {
+    if (previous.body.id === body.id && ("pageId" in body || ("workspaceId" in previous.body && previous.body.workspaceId === body.workspaceId)))
+      return previous;
+    throw new ApiError(409, "idempotency_key_reused", t("gallery.conflict"));
+  }
+  const attempt = { key: crypto.randomUUID(), started: Date.now(), body };
+  saveAttempt(account, attempt);
+  return attempt;
+}
+
+export function forgetGallery(account: string, attempt: GalleryAttempt) {
+  const pageId = "pageId" in attempt.body ? attempt.body.pageId : undefined;
+  if (pendingGallery(account, pageId)?.key === attempt.key) saveAttempt(account, attempt, true);
+}
+
+function saveAttempt(account: string, attempt: GalleryAttempt, clear = false) {
+  const name = slot(account, "pageId" in attempt.body ? attempt.body.pageId : undefined);
+  if (clear) pending.delete(name);
+  else pending.set(name, attempt);
+  try {
+    if (clear) sessionStorage.removeItem(name);
+    else sessionStorage.setItem(name, JSON.stringify(attempt));
+  } catch {
+    // The tab's in-memory copy still supports closing and reopening the dialog.
+  }
+}
+
+export async function applyGallery(attempt: GalleryAttempt, signal: AbortSignal) {
+  const result = await api<UseGalleryTemplateResult>("/gallery/use", { method: "POST", idempotencyKey: attempt.key, body: attempt.body, signal });
+  if (!result?.pageId || typeof result.pageId !== "string" || ("pageId" in attempt.body && result.pageId !== attempt.body.pageId)) {
+    throw new Error(t("gallery.uncertain"));
+  }
+  return result.pageId;
+}
+
+export function galleryError(error: unknown) {
+  if (!(error instanceof ApiError) || !error.status || error.status >= 500 || error.status === 408 || error.status === 429)
+    return { retry: true, message: t("gallery.uncertain") };
+  if (error.code === "document_loading") return { retry: true, message: t("contentAdmin.documentLoading") };
+  if ([401, 403, 404].includes(error.status)) return { retry: false, message: t("gallery.unavailable") };
+  if (error.code === "page_not_empty") return { retry: false, message: t("gallery.notEmpty") };
+  if (error.status === 423) return { retry: false, message: t("error.pageLocked") };
+  if (error.code === "bad_template" || error.code === "invalid_input") return { retry: false, message: t("error.badTemplate") };
+  if (error.code === "idempotency_key_reused") return { retry: false, message: t("gallery.conflict") };
+  return { retry: false, message: creationError(error).message };
+}

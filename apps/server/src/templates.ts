@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { eq, inArray, or, sql } from "drizzle-orm";
 import * as Y from "yjs";
+import { calendarSources } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { fileStore, holdFiles, type FileStore } from "./files.js";
@@ -12,7 +13,7 @@ import { newUnreservedPageId } from "./page-ids.js";
 import { insertFilePageBody } from "./file-pages.js";
 import { notFound } from "./http.js";
 import { assertUnlocked } from "./locks.js";
-import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "./permissions.js";
+import { CAN_CREATE_ROOT_PAGES, pageReader, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 
 export interface CopyTarget {
@@ -25,6 +26,8 @@ export interface CopyTarget {
   rootId?: string;
   title?: string;
   icon?: string | null;
+  /** A gallery copy must not carry a private embed, linked view or cached page label into another space. */
+  requireReadableReferences?: boolean;
   onFilesCopied?: () => void;
   /** Finalize creation at the same commit as the copied pages and attachments. */
   beforeCommit?: (tx: DbLike) => void;
@@ -101,6 +104,15 @@ function renewBlockIds(node: ProseMirrorNode): ProseMirrorNode {
   return { ...node, ...(attrs ? { attrs } : {}), ...(node.content ? { content: node.content.map(renewBlockIds) } : {}) };
 }
 
+function collectReferences(node: ProseMirrorNode, ids: Set<string>) {
+  const { type, attrs } = node;
+  if (type === "calendarBlock") for (const source of calendarSources(attrs?.sources)) ids.add(source.databaseId);
+  if (type === "syncedBlock" && typeof attrs?.sourceId === "string") ids.add(attrs.sourceId);
+  if (["pageLink", "pageMention", "databaseBlock"].includes(type) && typeof attrs?.pageId === "string") ids.add(attrs.pageId);
+  if (typeof attrs?.databaseId === "string" && attrs.databaseId) ids.add(attrs.databaseId);
+  for (const child of node.content ?? []) collectReferences(child, ids);
+}
+
 /**
  * Copies a page with everything under it: subpages, databases (columns, views, rows, row templates), content and
  * attached files. Every id inside the copy (pages, columns, views, files) is replaced by the new one, wherever it
@@ -115,7 +127,7 @@ export async function copyTree(
   dataDir: string,
   sourceId: string,
   target: CopyTarget,
-  into?: { pageId: string; title: string; icon: string | null; cover: string | null },
+  into?: { pageId: string; title: string; icon: string | null; cover: string | null } | { pageId: string; preserveIdentity: true },
 ): Promise<string> {
   const root = db.select().from(pages).where(eq(pages.id, sourceId)).get();
   if (!root) throw notFound();
@@ -161,6 +173,14 @@ export async function copyTree(
       ),
     )
     .all();
+  const references = new Set<string>();
+  if (target.requireReadableReferences) {
+    for (const p of sources) if (p.contentJson) collectReferences(p.contentJson as ProseMirrorNode, references);
+    for (const view of views) if (view.ownerPageId && ids.has(view.ownerPageId)) references.add(view.databaseId);
+    for (const prop of props) if (prop.type === "relation" && typeof prop.config.databaseId === "string") references.add(prop.config.databaseId);
+    // The source pages themselves already have individual grant checks, including at commit.
+    for (const id of pageIds) references.delete(id);
+  }
   const unusedDrafts = new Set(
     db
       .all<{ id: string }>(
@@ -216,6 +236,10 @@ export async function copyTree(
       for (const p of sources) {
         const { page: liveSource } = requirePageRole(tx, target.userId, p.id, "viewer");
         if (liveSource.parentId !== p.parentId || liveSource.workspaceId !== p.workspaceId || liveSource.template !== p.template) throw notFound();
+      }
+      if (references.size) {
+        const readable = pageReader(tx, target.userId, references);
+        for (const id of references) if (!readable(id)) throw notFound();
       }
       for (const p of typedSources) assertPageTypeCreatable(tx, p.pageType!, target.workspaceId);
       for (const p of sources) {
@@ -310,11 +334,16 @@ export async function copyTree(
       if (into) {
         tx.update(pages)
           .set({
-            title: into.title || root.title,
-            icon: into.icon ?? root.icon,
-            cover: into.cover ?? remap(root.cover),
-            coverPosition: into.cover ? undefined : root.coverPosition,
-            coverCredit: into.cover ? undefined : root.coverCredit,
+            // The gallery keeps even empty fields and any changes made while files were staged.
+            ...("preserveIdentity" in into
+              ? {}
+              : {
+                  title: into.title || root.title,
+                  icon: into.icon ?? root.icon,
+                  cover: into.cover ?? remap(root.cover),
+                  coverPosition: into.cover ? undefined : root.coverPosition,
+                  coverCredit: into.cover ? undefined : root.coverCredit,
+                }),
             fullWidth: root.fullWidth,
             propertiesView: root.propertiesView,
             updatedAt: new Date(),

@@ -6,7 +6,14 @@ import type { DatabaseSelection } from "./types";
 
 export type RelationChoice = { id: string; title: string };
 export type RelationQuery = { text?: string; offset?: number; ids?: readonly string[]; untitled?: string };
-export type RelationChoices = { databaseId: string; title?: string; rows: RelationChoice[]; more: boolean; canCreate: boolean; prerequisites: string[] };
+export type RelationChoices = {
+  databaseId: string;
+  title?: string;
+  rows: RelationChoice[];
+  more: boolean;
+  canCreate: boolean;
+  prerequisites: Record<string, string>;
+};
 
 export const relationWindowSize = 40;
 const scanSize = 128;
@@ -51,7 +58,7 @@ export function* readRelationChoices(
     (schema.role === "full" || schema.role === "editor") &&
     targetSchema?.type === "schema" &&
     (targetSchema.role === "full" || targetSchema.role === "editor");
-  const prerequisites: string[] = [];
+  const prerequisites: Record<string, string> = {};
   const query = normalizeChoice(text.trim());
   const requested = ids ? new Set(ids) : undefined;
   const rows: RelationChoice[] = [];
@@ -62,7 +69,7 @@ export function* readRelationChoices(
       const [row] = yield* frameBodies(tx, key, [frameKey("row", id)]);
       if (row?.type !== "row") {
         rows.push({ id, title: title ?? "" });
-        prerequisites.push(entry.id);
+        prerequisites[entry.id] = id;
       }
     }
   }

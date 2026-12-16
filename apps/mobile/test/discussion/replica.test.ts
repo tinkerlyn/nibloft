@@ -16,14 +16,14 @@ import {
 } from "../../src/reuse/personal";
 import { appendDocumentUpdate, compactDocument, type Replica } from "../../src/storage";
 import { replicaMigrations } from "../../src/storage/migrations";
-import { storageTransaction } from "../../src/storage/transaction";
 
 import { documentEdit } from "../storage/yjs-fixture";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine, type CommandDraft, type SyncTransport } from "../../src/sync";
 import { applyChanges, base64url, markReset, readCatalogState, readFrames, replaceCatalog } from "../../src/sync/catalog";
 import { acknowledge, pendingSyncWork, planBatch, restoreRejectedDispatch, type Entry } from "../../src/sync/outbox";
-import type { PageFrame } from "../../src/sync/types";
+import type { PageFrame, SpaceFrame } from "../../src/sync/types";
+import { DiscussionCancelled, discussionCheck } from "../../src/sync/personal/foreground";
 import { readDiscussion } from "../../src/sync/personal/discussion";
 import {
   assertPersonalContext,
@@ -109,14 +109,16 @@ async function fixture(writes = false) {
     })),
     commands: vi.fn<PersonalTransport["commands"]>(),
   };
-  const watermark = () => ({ incarnation: gen, frameCount: 1, seq: "1", proof: "a".repeat(43) });
+  const catalog: (PageFrame | SpaceFrame)[] = [];
+  const network = { available: true, wifi: true };
+  const watermark = () => ({ incarnation: gen, frameCount: 1 + catalog.length, seq: "1", proof: "a".repeat(43) });
   const transport: SyncTransport = {
     personal,
     session: async () => currentSession,
     snapshot: async () => ({
       watermark: watermark(),
       nextCursor: null,
-      entries: [{ type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null }],
+      entries: [...catalog, { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null }],
     }),
     changes: async () => ({
       cursor: { stream: "catalog", generation: gen, position: "done" },
@@ -129,6 +131,7 @@ async function fixture(writes = false) {
     revisions: vi.fn(),
   };
   let failCursor = false;
+  let afterRun: ((sql: string) => void) | undefined;
   const manager = new ReplicaManager(
     {
       ...nodeSql,
@@ -138,7 +141,9 @@ async function fixture(writes = false) {
           ...connection,
           async run(sql, args) {
             if (failCursor && sql.startsWith("INSERT OR REPLACE INTO personal_sync")) throw new Error("Injected cursor write failure");
-            return connection.run(sql, args);
+            const result = await connection.run(sql, args);
+            afterRun?.(sql);
+            return result;
           },
         };
       },
@@ -151,6 +156,7 @@ async function fixture(writes = false) {
     const engine = SyncEngine.open(replica, {
       transport,
       randomBytes,
+      discussionNetwork: () => network,
       now: () => now,
       jitter: () => 0.5,
       digest: async (value) => createHash("sha256").update(value).digest(),
@@ -161,10 +167,19 @@ async function fixture(writes = false) {
   }
   return {
     personal,
+    catalog,
+    network,
     transport,
     support,
     open,
     manager,
+    afterWrite(prefix: string, change: () => void) {
+      afterRun = (sql) => {
+        if (!sql.startsWith(prefix)) return;
+        afterRun = undefined;
+        change();
+      };
+    },
     failCursor: () => {
       failCursor = true;
     },
@@ -363,6 +378,9 @@ it("purges the personal cursor, frames and retained conversations with only thei
   await second.engine.personal!.setPageRetained(pageId, true);
   await first.engine.sync();
   await second.engine.sync();
+  expect(f.personal.heads).not.toHaveBeenCalled();
+  await first.engine.refreshDiscussion(pageId);
+  await second.engine.refreshDiscussion(pageId);
   await f.manager.delete(testIdentity, { discardUnsent: true });
   const clean = await f.open();
   expect(await clean.state()).toBeUndefined();
@@ -459,16 +477,34 @@ it("never keeps unrequested heads or cross-page thread fragments", async () => {
   expect((await engine.readDiscussion(pageId)).threads).toEqual([]);
 });
 
-it("automatically probes retained documents even when no panel is open", async () => {
+it("keeps snapshots, offline blob holds and passive markers readable without probing them after restart", async () => {
   const f = await fixture();
   const { engine, replica } = await f.open();
+  const ids = [pageId, "held", "retained"];
+  f.catalog.push(...ids.map((id) => ({ ...writablePage, id })));
+  await engine.personal!.setPageRetained("retained", true);
+  const bytes = Uint8Array.of(42);
+  const stage = await replica.createStaging({ authored: false });
+  await replica.appendStaging(stage, bytes);
+  await replica.publishBlob(stage, {
+    hash: createHash("sha256").update(bytes).digest("hex"),
+    size: 1,
+    owner: "held",
+    hold: { kind: "page", id: "held", reason: "offline_pin" },
+  });
   await replica.write(function* (tx) {
     yield* appendDocumentUpdate(tx, { pageId, operationId: "download", bytes: documentEdit("Saved"), origin: "remote" });
     yield* compactDocument(tx, pageId);
+    for (const id of ids) yield* replaceCommentPage(tx, id, sequence, observation, [{ ...thread("local"), pageId: id }]);
   });
   expect(await engine.sync()).toEqual({ phase: "idle" });
-  expect(f.personal.heads.mock.calls[0]![0].pages).toEqual([{ id: pageId }]);
-  expect((await engine.readDiscussion(pageId)).threads).toHaveLength(1);
+  await replica.close();
+  const reopened = await f.open();
+  expect(await reopened.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.personal.changes).toHaveBeenCalled();
+  expect(f.personal.heads).not.toHaveBeenCalled();
+  expect(f.personal.page).not.toHaveBeenCalled();
+  for (const id of ids) expect((await reopened.engine.readDiscussion(id)).threads).toHaveLength(1);
 });
 
 it.each([
@@ -554,23 +590,222 @@ it("validates and stores all six projection kinds by kind and ID", async () => {
   expect(await engine.personal!.readFrames("task", "elsewhere")).toEqual([]);
 });
 
-async function saveDownloaded(replica: Replica, count: number) {
-  await replica.write(function* (tx) {
-    for (let i = 0; i < count; i++) {
-      const id = "saved-" + String(i).padStart(5, "0");
-      yield* storageTransaction(tx).runInternal({ table: "document_snapshots", key: id }, "INSERT INTO document_snapshots VALUES (?, ?, ?, 0)", [
-        id,
-        new Uint8Array([0]),
-        new Uint8Array([0]),
-      ]);
-    }
-  });
+const space: SpaceFrame = { type: "space", id: "space", name: "Team", order: 0, icon: null, role: "owner", kind: "shared" };
+
+async function pinSpace(f: Awaited<ReturnType<typeof fixture>>, replica: Replica, count: number) {
+  f.catalog.push(space);
+  for (let i = 0; i < count; i++) f.catalog.push({ ...writablePage, id: "saved-" + String(i).padStart(5, "0") });
+  await replica.write((tx) => tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('space','space')"));
 }
 
-it("limits background comment requests with 5,000 downloaded pages and probes only the opened page on demand", async () => {
+it("resumes only a live page pin in its own account and honors the Wi-Fi setting independently of the personal stream", async () => {
+  const f = await fixture();
+  f.catalog.push(writablePage, { ...writablePage, id: "expired" }, { ...writablePage, id: "sibling" });
+  const first = await f.open();
+  await first.replica.write((tx) =>
+    tx.run(
+      { table: "download_pins" },
+      "INSERT INTO download_pins VALUES ('page', ?, NULL), ('page', 'missing', NULL), ('page', 'expired', 0), ('space', 'space', NULL)",
+      [pageId],
+    ),
+  );
+  f.network.wifi = false;
+  await first.replica.write((tx) => replaceCommentPage(tx, "sibling", sequence, observation, []));
+  expect(await first.engine.sync()).toEqual({ phase: "idle" });
+  expect(await first.read()).toEqual([event("old", 1)]);
+  expect(await first.replica.read("SELECT page_id FROM personal_comment_pages")).toEqual([]);
+  await first.replica.close();
+  const other = await f.open({ ...testIdentity, accountId: "other" });
+  f.network.wifi = true;
+  expect(await other.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.personal.heads).not.toHaveBeenCalled();
+  const { engine, replica } = await f.open();
+  f.network.wifi = false;
+  await replica.write((tx) => tx.run({ table: "download_settings" }, "UPDATE download_settings SET wifi = 0"));
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(f.personal.heads.mock.calls.map(([input]) => input.pages)).toEqual([[{ id: pageId }]]);
+  expect((await engine.readDiscussion(pageId)).threads).toHaveLength(1);
+});
+
+it("requires a row pin and discards a late response from an earlier projection grant", async () => {
   const f = await fixture();
   const { engine, replica } = await f.open();
-  await saveDownloaded(replica, 5_000);
+  f.catalog.push({ ...writablePage, id: "db", kind: "database", workspaceId: "other" });
+  await replica.write(function* (tx) {
+    yield* tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('page',?)", [pageId]);
+    yield* tx.run(
+      { table: "database_selections" },
+      "INSERT INTO database_selections(key, database_id, session, generation, state) VALUES ('source', 'db', ?, ?, '{}')",
+      [session, generation],
+    );
+    for (const id of [pageId, "another"])
+      yield* tx.run({ table: "database_frames" }, "INSERT INTO database_frames VALUES ('source', ?, 'row', ?, 'db', NULL, '{}', 0)", [id, id]);
+  });
+  f.personal.page.mockImplementationOnce(async () => {
+    await replica.write((tx) => tx.run({ table: "database_selections" }, "UPDATE database_selections SET fence = fence + 1"));
+    return { id: pageId, incarnation: generation, sequence, cursor: null, threads: [thread("stale")] };
+  });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(f.personal.heads.mock.calls[0]?.[0].pages).toEqual([{ id: pageId }]);
+  expect((await engine.readDiscussion(pageId)).threads).toEqual([]);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect((await engine.readDiscussion(pageId)).threads[0]?.comments[0]?.id).toBe("one");
+});
+
+it.each(["unpin", "move", "move with page pin", "metered", "regrant"])("rechecks a space pin between fragments after %s", async (change) => {
+  const f = await fixture();
+  const { engine, replica } = await f.open();
+  f.catalog.push(writablePage);
+  await pinSpace(f, replica, 0);
+  await engine.personal!.setPageRetained(pageId, true);
+  if (change === "move with page pin")
+    await replica.write((tx) => tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('page',?)", [pageId]));
+  f.personal.page.mockImplementationOnce(async () => {
+    if (change === "unpin") await replica.write((tx) => tx.run({ table: "download_pins" }, "DELETE FROM download_pins"));
+    else if (change === "metered") f.network.wifi = false;
+    else if (change === "regrant") {
+      const { watermark } = (await replica.readSnapshot(readCatalogState))!;
+      const frames = await replica.readSnapshot(readFrames);
+      await replaceCatalog(
+        replica,
+        session,
+        { ...watermark, frameCount: frames.length - 1 },
+        frames.filter((frame) => frame.type !== "page"),
+        f.now(),
+      );
+      await replaceCatalog(replica, session, watermark, frames, f.now());
+    } else
+      await replica.write((tx) =>
+        tx.run({ table: "sync_frames" }, "UPDATE sync_frames SET frame = json_set(frame, '$.workspaceId', 'away') WHERE key = ?", ["page:" + pageId]),
+      );
+    return { id: pageId, incarnation: generation, sequence, cursor: "more", threads: [thread("partial")] };
+  });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  const kept = change === "move with page pin";
+  expect(f.personal.page).toHaveBeenCalledTimes(kept ? 2 : 1);
+  expect((await engine.readDiscussion(pageId)).threads).toHaveLength(kept ? 1 : 0);
+  if (change === "metered" || change === "regrant") {
+    f.network.wifi = true;
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(f.personal.page.mock.calls[1]?.[0]).toEqual({ id: pageId, incarnation: generation });
+    expect((await engine.readDiscussion(pageId)).threads[0]?.comments.map(({ id }) => id)).toEqual(["one"]);
+  }
+});
+
+it.each(["heads", "retry", "publication"])("drops a stale result after an unpin during %s", async (stage) => {
+  const f = await fixture();
+  const { engine, replica } = await f.open();
+  f.catalog.push(writablePage);
+  await engine.personal!.setPageRetained(pageId, true);
+  await replica.write((tx) => tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('page',?)", [pageId]));
+  const unpin = () => replica.write((tx) => tx.run({ table: "download_pins" }, "DELETE FROM download_pins"));
+  if (stage === "heads")
+    f.personal.heads.mockImplementationOnce(async () => {
+      await unpin();
+      return { incarnation: generation, changed: [{ id: pageId, sequence }], unavailable: [] };
+    });
+  else
+    f.personal.page.mockImplementationOnce(async (_input, _session, beforeSend) => {
+      await unpin();
+      if (stage === "retry") {
+        await beforeSend!();
+        throw new Error("A second transport attempt escaped the unpin");
+      }
+      return { id: pageId, incarnation: generation, sequence, cursor: null, threads: [thread("stale")] };
+    });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(f.personal.page).toHaveBeenCalledTimes(stage === "heads" ? 0 : 1);
+  expect((await engine.readDiscussion(pageId)).threads).toEqual([]);
+});
+
+it.each(["metered", "freeze"])("rolls back a pinned discussion when %s interrupts the first of 20 thread inserts", async (change) => {
+  const f = await fixture();
+  const { engine, replica } = await f.open();
+  f.catalog.push(writablePage);
+  await replica.write((tx) => tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('page',?)", [pageId]));
+  await engine.sync();
+  const cached = await replica.read("SELECT * FROM personal_comment_threads");
+  expect(cached).toHaveLength(1);
+  const next = "t".repeat(22);
+  const threads = Array.from({ length: 20 }, (_, i) => ({ ...thread("new-" + i), id: "thread-" + i }));
+  f.personal.heads.mockResolvedValue({ incarnation: generation, changed: [{ id: pageId, sequence: next }], unavailable: [] });
+  f.personal.page.mockResolvedValue({ id: pageId, incarnation: generation, sequence: next, cursor: null, threads });
+  const interrupt = vi.fn(() => {
+    if (change === "freeze") engine.freeze();
+    else f.network.wifi = false;
+  });
+  f.afterWrite("INSERT INTO personal_comment_threads", interrupt);
+  f.advance(900_000);
+  await engine.sync();
+  expect(interrupt).toHaveBeenCalledOnce();
+  expect(await replica.read("SELECT sequence, (SELECT count(*) FROM personal_comment_threads) AS count FROM personal_comment_pages")).toEqual([
+    { sequence, count: 1 },
+  ]);
+  expect(await replica.read("SELECT * FROM personal_comment_threads")).toEqual(cached);
+
+  f.network.wifi = true;
+  if (change === "freeze") await replica.close();
+  const retry = change === "freeze" ? await f.open() : { engine, replica };
+  expect(await retry.engine.sync()).toEqual({ phase: "idle" });
+  expect(f.personal.heads.mock.calls.at(-1)![0].pages).toEqual([{ id: pageId, sequence }]);
+  expect(await retry.replica.read("SELECT sequence FROM personal_comment_pages")).toEqual([{ sequence: next }]);
+  expect((await retry.engine.readDiscussion(pageId)).threads).toHaveLength(20);
+});
+
+it.each(["matching head", "unavailable head", "gone page"])("rolls back a pinned %s when Wi-Fi drops during the write", async (result) => {
+  const f = await fixture();
+  const { engine, replica } = await f.open();
+  f.catalog.push(writablePage);
+  await replica.write((tx) => tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('page',?)", [pageId]));
+  await engine.sync();
+  const cached = await replica.read("SELECT * FROM personal_comment_threads");
+  expect(cached).toHaveLength(1);
+  const interrupt = () => {
+    f.network.wifi = false;
+  };
+  if (result === "matching head") {
+    // A receipt arriving after the sweep began was not in the priority batch.
+    f.personal.heads.mockImplementationOnce(async ({ incarnation }) => {
+      const id = await engine.enqueue(replyDraft, effect, observation);
+      await replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied' WHERE id = ?", [id]));
+      f.afterWrite("DELETE FROM sync_outbox WHERE state = 'applied'", interrupt);
+      return { incarnation, changed: [], unavailable: [] };
+    });
+  } else if (result === "unavailable head") {
+    f.personal.heads.mockResolvedValueOnce({ incarnation: generation, changed: [], unavailable: [pageId] });
+  } else {
+    f.personal.heads.mockResolvedValueOnce({ incarnation: generation, changed: [{ id: pageId, sequence: "t".repeat(22) }], unavailable: [] });
+    f.personal.page.mockRejectedValueOnce(apiError(404, { error: "not_found" }));
+  }
+  if (result !== "matching head") f.afterWrite("DELETE FROM personal_comment_threads", interrupt);
+  f.advance(900_000);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(f.network.wifi).toBe(false);
+  if (result === "matching head") expect(await replica.read("SELECT state FROM sync_outbox")).toEqual([{ state: "applied" }]);
+  expect(await replica.read("SELECT sequence, unavailable FROM personal_comment_pages")).toEqual([{ sequence, unavailable: 0 }]);
+  expect(await replica.read("SELECT * FROM personal_comment_threads")).toEqual(cached);
+});
+
+it("rebuilds the second batch from the current space membership", async () => {
+  const f = await fixture();
+  const { engine, replica } = await f.open();
+  await pinSpace(f, replica, 66);
+  f.personal.heads.mockImplementationOnce(async ({ incarnation, pages }) => {
+    await replica.write((tx) =>
+      tx.run({ table: "sync_frames" }, "UPDATE sync_frames SET frame = json_set(frame, '$.workspaceId', 'away') WHERE key = 'page:saved-00064'"),
+    );
+    return { incarnation, changed: [], unavailable: pages.map(({ id }) => id) };
+  });
+  f.personal.page.mockImplementation(async ({ id, incarnation }) => ({ id, incarnation, sequence, cursor: null, threads: [] }));
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(f.personal.heads.mock.calls[0]?.[0].pages).toHaveLength(64);
+  expect(f.personal.heads.mock.calls[1]?.[0].pages).toEqual([{ id: "saved-00065" }]);
+});
+
+it("limits background comment requests with 5,000 space-pinned pages and probes only the opened page on demand", async () => {
+  const f = await fixture();
+  const { engine, replica } = await f.open();
+  await pinSpace(f, replica, 5_000);
   f.personal.page.mockImplementation(async ({ incarnation, id }) => ({ id, incarnation, sequence, cursor: null, threads: [] }));
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(f.personal.heads).toHaveBeenCalledTimes(1);
@@ -582,7 +817,7 @@ it("limits background comment requests with 5,000 downloaded pages and probes on
   f.personal.page.mockClear();
   f.personal.changes.mockClear();
   await engine.refreshDiscussion("saved-04999");
-  expect(f.personal.heads.mock.calls).toEqual([[{ incarnation: generation, pages: [{ id: "saved-04999" }] }, session]]);
+  expect(f.personal.heads.mock.calls).toEqual([[{ incarnation: generation, pages: [{ id: "saved-04999" }] }, session, undefined, undefined]]);
   expect(f.personal.page).toHaveBeenCalledTimes(1);
   expect(f.personal.changes).not.toHaveBeenCalled();
 });
@@ -590,7 +825,7 @@ it("limits background comment requests with 5,000 downloaded pages and probes on
 it("resumes a page and continues the sweep across passes, then waits 15 minutes", async () => {
   const f = await fixture();
   const { engine, replica } = await f.open();
-  await saveDownloaded(replica, 65);
+  await pinSpace(f, replica, 65);
   f.personal.page.mockImplementation(async ({ incarnation, id, cursor }) => {
     const next = cursor ? Number(cursor) + 1 : 1;
     const manyFragments = id === "saved-00000";
@@ -625,7 +860,7 @@ it("resumes a page and continues the sweep across passes, then waits 15 minutes"
 it("honors backfill Retry-After while catalog and comment commands continue", async () => {
   const f = await fixture();
   const { engine, replica } = await f.open();
-  await saveDownloaded(replica, 1);
+  await pinSpace(f, replica, 1);
   engine.personal!.watchPage(pageId);
   f.personal.page.mockImplementation(async ({ incarnation, id }) => {
     if (id !== pageId) throw apiError(429, { error: "too_many_requests" }, 80_000);
@@ -678,6 +913,36 @@ it("refreshes comment pages and clears committed reply receipts despite a stream
   expect(beforeHead).toEqual([{ id, state: "applied" }]);
   expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
   expect(f.personal.heads).toHaveBeenCalledTimes(2);
+});
+
+it.each(["matching head", "unavailable head", "gone page", "replacement"])("keeps replies and receipts on freeze during %s publication", async (result) => {
+  const f = await fixture();
+  const { engine, replica } = await f.open();
+  const stop = engine.personal!.watchPage(pageId);
+  await engine.sync();
+  stop();
+  const id = await engine.enqueue(replyDraft, effect, observation);
+  f.personal.commands.mockResolvedValueOnce({
+    incarnation: generation,
+    outcomes: [{ id, outcome: "applied", target: { id: "thread", revision, fields: { commentId: { revision, value: "received" } } } }],
+  });
+  const journal = () => replica.read("SELECT id, state, command, receipt, receipt_visible FROM sync_outbox ORDER BY state");
+  let before: Awaited<ReturnType<typeof journal>> = [];
+  f.personal.heads.mockImplementationOnce(async ({ incarnation }) => {
+    await engine.enqueue(replyDraft, effect, observation);
+    before = await journal();
+    f.afterWrite("DELETE FROM sync_outbox WHERE state = 'applied'", () => engine.freeze());
+    const changed = result === "gone page" || result === "replacement" ? [{ id: pageId, sequence }] : [];
+    return { incarnation, changed, unavailable: result === "unavailable head" ? [pageId] : [] };
+  });
+  if (result === "gone page") f.personal.page.mockRejectedValueOnce(apiError(404, { error: "not_found" }));
+  else f.personal.page.mockResolvedValueOnce({ id: pageId, incarnation: generation, sequence, cursor: null, threads: [] });
+  await engine.sync();
+  expect(engine.personalDataAvailable()).toBe(false);
+  expect(before).toMatchObject([{ id, state: "applied" }, { state: "queued" }]);
+  expect(await journal()).toEqual(before);
+  expect(await replica.read("SELECT sequence, unavailable FROM personal_comment_pages")).toEqual([{ sequence, unavailable: 0 }]);
+  expect(await replica.read("SELECT id FROM personal_comment_threads")).toEqual([{ id: "thread" }]);
 });
 
 it("hides personal rows and limits behind a persisted recovery lock as well as an engine freeze", async () => {
@@ -1251,7 +1516,7 @@ it("fills a rendered mention name from a cached personal comment on another page
 it("starts a fresh background sweep when its session changes during the 15 minute pause", async () => {
   const f = await fixture();
   const { engine, replica } = await f.open();
-  await saveDownloaded(replica, 1);
+  await pinSpace(f, replica, 1);
   f.personal.page.mockImplementation(async ({ incarnation, id }) => ({ id, incarnation, sequence, cursor: null, threads: [] }));
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(f.personal.heads).toHaveBeenCalledTimes(1);
@@ -1259,12 +1524,18 @@ it("starts a fresh background sweep when its session changes during the 15 minut
   expect(f.personal.heads).toHaveBeenCalledTimes(1);
   f.session("second-session");
   expect(await engine.sync()).toEqual({ phase: "idle" });
-  expect(f.personal.heads).toHaveBeenLastCalledWith({ incarnation: generation, pages: [{ id: "saved-00000" }] }, "second-session");
+  expect(f.personal.heads).toHaveBeenLastCalledWith(
+    { incarnation: generation, pages: [{ id: "saved-00000" }] },
+    "second-session",
+    expect.any(Function),
+    undefined,
+  );
 });
 
-it("backfills comments for an R04 page once its offline body is stored", async () => {
+it("leaves an unpinned cached body alone until a foreground read", async () => {
   const f = await fixture();
   const { engine, replica } = await f.open();
+  f.catalog.push(writablePage);
   await replica.write(function* (tx) {
     yield* tx.run({ table: "download_pages" }, "INSERT INTO download_pages(page_id, kind, generation, body) VALUES (?, 'document', ?, ?)", [
       pageId,
@@ -1274,14 +1545,71 @@ it("backfills comments for an R04 page once its offline body is stored", async (
     yield* tx.run({ table: "download_pages" }, "INSERT INTO download_pages(page_id, kind, generation) VALUES ('queued-only', 'document', ?)", [generation]);
   });
   expect(await engine.sync()).toEqual({ phase: "idle" });
-  expect(f.personal.heads).toHaveBeenCalledExactlyOnceWith({ incarnation: generation, pages: [{ id: pageId }] }, session);
+  expect(f.personal.heads).not.toHaveBeenCalled();
+  expect(f.personal.page).not.toHaveBeenCalled();
+  await engine.refreshDiscussion(pageId);
+  expect(f.personal.heads).toHaveBeenCalledExactlyOnceWith({ incarnation: generation, pages: [{ id: pageId }] }, session, undefined, undefined);
   expect((await engine.readDiscussion(pageId)).threads).toHaveLength(1);
+});
+
+it("rolls back pruning if a passive panel opens during the delete, without probing the page", async () => {
+  const f = await fixture();
+  f.catalog.push(writablePage);
+  const { engine, replica } = await f.open();
+  await engine.sync();
+  await replica.write((tx) => replaceCommentPage(tx, pageId, sequence, observation, [thread("cached")]));
+  let close: (() => void) | undefined;
+  f.afterWrite("DELETE FROM personal_comment_pages", () => {
+    close = engine.subscribeDiscussion(() => {}, pageId);
+  });
+  f.advance(900_000);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect((await engine.readDiscussion(pageId)).threads).toEqual([thread("cached")]);
+  close!();
+  await engine.sync();
+  expect((await engine.readDiscussion(pageId)).status).toBe("loading");
+  expect(f.personal.heads).not.toHaveBeenCalled();
+});
+
+it("keeps a passive panel through pruning and rolls back a replacement cancelled during thread insertion", async () => {
+  const f = await fixture();
+  f.catalog.push(writablePage);
+  const { engine, replica } = await f.open();
+  await engine.sync();
+  const close = engine.subscribeDiscussion(() => {}, pageId);
+  const access = (await engine.readDiscussion(pageId, true)).access!;
+  const check = (signal: AbortSignal) => discussionCheck(pageId, access, signal, () => true);
+  await engine.refreshDiscussion(pageId, check(new AbortController().signal));
+  const cached = await engine.readDiscussion(pageId);
+  expect(cached.threads).toEqual([thread("one")]);
+  f.advance(900_000);
+  await engine.sync();
+  expect(f.personal.heads).toHaveBeenCalledOnce();
+  expect(await engine.readDiscussion(pageId)).toEqual(cached);
+
+  const next = "t".repeat(22);
+  const attempt = new AbortController();
+  f.personal.heads.mockResolvedValue({ incarnation: generation, changed: [{ id: pageId, sequence: next }], unavailable: [] });
+  f.personal.page.mockResolvedValue({ id: pageId, incarnation: generation, sequence: next, cursor: null, threads: [thread("replacement")] });
+  f.afterWrite("INSERT INTO personal_comment_threads", () => attempt.abort());
+  await expect(engine.refreshDiscussion(pageId, check(attempt.signal))).rejects.toBeInstanceOf(DiscussionCancelled);
+  expect(await engine.readDiscussion(pageId)).toEqual(cached);
+  await engine.refreshDiscussion(pageId, check(new AbortController().signal));
+  expect(f.personal.heads.mock.lastCall![0].pages).toEqual([{ id: pageId, sequence }]);
+  expect((await engine.readDiscussion(pageId)).threads).toEqual([thread("replacement")]);
+
+  close();
+  f.advance(900_000);
+  await engine.sync();
+  expect((await engine.readDiscussion(pageId)).status).toBe("loading");
+  expect(f.personal.heads).toHaveBeenCalledTimes(3);
+  expect(await replica.read("SELECT * FROM download_pins")).toEqual([]);
 });
 
 it("asks for at most two batches of comment heads in one background pass", async () => {
   const f = await fixture();
   const { engine, replica } = await f.open();
-  await saveDownloaded(replica, 5_000);
+  await pinSpace(f, replica, 5_000);
   f.personal.heads.mockImplementation(async ({ incarnation, pages }) => ({ incarnation, changed: [], unavailable: pages.map(({ id }) => id) }));
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(f.personal.heads).toHaveBeenCalledTimes(2);
@@ -1324,6 +1652,37 @@ async function writeFixture() {
 function discussionWrite(engine: SyncEngine, action: Parameters<typeof queueDiscussion>[4], threadId = "thread") {
   return queueDiscussion(engine, pageId, threadId, "Ada", action, "author");
 }
+
+it("confirms an unpinned edit after restart, then stops probing the retained page", async () => {
+  const f = await writeFixture();
+  await f.engine.personal!.setPageRetained(pageId, true);
+  const id = await discussionWrite(f.engine, { type: "comment.edit", commentId: "one", body: "Offline edit" });
+  await f.replica.close();
+  const { engine, replica } = await f.open();
+  f.network.wifi = false;
+  f.personal.heads.mockClear();
+  f.personal.page.mockClear();
+  const target = { ...commentTarget, fields: { body: { revision, value: "Offline edit" } } };
+  f.personal.commands.mockResolvedValueOnce({ incarnation: generation, outcomes: [{ id, outcome: "applied", target }] });
+  f.personal.heads.mockImplementationOnce(async () => {
+    expect(await replica.read("SELECT id, state FROM sync_outbox")).toEqual([{ id, state: "applied" }]);
+    return { incarnation: generation, changed: [{ id: pageId, sequence }], unavailable: [] };
+  });
+  f.personal.page.mockResolvedValueOnce({
+    id: pageId,
+    incarnation: generation,
+    sequence,
+    cursor: null,
+    threads: [{ ...thread(), comments: [{ ...comment("one"), body: "Offline edit", target }] }],
+  });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+  expect((await engine.readDiscussion(pageId)).threads[0]?.comments[0]?.body).toBe("Offline edit");
+  f.advance(900_000);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(f.personal.heads).toHaveBeenCalledTimes(1);
+  expect(f.personal.page).toHaveBeenCalledTimes(1);
+});
 
 it("recovers a locally authored thread and its folded edit after closing and reopening the replica", async () => {
   const f = await writeFixture();

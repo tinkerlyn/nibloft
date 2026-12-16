@@ -8,7 +8,13 @@ export type InkTarget = "pdf" | "sheet" | "board";
 export type FileInkItem = { id: string; color: AnnotationColor; anchor: InkAnchor };
 export type SurfaceInkItem = { id: string; payload: StrokePayload };
 export type InkItem = FileInkItem | SurfaceInkItem;
-export type InkEdit = { replace?: string; items: readonly InkItem[] };
+export type InkEdit = {
+  replace?: string;
+  items: readonly InkItem[];
+  /** Local File preconditions. Replacements name the original portable drawing, restores the old deleted ID. */
+  base?: FileInkItem;
+  restore?: string;
+};
 /**
  * `seen`: the last native commit the sender had received; the native view re-applies its later commits on top.
  * `seq`: increasing per runtime; the view skips an update it already applied. `settled` and `refused`: commits the

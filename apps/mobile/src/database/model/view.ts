@@ -8,11 +8,23 @@ import { recoveryLocked, targetId } from "../../sync/outbox";
 import { evaluateRows, readEvaluationContext, relationRef, type Evaluated, type EvaluationContext } from "./evaluate";
 import { changedFact, hasDateFilter, layoutInputs, ViewLayout, viewColumns, type Fact } from "./layout";
 import { overlayRow, rowCommands, rowCreates, sameCell, type RowOverlay } from "./overlay";
-import { frameBodies, frameKey, layoutSelectionKey, manualRowIds, pageSize, projectionState, readableProjection, rowLinks, type ProjectionState } from "./replica";
+import {
+  frameBodies,
+  frameKey,
+  layoutSelectionKey,
+  manualRowIds,
+  pageSize,
+  projectionState,
+  readableProjection,
+  rowLinks,
+  selectionFromKey,
+  type ProjectionState,
+} from "./replica";
 import { reciprocalEdits, type Reciprocal } from "./reciprocal";
 import { framesTable, unavailableSelectionKey } from "./purge";
-import { selectionKey } from "./selection";
-import type { CellMark, DatabaseSelection, ViewChange, ViewRow, ViewWindow } from "./types";
+import { compareDatabaseWatermark, selectionKey } from "./selection";
+import { readRowProperties } from "./rowProperties";
+import type { CellMark, DatabaseSchema, DatabaseSelection, ViewChange, ViewRow, ViewWindow } from "./types";
 
 // null allows the catalog fallback. undefined means the title must be concealed.
 export type RowTitle = string | null | undefined;
@@ -22,7 +34,7 @@ type RowLookup = { id: string; allowCold?: true };
 const notice = (): Notice => ({ rows: new Set(), related: new Set(), reset: false, overlays: false, viewList: false });
 type RowFact = Fact & { derived: Record<string, CellValue>; marks: Record<string, CellMark>; references: string[]; clock: boolean };
 export type ViewWork = { evaluatedRows: number; filterRows: number; windowRows: number };
-export type ViewOptions = { viewId?: string; folded?: ReadonlySet<string>; weekStartsOn?: 0 | 1; fallbackToFirst?: boolean };
+export type ViewOptions = { rowPageId?: string; viewId?: string; folded?: ReadonlySet<string>; weekStartsOn?: 0 | 1; fallbackToFirst?: boolean };
 
 const MAX_WINDOW = 250;
 const layoutSettings = [
@@ -76,8 +88,46 @@ type ViewState = {
   at: number;
 };
 
+function canEditCells(schema: DatabaseSchema) {
+  return schema.role === "full" || schema.role === "editor";
+}
+
+// Resolve both grants in one local snapshot. A database checkpoint can keep
+// its old sequence on a successful no-op poll, even after other databases
+// advance the global clock. Compare the row and its editable schema, ignoring
+// the predecessor (always null for a standalone row) and saved view filters.
+function* rowProjection(tx: ReadTransaction, key: string, individualKey: string | undefined, id: string) {
+  const source = yield* readableProjection(tx, key);
+  const individual = individualKey ? yield* readableProjection(tx, individualKey) : undefined;
+  if (!individual) return { projection: source };
+  if (!source) return { projection: individual, databaseHasRow: false, databaseCached: false };
+  const order = compareDatabaseWatermark(source.environment!.watermark, individual.environment!.watermark);
+  // Database snapshots omit templates, and row frames have no template flag.
+  // An omission can also mean deletion. As in retireMissingRows, require a
+  // fresh explicit row load before showing an omitted template offline again.
+  if (order > 0) return { projection: source };
+  const keys = ["schema", frameKey("row", id)];
+  const parentFrames = yield* frameBodies(tx, key, keys);
+  const parentRow = parentFrames.find((frame) => frame.type === "row");
+  if (!parentRow) return { projection: individual, databaseHasRow: false, databaseCached: true };
+  if ((!source.cursor || source.environment!.staleDependencies.length) && individual.cursor && !individual.environment!.staleDependencies.length) {
+    return { projection: individual, databaseHasRow: true, databaseCached: true };
+  }
+  const frames = yield* frameBodies(tx, individual.key, keys);
+  const row = frames.find((frame) => frame.type === "row");
+  const schema = frames.find((frame) => frame.type === "schema");
+  const parentSchema = parentFrames.find((frame) => frame.type === "schema");
+  // A direct full grant also permits cell edits. Keep the database's own
+  // role and locks when using its editor, never the stronger row grant.
+  const compatible = schema && parentSchema &&
+    (schema.role === parentSchema.role || (canEditCells(schema) && canEditCells(parentSchema)));
+  const current = compatible && (order === 0 || (sameCell(schema.properties, parentSchema.properties) && sameCell(row?.row, parentRow.row)));
+  return { projection: current ? source : individual, databaseHasRow: true, databaseCached: true };
+}
+
 export class DatabaseView {
   private readonly key: string;
+  private readonly individualKey?: string;
   private readonly queue = new Queue();
   private readonly listeners = new Set<(notice: ViewChange) => void>();
   private readonly unsubscribe: () => void;
@@ -87,6 +137,7 @@ export class DatabaseView {
   private pending = notice();
   private state?: ViewState;
   private closed = false;
+  private catalogPaused = false;
   private work: ViewWork = { evaluatedRows: 0, filterRows: 0, windowRows: 0 };
 
   constructor(
@@ -99,6 +150,9 @@ export class DatabaseView {
     private readonly supportsViewCommands: () => boolean,
   ) {
     this.key = selectionKey(selection);
+    if (options.rowPageId && !selection.rowId && !selection.owner) {
+      this.individualKey = selectionKey({ databaseId: selection.databaseId, rowId: options.rowPageId });
+    }
     this.folded = new Set(options.folded);
     this.options = { ...options };
     this.unsubscribe = replica.subscribe((commit) => this.committed(commit));
@@ -160,6 +214,10 @@ export class DatabaseView {
     );
   }
 
+  private matchesSelection(key: string | undefined, encode: (key: string) => string) {
+    return key === encode(this.key) || (this.individualKey !== undefined && key === encode(this.individualKey));
+  }
+
   private committed({ changes }: Commit): void {
     let touched = false;
     let layout = false;
@@ -168,14 +226,29 @@ export class DatabaseView {
     const eventRows = new Set<string>();
     const pending = this.pending;
     const state = this.state;
+    const { rowPageId } = this.options;
     for (const { table, key } of changes) {
-      if (table === "sync_recovery" || (table === "database_selections" && key === unavailableSelectionKey(this.key))) {
+      if (
+        rowPageId &&
+        ((table === "database_row_properties" && (!key || key === this.selection.databaseId)) ||
+          (table === "sync_frames" && (!key || key === "page:" + rowPageId || key === "page:" + this.selection.databaseId)))
+      ) {
+        touched = true;
+        eventRows.add(rowPageId);
+      }
+      if (table === "sync_catalog" && (key === "reset" || this.catalogPaused)) {
+        this.catalogPaused = key === "reset";
+        unavailable ||= this.catalogPaused;
+        pending.reset = touched = true;
+      } else if (table === "sync_recovery" || (table === "database_selections" && this.matchesSelection(key, unavailableSelectionKey))) {
         unavailable = true;
         pending.reset = touched = true;
-      } else if (table === "database_selections" && key === layoutSelectionKey(this.key)) {
+      } else if (table === "database_selections" && this.matchesSelection(key, layoutSelectionKey)) {
         pending.reset = touched = true;
-      } else if (table === "database_selections" && (!key || key === this.key)) {
+      } else if (table === "database_selections" && (!key || key === this.key || key === this.individualKey)) {
         touched = true;
+        // A sibling-only delta can still establish which copy of this row is current.
+        if (rowPageId) eventRows.add(rowPageId);
       } else if (table === framesTable) {
         if (!key) {
           unavailable = true;
@@ -183,6 +256,10 @@ export class DatabaseView {
           continue;
         }
         const [scope, keys, structural, fields] = JSON.parse(key) as [string, string[], boolean?, Record<string, string[]>?];
+        if (rowPageId && scope === this.individualKey) {
+          touched = true;
+          eventRows.add(rowPageId);
+        }
         if (scope === this.key) {
           touched = true;
           layout ||= !!structural;
@@ -342,16 +419,18 @@ export class DatabaseView {
 
   private readRowTitle(id: string): Promise<RowTitle> {
     if (!this.canRead() || this.replica.restoredFromBackup) return Promise.resolve(undefined);
-    const { key, selection, account } = this;
+    const { key, individualKey, selection, account } = this;
     return this.replica.readSnapshot(function* (tx) {
-      const projection = yield* readableProjection(tx, key);
+      const { projection } = yield* rowProjection(tx, key, individualKey, id);
       if (!projection) {
         const registered = yield* projectionState(tx, key);
+        const individual = individualKey ? yield* projectionState(tx, individualKey) : undefined;
+        if (individual?.environment || individual?.fence) return;
         const catalog = yield* readCatalogState(tx);
         if (registered?.environment || registered?.fence || !catalog || catalog.reset || (yield* recoveryLocked(tx))) return;
         return null;
       }
-      const frames = yield* frameBodies(tx, key, ["schema", frameKey("row", id)]);
+      const frames = yield* frameBodies(tx, projection.key, ["schema", frameKey("row", id)]);
       const schema = frames.find((frame) => frame.type === "schema");
       if (!schema) return;
       const row = frames.find((frame) => frame.type === "row");
@@ -373,7 +452,11 @@ export class DatabaseView {
       try {
         return await this.replica.readSnapshot(
           function* (this: DatabaseView, tx: ReadTransaction) {
-            return result(yield* this.readWindow(tx, pending, offset, limit, group, row));
+            const window = yield* this.readWindow(tx, pending, offset, limit, group, row);
+            if (row && row.id === this.options.rowPageId && window?.rows.length) {
+              window.rowProperties = yield* readRowProperties(tx, window.info.schema, row.id);
+            }
+            return result(window);
           }.bind(this),
         );
       } catch (error) {
@@ -389,7 +472,11 @@ export class DatabaseView {
   }
 
   private *readWindow(tx: ReadTransaction, changes: Notice, offset: number, limit: number, group?: string, lookup?: RowLookup): Task<ViewWindow | undefined> {
-    const projection = yield* readableProjection(tx, this.key);
+    const page =
+      lookup?.allowCold && lookup.id === this.options.rowPageId && this.individualKey
+        ? yield* rowProjection(tx, this.key, this.individualKey, lookup.id)
+        : undefined;
+    const projection = page ? page.projection : yield* readableProjection(tx, this.key);
     if (!projection || this.closed || !this.canRead()) {
       this.state = undefined;
       return;
@@ -398,7 +485,17 @@ export class DatabaseView {
     const at = this.clock();
     if (!Number.isFinite(at)) throw new RangeError("Invalid database clock.");
     let state = this.state;
-    if (!state && lookup?.allowCold) return yield* this.readSingle(tx, projection, lookup.id, at);
+    if (lookup?.allowCold && (page || !state)) {
+      const window = yield* this.readSingle(tx, projection, lookup.id, at);
+      if (window && page) {
+        window.rowOrigin = {
+          individual: projection.key === this.individualKey,
+          databaseCached: page.databaseCached ?? true,
+          databaseHasRow: page.databaseHasRow ?? !!window.rows.length,
+        };
+      }
+      return window;
+    }
     const rowId = lookup?.id;
     const contextChanged =
       state &&
@@ -582,7 +679,7 @@ export class DatabaseView {
       const current = active.facts.get(id)!;
       return { row: { ...frame.row, values: { ...frame.row.values, ...current.derived } }, marks: current.marks, depth, childCount, context: ancestor };
     });
-    const editable = context.schema.role === "full" || context.schema.role === "editor";
+    const editable = canEditCells(context.schema);
     const locks = this.supportsViewCommands() ? yield* viewLocks(tx, this.selection) : undefined;
     const related: Record<string, RelatedRow> = Object.create(null);
     const people: Record<string, string> = Object.create(null);
@@ -626,17 +723,18 @@ export class DatabaseView {
     };
   }
   private *readSingle(tx: ReadTransaction, projection: ProjectionState, id: string, at: number): Task<ViewWindow | undefined> {
-    if (this.selection.rowId && this.selection.rowId !== id) return;
-    const context = yield* readEvaluationContext(tx, this.key, false);
+    const selection = projection.key === this.key ? this.selection : selectionFromKey(projection.key);
+    if (selection.rowId && selection.rowId !== id) return;
+    const context = yield* readEvaluationContext(tx, projection.key, false);
     if (!context) return;
-    const overlays = new Map((yield* rowCommands(tx, this.selection.databaseId, projection, [id])).map((overlay) => [overlay.target, overlay]));
+    const overlays = new Map((yield* rowCommands(tx, selection.databaseId, projection, [id])).map((overlay) => [overlay.target, overlay]));
     const reciprocal = yield* reciprocalEdits(tx, projection, context.schema.properties, this.account);
-    const result = yield* evaluateRows(tx, projection, this.selection, context, [id], overlays, reciprocal, at, this.account);
+    const result = yield* evaluateRows(tx, projection, selection, context, [id], overlays, reciprocal, at, this.account);
     const found = result.rows[0];
     this.work.evaluatedRows = result.rows.length;
     this.work.windowRows = result.rows.length;
     this.single = found && { id, clock: found.clock, references: new Set(found.references) };
-    const editable = context.schema.role === "full" || context.schema.role === "editor";
+    const editable = canEditCells(context.schema);
     return {
       info: {
         schema: context.schema,
@@ -645,7 +743,7 @@ export class DatabaseView {
         ordering: "local",
         evaluatedAt: at,
         serverEvaluatedAt: projection.environment!.evaluatedAt,
-        canCreate: editable && !this.selection.rowId,
+        canCreate: editable && !selection.rowId,
         canEditCells: editable,
         canReorder: false,
         count: result.rows.length,

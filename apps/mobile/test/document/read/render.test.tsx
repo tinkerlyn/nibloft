@@ -1,4 +1,5 @@
 import { isValidElement, type ReactNode } from "react";
+import { Linking } from "react-native";
 import { expect, it, vi } from "vitest";
 import { tIn } from "../../../src/reuse/i18n";
 import { DocumentBlock } from "../../../src/document/read/blocks";
@@ -6,17 +7,30 @@ import { readBlocks, type ReadBlock } from "../../../src/document/read/model";
 import { ReaderContext, type Reader } from "../../../src/document/read/Prose";
 import { everyBlockJson, ids } from "./fixture";
 
-const { contexts, setters } = vi.hoisted(() => ({ contexts: new Map<unknown, unknown>(), setters: [] as unknown[] }));
+const { pane, contexts, setters } = vi.hoisted(() => ({ pane: { width: 700 }, contexts: new Map<unknown, unknown>(), setters: [] as ReturnType<typeof vi.fn>[] }));
+// Preserve the state and abort ref of one external banner across explicit redraws.
+const banner = vi.hoisted(() => ({ state: "idle" as unknown, ref: { current: null }, cleanup: () => {} }));
 vi.mock("react", async (original) => {
   const react = await original<typeof import("react")>();
   return {
     ...react,
-    // Layout widths start at 0 until measured; the test draws as if the pane were 700 points wide.
+    useRef: () => banner.ref,
+    useLayoutEffect: (setup: () => () => void) => {
+      banner.cleanup = setup();
+    },
+    // Layout widths start at 0 until measured; supply the width of the containing pane.
     useState: (initial: unknown) => {
       const value = typeof initial === "function" ? (initial as () => unknown)() : initial;
+      if (initial === "idle")
+        return [
+          banner.state,
+          (next: unknown) => {
+            banner.state = next;
+          },
+        ];
       const setter = vi.fn();
       setters.push(setter);
-      return [value === 0 ? 700 : value, setter];
+      return [value === 0 ? pane.width : value, setter];
     },
     useContext: (context: { _currentValue?: unknown }) => (contexts.has(context) ? contexts.get(context) : context._currentValue),
   };
@@ -157,6 +171,20 @@ it("draws a downloaded image from its file", () => {
   expect((frame.props.style as object[])[1]).toMatchObject({ width: 480 });
 });
 
+it.each([320, 597, 834, 1366])("sizes an unbounded document image to its %i pt pane", (width) => {
+  const blocks = readBlocks(everyBlockJson())
+    .filter((block) => block.kind === "image")
+    .map((image) => ({ ...image, width: null }));
+  pane.width = width;
+  try {
+    const { tree } = render(blocks, { images: new Map([[ids.attachment, "/data/assets/lake.png"]]) });
+    const frame = all(tree, (host) => host.props.accessibilityRole === "image")[0]!;
+    expect((frame.props.style as object[])[1]).toMatchObject({ width });
+  } finally {
+    pane.width = 700;
+  }
+});
+
 it("draws colours from the tokens in light and dark", () => {
   const blocks = readBlocks({
     type: "doc",
@@ -197,6 +225,12 @@ it("opens a child database from a body containing only its card and follows cata
     const [card] = all(tree, (host) => host.type === "Pressable");
     expect(text(tree)).toContain(title);
     expect(card?.props.accessibilityLabel).toBe(`Database, ${title}`);
+    const style = (card!.props.style as (state: { pressed: boolean }) => unknown[])({ pressed: false });
+    const frame = Object.assign({}, ...style.flat());
+    expect(frame.paddingHorizontal).toBeGreaterThan(0);
+    expect(frame.width).toBeUndefined();
+    expect(frame.maxWidth).toBeUndefined();
+    expect(frame.marginHorizontal).toBeUndefined();
     (card!.props.onPress as () => void)();
     expect(reader.openPage).toHaveBeenCalledExactlyOnceWith(ids.database);
   }
@@ -206,4 +240,97 @@ it.each(["futureBlock", "constructor"])("keeps unknown block %s visible with a w
   const { tree } = render(readBlocks({ type: "doc", content: [{ type }] }));
   expect(text(tree)).toContain(tIn("en", "documentReader.unknownBlock"));
   expect(all(tree, (host) => host.type === "BrowserHandoff")).toHaveLength(1);
+});
+
+it("keeps link cards tappable with an offline banner, a missing upload, no image or a private external preview", () => {
+  const cards = [
+    { href: "https://a.example/course", title: "Course", description: "Week one", image: "/api/attachments/photo" },
+    { href: "/page/" + ids.page, title: "Notes", image: "/file/missing" },
+    { href: "https://b.example", image: "https://tracker.example/file/photo", icon: "https://tracker.example/favicon.ico" },
+    { href: "https://c.example", image: "https://cdn.example/preview.png" },
+    { href: "https://d.example", image: null },
+  ];
+  const blocks = readBlocks({ type: "doc", content: [{ type: "linkCards", attrs: { cards } }] }, "https://notes.example");
+  const { tree, reader } = render(blocks, {
+    images: new Map([
+      ["photo", "/cache/account/photo"],
+      ["missing", null],
+    ]),
+  });
+  const links = all(tree, (host) => host.props.accessibilityRole === "link");
+  expect(links).toHaveLength(cards.length);
+  expect(links[0]?.props.accessibilityLabel).toBe("Course, Week one, a.example");
+  expect(links[2]?.props.accessibilityLabel).toBe("b.example");
+  const images = all(tree, (host) => host.type === "Image");
+  expect(images).toHaveLength(1);
+  expect(images[0]?.props.source).toEqual({ uri: "file:///cache/account/photo" });
+  expect(images[0]?.props).toMatchObject({ accessible: false, resizeMode: "cover", style: { aspectRatio: 1.91 } });
+  const markFailed = setters.at(-1)!;
+  (images[0]!.props.onError as () => void)();
+  expect(markFailed).toHaveBeenCalledWith(true);
+  (links[0]!.props.onPress as () => void)();
+  expect(Linking.openURL).toHaveBeenCalledWith(cards[0]!.href);
+  (links[1]!.props.onPress as () => void)();
+  expect(reader.openPage).toHaveBeenCalledWith(ids.page);
+  const uncached = render(blocks);
+  expect(all(uncached.tree, (host) => host.type === "Image")).toEqual([]);
+  expect(text(uncached.tree)).toEqual(text(tree));
+});
+
+it("offers the actual image host as an independent action and leaves the original link usable on success or failure", async () => {
+  const image = "https://cdn.example/banner.jpg?token=hidden";
+  const cards = [
+    { href: "https://article.example/intro", title: "Intro", description: "Start here", image },
+    { href: "https://upload.example", image: "/file/photo" },
+    { href: "https://missing.example", image: "http://insecure.example/banner" },
+  ];
+  const blocks = readBlocks({ type: "doc", content: [{ type: "linkCards", attrs: { cards } }] }, "https://notes.example");
+  banner.state = "idle";
+  const uri = "data:image/jpeg;base64,/9j/2Q==";
+  const load = vi.fn().mockResolvedValueOnce({ uri, width: 1200, height: 600 }).mockRejectedValueOnce(new Error("not available"));
+  const draw = () => render(blocks, { previews: { scope: "current", load } }).tree;
+  const action = () => all(draw(), (node) => node.props.accessibilityRole === "button")[0]!;
+  const link = () => all(draw(), (node) => node.props.accessibilityRole === "link")[0]!;
+  expect(all(render(blocks).tree, (node) => node.props.accessibilityRole === "button")).toHaveLength(0);
+  expect(all(draw(), (node) => node.props.accessibilityRole === "button")).toHaveLength(1);
+  expect(action().props.accessibilityLabel).toBe("Load image, cdn.example");
+  expect(text([action()])).toContain("cdn.example");
+  expect(text(draw())).not.toContain("hidden");
+  expect(all(link().children, (node) => node.props.accessibilityRole === "button")).toHaveLength(0);
+  expect(all(draw(), (node) => node.type === "Image")).toEqual([]);
+  expect(load).not.toHaveBeenCalled();
+  vi.mocked(Linking.openURL).mockClear();
+  await (action().props.onPress as () => Promise<void>)();
+  expect(Linking.openURL).not.toHaveBeenCalled();
+  expect(load).toHaveBeenCalledExactlyOnceWith({ host: "cdn.example", url: image }, expect.any(AbortSignal), "link");
+  const [bannerImage] = all(link().children, (node) => node.type === "Image");
+  expect(bannerImage?.props.source).toEqual({ uri });
+  (bannerImage!.props.onError as () => void)();
+  expect(action().props.accessibilityLabel).toBe("Retry image, cdn.example");
+  await (action().props.onPress as () => Promise<void>)();
+  expect(all(draw(), (node) => node.type === "Image")).toEqual([]);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(link().props.accessibilityLabel).toBe("Intro, Start here, article.example");
+  (link().props.onPress as () => void)();
+  expect(Linking.openURL).toHaveBeenCalledExactlyOnceWith(cards[0]!.href);
+});
+
+it.each(["cancel", "unmount"])("discards a late image after %s", async (reason) => {
+  const cards = [{ href: "https://article.example", image: "https://cdn.example/banner.jpg" }];
+  const blocks = readBlocks({ type: "doc", content: [{ type: "linkCards", attrs: { cards } }] }, "https://notes.example");
+  banner.state = "idle";
+  banner.ref.current = null;
+  const pending = Promise.withResolvers<{ uri: string; width: number; height: number }>();
+  const load = vi.fn((_card, _signal: AbortSignal) => pending.promise);
+  const action = () => all(render(blocks, { previews: { scope: "page", load } }).tree, (node) => node.props.accessibilityRole === "button")[0]!;
+  const task = (action().props.onPress as () => Promise<void>)();
+  expect(action().props.accessibilityLabel).toBe("Cancel, cdn.example");
+  if (reason === "cancel") await (action().props.onPress as () => Promise<void>)();
+  else banner.cleanup();
+  expect(load.mock.calls[0]![1].aborted).toBe(true);
+  pending.resolve({ uri: "late", width: 1200, height: 600 });
+  await task;
+  expect(banner.state).toBe(reason === "cancel" ? "idle" : "loading");
+  banner.ref.current = null;
+  banner.state = "idle";
 });

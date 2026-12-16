@@ -177,7 +177,7 @@ it("uses the applied ID from a projection to recover a lost reply and unblock th
   expect(await f.engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
   const creation = f.posts[0].commands[0];
   await f.model.changeView(f.selection, { kind: "update", id: newView, patch: { name: "Renamed" } });
-  expect(await f.model.refresh(f.selection)).toBe("current");
+  await f.model.refreshFollowed();
   expect(f.polls.at(-1)).toMatchObject({ ids: [creation.id], result: { settledCommands: [creation.id] } });
   expect(await f.replica.read(
     "SELECT wire_id, target_id, scope_id, row_revisions FROM sync_command_proofs WHERE id = ?",

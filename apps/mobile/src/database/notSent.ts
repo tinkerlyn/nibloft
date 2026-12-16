@@ -84,7 +84,9 @@ export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fall
             ? t(command.type === "row.setCells" ? "mobileDatabase.cellDependencyFailed" : "mobileView.dependencyFailed")
             : reason === "edit_base_requires_review"
               ? t("mobileSidebar.reviewEditBase")
-              : t(command.type === "row.create" ? "mobileDatabase.createFailed" : "mobileSidebar.editFailed"),
+              : reason === "exact_cell_bases_unavailable"
+                ? t("mobileDatabase.retryAfterUpdate")
+                : t(command.type === "row.create" ? "mobileDatabase.createFailed" : "mobileSidebar.editFailed"),
   };
 }
 

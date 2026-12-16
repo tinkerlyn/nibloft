@@ -41,7 +41,7 @@ A field in `base` takes the revision string from the last observed value or `{ c
 | `page.rename` | `id`, `title` | `title` |
 | `page.move` | `id`, `parentId`, optional `workspaceId`, optional sibling `index` | `location` |
 | `row.create` | `id`, `databaseId`, optional `title`, `pageType`, initial `values`, `links` and `after` | `{}` |
-| `row.setCells` | `id`, `databaseId`, nonempty `values` by column ID | One `p:<columnId>` for each supplied value |
+| `row.setCells` | `id`, `databaseId`, nonempty `values` by column ID, optional `exactBases: true` | One `p:<columnId>` for each supplied value |
 | `inbox.capture` | New `id` and the browser capture fields `text`, `title`, `url`, `now` | `{}` |
 
 | Sidebar command | Payload | Base | Browser route |
@@ -60,6 +60,7 @@ A field in `base` takes the revision string from the last observed value or `{ c
 | `page.setIcon` | `id`, `icon` (including `null`) | `icon` | `setIcon` |
 | `page.setCover` | `id`, at least one of `cover` and `coverPosition`, optional `coverCredit` with `cover` | `cover` | `setCover` |
 | `row.duplicate` | Source `id`, `databaseId`, new UUID `copyId` | `{}` | `duplicateRow` |
+| `gallery.create` | New root `id`, `workspaceId`, `templateId`, `locale`, `anchorDate`, `blueprintVersion` | `{}` | `galleryCreate` and matching `galleryBlueprintVersion` |
 
 Buttons, signed-in forms and automation controls use the same batch endpoint. See the [actions contract](../parity/actions/README.md) for definitions, payloads and queueing.
 
@@ -79,6 +80,35 @@ Trash and restore require full page access. Trash refuses the caller's Home. Res
 - Row duplication requires editor access on the live database and read access to the source row. It works in a locked database and can copy a locked row. The same browser copy service handles Document, File, Notebook and Whiteboard bodies, nested pages and file contents. The copy gets a new unique number and keeps its sub-item parent, while its source keeps its own sub-items. Relations and backlinks follow the browser's grant checks. The command carries no field base and copies the current saved source. It uses `copyId` as the final row ID and returns that ID with empty `fields`. Use the database projection or delta for the authorized cells. It acknowledges the sender's pending UUID through `settledCommands` on the final page. A fresh command with an occupied copy ID receives `validation`.
 
 All four commands use the ordinary device-lineage receipt window and reject changed input for an existing UUID with `id_reused`. A metadata edit or a row copy replay checks access while the target exists. A replay of an applied permanent delete returns the same content-free acknowledgment. If the copied row was permanently deleted, a replay still acknowledges the original copy with empty `fields`.
+
+## Create a built-in starter on iPad
+
+1. Keep browsing local. Enable creation for a member or administrator when `operations.commands.galleryCreate === true` and `galleryBlueprintVersion` in the same object matches the bundled `GALLERY_BLUEPRINT_VERSION`. Offer only shared spaces where the user is an owner or editor. Missing support leaves browsing available. Never call the browser gallery routes.
+2. Opt the journal and its persisted-command parser into `MobileGalleryCommand` and `mobileGalleryCommandSchema` alongside the existing page actions. Save the selected card ID, preview locale, device-local calendar date and bundled version at queue time. Allocate a lowercase UUIDv7 for the command and a separate lowercase UUID for the new root. Use the existing device outbox, generation and delivery rules. The iPad sends this command in its own batch. An exact cell retry keeps its original proof and waits for compatible discovery independently of gallery support.
+
+```json
+{
+  "id": "019b06c9-bc00-7c00-8000-012345678901",
+  "type": "gallery.create",
+  "base": {},
+  "dependsOn": [],
+  "payload": {
+    "id": "3f773720-954c-41d7-b58b-d5b644d307ed",
+    "workspaceId": "95c79863-5137-4898-9d40-2464d9e33b26",
+    "templateId": "builtin:meeting",
+    "locale": "it",
+    "anchorDate": "2024-03-01",
+    "blueprintVersion": 1
+  }
+}
+```
+
+3. Retry uncertain delivery with the original envelope, including its original date, destination and version. The server checks the version on first application. A mismatch returns `definition_edited`. Keep the intent for review and require a fresh selection before creating from a different blueprint. Bump the shared version when changing built-ins and regenerate the bundled previews together.
+4. Only an `applied` receipt for this command and root confirms creation. The target has empty `fields`. Reconcile via the authorized catalog and let the user open or download content explicitly. No tree or bodies travel with the receipt. An identical retry in the same lineage and generation acknowledges the original only while the member or administrator can still read the live page outside the account space.
+5. On `no_permission`, refresh access without substituting a space. An occupied or retired root gets `validation` even if the same author owns it. After expiry, lost lineage, generation reset or an ID collision, reconcile before offering another creation. Never infer success from a matching page ID.
+
+6. Bind the native confirmation to the signed account, device session, generation, preview locale and selected writable shared space. Invalidate stale selections on account or access changes and reject duplicate confirmations. Recheck discovery, membership and that exact space before dispatch. A downgrade leaves browsing available and preserves the request for review. Never move a request between accounts, rebind it to another session or generation, substitute a destination, or silently mint new command or root IDs, including on clock corrections.
+7. Display pending intent separately from the page tree. Do not invent a root, children or editable content, use a WebView, or fall back to another creation endpoint. A wrong receipt ID, a different root, or a root outside the selected space cannot enable Open. Open navigates to a passive reader. Neither confirmation nor Open selects content for download. Load and explicit pins select content, including an existing pin on the destination space. This flow creates new roots from built-ins only. It cannot apply to existing pages or use custom templates.
 
 ## Quick capture
 
@@ -131,11 +161,21 @@ Desktop's field and cell merge accepts a strictly newer clock. Commands use that
 
 A rename or move requires the exact current title or location revision, whether signed directly or supplied by an earlier command. A fast clock cannot override an intervening edit. An exact retry returns the original receipt. The move tuple is treated as one field. Independent cells merge. If any cell in an edit loses, the whole edit conflicts and its losing cells are returned.
 
-For `row.setCells`, a `{ commandId }` base must resolve to the current field revision. A stale dependency conflicts on that field regardless of the UUID timestamp. A prerequisite applied earlier in the same batch can supply a current revision. A replay returns the original terminal receipt. Direct signed bases keep the timestamp comparison described above. Discovery advertises this behavior as `operations.commands.exactCellDependencies`.
+For `row.setCells`, a `{ commandId }` base must resolve to the current field revision. A stale dependency conflicts on that field regardless of the UUID timestamp. A prerequisite applied earlier in the same batch can supply a current revision. A replay returns the original terminal receipt. Discovery advertises this behavior as `operations.commands.exactCellDependencies`.
 
-For a two-way relation, a later command in the same SQLite transaction can update a previously edited cell through its reciprocal property. The server follows that revision change only when the earlier command just wrote the cell, each backlink started at the tracked revision, and the final draft preserves the additions and removals. The final revision must still match exactly. A stored receipt or a transaction boundary cannot carry this history forward.
+On first delivery, a two-way relation edit requires the exact revision even when an older client omitted `exactBases`. The server identifies reciprocal properties from the live schema after checking for a saved receipt. A lost reply can therefore replay its original receipt without changing a newer browser value. Other directly signed cells use the timestamp comparison by default.
 
-The iPad can send a fresh chain together, including on an older server, when its cell dependencies will run in one transaction. After an uncertain prerequisite attempt, it recovers the receipt first and compares its signed field revision with the live one. If they match, the iPad sends the command reference on a server that advertises the exact check. The server check covers writes that land between the revision read and the POST. An older server receives the matching signed revision directly and applies its usual timestamp comparison. A changed revision holds the edit for review. An older server also requires review if a compacted receipt has no saved revision to check. The iPad replays an uncertain dependent's original signed command, or its original command-reference envelope when the server enforces exact checks or the original dependency chain was sent in one transaction.
+When discovery advertises `operations.commands.exactCellBases`, a `row.setCells` command can set `payload.exactBases` to true to require an exact comparison for every supplied cell. The iPad requests this check for signed bases left after skipping matching cells, for edits that depend on a skipped cell’s signed revision, and for direct signed edits to a two-way relation. A concurrent change then conflicts even if the device clock is ahead.
+
+For a two-way relation, a write through the reciprocal property can advance a previously edited cell. The server keeps one private `relation:` record per directly edited cell in the device session and generation. It starts at the direct command's signed revision and expires with that command. Each reciprocal write must start at the tracked revision and produce the expected link change. Its update commits with the write, including when a request commits a prefix for file preparation. Replaying a receipt leaves the record alone.
+
+When the first edit is on the reciprocal property, there may be no direct receipt. Within one transaction the server can follow an exact signed base through those reciprocal writes. It checks the revision before and after each change and requires the direct draft to preserve every tracked addition and removal. A direct write ends this chain. These signed observations expire at the end of the transaction.
+
+The iPad reserves space for the chain within the 50-command limit. If a prefix has already committed, the iPad can send the original command reference for a two-way cell even when the live revision has advanced. The server accepts the advanced revision only for that direct command, when the draft preserves every tracked addition and removal and the live revision still matches exactly. A server with exact dependencies but no history for this chain will hold the stale edit for review.
+
+The iPad records which fields took a revision hint from a refreshed projection when the edit was queued. Only those hints can give way to a fresh revision when the row identity and cell value still match. A direct receipt remains binding even if later writes restore the same value or the projection refreshes after enqueue.
+
+The iPad can send a fresh chain together, including on an older server, when its cell dependencies will run in one transaction. After an uncertain prerequisite attempt, it recovers the receipt first and compares its signed field revision with the live one. If they match, the iPad sends the command reference on a server that advertises the exact check. The server check covers writes that land between the revision read and the POST. For ordinary nonreciprocal edits, a server without exact dependencies can receive the matching signed revision directly and apply its usual timestamp comparison. For a potentially reciprocal cell on a server without `exactCellBases`, the iPad uses an exact command dependency where a matching receipt is available and the server advertises `exactCellDependencies`. Otherwise it holds the signed edit for review, even on first delivery. A changed revision holds the edit for review. An older server also requires review if a compacted receipt has no saved revision to check. For an uncertain signed relation retry from an older app, the iPad requires the server to advertise `exactCellBases` before replaying the immutable request. The iPad can replay a command-reference envelope when the server enforces exact checks or the original dependency chain was sent in one transaction.
 
 The clock in a signed cell revision records edit order and can be ahead of the row's wall-clock `updatedAt`. When the iPad has a signed observation, it compares the revision itself. When it only has a database frame, it compares the row's creation and the observed cell value before binding a signed base.
 
@@ -145,7 +185,7 @@ Trash and restore require the exact signed `lifecycle` revision. For callers who
 
 An immediate SQLite write transaction checks device credentials, generation, grants, lifecycle and locks. The writes, journal entries, effect intents and terminal receipts commit together. Most commands are keyed by user ID, device session lineage, restore generation and command UUID. Quick capture uses the account key above. A SHA-256 hash of canonical JSON covers the original command, including its type, payload, bases and dependencies. JSON member order is immaterial. A changed command under a known UUID receives `id_reused`.
 
-After a transport failure or HTTP 503, retry the same commands unchanged. Stored terminal outcomes are returned with their original values, even if the resource has since changed. If a created page or row was permanently deleted, its applied creation, copy or capture receipt keeps the original acknowledgment with empty `fields`. A command that has not applied yet checks the caller's current access. A blocked receipt binds the payload and is reevaluated on retry. A successful dependency receipt must belong to the same lineage and generation, or the same account and generation for quick capture.
+After a transport failure or HTTP 503, retry the same commands unchanged. Stored terminal outcomes are returned with their original values, even if the resource has since changed. For `page.create`, `row.create`, duplication and capture, permanent deletion leaves an acknowledgment with empty `fields`. Gallery creation requires a visible live page on replay. A command that has not applied yet checks the caller's current access. A blocked receipt binds the payload and is reevaluated on retry. A successful dependency receipt must belong to the same lineage and generation, or the same account and generation for quick capture.
 
 Page and row duplication, restore and capture into a default row template prepare file I/O outside SQLite. If a batch reaches one of those commands, it commits any work already applied in that batch, prepares the files, then resumes from the committed receipts. The staged command still commits its writes, effects and receipt together after checking credentials, generation and grants again. A copy whose transaction fails discards its staged files. A missing original or an integrity mismatch is a validation refusal. A storage outage returns a server error before the command gets a receipt. Retry the original batch to apply the remaining work.
 

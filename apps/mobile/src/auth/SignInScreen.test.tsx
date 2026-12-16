@@ -6,7 +6,6 @@ import { AuthButton, SignInScreen } from "./SignInScreen";
 import type { AuthorizationFlow, AuthState } from "./authorization";
 
 vi.mock("./logo", () => ({ nibloftLogo: 1 }));
-vi.mock("../setup/BrowserSetup", () => ({ BrowserSetupAssistant: "BrowserSetupAssistant" }));
 vi.mock("../setup/SetupEntry", () => ({ SetupEntry: "SetupEntry" }));
 vi.mock("../connection", () => import("../connection/types"));
 vi.mock("react-native", () => ({

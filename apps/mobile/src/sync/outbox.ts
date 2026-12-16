@@ -1,3 +1,4 @@
+import { galleryDestination, galleryEnvelope } from "../gallery/creation";
 import { canRetryCoverPreparation, coverRetryDelay, readCoverDraft, readPreparedCover, type CoverPreparation } from "../page-actions/covers";
 import { canEditPageTitle } from "../reuse/sidebar";
 import { isSavedSearchCommand } from "../library/savedSearchCommands";
@@ -28,6 +29,8 @@ import {
   mobileDatabaseCommandSchema,
   mobileSidebarCommandSchema,
   mobilePageCommandSchema,
+  mobileGalleryCommandSchema,
+  GALLERY_BLUEPRINT_VERSION,
   type MobileCatalogEntry,
   type MobileCommandOutcome,
   type MobileCommandTarget,
@@ -67,10 +70,11 @@ type CommandProof = {
   generation: string;
   session: string;
   target_id: string;
+  // A partial row write has both observed bases and a disjoint server receipt.
   adopted_bases: string | null;
   row_revisions: string | null;
 };
-export type Dispatch = { entry: Entry; command: JournalCommand };
+export type Dispatch = { entry: Entry; command: JournalCommand; adoptedRowBases?: Record<string, string> };
 
 const pending = (entry: Entry) => entry.state === "queued" || entry.state === "sent";
 const change = { table: "sync_outbox" };
@@ -268,9 +272,11 @@ export function* enqueueIn(
         ? mobileSidebarCommandSchema.parse(candidate)
         : isPageActionCommand(candidate)
           ? mobilePageCommandSchema.parse(candidate)
-          : isViewCommand(candidate) || candidate.type === "property.create" || candidate.type === "property.update"
-            ? parseDatabaseEdit(candidate, context?.generation)
-            : mobileCommandSchema.parse(candidate);
+          : candidate.type === "gallery.create"
+            ? mobileGalleryCommandSchema.parse(candidate)
+            : isViewCommand(candidate) || candidate.type === "property.create" || candidate.type === "property.update"
+              ? parseDatabaseEdit(candidate, context?.generation)
+              : mobileCommandSchema.parse(candidate);
   if (
     isPersonalCommand(command) &&
     !isSavedSearchCommand(command) &&
@@ -280,6 +286,11 @@ export function* enqueueIn(
   }
   const serializedEffect = JSON.stringify({
     ...effect,
+    // A reviewed replacement starts at its newly confirmed live revision.
+    twinFields: supersedes ? undefined : effect.twinFields,
+    projectedTwinFields: supersedes ? undefined : effect.projectedTwinFields,
+    skippedBaseFields: supersedes ? undefined : effect.skippedBaseFields,
+    adoptedRowBases: undefined,
     propertyBase: undefined,
     view: effect.view?.created && { created: effect.view.created },
     rowBase: effect.rowBase && { createdAt: effect.rowBase.createdAt },
@@ -305,6 +316,22 @@ export function* enqueueIn(
     throw new Error("The edit base belongs to a different sync session.");
   }
   if (batchBytes(incarnation, [command]) > maxPayload) throw new RangeError("The command exceeds the server's request limit.");
+  if (command.type === "gallery.create") {
+    if (
+      !context ||
+      catalog.reset ||
+      supersedes ||
+      bases.length ||
+      dependencyIds.length ||
+      command.id === command.payload.id ||
+      command.payload.blueprintVersion !== GALLERY_BLUEPRINT_VERSION ||
+      serializedEffect !== "{}"
+    )
+      throw new ConnectionError("cancelled");
+    const [existing] = yield* tx.all("SELECT 1 FROM sync_outbox WHERE json_extract(command, '$.type') = 'gallery.create' LIMIT 1");
+    const [space] = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = ?", ["space:" + command.payload.workspaceId]);
+    if (existing || !space || !galleryDestination(JSON.parse(space.frame))) throw new ConnectionError("cancelled");
+  }
   const placement = isViewCommand(command) ? viewScopeKey(command.payload) : null;
   for (const id of dependencyIds) {
     // A view edit may wait behind a still-outstanding edit from the previous sign-in
@@ -338,10 +365,105 @@ export function* enqueueIn(
 
 export function* discardNotSent(tx: WriteTransaction, id: string): Task<boolean> {
   const [entry] = yield* tx.all<{ command: string; reason: string }>("SELECT command, reason FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
-  if (!entry) return false;
+  if (!entry || JSON.parse(entry.command).type === "gallery.create") return false;
   if (entry.reason === "timer_log_generation_changed") yield* releaseTimerRun(tx, id);
   const result = yield* tx.run(outboxChange(JSON.parse(entry.command) as JournalCommand), "DELETE FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
   return result.changes > 0;
+}
+
+/** Run in the transaction that resolves the reviewed draft, even when it already matches the server. */
+export function* supersedeHeldCells(tx: WriteTransaction, reviewed: Entry): Task<void> {
+  if (reviewed.command.type !== "row.setCells") return;
+  const { databaseId, id, values } = reviewed.command.payload;
+  const held = decodeOutbox(
+    yield* tx.all<EntryRow>(
+      `SELECT * FROM sync_outbox WHERE state = 'not_sent' AND json_extract(command, '$.type') = 'row.setCells'
+       AND json_extract(command, '$.payload.databaseId') = ? AND json_extract(command, '$.payload.id') = ?`,
+      [databaseId, id],
+    ),
+  );
+  // Another confirmation can narrow a multi-cell draft while revisions are in flight.
+  const current = held.find((entry) => entry.id === reviewed.id);
+  if (!current || JSON.stringify(current.command) !== JSON.stringify(reviewed.command)) throw new Error("The edit is no longer available for review.");
+  const sequence = reviewed.effect.rowEditSequence ?? reviewed.sequence;
+  for (const entry of held) {
+    const { command, effect } = entry;
+    if (command.type !== "row.setCells" || (effect.rowEditSequence ?? entry.sequence) >= sequence) continue;
+    const keys = Object.keys(command.payload.values);
+    const overlap = keys.filter((key) => Object.hasOwn(values, key));
+    if (!overlap.length) continue;
+    if (overlap.length === keys.length) {
+      yield* discardNotSent(tx, entry.id);
+      continue;
+    }
+
+    // Keep the original wire envelope and receipt intact. Only the remaining draft can be resubmitted.
+    const change = outboxChange(command);
+    const fields = effect.fields && { ...effect.fields };
+    const removed = new Set<string>();
+    const droppedLinks = new Set<string>();
+    for (const key of overlap) {
+      const field = "p:" + key;
+      const value = command.payload.values[key];
+      if (Array.isArray(value)) for (const link of value) if (typeof link === "string") droppedLinks.add(link);
+      const reference = command.base[field];
+      if (reference && typeof reference !== "string") removed.add(reference.commandId);
+      delete command.payload.values[key];
+      delete command.base[field];
+      delete entry.base_values[field];
+      delete entry.review_values[field];
+      delete fields?.[field];
+      delete effect.twinProperties?.[field];
+    }
+    const retained = (field: string) => Object.hasOwn(command.payload.values, field.slice(2));
+    effect.twinFields = effect.twinFields?.filter(retained);
+    effect.projectedTwinFields = effect.projectedTwinFields?.filter(retained);
+    effect.skippedBaseFields = effect.skippedBaseFields?.filter(retained);
+    // A create can supply several links, or also be the base of another
+    // cell. Compaction may have left only its proof, or neither record.
+    if (droppedLinks.size && (command.dependsOn.length || effect.relatedRowCreates?.length)) {
+      const remaining = Object.values(command.payload.values).filter(Array.isArray);
+      const dependencies = JSON.stringify([...command.dependsOn, ...(effect.relatedRowCreates ?? [])]);
+      const targets = yield* tx.all<{ id: string; row: string }>(
+        `SELECT id, command->>'$.payload.id' AS row FROM sync_outbox
+           WHERE id IN (SELECT value FROM json_each(?)) AND command->>'$.type' = 'row.create'
+         UNION SELECT id, target_id AS row FROM sync_command_proofs WHERE id IN (SELECT value FROM json_each(?))`,
+        [dependencies, dependencies],
+      );
+      for (const [id, row] of Object.entries(effect.relatedRowTargets ?? {})) targets.push({ id, row });
+      for (const { id, row } of targets) {
+        if (remaining.some((links) => links.includes(row))) removed.delete(id);
+        else if (droppedLinks.has(row)) removed.add(id);
+      }
+      if (effect.relatedRowCreates) {
+        // Old drafts may have outlived both the create and its proof. A row.create
+        // target must be a UUID. Keep ambiguous arrays until we can prove the link is gone.
+        if (!remaining.some((links) => links.some((link) => typeof link === "string" && link.length === 36))) {
+          for (const id of effect.relatedRowCreates) removed.add(id);
+        }
+        effect.relatedRowCreates = effect.relatedRowCreates.filter((id) => !removed.has(id));
+        if (!effect.relatedRowCreates.length) {
+          delete effect.relatedRowCreates;
+          delete effect.relatedRowCreated;
+        }
+      }
+      if (effect.relatedRowTargets) {
+        for (const id of removed) delete effect.relatedRowTargets[id];
+        if (!Object.keys(effect.relatedRowTargets).length) delete effect.relatedRowTargets;
+      }
+    }
+    for (const reference of Object.values(command.base)) if (typeof reference !== "string") removed.delete(reference.commandId);
+    command.dependsOn = command.dependsOn.filter((dependency) => !removed.has(dependency));
+    // A narrowed draft must never resume an old envelope containing superseded cells.
+    yield* tx.run(change, `UPDATE sync_outbox SET command = ?, effect = ?, base_values = ?, review_values = ?,
+      reason = CASE WHEN reason = 'exact_cell_bases_unavailable' THEN 'edit_base_requires_review' ELSE reason END WHERE id = ?`, [
+      JSON.stringify(command),
+      JSON.stringify({ ...effect, fields }),
+      JSON.stringify(entry.base_values),
+      JSON.stringify(entry.review_values),
+      entry.id,
+    ]);
+  }
 }
 
 export type CancelPermanentDelete = "cancelled" | "sent" | "unavailable";
@@ -524,6 +646,77 @@ function sameContext(proof: CommandContext, context: CommandContext) {
   return proof.session === context.session && proof.generation === context.generation;
 }
 
+export function needsExactCellDependencies({ wire_command: wire, effect }: Entry) {
+  return wire && effect.atomicRowWire !== wire.id && Object.values(wire.base).some((base) => typeof base !== "string");
+}
+
+function fieldRevisions(fields: MobileCommandTarget["fields"]) {
+  return Object.fromEntries(Object.entries(fields).map(([field, value]) => [field, value.revision]));
+}
+
+function storedRevision(revisions: string | null, field: string) {
+  return revisions ? (JSON.parse(revisions) as Record<string, string>)[field] : undefined;
+}
+
+// Older drafts cannot distinguish relations from other cells. Keep the
+// whole draft and protect every signed field in that case.
+function mayBeTwin({ twinProperties, twinFields }: LocalEffect, field: string) {
+  return twinProperties === undefined || !!twinProperties[field] || !!twinFields?.includes(field);
+}
+
+// An older draft has no property types. Links are arrays of row IDs, and
+// clearing one can be a null write. A recorded scalar rules out a link clear.
+function possibleRelation(entry: Entry, field: string, value: unknown) {
+  if (!mayBeTwin(entry.effect, field)) return false;
+  const before = entry.base_values[field];
+  const links = (items: unknown) => Array.isArray(items) && items.every((item) => typeof item === "string");
+  return links(value) || (value === null && (before == null || links(before)));
+}
+
+// An earlier twin can invalidate the observed match. A later one matters
+// only if a subsequent edit needs this receipt across the backlink change.
+function backlinkConstraint(entries: Entry[], rejected: ReadonlyMap<string, string>, current: Entry, target: RevisionObservation["target"], field: string) {
+  const twin = current.effect.twinProperties?.[field];
+  const value = target.fields[field]?.value;
+  if (!twin && (!mayBeTwin(current.effect, field) || (value !== null && !Array.isArray(value)))) return;
+  let laterTwin = false;
+  for (const entry of entries) {
+    if (!pending(entry) || rejected.has(entry.id) || entry.id === current.id) continue;
+    // An earlier attempt may already have omitted this property.
+    const command = entry.wire_command ?? entry.command;
+    if (command.type !== "row.setCells" && command.type !== "row.create") continue;
+    const reference = command.base[field];
+    if (laterTwin && typeof reference === "object" && reference.commandId === current.id) return "receipt";
+    const { databaseId, id, values } = command.payload;
+    if (!values || (twin && databaseId !== twin.databaseId)) continue;
+    const linked = Array.isArray(value) && value.includes(id);
+    // A pre-upgrade draft can lack the property pair. Use the other end's
+    // metadata if present, otherwise conservatively check possible link arrays.
+    const changesLink = (links: unknown) => (links === null || Array.isArray(links)) && linked !== (Array.isArray(links) && links.includes(target.id));
+    if (twin) {
+      if (!changesLink(values[twin.propertyId])) continue;
+    } else {
+      const pairs = entry.effect.twinProperties;
+      if (!Object.entries(values).some(([key, links]) => (!pairs || pairs["p:" + key]?.propertyId === field.slice(2)) && changesLink(links))) continue;
+    }
+    if (entry.sequence < current.sequence) return "earlier";
+    laterTwin = true;
+  }
+}
+
+export function hasEarlierBacklink(entries: Entry[], current: Entry, target: RevisionObservation["target"], rejected: ReadonlyMap<string, string> = new Map()) {
+  if (current.command.type !== "row.setCells") return false;
+  return Object.keys(current.command.payload.values).some((key) => backlinkConstraint(entries, rejected, current, target, "p:" + key) === "earlier");
+}
+
+function* saveAdoptedRowBases(tx: WriteTransaction, id: string, bases?: Record<string, string>): Task<void> {
+  if (bases) {
+    yield* tx.run(change, "UPDATE sync_outbox SET effect = json_set(effect, '$.adoptedRowBases', json(?)) WHERE id = ?", [JSON.stringify(bases), id]);
+  } else {
+    yield* tx.run(change, "UPDATE sync_outbox SET effect = json_remove(effect, '$.adoptedRowBases') WHERE id = ?", [id]);
+  }
+}
+
 /** Preserve the authored command. A changed wire dependency requires a new wire ID. */
 function resolveCommand(
   entry: Entry,
@@ -532,28 +725,53 @@ function resolveCommand(
   proofs: Map<string, CommandProof>,
   newId: () => string,
   now: number,
+  exactCellBases: boolean,
+  adoptedRowBases?: Dispatch["adoptedRowBases"],
 ) {
   const { command } = entry;
-  const adopted = new Map<string, Record<string, string>>();
   const ids = new Map<string, string>();
   for (const id of command.dependsOn) {
     const proof = proofs.get(id);
-    if (proof?.adopted_bases) adopted.set(id, JSON.parse(proof.adopted_bases));
-    else ids.set(id, selected.get(id)?.command.id ?? proof?.wire_id ?? id);
+    // A partial write still has a server receipt and must succeed before its children.
+    if (!proof?.adopted_bases || proof.row_revisions) ids.set(id, selected.get(id)?.command.id ?? proof?.wire_id ?? id);
   }
   const base: JournalCommand["base"] = {};
   for (const [field, value] of Object.entries(command.base)) {
     if (typeof value === "string") {
       const bound = sameContext(entry, context) ? entry.wire_command?.base[field] : undefined;
       base[field] = typeof bound === "string" ? bound : value;
-    } else if (adopted.has(value.commandId)) {
-      const proof = proofs.get(value.commandId)!;
-      const revision = adopted.get(value.commandId)?.[field];
-      if (!revision || proof.target_id !== targetId(command)) return undefined;
-      base[field] = revision;
-    } else base[field] = { commandId: ids.get(value.commandId)! };
+    } else {
+      const { commandId } = value;
+      const proof = proofs.get(commandId);
+      const prior = selected.get(commandId);
+      const revision = proof ? storedRevision(proof.adopted_bases, field) : prior?.adoptedRowBases?.[field];
+      if (revision) {
+        const target = proof?.target_id ?? (prior && targetId(prior.command));
+        if (target !== targetId(command)) return undefined;
+        base[field] = revision;
+      } else {
+        const wireId = ids.get(commandId);
+        if (!wireId) return undefined;
+        base[field] = { commandId: wireId };
+      }
+    }
   }
   const resolved = { ...command, dependsOn: [...ids.values()], base };
+  if (resolved.type === "row.setCells") {
+    // Check final signed bases, including revisions reissued after sign-in
+    // and dependencies satisfied by a skipped cell instead of a receipt.
+    const requireExact = Object.entries(base).some(([field, ref]) => {
+      if (typeof ref !== "string") return false;
+      if (adoptedRowBases || typeof command.base[field] === "object" || entry.effect.skippedBaseFields?.includes(field)) return true;
+      // Even on first delivery in the original session, a browser edit
+      // can land after preflight and lose to a fast iPad's timestamp.
+      return exactCellBases || !sameContext(entry, context)
+        ? mayBeTwin(entry.effect, field)
+        : possibleRelation(entry, field, resolved.payload.values[field.slice(2)]);
+    });
+    if (requireExact && !exactCellBases) return undefined;
+    if (requireExact) resolved.payload = { ...resolved.payload, exactBases: true };
+  }
   const equivalent = (candidate: JournalCommand) =>
     JSON.stringify([resolved.dependsOn, resolved.base]) === JSON.stringify([candidate.dependsOn, candidate.base]);
   if (
@@ -564,17 +782,74 @@ function resolveCommand(
     return command.type === "timer.log" ? (entry.wire_command ?? command) : withCommandId(resolved, newId());
   }
   if (entry.wire_command && sameContext(entry, context)) {
-    if (equivalent(entry.wire_command)) return entry.wire_command;
+    const protectedWire = entry.wire_command.type === "row.setCells" && entry.wire_command.payload.exactBases;
+    if (equivalent(entry.wire_command) && (resolved.type !== "row.setCells" || !resolved.payload.exactBases || protectedWire)) return entry.wire_command;
     // The server binds a blocked command to its old bytes. Rebuild only once
     // we know that attempt was blocked and therefore made no edit.
     if (entry.receipt?.outcome !== "blocked") return undefined;
     return withCommandId(resolved, newId());
   }
-  return equivalent(command) ? command : withCommandId(resolved, newId());
+  return equivalent(command) ? resolved : withCommandId(resolved, newId());
 }
 
 function withCommandId(command: JournalCommand, id: string): JournalCommand {
   return isTimerCommand(command) ? parseTimerCommand({ ...command, id }) : { ...command, id };
+}
+
+// Reserve the intervening commands too. A write through the reciprocal
+// property has a different row ID and no explicit dependency on this cell.
+function twinSpans(entries: Entry[]) {
+  const spans = new Map<string, number>();
+  if (!entries.some((entry) => entry.effect.twinFields && pending(entry))) return spans;
+  const queue = entries.filter(pending);
+  const positions = new Map(queue.map(({ id }, index) => [id, index]));
+  for (let i = queue.length - 1; i >= 0; i--) {
+    const entry = queue[i]!;
+    for (const field of entry.effect.twinFields ?? []) {
+      const ref = entry.command.base[field];
+      if (typeof ref !== "object") continue;
+      const id = ref.commandId;
+      const start = positions.get(id);
+      if (start !== undefined) spans.set(id, Math.max(spans.get(id) ?? 0, i - start + (spans.get(entry.id) ?? 1)));
+    }
+  }
+  return spans;
+}
+
+// A pre-upgrade app may have saved a signed receipt without marking
+// its property pair. An exact dependency can still protect that edit.
+function receiptCandidates(entry: Entry, exactCellBases: boolean) {
+  const { command, effect } = entry;
+  if (exactCellBases || entry.wire_command || effect.twinProperties || command.type !== "row.setCells") return effect.twinFields;
+  return Object.entries(command.payload.values).flatMap(([key, value]) => (possibleRelation(entry, "p:" + key, value) ? ["p:" + key] : []));
+}
+
+// Projection refresh can compact the visible receipt. Index only the cells
+// we need, and require the exact signed revision on the same row and field.
+function twinProofs(entries: Entry[], proofs: Map<string, CommandProof>, exactCellBases: boolean) {
+  type FieldReceipts = Map<string, Map<string, string>>;
+  const cells = new Map<string, FieldReceipts>();
+  for (const entry of entries) {
+    const { command } = entry;
+    if (command.type !== "row.setCells" || !pending(entry)) continue;
+    const candidates = receiptCandidates(entry, exactCellBases);
+    if (!candidates?.length) continue;
+    const row = command.payload.id;
+    const fields: FieldReceipts = cells.get(row) ?? new Map();
+    for (const field of candidates) fields.set(field, new Map());
+    cells.set(row, fields);
+  }
+  if (!cells.size) return cells;
+  for (const proof of proofs.values()) {
+    const fields = cells.get(proof.target_id);
+    if (!fields || !proof.row_revisions) continue;
+    const revisions: Record<string, string> = JSON.parse(proof.row_revisions);
+    for (const [field, ids] of fields) {
+      const revision = revisions[field];
+      if (revision) ids.set(revision, proof.id);
+    }
+  }
+  return cells;
 }
 
 export async function planBatch(
@@ -627,7 +902,7 @@ export async function planBatch(
       generation: context.generation,
       session: context.session,
       target_id: target.id,
-      adopted_bases: JSON.stringify(Object.fromEntries(Object.entries(target.fields).map(([field, value]) => [field, value.revision]))),
+      adopted_bases: JSON.stringify(fieldRevisions(target.fields)),
       row_revisions: null,
     });
   }
@@ -637,7 +912,12 @@ export async function planBatch(
   let coverToPrepare: CoverPreparation | undefined;
   const newId = () => uuid7(services.randomBytes(16), now);
   const exactCellDependencies = services.transport?.supportsExactCellDependencies?.() === true;
+  const exactCellBases = services.transport?.supportsExactCellBases?.() === true;
   const atomicRowWires = new Set<string>();
+  const waitingForReplay = new Set<string>();
+  const spans = twinSpans(entries);
+  const twinReceipts = twinProofs(entries, proofs, exactCellBases);
+  let preparesFiles = false;
 
   for (const entry of entries) {
     const { command, id } = entry;
@@ -664,7 +944,8 @@ export async function planBatch(
       entry.reason !== "dependency_failed" &&
       ((!entry.wire_command && !entry.receipt && !!logPrerequisite && entry.generation === context.generation && entry.reason !== "timer_log_expired") ||
         (entry.generation !== context.generation && entry.reason !== "timer_log_generation_changed" && entry.reason !== "delivery_unconfirmed_after_reset"));
-    if (!pending(entry) && !retryUnavailable && !checkHeldLog) continue;
+    const retryExact = command.type === "row.setCells" && entry.state === "not_sent" && entry.reason === "exact_cell_bases_unavailable";
+    if (!pending(entry) && !retryExact && !retryUnavailable && !checkHeldLog) continue;
     // Copies and removals affect the whole subtree. A later cover only depends on its own page.
     if (entry.state === "queued" && !entry.wire_command) {
       if (command.type === "page.setCover" && earlierCovers.has(command.payload.id)) continue;
@@ -692,10 +973,29 @@ export async function planBatch(
       }
     }
     if (deferred.has(id)) continue;
+    const span = spans.get(id);
+    if (span && batch.length && (preparesFiles || (span <= limit && batch.length + span > limit))) break;
     // A later tap waits while its earlier wire envelope is still in flight.
     if (command.type === "task.check" && supported && (entry.effect.task?.after || !sameContext(entry, context) || !readyTasks?.has(id))) continue;
     const commentWrite = isCommentWrite(command);
     const lineageChanged = !sameContext(entry, context);
+    if (command.type === "gallery.create") {
+      // Isolate this POST from legacy batches and bypass every ID replacement,
+      // dependency repair and already_created adoption path.
+      const wire = galleryEnvelope(entry);
+      if (!wire) rejected.set(id, "invalid_gallery_command");
+      else if (lineageChanged) rejected.set(id, "delivery_unconfirmed_after_reset");
+      else if (expired) rejected.set(id, "expired");
+      else if (wire.payload.blueprintVersion !== GALLERY_BLUEPRINT_VERSION) rejected.set(id, "definition_edited");
+      else if (!services.transport?.supportsGallery?.() || !services.transport.checkGalleryAccess) rejected.set(id, "gallery_unavailable");
+      else if (!galleryDestination(frames.get("space:" + wire.payload.workspaceId))) rejected.set(id, "no_permission");
+      else {
+        if (batch.length) break;
+        batch.push({ entry, command: wire });
+        break;
+      }
+      continue;
+    }
     const rebindComment =
       lineageChanged &&
       entry.generation === context.generation &&
@@ -724,16 +1024,48 @@ export async function planBatch(
     const rowEdit = command.type === "row.setCells";
     const cellDependencies = rowEdit ? Object.values(command.base).flatMap((base) => (typeof base === "string" ? [] : [base.commandId])) : [];
     const previousWire = entry.wire_command;
-    const replayRow =
-      rowEdit &&
-      (exactCellDependencies ||
-        (previousWire && (entry.effect.atomicRowWire === previousWire.id || Object.values(previousWire.base).every((base) => typeof base === "string"))));
+    const projectedTwinFields = previousWire ? undefined : entry.effect.projectedTwinFields;
+    const replayRow = rowEdit && (exactCellDependencies || (previousWire && !needsExactCellDependencies(entry)));
+    // Let dependent drafts wait for the receipt instead of failing them
+    // permanently during a temporary server downgrade.
+    if (rowEdit && command.dependsOn.some((dependency) => waitingForReplay.has(dependency))) {
+      waitingForReplay.add(id);
+      continue;
+    }
+    if (retryExact) waitingForReplay.add(id);
+    if (retryExact && lineageChanged) {
+      rejected.set(id, "edit_base_requires_review");
+      continue;
+    }
+    // Check the envelope before preflight or rebinding. Partial writes and
+    // skipped-cell revisions can require exactBases even for scalars.
+    if (previousWire?.type === "row.setCells" && previousWire.payload.exactBases && (!exactCellBases || !replayRow)) {
+      if (lineageChanged || entry.receipt) rejected.set(id, "edit_base_requires_review");
+      else if (!retryExact) {
+        waitingForReplay.add(id);
+        rejected.set(id, "exact_cell_bases_unavailable");
+      }
+      continue;
+    }
     const uncertain =
       (((sidebar || view || property || pageAction || replayRow) && !lineageChanged) || (savedSearch && entry.generation === context.generation)) &&
-      entry.state === "sent" &&
+      (entry.state === "sent" || retryExact) &&
       !entry.receipt
         ? entry.wire_command
         : null;
+    // A lost reply and a request that never arrived have the same local state.
+    // Never change a frozen envelope to add exactBases. A legacy server could
+    // apply its signed relation by timestamp before returning any receipt.
+    if (
+      uncertain?.type === "row.setCells" &&
+      !exactCellBases &&
+      Object.entries(uncertain.payload.values).some(([key, value]) =>
+        possibleRelation(entry, "p:" + key, value) && typeof uncertain.base["p:" + key] === "string",
+      )
+    ) {
+      rejected.set(id, "edit_base_requires_review");
+      continue;
+    }
     if (property && services.transport?.supportsPropertyCommands?.() !== true) {
       rejected.set(id, uncertain ? "delivery_unconfirmed_after_reset" : "edit_base_requires_review");
       continue;
@@ -826,9 +1158,28 @@ export async function planBatch(
     )
       continue;
     const legacyFreshChain = !exactCellDependencies && !uncertain && cellDependencies.some((dependency) => !proofs.has(dependency));
-    // Keep an unconfirmed legacy chain within one transaction. Other commands
-    // can commit a prefix of the request before preparing files.
-    if (legacyFreshChain && batch.some(({ command }) => MOBILE_COMMAND_FILE_PREPARATION.some((type) => type === command.type))) continue;
+    // File preparation can commit a prefix. Preserve the copy's position
+    // and recover the prerequisite before continuing a split chain.
+    if (preparesFiles && !uncertain && entry.effect.twinFields) break;
+    if (preparesFiles && legacyFreshChain) continue;
+    // A legacy signed base can win by timestamp. Check it after earlier
+    // reciprocal writes settle when its direct prerequisite already synced.
+    const twins = rowEdit ? twinReceipts.get(command.payload.id) : undefined;
+    if (
+      !uncertain &&
+      batch.length &&
+      entry.effect.twinFields?.some((field) => {
+        const ref = command.base[field];
+        if (typeof ref === "object") {
+          const proof = proofs.get(ref.commandId);
+          return !selected.has(ref.commandId) && !(exactCellDependencies && proof && storedRevision(proof.row_revisions, field));
+        }
+        // Reissued signed bases can follow verified backlinks within this transaction.
+        if (ref) return !(lineageChanged && exactCellBases) && (!exactCellDependencies || !twins?.get(field)?.has(ref));
+        return !exactCellDependencies && !!twins?.get(field)?.size;
+      })
+    )
+      break;
     if (!uncertain && command.type === "page.trash" && (await replica.readSnapshot((tx) => hasUnsentTrashDocument(tx, command.payload.id)))) {
       rejected.set(id, "trash_unsent_document");
       continue;
@@ -957,7 +1308,8 @@ export async function planBatch(
       const values = fieldValues(target);
       if (target) observed.set(id, values);
       const newSession = entry.generation === context.generation && entry.session !== context.session;
-      if (newSession && target && matchesIntent(compareEdit(command, entry.base_values, values), [...frames.values()])) {
+      const earlierBacklink = newSession && target && hasEarlierBacklink(entries, entry, target, rejected);
+      if (newSession && target && !earlierBacklink && matchesIntent(compareEdit(command, entry.base_values, values), [...frames.values()])) {
         adopt(id, target);
         continue;
       }
@@ -968,12 +1320,22 @@ export async function planBatch(
         !fields.every((field) => {
           const before = previous.base[field];
           const live = target.fields[field];
-          if (typeof before !== "string" || !live) return false;
+          if (!live) return false;
+          // A first, projected edit may need to follow a pending inverse write.
+          // Bind only on the original row and value, then let the server verify
+          // the entire edit against that revision and the intervening backlink.
+          if (!before && earlierBacklink && exactCellBases && knownUnapplied && !entry.wire_command) {
+            return Number(live.revision.split(".")[1]) === entry.effect.rowBase?.createdAt &&
+              Object.hasOwn(entry.base_values, field) && equalValue(entry.base_values[field], live.value);
+          }
+          if (typeof before !== "string") return false;
           // The signed body includes the field clock, target birth stamp and value hash.
           // Match it exactly when the original delivery was uncertain.
           return (
             revisionBody(before) === revisionBody(live.revision) ||
             (knownUnapplied &&
+              !entry.effect.skippedBaseFields?.includes(field) &&
+              (!rowEdit || !mayBeTwin(entry.effect, field) || projectedTwinFields?.includes(field)) &&
               before.split(".")[1] === live.revision.split(".")[1] &&
               Object.hasOwn(entry.base_values, field) &&
               equalValue(entry.base_values[field], live.value))
@@ -995,12 +1357,23 @@ export async function planBatch(
         wire_command: null,
       };
     }
+    let adoptedRowBases = rowEdit && !lineageChanged && previousWire ? entry.effect.adoptedRowBases : undefined;
     if (!lineageChanged && !uncertain && rowEdit) {
       const rowBase = entry.effect.rowBase;
       const base = { ...command.base };
+      const rowDependencies = new Set(command.dependsOn);
       const intent = editedValues(command, entry.base_values);
-      const fields = Object.keys(intent).filter((field) => {
+      // An earlier write in this batch has no receipt yet, but cells it
+      // skipped already have signed bases. Check those like any other edit.
+      const observedBase = (field: string) => {
         const reference = base[field];
+        if (typeof reference !== "object") return reference;
+        const prior = selected.get(reference.commandId);
+        return prior?.adoptedRowBases && targetId(prior.command) === command.payload.id ? (prior.adoptedRowBases[field] ?? reference) : reference;
+      };
+      const fields = Object.keys(intent).filter((field) => {
+        if (adoptedRowBases?.[field]) return false;
+        const reference = observedBase(field);
         return reference === undefined ? !!rowBase : typeof reference === "string" || proofs.has(reference.commandId);
       });
       if (fields.length) {
@@ -1009,48 +1382,103 @@ export async function planBatch(
           rejected.set(id, "access_changed");
           continue;
         }
+        // Only a projection hint may be replaced on equal values. A direct
+        // receipt still guards against a later add and removal of the same link.
+        for (const field of projectedTwinFields ?? []) {
+          const value = target.fields[field];
+          if (
+            typeof base[field] === "string" &&
+            value &&
+            Number(value.revision.split(".")[1]) === rowBase?.createdAt &&
+            Object.hasOwn(entry.base_values, field) &&
+            equalValue(entry.base_values[field], value.value)
+          )
+            delete base[field];
+        }
         let missingLegacyProof = false;
-        let satisfied = fields.length === Object.keys(intent).length;
+        const canNarrow = exactCellBases && entry.effect.twinProperties !== undefined;
+        const matching: MobileCommandTarget["fields"] = {};
         const lost = fields.filter((field) => {
           const value = target.fields[field];
-          if (!value) {
-            satisfied = false;
-            return true;
-          }
-          const reference = base[field];
+          if (!value) return true;
+          const reference = observedBase(field);
           const birth = Number(value.revision.split(".")[1]);
-          satisfied &&= equalValue(intent[field], value.value);
+          let unchanged: boolean;
           if (!reference) {
             // A projection carries a value and row identity. The field clock
             // can be ahead of the server timestamp in the frame.
-            const observed = birth === rowBase!.createdAt && Object.hasOwn(entry.base_values, field);
-            satisfied &&= observed;
-            return !observed || !equalValue(entry.base_values[field], value.value);
-          }
-          let revision: string | undefined;
-          if (typeof reference === "string") revision = reference;
-          else {
-            const proof = proofs.get(reference.commandId)!;
-            const stored = proof.row_revisions ?? proof.adopted_bases;
-            // A migrated replica may have compacted the receipt before keeping its revisions.
-            // The server can still compare its stored receipt when sending the reference.
-            if (!stored) {
-              satisfied = false;
-              missingLegacyProof ||= !exactCellDependencies;
-              return false;
+            if (birth !== rowBase!.createdAt || !Object.hasOwn(entry.base_values, field)) return true;
+            unchanged = equalValue(entry.base_values[field], value.value);
+          } else {
+            let revision: string | undefined;
+            if (typeof reference === "string") revision = reference;
+            else {
+              const proof = proofs.get(reference.commandId)!;
+              // A migrated replica may have compacted the receipt before keeping its revisions.
+              // The server can still compare its stored receipt when sending the reference.
+              if (!proof.row_revisions && !proof.adopted_bases) {
+                missingLegacyProof ||= !exactCellDependencies;
+                return false;
+              }
+              revision = storedRevision(proof.row_revisions, field) ?? storedRevision(proof.adopted_bases, field);
+              if (proof.target_id !== target.id) return true;
             }
-            revision = (JSON.parse(stored) as Record<string, string>)[field];
+            if (birth !== Number(revision?.split(".")[1])) return true;
+            unchanged = revision === value.revision;
           }
-          satisfied &&= birth === Number(revision?.split(".")[1]);
-          return revision !== value.revision;
+          // Only a first attempt can change shape. A retry is bound to the
+          // original values and the observations saved with its wire command.
+          if (!previousWire && equalValue(intent[field], value.value)) {
+            const constraint = backlinkConstraint(entries, rejected, entry, target, field);
+            if (constraint === "earlier") return !unchanged;
+            // Older drafts and servers retain the whole-draft check. A
+            // changed base still conflicts unless every cell matches.
+            if (!canNarrow) {
+              if (!exactCellBases && unchanged && constraint === "receipt") return false;
+              matching[field] = value;
+              return !unchanged;
+            }
+            if (unchanged && (typeof reference === "object" || constraint === "receipt")) return false;
+            matching[field] = value;
+            return false;
+          }
+          return !unchanged;
         });
-        // A changed base can already contain our entire draft. Keep its signed
-        // revisions for dependents without repeating the write or its effects.
-        if (satisfied && lost.length) {
-          adopt(id, { ...target, fields: Object.fromEntries(fields.map((field) => [field, target.fields[field]!])) });
+        const matched = Object.keys(matching);
+        const matchingRelation = !exactCellBases && matched.some((field) => possibleRelation(entry, field, intent[field]));
+        if (matched.length === Object.keys(intent).length && (canNarrow || lost.length || matchingRelation)) {
+          if (dependencies.some((dependency) => !proofs.has(dependency))) continue;
+          adopt(id, { ...target, fields: matching });
           continue;
         }
-        if (lost.length) {
+        // A signed base can name its original receipt. For a projection,
+        // bind only after the row identity and original value matched above.
+        if (exactCellDependencies && twins) {
+          for (const field of receiptCandidates(entry, exactCellBases) ?? []) {
+            const ref = base[field];
+            if (typeof ref === "object" || adoptedRowBases?.[field] || (matching[field] && canNarrow)) continue;
+            const revision = ref ?? (!lost.includes(field) && target.fields[field]?.revision);
+            const prior = revision && twins.get(field)?.get(revision);
+            if (!prior) continue;
+            base[field] = { commandId: prior };
+            rowDependencies.add(prior);
+          }
+          if (rowDependencies.size > MOBILE_COMMAND_BATCH_MAX) {
+            rejected.set(id, "edit_base_requires_review");
+            continue;
+          }
+        }
+        // Only the server can prove which reciprocal writes advanced this
+        // revision. Keep the original reference for its exact comparison.
+        const checkTwins =
+          exactCellDependencies &&
+          lost.every((field) => {
+            const ref = base[field];
+            if (!target.fields[field] || typeof ref !== "object" || !entry.effect.twinFields?.includes(field)) return false;
+            const proof = proofs.get(ref.commandId);
+            return proof?.target_id === command.payload.id && !!storedRevision(proof.row_revisions, field);
+          });
+        if (lost.length && !checkTwins) {
           rowConflicts.set(id, {
             ...target,
             fields: Object.fromEntries(lost.flatMap((field) => (target.fields[field] ? [[field, target.fields[field]]] : []))),
@@ -1063,13 +1491,21 @@ export async function planBatch(
           rejected.set(id, "edit_base_requires_review");
           continue;
         }
+        if (canNarrow && matched.length) adoptedRowBases = fieldRevisions(matching);
         for (const field of fields) {
-          if (base[field] === undefined || (!exactCellDependencies && typeof base[field] === "object")) {
+          const reference = base[field];
+          const legacyReceipt = !exactCellDependencies && typeof reference === "object" && proofs.get(reference.commandId);
+          if (!reference || (legacyReceipt && !storedRevision(legacyReceipt.adopted_bases, field))) {
             base[field] = target.fields[field]!.revision;
           }
         }
       }
-      rebased = { ...entry, command: { ...command, base } };
+      const values = { ...command.payload.values };
+      for (const field of Object.keys(adoptedRowBases ?? {})) {
+        delete base[field];
+        delete values[field.slice(2)];
+      }
+      rebased = { ...entry, command: { ...command, payload: { ...command.payload, values }, base, dependsOn: [...rowDependencies] } };
     }
     if (view && !uncertain && Object.keys(editedValues(command, entry.base_values)).some((field) => !Object.hasOwn(rebased.command.base, field))) {
       rejected.set(id, "edit_base_requires_review");
@@ -1081,7 +1517,8 @@ export async function planBatch(
     }
 
     const savedSearchReplay = accountScopedSearch && lineageChanged ? (entry.wire_command ?? command) : undefined;
-    const resolved = uncertain ?? savedSearchReplay ?? recoverTimer ?? resolveCommand(rebased, context, selected, proofs, newId, now);
+    const resolved =
+      uncertain ?? savedSearchReplay ?? recoverTimer ?? resolveCommand(rebased, context, selected, proofs, newId, now, exactCellBases, adoptedRowBases);
     let wire = resolved && !savedSearchReplay && rebased !== entry && lineageChanged ? withCommandId(resolved, newId()) : resolved;
     if (wire?.type === "page.setCover" && entry.effect.coverDraft && !uncertain) {
       // Let the server settle a preceding cover before reserving another attachment.
@@ -1105,7 +1542,7 @@ export async function planBatch(
         continue;
       }
     }
-    if (!wire) {
+    if (!wire || (wire.type === "row.setCells" && wire.payload.exactBases && !exactCellBases)) {
       rejected.set(id, "edit_base_requires_review");
       continue;
     }
@@ -1117,8 +1554,9 @@ export async function planBatch(
     const orderSize = wire.type === "favorites.reorder" ? wire.payload.pageIds.length : wire.type === "spaces.reorder" ? wire.payload.workspaceIds.length : 0;
     if (reorderedIds + orderSize > MOBILE_COMMAND_REORDER_IDS_MAX) break;
     reorderedIds += orderSize;
-    const dispatch = { entry, command: wire };
+    const dispatch = { entry, command: wire, adoptedRowBases };
     batch.push(dispatch);
+    preparesFiles ||= MOBILE_COMMAND_FILE_PREPARATION.some((type) => type === wire.type);
     selected.set(id, dispatch);
     if (legacyFreshChain) atomicRowWires.add(id);
     if (creation(command)) creates.set(targetId(command), entry);
@@ -1134,7 +1572,14 @@ export async function planBatch(
     if (coverToPrepare) plannedIds.push(coverToPrepare.id);
     for (const id of plannedIds) {
       const entry = byId.get(id)!;
-      if (!isDiscussionCommand(entry.command) && !isPageActionCommand(entry.command) && entry.command.type !== "task.check" && entry.command.type !== "timer.log") continue;
+      if (
+        entry.reason !== "exact_cell_bases_unavailable" &&
+        !isDiscussionCommand(entry.command) &&
+        !isPageActionCommand(entry.command) &&
+        entry.command.type !== "task.check" &&
+        entry.command.type !== "timer.log"
+      )
+        continue;
       const [current] = yield* tx.all(
         `SELECT 1 FROM sync_outbox WHERE id = ? AND state = ? AND json(command) = json(?) AND json(effect) = json(?)
           AND json(base_values) = json(?)`,
@@ -1207,7 +1652,7 @@ export async function planBatch(
         );
       }
     }
-    for (const { entry, command } of batch) {
+    for (const { entry, command, adoptedRowBases } of batch) {
       const replaced = command.id !== (entry.wire_command?.id ?? entry.id);
       const result = yield* tx.run(
         change,
@@ -1216,15 +1661,19 @@ export async function planBatch(
           context.generation,
           context.session,
           JSON.stringify(command),
-          replaced || entry.reason === "inbox_unavailable" || entry.reason === deleteDispatchUnsent ? null : entry.reason,
+          replaced || entry.reason === "inbox_unavailable" || entry.reason === "exact_cell_bases_unavailable" || entry.reason === deleteDispatchUnsent ? null : entry.reason,
           replaced || !entry.receipt ? null : JSON.stringify(entry.receipt),
           JSON.stringify(boundBases.get(entry.id) ?? entry.base_values),
           entry.id,
           entry.state,
         ],
       );
-      if (!result.changes) cancelled.add(entry.id);
-      else if (atomicRowWires.has(entry.id)) {
+      if (!result.changes) {
+        cancelled.add(entry.id);
+        continue;
+      }
+      if (adoptedRowBases !== entry.effect.adoptedRowBases) yield* saveAdoptedRowBases(tx, entry.id, adoptedRowBases);
+      if (atomicRowWires.has(entry.id)) {
         yield* tx.run(change, "UPDATE sync_outbox SET effect = json_set(effect, '$.atomicRowWire', ?) WHERE id = ?", [command.id, entry.id]);
       }
     }
@@ -1256,6 +1705,18 @@ export async function acknowledge(
   now: number,
   newId?: () => string,
 ): Promise<void> {
+  const single = batch[0];
+  const result = response.outcomes[0];
+  if (
+    single?.command.type === "gallery.create" &&
+    (response.incarnation !== context.generation ||
+      response.outcomes.length !== 1 ||
+      result?.id !== single.command.id ||
+      (result.outcome === "applied" && (result.target.id !== single.command.payload.id || Object.keys(result.target.fields).length)))
+  ) {
+    await reportContentFailure(replica, single, "gallery_invalid_receipt", now);
+    return;
+  }
   if (
     response.incarnation !== context.generation ||
     response.outcomes.length !== batch.length ||
@@ -1270,8 +1731,12 @@ export async function acknowledge(
       const { id } = dispatch.entry;
       const adopted = adoptedCreate(dispatch, outcome);
       if (adopted) holds.set(outcome.id, "adopted");
+      // Only a fresh, matching refusal can release a future gallery UUID for
+      // explicit review. An earlier refusal may precede a lost applied reply.
+      const reviewClock = dispatch.command.type === "gallery.create" && commandTime(outcome.id) > now + MOBILE_COMMAND_FUTURE_MS;
       let hold =
-        (outcome.outcome === "refused" && outcome.reason === "clock_skew") || (outcome.outcome === "blocked" && outcome.reason === "dependency_missing")
+        (outcome.outcome === "refused" && outcome.reason === "clock_skew" && !reviewClock) ||
+        (outcome.outcome === "blocked" && outcome.reason === "dependency_missing")
           ? ("retry" as const)
           : undefined;
       if (outcome.outcome === "blocked" && outcome.reason === "dependency_failed") {
@@ -1358,7 +1823,7 @@ export async function acknowledge(
         yield* tx.run({ table: "page_cover_drafts", key: id }, "DELETE FROM page_cover_drafts WHERE command_id = ?", [id]);
       }
       const visible = (applied && !alreadySaved) || outcome.outcome === "conflicted";
-      yield* tx.run(outboxChange(dispatch.command), "UPDATE sync_outbox SET state = ?, reason = ?, receipt = ?, receipt_visible = ? WHERE id = ?", [
+      yield* tx.run(outboxChange(dispatch.entry.command), "UPDATE sync_outbox SET state = ?, reason = ?, receipt = ?, receipt_visible = ? WHERE id = ?", [
         applied && !alreadySaved ? "applied" : "not_sent",
         reason,
         JSON.stringify(outcome),
@@ -1396,8 +1861,11 @@ export async function acknowledge(
         const scope = dispatch.entry.effect.personal?.pageId ?? ("databaseId" in payload && typeof payload.databaseId === "string" ? payload.databaseId : null);
         const rowReceipt =
           (dispatch.command.type === "row.create" || dispatch.command.type === "row.setCells") && outcome.outcome === "applied"
-            ? JSON.stringify(Object.fromEntries(Object.entries(outcome.target.fields).map(([field, value]) => [field, value.revision])))
+            ? JSON.stringify(fieldRevisions(outcome.target.fields))
             : null;
+        // A recovered database create can supply its original field proofs on the server.
+        // Replacing references with current revisions would bypass intervening browser changes.
+        const adoptedBases = adopted && dispatch.command.type !== "view.create" ? fieldRevisions(adopted.fields) : dispatch.adoptedRowBases;
         yield* tx.run(
           { table: "sync_command_proofs" },
           "INSERT OR REPLACE INTO sync_command_proofs (id, wire_id, generation, session, target_id, scope_id, adopted_bases, expires_at, row_revisions) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1408,11 +1876,7 @@ export async function acknowledge(
             context.session,
             typeof commentId === "string" ? commentId : targetId(dispatch.command),
             scope,
-            // A recovered database create can supply its original field proofs on the server.
-            // Replacing references with current revisions would bypass intervening browser changes.
-            adopted && dispatch.command.type !== "view.create"
-              ? JSON.stringify(Object.fromEntries(Object.entries(adopted.fields).map(([field, value]) => [field, value.revision])))
-              : null,
+            adoptedBases ? JSON.stringify(adoptedBases) : null,
             commandTime(outcome.id) + MOBILE_COMMAND_RETENTION_MS,
             rowReceipt,
           ],
@@ -1432,7 +1896,7 @@ export async function reportContentFailure(replica: Replica, { entry }: Dispatch
 export async function restoreRejectedDispatch(replica: Replica, batch: Dispatch[], knownUnsent = false) {
   await replica.write(function* (tx) {
     for (const {
-      entry: { id, session, generation, state, wire_command, reason, receipt }, command,
+      entry: { id, session, generation, state, wire_command, reason, receipt, effect }, command, adoptedRowBases,
     } of batch) {
       // Even an unsent 401 leaves the confirmed delete reserved until sign-in can reconcile its original envelope.
       if (command.type === "page.deletePermanently") {
@@ -1448,6 +1912,7 @@ export async function restoreRejectedDispatch(replica: Replica, batch: Dispatch[
         receipt ? JSON.stringify(receipt) : null,
         id,
       ]);
+      if (adoptedRowBases !== effect.adoptedRowBases) yield* saveAdoptedRowBases(tx, id, effect.adoptedRowBases);
     }
   });
 }

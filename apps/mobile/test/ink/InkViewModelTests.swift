@@ -138,6 +138,19 @@ func ids(_ items: [InkItem]) -> [String] { items.map(\.id) }
     check(f.host.sent.count == 3, "confirmed commits are not sent again")
   } catch { check(false, "detach: \(error)") }
 
+  // An old canvas projection must not borrow a newer base from the view, even on detach.
+  do {
+    let a = pdf("a", 0.1), b = pdf("b", 0.2)
+    let f = Fixture(items: [a, b])
+    let edits = [InkEdit(replace: "a", items: [], base: a), InkEdit(replace: "b", items: [], base: pdf("b", 0.3))]
+    do {
+      try f.model.edit(InkCommit(endedAtMs: 0, kind: .erase, edits: edits))
+      check(false, "stale canvas erase should throw")
+    } catch { check(error.localizedDescription.contains("Ink changed"), "the stale erase is visible") }
+    f.model.detach {}
+    check(f.host.sent.isEmpty && f.model.items == [a, b] && !f.model.canUndo, "no part of the stale erase took effect")
+  }
+
   // An erase the page refuses is taken back by the refusal's snapshot: the view shows the strokes again and has
   // nothing to undo.
   do {

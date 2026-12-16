@@ -175,6 +175,8 @@ export function SettingsToggleRow({
         )}
       </View>
       <Switch
+        style={styles.switch}
+        hitSlop={8}
         accessibilityLabel={label}
         accessibilityHint={detail}
         accessibilityRole="switch"
@@ -203,6 +205,7 @@ const styles = StyleSheet.create({
   separator: { height: StyleSheet.hairlineWidth, marginLeft: space[4] },
   cell: { minHeight: hitTarget.min, justifyContent: "center", paddingHorizontal: space[4], paddingVertical: space[2], gap: space[2] },
   row: { minHeight: hitTarget.min, flexDirection: "row", alignItems: "center", gap: space[3], paddingHorizontal: space[4], paddingVertical: space[2] },
+  switch: { alignSelf: "center" },
   symbol: { width: 22, height: 22 },
   labels: { flex: 1, gap: space[0.5] },
   label: { fontSize: typography.sidebarRow.size, lineHeight: typography.sidebarRow.lineHeight },

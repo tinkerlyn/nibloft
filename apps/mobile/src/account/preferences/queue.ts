@@ -1,3 +1,4 @@
+import { moveShortcut, shortcutOrder, type ShortcutMove } from "../../sidebar/shortcuts";
 import { readerSettingsInput, type MobileCommandOutcome, type ReaderSettingsInput, type SidebarItem } from "../../reuse/account";
 import type { ReadTransaction, Replica, WriteTransaction } from "../../storage";
 import {
@@ -18,14 +19,15 @@ import {
   type Theme,
 } from "./model";
 
-type StateRow = { observed: string | null; theme: string; reader: string; notice: string | null; field_notices: string };
+type StoredObservation = ObservedPreferences & { sidebarReceipt?: { id: string; base?: string } };
+type StateRow = { observed: string | null; theme: string; shortcut_order: string; reader: string; notice: string | null; field_notices: string };
 type CommandRow = { id: string; sequence: number; field: Field; lineage: string; incarnation: string; command: string; parked_version: string | null };
-export type QueuedPreference = Omit<CommandRow, "command"> & { command: PreferenceCommand };
+export type QueuedPreference = Omit<CommandRow, "command"> & { command: PreferenceCommand; sidebarItem?: string };
 
 export interface PreferenceQueue {
-  observe(observed: ObservedPreferences): Promise<void>;
+  refresh(read: () => Promise<ObservedPreferences>): Promise<void>;
   readyBatch(): Promise<QueuedPreference[]>;
-  acknowledge(item: QueuedPreference, outcome: MobileCommandOutcome): Promise<void>;
+  acknowledge(item: QueuedPreference, outcome: MobileCommandOutcome, refreshed?: boolean): Promise<"refresh" | void>;
   park(item: QueuedPreference, version: string): Promise<void>;
   retryParked(version: string): Promise<void>;
 }
@@ -34,18 +36,61 @@ const stateTable = { table: "account_preferences" };
 const queueTable = { table: "preference_commands" };
 
 function* readState(tx: ReadTransaction) {
-  const [row] = yield* tx.all<StateRow>("SELECT observed, theme, reader, notice, field_notices FROM account_preferences WHERE singleton = 1");
+  const [row] = yield* tx.all<StateRow>("SELECT observed, theme, shortcut_order, reader, notice, field_notices FROM account_preferences WHERE singleton = 1");
   if (!row) throw new Error("Missing preference state");
-  const observed = row.observed ? (JSON.parse(row.observed) as ObservedPreferences) : undefined;
-  return { ...row, observed, notices: JSON.parse(row.field_notices) as FieldNotices };
+  const observed = row.observed ? (JSON.parse(row.observed) as StoredObservation) : undefined;
+  return { ...row, raw: row.observed, observed, notices: JSON.parse(row.field_notices) as FieldNotices };
 }
 
 function decode({ command, ...row }: CommandRow): QueuedPreference {
-  return { ...row, command: parsePreferenceCommand(JSON.parse(command)) };
+  // The tapped item belongs to the local queue, never to the signed command.
+  const { sidebarItem, ...wire } = JSON.parse(command) as PreferenceCommand & { sidebarItem?: unknown };
+  const tapped = row.field === "sidebarHidden" && typeof sidebarItem === "string";
+  return { ...row, command: parsePreferenceCommand(wire), ...(tapped && { sidebarItem }) };
 }
 
 function* readQueue(tx: ReadTransaction) {
   return (yield* tx.all<CommandRow>("SELECT * FROM preference_commands ORDER BY sequence")).map(decode);
+}
+
+// Until the first signed read, use the same account catalog as the shell.
+function* cachedSidebar(tx: ReadTransaction) {
+  const [row] = yield* tx.all<{ hidden: string; guest: number; inbox: string | null }>(
+    `SELECT frame -> 'hidden' AS hidden, frame ->> 'inboxPageId' AS inbox, NOT EXISTS (SELECT 1 FROM sync_frames WHERE key GLOB 'space:*') AS guest
+     FROM sync_frames WHERE key = 'sidebar' AND EXISTS (SELECT 1 FROM sync_catalog) AND NOT EXISTS (SELECT 1 FROM sync_recovery)`,
+  );
+  if (!row) return;
+  const hidden = readServerField("sidebarHidden", JSON.parse(row.hidden));
+  return { hidden: Array.isArray(hidden) ? hidden : [], guest: !!row.guest, inbox: !!row.inbox };
+}
+
+function changeSidebar(hidden: string[], item: string, show: boolean) {
+  return show ? hidden.filter((value) => value !== item) : hidden.includes(item) ? hidden : [...hidden, item];
+}
+
+// Project a tap over the latest observed list. Only rebase may change the
+// wire payload, never projection or a transport retry.
+function projectSidebar(hidden: string[], edit: QueuedPreference) {
+  const list = edit.command.payload.sidebarHidden!;
+  return edit.sidebarItem ? changeSidebar(hidden, edit.sidebarItem, !list.includes(edit.sidebarItem)) : list;
+}
+
+function encode(command: PreferenceCommand, sidebarItem?: string) {
+  return JSON.stringify(sidebarItem ? { ...command, sidebarItem } : command);
+}
+
+// A replay can return an old receipt after a browser edit. Only advance a
+// sidebar from its own base, including a base supplied by a prior receipt.
+function mergeReceipt(observed: StoredObservation, item: QueuedPreference, target: ObservedPreferences["target"]) {
+  const saved = observed.target.fields.sidebarHidden;
+  if (item.field === "sidebarHidden" && saved) {
+    const base = item.command.base.sidebarHidden;
+    const revision = typeof base === "string" ? base : base && base.commandId === observed.sidebarReceipt?.id ? saved.revision : undefined;
+    if (revision !== saved.revision && target.fields.sidebarHidden?.revision !== saved.revision) return false;
+    observed.sidebarReceipt = { id: item.id, base: revision };
+  }
+  observed.target = { ...target, fields: { ...observed.target.fields, [item.field]: target.fields[item.field]! } };
+  return true;
 }
 
 function* noticeFor(tx: WriteTransaction, field: Field, notice?: Notice) {
@@ -74,22 +119,47 @@ function* rebase(
   shouldRebase: (edit: QueuedPreference) => boolean = () => true,
 ) {
   const previous = new Map<Field, string>();
+  const signed = readServerField("sidebarHidden", observed?.target.fields.sidebarHidden?.value);
+  let hidden = Array.isArray(signed) ? signed : [];
   for (const edit of edits) {
+    if (edit.field === "sidebarHidden") hidden = projectSidebar(hidden, edit);
     if (!shouldRebase(edit)) {
       if (edit.incarnation && !edit.parked_version) previous.set(edit.field, edit.command.id);
       continue;
     }
     const field = observed?.target.fields[edit.field];
-    const command = newCommand(edit.incarnation ? nextId() : edit.command.id, edit.field, edit.command.payload, field?.revision, previous.get(edit.field));
+    const payload = edit.sidebarItem ? { ...edit.command.payload, sidebarHidden: hidden } : edit.command.payload;
+    const command = newCommand(edit.incarnation ? nextId() : edit.command.id, edit.field, payload, field?.revision, previous.get(edit.field));
     yield* tx.run(queueTable, "UPDATE preference_commands SET id = ?, lineage = ?, incarnation = ?, command = ? WHERE sequence = ?", [
       command.id,
       field ? observed!.lineage : "",
       field ? observed!.incarnation : "",
-      JSON.stringify(command),
+      encode(command, edit.sidebarItem),
       edit.sequence,
     ]);
     if (field) previous.set(edit.field, command.id);
   }
+}
+
+function* rebaseDependents(tx: WriteTransaction, item: QueuedPreference, observed: StoredObservation | undefined, nextId: () => string) {
+  const rows = yield* tx.all<CommandRow>("SELECT * FROM preference_commands WHERE field = ? AND sequence > ? ORDER BY sequence", [item.field, item.sequence]);
+  const later = rows.map(decode);
+  if (item.field === "sidebarHidden") {
+    // Older installs stored only lists. A single difference from the referenced
+    // predecessor still identifies the tap, even across an upgrade and restart.
+    let parent = item;
+    for (const edit of later) {
+      const base = edit.command.base.sidebarHidden;
+      if (!edit.sidebarItem && typeof base === "object" && base.commandId === parent.id) {
+        const before = parent.command.payload.sidebarHidden!;
+        const after = edit.command.payload.sidebarHidden!;
+        const changed = [...before.filter((id) => !after.includes(id)), ...after.filter((id) => !before.includes(id))];
+        if (changed.length === 1) edit.sidebarItem = changed[0];
+      }
+      parent = edit;
+    }
+  }
+  yield* rebase(tx, later, observed, nextId);
 }
 
 export class SqlitePreferences implements PreferenceQueue {
@@ -100,14 +170,26 @@ export class SqlitePreferences implements PreferenceQueue {
 
   subscribe = (listener: () => void) =>
     this.replica.subscribe(({ changes }) => {
-      if (changes.some(({ table }) => table === stateTable.table || table === queueTable.table)) listener();
+      if (
+        changes.some(
+          ({ table, key }) =>
+            table === stateTable.table ||
+            table === queueTable.table ||
+            table === "replica_metadata" ||
+            table === "sync_recovery" ||
+            (table === "sync_frames" && (!key || key === "sidebar" || key.startsWith("space:"))),
+        )
+      )
+        listener();
     });
 
   snapshot(): Promise<PreferenceSnapshot> {
+    const restored = this.replica.restoredFromBackup;
     return this.replica.readSnapshot(function* (tx) {
       const state = yield* readState(tx);
       const queue = yield* readQueue(tx);
-      const values = { ...defaults };
+      const catalog = restored ? undefined : yield* cachedSidebar(tx);
+      const values = { ...defaults, sidebarHidden: catalog?.hidden ?? defaults.sidebarHidden };
       const unknown: PreferenceSnapshot["unknown"] = [];
       for (const field of fields) {
         const observed = state.observed?.target.fields[field];
@@ -116,11 +198,17 @@ export class SqlitePreferences implements PreferenceQueue {
         if (value === undefined) unknown.push(field);
         else Object.assign(values, { [field]: value });
       }
-      for (const item of queue) Object.assign(values, { [item.field]: fieldValue(item.command.payload, item.field) });
+      for (const item of queue) {
+        if (item.field === "sidebarHidden") values.sidebarHidden = projectSidebar(values.sidebarHidden, item);
+        else Object.assign(values, { [item.field]: fieldValue(item.command.payload, item.field) });
+      }
       const theme = supportedTheme(state.theme) ? state.theme : "system";
       if (!supportedTheme(state.theme)) unknown.push("theme");
       return {
         values,
+        catalogGuest: catalog?.guest,
+        hasInbox: catalog?.inbox,
+        shortcutOrder: shortcutOrder(JSON.parse(state.shortcut_order)),
         theme,
         reader: readerSettingsInput.safeParse(JSON.parse(state.reader)).data ?? {},
         ready: true,
@@ -137,14 +225,19 @@ export class SqlitePreferences implements PreferenceQueue {
   }
 
   setSidebar(id: string, item: SidebarItem, show: boolean) {
-    return this.enqueueComputed(id, "sidebarHidden", (previous, observed) => {
-      const value = readServerField("sidebarHidden", observed);
-      const hidden = previous?.payload.sidebarHidden ?? (Array.isArray(value) ? value : []);
-      return { field: "sidebarHidden", value: show ? hidden.filter((value) => value !== item) : hidden.includes(item) ? hidden : [...hidden, item] };
-    });
+    return this.enqueueComputed(
+      id,
+      "sidebarHidden",
+      (previous, observed) => {
+        const value = readServerField("sidebarHidden", observed);
+        const hidden = previous?.payload.sidebarHidden ?? (Array.isArray(value) ? value : []);
+        return { field: "sidebarHidden", value: changeSidebar(hidden, item, show) };
+      },
+      item,
+    );
   }
 
-  private enqueueComputed(id: string, field: Field, edit: (previous: PreferenceCommand | undefined, observed: unknown) => PreferenceEdit) {
+  private enqueueComputed(id: string, field: Field, edit: (previous: PreferenceCommand | undefined, observed: unknown) => PreferenceEdit, item?: SidebarItem) {
     return this.replica.write(function* (tx) {
       const { observed, notices } = yield* readState(tx);
       const base = observed?.target.fields[field];
@@ -159,7 +252,7 @@ export class SqlitePreferences implements PreferenceQueue {
         field,
         base ? observed!.lineage : "",
         base ? observed!.incarnation : "",
-        JSON.stringify(command),
+        encode(command, item),
       ]);
       yield* noticeFor(tx, field);
       yield* tx.run(stateTable, "UPDATE account_preferences SET notice = NULL WHERE singleton = 1 AND notice IS NOT NULL");
@@ -180,10 +273,33 @@ export class SqlitePreferences implements PreferenceQueue {
     });
   }
 
-  observe(observed: ObservedPreferences) {
+  async refresh(read: () => Promise<ObservedPreferences>) {
+    // A browser edit can have a lower clock than the preceding iPad edit.
+    // Compare the local observation across the GET instead. If another window
+    // committed first, fetch again without holding a SQLite transaction open.
+    for (;;) {
+      const [before] = await this.replica.read<{ observed: string | null }>("SELECT observed FROM account_preferences WHERE singleton = 1");
+      if (await this.observe(await read(), before!.observed)) return;
+    }
+  }
+
+  observe(incoming: ObservedPreferences, expected?: string | null) {
     const nextId = this.nextId;
     return this.replica.write(function* (tx) {
-      const { observed: previous, notices } = yield* readState(tx);
+      const { raw, observed: previous, notices } = yield* readState(tx);
+      if (expected !== undefined && raw !== expected) return false;
+      let observed: StoredObservation = incoming;
+      if (previous?.lineage === observed.lineage && previous.incarnation === observed.incarnation) {
+        const saved = previous.target.fields.sidebarHidden;
+        const next = observed.target.fields.sidebarHidden;
+        // A delayed read of the exact superseded base cannot undo its receipt.
+        if (saved && (!next || next.revision === previous.sidebarReceipt?.base)) {
+          observed = { ...observed, target: { ...observed.target, fields: { ...observed.target.fields, sidebarHidden: saved } } };
+        }
+        if (previous.sidebarReceipt && observed.target.fields.sidebarHidden?.revision === saved?.revision)
+          observed = { ...observed, sidebarReceipt: previous.sidebarReceipt };
+        if (raw === JSON.stringify(observed)) return true;
+      }
       if (previous && previous.lineage !== observed.lineage) {
         yield* tx.run(queueTable, "UPDATE preference_commands SET parked_version = NULL WHERE parked_version IS NOT NULL");
         for (const field of fields) if (notices[field] === "parked") delete notices[field];
@@ -197,10 +313,11 @@ export class SqlitePreferences implements PreferenceQueue {
         hasStale ? "reset" : null,
         JSON.stringify(notices),
       ]);
+      return true;
     });
   }
 
-  acknowledge(item: QueuedPreference, outcome: MobileCommandOutcome) {
+  acknowledge(item: QueuedPreference, outcome: MobileCommandOutcome, refreshed = false) {
     const nextId = this.nextId;
     return this.replica.write(function* (tx) {
       if (outcome.id !== item.command.id) throw new Error("Unexpected preference receipt");
@@ -211,6 +328,11 @@ export class SqlitePreferences implements PreferenceQueue {
         yield* noticeFor(tx, item.field, "clock");
         return;
       }
+      const target = outcome.outcome === "applied" ? outcome.target : outcome.outcome === "conflicted" ? outcome.current : undefined;
+      const current = target && mergeReceipt(observed, item, target);
+      // Both a replay and a browser write between GET and POST can return a
+      // third revision. Keep the queue intact until a fresh read resolves it.
+      if (current === false && !refreshed) return "refresh" as const;
       const removed = yield* tx.run(queueTable, "DELETE FROM preference_commands WHERE id = ?", [outcome.id]);
       if (!removed.changes) return;
       if (outcome.outcome === "applied") {
@@ -219,11 +341,8 @@ export class SqlitePreferences implements PreferenceQueue {
           item.sequence,
         ]);
       }
-      const target = outcome.outcome === "applied" ? outcome.target : outcome.outcome === "conflicted" ? outcome.current : undefined;
-      if (target) observed.target = { ...target, fields: { ...observed.target.fields, ...target.fields } };
+      if (outcome.outcome !== "applied" || !current) yield* rebaseDependents(tx, item, observed, nextId);
       if (outcome.outcome !== "applied") {
-        const later = yield* tx.all<CommandRow>("SELECT * FROM preference_commands WHERE field = ? ORDER BY sequence", [item.field]);
-        yield* rebase(tx, later.map(decode), observed, nextId);
         yield* noticeFor(tx, item.field, outcome.outcome === "conflicted" ? "conflict" : "refused");
       } else if (notices[item.field] === "clock" || notices[item.field] === "parked") yield* noticeFor(tx, item.field);
       yield* tx.run(stateTable, "UPDATE account_preferences SET observed = ? WHERE singleton = 1", [JSON.stringify(observed)]);
@@ -236,11 +355,7 @@ export class SqlitePreferences implements PreferenceQueue {
       const changed = yield* tx.run(queueTable, "UPDATE preference_commands SET parked_version = ? WHERE id = ?", [version, item.command.id]);
       if (!changed.changes) return;
       const { observed } = yield* readState(tx);
-      const later = yield* tx.all<CommandRow>("SELECT * FROM preference_commands WHERE field = ? AND sequence > ? ORDER BY sequence", [
-        item.field,
-        item.sequence,
-      ]);
-      yield* rebase(tx, later.map(decode), observed, nextId);
+      yield* rebaseDependents(tx, item, observed, nextId);
       yield* noticeFor(tx, item.field, "parked");
     });
   }
@@ -255,6 +370,14 @@ export class SqlitePreferences implements PreferenceQueue {
     return this.replica.write((tx) =>
       tx.run(queueTable, "UPDATE preference_commands SET parked_version = NULL WHERE field = ? AND parked_version IS NOT NULL", [field]),
     );
+  }
+
+  moveShortcut(move: ShortcutMove) {
+    return this.replica.write(function* (tx) {
+      const { shortcut_order } = yield* readState(tx);
+      const order = moveShortcut(shortcutOrder(JSON.parse(shortcut_order)), move);
+      yield* tx.run(stateTable, "UPDATE account_preferences SET shortcut_order = ? WHERE singleton = 1", [JSON.stringify(order)]);
+    });
   }
 
   setTheme(theme: Theme) {

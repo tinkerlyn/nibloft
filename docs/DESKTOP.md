@@ -116,6 +116,18 @@ pnpm --filter @nibloft/desktop desktop:dev     # the app, with a server to conne
 cd apps/desktop/src-tauri && cargo test        # tests of the Rust side
 ```
 
+### Checking drag and drop on Windows
+
+Use the desktop app and a disposable space. Synthetic page events bypass WebView2's native drop handler.
+
+1. In an editable page, drag a block by its handle below another block. Check that it moves once. Move a page
+   in the sidebar and check that its new location survives a reload.
+2. Save a small local `note.md` containing a heading and a paragraph. Drag it from Explorer into the editor and
+   check for one attachment. Drop it into the file import dialog instead and confirm the import. Check that
+   it creates a page with the paragraph.
+3. Switch servers, then launch the app again while it's open. Repeat the block move in the existing window.
+   With viewer access, check that dropping the file into a read-only page adds no attachment.
+
 ## Building the installers
 
 `pnpm --filter @nibloft/desktop desktop:build` builds the installers of the current system in

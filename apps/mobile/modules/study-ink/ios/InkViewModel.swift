@@ -105,6 +105,7 @@ import Foundation
   /// Applies a commit to the view's items, reports it to JavaScript and records how to take it back.
   func emit(_ commit: InkCommit, role: InkHistory.Role, groups: [Int]? = nil) throws {
     let before = items
+    let commit = try commit.withFileBases(before)
     let next = try applyInkEdits(commit.edits, to: before)
     let json = String(decoding: try JSONEncoder().encode(commit), as: UTF8.self)
     state.committed(commit, items: next)

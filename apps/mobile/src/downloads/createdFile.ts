@@ -2,7 +2,7 @@ import { storageTransaction, type WriteTransaction } from "../storage/transactio
 import { downloadOwner } from "./purge";
 
 // A File creation receipt names the immutable original. Adopt the verified
-// picker copy as a recent download once the catalog grants access to the page.
+// picker copy as an evictable local copy once the catalog grants access to the page.
 export function* keepCreatedFile(
   tx: WriteTransaction,
   generation: string,
@@ -13,8 +13,8 @@ export function* keepCreatedFile(
 ) {
   const page = yield* tx.run(
     { table: "download_pages", key: pageId },
-    `INSERT OR IGNORE INTO download_pages(page_id, kind, generation, version, body, manifest, checked_at)
-     SELECT ?, 'file', ?, 'file', x'', 1, ? FROM sync_frames
+    `INSERT OR IGNORE INTO download_pages(page_id, kind, generation, version, body, manifest, checked_at, cached)
+     SELECT ?, 'file', ?, 'file', x'', 1, ?, 1 FROM sync_frames
      WHERE key = ? AND json_extract(frame, '$.pageType') = 'file'`,
     [pageId, generation, now, "page:" + pageId],
   );

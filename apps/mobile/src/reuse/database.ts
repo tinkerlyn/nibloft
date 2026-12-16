@@ -1,5 +1,8 @@
 export {
   affectedDatabaseCells,
+  cellHasValue,
+  PROPERTIES_VIEWS,
+  type PropertiesView,
   buttonConfigSchema,
   mergeButtonForm,
   preservingButtonUpdateInput,
@@ -12,6 +15,7 @@ export {
   createPropertyInput,
   type PropertyConfig,
   canGroupBy,
+  canMoveBetweenGroups,
   canSortBy,
   FILTER_OPERATORS_BY_KIND,
   PAGE_TYPE_FILTER_ID,
