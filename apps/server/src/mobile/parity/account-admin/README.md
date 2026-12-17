@@ -60,6 +60,8 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `POST /api/mobile/v1/sessions/password/two-factor` | No | Password challenge and code | — | — | Second step of the app's own sign-in form. |
 | `DELETE /api/mobile/v1/account` | Yes | Device | `account-deletion` | Yes | Uses the same deletion service as the browser. Success includes `purgeLocalData: true`. A `sole_owner` refusal includes the blocking `spaces` as `{ id, name }` entries. |
 | `GET /api/mobile/v1/account/preferences` | Yes | Device | No | Yes | Returns revision bases for the caller. |
+| `GET /api/mobile/v1/account/capture-target` | Yes | Device | No | Yes | Reads the capture destination and database presets. |
+| `PUT /api/mobile/v1/account/capture-target` | Yes | Device | No | Yes | Saves the capture destination. |
 | `POST /api/mobile/v1/account/step-up/start` | Yes | Device | No | Yes | Starts the browser ceremony. |
 | `POST /api/mobile/v1/account/step-up/exchange` | Yes | Device | No | Yes | Exchanges the bound code. |
 | `POST /api/mobile/v1/account/step-up/browser` | No | Browser flow and fresh cookie for approval | — | — | Browser ceremony only. |
@@ -70,8 +72,10 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `GET /api/me/reader-settings` | No | Account | — | — | Reader settings belong to annotations. |
 | `PUT /api/me/reader-settings` | No | Account | — | — | Reader settings belong to annotations. |
 | `POST /api/workspaces/order` | No | Account | — | — | Space ordering belongs to the catalog. |
-| `GET /api/inbox/target` | No | Member or administrator | — | — | Capture settings belong to personal actions. |
-| `PUT /api/inbox/target` | No | Member or administrator | — | — | Capture settings belong to personal actions. |
+| `GET /api/capture/target` | No | Member or administrator | — | — | Browser capture settings. |
+| `PUT /api/capture/target` | No | Member or administrator | — | — | Browser capture settings. |
+| `GET /api/inbox/target` | No | Member or administrator | — | — | Legacy browser capture settings alias. |
+| `PUT /api/inbox/target` | No | Member or administrator | — | — | Legacy browser capture settings alias. |
 | `GET /api/whats-new` | No | Account | — | — | Web release notes. |
 | `POST /api/whats-new/seen` | No | Account | — | — | Web release notes. |
 | `GET /api/branding` | Yes | Public | No | Yes | Existing public handler. |

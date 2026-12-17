@@ -135,9 +135,8 @@ it.each([144, 0x5ca7a109])(
         ),
       () =>
         run(
-          "UPDATE users SET home_page_id = ?, inbox_page_id = ?, capture_target = ? WHERE id = ?",
+          "UPDATE users SET home_page_id = ?, capture_target = ? WHERE id = ?",
           roll(2) ? f.row : f.first,
-          f.inbox,
           JSON.stringify({ pageId: row ?? f.database }),
           someone(),
         ),

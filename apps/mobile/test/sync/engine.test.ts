@@ -56,6 +56,53 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
+it("dispatches a legacy queued capture through the authenticated transport and retries a draft after the person sets a destination", async () => {
+  const f = await fixture();
+  const { engine } = await f.open();
+  const noteId = randomUUID();
+  await engine.capture.confirm({ text: "Offline note" }, noteId);
+  let lost = true;
+  let destinationSet = false;
+  const wire = vi.fn<NonNullable<SyncTransport["captureCommand"]>>(async ({ commands, incarnation }, session, guard) => {
+    await guard.beforeSend?.();
+    expect(session).toBe(context.session);
+    expect(commands[0]).toMatchObject({ type: "inbox.capture", payload: { id: noteId, text: "Offline note" } });
+    if (lost) {
+      lost = false;
+      throw new ConnectionError("timeout");
+    }
+    if (destinationSet) return { incarnation, outcomes: [{ id: commands[0].id, outcome: "applied", target: { id: noteId, revision, fields: {} } }] };
+    return {
+      incarnation,
+      outcomes: [{ id: commands[0].id, outcome: "refused", reason: "validation", message: "Choose a capture destination." }],
+    };
+  });
+  f.transport.captureCommand = wire;
+
+  await engine.capture.drain({ send: engine.sendCapture });
+  const [dispatched] = await engine.capture.list();
+  expect(dispatched).toMatchObject({ id: noteId, state: "dispatching" });
+  expect(dispatched?.clientId).not.toBe(noteId);
+  const catalogReads = () => f.calls.filter((call) => call === "changes" || call === "snapshot");
+  const initialReads = catalogReads().length;
+  f.advance(1_000);
+  await engine.capture.drain({ send: engine.sendCapture });
+  expect(await engine.capture.list()).toMatchObject([{
+    id: noteId, clientId: dispatched?.clientId, state: "refused",
+    input: { text: "Offline note" }, reason: "Choose a capture destination.",
+  }]);
+  const calls = wire.mock.calls;
+  expect(calls[0]?.[0]).toEqual(calls[1]?.[0]);
+  expect(catalogReads()).toHaveLength(initialReads);
+  destinationSet = true;
+  expect(await engine.capture.edit(noteId, { text: "Offline note" }, randomUUID())).toBe(true);
+  await engine.capture.drain({ send: engine.sendCapture });
+  expect(calls[2]?.[0].commands[0]).toMatchObject({ payload: { id: noteId, text: "Offline note" } });
+  expect(calls[2]?.[0].commands[0].id).not.toBe(dispatched?.clientId);
+  expect(await engine.capture.list()).toEqual([]);
+  await engine.sync();
+});
+
 async function fixture(driver = nodeSql) {
   const root = await mkdtemp(join(tmpdir(), "nibloft-sync-"));
   const files = nodeFiles(root);
@@ -882,7 +929,7 @@ describe("sync journal", () => {
     expect(await replica.read("SELECT * FROM sync_detached_updates")).toEqual([]);
   });
 
-  it.each([false, true])("publishes the original Inbox only after restore acknowledgement and respects its synced visibility (hidden %s)", async (hidden) => {
+  it.each([false, true])("ignores a legacy Inbox before and after restoring the sidebar (hidden %s)", async (hidden) => {
     const f = await fixture();
     f.setFrames([page, { ...sidebar, hidden: [], inboxPageId: pageId }, space]);
     const original = await f.open();
@@ -914,13 +961,12 @@ describe("sync journal", () => {
     });
     await sync.run();
     expect(replica.restoredFromBackup).toBe(true);
-    expect((await published).hasInbox).toBeUndefined();
+    expect(await published).not.toHaveProperty("hasInbox");
     expect((await engine.readPageTree()).sidebar).toBeUndefined();
 
     expect(await engine.sync()).toEqual({ phase: "idle" });
     expect((await engine.readPageTree()).sidebar?.inboxPageId).toBe(pageId);
-    expect((await store.snapshot()).hasInbox).toBe(true);
-    expect(await published).toMatchObject({ hasInbox: true, catalogGuest: false });
+    expect(await published).toMatchObject({ catalogGuest: false });
     const restored = buildSidebar({
       tree: await engine.readPageTree(),
       t: (key) => key,
@@ -932,22 +978,21 @@ describe("sync journal", () => {
       creatable: [],
       hidden: (await published).values.sidebarHidden,
     });
-    expect(restored.rows.some(({ id }) => id === "inbox")).toBe(!hidden);
+    expect(restored.rows.some(({ id }) => id === "inbox")).toBe(false);
     expect(restored.rows[restored.footerStart]?.actions.map(({ id }) => id)).toContain("newSpace");
 
     await replica.write((tx) => tx.run({ table: "sync_recovery" }, "INSERT INTO sync_recovery VALUES (1, 'session_expired', 'purge')"));
-    expect((await published).hasInbox).toBeUndefined();
+    expect(await published).not.toHaveProperty("hasInbox");
     expect((await engine.readPageTree()).sidebar).toBeUndefined();
     await replica.write((tx) => tx.run({ table: "sync_recovery" }, "DELETE FROM sync_recovery"));
-    expect((await published).hasInbox).toBe(true);
+    expect((await published).catalogGuest).toBe(false);
 
     const removed = { ...sidebar, hidden: [] };
     f.setFrames([page, removed, space]);
     f.changes(async () => f.reply([{ type: "upsert", entry: removed }]));
     expect(await engine.sync()).toEqual({ phase: "idle" });
     expect((await engine.readPageTree()).sidebar?.inboxPageId).toBeNull();
-    expect((await published).hasInbox).toBe(false);
-    expect((await unrelated.snapshot()).hasInbox).toBeUndefined();
+    expect((await unrelated.snapshot()).catalogGuest).toBeUndefined();
     expect(changed).not.toHaveBeenCalled();
     detach();
     unsubscribe();

@@ -98,7 +98,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
       oauthClient: { clientId: "nibloft-ipad", redirectUris: ["https://nibloft.com/ipad/callback"] },
       operations: {
         access: { scopedRequests: true },
-        accountAdmin: { preferences: true, deletion: true, security: true, administration: true },
+        accountAdmin: { captureTarget: true, preferences: true, deletion: true, security: true, administration: true },
         spaceAdmin: {
           spaces: true,
           membership: true,
@@ -117,7 +117,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         commands: {
           pages: true, rows: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true,
           deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true,
-          galleryCreate: true, galleryBlueprintVersion: 1,
+          galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: 1,
         },
         documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
         assets: { manifest: true, resumableUpload: true, coverUpload: true, coverGallery: true },
@@ -166,6 +166,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
     expect(mobileDiscoverySchema.parse(old).operations.commands?.inboxCapture).toBeUndefined();
     expect(mobileDiscoverySchema.parse(old).operations.commands?.exactCellDependencies).toBeUndefined();
     expect(mobileDiscoverySchema.parse(old).operations.commands?.galleryCreate).toBeUndefined();
+    expect(mobileDiscoverySchema.parse(old).operations.commands?.galleryPlacement).toBeUndefined();
     expect(mobileDiscoverySchema.parse(old).operations.commands?.galleryBlueprintVersion).toBeUndefined();
     expect({ ...legacyDescriptor, operatorAdmission }).toEqual(descriptor);
     expect(operatorAdmission).toMatchObject({ requestStepUp: 1, families: { backupDownload: true, backupRestore: false } });

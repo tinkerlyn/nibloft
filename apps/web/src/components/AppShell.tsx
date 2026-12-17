@@ -43,7 +43,7 @@ import { useDesktopSync } from "../pages/SyncPage";
 
 export function AppShell() {
   const { user } = useSession();
-  // A guest only has the pages shared with them: no spaces, inbox, tasks, library or graph.
+  // A guest only has the pages shared with them: no spaces, tasks, library or graph.
   const guest = user?.role === "guest";
   // Items the person hid from their sidebar (My account › Appearance); their shortcuts and pages still work.
   const hidden = new Set(user?.sidebarHidden ?? []);

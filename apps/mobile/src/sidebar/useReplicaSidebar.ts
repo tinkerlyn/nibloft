@@ -22,7 +22,7 @@ type ReplicaSidebar = {
 
 const empty: ReplicaSidebar = { current: () => false, catalogReady: false, tree: emptyTree, pending: [], held: [] };
 
-export function useReplicaSidebar(account: AccountConnection) {
+export function useReplicaSidebar(account: AccountConnection, prefetchProfile = true) {
   const { identity } = account;
   const key = accountKey(identity);
   // A return to the same account starts a new subscription lifetime.
@@ -43,7 +43,7 @@ export function useReplicaSidebar(account: AccountConnection) {
     return () => listener.remove();
   }, []);
   const offline = sidebarOffline(account.state, available);
-  const canPrefetch = account.state === "online" && !offline;
+  const canPrefetch = prefetchProfile && account.state === "online" && !offline;
 
   useEffect(() => {
     const releaseCover = retainCoverPreparation(identity);

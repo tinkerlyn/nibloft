@@ -6,7 +6,7 @@ import { captureSender } from "./sender";
 const empty: Capture[] = [];
 
 export function useCaptures(engine: SyncEngine | undefined, operations: Parameters<typeof captureSender>[0], offline: boolean) {
-  const sender = useMemo(() => captureSender(operations), [operations]);
+  const sender = useMemo(() => captureSender(operations, engine && { send: engine.sendCapture }), [engine, operations]);
   const [current, setCurrent] = useState<{ engine: SyncEngine; captures: Capture[] }>();
 
   useEffect(() => {

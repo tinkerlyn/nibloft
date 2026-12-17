@@ -1,3 +1,4 @@
+import { tIn } from "@nibloft/shared";
 import { createHash, randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -52,8 +53,37 @@ describe("MCP server", () => {
     const names = (await client.listTools()).tools.map((t) => t.name);
     expect(names).toEqual(expect.arrayContaining(["search", "list_spaces", "list_pages", "read_page", "list_databases", "get_database", "query_database"]));
     expect(names).not.toContain("create_page");
+    expect(names).not.toContain("quick_capture");
+    expect(names).not.toContain("capture_to_inbox");
     const full = await connect(await token([personal], false));
-    expect((await full.listTools()).tools.map((t) => t.name)).toEqual(expect.arrayContaining(["create_page", "append_to_page", "add_database_row"]));
+    expect((await full.listTools()).tools.map((t) => t.name)).toEqual(
+      expect.arrayContaining(["create_page", "append_to_page", "add_database_row", "quick_capture", "capture_to_inbox"]),
+    );
+  });
+
+  it.each(["quick_capture", "capture_to_inbox"])("honours the token scope and destination for %s", async (name) => {
+    const client = await connect(await token([personal], false));
+    const input = { text: "# Une note\nLe texte de la note." };
+    const within = await boris.createPage(personal, "Capture permise");
+    const outside = await boris.createPage(team, "Capture hors périmètre");
+    const message = (key: "capture.required" | "capture.outsideScope" | "capture.unreachable") =>
+      new RegExp([tIn("fr", key), tIn("en", key)].map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"));
+
+    expect(await call(client, name, input)).toMatchObject({ error: true, text: expect.stringMatching(message("capture.required")) });
+    expect((await boris.put("/api/capture/target", { target: { pageId: outside } })).statusCode).toBe(200);
+    expect(await call(client, name, input)).toMatchObject({ error: true, text: expect.stringMatching(message("capture.outsideScope")) });
+    expect(await call(client, name, { ...input, destinationId: outside })).toMatchObject({
+      error: true,
+      text: expect.stringMatching(message("capture.unreachable")),
+    });
+    const explicit = await call(client, name, { ...input, destinationId: within });
+    expect(explicit.error).toBe(false);
+    expect((await boris.get(`/api/pages/${explicit.json().id}`)).json().page).toMatchObject({ parentId: within, title: "Une note" });
+
+    expect((await boris.put("/api/capture/target", { target: { pageId: within } })).statusCode).toBe(200);
+    const saved = await call(client, name, input);
+    expect(saved.error).toBe(false);
+    expect((await boris.get(`/api/pages/${saved.json().id}`)).json().page.parentId).toBe(within);
   });
 
   it("lists, creates, reads and writes pages within the token's spaces", async () => {

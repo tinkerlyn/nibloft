@@ -8,5 +8,5 @@ export function shortcutGrants(sidebar: PageTree["sidebar"], pages: ReadonlyMap<
     const page = id && pages.get(id);
     return !guest && page && !page.retentionOnly && current.get(page.id)?.workspaceId === page.workspaceId ? page : undefined;
   }
-  return { home: granted(sidebar?.homePageId), inbox: granted(sidebar?.inboxPageId) };
+  return { home: granted(sidebar?.homePageId) };
 }

@@ -590,7 +590,12 @@ export function ColumnValues({
 }
 
 /** Picks a page by searching for it. */
-export function PagePicker({ value, onChange, emptyLabel }: { value: string | null; onChange: (id: string | null) => void; emptyLabel: string }) {
+export function PagePicker({ value, onChange, emptyLabel, documentsOnly = false }: {
+  value: string | null;
+  onChange: (id: string | null) => void;
+  emptyLabel: string;
+  documentsOnly?: boolean;
+}) {
   const [query, setQuery] = useState("");
   const current = useQuery({
     queryKey: ["page", value],
@@ -598,8 +603,8 @@ export function PagePicker({ value, onChange, emptyLabel }: { value: string | nu
     enabled: !!value,
   });
   const results = useQuery({
-    queryKey: ["page-picker", query],
-    queryFn: async () => (await api<{ results: SearchResult[] }>(`/search?q=${encodeURIComponent(query)}&limit=8`)).results.filter((r) => r.kind !== "row"),
+    queryKey: ["page-picker", query, documentsOnly],
+    queryFn: async () => (await api<{ results: SearchResult[] }>(`/search?q=${encodeURIComponent(query)}&limit=8`)).results.filter((r) => r.kind !== "row" && (!documentsOnly || r.kind === "database" || r.pageType === "document")),
     enabled: query.trim().length > 0,
   });
   return (

@@ -139,7 +139,7 @@ it("matches real workspace and shared trees, roles, favorite order and recent or
         type: "sidebar",
         hidden: ok(await browser.get("/api/auth/me")).user.sidebarHidden,
         homePageId: f.home,
-        inboxPageId: f.inbox,
+        inboxPageId: null,
         captureTargetPageId: capture.id,
       });
       expect(catalogPages.find((p) => p.id === f.homeChild)).toMatchObject({ parentId: f.home, tree: null });
@@ -238,7 +238,7 @@ it("resets on a revoked or added share, including a revoke-and-regrant, and filt
   ok(await member.put("/api/inbox/target", { target: { pageId: first } }));
   ok(await member.get(`/api/pages/${first}`));
   // These references are stale once the share is gone, including after a desktop/SQL import.
-  app.db.update(users).set({ homePageId: first, inboxPageId: first }).where(eq(users.id, userId)).run();
+  app.db.update(users).set({ homePageId: first }).where(eq(users.id, userId)).run();
   const headers = await signIn(member);
   const firstSnapshot = await batch(headers, 1);
   ok(await unshare(first));

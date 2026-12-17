@@ -11,7 +11,7 @@ const dateFmt = () => new Intl.DateTimeFormat(intlLocale(), { dateStyle: "medium
 
 export function TrashPage() {
   const listed = useWorkspaces();
-  // The account space (Home, Inbox and its notes) is in no list of spaces, but has a trash too.
+  // The account space (Home and its subpages) is in no list of spaces, but has a trash too.
   const account = useQuery({ queryKey: ["account-space"], queryFn: async () => (await api<{ id: string | null }>("/account-space")).id });
   const workspaces = {
     data: listed.data && [...listed.data, ...(account.data ? [{ id: account.data, name: t("workspace.account") }] : [])],

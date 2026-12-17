@@ -35,7 +35,7 @@ import { listProperties, optionValueById, validateValues } from "./databases.js"
 import type { LiveEvents } from "./events.js";
 import { fileStore, streamToTemp } from "./files.js";
 import { HttpError, notFound, unauthorized } from "./http.js";
-import { presetCells } from "./inbox.js";
+import { presetCells } from "./capture.js";
 import { knownUserIds } from "./users.js";
 import { getPageRole, requirePageRole } from "./permissions.js";
 import { parseMarkdown } from "./markdown-in.js";

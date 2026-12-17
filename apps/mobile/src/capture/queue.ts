@@ -1,3 +1,4 @@
+import { canRetry, ConnectionError } from "../connection/errors";
 import { captureInput, type CaptureInput } from "../reuse/capture";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 
@@ -12,7 +13,7 @@ export type Capture = {
   retryAt?: number;
 };
 
-export type Outcome = { kind: "applied" } | { kind: "refused"; reason: string } | { kind: "retry-later"; reason?: string; retryAfterMs?: number };
+export type Outcome = { kind: "applied" } | { kind: "refused"; reason: string | null } | { kind: "retry-later"; reason?: string; retryAfterMs?: number };
 export interface CaptureSender {
   send(capture: Capture): Promise<Outcome>;
 }
@@ -33,6 +34,8 @@ type Row = {
 
 const columns = ["id", "client_id", "destination_id", "destination_kind", "text", "title", "url", "local_time", "state", "reason"] as const;
 const fields = columns.join(", ");
+const maxAttempts = 8;
+const maxBackoffMs = 60_000;
 export const pendingCaptureWork = {
   owner: "R05",
   query: "SELECT 1 FROM capture_queue LIMIT 1",
@@ -96,11 +99,11 @@ export class CaptureQueue {
   confirm(input: CaptureInput, id: string, date = new Date()) {
     const { text, title, url, now } = captureInput.parse({ ...input, now: localTime(date) });
     return this.write(function* (tx) {
-      const [sidebar] = yield* tx.all<{ target: string | null; inbox: string | null }>(
-        `SELECT frame ->> 'captureTargetPageId' AS target, frame ->> 'inboxPageId' AS inbox
+      const [sidebar] = yield* tx.all<{ target: string | null }>(
+        `SELECT frame ->> 'captureTargetPageId' AS target
          FROM sync_frames WHERE key = 'sidebar'`,
       );
-      const destination: CaptureDestination = sidebar?.target ? { kind: "target", pageId: sidebar.target } : { kind: "inbox", pageId: sidebar?.inbox ?? null };
+      const destination: CaptureDestination = { kind: "target", pageId: sidebar?.target ?? null };
       yield* tx.run(
         { table: "capture_queue", key: id },
         `INSERT INTO capture_queue(id, client_id, destination_id, destination_kind, text, title, url, local_time)
@@ -109,6 +112,18 @@ export class CaptureQueue {
          WHERE capture_queue.state = 'queued' AND capture_queue.retry_count = 0 AND capture_queue.client_id = capture_queue.id`,
         [id, id, destination.pageId, destination.kind, text, title || null, url || null, now!],
       );
+    });
+  }
+
+  /** Older queue entries used a page UUID where the command wire needs a UUIDv7. */
+  assignCommandId(capture: Capture, commandId: string) {
+    return this.write(function* (tx) {
+      const result = yield* tx.run(
+        { table: "capture_queue", key: capture.id },
+        "UPDATE capture_queue SET client_id = ? WHERE id = ? AND client_id = ? AND state = 'dispatching'",
+        [commandId, capture.id, capture.clientId],
+      );
+      return result.changes > 0;
     });
   }
 
@@ -150,35 +165,44 @@ export class CaptureQueue {
         if (!row) return;
         if (row.retry_at > now) return { retryAt: row.retry_at };
         yield* tx.run({ table: "capture_queue", key: row.id }, "UPDATE capture_queue SET state = 'dispatching' WHERE id = ?", [row.id]);
-        return { capture: captureFromRow({ ...row, state: "dispatching" }), retryCount: row.retry_count };
+        return { capture: captureFromRow({ ...row, state: "dispatching" }), retryCount: row.retry_count, uncertain: row.state === "dispatching" };
       });
       if (!next || !this.allowed()) return;
       if ("retryAt" in next) return next.retryAt;
       const { capture, retryCount } = next;
+      let { uncertain } = next;
       let outcome: Outcome;
       try {
         outcome = await sender.send(capture);
-      } catch {
-        return; // A lost response leaves the same ID and payload ready to replay.
+      } catch (error) {
+        if (error instanceof ConnectionError) {
+          const reset = ["commands_reset", "mobile_generation_changed"].includes(error.details.serverCode ?? "");
+          const retryable = canRetry(error) || reset || error.code === "cancelled";
+          outcome = retryable ? { kind: "retry-later", retryAfterMs: error.details.retryAfterMs } : { kind: "refused", reason: null };
+          uncertain ||= !reset && error.code !== "throttled" && error.details.delivery !== "unsent";
+        } else {
+          outcome = { kind: "retry-later" };
+          uncertain = true;
+        }
       }
       if (!this.allowed()) return;
       const answeredAt = this.now();
       const retryAt = await this.write(function* (tx) {
         if (outcome.kind === "applied") {
           yield* tx.run({ table: "capture_queue", key: capture.id }, "DELETE FROM capture_queue WHERE id = ?", [capture.id]);
-        } else if (outcome.kind === "refused") {
-          yield* tx.run({ table: "capture_queue", key: capture.id }, "UPDATE capture_queue SET state = 'refused', reason = ? WHERE id = ?", [
-            outcome.reason,
+        } else if (outcome.kind === "refused" || retryCount + 1 >= maxAttempts) {
+          yield* tx.run({ table: "capture_queue", key: capture.id }, "UPDATE capture_queue SET state = 'refused', reason = ?, retry_at = 0 WHERE id = ?", [
+            outcome.reason ?? null,
             capture.id,
           ]);
         } else {
-          const backoff = Math.min(300_000, 1_000 * 2 ** Math.min(retryCount, 9));
+          const backoff = Math.min(maxBackoffMs, 1_000 * 2 ** retryCount);
           const requested = Number.isFinite(outcome.retryAfterMs) ? Math.ceil(outcome.retryAfterMs!) : 0;
           const retryAt = Math.min(Number.MAX_SAFE_INTEGER, answeredAt + Math.max(backoff, requested));
           yield* tx.run(
             { table: "capture_queue", key: capture.id },
-            "UPDATE capture_queue SET state = 'queued', reason = ?, retry_count = retry_count + 1, retry_at = ? WHERE id = ?",
-            [outcome.reason ?? null, retryAt, capture.id],
+            "UPDATE capture_queue SET state = ?, reason = ?, retry_count = retry_count + 1, retry_at = ? WHERE id = ?",
+            [uncertain ? "dispatching" : "queued", outcome.reason ?? null, retryAt, capture.id],
           );
           return retryAt;
         }

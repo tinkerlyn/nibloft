@@ -63,7 +63,6 @@ export type FieldNotices = Partial<Record<Field, Notice>>;
 export type PreferenceSnapshot = {
   values: ServerPreferences;
   catalogGuest?: boolean;
-  hasInbox?: boolean;
   shortcutOrder: ShortcutId[];
   theme: Theme;
   reader: ReaderSettingsInput;
@@ -114,7 +113,7 @@ export function readServerField(field: Field, value: unknown) {
     case "dateOrder":
       return updateMeInput.shape[field].unwrap().safeParse(value).data;
     case "sidebarHidden":
-      return stringList(value) ? value : undefined;
+      return stringList(value) ? value.filter((item) => item !== "inbox") : undefined;
     default:
       return emailPrefsInput.shape[field.slice("email.".length) as EmailKind].unwrap().safeParse(value).data;
   }

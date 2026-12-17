@@ -112,7 +112,7 @@ export type SidebarOptions = {
   open: ReadonlySet<string>;
   closed: ReadonlySet<string>;
   guest: boolean;
-  readable?: { home: boolean; inbox: boolean };
+  readable?: { home: boolean };
   account: string;
   avatar?: string;
   icons?: ReadonlyMap<string, string | null>;
@@ -240,14 +240,10 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
 
   const { open, closed } = options;
   if (options.status) destination("status", options.status, "arrow.trianglehead.clockwise", "status");
-  // The inbox, like Home, belongs to the account and is in no space: it opens from here, once it exists.
-  const inbox = tree.sidebar?.inboxPageId;
-  for (const tile of sidebarShortcuts({ t, guest, readable: options.readable, inbox: !!inbox, timer: options.timer, hidden: flags, order: options.shortcutOrder })) {
+  for (const tile of sidebarShortcuts({ t, guest, readable: options.readable, timer: options.timer, hidden: flags, order: options.shortcutOrder })) {
     if (tile.hidden) continue;
     const { id, title, symbol, kind } = tile;
-    if (id === "inbox" && inbox) {
-      append({ id, title, symbol, kind, actions: navigationActions(t), target: { type: "page", id: inbox } });
-    } else destination(id, title, symbol, kind);
+    destination(id, title, symbol, kind);
   }
   const bodyStart = rows.length;
   appendFiles(undefined, 0);

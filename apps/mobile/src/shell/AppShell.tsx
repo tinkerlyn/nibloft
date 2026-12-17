@@ -322,8 +322,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }, [notice, t]);
   const { guest, sidebarGuest, signedGuest } = replica;
   const readable = useMemo(() => {
-    const { home, inbox } = shortcutGrants(replica.tree.sidebar, catalog.pages, signedGuest || replica.tree.grantsPending);
-    return { home: !!home, inbox: !!inbox };
+    const { home } = shortcutGrants(replica.tree.sidebar, catalog.pages, signedGuest || replica.tree.grantsPending);
+    return { home: !!home };
   }, [replica.tree, catalog.pages, signedGuest]);
   const sharedHome = guest && !readable.home;
   const allowDiscovery = !sidebarGuest;
@@ -1202,7 +1202,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     const keys = {
       home: sharedHome ? "sidebar.shared" : "home.title",
       search: "search.button",
-      capture: "inbox.capture",
+      capture: "capture.capture",
       trash: "trash.title",
       reminders: "reminders.title",
       tasks: "tasks.title",
@@ -1392,7 +1392,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       forward: t("mobileSidebar.forward"),
       "menu:go": t("mobileCommands.goMenu"),
       "menu:page": t("mobileCommands.pageMenu"),
-      capture: t("inbox.capture"),
+      capture: t("capture.capture"),
       new: t("page.new"),
       focus: t(focus ? "pageType.exitFocus" : "pageType.enterFocus"),
       side: t("mobileSidebar.side"),
@@ -1529,7 +1529,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 </Text>
               )}
               <Text style={foreground}>
-                {t(
+                {note.state === "refused" && note.reason ? note.reason : t(
                   note.state === "refused"
                     ? "mobileCapture.refused"
                     : note.state === "dispatching"
@@ -1963,9 +1963,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     );
   }
 
-  const captureTarget = capture === true ? (replica.tree.sidebar?.captureTargetPageId ?? replica.tree.sidebar?.inboxPageId) : capture?.destination.pageId;
-  const capturePage = captureTarget ? catalog.pages.get(captureTarget) : undefined;
-  const captureDestination = capturePage ? pageTitle(capturePage, t) : t("inbox.title");
   const destinations = move ? moveDestinations(catalog, move, query, t) : [];
 
   return (
@@ -2110,7 +2107,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         <CaptureSheet
           queue={replica.engine?.capture}
           edit={capture === true ? undefined : capture}
-          destination={captureDestination}
+          destination={{
+            identity: account.identity, tree: replica.tree, online: !replica.offline,
+            supported: server?.descriptor.operations.accountAdmin?.captureTarget === true, refresh: replica.send,
+          }}
           supported={captureSupported}
           close={() => setCapture(undefined)}
         />

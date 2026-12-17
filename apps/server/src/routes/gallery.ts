@@ -44,7 +44,7 @@ const badTemplate = () => new HttpError(400, "bad_template", t("error.badTemplat
 function destination(db: DbLike, req: FastifyRequest, userId: string, input: UseGalleryTemplateInput) {
   if ("workspaceId" in input) {
     if (input.parentId) {
-      // A subpage: the same rules as any new page below this one, and never in a Home or Inbox tree.
+      // A subpage: the same rules as any new page below this one, and never in the Home tree.
       requireGalleryParent(db, userId, input.workspaceId, input.parentId);
       return input.workspaceId;
     }

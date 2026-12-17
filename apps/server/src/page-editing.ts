@@ -11,10 +11,10 @@ import { isSyncedSpace, moveSubtreeToSpace, subtreeIds } from "./spaces-move.js"
 import { isAccountSpace } from "./own-space.js";
 import { users } from "./db/schema.js";
 
-/** The user's home page or inbox: they stay in the account space. */
+/** The user's home page: it stays in the account space. */
 function isAccountPage(db: DbLike, userId: string, pageId: string) {
-  const user = db.select({ home: users.homePageId, inbox: users.inboxPageId }).from(users).where(eq(users.id, userId)).get();
-  return pageId === user?.home || pageId === user?.inbox;
+  const user = db.select({ home: users.homePageId }).from(users).where(eq(users.id, userId)).get();
+  return pageId === user?.home;
 }
 
 type Move = z.infer<typeof movePageInput>;

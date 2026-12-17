@@ -1,3 +1,4 @@
+import { migrateLegacyInboxes } from "./capture-migration.js";
 import { createSearchIndexer } from "./search-index.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -43,7 +44,7 @@ import { passkeyRoutes } from "./routes/passkeys.js";
 import { favoriteRoutes } from "./routes/favorites.js";
 import { calendarFeedRoutes, icalRoutes } from "./routes/calendar.js";
 import { homeRoutes } from "./routes/home.js";
-import { inboxRoutes } from "./routes/inbox.js";
+import { captureRoutes } from "./routes/capture.js";
 import { adminRoutes } from "./routes/admin.js";
 import { invitationRoutes } from "./routes/invitations.js";
 import { workspaceRoutes } from "./routes/workspaces.js";
@@ -260,8 +261,9 @@ export async function buildApp(opts: {
   app.decorate("db", opts.db);
   // Texts say the name administrators gave the app ("Administration › Branding").
   loadAppName(opts.db);
-  // Home pages and inboxes made in a space before account spaces existed go to their account's.
+  // Bring legacy Home pages into account spaces, then retire the legacy capture pages.
   moveAccountPages(opts.db);
+  migrateLegacyInboxes(opts.db);
   app.decorate("config", opts.config);
   // Attached files: the data folder, or a bucket when FILES_S3_BUCKET is set.
   configureFileStore(opts.config.dataDir, opts.config.files ?? null);
@@ -588,7 +590,7 @@ export async function buildApp(opts: {
   await app.register(calendarFeedRoutes, { prefix: "/api/calendar-feeds" });
   await app.register(icalRoutes, { prefix: "/api/ical" });
   await app.register(homeRoutes, { prefix: "/api" });
-  await app.register(inboxRoutes, { prefix: "/api" });
+  await app.register(captureRoutes, { prefix: "/api" });
   await app.register(taskRoutes, { prefix: "/api" });
   await app.register(liveEventRoutes, { prefix: "/api" });
   await app.register(iconRoutes, { prefix: "/api/icons" });

@@ -112,17 +112,17 @@ All four commands use the ordinary device-lineage receipt window and reject chan
 
 ## Quick capture
 
-Enable the queue when discovery sets `operations.commands.inboxCapture` to `true`. Send an ordinary batch command with `type: "inbox.capture"`, an empty `base`, and a fresh lowercase UUID in `payload.id` for the page or row. Its optional `dependsOn` entries use the batch rules. Supply the same note fields as `POST /api/inbox`. Text defaults to an empty string. At least one of text, title or URL must contain visible content. The optional local minute `now` (for example `2027-01-23T09:30`) determines date presets, including `{{today}}`. The 640 KiB batch limit fits any single capture, even when the 100,000 text, 500 title and 4,000 URL UTF-16 code units each use six bytes of JSON escaping.
+Enable the queue when discovery sets `operations.commands.inboxCapture` to `true`. Send an ordinary batch command with `type: "inbox.capture"`, an empty `base`, and a fresh lowercase UUID in `payload.id` for the page or row. Its optional `dependsOn` entries use the batch rules. Supply the same note fields as `POST /api/capture`, without `destinationId`. Text defaults to an empty string. At least one of text, title or URL must contain visible content. The optional local minute `now` (for example `2027-01-23T09:30`) determines date presets, including `{{today}}`. The 640 KiB batch limit fits any single capture, even when the 100,000 text, 500 title and 4,000 URL UTF-16 code units each use six bytes of JSON escaping.
 
 The server reads the account's current destination, presets and permissions when it applies the capture. A preference changed in the browser while a command was queued takes effect. An applied outcome has the usual `target` and a `capture` object with the actual `destination` and `parentId`.
 
 | Destination at apply time | Outcome |
 | --- | --- |
-| The account has no configured destination. | `capture.destination: "inbox"`. The server creates or recreates the inbox when necessary. |
+| The account has no configured destination. | `refused: validation`. The message asks the person to choose a destination. |
 | A writable Document page or row. | `capture.destination: "page"`. The note is a subpage. A locked parent accepts the subpage and keeps its Document body unchanged. |
 | A writable database, including one locked against structural changes. | `capture.destination: "database"`. The note is a row using the current default template and presets. Deleted columns and unreadable preset texts are skipped. If the row service returns HTTP 400 for a nonempty preset set, it tries once with empty presets and reports `capture.presetsDiscarded: true` on success. |
-| A configured destination is missing, trashed, a block, a typed page or no longer editable. | `capture.destination: "inbox"` with `capture.fallback: "destination_unavailable"`. The receipt names the inbox as the actual parent. |
-| The inbox is readable but cannot be edited, a preset relation has lost access, or the actor is a guest. | `refused: no_permission`. No page or row is created. Other row validation errors follow the usual command error mapping. |
+| A configured destination is missing, trashed, a block, a typed page or no longer editable. | `refused: validation`. Retain the note and show the message asking for a new destination. Send a new command ID after the person has chosen one. |
+| A preset relation has lost access, or the actor is a guest. | `refused: no_permission`. No page or row is created. Other row validation errors follow the usual command error mapping. |
 | The new page or row ID is occupied or reserved. | The same `refused: validation` for live, trashed, own and foreign records, with a generic unavailable-ID message and no target fields. A malformed ID or capture payload fails batch validation with HTTP 400. A nonempty base receives `refused: validation`. |
 
 Permanent deletion reserves the ID across all page types. To save the capture again, use a fresh page or row ID and a fresh command ID.

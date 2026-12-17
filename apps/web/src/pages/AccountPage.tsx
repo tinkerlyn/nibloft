@@ -2,7 +2,7 @@ import { DeviceSessions } from "../components/DeviceSessions";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Bot, Import, Inbox, Languages, Mail, Monitor, Moon, Palette, Plug, Settings, ShieldCheck, Sparkles, Sun, Trash2, UserRound } from "lucide-react";
+import { BookOpen, Bot, Import, SquarePen, Languages, Mail, Monitor, Moon, Palette, Plug, Settings, ShieldCheck, Sparkles, Sun, Trash2, UserRound } from "lucide-react";
 import {
   AVATAR_MAX_BYTES,
   EMAIL_KINDS,
@@ -67,7 +67,7 @@ export function AccountPage() {
     { id: "emails", icon: Mail, label: () => t("account.emails") },
     ...(member
       ? [
-          { id: "capture", icon: Inbox, label: () => t("inbox.capture") },
+          { id: "capture", icon: SquarePen, label: () => t("capture.capture") },
           ...pluginSections.map(([id, section]) => ({ id: `plugin-${id}`, icon: section.icon, label: () => section.label })),
           { id: "import", icon: Import, label: () => t("account.import") },
           { id: "demo", icon: Sparkles, label: () => t("account.demo") },
@@ -154,7 +154,7 @@ function AccountSection({ id, user, services }: { id: string; user: PublicUser; 
       );
     case "capture":
       return (
-        <Section title={t("inbox.capture")}>
+        <Section title={t("capture.capture")}>
           <CaptureSettings />
         </Section>
       );
@@ -702,13 +702,12 @@ function ThemeSection({ userId }: { userId: string }) {
   );
 }
 
-// The sidebar's items, as named there. A guest has only some of them (no space of their own, inbox, tasks…).
+// The sidebar's items, as named there. A guest has only some of them (no space of their own, tasks…).
 type BuiltinSidebarItem = (typeof SIDEBAR_ITEMS)[number];
 const SIDEBAR_LABELS: Record<BuiltinSidebarItem, () => string> = {
   search: () => t("search.button"),
-  capture: () => t("inbox.capture"),
+  capture: () => t("capture.capture"),
   home: () => t("home.title"),
-  inbox: () => t("inbox.title"),
   reminders: () => t("reminders.title"),
   tasks: () => t("tasks.title"),
   library: () => t("library.title"),

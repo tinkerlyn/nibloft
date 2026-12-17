@@ -75,7 +75,11 @@ const database = async () => ok(await browser.post("/api/databases", { workspace
 const property = async (id: string, name: string, type: string, config = {}) =>
   ok(await browser.post(dbUrl(id) + "/properties", { name, type, config })).property.id as string;
 const setTarget = async (pageId: string, values = {}, account = browser) => ok(await account.put(inboxUrl + "/target", { target: { pageId, values } }));
-const inbox = async (account = browser) => ok(await account.get(inboxUrl)).pageId as string;
+const addDestination = async (account = browser) => {
+  const page = await account.createPage(await account.personalWorkspace(), "Notes");
+  await setTarget(page, {}, account);
+  return page;
+};
 const pagesWithTitle = () => scalar("SELECT count(*) FROM pages WHERE title = 'Offline idea'");
 
 beforeEach(async () => {
@@ -84,6 +88,7 @@ beforeEach(async () => {
   anon = new Client(app);
   userId = await browser.id();
   workspaceId = await browser.personalWorkspace();
+  await addDestination();
   auth = await device();
   incarnation = scalar("SELECT incarnation FROM sync_instance") as string;
 });
@@ -95,8 +100,15 @@ afterEach(async () => {
   removeTestTempDirSync(app.config.dataDir);
 });
 
-it("replays the lost reply once, delivers a live inbox link, and journals the page for the capturing device", async () => {
-  const parentId = await inbox();
+it("keeps the legacy command refusal shape when no destination is set", async () => {
+  ok(await browser.put("/api/capture/target", { target: null }));
+  const command = capture();
+  expect(await send([command])).toMatchObject([{ id: command.id, outcome: "refused", reason: "validation", message: expect.any(String) }]);
+  expect(stored(command.payload.id)).toBeUndefined();
+});
+
+it("replays the lost reply once, delivers a live destination link, and journals the page for the capturing device", async () => {
+  const parentId = ok(await browser.get(inboxUrl + "/target")).page.id;
   const baseline = await snapshot(anon, auth);
   const connection = await app.collab.openDirectConnection(parentId);
   try {
@@ -107,7 +119,7 @@ it("replays the lost reply once, delivers a live inbox link, and journals the pa
     const first = await submit([command]);
     const [outcome] = mobileCommandResultsSchema.parse(ok(first)).outcomes;
     expect(outcome).toMatchObject({ outcome: "applied", target: { id: command.payload.id } });
-    expect(outcome?.outcome === "applied" && outcome.capture).toEqual({ destination: "inbox", parentId });
+    expect(outcome?.outcome === "applied" && outcome.capture).toEqual({ destination: "page", parentId });
     expect((await submit([command])).body).toBe(first.body);
     expect(receiptCount(command.id)).toBe(1);
     expect(pagesWithTitle()).toBe(1);
@@ -269,6 +281,7 @@ it("returns the same receipt after restart and device revocation, keyed by accou
     };
     expect(ok(await input.post(path, { incarnation, commands: [rename] }, otherAuth)).outcomes).toMatchObject([{ outcome: "applied" }]);
     const unrelated = await catalogMember(reopened, signedIn, "Independent");
+    await addDestination(unrelated);
     const independentAuth = bearer((await signInDevice(input, unrelated)).access_token);
     expect(ok(await input.post(path, { incarnation, commands: [changed] }, independentAuth)).outcomes).toMatchObject([{ outcome: "applied" }]);
     expect(reopened.db.$client.prepare("SELECT count(*) FROM mobile_capture_receipts WHERE command_id = ?").pluck().get(command.id)).toBe(2);
@@ -368,10 +381,11 @@ it("counts refused captures toward the account receipt cap and serves existing r
   expect(stored(fresh.payload.id)).toBeUndefined();
   expect(scalar("SELECT count(*) FROM mobile_capture_receipts WHERE user_id = ?", userId)).toBe(MOBILE_CAPTURE_RECEIPTS_PER_ACCOUNT);
   const unrelated = await catalogMember(app, browser, "OtherQuota");
+  await addDestination(unrelated);
   expect(await send([fresh], await device(unrelated))).toMatchObject([{ outcome: "applied" }]);
 });
 
-it.each(["gone", "trashed", "viewer"] as const)("falls back to the inbox when the database destination is %s", async (change) => {
+it.each(["gone", "trashed", "viewer"] as const)("refuses capture when the database destination is %s and accepts a fresh retry after choosing", async (change) => {
   const id = await database();
   const preset = await property(id, "Flag", "text");
   const member = await catalogMember(app, browser, "CaptureMember");
@@ -385,11 +399,13 @@ it.each(["gone", "trashed", "viewer"] as const)("falls back to the inbox when th
     ok(await browser.delete(pageUrl(id)));
     if (change === "gone") ok(await browser.delete(pageUrl(id) + "/permanent"));
   }
-  expect(await send([command], headers)).toMatchObject([
-    { outcome: "applied", capture: { destination: "inbox", parentId: await inbox(member), fallback: "destination_unavailable" } },
-  ]);
-  const web = ok(await member.post(inboxUrl, note)).page;
-  expect(stored(command.payload.id)).toEqual(stored(web.id));
+  const first = await submit([command], headers);
+  expect(ok(first).outcomes).toMatchObject([{ outcome: "refused", reason: "validation", message: expect.any(String) }]);
+  expect(stored(command.payload.id)).toBeUndefined();
+  expect(ok(await member.post(inboxUrl, note), 409).error).toBe("capture_destination_unavailable");
+  const parentId = await addDestination(member);
+  expect((await submit([command], headers)).body).toBe(first.body);
+  expect(await send([{ ...command, id: timeOrderedId() }], headers)).toMatchObject([{ outcome: "applied", capture: { destination: "page", parentId } }]);
 });
 
 it("keeps a locked destination page writable for children and leaves its body alone", async () => {
@@ -759,16 +775,16 @@ it("refuses a guest even with edit access to the configured destination", async 
   expect(stored(command.payload.id)).toBeUndefined();
 });
 
-it("refuses capture when the caller can only read the inbox", async () => {
+it("refuses capture when the caller can only read the saved destination", async () => {
   const member = await catalogMember(app, browser, "Viewer");
   const space = await catalogSpace(browser, "Shared");
-  const parent = await browser.createPage(space, "Viewer inbox");
+  const parent = await browser.createPage(space, "Viewer destination");
   const viewerId = await member.id();
   ok(await browser.put(pageUrl(parent) + "/shares", { userId: viewerId, role: "viewer" }));
-  app.db.$client.prepare("UPDATE users SET inbox_page_id = ? WHERE id = ?").run(parent, viewerId);
+  app.db.$client.prepare("UPDATE users SET capture_target = ? WHERE id = ?").run(JSON.stringify({ pageId: parent, values: {} }), viewerId);
   const command = capture();
-  expect(await send([command], await device(member))).toMatchObject([{ outcome: "refused", reason: "no_permission" }]);
-  ok(await member.post(inboxUrl, note), 404);
+  expect(await send([command], await device(member))).toMatchObject([{ outcome: "refused", reason: "validation" }]);
+  ok(await member.post(inboxUrl, note), 409);
   expect(stored(command.payload.id)).toBeUndefined();
 });
 

@@ -11,10 +11,10 @@ describe("orderShortcuts", () => {
 
   it("follows the saved order, hidden shortcuts included", () => {
     const saved = ["graph", "home", "capture", "search", "inbox", "tasks", "reminders", "library", "plugin:timer"];
-    expect(orderShortcuts(defaults, saved)).toEqual(saved);
+    expect(orderShortcuts(defaults, saved)).toEqual(saved.filter((id) => id !== "inbox"));
   });
 
-  it("drops ids that no longer exist (the Inbox will go) and repeated ones", () => {
+  it("drops ids that no longer exist and repeated ones", () => {
     const result = orderShortcuts(["home", "tasks", "search"], ["search", "inbox", "search", "home", "removed"]);
     expect(result).toEqual(["search", "home", "tasks"]);
   });
@@ -26,7 +26,6 @@ describe("orderShortcuts", () => {
       "capture",
       "plugin:timer",
       "home",
-      "inbox",
       "tasks",
       "reminders",
       "library",

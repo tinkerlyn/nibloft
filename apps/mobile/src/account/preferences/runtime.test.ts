@@ -99,7 +99,7 @@ it("wires both the instance and account into the real replica used by the sessio
 it("hands the switch back to the published SQLite snapshot after rapid offline edits", async () => {
   const session = await start(identity());
   const store = session.getSnapshot().store!;
-  await Promise.all([session.setSidebar("inbox", false), session.setSidebar("trash", false), session.setSidebar("inbox", true)]);
+  await Promise.all([session.setSidebar("library", false), session.setSidebar("trash", false), session.setSidebar("library", true)]);
   expect(session.getSnapshot().preferences).toMatchObject({ pending: 3, values: { sidebarHidden: ["trash"] } });
   expect((await store.snapshot()).values.sidebarHidden).toEqual(["trash"]);
   expect(mocks.request).not.toHaveBeenCalled();
@@ -198,18 +198,18 @@ it("serializes shortcut moves across windows without sharing them with another a
   const second = await start(identity());
   const other = await start(identity("a".repeat(32), "b"));
   const initial = first.getSnapshot().preferences.shortcutOrder;
-  const visible = initial.filter((id) => id !== "inbox");
+  const visible = initial.filter((id) => id !== "library");
   await Promise.all([
     first.getSnapshot().store!.moveShortcut({ id: "timer", target: "home", before: true, visible }),
     second.getSnapshot().store!.moveShortcut({ id: "search", target: "tasks", before: true, visible }),
-    first.setSidebar("inbox", false),
+    first.setSidebar("library", false),
     second.setSidebar("plugin:timer", false),
-    first.setSidebar("inbox", true),
+    first.setSidebar("library", true),
   ]);
   for (const session of [first, second]) {
     await waitForSnapshot(() => {
       const current = session.getSnapshot().preferences;
-      expect(current.shortcutOrder.slice(0, 5)).toEqual(["timer", "inbox", "home", "search", "tasks"]);
+      expect(current.shortcutOrder.slice(0, 5)).toEqual(["timer", "home", "search", "library", "tasks"]);
       expect(current.values.sidebarHidden).toEqual(["plugin:timer"]);
       expect(current.pending).toBe(3);
     });

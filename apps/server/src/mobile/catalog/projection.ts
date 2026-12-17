@@ -6,7 +6,6 @@ export function catalogBindings(user: MobilePrincipal["user"]) {
     userId: user.id,
     guest: Number(user.role === "guest"),
     home: user.homePageId,
-    inbox: user.inboxPageId,
     capture: user.captureTarget?.pageId ?? null,
     pageRoles: JSON.stringify(PAGE_ROLES),
     workspaceRoles: JSON.stringify(WORKSPACE_ROLES),
@@ -68,7 +67,6 @@ ${
     UNION SELECT page_id FROM favorite_candidates
     UNION SELECT page_id FROM visit_candidates
     UNION SELECT @home
-    UNION SELECT @inbox
     UNION SELECT @capture
     UNION SELECT page_id FROM mobile_catalog_dependencies WHERE snapshot_id = @snapshotId AND is_row
   ),`
@@ -202,7 +200,7 @@ WITH ${members}, ${personal},
       OR directly_shared
       OR id IN (SELECT page_id FROM favorite_candidates)
       OR id IN (SELECT page_id FROM recent)
-      OR (NOT @guest AND (id = @home OR id = @inbox OR (id = @capture AND ${captureDestination})))
+      OR (NOT @guest AND (id = @home OR (id = @capture AND ${captureDestination})))
   ),
   ${
     metadata
@@ -256,7 +254,7 @@ WITH ${members}, ${personal},
     SELECT NULL AS page_id, NULL AS role_rank, ${sidebar === 2 ? "json_patch(" : ""}json_object(
       'type', 'sidebar', 'hidden', json(@hidden),
       'homePageId', (SELECT id FROM visible_pages WHERE NOT @guest AND id = @home),
-      'inboxPageId', (SELECT id FROM visible_pages WHERE NOT @guest AND id = @inbox),
+      'inboxPageId', NULL,
       'captureTargetPageId', (SELECT id FROM visible_pages WHERE NOT @guest AND id = @capture
         AND ${captureDestination})
     )${sidebar === 2 ? ", @sidebarExtras)" : ""} AS payload

@@ -50,10 +50,9 @@ const owner: AccountConnection = {
   identity: { issuer: identity.canonicalOrigin, instanceId: identity.instanceId, userId: identity.accountId },
   state: "online",
 };
-const sidebar = { type: "sidebar" as const, homePageId: "home-id", inboxPageId: "inbox-id", captureTargetPageId: null, hidden: [] };
+const sidebar = { type: "sidebar" as const, homePageId: "home-id", inboxPageId: null, captureTargetPageId: null, hidden: [] };
 const frames = [
   page("home-id"),
-  page("inbox-id"),
   page("one"),
   page("two"),
   { ...page("db"), kind: "database" as const },
@@ -140,14 +139,14 @@ it("switches the focused pane, restored tabs, foreground and language without Lo
   const swapped = swapPanes(split);
   expect(displayedPanes(swapped, false)).toEqual(["main"]);
   const main = await render(swapped);
-  const tabs = { ...swapped, main: openTab(swapped.main, target("inbox-id")) };
-  const inbox = await render(tabs);
+  const tabs = { ...swapped, main: openTab(swapped.main, target("two")) };
+  const anotherPage = await render(tabs);
   const back = { ...tabs, main: activate(tabs.main, swapped.main.active) };
   const restoredScene = restoreScene(JSON.stringify({ version: 1, account: "owner", focus: true, navigation: back }), "owner", (id) => pages.has(id))!;
   expect(restoredScene.state.focus).toBe(true);
   const restored = await render(restoredScene.state.navigation);
-  expect(new Set([first, side, main, inbox, restored].map(({ button }) => button?.token)).size).toBe(5);
-  for (const old of [first, side, main, inbox]) {
+  expect(new Set([first, side, main, anotherPage, restored].map(({ button }) => button?.token)).size).toBe(5);
+  for (const old of [first, side, main, anotherPage]) {
     old.press(old.button!.token);
     restored.press(old.button!.token);
   }

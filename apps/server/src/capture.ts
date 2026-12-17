@@ -1,6 +1,7 @@
+import { currentTokenScope, scopeAllows, withoutTokenScope } from "./api-tokens.js";
 import { isTypedPage } from "./page-types.js";
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import {
   atLeast,
   cellFromText,
@@ -9,48 +10,22 @@ import {
   fillTemplate,
   t,
   type CaptureInput,
+  type CaptureTarget,
+  type CaptureTargetInfo,
   type DatabaseProperty,
-  type InboxItem,
 } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
-import { accountSpace } from "./own-space.js";
-import { linkChildPage, writeContent, type Collab } from "./collab.js";
+import { linkChildPage, writeInitialContent, type Collab } from "./collab.js";
 import { parseMarkdown } from "./markdown-in.js";
-import { getPageRole, requirePageRole } from "./permissions.js";
+import { getPageRole } from "./permissions.js";
 import { getPageMeta, nextPosition, toSummary, type PageMeta } from "./pages.js";
 import { listProperties } from "./databases.js";
 import { findUser, type Call } from "./buttons.js";
 import { HttpError } from "./http.js";
-import type { UserRow } from "./users.js";
+import { knownUserIds, type UserRow } from "./users.js";
 
 const TITLE_MAX = 200;
-
-/** Id of the user's inbox, created (or created again, if it was deleted) in their account space. */
-export function ensureInbox(db: DbLike, userId: string): string {
-  const user = db.select({ inboxPageId: users.inboxPageId }).from(users).where(eq(users.id, userId)).get();
-  if (user?.inboxPageId && getPageRole(db, userId, user.inboxPageId)) return user.inboxPageId;
-  const id = randomUUID();
-  db.transaction((tx) => {
-    const workspaceId = accountSpace(tx, userId);
-    tx.insert(pages)
-      .values({ id, workspaceId, parentId: null, title: t("inbox.title"), icon: "📥", position: -1, createdBy: userId })
-      .run();
-    tx.update(users).set({ inboxPageId: id }).where(eq(users.id, userId)).run();
-  });
-  return id;
-}
-
-/** The notes still in the inbox, the newest first. */
-export function inboxItems(db: Db, inboxId: string): InboxItem[] {
-  return db
-    .select({ id: pages.id, title: pages.title, icon: pages.icon, createdAt: pages.createdAt })
-    .from(pages)
-    .where(and(eq(pages.parentId, inboxId), isNull(pages.deletedAt)))
-    .orderBy(desc(pages.createdAt))
-    .all()
-    .map((p) => ({ ...p, createdAt: p.createdAt.toISOString() }));
-}
 
 /** Splits a note: its title (given, or its first line) and the Markdown of the rest, with the link at the end. */
 export function splitNote(input: CaptureInput): { title: string; markdown: string } {
@@ -78,7 +53,7 @@ export function splitNote(input: CaptureInput): { title: string; markdown: strin
 export function captureTargetPage(db: DbLike, userId: string, pageId: string): PageMeta | null {
   if (!atLeast(getPageRole(db, userId, pageId), "editor")) return null;
   const page = getPageMeta(db, pageId);
-  return page && page.kind !== "block" && !isTypedPage(page) ? page : null;
+  return page && (page.kind === "page" || page.kind === "database" || page.kind === "row") && !isTypedPage(page) ? page : null;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -120,24 +95,32 @@ export function presetCells(
       out[id] = value;
     } catch (err) {
       if (!strict) continue;
-      throw new HttpError(400, "bad_value", t("inbox.badValue", { column: prop.name, error: err instanceof Error ? err.message : String(err) }));
+      throw new HttpError(400, "bad_value", t("capture.badValue", { column: prop.name, error: err instanceof Error ? err.message : String(err) }));
     }
   }
   return out;
 }
 
-export function planCapture(db: DbLike, user: UserRow, input: CaptureInput) {
+export function planCapture(db: DbLike, user: UserRow, input: CaptureInput & { destinationId?: string }) {
   const target = db.select({ captureTarget: users.captureTarget }).from(users).where(eq(users.id, user.id)).get()?.captureTarget;
-  const page = target ? captureTargetPage(db, user.id, target.pageId) : null;
+  const destinationId = input.destinationId ?? target?.pageId;
+  if (!destinationId) throw new HttpError(409, "capture_destination_required", t("capture.required"));
+  const page = captureTargetPage(db, user.id, destinationId);
+  if (!page) {
+    if (!input.destinationId && currentTokenScope()) {
+      // Only explain the scope of the account's own saved choice. Explicit IDs keep the opaque error.
+      const saved = withoutTokenScope(() => captureTargetPage(db, user.id, destinationId));
+      if (saved && !scopeAllows(saved.workspaceId)) throw new HttpError(409, "capture_destination_outside_scope", t("capture.outsideScope"));
+    }
+    throw new HttpError(409, "capture_destination_unavailable", t("capture.unreachable"));
+  }
   const { title, markdown } = splitNote(input);
-  if (target && page?.kind === "database") {
-    const values = presetCells(db, user, listProperties(db, page.id), target.values, input.now, false);
+  if (page.kind === "database") {
+    const presets = target?.pageId === page.id ? target.values : {};
+    const values = presetCells(db, user, listProperties(db, page.id), presets, input.now, false, knownUserIds(db, user));
     return { destination: "database", parentId: page.id, title, markdown, values } as const;
   }
-  if (page) return { destination: "page", parentId: page.id, title, markdown } as const;
-  const parentId = ensureInbox(db, user.id);
-  requirePageRole(db, user.id, parentId, "editor");
-  return { destination: "inbox", parentId, title, markdown, fallback: target ? "destination_unavailable" : undefined } as const;
+  return { destination: "page", parentId: page.id, title, markdown } as const;
 }
 
 /** A rejected preset set gets one retry without presets. Permission and other errors are returned as-is. */
@@ -162,7 +145,7 @@ export function insertCapturePage(db: DbLike, userId: string, id: string, { pare
 }
 
 /** Browser captures use the row API so its authentication, templates and automation dispatch remain in effect. */
-export async function capture(db: Db, collab: Collab, user: UserRow, input: CaptureInput, call: Call) {
+export async function capture(db: Db, collab: Collab, user: UserRow, input: CaptureInput & { destinationId?: string }, call: Call) {
   const plan = planCapture(db, user, input);
   const { parentId, title, markdown } = plan;
   if (plan.destination === "database") {
@@ -174,8 +157,40 @@ export async function capture(db: Db, collab: Collab, user: UserRow, input: Capt
     });
     return toSummary(db.select().from(pages).where(eq(pages.id, row.id)).get()!);
   }
-  const page = insertCapturePage(db, user.id, randomUUID(), plan);
-  if (markdown) await writeContent(collab, db, page.id, parseMarkdown(markdown));
+  const content = markdown ? parseMarkdown(markdown) : null;
+  const page = db.transaction((tx) => {
+    const created = insertCapturePage(tx, user.id, randomUUID(), plan);
+    if (content) writeInitialContent(tx, created.id, content);
+    return created;
+  });
+  if (content) collab.storeHooks.onStored?.(page.id, content);
   await linkChildPage(collab, db, parentId, page);
   return toSummary(page);
+}
+
+export function readCaptureTarget(db: DbLike, userId: string): CaptureTargetInfo {
+  const target = db.select({ captureTarget: users.captureTarget }).from(users).where(eq(users.id, userId)).get()?.captureTarget ?? null;
+  const page = target && captureTargetPage(db, userId, target.pageId);
+  return {
+    target,
+    page: page ? { id: page.id, title: page.title, icon: page.icon, kind: page.kind as "page" | "database" | "row" } : null,
+  };
+}
+
+export function saveCaptureTarget(db: DbLike, user: UserRow, input: { pageId: string; values?: Record<string, string> } | null) {
+  return db.transaction((tx) => {
+    let target: CaptureTarget | null = null;
+    if (input) {
+      const page = captureTargetPage(tx, user.id, input.pageId);
+      if (!page) throw new HttpError(400, "bad_target", t("capture.badTarget"));
+      const previous = readCaptureTarget(tx, user.id).target;
+      const presets = input.values ?? (previous?.pageId === input.pageId ? previous.values : {});
+      const properties = page.kind === "database" ? listProperties(tx, page.id).filter(presettable) : [];
+      const values = Object.fromEntries(Object.entries(presets).filter(([id, text]) => text.trim() && properties.some((p) => p.id === id)));
+      if (input.values) presetCells(tx, user, properties, values, undefined, true, knownUserIds(tx, user));
+      target = { pageId: page.id, values };
+    }
+    tx.update(users).set({ captureTarget: target }).where(eq(users.id, user.id)).run();
+    return target;
+  });
 }

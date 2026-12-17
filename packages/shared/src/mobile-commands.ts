@@ -23,7 +23,7 @@ import { checkTaskInput } from "./tasks.js";
 import { createPageInput, movePageInput, reorderFavoritesInput, savedSearchInput, updatePageInput } from "./pages.js";
 import { mobileTimerPreferencesPatch } from "./mobile-timer.js";
 import { reorderWorkspacesInput } from "./workspaces.js";
-import { captureInput } from "./inbox.js";
+import { captureInput } from "./capture.js";
 import { t } from "./i18n/index.js";
 
 export const MOBILE_COMMAND_RETENTION_MS = 30 * 24 * 60 * 60_000;

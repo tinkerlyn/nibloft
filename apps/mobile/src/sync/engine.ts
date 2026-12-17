@@ -27,7 +27,8 @@ import { isPageActionCommand, isSidebarCommand, pageActionCapabilities } from ".
 import { primePageActionRevisions, readLifecycleRevision, readRemoteLifecycle, rememberLifecycle, rememberPagedTrashRevisions } from "../page-actions/revisions";
 import type { MobileCatalogTrashPage, MobileCommandTarget } from "../reuse/contracts";
 import { canEditPageTitle } from "../reuse/sidebar";
-import { CaptureQueue } from "../capture/queue";
+import { CaptureQueue, type Capture, type Outcome } from "../capture/queue";
+import { mobileCaptureCommandSchema, mobileCommandIdSchema } from "../reuse/capture";
 import { resumeSearchIndex } from "../search/indexing";
 import { querySearch, readSearchPassage, type SearchLocator, type SearchResponse } from "../search/query";
 import { differentTaskOccurrence, taskReviewValues, type TaskRow } from "../tasks/model";
@@ -176,7 +177,7 @@ export class SyncEngine {
     );
     this.savedSearches = new SavedSearches(replica, services, this.personalDataAvailable, this.subscribeStatus);
     this.filePages = new FilePageQueue(replica, this.personalDataAvailable, this.now);
-    this.capture = new CaptureQueue(replica, () => !this.frozen);
+    this.capture = new CaptureQueue(replica, () => !this.frozen, this.now);
     this.sharing = new SharingCache(replica, () => !this.frozen && !replica.restoredFromBackup);
     this.spaceAdmin = new SpaceAdminStore(replica, () => !this.frozen && !replica.restoredFromBackup);
     if (services.transport.personal)
@@ -1285,6 +1286,44 @@ export class SyncEngine {
     });
     return this.checkingDiscussion;
   }
+
+  sendCapture = async (capture: Capture): Promise<Outcome> => {
+    const { transport } = this.services;
+    if (!transport.captureCommand) throw new ConnectionError("update_server");
+    const session = await transport.session();
+    const cached = await this.readSpaceCatalog();
+    const context = cached && !cached.reset && cached.session === session ? cached : await this.refreshSpaceCatalog(true);
+    const id = mobileCommandIdSchema.safeParse(capture.clientId).success ? capture.clientId : this.newSpaceAdminKey();
+    if (id !== capture.clientId && !(await this.capture.assignCommandId(capture, id))) throw new ConnectionError("cancelled");
+    const parsed = mobileCaptureCommandSchema.safeParse({
+      id, type: "inbox.capture", base: {}, dependsOn: [], payload: { ...capture.input, id: capture.id },
+    });
+    if (!parsed.success) throw new ConnectionError("malformed");
+    const beforeSend = async () => {
+      const current = await this.readSpaceCatalog();
+      if (!current || current.reset || current.session !== context.session || current.generation !== context.generation) {
+        throw new ConnectionError("cancelled");
+      }
+    };
+    try {
+      const result = await transport.captureCommand({ incarnation: context.generation, commands: [parsed.data] }, context.session, { beforeSend });
+      const outcome = result.outcomes[0];
+      if (result.incarnation !== context.generation || result.outcomes.length !== 1 || outcome?.id !== id) {
+        throw new ConnectionError("malformed");
+      }
+      if (outcome.outcome === "applied" && outcome.target.id === capture.id) {
+        void this.sync().catch(() => undefined);
+        return { kind: "applied" };
+      }
+      if (outcome.outcome === "refused") return { kind: "refused", reason: outcome.message };
+      throw new ConnectionError("malformed");
+    } catch (error) {
+      if (error instanceof ConnectionError && ["commands_reset", "mobile_generation_changed"].includes(error.details.serverCode ?? "")) {
+        await this.reset("generation_changed");
+      }
+      throw error;
+    }
+  };
 
   readSpaceCatalog = async (): Promise<SpaceCatalog | undefined> => {
     if (this.frozen || this.replica.restoredFromBackup) return;

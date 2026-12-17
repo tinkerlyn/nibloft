@@ -49,7 +49,7 @@ export function ownSpace(db: DbLike, userId: string): string {
 
 const memberOnly = (db: DbLike, userId: string) => {
   const user = db.select({ locale: users.locale, role: users.role }).from(users).where(eq(users.id, userId)).get();
-  if (!user || user.role === "guest") throw new Error("Only members have a home page and an inbox");
+  if (!user || user.role === "guest") throw new Error("Only members have a home page");
   return user;
 };
 
@@ -64,9 +64,8 @@ export function accountSpaceOf(db: DbLike, userId: string): string | undefined {
 }
 
 /**
- * The account space: where the pages that belong to the account rather than to a space live, the home page and the
- * inbox with the notes still in it. Only its user is ever in it; it is never listed, shared, renamed or deleted (it
- * goes with the account), so nobody else can reach what is in it. Made on first use.
+ * The account space holds Home and its subpages. Only the account owner is a member. It is private, stays out
+ * of the space list, and is deleted with the account.
  */
 export function accountSpace(db: DbLike, userId: string): string {
   const existing = accountSpaceOf(db, userId);
@@ -96,7 +95,7 @@ export function keepInAccountSpace(db: DbLike, userId: string, pageId: string) {
 }
 
 /**
- * At start-up: every member has an account space, and the home pages and inboxes made in a space before account
+ * At start-up: every member has an account space, and the home pages made in a space before account
  * spaces existed move to their account's.
  */
 export function moveAccountPages(db: DbLike) {
@@ -107,7 +106,7 @@ export function moveAccountPages(db: DbLike) {
   `);
   for (const { id } of without) db.transaction((tx) => accountSpace(tx, id));
   const misplaced = db.all<{ userId: string; pageId: string }>(sql`
-    SELECT u.id AS userId, p.id AS pageId FROM users u JOIN pages p ON p.id IN (u.home_page_id, u.inbox_page_id)
+    SELECT u.id AS userId, p.id AS pageId FROM users u JOIN pages p ON p.id = u.home_page_id
     JOIN workspaces w ON w.id = p.workspace_id
     WHERE u.role <> 'guest' AND w.kind <> 'account'
   `);

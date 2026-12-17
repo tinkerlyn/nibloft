@@ -139,6 +139,7 @@ it.each(["browser", "device"])("keeps a surviving link dead after %s deletion an
 it("replays page and row copies, row creation and quick capture after deletion without returning their fields", async () => {
   const auth = await session(owner);
   const source = await owner.createPage(space, "Page source");
+  ok(await owner.put("/api/capture/target", { target: { pageId: source } }));
   const db = await database(owner, space);
   const sourceRow = await row(owner, db);
   const ids = Array.from({ length: 4 }, () => randomUUID());
@@ -153,7 +154,7 @@ it("replays page and row copies, row creation and quick capture after deletion w
   const applied = ok(first).outcomes as { outcome: string; target: { id: string; revision: string; fields: object } }[];
   expect(applied.map(({ outcome, target }) => [outcome, target.id])).toEqual(ids.map((id) => ["applied", id]));
   const captured = ok(first).outcomes[3].capture;
-  expect(captured.destination).toBe("inbox");
+  expect(captured.destination).toBe("page");
   for (const id of ids) await retire(id);
   const replay = ok(await submit(batch, auth)).outcomes;
   expect(replay).toEqual(applied.map((receipt) => ({ ...receipt, target: { ...receipt.target, fields: {} } })));

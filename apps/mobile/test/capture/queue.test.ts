@@ -1,3 +1,4 @@
+import { ConnectionError } from "../../src/connection/errors";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
@@ -27,7 +28,7 @@ function server({ lose, refuse }: { lose?: string; refuse?: string } = {}) {
       if (clientId === refuse) return { kind: "refused", reason: "destination_removed" };
       if (applied.has(clientId)) return { kind: "applied" };
       applied.set(clientId, input.text);
-      if (clientId === lose) throw new Error("reply lost");
+      if (clientId === lose) throw new ConnectionError("cancelled", { delivery: "unknown" });
       return { kind: "applied" };
     },
   };
@@ -67,20 +68,70 @@ it("keeps the confirmation's destination, local time, and id through reopen, and
 
 it("replays the same client id after a lost reply and keeps later captures in order", async () => {
   const f = await open();
-  const first = new CaptureQueue(f.replica);
+  let now = 10_000;
+  const first = new CaptureQueue(f.replica, undefined, () => now);
   await first.confirm({ text: "First" }, "one");
   await first.confirm({ text: "Second" }, "two");
   const { sender, applied, calls } = server({ lose: "one" });
-  await first.drain(sender);
+  expect(await first.drain(sender)).toBe(11_000);
   expect(calls).toEqual(["one"]);
   expect(await first.edit("one", { text: "Can't replace an ambiguous send" }, "replacement")).toBe(false);
   expect(await first.delete("one")).toBe(false);
-  const reopened = new CaptureQueue(await f.reopen());
+  const reopened = new CaptureQueue(await f.reopen(), undefined, () => now);
   expect((await reopened.list()).map(({ state }) => state)).toEqual(["dispatching", "queued"]);
+  expect(await reopened.drain(sender)).toBe(11_000);
+  expect(calls).toEqual(["one"]);
+  now = 11_000;
   await reopened.drain(sender);
   expect(calls).toEqual(["one", "one", "two"]);
   expect([...applied.values()]).toEqual(["First", "Second"]);
   expect(await reopened.list()).toEqual([]);
+});
+
+it("backs off ambiguous delivery, then parks the draft and allows later captures to proceed", async () => {
+  const { replica } = await open();
+  let now = 10_000;
+  const queue = new CaptureQueue(replica, undefined, () => now);
+  await queue.confirm({ text: "Offline note with no destination" }, "one");
+  await queue.confirm({ text: "Later note" }, "two");
+  const calls: string[] = [];
+  const sender: CaptureSender = {
+    async send({ clientId }) {
+      calls.push(clientId);
+      if (clientId === "one") throw new ConnectionError("timeout");
+      return { kind: "applied" };
+    },
+  };
+  for (const delay of [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000]) {
+    expect(await queue.drain(sender)).toBe(now + delay);
+    expect((await queue.list())[0]).toMatchObject({ state: "dispatching", retryAt: now + delay, clientId: "one" });
+    now += delay;
+  }
+  await queue.drain(sender);
+  expect(calls).toEqual([...Array(8).fill("one"), "two"]);
+  expect(await queue.list()).toMatchObject([{ id: "one", state: "refused", input: { text: "Offline note with no destination" } }]);
+  expect(await queue.edit("one", { text: "Offline note with no destination" }, "retry")).toBe(true);
+  await queue.drain(sender);
+  expect(calls.at(-1)).toBe("retry");
+  expect(await queue.list()).toEqual([]);
+});
+
+it("parks a permanent transport error immediately and allows the note to be deleted", async () => {
+  const { replica } = await open();
+  const queue = new CaptureQueue(replica);
+  await queue.confirm({ text: "Keep on malformed reply" }, "one");
+  let calls = 0;
+  const sender: CaptureSender = {
+    async send() {
+      calls++;
+      throw new ConnectionError("malformed");
+    },
+  };
+  expect(await queue.drain(sender)).toBeUndefined();
+  await queue.drain(sender);
+  expect(calls).toBe(1);
+  expect(await queue.list()).toMatchObject([{ id: "one", state: "refused", input: { text: "Keep on malformed reply" } }]);
+  expect(await queue.delete("one")).toBe(true);
 });
 
 it("keeps refused text visible, allows editing a refused capture and deleting an unsent capture", async () => {

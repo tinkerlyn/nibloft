@@ -54,6 +54,8 @@ const browserRoles = new Map([
   ["POST /api/mobile/v1/sessions/password", "Password"],
   ["POST /api/mobile/v1/sessions/password/two-factor", "Password challenge and code"],
   ["POST /api/mobile/v1/account/step-up/browser", "Browser flow and fresh cookie for approval"],
+  ["GET /api/capture/target", "Member or administrator"],
+  ["PUT /api/capture/target", "Member or administrator"],
   ["GET /api/inbox/target", "Member or administrator"],
   ["PUT /api/inbox/target", "Member or administrator"],
   ["GET /api/plugins", "Public"],

@@ -137,10 +137,10 @@ describe("account preferences", () => {
     expect(await upgraded.replica.read("SELECT id FROM replica_migrations WHERE id IN (502, 1002) ORDER BY version")).toEqual([{ id: 502 }, { id: 1002 }]);
     expect(await upgraded.replica.read("SELECT * FROM database_row_properties")).toEqual([]);
     const { shortcutOrder, values } = await upgraded.store.snapshot();
-    expect(shortcutOrder.slice(0, 3)).toEqual(["home", "inbox", "tasks"]);
-    expect(values.sidebarHidden).toEqual(["inbox", "newSpace"]);
+    expect(shortcutOrder.slice(0, 3)).toEqual(["home", "tasks", "reminders"]);
+    expect(values.sidebarHidden).toEqual(["newSpace"]);
     await upgraded.store.moveShortcut({ id: "tasks", target: "home", before: true, visible: ["home", "tasks"] });
-    expect((await upgraded.store.snapshot()).shortcutOrder.slice(0, 3)).toEqual(["tasks", "inbox", "home"]);
+    expect((await upgraded.store.snapshot()).shortcutOrder.slice(0, 3)).toEqual(["tasks", "home", "reminders"]);
     expect(await new SpaceAdminStore(upgraded.replica, () => true).pending(attempt.key)).toEqual(attempt);
   });
 
@@ -253,17 +253,17 @@ describe("account preferences", () => {
 
   it("applies only the offline taps when the first signed list arrives after restart", async () => {
     const { store, replica } = await open();
-    await store.setSidebar(id(), "inbox", false);
+    await store.setSidebar(id(), "library", false);
     await store.setSidebar(id(), "search", false);
-    await store.setSidebar(id(), "inbox", true);
+    await store.setSidebar(id(), "library", true);
     const restored = await restart(replica);
     const server = snapshot();
-    server.target.fields.sidebarHidden = { value: ["graph", "plugin:timer", "inbox"], revision: revision() };
+    server.target.fields.sidebarHidden = { value: ["graph", "plugin:timer", "library"], revision: revision() };
     await restored.observe(server);
     expect((await restored.snapshot()).values.sidebarHidden).toEqual(["graph", "plugin:timer", "search"]);
     expect((await restored.pending()).map(({ command }) => command.payload.sidebarHidden)).toEqual([
-      ["graph", "plugin:timer", "inbox"],
-      ["graph", "plugin:timer", "inbox", "search"],
+      ["graph", "plugin:timer", "library"],
+      ["graph", "plugin:timer", "library", "search"],
       ["graph", "plugin:timer", "search"],
     ]);
   });
@@ -272,7 +272,7 @@ describe("account preferences", () => {
     const { store, replica } = await open();
     await store.observe(snapshot());
     // Older versions journaled the complete list without the tapped item's name.
-    for (const value of [["inbox"], ["inbox", "search"], ["search"]]) {
+    for (const value of [["library"], ["library", "search"], ["search"]]) {
       await store.enqueue(id(), { field: "sidebarHidden", value });
     }
     const restored = await restart(replica);
@@ -287,7 +287,7 @@ describe("account preferences", () => {
       ["trash", "search"],
       ["trash", "search"],
     ]);
-    await conflict(2, ["graph", "trash", "inbox"]);
+    await conflict(2, ["graph", "trash", "library"]);
     expect((await restored.snapshot()).values.sidebarHidden).toEqual(["graph", "trash"]);
     expect((await restored.readyBatch())[0]?.command.payload.sidebarHidden).toEqual(["graph", "trash"]);
   });

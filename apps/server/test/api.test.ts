@@ -116,7 +116,7 @@ describe("personal API tokens", () => {
     expect((await client.request("DELETE", `/api/pages/${page}/recurrence`)).statusCode).toBe(200);
   });
 
-  it("manage automations, the inbox and icons within their spaces", async () => {
+  it("manage automations, quick capture and icons within their spaces", async () => {
     const { client } = await makeToken([team], false);
     const database = (await boris.post("/api/databases", { workspaceId: team, parentId: null, title: "Suivi" })).json().database.id;
     const elsewhere = (await boris.post("/api/databases", { workspaceId: personal, parentId: null, title: "Privé" })).json().database.id;
@@ -135,21 +135,20 @@ describe("personal API tokens", () => {
 
     expect((await client.get("/api/icons")).statusCode).toBe(200);
 
-    // The inbox belongs to the account: every token of its owner reaches it, whatever spaces it was given.
-    expect((await client.post("/api/inbox", { text: "Idée" })).statusCode).toBe(200);
-    expect((await client.get("/api/inbox")).json().items).toHaveLength(1);
+    expect((await client.post("/api/inbox", { text: "Idée" })).json().error).toBe("capture_destination_required");
+    expect((await client.get("/api/inbox")).json()).toEqual({ pageId: null, items: [] });
     const home = (await makeToken([personal], false)).client;
-    expect((await home.get("/api/inbox")).json().items).toHaveLength(1);
     const reader = (await makeToken([personal], true)).client;
     expect((await reader.get("/api/inbox")).statusCode).toBe(200);
     expect((await reader.post("/api/inbox", { text: "x" })).json().error).toBe("token_read_only");
 
-    // Notes sent to a database: a token reaching its space adds rows there; one that doesn't, to the inbox. A token
-    // never changes where notes go.
-    expect((await boris.put("/api/inbox/target", { target: { pageId: database, values: {} } })).statusCode).toBe(200);
+    expect((await boris.put("/api/capture/target", { target: { pageId: database } })).statusCode).toBe(200);
     expect((await client.put("/api/inbox/target", { target: null })).statusCode).toBe(403);
     expect((await client.post("/api/inbox", { text: "Ligne" })).json().page).toMatchObject({ parentId: database, kind: "row" });
-    expect((await home.post("/api/inbox", { text: "Ailleurs" })).json().page.parentId).toBe((await home.get("/api/inbox")).json().pageId);
+    expect((await home.post("/api/inbox", { text: "Ailleurs" })).json().error).toBe("capture_destination_outside_scope");
+    expect((await home.post("/api/capture", { text: "Explicite", destinationId: elsewhere })).json().page.parentId).toBe(elsewhere);
+    expect((await client.post("/api/capture", { text: "Hors périmètre", destinationId: elsewhere })).json().error).toBe("capture_destination_unavailable");
+    expect((await boris.get("/api/capture/target")).json().target.pageId).toBe(database);
   });
 
   it("refuse unknown, expired tokens and disabled users", async () => {

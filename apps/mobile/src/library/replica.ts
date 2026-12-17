@@ -34,9 +34,9 @@ const pageKeys = "f.key >= 'page:' AND f.key < ('page' || char(59))";
 const libraryPage = `${pageKeys} AND f.frame ->> 'kind' <> 'row' AND json_type(f.frame, '$.tree') = 'object'
   AND substr(f.key, 6) IS NOT ${home}`;
 const generation = "c.watermark ->> 'incarnation'";
-// The account space (Home, Inbox and its notes) is in no catalog list of spaces: the inbox's own frame names it.
+// The Home frame identifies the hidden account space.
 const accountSpace = `(SELECT frame ->> 'workspaceId' FROM sync_frames
-  WHERE key = 'page:' || (SELECT frame ->> 'inboxPageId' FROM sync_frames WHERE key = 'sidebar'))`;
+  WHERE key = 'page:' || ${home})`;
 const availableBody = "d.body IS NOT NULL AND d.reason IS NOT 'body_unavailable'";
 const scope = `SELECT reset FROM sync_catalog WHERE singleton = 1 AND NOT EXISTS (SELECT 1 FROM sync_recovery)`;
 

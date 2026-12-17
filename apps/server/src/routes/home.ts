@@ -23,7 +23,7 @@ export const homeRoutes: FastifyPluginAsync = async (app) => {
     return { pageId };
   });
 
-  // The account space holding the home page and the inbox (own-space.ts), for its trash; null until it is made.
+  // The account space holding the home page (own-space.ts), for its trash; null until it is made.
   app.get("/account-space", async (req) => ({ id: accountSpaceOf(db, requireUser(req).id) ?? null }));
 
   // The demo page again, on request (from the account page).

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import * as Y from "yjs";
 import { BUILTIN_TEMPLATES, type GalleryTemplate, type Locale, type ProseMirrorNode } from "@nibloft/shared";
 import { yDocToProsemirrorJSON, type Collab } from "./collab.js";
@@ -16,12 +16,12 @@ import { getChain, type ChainEntry } from "./permissions.js";
 
 export function isGallerySpacePage(db: DbLike, chain: ChainEntry[]) {
   if (!chain.length || isAccountSpace(db, chain[0].workspaceId)) return false;
-  // Legacy Home and Inbox trees may not yet have moved to the account space.
+  // Legacy Home trees may not yet have moved to the account space.
   const path = chain.map((p) => p.id);
   return !db
     .select({ id: users.id })
     .from(users)
-    .where(or(inArray(users.homePageId, path), inArray(users.inboxPageId, path)))
+    .where(inArray(users.homePageId, path))
     .get();
 }
 

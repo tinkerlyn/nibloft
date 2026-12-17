@@ -6,7 +6,7 @@ import { writeInitialContent } from "../../collab.js";
 import type { DbLike } from "../../db/index.js";
 import { pages, users } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
-import { insertCapturePage, planCapture, retryWithoutCapturePresets } from "../../inbox.js";
+import { insertCapturePage, planCapture, retryWithoutCapturePresets } from "../../capture.js";
 import { parseMarkdown } from "../../markdown-in.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { standardRowTemplate, withStandardRowCreation, writeStandardBlankRow, type StandardRow, type StandardRowWrite } from "../../standard-row-creation.js";
@@ -111,7 +111,6 @@ export function applyCapture(ctx: CommandContext, command: MobileCaptureCommand)
     if (writeCaptureRow(ctx, command, row)) capture.presetsDiscarded = true;
   } else {
     insertCapturePage(tx, user.id, id, plan);
-    if (destination === "inbox" && plan.fallback) capture.fallback = plan.fallback;
   }
   if (markdown) {
     writeInitialContent(tx, id, parseMarkdown(markdown));

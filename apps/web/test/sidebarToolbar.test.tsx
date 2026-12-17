@@ -39,16 +39,16 @@ it("puts destinations before tools, with one active page and separate collapse a
   const items = [...html.matchAll(/<(?:a|button) [^>]*aria-label="([^"]+)"/g)].map((match) => match[1]);
   expect(items).toEqual([
     t("home.title"),
-    t("inbox.title"),
     t("tasks.title"),
     t("reminders.title") + " (2)",
     t("search.button"),
-    t("inbox.capture"),
+    t("capture.capture"),
     "Timer",
     t("sidebar.collapse"),
   ]);
   expect(html.match(/aria-current="page"/g)).toHaveLength(1);
   expect(html).toMatch(/<a [^>]*aria-current="page"[^>]*href="\/tasks"/);
+  expect(html).not.toContain('href="/inbox"');
   expect(html).toContain("⌘K");
   expect(html).toContain("⌘⌥N");
   expect(html).toContain("12:34");
@@ -57,7 +57,7 @@ it("puts destinations before tools, with one active page and separate collapse a
 });
 
 it("respects hidden shortcuts, keeps optional pages and exposes the full reminder count", () => {
-  const html = sidebar(["home", "inbox", "search", "capture", "plugin:timer"], false, 123);
+  const html = sidebar(["home", "search", "capture", "plugin:timer"], false, 123);
   expect(html).not.toContain('href="/"');
   expect(html).not.toContain('href="/inbox"');
   expect(html).not.toContain(t("search.button"));
@@ -80,19 +80,19 @@ it("limits guest shortcuts to Shared, Notifications and Search", () => {
 const names = (html: string) => [...html.matchAll(/<(?:a|button) [^>]*data-shortcut="([^"]+)"/g)].map((match) => match[1]);
 
 it("shows the shortcuts in the order this account chose, hidden ones keeping their slot and unknown ones their default place", () => {
-  expect(names(sidebar([]))).toEqual(["home", "inbox", "tasks", "reminders", "library", "graph", "search", "capture", "plugin:timer"]);
+  expect(names(sidebar([]))).toEqual(["home", "tasks", "reminders", "library", "graph", "search", "capture", "plugin:timer"]);
   // "removed" is no longer a shortcut; the plugin isn't in the saved order.
   saved.set("nibloft-sidebar-order:a", JSON.stringify(["graph", "removed", "capture", "home", "inbox", "search", "tasks", "reminders", "library"]));
-  expect(names(sidebar([]))).toEqual(["graph", "capture", "plugin:timer", "home", "inbox", "search", "tasks", "reminders", "library"]);
-  expect(names(sidebar(["home", "plugin:timer"]))).toEqual(["graph", "capture", "inbox", "search", "tasks", "reminders", "library"]);
+  expect(names(sidebar([]))).toEqual(["graph", "capture", "plugin:timer", "home", "search", "tasks", "reminders", "library"]);
+  expect(names(sidebar(["home", "plugin:timer"]))).toEqual(["graph", "capture", "search", "tasks", "reminders", "library"]);
   // Another account of this browser keeps the default.
-  expect(names(sidebar([], false, 0, "b"))).toEqual(["home", "inbox", "tasks", "reminders", "library", "graph", "search", "capture", "plugin:timer"]);
+  expect(names(sidebar([], false, 0, "b"))).toEqual(["home", "tasks", "reminders", "library", "graph", "search", "capture", "plugin:timer"]);
 });
 
 it("is a compact grid of icon buttons, or one full-width row with the name for each shortcut", () => {
   const compact = sidebar([]);
   expect(compact).not.toContain("data-rows");
-  expect(compact.match(/class="hidden touch:block"/g)).toHaveLength(9);
+  expect(compact.match(/class="hidden touch:block"/g)).toHaveLength(8);
   saved.set("nibloft-sidebar-layout:a", "rows");
   const rows = sidebar([], false, 3);
   expect(rows).toContain("data-rows");

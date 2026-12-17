@@ -46,7 +46,7 @@ it("controls the native switch on the tap, across stale renders, rapid reversals
   const session = { setSidebar: vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(last.promise) };
   const failed = vi.fn();
   const render = (value: boolean) =>
-    act(async () => root.render(<SidebarSwitch label="Inbox" item="inbox" value={value} session={session} save={(work) => void work.catch(failed)} />));
+    act(async () => root.render(<SidebarSwitch label="Library" item="library" value={value} session={session} save={(work) => void work.catch(failed)} />));
   const checked = (value: boolean) => expect(control).toMatchObject({ value, disabled: false, accessibilityState: { checked: value } });
   try {
     await render(false);
@@ -60,8 +60,8 @@ it("controls the native switch on the tap, across stale renders, rapid reversals
     await act(async () => first.resolve());
     checked(false);
     expect(session.setSidebar.mock.calls).toEqual([
-      ["inbox", true],
-      ["inbox", false],
+      ["library", true],
+      ["library", false],
     ]);
     await act(async () => last.reject(new Error("storage full")));
     expect(failed).toHaveBeenCalledOnce();

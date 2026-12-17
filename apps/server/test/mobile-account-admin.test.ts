@@ -148,7 +148,8 @@ it("checks browser parity or the documented narrower result for every inventorie
     for (const row of rows) {
       const label = `${role} ${row.key}`;
       const url = row.url.replace(":id", row.key === `DELETE ${PATH}/:id` ? otherId : randomUUID());
-      const body = row.method === "GET" || row.method === "DELETE" ? undefined : {};
+      const captureTarget = row.url === ACCOUNT + "/capture-target";
+      const body = row.method === "GET" || row.method === "DELETE" ? undefined : captureTarget ? { target: null } : {};
       const response = await device(token, row.method, url, row.url === STEP + "/start" ? stepInput : body, forwarded);
       const dead = await device(revoked, row.method, url, body);
       expect(dead.statusCode, label).toBe(401);
@@ -162,7 +163,7 @@ it("checks browser parity or the documented narrower result for every inventorie
       const web = await browser.request(row.method, url, body, forwarded);
       if (row.role === "Device") {
         expect(web.statusCode, label).toBe(401);
-        const status = row.stepUp !== "No" ? 403 : row.url === STEP + "/exchange" ? 400 : 200;
+        const status = row.stepUp !== "No" || (captureTarget && role === "guest") ? 403 : row.url === STEP + "/exchange" ? 400 : 200;
         expect(response.statusCode, label).toBe(status);
         if (row.stepUp !== "No") expect(response.json(), label).toMatchObject({ error: "step_up_required", actionClass: row.stepUp });
       } else if (role !== "administrator" && adminRoute.test(row.key)) {

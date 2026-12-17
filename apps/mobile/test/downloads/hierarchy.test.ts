@@ -30,16 +30,15 @@ it("uses actual shortcut IDs, drops stale parents, spaces and references, and ne
       { space: space("lost"), roots: [node("secret")] },
     ],
     shared: [shared],
-    unlisted: [home, inbox, page("loose", "outside")],
+    unlisted: [home, page("loose", "outside")],
     favorites: [doc.page, favorite, page("revoked"), shared.page, home],
-    recents: [inbox, favorite, page("lost-row")],
+    recents: [favorite, page("lost-row")],
   };
   const grants = frames([home, inbox, doc.page, favorite, shared.page, page("loose", "outside")], [hidden, space()]);
   const hierarchy = (guest: boolean) => downloadHierarchy({ tree, rows: [] }, grants, guest, t);
   const keys = (guest: boolean) => visibleDownloads(hierarchy(guest).roots, new Set(), "", "en").map(({ node }) => node.key);
   expect(keys(false)).toEqual([
     "page:home-id",
-    "page:inbox-id",
     "favorites",
     "page:fav",
     "space:w",

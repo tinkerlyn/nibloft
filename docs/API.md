@@ -84,8 +84,11 @@ Ids are UUIDs. Dates are ISO 8601.
 | `GET /api/pages/all` | Every page and database you can read, with its space, `path`, author and dates. |
 | `GET /api/pages/graph` | The same pages as `nodes`, and `links` between them: `child` (a subpage) or `link` (a link or mention in the content). |
 | `GET /api/pages/:id/history` | Document versions. `GET /api/pages/:id/history/:versionId` reads one and `POST /api/pages/:id/history/:versionId/restore` restores it. All three refuse File, Notebook and Whiteboard. |
-| `GET /api/inbox` | Your inbox (`pageId`, made on first use in your account's private area, which no one else sees) and the notes still in it (`items`, newest first). |
-| `POST /api/inbox` | Needs a token that reaches the space of your inbox, like the request above. Drops a note in it: `{ "text", "title"?, "url"?, "now"? }`. Without a title, the first line of the text is the title. Notes are subpages of the inbox: file one by moving it. If you send your notes elsewhere (My account › Quick capture), the note goes there instead (a subpage of that page, or a new row of that database, with the columns preset there; `now`, the local time as `2027-01-23T09:30`, is what "today" means for them), as long as the token reaches it and the target is still a valid Document or database; otherwise to the inbox. |
+| `POST /api/capture` | Saves a note as a Document's subpage or a new database row. Send `{ "text", "title"?, "url"?, "now"?, "destinationId"? }`. The first line is the title by default. Omit `destinationId` to use the account's choice in My account › Quick capture. The saved column presets apply when capturing to the saved database. The optional local minute `now` (for example `2027-01-23T09:30`) determines date presets. A write token needs access to the destination space. |
+| `POST /api/inbox` | Compatibility alias for `POST /api/capture`. |
+| `GET /api/inbox` | Retired listing. Returns `{ "pageId": null, "items": [] }`. |
+| `GET /api/capture/target` | With a session, returns the account's setting as `target` and the editable destination as `page`. Either can be null. |
+| `PUT /api/capture/target` | With a session, saves `{ "target": { "pageId", "values"? } }` or clears it with `{ "target": null }`. Omit `values` to retain presets for the same database. An empty object clears presets. |
 | `GET /api/pages/templates` | Document templates. `POST /api/pages/:id/apply-template` with `{ "templateId" }` fills an empty Document. Typed templates and typed targets are refused. Copies of typed descendants follow the creation switches. |
 
 The JSON page and row creation routes accept an optional `Idempotency-Key`. A keyed ordinary create returns
@@ -314,7 +317,10 @@ a typed parent fails the page creation check and records a run error.
 
 Button runs use the normal page and row routes. Creating a page below a typed leaf fails. Changing typed row cells
 uses the same rules as a direct cell update. Quick capture's target can be a database or Document. A File, Notebook
-or Whiteboard cannot be saved as its destination.
+or Whiteboard cannot be saved as its destination. Capture returns HTTP 409 with `capture_destination_required`
+when the account has no saved destination, `capture_destination_outside_scope` when a token cannot reach the saved destination,
+or `capture_destination_unavailable` when the destination cannot be used.
+Choose a valid destination and resend the same note. `/api/inbox/target` remains a session-only alias.
 
 ## Comments
 

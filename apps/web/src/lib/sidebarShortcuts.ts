@@ -6,7 +6,7 @@ import { browserPref } from "./browserPref";
  * (`plugin:<id>`) follow. Whether one is shown is an account setting (`sidebarHidden`); where it stands is a choice
  * made in this browser, like the order and shape kept below.
  */
-export const DEFAULT_SHORTCUTS = ["home", "inbox", "tasks", "reminders", "library", "graph", "search", "capture"] as const;
+export const DEFAULT_SHORTCUTS = ["home", "tasks", "reminders", "library", "graph", "search", "capture"] as const;
 
 /**
  * The saved order applied to the shortcuts that exist now. Saved ids that no longer exist are dropped, and those

@@ -55,13 +55,13 @@ function* readQueue(tx: ReadTransaction) {
 
 // Until the first signed read, use the same account catalog as the shell.
 function* cachedSidebar(tx: ReadTransaction) {
-  const [row] = yield* tx.all<{ hidden: string; guest: number; inbox: string | null }>(
-    `SELECT frame -> 'hidden' AS hidden, frame ->> 'inboxPageId' AS inbox, NOT EXISTS (SELECT 1 FROM sync_frames WHERE key GLOB 'space:*') AS guest
+  const [row] = yield* tx.all<{ hidden: string; guest: number }>(
+    `SELECT frame -> 'hidden' AS hidden, NOT EXISTS (SELECT 1 FROM sync_frames WHERE key GLOB 'space:*') AS guest
      FROM sync_frames WHERE key = 'sidebar' AND EXISTS (SELECT 1 FROM sync_catalog) AND NOT EXISTS (SELECT 1 FROM sync_recovery)`,
   );
   if (!row) return;
   const hidden = readServerField("sidebarHidden", JSON.parse(row.hidden));
-  return { hidden: Array.isArray(hidden) ? hidden : [], guest: !!row.guest, inbox: !!row.inbox };
+  return { hidden: Array.isArray(hidden) ? hidden : [], guest: !!row.guest };
 }
 
 function changeSidebar(hidden: string[], item: string, show: boolean) {
@@ -207,7 +207,6 @@ export class SqlitePreferences implements PreferenceQueue {
       return {
         values,
         catalogGuest: catalog?.guest,
-        hasInbox: catalog?.inbox,
         shortcutOrder: shortcutOrder(JSON.parse(state.shortcut_order)),
         theme,
         reader: readerSettingsInput.safeParse(JSON.parse(state.reader)).data ?? {},

@@ -43,8 +43,9 @@ export const users = sqliteTable(
     // The user's home page (a page of their personal workspace), created on first visit.
     homePageId: text("home_page_id"),
     // The page quick notes land in (in their personal workspace), created on first capture.
+    // Legacy startup migration pointer. Older mobile migration triggers still reference this column.
     inboxPageId: text("inbox_page_id"),
-    // Where quick notes go instead (CaptureTarget: a page or a database, with the new rows' values); null: the inbox.
+    // Quick capture destination and row presets. Null until a destination is chosen.
     captureTarget: text("capture_target", { mode: "json" }).$type<{ pageId: string; values: Record<string, string> }>(),
     // Items of the sidebar the user hid (SidebarItem).
     sidebarHidden: text("sidebar_hidden", { mode: "json" }).$type<string[]>().notNull().default([]),
@@ -164,7 +165,7 @@ export const workspaces = sqliteTable("workspaces", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   // "shared": an ordinary space, listed, shared and managed by its owners (personal spaces became ordinary in
-  // migration 0067). "account": the hidden space of one account, holding its home page and inbox (own-space.ts).
+  // migration 0067). "account": the hidden space of one account, holding its home page (own-space.ts).
   kind: text("kind", { enum: ["shared", "account"] }).notNull(),
   // An emoji, or "custom:<id>" for an uploaded image, shown before the space's name in the sidebar.
   icon: text("icon"),

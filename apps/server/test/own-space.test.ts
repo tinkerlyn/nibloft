@@ -31,50 +31,30 @@ describe("the space every member starts with", () => {
     expect(await spaces(boris)).toEqual([]);
   });
 
-  it("keeps the home page and the inbox out of every space, private to the account", async () => {
+  it("keeps Home private to the hidden account space", async () => {
     const own = await alice.personalWorkspace();
     const home = (await alice.get("/api/home")).json().pageId;
-    const inbox = (await alice.get("/api/inbox")).json().pageId;
-    const note = (await alice.post("/api/inbox", { text: "Idée secrète" })).json().page.id;
     const account = (await alice.get("/api/account-space")).json().id;
-    for (const id of [home, inbox, note]) expect((await alice.get(`/api/pages/${id}`)).json().page.workspaceId).toBe(account);
-    // The account space is in no list, and nobody can be added to it, nor can it be renamed or deleted.
+    expect((await alice.get(`/api/pages/${home}`)).json().page.workspaceId).toBe(account);
     expect((await spaces(alice)).map((w) => w.id)).toEqual([own]);
     expect((await alice.put(`/api/workspaces/${account}/members`, { userId: await boris.id(), role: "viewer" })).statusCode).toBe(404);
     expect((await alice.patch(`/api/workspaces/${account}`, { name: "Mine" })).statusCode).toBe(404);
     expect((await alice.delete(`/api/workspaces/${account}`)).statusCode).toBe(404);
     expect((await alice.delete(`/api/workspaces/${account}/members/${await alice.id()}`)).statusCode).toBe(404);
-    // Sharing the space she starts with shares none of it.
     await alice.put(`/api/workspaces/${own}/members`, { userId: await boris.id(), role: "owner" });
-    for (const id of [home, inbox, note]) expect((await boris.get(`/api/pages/${id}`)).statusCode).toBe(404);
-    // Home and Inbox stay in the account space; a note is filed by moving it to a space.
-    for (const id of [home, inbox]) {
-      expect((await alice.post(`/api/pages/${id}/move`, { workspaceId: own, parentId: null })).json().error).toBe("account_page");
-    }
-    expect((await alice.post(`/api/pages/${note}/move`, { workspaceId: own, parentId: null })).statusCode).toBe(200);
-    expect((await boris.get(`/api/pages/${note}`)).statusCode).toBe(200);
-    // Deleting all her spaces leaves Home and Inbox where they are.
+    expect((await boris.get(`/api/pages/${home}`)).statusCode).toBe(404);
+    expect((await alice.post(`/api/pages/${home}/move`, { workspaceId: own, parentId: null })).json().error).toBe("account_page");
     expect((await alice.delete(`/api/workspaces/${own}`)).statusCode).toBe(200);
     expect((await alice.get("/api/home")).json().pageId).toBe(home);
-    expect((await alice.get("/api/inbox")).json().pageId).toBe(inbox);
   });
 
-  it("lets any token of the account capture to the inbox", async () => {
+  it("moves a legacy Home and its children to the account space", async () => {
     const own = await alice.personalWorkspace();
-    const token = (await alice.post("/api/tokens", { name: "script", workspaceIds: [own], readOnly: false, expiresInDays: null })).json().token;
-    const res = await app.inject({ method: "POST", url: "/api/inbox", headers: { authorization: `Bearer ${token}` }, payload: { text: "Par script" } });
-    expect(res.statusCode).toBe(200);
-    expect((await alice.get("/api/inbox")).json().items.map((i: { title: string }) => i.title)).toEqual(["Par script"]);
-  });
-
-  it("moves a home page and an inbox made in a space before, with the inbox's notes, when the server starts", async () => {
-    const own = await alice.personalWorkspace();
-    const inbox = (await alice.get("/api/inbox")).json().pageId;
-    const note = (await alice.post("/api/inbox", { text: "Ancienne note" })).json().page.id;
+    const home = (await alice.get("/api/home")).json().pageId;
     const account = (await alice.get("/api/account-space")).json().id;
-    // As the previous version left them.
-    app.db.$client.prepare("UPDATE pages SET workspace_id = ? WHERE id IN (?, ?)").run(own, inbox, note);
+    const child = await alice.createPage(account, "Child", home);
+    app.db.$client.prepare("UPDATE pages SET workspace_id = ? WHERE id IN (?, ?)").run(own, home, child);
     moveAccountPages(app.db);
-    for (const id of [inbox, note]) expect((await alice.get(`/api/pages/${id}`)).json().page.workspaceId).toBe(account);
+    for (const id of [home, child]) expect((await alice.get(`/api/pages/${id}`)).json().page.workspaceId).toBe(account);
   });
 });

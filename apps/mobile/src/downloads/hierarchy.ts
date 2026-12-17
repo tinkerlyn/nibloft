@@ -65,13 +65,14 @@ export function downloadHierarchy(
   const shared = group("shared", t("sidebar.shared"), "person.2");
   const other = group("other", t("mobileDownloads.otherPages"), "doc.on.doc");
   const favorites = group("favorites", t("favorites.title"), "star");
-  const specials = new Set([tree.sidebar?.homePageId, tree.sidebar?.inboxPageId]);
+  const legacyInbox = tree.sidebar?.inboxPageId;
+  const specials = new Set([tree.sidebar?.homePageId, legacyInbox]);
   const references = new Map([...tree.favorites, ...(tree.unlisted ?? []), ...tree.recents].map((page) => [page.id, page]));
   // A busy queue can still contain a previous shortcut. Require the current
   // account page reference as well as a non-projected download grant.
   const memberSpace = (space: SpaceFrame) => space.kind === "shared" && catalogSpaces.get(space.id)?.kind === "shared";
-  const { home, inbox } = shortcutGrants(tree.sidebar, catalog, guest, references);
-  const restricted = guest ?? (!tree.sidebar || (!home && !inbox && !tree.spaces.some(({ space }) => memberSpace(space))));
+  const { home } = shortcutGrants(tree.sidebar, catalog, guest, references);
+  const restricted = guest ?? (!tree.sidebar || (!home && !tree.spaces.some(({ space }) => memberSpace(space))));
   const hidden = new Set<string>();
   if (restricted) {
     // Keep membership-only references fenced. A current direct share can
@@ -115,19 +116,13 @@ export function downloadHierarchy(
     // New local placement may lead the queue. Do not count ungranted
     // titles, but avoid certifying an incomplete catalog as a full space.
     if (current && (!frame || frame.retentionOnly)) pendingSpaces.add(current.workspaceId);
-    if (!current || !frame || frame.retentionOnly || (restricted && specials.has(id)) || hidden.has(frame.workspaceId) || hidden.has(current.workspaceId))
+    if (!current || !frame || frame.retentionOnly || id === legacyInbox || (restricted && specials.has(id)) || hidden.has(frame.workspaceId) || hidden.has(current.workspaceId))
       return;
     return current;
   };
-  if (!restricted) {
-    for (const [id, label, symbol] of [
-      [home?.id, "home.title", "house"],
-      [inbox?.id, "inbox.title", "tray"],
-    ] as const) {
-      if (!id || pages.has(id)) continue;
-      const frame = grant(id);
-      if (frame) roots.push(pageNode(frame, t(label), symbol));
-    }
+  if (!restricted && home) {
+    const frame = grant(home.id);
+    if (frame) roots.push(pageNode(frame, t("home.title"), "house"));
   }
 
   const spaceStart = roots.length;

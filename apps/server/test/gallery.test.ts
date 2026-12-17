@@ -207,9 +207,9 @@ describe("gallery access", () => {
     expect((await guest.post(use, input)).statusCode).toBe(403);
   });
 
-  it.each(["home", "inbox"])("denies a directly shared editor below another user's %s without exposing the ancestor", async (root) => {
+  it("denies a directly shared editor below another user's Home without exposing the ancestor", async () => {
     const alice = await member();
-    const parent = (await admin.get("/api/" + root)).json().pageId;
+    const parent = (await admin.get("/api/home")).json().pageId;
     const target = await admin.createPage(page(parent).workspaceId, "", parent);
     expect((await admin.put(`/api/pages/${target}/shares`, { userId: await alice.id(), role: "editor" })).statusCode).toBe(200);
     expect((await alice.get("/api/pages/" + target)).json().page).toMatchObject({ role: "editor", breadcrumb: [] });
@@ -250,7 +250,7 @@ describe("gallery access", () => {
     await check(true);
     app.db
       .update(users)
-      .set({ inboxPageId: parent })
+      .set({ homePageId: parent })
       .where(eq(users.id, await admin.id()))
       .run();
     await check(false);
@@ -264,14 +264,12 @@ describe("gallery access", () => {
     const own = await alice.personalWorkspace();
     const account = (await alice.get("/api/account-space")).json().id;
     const home = (await alice.get("/api/home")).json().pageId;
-    const inbox = (await alice.get("/api/inbox")).json().pageId;
     const target = await admin.createPage(space, "Shared");
     for (const destination of [
       { workspaceId: account },
       { workspaceId: space },
       { workspaceId: "missing" },
       { pageId: home },
-      { pageId: inbox },
       { pageId: target },
     ]) {
       expect((await alice.post(use, { id, ...destination })).statusCode).toBe(404);
@@ -406,8 +404,7 @@ describe("space templates", () => {
     const before = await admin.get(gallery);
     const account = (await admin.get("/api/account-space")).json().id;
     const home = (await admin.get("/api/home")).json().pageId;
-    const inbox = (await admin.get("/api/inbox")).json().pageId;
-    const hidden = [await template(account, home), await template(account, inbox), await template(account)];
+    const hidden = [await template(account, home), await template(account)];
     const legacy = (await admin.get("/api/pages/templates")).json().pages;
     expect(legacy.map((p: { id: string }) => p.id)).toEqual(expect.arrayContaining(hidden));
     expect((await admin.get(gallery)).json()).toEqual(before.json());
@@ -416,8 +413,8 @@ describe("space templates", () => {
     expect(head.headers["content-length"]).toBe(String(Buffer.byteLength(before.body)));
   });
 
-  it.each(["home", "inbox"])("rejects direct IDs under %s for both destinations before staging", async (root) => {
-    const parentId = (await admin.get("/api/" + root)).json().pageId;
+  it("rejects direct IDs under Home for both destinations before staging", async () => {
+    const parentId = (await admin.get("/api/home")).json().pageId;
     const id = await template(page(parentId).workspaceId, parentId);
     await attach(id);
     const pageId = await admin.createPage(space, "Target");
@@ -440,9 +437,9 @@ describe("space templates", () => {
     const userId = await admin.id();
     const pageId = await admin.createPage(space, "Target");
     const sizes = whileStaging(() => {
-      // Keep grants and page IDs intact. Legacy Inbox trees can still be in a shared space.
+      // Keep grants and page IDs intact. Legacy Home trees can still be in a shared space.
       if (mode === "root") app.db.update(workspaces).set({ kind: "account" }).where(eq(workspaces.id, source)).run();
-      else app.db.update(users).set({ inboxPageId: parent }).where(eq(users.id, userId)).run();
+      else app.db.update(users).set({ homePageId: parent }).where(eq(users.id, userId)).run();
     });
     const input = mode === "root" ? { id, workspaceId: space } : { id, pageId };
     expect((await admin.post(use, input, key())).statusCode).toBe(404);

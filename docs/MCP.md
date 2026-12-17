@@ -57,7 +57,7 @@ Agents that only know OAuth connect as Claude does above.
 | `list_file_annotations` | The annotations made on an attached file (including a File page's PDF) in the reader, page by page: kind, color and what it means to you, the passage quoted, the comment, the author. |
 | `query_database` | Rows filtered and sorted, with their type and values by column name. |
 | `create_page` | A new Document, Notebook or Whiteboard, subject to the creation switch. Omit Markdown for Notebook and Whiteboard. |
-| `capture_to_inbox` | Drops a quick note in your inbox, to file later (or in the Document or database you chose in My account › Quick capture). |
+| `quick_capture`, `capture_to_inbox` | Saves a note under a Document or in a database using the account’s Quick capture setting or an explicit `destinationId`. Both names use the same tool. If the destination is missing or unavailable, the tool asks for a usable destination. A token outside the saved destination’s space gets a scope error. |
 | `append_to_page`, `replace_page_content` | Appends to or replaces a Document body. File, Notebook and Whiteboard return an error that names the type. |
 | `update_page`, `move_page`, `trash_page` | Renames, moves or trashes the frame, including for typed pages. A typed page is a leaf and cannot be a move destination. Use the database to reorder rows. |
 | `create_database` | A new database with the columns asked for. File, Notebook and Whiteboard pages cannot be its parent. |

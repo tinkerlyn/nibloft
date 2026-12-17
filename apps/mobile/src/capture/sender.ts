@@ -1,8 +1,7 @@
 import type { CaptureSender } from "./queue";
 
 /**
- * The server advertises `operations.commands.inboxCapture` (server mobile commands README, "Quick capture"). The
- * client-side command wire isn't built yet, so an advertised server still keeps notes queued here.
+ * The server advertises `operations.commands.inboxCapture` (server mobile commands README, "Quick capture"). Keep notes queued until an authenticated command transport is available.
  */
 export function captureSender(operations: { commands?: object } | undefined, wire?: CaptureSender): CaptureSender & { supported: boolean } {
   const commands = operations?.commands;

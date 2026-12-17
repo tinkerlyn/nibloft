@@ -20,14 +20,6 @@ export function HomePage() {
   return <Welcome />;
 }
 
-/** The user's inbox: a page of their account, like the home page, holding the notes captured until they are filed. */
-export function InboxPage() {
-  const inbox = useQuery({ queryKey: ["inbox"], queryFn: async () => (await api<{ pageId: string }>("/inbox")).pageId, retry: 1 });
-  if (inbox.isLoading) return <PageSkeleton />;
-  if (inbox.data) return <PagePage id={inbox.data} />;
-  return <Welcome />;
-}
-
 function Welcome() {
   const { user } = useSession();
   return (

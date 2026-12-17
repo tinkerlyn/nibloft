@@ -1,5 +1,8 @@
+import { listProperties } from "../../../databases.js";
 import type { FastifyRequest } from "fastify";
-import { requireUser } from "../../../http.js";
+import { captureTargetInput } from "@nibloft/shared";
+import { presettable, readCaptureTarget, saveCaptureTarget } from "../../../capture.js";
+import { parseBody, requireUser } from "../../../http.js";
 import { deleteAccount } from "./delete-account.js";
 import { deviceActionBody } from "./inputs.js";
 import type { MobileArea } from "../../index.js";
@@ -23,7 +26,7 @@ function self(method: "GET" | "POST"): MobileRouteScope {
 }
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { accountAdmin: { preferences: true, deletion: true, security: true, administration: true } } }),
+  describe: () => ({ operations: { accountAdmin: { preferences: true, deletion: true, security: true, administration: true, captureTarget: true } } }),
   routes: async (app) => {
     const { db } = app;
     app.get(PATH + "/preferences", { exposeHeadRoute: false, config: { mobileScopes: [self("GET")] } }, async (req) =>
@@ -35,6 +38,41 @@ export const mobileArea: MobileArea = {
         return { incarnation, ...preferencesTarget(tx, user.id, revisions).snapshot() };
       }),
     );
+
+    for (const method of ["GET", "PUT"] as const) {
+      app.route({
+        method,
+        url: PATH + "/capture-target",
+        exposeHeadRoute: false,
+        config: {
+          mobileScopes: [
+            {
+              credentials: "device",
+              methods: [method],
+              kind: "account",
+              minimum: method === "GET" ? "viewer" : "full",
+              target: "self",
+              guests: { method, route: "/api/capture/target" },
+            },
+          ],
+        },
+        handler: async (req) =>
+          db.transaction((tx) => {
+            recheckMobileAccess(tx, req);
+            const user = requireUser(req);
+            if (method === "PUT") saveCaptureTarget(tx, user, parseBody(captureTargetInput, req.body).target);
+            const info = readCaptureTarget(tx, user.id);
+            const presets =
+              info.page?.kind === "database" && info.target
+                ? listProperties(tx, info.page.id).flatMap((column) => {
+                    const value = info.target?.values[column.id];
+                    return value && presettable(column) ? [{ id: column.id, column: column.name, value }] : [];
+                  })
+                : [];
+            return { ...info, presets };
+          }),
+      });
+    }
 
     app.delete(
       PATH,

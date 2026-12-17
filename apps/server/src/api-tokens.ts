@@ -100,7 +100,7 @@ export function findTokenCredential(db: DbLike, digest: string, tokenId?: string
     .where(and(eq(apiTokens.tokenHash, digest), tokenId ? eq(apiTokens.id, tokenId) : undefined))
     .get();
   if (!row || row.user.disabled || (row.t.expiresAt && row.t.expiresAt <= now)) return null;
-  // A token always reaches its account's home page and inbox (own-space.ts), so notes can be captured with any of them.
+  // A token always reaches its account's home page (own-space.ts).
   const account = row.user.role === "guest" ? undefined : accountSpaceOf(db, row.user.id);
   const workspaceIds = account ? [...row.t.workspaceIds, account] : row.t.workspaceIds;
   const scope: TokenScope = { tokenId: row.t.id, name: row.t.name, workspaceIds, readOnly: row.t.readOnly };
@@ -146,7 +146,8 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["PUT DELETE", /^\/api\/automations\/[^/]+$/],
   ["POST", /^\/api\/automations\/[^/]+\/enabled$/],
   ["GET", /^\/api\/icons$/],
-  // The inbox is in the account's private space, which every token of the account reaches.
+  // Keep the legacy capture path alongside its replacement.
+  ["POST", /^\/api\/capture$/],
   ["GET POST", /^\/api\/inbox$/],
   ["POST", /^\/api\/pages\/[^/]+\/history\/[^/]+\/restore$/],
   ["GET POST", /^\/api\/databases$/],

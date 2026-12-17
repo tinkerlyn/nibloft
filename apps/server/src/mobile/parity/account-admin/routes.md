@@ -163,6 +163,8 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/api/import/notion/` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `DELETE` | `/api/import/notion/connection` | Outside device scope | Legacy route policy | — | Browser import handlers. |
 | `POST` | `/api/import/surface` | Outside device scope | Legacy route policy | — | Browser import handlers. |
+| `POST` | `/api/capture` | Outside device scope | Legacy route policy | — | Browser and token capture. Device captures use commands. |
+| `HEAD` | `/api/capture/target` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/api/inbox` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `POST` | `/api/inbox` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/inbox/target` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
@@ -337,3 +339,6 @@ All gallery routes require the browser session cookie of a member or administrat
 - Send one `Idempotency-Key` per action (a fresh UUID works, allowed pattern `^[A-Za-z0-9_-]{1,128}$`). Retain the key and exact input through double submissions, timeouts and lost responses. A new intentional copy needs a new key. The server accepts unkeyed calls without retry protection. Keyed requests use the account's 30-day page creation receipts. Reusing the key for changed input returns `409 idempotency_key_reused`.
 - For a new root, offer only shared spaces with role `owner` or `editor`. For an existing destination, require an unlocked, editable, non-template Document page outside Home, Inbox and the chosen source tree, with no live children and either no blocks or a single empty paragraph. The page keeps its title, icon and cover, including empty fields. The server checks the live editor again at commit.
 - On `404 not_found` refresh access and destinations. Never substitute another space. On `409 page_not_empty` or `423 locked`, leave the editor intact. Retry `409 document_loading` with the same key once the room opens. An invalid destination shape or locale returns `400 invalid_input`. Ineligible templates and page kinds return `400 bad_template`. Typed bodies also use the existing page-type errors.
+
+
+`GET /api/mobile/v1/account/capture-target` and `PUT /api/mobile/v1/account/capture-target` expose the same member-only setting as `/api/capture/target` to a device session. Discovery advertises `operations.accountAdmin.captureTarget`.

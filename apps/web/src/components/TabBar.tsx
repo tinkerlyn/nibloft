@@ -7,7 +7,6 @@ import {
   Copy,
   FileText,
   Home,
-  Inbox,
   Library,
   ListChecks,
   Pin,
@@ -173,13 +172,12 @@ export function usePlace(path: string, pages: Map<string, PageSummary>): { title
   }
   const places: Record<string, [string, ReactNode]> = {
     "/": [t("home.title"), <Home size={14} key="i" />],
-    "/inbox": [t("inbox.title"), <Inbox size={14} key="i" />],
     "/tasks": [t("tasks.title"), <ListChecks size={14} key="i" />],
     "/pages": [t("library.title"), <Library size={14} key="i" />],
     "/graph": [t("graph.title"), <Waypoints size={14} key="i" />],
     "/reminders": [t("reminders.title"), <Bell size={14} key="i" />],
     "/trash": [t("trash.title"), <Trash2 size={14} key="i" />],
-    "/capture": [t("inbox.capture"), <SquarePen size={14} key="i" />],
+    "/capture": [t("capture.capture"), <SquarePen size={14} key="i" />],
     "/account": [t("account.title"), <User size={14} key="i" />],
     "/sync": [t("sync.title"), <RefreshCw size={14} key="i" />],
     "/admin": [t("admin.title"), <Settings size={14} key="i" />],

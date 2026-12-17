@@ -1,3 +1,4 @@
+import type { MobileCaptureCommand } from "../reuse/capture";
 import type { SendFilePage } from "../file/queue";
 import type { CoverDraft, PrepareCover } from "../page-actions/covers";
 import type { PageActionCapability } from "../page-actions/commands";
@@ -139,6 +140,11 @@ export interface SyncTransport {
     input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | PropertyCommand | ViewCommand)[] },
     session?: string,
     guard?: Pick<RequestOptions, "beforeSend">,
+  ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
+  captureCommand?(
+    input: { incarnation: string; commands: [MobileCaptureCommand] },
+    session: string,
+    guard: Pick<RequestOptions, "beforeSend">,
   ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   sidebarCommands?(
     input: { incarnation: string; commands: MobileSidebarCommand[] },

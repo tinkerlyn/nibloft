@@ -310,13 +310,11 @@ it("drops a removed space pin and rejects a stale dialog during another space's 
   expect(pins.mock.calls).toEqual([[{ kind: "page", id: "note" }, true]]);
 });
 
-it("restores granted Home and Inbox offline with zero listed spaces, then fences the account workspace on invalidation", async () => {
+it("restores granted Home offline with zero listed spaces, then fences the account workspace on invalidation", async () => {
   const { f, account, restore, config, event, pins, manage } = await mount([...shortcuts, { ...page("child", "personal"), parentId: "home-id" }], true);
   await restore();
   expect.soft(config().title).toBe(t("home.title"));
   expect.soft(config().pageDownload?.label).toContain(t("documentReader.keepOffline"));
-  await restore("inbox-id");
-  expect.soft(config().pageDownload?.label).toContain("inbox-id");
   const token = config().pageDownload.token;
   await act(async () => {
     native.authorize.mock.lastCall![0](account.identity);

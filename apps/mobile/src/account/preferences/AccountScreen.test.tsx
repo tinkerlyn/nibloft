@@ -1,3 +1,4 @@
+vi.mock("../../capture/CaptureDestination", () => ({ CaptureSettings: "CaptureSettings" }));
 import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 import type { ShortcutEvent } from "../../../modules/shell";
@@ -17,7 +18,6 @@ const preferences = {
   ...initialPreferences,
   ready: true,
   catalogGuest: false,
-  hasInbox: true,
   values: { ...initialPreferences.values, sidebarHidden: ["newSpace", "graph", "plugin:timer"] },
 };
 const moveShortcut = vi.fn().mockResolvedValue(undefined);
@@ -138,7 +138,7 @@ it("moves shortcuts after React Native supplies the event target tag, in both la
   state.clear();
   const screen = render();
   const [shown, hidden] = grids(screen);
-  expect(shown!.ids).toEqual(["home", "inbox", "tasks", "reminders", "library", "search", "capture"]);
+  expect(shown!.ids).toEqual(["home", "tasks", "reminders", "library", "search", "capture"]);
   expect(hidden!.ids).toEqual(["graph", "timer"]);
   const switches = screen.filter(({ type }) => type === "SettingsSwitch").map(({ props }) => props.label);
   expect(switches).toEqual(expect.arrayContaining(["account.sidebarBranding", "favorites.title", "sidebar.shared", "trash.title"]));
@@ -153,10 +153,10 @@ it("moves shortcuts after React Native supplies the event target tag, in both la
   expect(fullWidthHidden!.fullWidth).toBe(true);
   moveShortcut.mockClear();
   shown!.edit({ action: "move", id: "capture", targetId: "home", target: 42 });
-  fullWidthShown!.edit({ action: "move", id: "home", targetId: "inbox", target: 43 });
+  fullWidthShown!.edit({ action: "move", id: "home", targetId: "tasks", target: 43 });
   expect(moveShortcut.mock.calls).toEqual([
     [{ id: "capture", target: "home", before: true, visible: shown!.ids }],
-    [{ id: "home", target: "inbox", before: false, visible: shown!.ids }],
+    [{ id: "home", target: "tasks", before: false, visible: shown!.ids }],
   ]);
   shown!.edit({ action: "move", id: "timer", targetId: "home", target: 44 });
   expect(moveShortcut).toHaveBeenCalledTimes(2);
@@ -203,7 +203,7 @@ it("follows a newer sidebar role without granting access to account security fro
   render().find(({ type }) => type === "ProfileSection")!.props.onProfile!({ id: identity.userId, role: "guest" });
   current.mockReturnValueOnce({ profile: { role: "member" } });
   const promoted = render();
-  expect(grids(promoted)[0]?.ids).toEqual(["home", "inbox", "tasks", "reminders", "library", "search", "capture"]);
+  expect(grids(promoted)[0]?.ids).toEqual(["home", "tasks", "reminders", "library", "search", "capture"]);
   expect(promoted.find(({ type }) => type === "AccountSecurity")?.props).toMatchObject({ member: false });
   promoted.find(({ type }) => type === "ProfileSection")!.props.onProfile!({ id: identity.userId, role: "member" });
   current.mockReturnValueOnce({ profile: { role: "guest" } });

@@ -4,13 +4,12 @@ import type { Translate } from "./model";
 
 const shortcuts = {
   home: ["home.title", "house", "destination"],
-  inbox: ["inbox.title", "tray", "destination"],
   tasks: ["tasks.title", "checklist", "destination"],
   reminders: ["reminders.title", "bell", "destination"],
   library: ["library.title", "books.vertical", "destination"],
   graph: ["graph.title", "point.3.connected.trianglepath.dotted", "destination"],
   search: ["search.button", "magnifyingglass", "tool"],
-  capture: ["inbox.capture", "tray.and.arrow.down", "tool"],
+  capture: ["capture.capture", "tray.and.arrow.down", "tool"],
   timer: ["mobileTimer.timer", "timer", "tool"],
 } as const satisfies Record<string, readonly [MessageKey, string, "destination" | "tool"]>;
 
@@ -24,7 +23,7 @@ export function shortcutOrder(saved: unknown): ShortcutId[] {
 
 export type ShortcutMove = { id: ShortcutId; target: ShortcutId; before: boolean; visible: ShortcutId[] };
 
-// Only move the displayed slots. A hidden shortcut, unavailable plugin or absent Inbox
+// Only move the displayed slots. A hidden shortcut or unavailable plugin
 // keeps its place. Apply the intent to the latest order inside the SQLite transaction.
 export function moveShortcut(order: ShortcutId[], { id, target, before, visible }: ShortcutMove) {
   const active = order.filter((key) => visible.includes(key));
@@ -38,17 +37,16 @@ export function moveShortcut(order: ShortcutId[], { id, target, before, visible 
 export function sidebarShortcuts(options: {
   t: Translate;
   guest: boolean;
-  inbox?: boolean;
-  readable?: { home: boolean; inbox: boolean };
+  readable?: { home: boolean };
   timer?: boolean;
   hidden: readonly string[];
   order?: readonly ShortcutId[];
 }) {
   const { guest, t, hidden } = options;
   return shortcutOrder(options.order).flatMap((id) => {
-    const restricted = guest && !((id === "home" || id === "inbox") && options.readable?.[id]);
+    const restricted = guest && !(id === "home" && options.readable?.home);
     if (restricted && id !== "home" && id !== "reminders" && id !== "search") return [];
-    if ((id === "inbox" && !options.inbox) || (id === "timer" && !options.timer)) return [];
+    if (id === "timer" && !options.timer) return [];
     const [label, symbol, kind] = shortcuts[id];
     const shared = restricted && id === "home";
     const item: SidebarItem = id === "timer" ? "plugin:timer" : id;

@@ -8,7 +8,7 @@ import type { PageFrame } from "../sync/types";
 
 export type DownloadTarget = { id: string; projection?: string; grant: PageFrame };
 
-/** The Inbox shortcut already navigates to its page. Only Home renders a page behind a destination. */
+/** Home renders a page behind its destination. */
 export function downloadTarget(
   target: Target,
   pages: ReadonlyMap<string, PageFrame>,
@@ -16,7 +16,7 @@ export function downloadTarget(
   guest: boolean,
 ): DownloadTarget | undefined {
   const id = target.type === "page" ? target.id : target.id === "home" && !guest ? sidebar?.homePageId : undefined;
-  if (!id || (guest && (id === sidebar?.homePageId || id === sidebar?.inboxPageId))) return;
+  if (!id || id === sidebar?.inboxPageId || (guest && id === sidebar?.homePageId)) return;
   const frame = pages.get(id);
   const database = target.type === "page" && target.databaseId;
   if (frame) {

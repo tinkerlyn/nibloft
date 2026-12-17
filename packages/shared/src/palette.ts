@@ -74,7 +74,7 @@ export function appPalette(
     actions.push({ id: "gallery", title: () => t("gallery.title"), keywords: () => `${create} ${t("gallery.keywords")}`, section: "create" });
   if (!guest)
     actions.push(
-      { id: "capture", title: () => t("inbox.capture"), keywords: () => t("palette.kwCapture"), section: "create" },
+      { id: "capture", title: () => t("capture.capture"), keywords: () => t("palette.kwCapture"), section: "create" },
       { id: "space.new", title: () => t("workspace.new"), keywords: () => create, section: "create" },
     );
   const go = (id: string, path: string, label: Parameters<Translate>[0], when?: () => boolean): PaletteAction => ({

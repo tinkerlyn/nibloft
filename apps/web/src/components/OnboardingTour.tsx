@@ -150,7 +150,7 @@ function PaletteArt() {
         <span className="text-neutral-400">{t("tour.art.searchPlaceholder")}</span>
         <Key>{paletteKey()}</Key>
       </div>
-      {[t("page.new"), t("palette.newDatabase"), t("inbox.capture")].map((label, i) => (
+      {[t("page.new"), t("palette.newDatabase"), t("capture.capture")].map((label, i) => (
         <div key={label} className={`rounded px-2 py-1 ${i === 0 ? "bg-neutral-100 dark:bg-neutral-800" : ""}`}>
           {label}
         </div>

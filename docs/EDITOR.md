@@ -337,7 +337,7 @@ cancel it; inviting the same address again sends a new link. Putting the page in
 working.
 
 A guest signs in like anyone, but only sees the pages shared with them and their subpages, listed under **Shared
-with me**, which is their home. They are in no space and have no inbox, tasks, library or
+with me**, which is their home. They are in no space and have no quick capture, tasks, library or
 graph; in the people lists (sharing, mentions, person columns) they only see the people the page is shared with, and
 they can't make API tokens, connect apps, import, nor share or publish a page. With **Can edit** they write in the
 page and add subpages to it. Several pages can be shared with the same guest, from each page's share window.

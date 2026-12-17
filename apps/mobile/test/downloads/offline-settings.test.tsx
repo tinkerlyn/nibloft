@@ -403,13 +403,13 @@ async function personalCatalog(f: Device, extra: Parameters<typeof replaceCatalo
   await replaceCatalog(f.replica, "session", { incarnation: generation, seq, frameCount: frames.length, proof: "x".repeat(43) }, frames, now);
 }
 
-it("manages ready Home and Inbox pins on a cold offline replica with no spaces or signed profile", async () => {
+it("manages ready Home pins on a cold offline replica with no spaces or signed profile", async () => {
   const dir = makeTestTempDir("nibloft-offline-reopen-");
   cleanup.push(() => removeTestTempDir(dir));
   const first = await fixture(dir);
   try {
     await personalCatalog(first);
-    for (const id of ["start", "in"]) await first.queue.pin({ kind: "page", id }, true);
+    await first.queue.pin({ kind: "page", id: "start" }, true);
     await first.queue.settled();
   } finally {
     await first.close();
@@ -418,16 +418,16 @@ it("manages ready Home and Inbox pins on a cold offline replica with no spaces o
   cleanup.push(f.close);
   f.network("offline");
   await f.queue.settled();
-  expect(f.queue.getSnapshot().account.ready).toBe(2);
+  expect(f.queue.getSnapshot().account.ready).toBe(1);
   expect(f.queue.getSnapshot().catalogSpaces.size).toBe(0);
   await mount()(f);
   await waitForLabel("Stop keeping offline, Home");
-  expect(control("Stop keeping offline, Inbox").accessibilityValue?.text).toContain("Ready offline");
+  expect(control("Stop keeping offline, Home").accessibilityValue?.text).toContain("Ready offline");
   await press("Stop keeping offline, Home");
-  expect(f.queue.getSnapshot().pins).toMatchObject([{ kind: "page", id: "in" }]);
+  expect(f.queue.getSnapshot().pins).toHaveLength(0);
   await press("Keep offline, Home");
-  expect(f.queue.getSnapshot().pins).toHaveLength(2);
-  const stale = control("Stop keeping offline, Inbox").onPress;
+  expect(f.queue.getSnapshot().pins).toHaveLength(1);
+  const stale = control("Stop keeping offline, Home").onPress;
   const pin = vi.spyOn(f.queue, "pin");
   await act(async () => {
     await catalog(f.replica, [sharedPage("Invitation", "outside")], "2");
@@ -926,7 +926,7 @@ it.each(["loss", "guest", "reauthorization"])("requires a fresh member profile a
   request.mockReturnValueOnce(delayed.promise);
   const pending = api.read();
   await show(b, "offline");
-  await waitForLabel("Keep offline, Inbox");
+  await waitForLabel("Keep offline, Home");
   expect(current.profile).toBeUndefined();
   await show(a, "offline", false);
   await act(async () => {

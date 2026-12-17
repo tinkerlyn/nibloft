@@ -65,10 +65,14 @@ Three things sit beside it:
   password is exchanged for a cookie limited to the link's addresses and signed with the link's token and password
   hash, so a new password invalidates it.
 - **Tokens** narrow a user's rights to some spaces, read-only or not. They never widen them.
-- **Home and the inbox** belong to the account, not to a space. Each member has one hidden space of kind `account`
+- **Home** belongs to the account. Each member has one hidden space of kind `account`
   (`own-space.ts`), made at signup, of which they are the only member: it is never listed, shared, renamed or
-  deleted (those routes answer 404), and every token of the account reaches it. `checkPageMove` keeps Home and the
-  inbox in it. Every other space, the starter "Personal space" included, is of kind `shared` and ordinary.
+  deleted (those routes answer 404), and every token of the account reaches it. `checkPageMove` keeps Home in it. Every other space, the starter "Personal space" included, is of kind `shared` and ordinary.
+- Quick capture files notes to an editable destination selected in My account. On upgrade, the legacy Inbox tree
+  in the private account space is permanently deleted through the ordinary SQLite deletion triggers. If Home was
+  nested there, startup moves Home to the root and preserves its subtree. A legacy pointer into an ordinary space
+  is cleared without deleting the page. The legacy `users.inbox_page_id` column remains
+  for compatibility with the deployed mobile migration chain and is always cleared by the startup migration.
 - **The people directory** (`users.ts`) only lists those who share a space or a page with you; administrators see
   everyone.
 - **Groups** (`groups.ts`) are sets of people, made by administrators or through SCIM. A space or a page shared with
@@ -78,7 +82,7 @@ Three things sit beside it:
   is never owner of a space and never holds a guest. `groups.test.ts` covers it.
 - **Guests** (`guests.ts`) are accounts with the role `guest`, invited on a page: never in a
   space, so `permissions.ts` gives them only the pages shared with them. What they may not do besides (tokens,
-  looking people up, sharing, home page and inbox…) is one list of routes, refused in a hook of `app.ts` for every
+  looking people up, sharing, Home and quick capture…) is one list of routes, refused in a hook of `app.ts` for every
   request; `guests.test.ts` covers it. Their directory is limited to the people of those pages.
 - **The activity log** (`audit.ts`, table `audit_events`) is written by the routes concerned, after the change, with
   one call to `audit()`: who (name and address copied, so that a line outlives the account), the action (the list is

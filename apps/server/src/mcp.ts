@@ -381,21 +381,22 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
     },
   );
 
-  tool(
-    "capture_to_inbox",
+  for (const name of ["quick_capture", "capture_to_inbox"]) tool(
+    name,
     {
-      title: "Add to the inbox",
+      title: "Quick capture",
       description:
-        "Drops a quick note where your quick notes go: your inbox (a private page of your account, in no space) to be filed later, unless you chose another page or a database in My account › Quick capture. The first line becomes its title unless one is given.",
+        "Saves a note as a subpage of a Document or a row in a database. Choose a destination in My account › Quick capture or pass destinationId. The first line becomes the title unless one is given.",
       inputSchema: {
         text: markdown.describe("The note, in Markdown."),
+        destinationId: id("page or database").optional(),
         title: z.string().max(500).optional(),
         url: z.string().max(4000).optional().describe("A link the note is about."),
       },
       annotations: write,
     },
-    async ({ text: note, title, url }) => {
-      const { page } = await call<{ page: { id: string; title: string } }>("POST", "/inbox", { text: note, title, url });
+    async ({ text: note, title, url, destinationId }) => {
+      const { page } = await call<{ page: { id: string; title: string } }>("POST", "/capture", { text: note, title, url, destinationId });
       return json({ id: page.id, title: page.title, created: true });
     },
   );

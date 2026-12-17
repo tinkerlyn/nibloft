@@ -7,7 +7,7 @@ import {
   FilePlus,
   Globe,
   Home,
-  Inbox,
+  SquarePen,
   LayoutTemplate,
   Library,
   ListChecks,
@@ -53,7 +53,7 @@ export function useAppActions({ capture, newSpace, hasSync, gallery }: { capture
   useRegisterActions(() => {
     const here = openPage ? qc.getQueryData<PageDetail>(keys.page(openPage))?.workspaceId : undefined;
     const icons = {
-      capture: Inbox,
+      capture: SquarePen,
       gallery: LayoutTemplate,
       "space.new": Plus,
       "go:home": Home,

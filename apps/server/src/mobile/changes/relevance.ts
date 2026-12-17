@@ -16,7 +16,6 @@ export function catalogRelevance(sqlite: Db["$client"]) {
         guest: number;
         administrator: number;
         home: string | null;
-        inbox: string | null;
         capture: string | null;
       },
       number
@@ -121,7 +120,7 @@ export function catalogRelevance(sqlite: Db["$client"]) {
           -- The descendant walk also checks current workspace membership for a surviving page.
           WHEN 'page' THEN c.structural AND c.scope_id IN (SELECT id FROM members)
           WHEN 'page_delete' THEN (c.structural AND c.scope_id IN (SELECT id FROM members))
-            OR (NOT @guest AND c.entity_id IN (@home, @inbox, @capture))
+            OR (NOT @guest AND c.entity_id IN (@home, @capture))
           -- The rank walk below also checks workspace membership for root lists.
           WHEN 'children_order' THEN c.parent_id IS NULL AND c.scope_id IN (SELECT id FROM members)
           WHEN 'shared_order' THEN 0
@@ -153,7 +152,7 @@ export function catalogRelevance(sqlite: Db["$client"]) {
         WHERE a.rank > 0 AND NOT a.trashed AND p.kind <> 'block' AND (
           p.kind <> 'row' OR p.id IN (SELECT id FROM grants) OR p.id IN (SELECT id FROM recents)
           OR EXISTS (SELECT 1 FROM favorites WHERE user_id = @userId AND page_id = p.id)
-          OR (NOT @guest AND (p.id IN (@home, @inbox) OR (p.id = @capture AND a.rank >= ${roleRank("editor")} AND coalesce(p.page_type, 'document') = 'document')))
+          OR (NOT @guest AND (p.id = @home OR (p.id = @capture AND a.rank >= ${roleRank("editor")} AND coalesce(p.page_type, 'document') = 'document')))
         )
       ) THEN 1
       ELSE 0 END
@@ -170,7 +169,6 @@ export function catalogRelevance(sqlite: Db["$client"]) {
       guest: Number(user.role === "guest"),
       administrator: Number(user.role === "admin"),
       home: user.homePageId,
-      inbox: user.inboxPageId,
       capture: user.captureTarget?.pageId ?? null,
     }) === 1;
 }

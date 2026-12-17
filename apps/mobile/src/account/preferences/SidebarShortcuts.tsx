@@ -45,7 +45,6 @@ export function SidebarShortcuts({ guest, save }: { guest: boolean; save: (work:
   const items = sidebarShortcuts({
     t,
     guest,
-    inbox: preferences.hasInbox,
     timer: timer.enabled,
     hidden: preferences.values.sidebarHidden,
     order: preferences.shortcutOrder,

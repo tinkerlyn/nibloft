@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check } from "lucide-react";
 import { t, type CaptureInput, type PageSummary } from "@nibloft/shared";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
 import { localNow } from "../buttons/ButtonAction";
-import { Button, CancelButton, Modal } from "./ui";
-import { CaptureDestination } from "./CaptureSettings";
+import { Button, CancelButton, ErrorText, Modal } from "./ui";
+import { CaptureDestination, CaptureDestinationPicker, useCaptureTarget, useSaveCaptureTarget } from "./CaptureSettings";
 
 export const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 export const captureShortcutLabel = () => (isMac() ? "⌘⌥N" : "Ctrl Alt N");
@@ -29,9 +29,9 @@ export function useCaptureShortcut(open: () => void) {
 function useCapture() {
   const qc = useQueryClient();
   const refresh = useRefreshPages();
-  return async (input: Partial<CaptureInput>) => {
+  return async (input: Partial<CaptureInput> & { destinationId?: string }) => {
     // The local time: a database the notes go to may preset "today" in a column.
-    const { page } = await api<{ page: PageSummary }>("/inbox", { method: "POST", body: { ...input, now: localNow() } });
+    const { page } = await api<{ page: PageSummary }>("/capture", { method: "POST", body: { ...input, now: localNow() } });
     await Promise.all([
       refresh(),
       qc.invalidateQueries({ queryKey: ["page", page.parentId] }),
@@ -41,103 +41,151 @@ function useCapture() {
   };
 }
 
-/** A box to drop a note in the inbox (or where the person sends their notes); it stays open for the next one. */
 export function QuickCaptureDialog({ onClose }: { onClose: () => void }) {
+  return (
+    <Modal title={t("capture.capture")} onClose={onClose}>
+      <CaptureForm onClose={onClose} />
+    </Modal>
+  );
+}
+
+function CaptureForm({ onClose, initial, onCaptured }: { onClose(): void; initial?: CaptureInput; onCaptured?(page: PageSummary): void }) {
   const capture = useCapture();
-  const [text, setText] = useState("");
+  const info = useCaptureTarget();
+  const save = useSaveCaptureTarget();
+  const [unreachable, setUnreachable] = useState(false);
+  const [text, setText] = useState(initial?.text ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<PageSummary | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+  const destination = unreachable ? null : info.data?.page;
+  const valid = !!(text.trim() || initial?.title?.trim() || initial?.url?.trim());
 
   async function submit() {
-    if (!text.trim() || saving) return;
+    if (!valid || !destination || saving || save.isPending) return;
     setSaving(true);
     setError(null);
     try {
-      setAdded(await capture({ text }));
+      const page = await capture({ ...initial, text, destinationId: destination.id });
+      if (onCaptured) {
+        onCaptured(page);
+        return;
+      }
+      setAdded(page);
       setText("");
       box.current?.focus();
     } catch (e) {
-      setError(t("inbox.failed", { error: e instanceof Error ? e.message : String(e) }));
+      if (e instanceof ApiError && ["capture_destination_required", "capture_destination_unavailable"].includes(e.code)) {
+        setUnreachable(true);
+      } else {
+        setError(t("capture.failed", { error: e instanceof Error ? e.message : String(e) }));
+      }
     } finally {
       setSaving(false);
     }
   }
 
+  const autoCapture = useEffectEvent(() => void submit());
+  const prompted = useRef(false);
+  useEffect(() => {
+    if (!initial || !info.data || prompted.current) return;
+    prompted.current = true;
+    if (destination) autoCapture();
+  }, [initial, info.data, destination]);
+
   return (
-    <Modal title={t("inbox.capture")} onClose={onClose}>
-      <form
-        data-quick-capture
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <textarea
-          ref={box}
-          autoFocus
-          rows={4}
-          value={text}
-          aria-label={t("inbox.capture")}
-          placeholder={t("inbox.placeholder")}
-          className="w-full resize-none rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900"
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void submit();
-            }
-          }}
-        />
-        <p className="mt-1 text-xs text-neutral-500">
-          <CaptureDestination />
-          {t("inbox.hint")}
-        </p>
-        {error && <p className="mt-2 text-sm text-red-600 dark:text-red-400">{error}</p>}
-        <div className="mt-4 flex items-center justify-between gap-2">
-          <span className="min-w-0 text-sm text-neutral-500" aria-live="polite">
-            {added && (
-              <span key={added.id} className="nt-pop flex items-center gap-1.5" data-capture-added>
-                <Check size={14} className="shrink-0 text-green-600" />
-                <span className="truncate">{t("inbox.added")}</span>
-                <Link to={`/page/${added.id}`} onClick={onClose} className="shrink-0 underline">
-                  {t("inbox.open")}
-                </Link>
-              </span>
-            )}
-          </span>
-          <span className="flex shrink-0 gap-2">
-            <CancelButton onClose={onClose} label={t("common.close")} />
-            <Button type="submit" disabled={saving || !text.trim()}>
-              {t("inbox.add")}
-            </Button>
-          </span>
+    <form
+      data-quick-capture
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      {info.isPending && <p className="mb-2 text-sm text-neutral-500">{t("common.loading")}</p>}
+      {info.data && !destination && (
+        <div className="mb-3 space-y-2">
+          {(unreachable || info.data.target) && (
+            <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+              {t("capture.unreachable")}
+            </p>
+          )}
+          <CaptureDestinationPicker
+            pageId={null}
+            disabled={save.isPending}
+            onChange={(id) => {
+              if (id)
+                save.mutate(
+                  { pageId: id },
+                  {
+                    onSuccess: () => {
+                      setUnreachable(false);
+                      setError(null);
+                      box.current?.focus();
+                    },
+                  },
+                );
+            }}
+          />
         </div>
-      </form>
-    </Modal>
+      )}
+      <ErrorText error={save.error ?? info.error} />
+      {initial?.title && <p className="mb-2 truncate text-sm font-medium">{initial.title}</p>}
+      {initial?.url && <p className="mb-2 truncate text-sm text-neutral-500">{initial.url}</p>}
+      <textarea
+        ref={box}
+        autoFocus={!!destination}
+        rows={4}
+        value={text}
+        aria-label={t("capture.capture")}
+        placeholder={t("capture.placeholder")}
+        className="w-full resize-none rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            void submit();
+          }
+        }}
+      />
+      <p className="mt-1 text-xs text-neutral-500">
+        {destination && <CaptureDestination page={destination} />}
+        {t("capture.hint")}
+      </p>
+      {error && <p className="mt-2 text-sm text-red-600 dark:text-red-400">{error}</p>}
+      <div className="mt-4 flex items-center justify-between gap-2">
+        <span className="min-w-0 text-sm text-neutral-500" aria-live="polite">
+          {added && (
+            <span key={added.id} className="nt-pop flex items-center gap-1.5" data-capture-added>
+              <Check size={14} className="shrink-0 text-green-600" />
+              <span className="truncate">{t("capture.added")}</span>
+              <Link to={`/page/${added.id}`} onClick={onClose} className="shrink-0 underline">
+                {t("capture.open")}
+              </Link>
+            </span>
+          )}
+        </span>
+        <span className="flex shrink-0 gap-2">
+          <CancelButton onClose={onClose} label={t("common.close")} />
+          <Button type="submit" disabled={saving || save.isPending || !valid || !destination}>
+            {t("capture.add")}
+          </Button>
+        </span>
+      </div>
+    </form>
   );
 }
 
-/**
- * Where the installed app lands when something is shared to it from another app: the note goes in the inbox (or where
- * the person sends their notes), which opens.
- */
+/** Keeps shared text, title and URL available while the person chooses a destination. */
 export function CapturePage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const capture = useCapture();
-  const [error, setError] = useState<string | null>(null);
-  const started = useRef(false);
-  useEffect(() => {
-    if (started.current) return;
-    started.current = true;
-    const input = { title: params.get("title") ?? undefined, text: params.get("text") ?? "", url: params.get("url") ?? undefined };
-    // Some apps put the link in the text.
-    if (!input.url && /^https?:\/\/\S+$/.test(input.text.trim())) Object.assign(input, { url: input.text.trim(), text: "" });
-    capture(input)
-      .then((page) => navigate(`/page/${page.parentId}`, { replace: true }))
-      .catch((e) => setError(t("inbox.failed", { error: e instanceof Error ? e.message : String(e) })));
-  }, [params, navigate, capture]);
-  return <div className="mx-auto max-w-3xl px-5 py-16 text-sm text-neutral-500">{error ?? t("inbox.adding")}</div>;
+  const initial = { title: params.get("title") ?? undefined, text: params.get("text") ?? "", url: params.get("url") ?? undefined };
+  if (!initial.url && /^https?:\/\/\S+$/.test(initial.text.trim())) Object.assign(initial, { url: initial.text.trim(), text: "" });
+  return (
+    <div className="mx-auto max-w-xl px-5 py-12">
+      <h1 className="mb-4 text-xl font-semibold">{t("capture.capture")}</h1>
+      <CaptureForm initial={initial} onClose={() => navigate("/", { replace: true })} onCaptured={(page) => navigate(`/page/${page.parentId ?? page.id}`, { replace: true })} />
+    </div>
+  );
 }

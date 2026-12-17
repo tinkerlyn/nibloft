@@ -321,10 +321,10 @@ describe("preference queue recovery", () => {
   it("keeps the signed sidebar receipt through a late read, then accepts a newer web choice", async () => {
     const server = remote();
     const field = (clock: number, value: string[]) => ({ revision: `${clock}.1.${"a".repeat(64)}.${"b".repeat(64)}`, value });
-    server.state.target.fields.sidebarHidden = field(2, ["graph", "inbox"]);
+    server.state.target.fields.sidebarHidden = field(2, ["graph", "library"]);
     const sync = new PreferenceSync(store, server.api);
     await sync.run();
-    await store.setSidebar(id(), "inbox", true);
+    await store.setSidebar(id(), "library", true);
     server.setReply(([command]) => [
       { id: command!.id, outcome: "applied", target: { ...server.state.target, fields: { sidebarHidden: field(3, ["graph"]) } } },
     ]);
@@ -332,15 +332,15 @@ describe("preference queue recovery", () => {
     server.state.target.fields.locale = { value: "fr", revision: revision(1) };
     await sync.run();
     expect(await store.snapshot()).toMatchObject({ pending: 0, values: { sidebarHidden: ["graph"], locale: "fr" } });
-    server.state.target.fields.sidebarHidden = field(4, ["graph", "inbox", "trash"]);
+    server.state.target.fields.sidebarHidden = field(4, ["graph", "library", "trash"]);
     await sync.run();
-    expect((await store.snapshot()).values.sidebarHidden).toEqual(["graph", "inbox", "trash"]);
+    expect((await store.snapshot()).values.sidebarHidden).toEqual(["graph", "library", "trash"]);
   });
 
   it("keeps the signed head and its dependents intact if the read resolving a replay fails", async () => {
     const server = remote();
-    await store.setSidebar(id(), "inbox", false);
-    await store.setSidebar(id(), "inbox", true);
+    await store.setSidebar(id(), "library", false);
+    await store.setSidebar(id(), "library", true);
     const queued = await store.pending();
     server.state.target.fields.sidebarHidden = { revision: revision(2), value: ["trash"] };
     const malformed = new ConnectionError("malformed");

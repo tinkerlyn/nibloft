@@ -58,13 +58,14 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
       return guard?.beforeSend?.();
     };
     const result = await request(pinned(session), "/commands", { ...guard, method: "POST", body: input, beforeSend });
-    if (input.commands[0]?.type !== "gallery.create") return mobileCommandResultsSchema.parse(result);
+    if (input.commands[0]?.type !== "gallery.create" && input.commands[0]?.type !== "inbox.capture") return mobileCommandResultsSchema.parse(result);
     const parsed = mobileCommandResultsSchema.safeParse(result);
     if (!parsed.success) throw new ConnectionError("malformed");
     return parsed.data;
   }
 
   return {
+    captureCommand: commands,
     async fileCreationEnabled(session, signal) {
       const result = await pinned(session).request("/api/capabilities", { signal });
       const types = record(record(result.notModified ? undefined : result.data).pageTypes).creatable;

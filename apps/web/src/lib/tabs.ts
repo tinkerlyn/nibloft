@@ -172,17 +172,19 @@ let user: string | null = null;
 let state: TabsState = EMPTY;
 const listeners = new Set<() => void>();
 
+const retiredDestination = (path: string) => /^\/inbox\/?(?:[?#]|$)/.test(path);
+
 function read(userId: string): TabsState {
   try {
     const enabled = localStorage.getItem(ENABLED_KEY + userId) === "1";
     const saved = JSON.parse(localStorage.getItem(TABS_KEY + userId) ?? "null") as Partial<TabsState> | null;
     const tabs = Array.isArray(saved?.tabs)
       ? saved.tabs
-          .filter((t): t is Tab => !!t && typeof t.id === "string" && typeof t.path === "string")
-          .map((t) => ({ id: t.id, path: t.path, pinned: !!t.pinned, ...(typeof t.side === "string" ? { side: t.side } : {}) }))
+          .filter((t): t is Tab => !!t && typeof t.id === "string" && typeof t.path === "string" && !retiredDestination(t.path))
+          .map((t) => ({ id: t.id, path: t.path, pinned: !!t.pinned, ...(typeof t.side === "string" && !retiredDestination(t.side) ? { side: t.side } : {}) }))
       : [];
     const active = tabs.some((t) => t.id === saved?.active) ? saved!.active! : null;
-    const side = typeof saved?.side === "string" ? saved.side : undefined;
+    const side = typeof saved?.side === "string" && !retiredDestination(saved.side) ? saved.side : undefined;
     return { enabled, tabs: ordered(tabs), active, ...(side ? { side } : {}) };
   } catch {
     return EMPTY;

@@ -1,4 +1,4 @@
-import { Bell, Home, Inbox, Library, ListChecks, Search, Share2, SquarePen, Waypoints, type LucideIcon } from "lucide-react";
+import { Bell, Home, Library, ListChecks, Search, Share2, SquarePen, Waypoints, type LucideIcon } from "lucide-react";
 import { NavLink } from "react-router-dom";
 import { t, type SidebarItem } from "@nibloft/shared";
 import { PluginSidebarShortcut } from "../plugins/AppContributions";
@@ -27,7 +27,6 @@ export function SidebarToolbar({ userId, guest, hidden, due, search, capture }: 
   const wide = useSidebarFullWidth(userId);
   const links: Record<string, [string, LucideIcon, string]> = {
     home: ["/", guest ? Share2 : Home, guest ? t("sidebar.shared") : t("home.title")],
-    inbox: ["/inbox", Inbox, t("inbox.title")],
     tasks: ["/tasks", ListChecks, t("tasks.title")],
     reminders: ["/reminders", Bell, t("reminders.title")],
     library: ["/pages", Library, t("library.title")],
@@ -36,7 +35,7 @@ export function SidebarToolbar({ userId, guest, hidden, due, search, capture }: 
   // Hidden shortcuts keep their slot in the order; they are only left out here.
   const label = (text: string) => <span className={wide ? "min-w-0 truncate" : "hidden touch:block"}>{text}</span>;
   const searchLabel = t("search.button");
-  const captureLabel = t("inbox.capture");
+  const captureLabel = t("capture.capture");
 
   const shortcut = (id: string) => {
     if (hidden.has(id as SidebarItem)) return null;

@@ -31,16 +31,16 @@ function status(view: DownloadView, target: DownloadTarget, projected?: PageFram
   return pageDownload(view, target, downloadHierarchy({ tree, rows }, view, false, (key) => key).nodes);
 }
 
-it("resolves the shell's actual Home and Inbox pages, never Shared, capture, or another destination", () => {
+it("resolves Home and direct notes, ignoring legacy Inbox and other destinations", () => {
   expect(downloadTarget(home, pages, sidebar, false)).toMatchObject({ id: "start" });
   expect(downloadTarget(home, pages, sidebar, true)).toBeUndefined();
   expect(downloadTarget(home, pages, undefined, false)).toBeUndefined();
   expect(downloadTarget(home, new Map(), sidebar, false)).toBeUndefined();
-  expect(downloadTarget(direct("mail"), pages, sidebar, false)).toMatchObject({ id: "mail" });
+  expect(downloadTarget(direct("mail"), pages, sidebar, false)).toBeUndefined();
   expect(downloadTarget(direct("mail"), pages, sidebar, true)).toBeUndefined();
   for (const id of ["tasks", "trash", "account", "reminders", "library", "graph", "search", "status", "shared", "offline", "capture", "doc"])
     expect(downloadTarget({ type: "destination", id }, pages, sidebar, false)).toBeUndefined();
-  for (const frame of frames) expect(downloadTarget(direct(frame.id), pages, sidebar, false)).toMatchObject({ id: frame.id });
+  for (const frame of frames.filter(({ id }) => id !== "mail")) expect(downloadTarget(direct(frame.id), pages, sidebar, false)).toMatchObject({ id: frame.id });
   expect(downloadTarget(direct("doc"), pages, sidebar, true)).toMatchObject({ id: "doc" });
 });
 

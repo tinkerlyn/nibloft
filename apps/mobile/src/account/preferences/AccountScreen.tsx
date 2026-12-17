@@ -1,3 +1,4 @@
+import { CaptureSettings } from "../../capture/CaptureDestination";
 import { LOCALES, LOCALE_NAMES, type MessageKey } from "../../reuse/i18n";
 import { useIsFocused, useLinkTo, useNavigation } from "@react-navigation/native";
 import { DATE_ORDERS, EMAIL_KINDS } from "../../reuse/account";
@@ -247,6 +248,7 @@ function SignedInSettings({ identity, online, onSignedOut }: { identity: Account
           />
         ))}
       </SettingsGroup>
+      {!guest && <CaptureSettings />}
       {store && <ReaderPreferences input={preferences.reader} save={(input) => save(store.setReader(input))} />}
       <SettingsGroup title={t("account.emails")}>
         <SettingsText kind="detail">{t(emailEnabled === false ? "account.emailsOff" : "account.emailsHelp")}</SettingsText>

@@ -215,19 +215,10 @@ describe("sidebar model", () => {
     expect(shortcuts({ hidden: [...destinations, ...tools] })).toEqual([]);
   });
 
-  it("opens the account's inbox below Home, unless it is hidden or the reader is a guest", () => {
-    const sidebar = { type: "sidebar", hidden: [], homePageId: "home", inboxPageId: "inbox", captureTargetPageId: null } as unknown as PageTree["sidebar"];
-    const input: PageTree = { ...tree([]), sidebar };
-    const ids = (overrides: Partial<SidebarOptions>) => {
-      const model = buildSidebar({ ...options(input), ...overrides });
-      return model.rows.slice(0, model.bodyStart).map(({ id }) => id);
-    };
-    expect(ids({}).slice(0, 3)).toEqual(["home", "inbox", "tasks"]);
-    expect(buildSidebar(options(input)).rows.find(({ id }) => id === "inbox")?.target).toEqual({ type: "page", id: "inbox" });
-    expect(ids({ hidden: ["inbox"] })).not.toContain("inbox");
-    expect(ids({ guest: true })).not.toContain("inbox");
-    // Like the web toolbar, each shortcut is hidden on its own.
-    expect(ids({ hidden: ["home"] }).slice(0, 2)).toEqual(["inbox", "tasks"]);
+  it("ignores the removed shortcut in a legacy catalog and saved options", () => {
+    const sidebar: PageTree["sidebar"] = { type: "sidebar", hidden: [], homePageId: "home", inboxPageId: "legacy", captureTargetPageId: null };
+    const rows = buildSidebar({ ...options({ ...tree([]), sidebar }), hidden: ["inbox"] }).rows;
+    expect(rows.map(({ id }) => id)).not.toContain("inbox");
   });
 
   it("keeps New Space reachable with no spaces, without exposing it to guests", () => {

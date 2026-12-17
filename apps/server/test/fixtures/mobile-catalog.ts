@@ -40,7 +40,6 @@ export async function catalogFixture(app: FastifyInstance, admin: Client) {
 
   const { pageId: home } = ok(await admin.get("/api/home"));
   const homeChild = await admin.createPage(ok(await admin.get("/api/account-space")).id, "Home child", home);
-  const { pageId: inbox } = ok(await admin.get("/api/inbox"));
   const first = await admin.createPage(team, "First sibling");
   const second = await admin.createPage(team, "Second sibling");
   const database = ok(await admin.post("/api/databases", { workspaceId: team, parentId: first, title: "Data" })).database.id;
@@ -111,7 +110,6 @@ export async function catalogFixture(app: FastifyInstance, admin: Client) {
     outside,
     home,
     homeChild,
-    inbox,
     first,
     second,
     database,

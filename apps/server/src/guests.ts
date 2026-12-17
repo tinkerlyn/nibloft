@@ -19,14 +19,14 @@ export const isGuest = (user: Pick<UserRow, "role"> | null | undefined) => user?
 export const guestsAllowed = (db: DbLike) => getInstanceSettings(db).allowGuests;
 
 /**
- * What a guest may not do, by method and route: create a space, have a home page or an inbox (they live in a space of
+ * What a guest may not do, by method and route: create a space, have a home page (it lives in a space of
  * one's own), make API tokens or connect apps, look people up or list groups, share a page or publish it, invite other
  * guests, import files. The routes are those the request matched, as registered ("/api/pages/:id/shares"), never the
  * address as sent: the router decodes "%77orkspaces" to "workspaces", so a test on the raw address could be dodged.
  */
 const GUEST_DENIED: { methods: string[] | "*"; path: RegExp }[] = [
   { methods: ["POST"], path: /^\/api\/workspaces\/?$/ },
-  { methods: "*", path: /^\/api\/(home|inbox(\/target)?|demo)\/?$/ },
+  { methods: "*", path: /^\/api\/(home|(inbox|capture)(\/target)?|demo)\/?$/ },
   { methods: "*", path: /^\/api\/tokens(\/|$)/ },
   { methods: ["POST"], path: /^\/api\/oauth\/authorize\/?$/ },
   { methods: ["POST"], path: /^\/api\/desktop\/sync\/link\/?$/ },
