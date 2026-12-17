@@ -1,6 +1,6 @@
 # Releasing Nibloft
 
-How a new version of Nibloft reaches people: the web app and server image, the iPad app and, later, the desktop app.
+How a new version of Nibloft reaches people: the web app and server image, the iPad app and the desktop app.
 Releases are cut by hand, whenever there is something worth trying. The commands are in `scripts/release.mjs`:
 `pnpm release --help` lists them, and every command that changes something takes `--dry-run`.
 
@@ -35,10 +35,11 @@ tag on `main`.
 | Server image | `ghcr.io/tinkerlyn/nibloft:0.2.0-beta.1` and `:beta` | `:0.2.0`, `:0.2` and `:latest` |
 | Hosted | beta.nibloft.com | app.nibloft.com |
 | iPad | TestFlight, internal group "Team (Expo)" | The same build, also for the group "Occasional builds"; later the App Store |
+| Desktop | Installers attached to the pre-release; offered to apps on a beta version | A new build with the stable version number, attached to the "latest" release; offered to every app |
 
-A release ships what changed since the previous one. The server image is built every time. The iPad app is built only
-when it or the shared packages in `packages/` changed since the last release that included an iPad build;
-`pnpm release status` says whether one is due.
+A release ships what changed since the previous one. The server image is built every time, and so are the desktop
+installers (see [The desktop app](#the-desktop-app)). The iPad app is built only when it or the shared packages in
+`packages/` changed since the last release that included an iPad build; `pnpm release status` says whether one is due.
 
 What servers see:
 
@@ -68,7 +69,12 @@ What servers see:
 6. **Build the server image.** `pnpm release image 0.2.0-beta.1 --push` builds the tagged commit with
    `VERSION=0.2.0-beta.1` and pushes `:0.2.0-beta.1` and `:beta`. Once GitHub Actions runs again, the tag push does
    this by itself ([ci.yml](../.github/workflows/ci.yml)).
-7. **Deploy it to beta.nibloft.com**, with a snapshot first (see [Rules](#rules)).
+7. **Build the desktop installers.** `pnpm release desktop 0.2.0-beta.1 --upload` builds the tagged commit for macOS,
+   Windows and Linux and attaches the installers and update manifests to the pre-release (see
+   [The desktop app](#the-desktop-app)). This comes after the tag, which creates the release the files go to, and
+   after the image, which is the quicker build. Do not leave it for later: a beta app reads the newest release, and
+   until the files are attached it finds nothing.
+8. **Deploy it to beta.nibloft.com**, with a snapshot first (see [Rules](#rules)).
 
 Testers on the iPad get the build through TestFlight as usual. A fix becomes the next beta, `0.2.0-beta.2`.
 
@@ -93,10 +99,14 @@ therefore a release candidate, cut after the changelog is merged.
    with `--to v0.2.0-beta.N`.) The command refuses a commit whose CHANGELOG.md lacks the 0.2.0 section;
    `--ref <commit> --allow-new-commit` releases a commit other than the last beta's.
 5. **Build the server image.** `pnpm release image 0.2.0 --push` pushes `:0.2.0`, `:0.2` and `:latest`.
-6. **Promote the iPad build.** Add the release candidate's TestFlight build to the group "Occasional builds". Nothing
+6. **Build the desktop installers.** `pnpm release desktop 0.2.0 --upload` (with `--signed` once a system is signed)
+   attaches them to the release. Unlike the iPad build, they are built again, with the stable version number. The
+   tag has just made this the "latest" release, which is what every stable app reads, so do it now: until the files
+   are attached, those apps find no update.
+7. **Promote the iPad build.** Add the release candidate's TestFlight build to the group "Occasional builds". Nothing
    is rebuilt. When the App Store comes, this is the build submitted for review.
-7. **Deploy it to app.nibloft.com**, with a snapshot first.
-8. **Start the next version** when its first beta is near: `pnpm release bump 0.3.0` in a pull request.
+8. **Deploy it to app.nibloft.com**, with a snapshot first.
+9. **Start the next version** when its first beta is near: `pnpm release bump 0.3.0` in a pull request.
 
 ## The iPad app
 
@@ -119,21 +129,44 @@ therefore a release candidate, cut after the changelog is merged.
 
 ## The desktop app
 
-The desktop app is being rebuilt on Electron, for Windows, macOS and Linux; the earlier Tauri app was removed
-([docs/DESKTOP.md](DESKTOP.md)). The plan for its releases:
+The Electron app in `apps/desktop` ([DESKTOP.md](DESKTOP.md)) connects to a Nibloft server and updates itself from the
+GitHub releases of this repository.
 
-- **The same version and tag** as everything else: it connects to a Nibloft server, so a desktop 0.4.0 is
-  tested against server 0.4.0. Its installers are attached to the GitHub release of that tag.
-- **Updates** come from the GitHub releases, with a beta and a stable channel, the beta channel reading pre-releases.
-  The installers must then be downloadable by anyone: a public repository, or a public bucket for the update files.
-- **Signing.** macOS: a Developer ID certificate and notarization, included in the Apple Developer membership.
-  Windows: Azure Trusted Signing (about $10 a month) or unsigned installers that SmartScreen warns about. Linux:
-  AppImage, deb and rpm, unsigned.
-- **Builds** need a Mac, a Windows and a Linux machine: GitHub's runners once the repository is public, where they are
-  free. Until then only the macOS installer can be built here.
+- **The same version and tag** as everything else: it shows a server's web app, so a desktop 0.4.0 is tested against
+  server 0.4.0. A beta is the same code built with the beta's version string; a stable version is a new build with the
+  stable version number, not the beta promoted.
+- **Every release carries the desktop files**, beta or stable. The updater reads the newest release (a beta app) or the
+  "latest" one (a stable app), and a release without the files means installed apps find nothing until the next one.
+  Tags made before the Electron app existed (up to `v0.2.0-beta.1`) cannot get installers.
+- **Building and attaching.** After `pnpm release tag <version> --push --github-release` has created the release,
+  `pnpm release desktop <version> --upload [--signed]` exports the tagged commit, installs its dependencies, builds
+  the installers of all three systems into `apps/desktop/release/<version>/` and attaches them to the release. It
+  checks first that the release exists, is not a draft, and is a pre-release exactly when the version is a beta. The
+  tag must exist locally, also with `--skip-build`. For a tag made before the Electron app existed it says so and stops.
+  The build writes `build-stamp.json` into the output folder: the version and, for each system, the commit, whether
+  the working tree was clean, whether it was signed and its architectures. Before uploading, the command checks the
+  folder against the tag. The stamp must say this version and the tag's commit, built from a tree without changes
+  (this applies to `--skip-build` too, and to `--dry-run` with it). Every manifest must be for this version and list
+  exactly the expected installers, every installer must match the hash in its manifest, nothing may be missing, and no
+  file of another version may be there. Installers and blockmaps are uploaded first and the manifests last, so no
+  manifest is ever public before the files it names. A full build starts from an empty folder.
+- **Options.** `--platform mac|win|linux|all` limits the build, and the upload, to one system. `--dry-run` prints what
+  would happen. `--skip-build` skips the build and validates and uploads what the folder already holds.
+- **The files** (20 for a full release): for macOS the zip and dmg of each architecture with their blockmaps and
+  `latest-mac.yml`; for Windows an installer per architecture with blockmaps and `latest.yml`; for Linux an AppImage and
+  a deb per architecture with `latest-linux.yml` and `latest-linux-arm64.yml`. The full list is in
+  [DESKTOP.md](DESKTOP.md#building-the-installers).
+- **Signing.** Today the installers are unsigned, so macOS only tells people about a new version and links to the
+  release page; Windows and the Linux AppImage update themselves. Once a macOS Developer ID certificate and
+  notarization are set up ([DESKTOP.md](DESKTOP.md#signing)), `--signed` makes macOS updates install by themselves.
+  Windows can be signed with Azure Trusted Signing, on a Windows computer. A system whose installers must be signed
+  is named in `desktopMustBeSigned` in `scripts/release/lib.mjs` (empty today): for it, `--upload` without `--signed`
+  fails before building, and a build stamped unsigned is refused.
+- **Visibility.** While the repository is private, GitHub shows installed apps "not found" and they stay quiet.
+  Updates work once it is public.
 
-[T3 Code](https://github.com/pingdotgg/t3code) publishes an Electron app the same way (signed installers, an update
-feed with stable and nightly channels) and is a good model.
+The same steps are in a workflow, [desktop.yml](../.github/workflows/desktop.yml), for GitHub's runners. It is dormant
+and has never run. Once GitHub Actions is back, use the workflow or the command for a release, not both.
 
 ## Where builds run
 
@@ -143,11 +176,27 @@ GitHub Actions is switched off while the repository is private, so for now every
   Docker Desktop's credential helper makes `buildx` push anonymously ("failed to fetch anonymous token"), use a
   temporary `DOCKER_CONFIG` whose `config.json` has the registry login under `auths` and an empty `credsStore`.
 - **iPad app**: the TestFlight route above.
+- **Desktop installers**: `pnpm release desktop`, on the Mac, for all three systems: it cross-builds the Windows and
+  Linux installers. Only a macOS build can be signed there; Windows signing needs a Windows computer.
 - **Checks**: run locally before merging; pull requests get no CI.
 
 Once the repository is public, GitHub's runners are free, macOS included. Then the tag push builds the image, pull
-requests are checked again, and the iPad build, its source release and the desktop installers can move into workflows.
-The commands stay the same; only where they run changes.
+requests are checked again, and the iPad build and its source release can move into workflows. The desktop installers
+already have one, [desktop.yml](../.github/workflows/desktop.yml), which builds each system on its own runner. The
+commands stay the same; only where they run changes. For a given release, use the desktop workflow or
+`pnpm release desktop`, not both.
+
+The desktop workflow starts on every pushed `v*` tag, builds with the signing secrets and writes to releases, so it
+is set up with care before Actions is switched on (the same list is at the top of the workflow file):
+
+- Its build jobs (one per system) only read the repository and take the signing secrets from the `desktop-release`
+  environment. Separate attach jobs, which never see the secrets or run the build, alone can write to the release.
+  They check the files against the tag, with the same rules as `pnpm release desktop --upload`.
+- A tag ruleset for `v*` that restricts creating, updating and deleting tags, with repository administrators as the
+  only bypass: a tag starts a signed build, so only an administrator may push one.
+- The environment `desktop-release`, with required reviewers (an administrator approves every release build, also one
+  started by hand) and deployments limited to the tag pattern `v*`.
+- The signing secrets stored as secrets of that environment, not as repository secrets.
 
 ## Hosting and the private services
 
@@ -166,9 +215,17 @@ The commands stay the same; only where they run changes.
 - **A stable version is the last beta's commit**, and that beta already carries the version's changelog. Anything
   else becomes a new beta first.
 - **A beta is never "latest"** on GitHub, so that no server is offered it.
+- **Every release carries the desktop files**, installers and manifests, betas included (see
+  [The desktop app](#the-desktop-app)). A release without them leaves installed apps with nothing to find.
+- **Once signed, always signed.** When a system's installers have been signed (macOS, or Windows), every later release
+  must be signed too: a signed app refuses an unsigned update, so people would be stuck on the old version. The setting
+  that enforces it is `desktopMustBeSigned` in `scripts/release/lib.mjs`, empty today: `pnpm release desktop --upload`
+  refuses unsigned installers for the systems named there. Add `"mac"` in the change that switches macOS signing on
+  (together with cookie encryption, see [DESKTOP.md](DESKTOP.md#signing)) and `"win"` in the one that switches on Azure
+  Trusted Signing.
 - **Published tags never move and are never deleted.** A bad release is followed by a new version.
 - **Snapshot before every update.** The server migrates its database at startup and cannot go back. After restoring a
-  snapshot, start once with `NIBLOFT_ROTATE_SYNC_INCARNATION=1`, so that desktop and iPad sync notice the rollback
+  snapshot, start once with `NIBLOFT_ROTATE_SYNC_INCARNATION=1`, so that the iPad's sync notices the rollback
   ([DEPLOYMENT.md](DEPLOYMENT.md)).
 - **Release notes are written at release time.** Pull requests don't edit CHANGELOG.md; the notes come from their
   titles and descriptions, so those should say what changes for people. NOTICE.md is different: a pull request that
@@ -185,4 +242,11 @@ The commands stay the same; only where they run changes.
   with `gh release create` (`--prerelease` for the beta). Then bring the fix and the changelog section to `main`.
 - **A broken server after an update**: deploy the previous image, restore the snapshot taken before the update, and
   start once with `NIBLOFT_ROTATE_SYNC_INCARNATION=1`.
+- **A bad desktop build**: the files can be replaced. Build again and run `pnpm release desktop <version> --upload`:
+  it replaces the files of the same name on the release, the manifests last, and the apps that check afterwards get
+  the corrected files. It cannot help apps that already downloaded or installed the bad build: for those, release a
+  new version, as for any bad release.
+- **A release without desktop files** (the upload was forgotten or failed): run `pnpm release desktop <version> --upload`
+  for that tag. The installers go up before the manifests, so a manifest never names a file that is not there; if
+  the upload stopped halfway, run it again.
 - **A GitHub release with the wrong flags**: `gh release edit <tag> --prerelease` or `--latest`.

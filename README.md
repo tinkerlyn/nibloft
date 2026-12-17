@@ -24,8 +24,8 @@ Nibloft is a self-hosted web app with a single administrator (the owner), who in
 - **Accounts**: invitations, passwords with two-factor authentication, passkeys, optional single sign-on, guests on
   single pages, groups and an activity log.
 - **In and out**: imports from Notion, Markdown, HTML, Word and CSV; exports; scheduled backups.
-- **Everywhere**: installable on phones (PWA) with offline use, a REST API, an MCP server for
-  AI assistants, and plugins.
+- **Everywhere**: installable on phones (PWA) with offline use, an [iPad app](apps/mobile/README.md), a
+  [desktop app](docs/DESKTOP.md) for Windows, macOS and Linux, a REST API, an MCP server for AI assistants, and plugins.
 
 ## Running it
 
@@ -90,6 +90,9 @@ migration; migrations run at startup. Interface texts live in `packages/shared/s
 ```
 apps/server      Fastify API, Drizzle, SQLite
 apps/web         React, Vite and Tailwind interface
+apps/desktop     Electron app that shows a Nibloft server's web app in its own window
+apps/mobile      Expo (React Native) iPad app
+apps/push-relay  Relay that delivers the iPad app's push notifications
 packages/shared  Types, validation, formulas, views and translations shared by both
 docker/          Dockerfile
 docs/            Guides (deployment, editor, databases, API, MCP, SSO, plugins, architecture…)
@@ -107,7 +110,7 @@ landing/         Static landing page for nibloft.com (Cloudflare Worker), outsid
 | [Timer and time tracking](docs/TIMER.md) | Timer modes, personal trackers and templates |
 | [Buttons](docs/BUTTONS.md) | Buttons, automations and forms |
 | [AI assistant](docs/AI_ASSISTANT.md) | Services, settings and privacy |
-| [Desktop app](docs/DESKTOP.md) | Being rebuilt on Electron; not available yet |
+| [Desktop app](docs/DESKTOP.md) | Installing, updates, running and building the Electron app, signing |
 | [Single sign-on](docs/SSO.md) | OpenID Connect and SCIM |
 | [API](docs/API.md) and [MCP](docs/MCP.md) | REST API with tokens, and AI agents |
 | [Plugins](docs/PLUGINS.md) | Writing your own; [Nextcloud](docs/NEXTCLOUD.md), [Google Calendar](docs/GOOGLE_CALENDAR.md), [QA](docs/QA.md), [Map](docs/MAP.md) |

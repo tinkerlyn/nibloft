@@ -29,6 +29,7 @@ Code layout:
 ```
 apps/server          Fastify API + Drizzle + SQLite (tests in apps/server/test)
 apps/web             React + Vite + Tailwind + TipTap interface
+apps/desktop         Electron app that shows a Nibloft server in its own window (docs/DESKTOP.md)
 packages/shared      Types, validation, formula and view engines, translations, shared by both
 apps/server/plugins  Plugins that ship with the app (see docs/PLUGINS.md)
 ```
@@ -57,7 +58,8 @@ How to cut them, and the rules around them: [docs/RELEASING.md](docs/RELEASING.m
 `CHANGELOG.md`: the release notes are written from their titles and descriptions at release time. They do still add
 significant changes, and code adapted from Nootion, to the list in [NOTICE.md](NOTICE.md).
 
-The desktop app is being rebuilt on Electron and is not available in this state of the repository, see
+The desktop app (`apps/desktop`, Electron) runs from the code with `pnpm --filter @nibloft/desktop desktop:dev`, next
+to a server started by `pnpm dev`, and is tested with `pnpm --filter @nibloft/desktop test`. See
 [docs/DESKTOP.md](docs/DESKTOP.md).
 
 ## Translations

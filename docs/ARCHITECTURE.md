@@ -3,7 +3,7 @@
 A map of the code for whoever wants to read it, fork it or write a plugin. To run it, see
 [DEPLOYMENT.md](DEPLOYMENT.md).
 
-- [The four packages](#the-four-packages)
+- [The packages and apps](#the-packages-and-apps)
 - [A request, from the browser to the database](#a-request-from-the-browser-to-the-database)
 - [Who can see what](#who-can-see-what)
 - [Page content and collaborative editing](#page-content-and-collaborative-editing)
@@ -17,7 +17,7 @@ A map of the code for whoever wants to read it, fork it or write a plugin. To ru
 - [Tests](#tests)
 - [Where to look](#where-to-look)
 
-## The four packages
+## The packages and apps
 
 ```
 packages/shared   What the server and the web app must agree on: request shapes (zod), types, the formula
@@ -26,6 +26,7 @@ packages/surface  The ink codec and geometry, surface wire types, validators and
 apps/server       The API (Fastify), the database (SQLite through Drizzle), collaborative editing (Hocuspocus),
                   background work, the plugins that ship with the app.
 apps/web          The interface (React, Vite, Tailwind, TipTap), built to static files that the server serves.
+apps/desktop      The Electron app that shows a server's web app in its own window (see DESKTOP.md).
 ```
 
 One process and one data folder: no separate database server, queue or cache. In production the server serves the
