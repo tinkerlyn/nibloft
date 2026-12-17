@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { isExternalUrl, LAUNCHER_ORIGIN, LAUNCHER_URL, originOf, pageKind } from "../src/origins.js";
-import { decideNavigation, decideNewWindow, decideRedirect, loadFailureCode } from "../src/security/navigation.js";
+import { isExternalUrl, LAUNCHER_ORIGIN, LAUNCHER_URL, originOf, pageKind, windowTitle } from "../src/origins.js";
+import {
+  decideNavigation,
+  decideNewWindow,
+  decideRedirect,
+  EXTERNAL_INTERVAL_MS,
+  externalGate,
+  loadFailureCode,
+  MAX_CHILD_WINDOWS,
+} from "../src/security/navigation.js";
 
 const server = "https://notes.example.org";
 const idp = "https://login.microsoftonline.com/tenant/oauth2/v2.0/authorize?client_id=x";
@@ -78,6 +86,18 @@ describe("navigations a page starts", () => {
   it("sends links from the picker to the browser, never into the window", () => {
     expect(decideNavigation({ from: LAUNCHER_URL, to: "https://nibloft.com", server: null }).action).toBe("external");
   });
+
+  it("in a window a page opened, sends every link off the server to the browser", () => {
+    // An attachment the server redirected to its storage bucket: a link in it opens in the browser, not in the window.
+    const bucket = "https://bucket.s3.example.net/attachments/abc.pdf?X-Amz-Signature=x";
+    expect(decideNavigation({ from: bucket, to: "https://phishing.example/login", server, child: true })).toEqual({
+      action: "external",
+      url: "https://phishing.example/login",
+    });
+    expect(decideNavigation({ from: idp, to: "https://login.live.com/x", server, child: true }).action).toBe("external");
+    expect(decideNavigation({ from: bucket, to: `${server}/page/1`, server, child: true })).toEqual({ action: "allow" });
+    expect(decideNavigation({ from, to: "https://example.org/", server, child: true }).action).toBe("external");
+  });
 });
 
 describe("server redirects", () => {
@@ -112,12 +132,58 @@ describe("new windows", () => {
     expect(decideNewWindow({ opener: idp, url: `${server}/page/2`, server })).toEqual({ action: "external", url: `${server}/page/2` });
   });
 
+  it("lets only the server's own frames open app windows, not an embed in a note", () => {
+    const embed = "https://cdpn.example.io/pen/abc";
+    expect(decideNewWindow({ opener, frame: embed, url: `${server}/page/2`, server })).toEqual({ action: "deny" });
+    expect(decideNewWindow({ opener, frame: `${server}/page/1`, url: `${server}/page/2`, server })).toEqual({ action: "child" });
+    // No referrer (the frame sends none): the page's own address decides.
+    expect(decideNewWindow({ opener, frame: "", url: `${server}/page/2`, server })).toEqual({ action: "child" });
+    // Links to other sites still open in the browser (at the gate's pace).
+    expect(decideNewWindow({ opener, frame: embed, url: "https://example.org/", server }).action).toBe("external");
+  });
+
+  it("opens no more than a set number of app windows", () => {
+    expect(decideNewWindow({ opener, url: `${server}/page/2`, server, children: MAX_CHILD_WINDOWS - 1 })).toEqual({ action: "child" });
+    expect(decideNewWindow({ opener, url: `${server}/page/2`, server, children: MAX_CHILD_WINDOWS })).toEqual({ action: "deny" });
+  });
+
   it("refuses blank, local and script windows, and anything from the picker", () => {
     for (const url of ["about:blank", "blob:https://notes.example.org/1", "data:text/html,x", "file:///etc/passwd", "javascript:1"]) {
       expect(decideNewWindow({ opener, url, server })).toEqual({ action: "deny" });
     }
     expect(decideNewWindow({ opener: LAUNCHER_URL, url: "https://example.org", server: null })).toEqual({ action: "deny" });
     expect(decideNewWindow({ opener: "about:blank", url: "https://example.org", server })).toEqual({ action: "deny" });
+  });
+});
+
+describe("links handed to the system", () => {
+  it("go only while the window has the focus, at most once per interval", () => {
+    const may = externalGate();
+    expect(may(false, 0)).toBe(false);
+    expect(may(true, 0)).toBe(true);
+    expect(may(true, 1)).toBe(false);
+    expect(may(true, EXTERNAL_INTERVAL_MS - 1)).toBe(false);
+    expect(may(false, EXTERNAL_INTERVAL_MS)).toBe(false);
+    expect(may(true, EXTERNAL_INTERVAL_MS)).toBe(true);
+    // A refused attempt doesn't push the next allowed time back.
+    expect(may(true, 2 * EXTERNAL_INTERVAL_MS)).toBe(true);
+  });
+
+  it("a page opening links in a loop gets one through per interval", () => {
+    const may = externalGate();
+    let opened = 0;
+    for (let now = 0; now < 5 * EXTERNAL_INTERVAL_MS; now += 10) if (may(true, now)) opened++;
+    expect(opened).toBe(5);
+  });
+});
+
+describe("window titles", () => {
+  it("name the server only on its own pages, and show any other site's address", () => {
+    expect(windowTitle(`${server}/page/1`, server, "Home")).toBe("Home · Nibloft");
+    expect(windowTitle(idp, server, "Home")).toBe("login.microsoftonline.com");
+    expect(windowTitle("https://bucket.s3.example.net:8443/a.pdf", server, "Home")).toBe("bucket.s3.example.net:8443");
+    expect(windowTitle(LAUNCHER_URL, null, null)).toBe("Nibloft");
+    expect(windowTitle("about:blank", server, "Home")).toBe("Nibloft");
   });
 });
 

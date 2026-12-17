@@ -4,7 +4,7 @@
 import { ipcMain, type WebContents } from "electron";
 
 import type { Shell } from "../app/shell.js";
-import { updateIpcHandlers } from "../updates/index.js";
+import { setPageListeners, updateIpcHandlers } from "../updates/index.js";
 import { IPC, type BridgeInfo } from "./channels.js";
 import { isAllowedSender, trustedSenderKind, type TrustedKind } from "./guard.js";
 
@@ -47,4 +47,10 @@ export function registerIpc({ shell, mainContents, platform, appVersion }: IpcDe
 
   const pages = ["launcher", "server"] as const;
   for (const [channel, handler] of Object.entries(updateIpcHandlers)) handle(channel, pages, handler);
+
+  // Fire and forget, from the page in the main window only: a child window or a frame says nothing about what it shows.
+  ipcMain.on(IPC.updateListeners, (event, count: unknown) => {
+    if (!isAllowedSender(event, mainContents(), serverOrigin(), pages)) return;
+    if (typeof count === "number" && Number.isInteger(count) && count >= 0 && count < 10_000) setPageListeners(count);
+  });
 }

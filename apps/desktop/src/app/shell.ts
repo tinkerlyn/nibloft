@@ -35,6 +35,8 @@ export interface ShellDeps {
   fetch: Fetch;
   /** The main window, created if there is none. */
   window(): BrowserWindow;
+  /** Deletes what the window's session stored for a server: cookies, offline copies of notes, caches. */
+  clearStorage(origin: string): Promise<void>;
 }
 
 export class Shell {
@@ -113,9 +115,15 @@ export class Shell {
     return this.save() ? { ok: true, profile } : { ok: false, code: "save_failed" };
   }
 
-  remove(id: string): LauncherResult {
-    profiles.remove(this.list, id);
-    return this.save() ? { ok: true } : { ok: false, code: "save_failed" };
+  /**
+   * Forgets a server and deletes what the app kept on this computer for it (the picker's confirmation says so):
+   * signed in, it would otherwise stay signed in for whoever adds it again, with its notes' offline copies.
+   */
+  async remove(id: string): Promise<LauncherResult> {
+    const orphan = profiles.remove(this.list, id);
+    if (!this.save()) return { ok: false, code: "save_failed" };
+    if (orphan) await this.deps.clearStorage(orphan).catch(() => {});
+    return { ok: true };
   }
 
   private save(): boolean {

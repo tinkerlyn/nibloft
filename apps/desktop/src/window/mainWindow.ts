@@ -20,11 +20,14 @@ export interface MainWindowDeps extends WebPolicyDeps {
   stateFile: string;
   /** After every page the window commits to: the picker, a server page, an identity provider's. */
   onPage(kind: PageKind): void;
-  /** The window title for what it shows. */
-  title(kind: PageKind): string;
+  /** The window title for the page at this URL (`windowTitle`). */
+  title(url: string): string;
   /** A page of the main frame couldn't load (not when the person or a download cancelled it). */
   onLoadFailed(code: "tls" | "timeout" | "unreachable", url: string): void;
 }
+
+/** Saves a main window's position and size at once (`trackWindowState`). */
+const saveStateNow = new WeakMap<BrowserWindow, () => void>();
 
 export function createMainWindow(deps: MainWindowDeps): BrowserWindow {
   const saved = restorableState(
@@ -36,7 +39,7 @@ export function createMainWindow(deps: MainWindowDeps): BrowserWindow {
     minWidth: MIN_SIZE.width,
     minHeight: MIN_SIZE.height,
     show: false,
-    title: deps.title("launcher"),
+    title: deps.title(LAUNCHER_URL),
     backgroundColor: nativeTheme.shouldUseDarkColors ? BACKGROUND.dark : BACKGROUND.light,
     webPreferences: {
       preload: deps.preload,
@@ -47,7 +50,7 @@ export function createMainWindow(deps: MainWindowDeps): BrowserWindow {
       spellcheck: true,
     },
   });
-  trackWindowState(win, deps.stateFile, saved);
+  saveStateNow.set(win, trackWindowState(win, deps.stateFile, saved));
 
   const reveal = () => {
     if (win.isDestroyed() || win.isVisible()) return;
@@ -64,7 +67,7 @@ export function createMainWindow(deps: MainWindowDeps): BrowserWindow {
   win.on("page-title-updated", (event) => event.preventDefault());
   contents.on("did-navigate", (_event, url) => {
     const kind = pageKind(url, deps.serverOrigin());
-    win.setTitle(deps.title(kind));
+    win.setTitle(deps.title(url));
     deps.onPage(kind);
   });
 
@@ -88,4 +91,17 @@ export function createMainWindow(deps: MainWindowDeps): BrowserWindow {
 
 export function loadLauncher(win: BrowserWindow): void {
   win.loadURL(LAUNCHER_URL).catch(() => {});
+}
+
+/**
+ * Before a quit that installs an update: every window goes at once, synchronously, while the installer already runs
+ * (Windows) or Squirrel waits for the app to end (macOS). Closing them would wait for their pages to unload, even
+ * though no page can refuse any more (`policies.ts`). The main window's position is saved first, as a close would.
+ */
+export function destroyWindowsForUpdate(): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    saveStateNow.get(win)?.();
+    win.destroy();
+  }
 }

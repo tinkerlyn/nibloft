@@ -237,3 +237,182 @@ export function insertChangelog(contents, { version, date, notes, clear = false,
   }
   return result;
 }
+
+// The desktop app's update manifests, written by electron-builder for its GitHub provider. A GitHub feed has a single
+// channel, so every release carries the same files, betas included:
+//   latest-mac.yml          macOS, arm64 and x64 (zip and dmg of each)
+//   latest.yml              Windows, x64 and arm64 installers
+//   latest-linux.yml        Linux x64 (AppImage and deb)
+//   latest-linux-arm64.yml  Linux arm64 (AppImage and deb)
+// electron-updater tells the channels apart by the releases themselves: an app on a stable version asks GitHub for its
+// "latest" release, which is never a beta; an app on a beta version takes the newest release in the releases feed, a
+// beta or a stable version, and reads its beta*.yml, falling back to latest*.yml, which is what it finds.
+export const desktopPlatforms = ["mac", "win", "linux"];
+
+/** The files a desktop release carries for one system: its manifests with the installers they list, and blockmaps. */
+export function desktopArtifacts(version, platform) {
+  const name = (arch, ext) => `Nibloft-${version}-${arch}.${ext}`;
+  switch (platform) {
+    case "mac":
+      return {
+        manifests: { "latest-mac.yml": ["arm64", "x64"].flatMap((arch) => [name(arch, "zip"), name(arch, "dmg")]) },
+        blockmaps: ["arm64", "x64"].flatMap((arch) => [`${name(arch, "zip")}.blockmap`, `${name(arch, "dmg")}.blockmap`]),
+      };
+    case "win":
+      return { manifests: { "latest.yml": [name("x64", "exe"), name("arm64", "exe")] }, blockmaps: ["x64", "arm64"].map((arch) => `${name(arch, "exe")}.blockmap`) };
+    case "linux":
+      // The AppImage's name has no version, so that electron-updater can replace an installed one in place.
+      return {
+        manifests: {
+          "latest-linux.yml": ["Nibloft-x86_64.AppImage", name("amd64", "deb")],
+          "latest-linux-arm64.yml": ["Nibloft-arm64.AppImage", name("arm64", "deb")],
+        },
+        blockmaps: [],
+      };
+    default:
+      throw new Error(`Unknown desktop platform "${platform}". Expected ${desktopPlatforms.join(", ")}.`);
+  }
+}
+
+/** The parts of an electron-builder update manifest checked here: its version and the files it lists. */
+export function parseUpdateManifest(text) {
+  const unquote = (value) => value.trim().replace(/^'(.*)'$|^"(.*)"$/, "$1$2");
+  const version = /^version:[ \t]*(.+)$/m.exec(text)?.[1];
+  const files = [];
+  for (const line of text.split(/\r?\n/)) {
+    const item = /^ {2}- url:[ \t]*(.+)$/.exec(line);
+    if (item) files.push({ url: unquote(item[1]) });
+    const field = !item && /^ {4}(\w+):[ \t]*(.+)$/.exec(line);
+    if (field && files.length) files.at(-1)[field[1]] = unquote(field[2]);
+  }
+  if (!version || files.length === 0) throw new Error("Not an update manifest: no version or no files.");
+  return { version: unquote(version), files };
+}
+
+/**
+ * What `pnpm release desktop --upload` attaches for these systems: installers and blockmaps first, manifests last, so
+ * that no manifest is ever published before the files it names. Refuses a manifest of another version, a file that
+ * differs from what its manifest says (`hash(name)`: base64 SHA-512, as in manifests), a missing file, and any other
+ * installer or manifest in the folder (another version's, or a channel file a GitHub feed never uses).
+ */
+export function desktopUploadPlan({ version, platforms, files, read, hash }) {
+  requireVersion(version);
+  const present = new Set(files);
+  const expected = platforms.map((platform) => desktopArtifacts(version, platform));
+  const installers = expected.flatMap(({ manifests }) => Object.values(manifests).flat());
+  const blockmaps = expected.flatMap(({ blockmaps }) => blockmaps);
+  const manifests = expected.flatMap(({ manifests }) => Object.keys(manifests));
+  const problems = [];
+  for (const file of [...installers, ...blockmaps, ...manifests]) if (!present.has(file)) problems.push(`${file} is missing.`);
+  // Another system's files may be there (they are left out); anything else that looks like a release file may not.
+  const belongs = new Set(desktopPlatforms.flatMap((platform) => {
+    const { manifests, blockmaps } = desktopArtifacts(version, platform);
+    return [...Object.keys(manifests), ...Object.values(manifests).flat(), ...blockmaps];
+  }));
+  for (const file of files) {
+    if (!belongs.has(file) && !file.startsWith("builder-") && /\.(?:dmg|zip|exe|deb|AppImage|blockmap|ya?ml)$/i.test(file)) {
+      problems.push(`${file} doesn't belong to ${version}.`);
+    }
+  }
+  for (const [manifest, urls] of expected.flatMap(({ manifests }) => Object.entries(manifests))) {
+    if (!present.has(manifest)) continue;
+    let parsed;
+    try {
+      parsed = parseUpdateManifest(read(manifest));
+    } catch (error) {
+      problems.push(`${manifest}: ${error.message}`);
+      continue;
+    }
+    if (parsed.version !== version) problems.push(`${manifest} is for ${parsed.version}, not ${version}.`);
+    const listed = parsed.files.map(({ url }) => url);
+    if ([...listed].sort().join("\n") !== [...urls].sort().join("\n")) problems.push(`${manifest} lists ${listed.join(", ")}; expected ${urls.join(", ")}.`);
+    for (const { url, sha512 } of parsed.files) {
+      if (present.has(url) && urls.includes(url) && hash(url) !== sha512) problems.push(`${url} differs from what ${manifest} says (sha512).`);
+    }
+  }
+  if (problems.length) throw new Error(`Refusing to upload:\n  ${problems.join("\n  ")}`);
+  return { files: [...installers, ...blockmaps], manifests };
+}
+
+/** A beta's installers go to a pre-release, a stable version's to a normal release; never to a draft. */
+export function requireDesktopRelease(version, release) {
+  const parsed = requireVersion(version);
+  if (release.isDraft) throw new Error(`The GitHub release of v${version} is still a draft.`);
+  if (release.isPrerelease !== (parsed.beta !== null)) {
+    throw new Error(`The GitHub release of v${version} is ${release.isPrerelease ? "a pre-release" : "not a pre-release"}; `
+      + `a ${parsed.beta === null ? "stable version's" : "beta's"} must ${parsed.beta === null ? "not " : ""}be one.`);
+  }
+}
+
+// Where the installers in a folder come from. apps/desktop/scripts/build-desktop.mjs writes build-stamp.json into its
+// output folder: the version, and for each system the commit it was built from, whether the working tree had changes,
+// whether it was signed and its architectures. A system's entry is removed when its build starts and written when it
+// ends, so files of a build that failed halfway are never vouched for. `pnpm release desktop` builds from a git archive
+// of the tag and passes the commit (--from-archive); a hand-run build records the checkout's HEAD.
+export const desktopStampFile = "build-stamp.json";
+
+/**
+ * Systems whose installers must be signed: `pnpm release desktop --upload` refuses an unsigned build for them. Empty
+ * while nothing is signed. Once signed apps of a system are installed, an unsigned update breaks them: Squirrel.Mac
+ * refuses it on every Restart, and a signed Windows app (its app-update.yml names the publisher) refuses it as
+ * ERR_UPDATER_INVALID_SIGNATURE and downloads it again every hour. So add "mac" here in the change that switches macOS
+ * signing on (a Developer ID certificate, notarization), and "win" in the one that switches on Azure Trusted Signing.
+ */
+export const desktopMustBeSigned = [];
+
+/** The stamp after `platform`'s build started (`entry` null) or ended. Entries of another version are dropped. */
+export function updateDesktopStamp(stamp, version, platform, entry) {
+  const systems = stamp?.version === version && stamp.systems ? { ...stamp.systems } : {};
+  if (entry) systems[platform] = entry;
+  else delete systems[platform];
+  return { version, systems };
+}
+
+/** Refuses installers that weren't built from the tag's commit, from a clean tree, and signed where they must be. */
+export function checkDesktopStamp({ stamp, version, commit, platforms, mustBeSigned = desktopMustBeSigned }) {
+  const tag = `v${version}`;
+  if (!stamp) throw new Error(`Refusing to upload: ${desktopStampFile} is missing, so nothing says these files were built from ${tag}. Build them again.`);
+  const problems = [];
+  if (stamp.version !== version) problems.push(`They were built as ${stamp.version}, not ${version}.`);
+  for (const platform of platforms) {
+    const built = stamp.systems?.[platform];
+    if (!built) {
+      problems.push(`${platform}: no finished build recorded in ${desktopStampFile}.`);
+      continue;
+    }
+    if (built.commit !== commit) problems.push(`${platform}: built from ${built.commit ? built.commit.slice(0, 12) : "an unknown commit"}, not ${tag} (${commit.slice(0, 12)}).`);
+    else if (!built.clean) problems.push(`${platform}: built from a working tree with uncommitted changes.`);
+    if (mustBeSigned.includes(platform) && !built.signed) {
+      problems.push(`${platform}: unsigned, but ${platform} installers must be signed (desktopMustBeSigned in scripts/release/lib.mjs).`);
+    }
+  }
+  if (problems.length) throw new Error(`Refusing to upload:\n  ${problems.join("\n  ")}`);
+}
+
+/**
+ * The code signing identities named in `security find-identity -v -p codesigning` output, or in the certificates
+ * `openssl pkcs12 -nokeys` prints from a .p12 file (their friendlyName, or the subject's common name).
+ */
+export function signingIdentityNames(output) {
+  const names = [
+    ...[...output.matchAll(/^\s*\d+\) [0-9A-F]{40} "(.+)"\s*$/gm)].map((m) => m[1]),
+    ...[...output.matchAll(/^\s*friendlyName: (.+?)\s*$/gm)].map((m) => m[1]),
+    ...[...output.matchAll(/\bCN ?= ?(.+?)(?=\/[A-Za-z]+=|, ?[A-Za-z]+ ?=|\s*$)/gm)].map((m) => m[1]),
+  ];
+  return [...new Set(names)];
+}
+
+const developerId = "Developer ID Application: ";
+
+/**
+ * The Developer ID Application identity to sign macOS apps with, as electron-builder's `mac.identity` wants it (the
+ * name without its type). Without an explicit one, electron-builder falls back to any other identity it finds, an
+ * "Apple Development" one included, which Gatekeeper and notarization reject; with none at all, it builds unsigned.
+ */
+export function pickDeveloperId(names, qualifier) {
+  const wanted = qualifier?.trim().replace(/^Developer ID Application:\s*/, "") || null;
+  const match = names.find((name) => name.startsWith(developerId) && (!wanted || name.includes(wanted)));
+  if (match) return match.slice(developerId.length);
+  throw new Error(`--signed: no "Developer ID Application" identity${wanted ? ` matching "${wanted}"` : ""} found (found: ${names.join("; ") || "none"}). `
+    + "A release is signed with a Developer ID Application certificate only, never an Apple Development or other one.");
+}

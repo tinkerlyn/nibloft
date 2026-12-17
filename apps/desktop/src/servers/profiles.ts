@@ -70,9 +70,12 @@ export function update(list: Profiles, id: string, name: string, url: string, ve
   return { ...profile };
 }
 
-export function remove(list: Profiles, id: string): void {
+/** Removes a server. Returns its address if no other saved server has it: what the app stored for it can go too. */
+export function remove(list: Profiles, id: string): string | null {
+  const removed = list.profiles.find((p) => p.id === id);
   list.profiles = list.profiles.filter((p) => p.id !== id);
   if (list.last === id) list.last = null;
+  return removed && !list.profiles.some((p) => p.url === removed.url) ? removed.url : null;
 }
 
 /** Marks a server as opened now, and as the one to reopen at start. */

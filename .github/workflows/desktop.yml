@@ -1,0 +1,139 @@
+# Builds the desktop app's installers for a release and attaches them to the tag's GitHub release.
+#
+# DORMANT: GitHub Actions is switched off while the repository is private, so this workflow has never run. Until it
+# does, the same is done by hand on a Mac: `pnpm release desktop <version> --upload` (docs/RELEASING.md). Use one
+# route or the other for a release, not both.
+#
+# On a pushed tag v1.2.3 or v1.2.3-beta.1, or by hand for an existing tag: one "build" job per system builds all of
+# its architectures in one run (so its update manifest covers them all, nothing to merge across jobs) and signs when
+# the secrets exist. Once all three are built, one "attach" job per system checks its files against the tag (version,
+# commit, signing: scripts/release/lib.mjs) and attaches installers, blockmaps and manifests to the GitHub release that
+# `pnpm release tag --github-release` created. If that release is missing, the attach jobs fail: re-run them.
+#
+# Only the attach jobs can write to the repository (contents: write, GH_TOKEN), and they never see the signing secrets
+# or run the build. The build jobs read the repository and hold the secrets, behind the "desktop-release" environment.
+#
+# Before switching Actions on, set up in the repository's settings:
+# - Rules > Rulesets: a tag ruleset for `v*` that restricts creations, updates and deletions, with repository
+#   administrators as the only bypass. A tag starts a signed release build, so only an administrator may push one.
+# - Environments: "desktop-release", with required reviewers (an administrator approves every release build, also one
+#   started by hand), and deployment branches and tags limited to the tag pattern `v*`.
+# - The secrets, as secrets of that environment (not repository secrets), all optional (unsigned without them):
+#     macOS:   CSC_LINK (base64 .p12 of the Developer ID Application certificate), CSC_KEY_PASSWORD, APPLE_API_KEY
+#              (contents of the App Store Connect .p8 key), APPLE_API_KEY_ID, APPLE_API_ISSUER
+#     Windows: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_TRUSTED_SIGNING_ENDPOINT,
+#              AZURE_TRUSTED_SIGNING_ACCOUNT_NAME, AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME,
+#              AZURE_TRUSTED_SIGNING_PUBLISHER_NAME
+#   Once a system's secrets are set, add it to desktopMustBeSigned in scripts/release/lib.mjs: from then on an attach
+#   job refuses that system's installers if a build ever comes out unsigned (a secret removed or expired).
+name: Desktop
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (v1.2.3 or v1.2.3-beta.1)
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: desktop-${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: mac, runner: macos-latest }
+          - { platform: win, runner: windows-latest }
+          - { platform: linux, runner: ubuntu-latest }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    environment: desktop-release
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@nibloft/desktop..."
+      - name: Build
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_CONTENTS: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT_NAME }}
+          AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME }}
+          AZURE_TRUSTED_SIGNING_PUBLISHER_NAME: ${{ secrets.AZURE_TRUSTED_SIGNING_PUBLISHER_NAME }}
+        # The checkout is the tag's commit: the build records it, and that the tree is clean, in build-stamp.json.
+        run: |
+          signed=()
+          if [[ "${{ matrix.platform }}" == mac && -n "$CSC_LINK" && -n "$APPLE_API_KEY_CONTENTS" ]]; then
+            printf '%s' "$APPLE_API_KEY_CONTENTS" > "$RUNNER_TEMP/AuthKey.p8"
+            export APPLE_API_KEY="$RUNNER_TEMP/AuthKey.p8"
+            signed=(--signed)
+          elif [[ "${{ matrix.platform }}" == win && -n "$AZURE_CLIENT_ID" ]]; then
+            signed=(--signed)
+          fi
+          echo "Signing: ${signed[*]:-off}"
+          node apps/desktop/scripts/build-desktop.mjs --platform "${{ matrix.platform }}" --arch all --version "${TAG#v}" "${signed[@]}"
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
+          # Only the release files travel to the attach job, not the unpacked apps next to them.
+          find apps/desktop/release -mindepth 2 -maxdepth 2 -type d -exec rm -rf {} +
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: apps/desktop/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  attach:
+    name: Attach (${{ matrix.platform }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [mac, win, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-${{ matrix.platform }}
+          path: apps/desktop/release/
+      - name: Attach to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release.mjs desktop "${TAG#v}" --platform "${{ matrix.platform }}" --skip-build --upload

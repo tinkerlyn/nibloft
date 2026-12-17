@@ -91,6 +91,7 @@
       edit.className = "icon";
       edit.type = "button";
       edit.textContent = t("edit");
+      edit.setAttribute("aria-label", t("editNamed", { name: p.name }));
       edit.addEventListener("click", () => {
         editing = p;
         insecureAccepted = null;
@@ -107,17 +108,26 @@
       remove.className = "icon";
       remove.type = "button";
       remove.textContent = t("remove");
+      remove.setAttribute("aria-label", t("removeNamed", { name: p.name }));
       let armed = null;
+      // The first click arms the button and says, in the message area (a live region, so screen readers read it out),
+      // that removing also deletes what the app stored for the server. The second click within a few seconds removes.
       remove.addEventListener("click", async () => {
+        const warning = t("removeWarning", { name: p.name });
         if (!armed) {
           remove.textContent = t("confirmRemove");
+          remove.setAttribute("aria-label", t("confirmRemove"));
+          say(warning, "warn");
           armed = setTimeout(() => {
             armed = null;
             remove.textContent = t("remove");
-          }, 3000);
+            remove.setAttribute("aria-label", t("removeNamed", { name: p.name }));
+            if (message.textContent === warning) say("");
+          }, 6000);
           return;
         }
         clearTimeout(armed);
+        if (message.textContent === warning) say("");
         await L.remove(p.id);
         if (editing?.id === p.id) resetForm();
         await refresh();

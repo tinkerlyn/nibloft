@@ -46,9 +46,21 @@ describe("profiles", () => {
     const a = upsert(list, "A", "https://a.example", null);
     touch(list, a.id, 1000);
     expect(list.last).toBe(a.id);
-    remove(list, a.id);
+    expect(remove(list, a.id)).toBe("https://a.example");
     expect(list.last).toBeNull();
     expect(list.profiles).toEqual([]);
+  });
+
+  it("says whose stored data may be deleted with a removed server", () => {
+    const list = empty();
+    const a = upsert(list, "A", "https://a.example", null);
+    const b = upsert(list, "B", "https://b.example", null);
+    // Saved twice (a profiles file written by hand or by an older version): the other one still uses the data.
+    list.profiles.push({ ...b, id: "twin" });
+    expect(remove(list, "twin")).toBeNull();
+    expect(remove(list, b.id)).toBe("https://b.example");
+    expect(remove(list, "unknown")).toBeNull();
+    expect(list.profiles.map((p) => p.id)).toEqual([a.id]);
   });
 
   it("edits a server in place, keeping it the one reopened at start", () => {

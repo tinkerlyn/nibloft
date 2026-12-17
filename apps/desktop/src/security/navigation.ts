@@ -30,6 +30,8 @@ export interface NavigationInput {
   to: string;
   /** Origin of the connected server, null while the picker shows. */
   server: string | null;
+  /** A window a page opened (`decideNewWindow`), rather than the main window. */
+  child?: boolean;
 }
 
 /**
@@ -38,14 +40,19 @@ export interface NavigationInput {
  * - To the connected server: allowed, from anywhere (back from the identity provider, or within the app).
  * - To another http(s) site:
  *   - from the server's pages (or the picker): a link to another site. It opens in the browser, the app stays.
- *   - from a page that is already on another site: allowed. The window only gets there through a redirect from the
- *     server (see `decideRedirect`), so this is a sign-in under way at the identity provider, which may move between
- *     its own pages and domains (Microsoft's login hops between several) before it sends the window back.
+ *   - from a page that is already on another site, in the main window: allowed, for single sign-on, which may move
+ *     between the provider's pages and domains (Microsoft's login hops between several) before it sends the window
+ *     back. The main window only gets to another site through a redirect during a navigation the server's pages
+ *     started (`decideRedirect`), but that isn't always a sign-in: a plugin connecting an account, or an attachment
+ *     the server sends to its storage bucket (`FILES_S3_REDIRECT`). The title then shows that site's address, never
+ *     the server's name (`windowTitle`).
+ *   - in a window a page opened: to the browser, always. Those windows show the server's pages and attachments and
+ *     never sign in, so a link in an attachment (a PDF served from the bucket) opens like any other link.
  * - mailto: to the mail app.
  * - To the picker: only from the picker itself (reloading it). The main process alone opens it.
  * - Anything else (file:, data:, javascript:, other apps' schemes, a file dropped on the window): nothing.
  */
-export function decideNavigation({ from, to, server }: NavigationInput): Decision {
+export function decideNavigation({ from, to, server, child = false }: NavigationInput): Decision {
   const target = pageKind(to, server);
   const source = pageKind(from, server);
   switch (target) {
@@ -54,7 +61,7 @@ export function decideNavigation({ from, to, server }: NavigationInput): Decisio
     case "launcher":
       return source === "launcher" ? allow : deny;
     case "web":
-      return source === "web" ? allow : external(to);
+      return source === "web" && !child ? allow : external(to);
     case "mail":
       return external(to);
     default:
@@ -73,32 +80,69 @@ export function decideRedirect({ to, server }: Pick<NavigationInput, "to" | "ser
   return target === "server" || target === "web" ? allow : deny;
 }
 
+/** Windows the pages may have open at once besides the main window: beyond this, a page asking for another gets none. */
+export const MAX_CHILD_WINDOWS = 20;
+
 export interface NewWindowInput {
-  /** The URL of the page that asks for the new window. */
+  /** The URL of the page in the window that asks for the new window (its main frame). */
   opener: string;
+  /**
+   * The URL of the frame that asks, when Electron knows it (the request's referrer): an embed in a note (a video, a
+   * CodePen) is a frame of another site inside the server's page. Empty when the frame sends no referrer: the
+   * server's pages send none to other sites (`Referrer-Policy: same-origin`).
+   */
+  frame?: string;
   /** What it wants to open. */
   url: string;
   server: string | null;
+  /** How many windows the pages have open now (`MAX_CHILD_WINDOWS`). */
+  children?: number;
 }
 
 /**
  * `window.open` and links with `target="_blank"`.
  *
- * - Another site, or mailto: to the browser or the mail app, like every external link of a note.
+ * - Another site, or mailto: to the browser or the mail app, like every external link of a note (`externalGate`
+ *   limits how often).
  * - A page of the connected server, asked for by the server's own pages: a new app window in the same session, so
  *   that it is signed in. The web app opens these as new tabs: "Open in new tab" for a page or a row, attachments and
  *   PDFs (also to print the original), the licence texts. The system browser would show them signed out.
- *   A page of the server asked for by another site (an identity provider) goes to the browser instead.
+ *   - Asked for by a frame of another site inside the server's page (an embed): nothing. Only the server's own
+ *     pages open app windows.
+ *   - Asked for by another site in the window (an identity provider): to the browser.
+ *   - With `MAX_CHILD_WINDOWS` open already: nothing.
  * - Anything else is refused: `about:blank` (the Nextcloud plugin then falls back to opening its address, which goes
  *   to the browser), blob:, data:, file:, javascript:, and anything the picker asks for.
  */
-export function decideNewWindow({ opener, url, server }: NewWindowInput): Decision {
+export function decideNewWindow({ opener, frame, url, server, children = 0 }: NewWindowInput): Decision {
   const source = pageKind(opener, server);
   if (source === "launcher" || source === "other" || source === "mail") return deny;
   const target = pageKind(url, server);
-  if (target === "server") return source === "server" ? { action: "child" } : external(url);
+  if (target === "server") {
+    if (source !== "server") return external(url);
+    if (frame && pageKind(frame, server) !== "server") return deny;
+    return children < MAX_CHILD_WINDOWS ? { action: "child" } : deny;
+  }
   if (target === "web" || target === "mail") return isExternalUrl(url) ? external(url) : deny;
   return deny;
+}
+
+/** The least time between two links a page hands to the system. */
+export const EXTERNAL_INTERVAL_MS = 1000;
+
+/**
+ * Whether a link a page asks for (a click, `window.open`) may go to the browser or the mail app now: only while the
+ * page's window has the focus, and at most once per `EXTERNAL_INTERVAL_MS`. `window.open` needs no click in Electron,
+ * so without this an embed in a shared note could open tab after tab, or compose window after compose window, on
+ * the computer of everyone who views it. One gate is shared by every window (`window/policies.ts`).
+ */
+export function externalGate(intervalMs = EXTERNAL_INTERVAL_MS): (focused: boolean, now: number) => boolean {
+  let last = -Infinity;
+  return (focused, now) => {
+    if (!focused || now - last < intervalMs) return false;
+    last = now;
+    return true;
+  };
 }
 
 /** Electron's network error codes (net_error_list.h) as the picker's words for why a server couldn't be opened. */

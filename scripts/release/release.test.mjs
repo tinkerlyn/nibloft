@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  bumpManifest, changelogBody, collectNotes, compareVersions, hasChangelogSection, imageTags, insertChangelog, ipadBuildDue, ipadBuildTrailer,
-  parseCommitLog, parseTag, parseVersion, previousTag, releaseFlags, releaseTitle,
-  renderNotes, requireIpadBuild, stableRef, workspaceManifests,
+  bumpManifest, changelogBody, checkDesktopStamp, collectNotes, compareVersions, desktopArtifacts, desktopMustBeSigned, desktopUploadPlan,
+  hasChangelogSection, imageTags, insertChangelog, ipadBuildDue, ipadBuildTrailer, parseCommitLog, parseTag, parseUpdateManifest, parseVersion,
+  pickDeveloperId, previousTag, releaseFlags, releaseTitle, renderNotes, requireDesktopRelease, requireIpadBuild, signingIdentityNames,
+  stableRef, updateDesktopStamp, workspaceManifests,
 } from "./lib.mjs";
 
 test("parses release versions and orders beta numbers numerically", () => {
@@ -168,4 +169,134 @@ test("notes group Git paths and format subjects with fetched PR metadata", () =>
 `);
   assert.equal(renderNotes(commits.filter(({ hash }) => hash === "ccc")), "## Changes\n\n### Web and server\n\n- Add shared preferences\n");
   assert.equal(renderNotes([]), "\n");
+});
+
+// A folder as electron-builder leaves it: every file's content is its name, manifests list sha512 = "sha:" + name.
+function desktopFolder(version, platforms, edit = (files) => files) {
+  const files = new Map();
+  for (const platform of platforms) {
+    const { manifests, blockmaps } = desktopArtifacts(version, platform);
+    for (const [manifest, urls] of Object.entries(manifests)) {
+      for (const url of urls) files.set(url, url);
+      files.set(manifest, [`version: ${version}`, "files:", ...urls.flatMap((url) => [`  - url: ${url}`, `    sha512: sha:${url}`, "    size: 1"]),
+        `path: ${urls[0]}`, `sha512: sha:${urls[0]}`, "releaseDate: '2026-12-17T20:51:35.605Z'", ""].join("\n"));
+    }
+    for (const blockmap of blockmaps) files.set(blockmap, blockmap);
+    files.set("builder-debug.yml", "x");
+  }
+  edit(files);
+  return { version, platforms, files: [...files.keys()], read: (name) => files.get(name), hash: (name) => `sha:${files.get(name)}` };
+}
+
+test("parses electron-builder update manifests", () => {
+  assert.deepEqual(parseUpdateManifest(`version: 0.2.1-beta.1
+files:
+  - url: Nibloft-0.2.1-beta.1-arm64.zip
+    sha512: 9p/UHk==
+    size: 114078663
+  - url: 'Nibloft-x86_64.AppImage'
+    sha512: 1/jon6==
+    blockMapSize: 120753
+path: Nibloft-0.2.1-beta.1-arm64.zip
+sha512: 9p/UHk==
+releaseDate: '2026-12-17T20:51:35.605Z'
+`), {
+    version: "0.2.1-beta.1",
+    files: [
+      { url: "Nibloft-0.2.1-beta.1-arm64.zip", sha512: "9p/UHk==", size: "114078663" },
+      { url: "Nibloft-x86_64.AppImage", sha512: "1/jon6==", blockMapSize: "120753" },
+    ],
+  });
+  assert.throws(() => parseUpdateManifest("owner: tinkerlyn\nrepo: nibloft\n"), /Not an update manifest/);
+});
+
+test("plans a desktop upload: installers and blockmaps first, manifests last", () => {
+  const plan = desktopUploadPlan(desktopFolder("0.2.1-beta.1", ["mac", "win", "linux"]));
+  assert.deepEqual(plan.manifests, ["latest-mac.yml", "latest.yml", "latest-linux.yml", "latest-linux-arm64.yml"]);
+  assert.equal(plan.files.length, 16);
+  assert.ok(plan.files.includes("Nibloft-0.2.1-beta.1-arm64.exe.blockmap") && plan.files.includes("Nibloft-arm64.AppImage"));
+  // A runner that built one system uploads that system's files only, even with another's in the folder.
+  assert.deepEqual(desktopUploadPlan({ ...desktopFolder("0.2.1", ["mac", "win"]), platforms: ["win"] }).manifests, ["latest.yml"]);
+});
+
+test("refuses desktop files that don't match the tag", () => {
+  const refuses = (edit, pattern, platforms = ["mac", "win", "linux"]) =>
+    assert.throws(() => desktopUploadPlan(desktopFolder("0.2.1", platforms, edit)), pattern);
+  refuses((files) => files.delete("Nibloft-0.2.1-x64.zip"), /Nibloft-0\.2\.1-x64\.zip is missing/);
+  refuses((files) => files.set("latest.yml", files.get("latest.yml").replace("version: 0.2.1", "version: 0.2.0")), /latest\.yml is for 0\.2\.0, not 0\.2\.1/);
+  refuses((files) => files.set("Nibloft-arm64.AppImage", "rebuilt"), /Nibloft-arm64\.AppImage differs from what latest-linux-arm64\.yml says/);
+  refuses((files) => files.set("Nibloft-0.2.0-arm64.dmg", "old"), /Nibloft-0\.2\.0-arm64\.dmg doesn't belong to 0\.2\.1/);
+  refuses((files) => files.set("beta-mac.yml", "version: 0.2.1"), /beta-mac\.yml doesn't belong/);
+  refuses((files) => files.set("latest-mac.yml", files.get("latest-mac.yml").replace(/ {2}- url: Nibloft-0\.2\.1-x64[^]*?size: 1\n/g, "")),
+    /latest-mac\.yml lists Nibloft-0\.2\.1-arm64\.zip, Nibloft-0\.2\.1-arm64\.dmg; expected/, ["mac"]);
+  // The beta's files are not the stable version's.
+  assert.throws(() => desktopUploadPlan({ ...desktopFolder("0.2.1-beta.1", ["win"]), version: "0.2.1" }), /Nibloft-0\.2\.1-x64\.exe is missing/);
+});
+
+test("desktop installers go to a release of the tag's channel", () => {
+  requireDesktopRelease("0.2.1", { isDraft: false, isPrerelease: false });
+  requireDesktopRelease("0.2.1-beta.1", { isDraft: false, isPrerelease: true });
+  assert.throws(() => requireDesktopRelease("0.2.1-beta.1", { isDraft: false, isPrerelease: false }), /beta's must be one/);
+  assert.throws(() => requireDesktopRelease("0.2.1", { isDraft: false, isPrerelease: true }), /stable version's must not be one/);
+  assert.throws(() => requireDesktopRelease("0.2.1", { isDraft: true, isPrerelease: false }), /still a draft/);
+});
+
+const tagCommit = "a".repeat(40);
+const built = (fields = {}) => ({ commit: tagCommit, clean: true, signed: false, archs: ["arm64", "x64"], ...fields });
+
+test("records each system's build in the stamp, forgetting one while it rebuilds", () => {
+  let stamp = updateDesktopStamp(null, "0.2.1", "mac", built());
+  stamp = updateDesktopStamp(stamp, "0.2.1", "win", built({ signed: true }));
+  assert.deepEqual(Object.keys(stamp.systems), ["mac", "win"]);
+  // A new build of mac starts: until it ends, nothing vouches for mac's files.
+  stamp = updateDesktopStamp(stamp, "0.2.1", "mac", null);
+  assert.deepEqual(stamp, { version: "0.2.1", systems: { win: built({ signed: true }) } });
+  // Another version's entries never carry over.
+  assert.deepEqual(updateDesktopStamp(stamp, "0.2.2", "linux", built()).systems, { linux: built() });
+});
+
+test("uploads only installers built from the tag's commit, clean, and signed where they must be", () => {
+  const stamp = { version: "0.2.1", systems: { mac: built(), win: built(), linux: built() } };
+  const check = (fields) => checkDesktopStamp({ stamp, version: "0.2.1", commit: tagCommit, platforms: ["mac", "win", "linux"], ...fields });
+  check({});
+  assert.deepEqual(desktopMustBeSigned, []);
+  assert.throws(() => check({ stamp: null }), /build-stamp\.json is missing/);
+  assert.throws(() => check({ version: "0.2.2" }), /built as 0\.2\.1, not 0\.2\.2/);
+  assert.throws(() => check({ commit: "b".repeat(40) }), /mac: built from aaaaaaaaaaaa, not v0\.2\.1 \(bbbbbbbbbbbb\)/);
+  assert.throws(() => check({ stamp: { ...stamp, systems: { ...stamp.systems, win: built({ clean: false }) } } }), /win: built from a working tree with uncommitted changes/);
+  assert.throws(() => check({ stamp: { ...stamp, systems: { ...stamp.systems, linux: built({ commit: null }) } } }), /linux: built from an unknown commit/);
+  assert.throws(() => check({ stamp: { version: "0.2.1", systems: { mac: built() } } }), /win: no finished build recorded/);
+  // Only the systems uploaded count.
+  checkDesktopStamp({ stamp: { version: "0.2.1", systems: { win: built() } }, version: "0.2.1", commit: tagCommit, platforms: ["win"] });
+  // Once macOS signing is on, an unsigned macOS build is refused.
+  assert.throws(() => check({ mustBeSigned: ["mac"] }), /mac: unsigned, but mac installers must be signed/);
+  check({ mustBeSigned: ["mac"], stamp: { ...stamp, systems: { ...stamp.systems, mac: built({ signed: true }) } } });
+});
+
+test("signs macOS releases with a Developer ID Application identity only", () => {
+  const keychain = `  1) 1111111111111111111111111111111111111111 "Apple Development: dev@example.org (AAAAAAAAAA)"
+  2) 2222222222222222222222222222222222222222 "Developer ID Application: Example, Inc. (BBBBBBBBBB)"
+     2 valid identities found
+`;
+  const names = signingIdentityNames(keychain);
+  assert.deepEqual(names, ["Apple Development: dev@example.org (AAAAAAAAAA)", "Developer ID Application: Example, Inc. (BBBBBBBBBB)"]);
+  assert.equal(pickDeveloperId(names), "Example, Inc. (BBBBBBBBBB)");
+  assert.equal(pickDeveloperId(names, "BBBBBBBBBB"), "Example, Inc. (BBBBBBBBBB)");
+  assert.equal(pickDeveloperId(names, "Developer ID Application: Example, Inc. (BBBBBBBBBB)"), "Example, Inc. (BBBBBBBBBB)");
+  assert.throws(() => pickDeveloperId(names, "AAAAAAAAAA"), /no "Developer ID Application" identity matching "AAAAAAAAAA"/);
+  assert.throws(() => pickDeveloperId([names[0]]), /never an Apple Development or other one/);
+  assert.throws(() => pickDeveloperId([]), /found: none/);
+
+  // A .p12 file, as LibreSSL and OpenSSL 3 print it.
+  const libre = `Bag Attributes
+    friendlyName: Developer ID Application: Example, Inc. (BBBBBBBBBB)
+    localKeyID: 01 02
+subject=/UID=BBBBBBBBBB/CN=Developer ID Application: Example, Inc. (BBBBBBBBBB)/OU=BBBBBBBBBB/O=Example, Inc./C=US
+issuer=/CN=Developer ID Certification Authority/OU=Apple Certification Authority/O=Apple Inc./C=US
+-----BEGIN CERTIFICATE-----
+`;
+  assert.equal(pickDeveloperId(signingIdentityNames(libre)), "Example, Inc. (BBBBBBBBBB)");
+  const openssl3 = "subject=UID=AAAAAAAAAA, CN=Apple Development: dev@example.org (AAAAAAAAAA), OU=AAAAAAAAAA, O=Someone, C=US\n";
+  assert.deepEqual(signingIdentityNames(openssl3), ["Apple Development: dev@example.org (AAAAAAAAAA)"]);
+  assert.throws(() => pickDeveloperId(signingIdentityNames(openssl3)), /no "Developer ID Application" identity/);
 });

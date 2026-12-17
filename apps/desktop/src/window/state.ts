@@ -88,8 +88,11 @@ function saveWindowState(file: string, state: WindowState): void {
   }
 }
 
-/** Saves the window's state shortly after it moves or resizes, and once more when it closes. */
-export function trackWindowState(win: BrowserWindow, file: string, initial: WindowState | null): void {
+/**
+ * Saves the window's state shortly after it moves or resizes, and once more when it closes. Returns the function that
+ * saves it now, for a window about to be destroyed without closing (a quit to install an update).
+ */
+export function trackWindowState(win: BrowserWindow, file: string, initial: WindowState | null): () => void {
   let last = initial;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const save = () => {
@@ -107,4 +110,5 @@ export function trackWindowState(win: BrowserWindow, file: string, initial: Wind
     win.on(event as "resize", schedule);
   }
   win.on("close", save);
+  return save;
 }

@@ -9,3 +9,4 @@ docs
 # Desktop app (Electron)
 apps/desktop/dist-electron
 apps/desktop/.electron-runtime
+apps/desktop/release

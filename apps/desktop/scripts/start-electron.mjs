@@ -77,7 +77,9 @@ const env = { ...process.env };
 // Set by some tools that run Electron as plain Node; the app would not start.
 delete env.ELECTRON_RUN_AS_NODE;
 
-const child = spawn(executable, [...linuxSandboxArgs(electronBinary), desktopDir, ...process.argv.slice(2)], { stdio: "inherit", cwd: desktopDir, env });
+// pnpm passes the `--` of `desktop:dev -- <args>` on; Chromium would read every switch after it as a plain argument.
+const args = process.argv.slice(2).filter((arg) => arg !== "--");
+const child = spawn(executable, [...linuxSandboxArgs(electronBinary), desktopDir, ...args], { stdio: "inherit", cwd: desktopDir, env });
 for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
 child.on("exit", (code, signal) => {
   if (signal) process.kill(process.pid, signal);

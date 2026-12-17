@@ -99,7 +99,19 @@ describe("identity", () => {
       name: "Nibloft",
       isDev: false,
       userData: path.join(appData, "Nibloft"),
+      customUserData: false,
       appUserModelId: APP_USER_MODEL_ID,
+    });
+  });
+
+  it("any run: in the folder given with --user-data-dir, logs included", () => {
+    for (const isPackaged of [true, false]) {
+      const identity = resolveIdentity({ isPackaged, appData, env: { NIBLOFT_DESKTOP_USER_DATA: "/tmp/x" }, userDataDir: "/tmp/profile" });
+      expect(identity).toMatchObject({ userData: path.resolve("/tmp/profile"), customUserData: true });
+    }
+    expect(resolveIdentity({ isPackaged: true, appData, env: {}, userDataDir: "" })).toMatchObject({
+      userData: path.join(appData, "Nibloft"),
+      customUserData: false,
     });
   });
 
@@ -108,6 +120,7 @@ describe("identity", () => {
       name: "Nibloft Dev",
       isDev: true,
       userData: path.join(appData, "Nibloft Dev"),
+      customUserData: false,
       appUserModelId: `${APP_USER_MODEL_ID}.dev`,
     });
     expect(resolveIdentity({ isPackaged: false, appData, env: { NIBLOFT_DESKTOP_USER_DATA: " /tmp/try " } }).userData).toBe(path.resolve("/tmp/try"));

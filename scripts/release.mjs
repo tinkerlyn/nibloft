@@ -1,13 +1,15 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
-  bumpManifest, collectNotes, compareVersions, hasChangelogSection, imageTags, insertChangelog, ipadBuildDue,
-  ipadBuildTrailer, ipadManifest, parseCommitLog, parseTag, previousTag, releaseFlags, releaseTitle, renderNotes, repository,
-  requireIpadBuild, requireVersion, stableRef, workspaceManifests,
+  bumpManifest, checkDesktopStamp, collectNotes, compareVersions, desktopMustBeSigned, desktopPlatforms, desktopStampFile, desktopUploadPlan,
+  hasChangelogSection, imageTags, insertChangelog,
+  ipadBuildDue, ipadBuildTrailer, ipadManifest, parseCommitLog, parseTag, previousTag, releaseFlags, releaseTitle, renderNotes,
+  repository, requireDesktopRelease, requireIpadBuild, requireVersion, stableRef, workspaceManifests,
 } from "./release/lib.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -23,12 +25,20 @@ const help = `Usage: pnpm release <command> [options]
   tag <version> [--ref <commit>] [--ipad-build <n>] [--notes <file>]
     [--push] [--github-release] [--allow-new-commit] [--dry-run]
   image <version> [--push] [--dry-run]
+  desktop <version> [--platform mac|win|linux|all] [--signed] [--upload]
+    [--skip-build] [--dry-run]
 
 Release versions are x.y.z or x.y.z-beta.N. Workspace manifests use x.y.z.
 Stable tags default to the latest beta's commit, whose CHANGELOG.md must
 already have the version's section. Pass --ref and --allow-new-commit to
 use another commit. --github-release requires --push and --notes. Image
 builds default to --load.
+
+Desktop builds the tagged commit's installers into apps/desktop/release/<version>
+(unsigned unless --signed; Windows and Linux are cross-built on a Mac). --upload
+checks them against the tag (its version, and the commit and signing recorded in
+build-stamp.json) and attaches them to its existing GitHub release; --skip-build
+uploads what that folder already holds.
 
 Fetch origin/main and tags before running release commands. Status and notes
 use local tags reachable from HEAD or --to. Notes go to stdout without --out.
@@ -55,6 +65,7 @@ const commands = {
     },
   },
   image: { run: image, args: 1, options: { push: "boolean" } },
+  desktop: { run: desktop, args: 1, options: { platform: "string", signed: "boolean", upload: "boolean", "skip-build": "boolean" } },
 };
 
 function run(command, args, options = {}) {
@@ -140,6 +151,8 @@ function status() {
   }
   console.log(`iPad build due: ${ipadBuildDue(sinceIpad.flatMap((commit) => commit.files)) ? "yes" : "no"}`);
   console.log(`Last iPad build: ${lastIpad ? `${lastIpad.build} (${lastIpad.name})` : "none recorded"}`);
+  const desktopCommits = commits.filter((commit) => commit.files.some((path) => path.startsWith("apps/desktop/"))).length;
+  console.log(`Desktop app: ${desktopCommits} commits since ${previous?.name ?? "the start of history"} (every release needs its installers)`);
   console.log(`Suggested beta: v${nextVersion}-beta.${(preparedBeta?.beta ?? 0) + 1}`);
   console.log(`Suggested stable: v${nextVersion}`);
   if (preparedBeta) {
@@ -369,6 +382,98 @@ function image(options, input) {
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+}
+
+function desktopPlan(version, platforms, out, commit) {
+  let stamp = null;
+  try {
+    stamp = JSON.parse(readFileSync(join(out, desktopStampFile), "utf8"));
+  } catch {
+    // Missing or unreadable: checkDesktopStamp refuses.
+  }
+  checkDesktopStamp({ stamp, version, commit, platforms });
+  return desktopUploadPlan({
+    version, platforms, files: readdirSync(out),
+    read: (name) => readFileSync(join(out, name), "utf8"),
+    hash: (name) => createHash("sha512").update(readFileSync(join(out, name))).digest("base64"),
+  });
+}
+
+function desktop(options, input) {
+  requireVersion(input);
+  const tag = `v${input}`;
+  const platform = options.platform ?? "all";
+  if (platform !== "all" && !desktopPlatforms.includes(platform)) throw new Error(`--platform must be ${desktopPlatforms.join(", ")} or all.`);
+  const platforms = platform === "all" ? desktopPlatforms : [platform];
+  const out = join(root, "apps/desktop/release", input);
+  const unsigned = desktopMustBeSigned.filter((name) => platforms.includes(name));
+  if (options.upload && !options["skip-build"] && !options.signed && unsigned.length) {
+    throw new Error(`${unsigned.join(" and ")} installers must be signed (desktopMustBeSigned in scripts/release/lib.mjs): add --signed.`);
+  }
+  if (!localTags().includes(tag)) throw new Error(`refs/tags/${tag} does not exist locally. Fetch the release tag first.`);
+  const commit = resolveCommit(`refs/tags/${tag}`);
+  try {
+    git("cat-file", "-e", `${commit}:apps/desktop/scripts/build-desktop.mjs`);
+  } catch {
+    throw new Error(`${tag} was tagged before the Electron desktop app existed: its tree has no apps/desktop/scripts/build-desktop.mjs, `
+      + "so it has no desktop installers. They start with the first version tagged after the app was merged.");
+  }
+  const build = ["apps/desktop/scripts/build-desktop.mjs", "--platform", platform, "--arch", "all", "--version", input, "--out", out,
+    "--from-archive", commit, ...(options.signed ? ["--signed"] : [])];
+  const install = ["install", "--frozen-lockfile", "--filter", "@nibloft/desktop..."];
+  if (!options["skip-build"]) {
+    console.log(`Export ${tag} (${commit}) with git archive and run from its tree:`);
+    console.log(`pnpm ${install.join(" ")}`);
+    console.log(`node ${build.join(" ")}`);
+  }
+  if (options.upload) {
+    console.log(`Check ${relative(root, out)} against ${tag} and attach ${platforms.join(", ")} to its GitHub release, manifests last.`);
+  }
+  // Updaters read the update manifests of the newest release (a beta app) or of the "latest" one (a stable app): a
+  // release without them is an error for every installed app until the next one.
+  if (options["dry-run"]) {
+    if (options.upload && options["skip-build"]) {
+      if (!existsSync(out)) throw new Error(`${relative(root, out)} does not exist. Build the installers first.`);
+      const plan = desktopPlan(input, platforms, out, commit);
+      for (const name of [...plan.files, ...plan.manifests]) console.log(`  ${name}`);
+    }
+    return;
+  }
+
+  // Before a build of several minutes: the release must exist, with the tag's channel.
+  if (options.upload) {
+    let release;
+    try {
+      release = JSON.parse(run("gh", ["release", "view", tag, "--repo", repository, "--json", "isDraft,isPrerelease"], { stdio: "pipe" }));
+    } catch (error) {
+      throw new Error(`Could not read the GitHub release of ${tag} (pnpm release tag ${input} --push --github-release creates it). `
+        + (error.stderr?.trim() || error.message));
+    }
+    requireDesktopRelease(input, release);
+  }
+  if (!options["skip-build"]) {
+    // A full build starts from an empty folder, so nothing left from an earlier build can be uploaded with it.
+    if (platform === "all") rmSync(out, { recursive: true, force: true });
+    const temp = mkdtempSync(join(tmpdir(), "nibloft-desktop-"));
+    try {
+      const archive = join(temp, "source.tar");
+      const tree = mkdtempSync(join(temp, "tree-"));
+      git("archive", "--format=tar", `--output=${archive}`, commit);
+      run("tar", ["-xf", archive, "-C", tree]);
+      run("pnpm", install, { cwd: tree, stdio: "inherit" });
+      run(process.execPath, build, { cwd: tree, stdio: "inherit" });
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+  if (!options.upload) return;
+
+  if (!existsSync(out)) throw new Error(`${relative(root, out)} does not exist. Build the installers first.`);
+  const plan = desktopPlan(input, platforms, out, commit);
+  for (const files of [plan.files, plan.manifests]) {
+    run("gh", ["release", "upload", tag, "--repo", repository, "--clobber", ...files.map((name) => join(out, name))], { stdio: "inherit" });
+  }
+  console.log(`Attached ${plan.files.length + plan.manifests.length} files to ${tag}.`);
 }
 
 function main([command, ...args]) {

@@ -1,6 +1,7 @@
 // The menu bar. On macOS the app menu holds the app's own commands; on Windows and Linux they go in File and Help, as
 // people expect there. Edit, View and Window use Electron's roles, which do the native thing on each system (copy and
-// paste shortcuts on macOS only work through a menu).
+// paste shortcuts on macOS only work through a menu). Help points at the source code and the licences on every system:
+// the AGPL asks that people using the app can get its source.
 
 import type { MenuItemConstructorOptions } from "electron";
 
@@ -14,6 +15,8 @@ export interface MenuActions {
   checkForUpdates(): void;
   switchServer(): void;
   reload(): void;
+  openSourceCode(): void;
+  openLicences(): void;
 }
 
 export interface MenuOptions {
@@ -22,9 +25,11 @@ export interface MenuOptions {
   appName: string;
   strings: MainStrings;
   actions: MenuActions;
+  /** Whether the licences file ships with the app (not in development): "Licences" is hidden otherwise. */
+  hasLicences: boolean;
 }
 
-export function applicationMenuTemplate({ platform, isDev, appName, strings: s, actions }: MenuOptions): MenuItemConstructorOptions[] {
+export function applicationMenuTemplate({ platform, isDev, appName, strings: s, actions, hasLicences }: MenuOptions): MenuItemConstructorOptions[] {
   const mac = platform === "darwin";
   const app = { app: appName };
   const about: MenuItemConstructorOptions = { role: "about", label: format(s.about, app) };
@@ -38,6 +43,8 @@ export function applicationMenuTemplate({ platform, isDev, appName, strings: s, 
     click: () => actions.switchServer(),
   };
   const quit: MenuItemConstructorOptions = { role: "quit", label: format(s.quit, app) };
+  const sourceCode: MenuItemConstructorOptions = { label: s.sourceCode, click: () => actions.openSourceCode() };
+  const licences: MenuItemConstructorOptions[] = hasLicences ? [{ label: s.licences, click: () => actions.openLicences() }] : [];
 
   const edit: MenuItemConstructorOptions = {
     label: s.edit,
@@ -107,7 +114,15 @@ export function applicationMenuTemplate({ platform, isDev, appName, strings: s, 
       edit,
       view,
       window,
+      // The "help" role makes macOS add its menu search box.
+      { label: s.help, role: "help", submenu: [sourceCode, ...licences] },
     ];
   }
-  return [{ label: s.file, submenu: [switchServer, { type: "separator" }, quit] }, edit, view, window, { label: s.help, submenu: [about, checkForUpdates] }];
+  return [
+    { label: s.file, submenu: [switchServer, { type: "separator" }, quit] },
+    edit,
+    view,
+    window,
+    { label: s.help, submenu: [about, checkForUpdates, { type: "separator" }, sourceCode, ...licences] },
+  ];
 }

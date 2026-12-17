@@ -49,3 +49,15 @@ export function isExternalUrl(url: string): boolean {
   const protocol = parse(url)?.protocol;
   return protocol === "http:" || protocol === "https:" || protocol === "mailto:";
 }
+
+/**
+ * The title of a window showing `url`: the server's name only on the server's own pages, the address of any other
+ * site (an identity provider, a storage bucket), so that no other site can pass for the server in a window that has
+ * no address bar.
+ */
+export function windowTitle(url: string, server: string | null, serverName: string | null): string {
+  const kind = pageKind(url, server);
+  if (kind === "server" && serverName) return `${serverName} · Nibloft`;
+  if (kind === "web") return parse(url)?.host || "Nibloft";
+  return "Nibloft";
+}

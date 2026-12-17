@@ -11,6 +11,9 @@ import { IPC, type BridgeInfo } from "./ipc/channels.js";
 const info = ipcRenderer.sendSync(IPC.bridgeInfo) as BridgeInfo | null;
 
 if (info) {
+  // The main process shows a native notice for a ready update only when no page listens: it is told the count here,
+  // and forgets it when the window loads another page (the listeners die with their page).
+  let listeners = 0;
   const desktop: NibloftDesktopBridge = {
     platform: info.platform,
     appVersion: info.appVersion,
@@ -18,7 +21,14 @@ if (info) {
     onUpdateState(listener) {
       const forward = (_event: IpcRendererEvent, state: DesktopUpdateState) => listener(state);
       ipcRenderer.on(IPC.updateState, forward);
-      return () => void ipcRenderer.removeListener(IPC.updateState, forward);
+      ipcRenderer.send(IPC.updateListeners, ++listeners);
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        ipcRenderer.removeListener(IPC.updateState, forward);
+        ipcRenderer.send(IPC.updateListeners, --listeners);
+      };
     },
     checkForUpdate: () => ipcRenderer.invoke(IPC.updateCheck),
     downloadUpdate: () => ipcRenderer.invoke(IPC.updateDownload),

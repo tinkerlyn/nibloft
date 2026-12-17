@@ -10,6 +10,8 @@
   "scripts": {
     "desktop:dev": "node build.mjs && node scripts/start-electron.mjs",
     "desktop:bundle": "node build.mjs",
+    "desktop:dist": "node scripts/build-desktop.mjs",
+    "desktop:icons": "node scripts/icons.mjs",
     "ensure:electron": "node scripts/ensure-electron.mjs",
     "typecheck": "tsc -p .",
     "test": "vitest run"
@@ -23,6 +25,7 @@
     "electron": "45.8.1",
     "electron-builder": "26.18.0",
     "esbuild": "^0.28.2",
+    "sharp": "^0.35.6",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
   }

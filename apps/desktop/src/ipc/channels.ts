@@ -11,6 +11,8 @@ export const IPC = {
   updateInstall: "desktop:update-install",
   /** From the main process to the page, with every change of the update state. */
   updateState: "desktop:update-state",
+  /** From the page: how many `onUpdateState` listeners it has now (`updates/prompt.ts`). */
+  updateListeners: "desktop:update-listeners",
 
   // `window.nibloftLauncher`: the picker only.
   launcherState: "launcher:state",

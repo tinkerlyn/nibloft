@@ -4,9 +4,9 @@ import { describe, expect, it, vi } from "vitest";
 import { MAIN_STRINGS } from "../src/i18n/main.js";
 import { applicationMenuTemplate, MENU_IDS } from "../src/menu/template.js";
 
-function build(platform: NodeJS.Platform, isDev = false) {
-  const actions = { checkForUpdates: vi.fn(), switchServer: vi.fn(), reload: vi.fn() };
-  const menu = applicationMenuTemplate({ platform, isDev, appName: "Nibloft", strings: MAIN_STRINGS.en, actions });
+function build(platform: NodeJS.Platform, isDev = false, hasLicences = true) {
+  const actions = { checkForUpdates: vi.fn(), switchServer: vi.fn(), reload: vi.fn(), openSourceCode: vi.fn(), openLicences: vi.fn() };
+  const menu = applicationMenuTemplate({ platform, isDev, appName: "Nibloft", strings: MAIN_STRINGS.en, actions, hasLicences });
   return { menu, actions };
 }
 
@@ -17,7 +17,7 @@ const click = (item: MenuItemConstructorOptions) => (item.click as () => void)()
 describe("menu bar", () => {
   it("on macOS, puts the app's commands in the app menu", () => {
     const { menu, actions } = build("darwin");
-    expect(menu.map((m) => m.label)).toEqual(["Nibloft", "Edit", "View", "Window"]);
+    expect(menu.map((m) => m.label)).toEqual(["Nibloft", "Edit", "View", "Window", "Help"]);
     const app = items(menu[0]);
     expect(app.map((i) => i.role ?? i.label ?? i.type)).toEqual([
       "about",
@@ -44,8 +44,24 @@ describe("menu bar", () => {
       const { menu } = build(platform);
       expect(menu.map((m) => m.label)).toEqual(["File", "Edit", "View", "Window", "Help"]);
       expect(items(menu[0]).map((i) => i.role ?? i.label ?? i.type)).toEqual(["Switch Server…", "separator", "quit"]);
-      expect(items(menu[4]).map((i) => i.role ?? i.label)).toEqual(["about", "Check for Updates…"]);
+      expect(items(menu[4]).map((i) => i.role ?? i.label ?? i.type)).toEqual(["about", "Check for Updates…", "separator", "Source Code", "Licences"]);
       expect(all(menu).some((i) => i.role === "services" || i.role === "front")).toBe(false);
+    }
+  });
+
+  it("has the source code and the licences in Help, the latter only when the file ships", () => {
+    const { menu, actions } = build("darwin");
+    const help = menu[4];
+    expect(help.role).toBe("help");
+    expect(items(help).map((i) => i.label)).toEqual(["Source Code", "Licences"]);
+    click(items(help)[0]);
+    click(items(help)[1]);
+    expect(actions.openSourceCode).toHaveBeenCalledOnce();
+    expect(actions.openLicences).toHaveBeenCalledOnce();
+    for (const platform of ["darwin", "win32", "linux"] as const) {
+      const labels = all(build(platform, false, false).menu).map((i) => i.label);
+      expect(labels).toContain("Source Code");
+      expect(labels).not.toContain("Licences");
     }
   });
 
@@ -96,7 +112,8 @@ describe("menu bar", () => {
       isDev: false,
       appName: "Nibloft",
       strings: MAIN_STRINGS.fr,
-      actions: { checkForUpdates() {}, switchServer() {}, reload() {} },
+      actions: { checkForUpdates() {}, switchServer() {}, reload() {}, openSourceCode() {}, openLicences() {} },
+      hasLicences: true,
     });
     expect(all(menu).every((i) => i.type === "separator" || (typeof i.label === "string" && i.label.length > 0))).toBe(true);
     expect(all(menu).some((i) => i.label?.includes("{app}"))).toBe(false);

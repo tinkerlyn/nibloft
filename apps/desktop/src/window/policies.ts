@@ -1,10 +1,12 @@
 // Wires the decisions of `security/navigation.ts` to a window's page, and the right-click menu. Applied to the main
-// window and to every window the server's pages open, and to the windows those open in turn.
+// window and to every window the server's pages open, and to the windows those open in turn. The right-click menu's
+// "Open link" is the person's own choice and skips the gate for links that pages hand to the system.
 
 import type { BrowserWindow, BrowserWindowConstructorOptions } from "electron";
 
 import type { MainStrings } from "../i18n/main.js";
-import { decideNavigation, decideNewWindow, decideRedirect } from "../security/navigation.js";
+import { pageKind, windowTitle } from "../origins.js";
+import { decideNavigation, decideNewWindow, decideRedirect, externalGate } from "../security/navigation.js";
 import { installContextMenu } from "./contextMenu.js";
 import { MIN_SIZE } from "./state.js";
 
@@ -36,14 +38,30 @@ function childWindowOptions(parent: BrowserWindow): BrowserWindowConstructorOpti
   };
 }
 
-export function applyWebPolicies(win: BrowserWindow, deps: WebPolicyDeps): void {
+/** What every window of one app run shares: the gate for links handed to the system, and the windows pages opened. */
+export interface PolicyContext {
+  mayOpenExternal: (focused: boolean, now: number) => boolean;
+  children: Set<BrowserWindow>;
+}
+
+const appContext: PolicyContext = { mayOpenExternal: externalGate(), children: new Set() };
+
+export function applyWebPolicies(win: BrowserWindow, deps: WebPolicyDeps, context: PolicyContext = appContext, child = false): void {
   const contents = win.webContents;
+  const fromPage = (url: string) => {
+    if (context.mayOpenExternal(win.isFocused(), Date.now())) deps.openExternal(url);
+  };
+
+  // A page that cancels "beforeunload" (Chromium honours it after a single click on the page) would otherwise stop
+  // the window from closing, the app from quitting, and Switch Server or the return to the picker from loading. The
+  // web app has no such handler; nothing a page or an embed in a note says may keep the app.
+  contents.on("will-prevent-unload", (event) => event.preventDefault());
 
   contents.on("will-navigate", (event) => {
-    const decision = decideNavigation({ from: contents.getURL(), to: event.url, server: deps.serverOrigin() });
+    const decision = decideNavigation({ from: contents.getURL(), to: event.url, server: deps.serverOrigin(), child });
     if (decision.action === "allow") return;
     event.preventDefault();
-    if (decision.action === "external") deps.openExternal(decision.url);
+    if (decision.action === "external") fromPage(decision.url);
   });
 
   contents.on("will-redirect", (event) => {
@@ -51,14 +69,36 @@ export function applyWebPolicies(win: BrowserWindow, deps: WebPolicyDeps): void 
     if (decideRedirect({ to: event.url, server: deps.serverOrigin() }).action !== "allow") event.preventDefault();
   });
 
-  contents.setWindowOpenHandler(({ url }) => {
-    const decision = decideNewWindow({ opener: contents.getURL(), url, server: deps.serverOrigin() });
+  contents.setWindowOpenHandler(({ url, referrer }) => {
+    const decision = decideNewWindow({
+      opener: contents.getURL(),
+      frame: referrer.url,
+      url,
+      server: deps.serverOrigin(),
+      children: context.children.size,
+    });
     if (decision.action === "child") return { action: "allow", overrideBrowserWindowOptions: childWindowOptions(win) };
-    if (decision.action === "external") deps.openExternal(decision.url);
+    if (decision.action === "external") fromPage(decision.url);
     return { action: "deny" };
   });
 
-  contents.on("did-create-window", (child) => applyWebPolicies(child, deps));
+  contents.on("did-create-window", (created) => {
+    context.children.add(created);
+    created.once("closed", () => context.children.delete(created));
+    applyWebPolicies(created, deps, context, true);
+  });
+
+  // The main window sets its own title (`mainWindow.ts`). A window a page opened shows the page's title on the
+  // server's pages, and the address on any other site: a page of another site could otherwise title itself as the
+  // server ("Sign in to Nibloft") in a window without an address bar.
+  if (child) {
+    win.on("page-title-updated", (event) => {
+      if (pageKind(contents.getURL(), deps.serverOrigin()) !== "server") event.preventDefault();
+    });
+    contents.on("did-navigate", (_event, url) => {
+      if (pageKind(url, deps.serverOrigin()) !== "server") win.setTitle(windowTitle(url, deps.serverOrigin(), null));
+    });
+  }
 
   installContextMenu(win, contents, deps.strings, deps.isDev, { openExternal: deps.openExternal, copyText: deps.copyText });
 }

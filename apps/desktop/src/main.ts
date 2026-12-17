@@ -3,11 +3,13 @@
 //
 // Its structure follows T3 Code's desktop app (https://github.com/pingdotgg/t3code, MIT), written anew for Nibloft.
 
+import fs from "node:fs";
 import path from "node:path";
 
 import { app, BrowserWindow, clipboard, session, shell as electronShell } from "electron";
 
 import { resolveIdentity } from "./app/identity.js";
+import { createLogger } from "./app/log.js";
 import { Shell } from "./app/shell.js";
 import { pickLanguage } from "./i18n/language.js";
 import { LAUNCHER_STRINGS } from "./i18n/launcher.js";
@@ -16,18 +18,26 @@ import { IPC } from "./ipc/channels.js";
 import { registerIpc } from "./ipc/register.js";
 import { handleLauncherScheme, registerLauncherScheme } from "./launcher/protocol.js";
 import { installApplicationMenu, setServerItemsEnabled } from "./menu/index.js";
-import { isExternalUrl, originOf, pageKind } from "./origins.js";
+import { isExternalUrl, originOf, pageKind, windowTitle } from "./origins.js";
 import { decidePermission } from "./security/permissions.js";
 import { importTauriProfiles, PROFILES_FILE, tauriProfilesFile } from "./servers/profiles.js";
-import { checkForUpdatesFromMenu, configureUpdates } from "./updates/index.js";
-import { createMainWindow } from "./window/mainWindow.js";
+import { checkForUpdatesFromMenu, configureUpdates, pageChanged } from "./updates/index.js";
+import { RELEASES_REPO } from "./updates/policy.js";
+import { createMainWindow, destroyWindowsForUpdate } from "./window/mainWindow.js";
 import { spellCheckerLanguages } from "./window/spellcheck.js";
 import { WINDOW_STATE_FILE } from "./window/state.js";
 
-const identity = resolveIdentity({ isPackaged: app.isPackaged, appData: app.getPath("appData"), env: process.env });
+const identity = resolveIdentity({
+  isPackaged: app.isPackaged,
+  appData: app.getPath("appData"),
+  env: process.env,
+  userDataDir: app.commandLine.getSwitchValue("user-data-dir"),
+});
 // Before anything reads the data folder: the single-instance lock, the window's session and the saved servers live there.
 app.setName(identity.name);
 app.setPath("userData", identity.userData);
+// macOS keeps logs in ~/Library/Logs/<name>, outside the data folder: a throwaway profile keeps its own.
+if (identity.customUserData) app.setAppLogsPath(path.join(identity.userData, "logs"));
 if (process.platform === "win32") app.setAppUserModelId(identity.appUserModelId);
 registerLauncherScheme();
 
@@ -48,12 +58,15 @@ function run(): void {
     if (isExternalUrl(url)) electronShell.openExternal(url).catch(() => {});
   };
 
-  // A second launch brings the open window to the front instead of starting another app.
+  // A second launch brings the main window to the front instead of starting another app. If it was closed while a
+  // window a page opened (an attachment) kept the app running, it starts again as at launch, rather than empty.
   app.on("second-instance", () => {
-    const win = mainWindow ?? ensureWindow();
-    if (win.isMinimized()) win.restore();
-    win.show();
-    win.focus();
+    void app.whenReady().then(() => {
+      if (!mainWindow) return shell.start();
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    });
   });
 
   function ensureWindow(): BrowserWindow {
@@ -67,12 +80,17 @@ function run(): void {
       serverOrigin,
       openExternal,
       copyText: (text) => clipboard.writeText(text),
-      title: (kind) => (kind !== "launcher" && shell.server ? `${shell.server.name} · Nibloft` : "Nibloft"),
-      onPage: (kind) => setServerItemsEnabled(kind !== "launcher"),
+      title: (url) => windowTitle(url, serverOrigin(), shell.server?.name ?? null),
+      onPage: (kind) => {
+        setServerItemsEnabled(kind !== "launcher");
+        pageChanged(kind);
+      },
       onLoadFailed: (code) => shell.loadFailed(code),
     });
     win.on("closed", () => {
-      if (mainWindow === win) mainWindow = null;
+      if (mainWindow !== win) return;
+      mainWindow = null;
+      pageChanged(null);
     });
     mainWindow = win;
     return win;
@@ -108,6 +126,7 @@ function run(): void {
       strings: LAUNCHER_STRINGS[lang],
       fetch: (url, init) => probeSession.fetch(url, init),
       window: ensureWindow,
+      clearStorage: (origin) => session.defaultSession.clearStorageData({ origin }),
     });
 
     const windowSession = session.defaultSession;
@@ -135,24 +154,35 @@ function run(): void {
     configureUpdates({
       appVersion: version,
       isPackaged: app.isPackaged,
+      appName: identity.name,
+      platform,
       strings,
+      log: createLogger({ dir: app.getPath("logs"), name: "updates", console: identity.isDev }),
       window: () => mainWindow,
       broadcast: (state) => {
         const contents = mainWindow?.webContents;
         const kind = contents ? pageKind(contents.getURL(), serverOrigin()) : null;
         if (kind === "launcher" || kind === "server") contents!.send(IPC.updateState, state);
       },
+      openExternal,
+      destroyWindows: destroyWindowsForUpdate,
     });
+
+    // Shipped by the packaging in the app's resources, with LICENSE and NOTICE.md; absent in development.
+    const licences = path.join(process.resourcesPath, "THIRD-PARTY-NOTICES.txt");
 
     installApplicationMenu({
       platform,
       isDev: identity.isDev,
       appName: identity.name,
       strings,
+      hasLicences: fs.existsSync(licences),
       actions: {
         checkForUpdates: () => void checkForUpdatesFromMenu(),
         switchServer: () => shell.showLauncher(),
         reload: () => (BrowserWindow.getFocusedWindow() ?? mainWindow)?.webContents.reload(),
+        openSourceCode: () => openExternal(`https://github.com/${RELEASES_REPO.owner}/${RELEASES_REPO.repo}`),
+        openLicences: () => void electronShell.openPath(licences),
       },
     });
 
@@ -160,9 +190,10 @@ function run(): void {
 
     shell.start();
 
-    // macOS keeps the app running without windows; clicking its icon opens one again.
+    // macOS keeps the app running without windows; clicking its icon opens the main window again, also when a window
+    // a page opened is still there (macOS would only bring that one to the front).
     app.on("activate", () => {
-      if (BrowserWindow.getAllWindows().length === 0) shell.start();
+      if (!mainWindow) shell.start();
     });
   });
 
