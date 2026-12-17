@@ -19,6 +19,7 @@ import { TabBar, useTabsSync } from "./TabBar";
 import { PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
 import { SidebarBrand } from "./SidebarBrand";
 import { useSidebarBranding } from "../lib/sidebarBranding";
+import { DesktopUpdateNotice } from "./DesktopUpdateNotice";
 import { SidebarFooter } from "./SidebarFooter";
 import { Button, CancelButton, ErrorText, Field, Modal } from "./ui";
 import { usePlugins } from "../plugins/registry";
@@ -119,7 +120,12 @@ export function AppShell() {
           </button>
         )}
       </nav>
-      {user && <SidebarFooter user={user} showTrash={!guest && shown("trash")} syncLinks={syncLinks} />}
+      {user && (
+        <>
+          <DesktopUpdateNotice />
+          <SidebarFooter user={user} showTrash={!guest && shown("trash")} syncLinks={syncLinks} />
+        </>
+      )}
     </>
   );
 

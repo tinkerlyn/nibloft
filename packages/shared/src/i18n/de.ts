@@ -3054,7 +3054,7 @@ export const de: Catalogue = {
   "tour.math.title": "Formeln und Diagramme",
   "tour.more.body":
     "Eine Startseite mit Widgets, ein Graph der Links zwischen Seiten, Seiten- und Zeilenvorlagen, Automatisierungen und Schaltflächen, Plugins, die deine Administration auswählt.",
-  "tour.more.tipApps": "Installiere es auf dem Handy, nutze es offline oder synchronisiere einen Ordner mit der Desktop-App.",
+  "tour.more.tipApps": "Installiere es auf dem Handy, nutze es offline oder verwende die Desktop-App für Windows, macOS und Linux.",
   "tour.more.tipImport":
     "Bring deine Notizen mit: Markdown-, HTML-, Word- oder CSV-Dateien und Importe aus anderen Werkzeugen (<b>Mein Konto › Importieren</b>).",
   "tour.more.tipPrint": "Drucke eine Seite oder speichere sie als PDF.",
@@ -3162,6 +3162,11 @@ export const de: Catalogue = {
   "update.checkNow": "Jetzt prüfen",
   "update.checkedAt": "geprüft am {date}",
   "update.current": "Du verwendest Version {version}.",
+  "update.desktopDownload": "Herunterladen",
+  "update.desktopDownloading": "Nibloft {version} wird heruntergeladen …",
+  "update.desktopReady": "Nibloft {version} ist bereit",
+  "update.desktopRestart": "Zum Aktualisieren neu starten",
+  "update.desktopRestartFailed": "Der Neustart ist fehlgeschlagen. Versuche es noch einmal.",
   "update.dismiss": "Für diese Version nicht mehr anzeigen",
   "update.how": "So aktualisierst du",
   "update.off": "Update-Prüfung ausgeschaltet (UPDATE_CHECK=true schaltet sie ein)",
