@@ -1,4 +1,5 @@
 import type { ExpoConfig } from "expo/config";
+import manifest from "./package.json";
 import privacyManifests from "./release/privacy-manifest.json";
 import usageStrings from "./release/usage-strings.json";
 import { buildSource } from "./scripts/build-source.cjs";
@@ -51,7 +52,7 @@ export default {
   name: "Nibloft",
   slug: "nibloft",
   owner: "bpari-dev",
-  version: "0.1.0",
+  version: manifest.version,
   platforms: ["ios"],
   scheme: "nibloft",
   orientation: "default",

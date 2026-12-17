@@ -173,7 +173,11 @@ function workspacePaths(lock) {
 
 function appVersion(files) {
   const { version, license } = readJson(files, `${app}/package.json`);
-  const configVersion = /^\s*version:\s*["']([^"']+)["']/m.exec(requireFile(files, `${app}/app.config.ts`).toString("utf8"))?.[1];
+  const config = requireFile(files, `${app}/app.config.ts`).toString("utf8");
+  // Inspect the archived source without executing it. Older archives declared a literal.
+  const readsManifest = /^import manifest from ["']\.\/package\.json["'];?\s*$/m.test(config)
+    && /^\s*version:\s*manifest\.version\s*,/m.test(config);
+  const configVersion = readsManifest ? version : /^\s*version:\s*["']([^"']+)["']/m.exec(config)?.[1];
   if (version !== configVersion) throw new Error(`App version mismatch between package.json (${version}) and app.config.ts (${configVersion})`);
   if (license !== licence) throw new Error(`App package must declare ${licence}`);
   return version;

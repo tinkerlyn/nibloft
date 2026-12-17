@@ -3,7 +3,8 @@
 #   - pull request       -> tests only, and only what the change touches (a draft runs nothing until it is ready):
 #                           a change to the iPad app alone gets its own quick checks, one to docs alone none at all
 #   - push to main       -> tags "main" and "sha-<short commit>"
-#   - git tag "v1.2.3"   -> tags "1.2.3", "1.2" and "latest"
+#   - git tag "v1.2.3"   -> stable tags "1.2.3", "1.2" and "latest"
+#   - git tag "v1.2.3-beta.1" -> beta tags "1.2.3-beta.1" and "beta"
 name: CI
 
 on:
@@ -69,6 +70,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+      - run: node --test scripts/release/*.test.mjs
       # The server bundle that goes into the image. The tests run the sources, so only this catches an import the
       # bundler can't resolve, and the image itself is built only after a merge.
       - run: pnpm --filter @nibloft/server build
@@ -126,6 +128,20 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v7
+      - id: release
+        if: github.ref_type == 'tag'
+        run: |
+          node --input-type=module <<'JS' >> "$GITHUB_OUTPUT"
+          import { imageTags, parseTag } from "./scripts/release/lib.mjs";
+          const release = parseTag(process.env.GITHUB_REF_NAME);
+          if (!release) throw new Error("Expected a web release tag (vX.Y.Z or vX.Y.Z-beta.N)");
+          console.log(`version=${release.version}`);
+          console.log("tags<<TAGS");
+          for (const [index, tag] of imageTags(release).entries()) {
+            console.log(`type=raw,value=${tag},priority=${900 - index}`);
+          }
+          console.log("TAGS");
+          JS
       # amd64 only (the server it runs on), so no QEMU: an arm64 build would cost many more minutes.
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
@@ -137,15 +153,13 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
-          # "latest" only for releases, never for main.
+          # Channel tags are assigned explicitly by the release tooling.
           flavor: |
             latest=false
           tags: |
             type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
             type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/main' }}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            ${{ steps.release.outputs.tags }}
       - uses: docker/build-push-action@v7
         with:
           context: .
@@ -154,7 +168,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # "1.2.3" for a release; "main" otherwise, which the app shows as the package.json version + "-dev".
-          build-args: VERSION=${{ steps.meta.outputs.version }}
+          # The app shows main builds as the package.json version + "-dev".
+          build-args: VERSION=${{ steps.release.outputs.version || 'main' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

@@ -2,19 +2,44 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** "3.1.0" from "v3.1.0", "3.1.0-beta.1"…; null when it isn't a version. */
+const numeric = /^(0|[1-9][0-9]*)$/;
+const semver = /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+function readVersion(version: string | undefined | null) {
+  const match = semver.exec(version?.trim() ?? "");
+  if (!match) return null;
+  const prerelease = match[4]?.split(".") ?? [];
+  if (prerelease.some((part) => /^\d+$/.test(part) && !numeric.test(part))) return null;
+  return { core: [match[1]!, match[2]!, match[3]!] as const, prerelease };
+}
+
+/** The major, minor and patch parts of a version, or null for an invalid version. */
 export function parseVersion(
   v: string | undefined | null,
 ): [number, number, number] | null {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(v?.trim() ?? "");
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  const version = readVersion(v);
+  return version ? [Number(version.core[0]), Number(version.core[1]), Number(version.core[2])] : null;
 }
 
 export function isNewer(candidate: string, than: string): boolean {
-  const a = parseVersion(candidate);
-  const b = parseVersion(than);
+  const a = readVersion(candidate);
+  const b = readVersion(than);
   if (!a || !b) return false;
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i]! > b[i]!;
+  for (const [index, part] of a.core.entries()) {
+    const other = b.core[index]!;
+    if (part !== other) return BigInt(part) > BigInt(other);
+  }
+  if (!a.prerelease.length || !b.prerelease.length) return a.prerelease.length < b.prerelease.length;
+  for (const [index, part] of a.prerelease.entries()) {
+    const other = b.prerelease[index];
+    if (other === undefined) return true;
+    if (part === other) continue;
+    const partIsNumeric = numeric.test(part);
+    const otherIsNumeric = numeric.test(other);
+    if (partIsNumeric && otherIsNumeric) return BigInt(part) > BigInt(other);
+    if (partIsNumeric !== otherIsNumeric) return otherIsNumeric;
+    return part > other;
+  }
   return false;
 }
 

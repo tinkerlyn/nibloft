@@ -98,7 +98,7 @@ importers:
   packages/unrelated: {}
   extensions/stroke: {}
 `,
-    "apps/mobile/app.config.ts": `export default {\n  version: "${version}",\n};\n`,
+    "apps/mobile/app.config.ts": 'import manifest from "./package.json";\nexport default {\n  version: manifest.version,\n};\n',
     "apps/mobile/package.json": JSON.stringify({ name: "@nibloft/mobile", version, license: licence, dependencies: { "@nibloft/brush": "workspace:*" } }),
     "apps/mobile/README.md": "Native builds use Xcode 26.5 and CocoaPods.\n",
     "apps/mobile/index.ts": "export const value = 'committed';\n",
@@ -264,6 +264,21 @@ test("verifies a valid local archive and rejects mismatched manifest fields", ()
     ],
   ])
     assertFailed(verify(manifestFile(scratch, changes), archive), error);
+});
+
+test("still verifies archives with a literal Expo version", () => {
+  const scratch = path.join(temp, "legacy-version");
+  fs.mkdirSync(scratch);
+  const config = "apps/mobile/app.config.ts";
+  const original = fs.readFileSync(path.join(extracted, config));
+  try {
+    const literalConfig = (value) => ({ [config]: `export default {\n  version: "${value}",\n};\n` });
+    const result = replaceArchive(scratch, entries, literalConfig(version));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assertFailed(replaceArchive(scratch, entries, literalConfig("9.1.0")), /App version mismatch/);
+  } finally {
+    write(extracted, config, original);
+  }
 });
 
 test("rejects archives with required files missing even if their hash and size match", () => {

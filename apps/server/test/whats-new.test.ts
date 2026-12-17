@@ -42,6 +42,13 @@ describe("changelog", () => {
     expect(all[0]).toEqual({ version: "3.3.0", date: "2026-11-03", markdown: "### Added\n\n- Block menu." });
   });
 
+  it("keeps the headings generated in release notes", () => {
+    const markdown = "## Highlights\n\n- **Sidebar** remembers your shortcuts.\n\n## Changes\n\n### iPad\n\n- Add shortcuts.";
+    const all = parseChangelog(CHANGELOG.replace("## [3.3.0]", `## [3.4.0] - 2026-12-17\n\n${markdown}\n\n## [3.3.0]`));
+    expect(all[0]).toEqual({ version: "3.4.0", date: "2026-12-17", markdown });
+    expect(all[1]?.version).toBe("3.3.0");
+  });
+
   it("picks the releases since the last one seen", () => {
     const all = parseChangelog(CHANGELOG);
     const versions = (seen: string | null, current: string) => releasesSince(all, seen, current).map((r) => r.version);
@@ -49,6 +56,9 @@ describe("changelog", () => {
     expect(versions("3.3.0", "3.3.0")).toEqual([]);
     expect(versions(null, "3.3.0")).toEqual(["3.3.0"]);
     expect(versions("3.2.0", "3.2.1")).toEqual(["3.2.1"]);
+    expect(versions("3.2.0", "3.3.0-beta.2")).toEqual(["3.2.1"]);
+    expect(versions("3.3.0-beta.2", "3.3.0")).toEqual(["3.3.0"]);
+    expect(versions(null, "3.3.0-beta.2")).toEqual([]);
   });
 
   it("finds the repository's CHANGELOG.md", async () => {

@@ -22,9 +22,10 @@ export function parseChangelog(text: string): ReleaseNotes[] {
   };
   for (const line of text.replace(/\r/g, "").split("\n")) {
     const heading = /^## \[?([^\]\s]+)\]?(?:\s*-\s*(\d{4}-\d{2}-\d{2}))?/.exec(line);
-    if (heading) {
+    const version = heading?.[1];
+    if (version === "Unreleased" || (heading && version && parseVersion(version))) {
       flush();
-      if (parseVersion(heading[1])) current = { version: heading[1]!.replace(/^v/, ""), date: heading[2] ?? null, markdown: "" };
+      if (version !== "Unreleased") current = { version: version.replace(/^v/, ""), date: heading?.[2] ?? null, markdown: "" };
     } else if (current) lines.push(line);
   }
   flush();

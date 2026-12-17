@@ -43,11 +43,24 @@ describe("versions", () => {
     expect(parseVersion("v3.10.2")).toEqual([3, 10, 2]);
     expect(parseVersion("develop")).toBeNull();
     expect(isNewer("3.10.0", "3.9.9")).toBe(true);
-    expect(isNewer("3.1.0", "3.1.0-dev")).toBe(false);
+    expect(isNewer("3.1.0", "3.1.0-dev")).toBe(true);
     expect(isNewer("v3.1.1", "3.1.0")).toBe(true);
     expect(currentVersion()).toBe("3.1.0");
     process.env.NIBLOFT_VERSION = "develop";
     expect(currentVersion()).toMatch(/^\d+\.\d+\.\d+-dev$/);
+  });
+
+  it("uses semver precedence for prereleases and ignores build metadata", () => {
+    expect(parseVersion("v0.2.0-beta.2+local")).toEqual([0, 2, 0]);
+    expect(parseVersion("0.2.0-beta.02")).toBeNull();
+    expect(isNewer("0.2.0", "0.2.0-beta.2")).toBe(true);
+    expect(isNewer("0.2.0-beta.2", "0.2.0")).toBe(false);
+    expect(isNewer("0.2.0-beta.10", "0.2.0-beta.2")).toBe(true);
+    expect(isNewer("0.2.0-beta.2", "0.2.0-beta.10")).toBe(false);
+    expect(isNewer("0.2.0-beta", "0.2.0-alpha")).toBe(true);
+    expect(isNewer("0.2.0-beta.1", "0.2.0-beta")).toBe(true);
+    expect(isNewer("0.2.0-beta", "0.2.0-10")).toBe(true);
+    expect(isNewer("0.2.0+build.2", "0.2.0+build.1")).toBe(false);
   });
 });
 
