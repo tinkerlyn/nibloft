@@ -13,6 +13,9 @@ Nibloft is a modified version of **Nootion**.
 Nootion: Copyright (C) 2026 Boris Tronquoy.
 Modifications for Nibloft: Copyright (C) 2026 the Nibloft authors.
 
+The name "Nibloft" and its logo are trademarks of Archivistry B.V.; the licence does not cover them. See
+[TRADEMARK.md](TRADEMARK.md).
+
 Nibloft is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public
 License as published by the Free Software Foundation, version 3 of the License. It is distributed in the hope that it
 will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A

@@ -41,26 +41,21 @@ After changing `apps/server/src/db/schema.ts`, create the migration with
 ## Branches and releases
 
 Work happens on `main` (directly, or through short-lived branches merged by pull request). There is no `develop`
-branch any more.
+branch and there are no nightly builds.
 
 | Event | What CI does ([ci.yml](.github/workflows/ci.yml)) |
 |---|---|
 | Pull request | Typecheck, lint, translations, audit, tests. Only what the change touches: a change to `apps/mobile` alone gets the iPad app's typecheck, lint and tests, one to docs alone nothing. A draft is checked once it is marked ready |
 | Push to `main` | Same, then publishes `ghcr.io/tinkerlyn/nibloft:main` and `:sha-<short commit>` (linux/amd64) |
+| Tag `v1.2.3-beta.1` | Same, then publishes `:1.2.3-beta.1` and `:beta` |
 | Tag `v1.2.3` | Same, then publishes `:1.2.3`, `:1.2` and `:latest` |
 
-A release, step by step:
+GitHub Actions is switched off while the repository is private, so for now these run on a maintainer's computer.
 
-```bash
-git switch main && git pull
-# set "version" in the five package.json files, move "Unreleased" in CHANGELOG.md to the new version with its date,
-# add the significant changes to NOTICE.md, commit
-git tag -a v0.2.0 -m "Nibloft 0.2.0"
-git push origin main v0.2.0
-```
-
-Then create the GitHub release with the version's CHANGELOG section. The "What's new" window in the app reads
-`CHANGELOG.md` from the image, so its sections must keep the `## [x.y.z] - YYYY-MM-DD` headings.
+Releases are betas and stable versions cut by hand, with one version number for the server, web, iPad and desktop apps.
+How to cut them, and the rules around them: [docs/RELEASING.md](docs/RELEASING.md). Pull requests don't edit
+`CHANGELOG.md`: the release notes are written from their titles and descriptions at release time. They do still add
+significant changes, and code adapted from Nootion, to the list in [NOTICE.md](NOTICE.md).
 
 The desktop installers are only built by hand (Actions › Desktop › Run workflow), see
 [docs/DESKTOP.md](docs/DESKTOP.md#building-the-installers).
@@ -82,4 +77,5 @@ The catalogues live in `packages/shared/src/i18n/`:
 
 ## License
 
-Nibloft is published under the [AGPL-3.0](LICENSE) license.
+Nibloft is published under the [AGPL-3.0](LICENSE) license. The name and logo are covered by
+[TRADEMARK.md](TRADEMARK.md).

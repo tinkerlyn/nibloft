@@ -101,8 +101,9 @@ Also check its upload size limit (`client_max_body_size` in Nginx) for attached 
 ## Installing with Docker
 
 The image is published on GitHub's registry for linux/amd64: `ghcr.io/tinkerlyn/nibloft`. It is only built once the
-tests pass. Tags: `main` (the latest commit on `main`), `sha-<short commit>` (a given commit on `main`), and for
-releases `latest`, `0.1.0` and `0.1` (last 0.1.x). The repository is private, so pulling needs a GitHub token with
+tests pass. Tags: `latest`, `0.1.0` and `0.1` (last 0.1.x) for stable versions; `beta` and `0.2.0-beta.1` for
+betas, to try what comes next (not for data you care about); `main` (the latest commit on `main`) and
+`sha-<short commit>` (a given commit on `main`) for development. The repository is private, so pulling needs a GitHub token with
 `read:packages` (`docker login ghcr.io`).
 
 ### With Docker Compose (recommended)

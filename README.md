@@ -131,3 +131,6 @@ what Nibloft changed since is listed in [NOTICE.md](NOTICE.md).
 
 [AGPL-3.0-only](LICENSE), like Nootion. If you run a modified version for others, offer them its source code (the app's
 "Source code" link, set with `SOURCE_CODE_URL`). See [NOTICE.md](NOTICE.md).
+
+"Nibloft" and its logo are trademarks of Archivistry B.V. You can use and change the code freely under the licence; a
+modified version you distribute or host needs its own name and logo. See [TRADEMARK.md](TRADEMARK.md).
