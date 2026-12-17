@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { openMyAccount } from "./account-entry.mjs";
 import { httpsTransport } from "./fixture-transport.mjs";
 
 const unavailable = "Connect to the server to use these controls. Any details shown are from the last connection.";
@@ -17,6 +18,9 @@ const keyField = 'id="security-two-step-key"';
 const recoveryField = 'id="security-recovery-codes"';
 const label = (name) => `label=${JSON.stringify(name)}`;
 const button = (name) => `role="button" ${label(name)}`;
+// My account keeps its settings in sections: sessions, passkeys and two-step codes are under Security, tokens and agents under AI agents.
+const security = "Sign-in and security";
+const agents = "AI agents and API";
 
 export async function checkSecurityScreen({ device, issuer, caPath, buildDir, runPhase }) {
   const folder = join(buildDir, "security-r02");
@@ -53,11 +57,26 @@ export async function checkSecurityScreen({ device, issuer, caPath, buildDir, ru
     device("press", ref);
   };
   const tap = (name) => device("press", label(name), "--settle");
+  // The section list and the section are two scroll views side by side (or one after the other): scroll the section, the last one.
+  const detailArea = () => {
+    const areas = JSON.parse(device("snapshot", "--json")).data.nodes.filter((node) => node.kind === "scroll-area");
+    assert(areas.length, "Missing the section's scroll view");
+    return areas.at(-1).rect;
+  };
+  const fling = (direction, count = 1) => {
+    const { x, y, width, height } = detailArea();
+    const at = Math.round(x + width / 2);
+    const near = Math.round(y + height * 0.8);
+    const far = Math.round(y + height * 0.2);
+    device("swipe", String(at), String(direction === "down" ? near : far), String(at), String(direction === "down" ? far : near), "--count", String(count));
+  };
   const scrollTo = (name) => {
-    if (!snapshot().includes(`"${name}"`)) device("scroll", "down", "--until", label(name), "--max-passes", "20");
+    for (let pass = 0; pass < 20 && !snapshot().includes(`"${name}"`); pass++) fling("down");
+    const screen = snapshot();
+    assert(screen.includes(`"${name}"`), `Could not scroll to ${name}. The screen shows:\n${screen}`);
   };
   const goTo = (name) => {
-    device("scroll", "top");
+    fling("up", 6);
     scrollTo(name);
   };
   const capture = (name) => {
@@ -79,13 +98,18 @@ export async function checkSecurityScreen({ device, issuer, caPath, buildDir, ru
     assert(field, `Missing accessibility label for the ${name} field`);
     device("fill", field, value, "--settle");
   };
-  const start = async (expanded) => {
+  // A narrow window or a very large text size shows the section list first: go back to it from an open section.
+  const openSection = async (name) => {
+    if (!snapshot().includes(`[button] ${JSON.stringify(name)}`)) press("Back");
+    press(name);
+    await setTimeout(500);
+  };
+  const start = async (expanded, section = security) => {
     const result = await runPhase({ phase: "security-settings", issuer, expanded });
     if (expanded === false) assert.equal(result.width, 580);
     captures[expanded === false ? "narrow" : "fullScreen"] = result.width;
-    wait("My account, Admin 0");
-    tap("My account, Admin 0");
-    wait("My account");
+    openMyAccount(device, { name: "Admin 0" });
+    await openSection(section);
   };
 
   const queueDraft = async () => {
@@ -109,6 +133,7 @@ export async function checkSecurityScreen({ device, issuer, caPath, buildDir, ru
       press("Create the token");
     };
     const before = await state();
+    await openSection(agents);
     fillToken();
     let browserMode = "system-browser";
     async function confirmInBrowser() {
@@ -138,7 +163,7 @@ export async function checkSecurityScreen({ device, issuer, caPath, buildDir, ru
       console.log(`Simulator browser blocked at: ${reason}`);
       await read("expire-step-up", "POST");
       await runPhase({ phase: "security-step-up", issuer });
-      await start();
+      await start(undefined, agents);
       fillToken();
       waitField(tokenField);
     }
@@ -169,6 +194,7 @@ export async function checkSecurityScreen({ device, issuer, caPath, buildDir, ru
   }
 
   async function twoStep(appearance) {
+    await openSection(security);
     goTo("Set up two-factor authentication");
     tap("Set up two-factor authentication");
     wait("Set up two-factor authentication");
@@ -212,6 +238,7 @@ export async function checkSecurityScreen({ device, issuer, caPath, buildDir, ru
         await createToken(appearance);
         await twoStep(appearance);
         if ((await state()).devices.includes("Library iPad")) {
+          await openSection(security);
           goTo("End session on Library iPad");
           tap("End session on Library iPad");
           assert(device("alert", "get").includes("Library iPad"));
@@ -222,14 +249,17 @@ export async function checkSecurityScreen({ device, issuer, caPath, buildDir, ru
         console.log(`Verified ${appearance} token and two-step controls.`);
 
         device("settings", "text-size", "accessibility-extra-extra-extra-large");
-        await start(false);
+        await start(false, agents);
         scrollTo("New token");
         capture(`${appearance}-largest-text`);
         device("settings", "text-size", "large");
       }
       await queueDraft();
       await start();
-      goTo("Sessions");
+      // A section loads when it is first opened. Open both while online, so that going offline keeps what they showed.
+      await openSection(agents);
+      await openSection(security);
+      goTo("SESSIONS");
       const online = await state(true);
       wait(unavailable);
       assert.equal(snapshot().split(unavailable).length - 1, 1, "The offline notice should appear once");
@@ -247,12 +277,14 @@ export async function checkSecurityScreen({ device, issuer, caPath, buildDir, ru
         "New token",
         "Disconnect Library agent",
       ]) {
-        scrollTo(action);
+        await openSection(["New token", "Disconnect Library agent"].includes(action) ? agents : security);
+        goTo(action);
         device("is", "exists", `enabled=false ${button(action)}`);
       }
       assert.equal((await state()).securityWrites, online.securityWrites);
+      await openSection(security);
       if (appearance === "dark") {
-        goTo("Sessions");
+        goTo("SESSIONS");
         await state(false);
         device("wait", "absent", label(unavailable), "10000");
       }
@@ -289,7 +321,7 @@ export async function checkSecurityScreen({ device, issuer, caPath, buildDir, ru
       device("settings", "appearance", "dark");
       assert.equal((await runPhase({ phase: "security-store", issuer })).signedIn, true);
       const page = await queueDraft();
-      await start();
+      await start(undefined, agents);
       goTo("New token");
       await read("security-state?expire=true", "POST");
       wait("This iPad was signed out.");

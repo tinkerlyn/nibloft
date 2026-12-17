@@ -686,7 +686,7 @@ it("fits the measured split pane, optional preview and Dynamic Type, with bounde
     expect(columns * cardWidth + galleryGap * (columns - 1) + 2 * galleryInset).toBeCloseTo(1024);
     expect(previewHeight / cardWidth).toBeCloseTo(9 / 16);
   }
-  expect(galleryGrid(270, 1, { cardSize: "large", showPreview: false })).toEqual({ columns: 1, cardWidth: 238, previewHeight: 0 });
+  expect(galleryGrid(270, 1, { cardSize: "large", showPreview: false })).toEqual({ columns: 1, cardWidth: 270 - 2 * galleryInset, previewHeight: 0 });
   expect(galleryGrid(670, 2, {}).columns).toBe(1);
   const groups = [
     { key: "now", label: "Now", count: 10000 },

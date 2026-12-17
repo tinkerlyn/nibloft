@@ -19,7 +19,7 @@ Contents: [1 Principles](#1-principles) · [2 Window sizes](#2-window-sizes) · 
 [4 Sidebar](#4-sidebar) · [5 Toolbar](#5-toolbar) · [6 Inspector](#6-inspector) · [7 Page frame](#7-page-frame) ·
 [8 Focus mode and the Pencil palette](#8-focus-mode-and-the-pencil-palette) · [9 Open beside](#9-open-beside) ·
 [10 The seven screens](#10-the-seven-screens) · [11 States](#11-states) · [12 Appearance and accessibility](#12-appearance-and-accessibility) ·
-[13 Pointer, keyboard and menu bar](#13-pointer-keyboard-and-menu-bar) · [14 Open questions](#14-open-questions-for-the-owner)
+[13 Pointer, keyboard and menu bar](#13-pointer-keyboard-and-menu-bar) · [14 Open questions](#14-open-questions-for-the-owner) · [My account](#my-account)
 
 ---
 
@@ -334,8 +334,17 @@ the same place in every orientation. At accessibility text sizes the docked insp
 
 Every page has the same frame (docs/PAGE_TYPES.md: ID, title, icon, access, lock, sharing, comments, trash); only the
 body differs by type. On iPad every page fills the safe-area width of its own pane, including a database row opened
-as a page. Rotation, docking and Open Beside change the available width. There is no reading-column limit or outer
-side padding. Text, controls, cells, cards and the inspector keep their own insets. A document’s web width preference
+as a page. Rotation, docking and Open Beside change the available width. There is no reading-column limit.
+
+**Page gutter.** Content never touches the edge of its pane (the sidebar, the inspector, the screen edge or the other
+pane of Open Beside), also on a full-width page. `GutterFrame` (`src/shell/GutterFrame.tsx`) wraps every page in a
+pane, measures the pane and gives its pages one gutter from `layout.pageGutter` by the pane's width (`pageGutter()`):
+48 pt from 600 pt wide (the web's `sm:px-12`), 32 pt from 400, 20 pt below (the web's `px-5`). Pages and screens do
+not add a horizontal inset of their own. They read it with `usePageInset()`: a scroll view applies it as content
+padding, so the scroll bar stays at the pane's edge, and a title or toolbar applies it as padding. This covers Document,
+database (title, toolbar, notes and the views, which scroll inside the gutter), row page, Home, Tasks, Reminders, Library,
+Graph and the title of File, Notebook and Whiteboard pages. Ink canvases, PDF pages and the tab bar keep the full width.
+The inspector and sheets are outside the frame and keep their own insets. A document’s web width preference
 does not affect the iPad layout. Paper and PDFs keep their aspect ratio and zoom relative to fit width.
 
 Where each frame element appears:
@@ -729,6 +738,50 @@ menu bar command (iPadOS 26 menu bar), so people find them with ⌘-hold or the 
 - **Go:** Back ⌘[ · Forward ⌘] · Search ⌘K · Home · Reminders · Tasks · Library · Graph
 - **Page:** Add to Favorites · Share… · Copy Link · Rename · Duplicate ⌘D · Move to… · Keep Offline · Lock · Move to Trash
 - **Window:** Open to the Side ⇧⌘\ · Switch Pane ⌥⌘\ · Swap Panes · Open in Main Pane · system window items
+
+## My account
+
+My account is laid out like the web's account page (`apps/web/src/pages/AccountPage.tsx`): a vertical list of sections
+on the leading side and the chosen section beside it.
+
+| Window | Layout |
+| --- | --- |
+| `medium` and larger (≥ 600) | Two columns. The list takes a third of the width (`layout.settings`, 260–320 pt, `settingsNavWidth()`) on the grouped background, the detail the rest, at most 640 pt wide (`layout.settings.detailMaxWidth`), under the section's title. Choosing a row swaps the detail without a push. The selected row is highlighted (`fillSelected`, semibold) and the first section is selected on open. |
+| `compact` (< 600) | A navigation stack of two screens: the list as an inset grouped list with chevrons, then the section under a back button. Back returns to the list. |
+
+The selection lives above the layout, so it survives rotation and resizing: a section chosen in a wide window is shown
+in a compact one, and the list comes first in a compact window until a section is chosen. The route `/account/<section>`
+opens a section (`profile`, `security`, `language`, `appearance`, `reading`, `emails`, `notifications`, `offline`,
+`import`, `agents`, `about`, `delete`); `/offline` is an alias for `/account/offline`. The page download control's
+"Manage" and the sidebar's Offline entry land on Offline downloads this way. An unknown or unavailable section opens
+the first, as on the web.
+
+Sections, in the web's order and with its names (`accountSections.ts`):
+
+| Section | Holds | Web | iPad |
+| --- | --- | --- | --- |
+| Profile | Picture, display name | Profile (and e-mail, which the iPad leaves to the web) | same |
+| Sign-in and security | Sessions, passkeys, two-factor codes | Security | same; a server without the operations links to the web |
+| Language | Language, date order | Language | same |
+| Appearance | Theme, app name in the sidebar, sidebar shortcuts and sections | Appearance (incl. Sidebar) | same |
+| Reading | Reader typography and colours | Reading | same |
+| E-mails | Which e-mails the server sends | E-mails | same |
+| Notifications | Push categories, the way to the notification inbox | – | **iPad only** |
+| Offline downloads | Storage, Wi-Fi only, pinned spaces and pages | – | **iPad only** |
+| Import | Files and archives into a space | Import (members) | members, when the server can import |
+| AI agents and API | API tokens, agent connections | AI agents and API (members) | members, when the server has the operations |
+| About | App and server versions, licence and notices | footer (version, credits) | same |
+| Delete data | Account deletion | Delete data | same |
+
+Web sections with no native counterpart on the iPad (Quick capture until it is added, plugin sections, Demo page,
+Connected services) are not listed and have no placeholder. A signed-out device lists only About, under the sign-in
+row. A guest does not see Import or AI agents and API.
+
+Each section is one pane component in `src/account/preferences/sections/`. To add a section, add its id, label and SF
+Symbol to `accountSections.ts` and mount its pane in `sections/index.tsx`. Panes read the signed-in account's shared
+state (preferences, save, role) from `SettingsModel.tsx`. The list is a `SettingsNav` (components.md): rows are
+focusable for Tab and Full Keyboard Access, Space or Return choose, ↑ and ↓ move the selection (native key view), and VoiceOver
+reads each row as a button that is "selected" in the detail, inside a list named "Account sections".
 
 ## 14. Open questions for the owner
 

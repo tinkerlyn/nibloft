@@ -77,7 +77,7 @@ export function HomeScreen() {
       server={profile?.profile}
       hidden={view.preferences.ready ? view.preferences.values.sidebarHidden : undefined}
       openAccount={() => linkTo("/account")}
-      openOffline={() => linkTo("/offline")}
+      openOffline={() => linkTo("/account/offline")}
     />
   );
 }

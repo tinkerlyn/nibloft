@@ -5,7 +5,8 @@ import type { makeLayout, Range, Slot } from "../table/window";
 
 const minimumWidth = { small: 140, medium: 180, large: 260 };
 export const galleryGap = space[3];
-export const galleryInset = space[4];
+/** The page frame supplies the gutter around the grid. */
+export const galleryInset = 0;
 
 export function galleryGrid(width: number, scale: number, config: ViewConfig) {
   const available = Math.max(0, width - 2 * galleryInset);

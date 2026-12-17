@@ -1,4 +1,5 @@
 import { selectLibraryPages } from "../reuse/discovery";
+import { usePageInsetStyle } from "../shell/GutterFrame";
 import { intlLocale } from "../reuse/i18n";
 import { useCallback, useDeferredValue, useMemo, useState } from "react";
 import { FlatList, Pressable, StyleSheet, View } from "react-native";
@@ -62,6 +63,7 @@ function GraphDrawing({ focus, links, select }: { focus: string; links: readonly
 }
 
 export function GraphScreen({ source, open }: { source?: DiscoveryReplica; open(id: string): void }) {
+  const inset = usePageInsetStyle();
   const { locale, scheme, t } = useAccountPresentation();
   const catalog = useDiscovery(source, readLibrary, "catalog");
   const [query, setQuery] = useState("");
@@ -121,7 +123,7 @@ export function GraphScreen({ source, open }: { source?: DiscoveryReplica; open(
   return (
     <FlatList
       style={{ flex: 1, backgroundColor: colors.background[scheme] }}
-      contentContainerStyle={discoveryStyles.page}
+      contentContainerStyle={[discoveryStyles.page, inset]}
       data={mode === "nodes" ? nodes : empty}
       keyExtractor={({ id }) => id}
       initialNumToRender={12}

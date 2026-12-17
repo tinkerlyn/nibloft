@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   authorize: vi.fn(),
   branding: new Map<string, boolean>(),
   toggle: vi.fn((_props: { label: string; value: boolean; onChange: (value: boolean) => void }) => null),
-  shortcuts: vi.fn((_props: { guest: boolean }) => null),
+  guest: vi.fn((_props: { guest: boolean }) => null),
   security: vi.fn((_props: { member: boolean }) => null),
 }));
 vi.mock("../connection/runtime", () => ({
@@ -49,7 +49,13 @@ vi.mock("../account/preferences/AccountProvider", () => ({
 function Container({ children }: { children: ReactNode }) {
   return children;
 }
-vi.mock("@react-navigation/native", () => ({ useFocusEffect: vi.fn(), useIsFocused: () => true, useNavigation: vi.fn(), useLinkTo: vi.fn() }));
+vi.mock("@react-navigation/native", () => ({
+  useFocusEffect: vi.fn(),
+  useIsFocused: () => true,
+  useNavigation: () => ({ setParams() {}, canGoBack: () => false, goBack() {} }),
+  useRoute: () => ({ params: {} }),
+  useLinkTo: () => () => {},
+}));
 vi.mock("expo-constants", () => ({ default: {} }));
 vi.mock("../../modules/nibloft-about", () => ({ nibloftAbout: { buildNumber: vi.fn() } }));
 vi.mock("../../modules/shell", () => ({
@@ -63,6 +69,8 @@ vi.mock("react-native", () => ({
   View: Container,
   Text: () => null,
   StyleSheet: { create: (rules: unknown) => rules },
+  useWindowDimensions: () => ({ width: 1024, height: 768 }),
+  Linking: {},
 }));
 vi.mock("../account/preferences/SettingsHeader", () => ({ SettingsHeader: () => null }));
 vi.mock("../account/preferences/SettingsUI", () => ({
@@ -74,7 +82,19 @@ vi.mock("../account/preferences/SettingsUI", () => ({
   SettingsInput: () => null,
   styles: {},
 }));
-vi.mock("../account/preferences/SidebarShortcuts", () => ({ SidebarShortcuts: mocks.shortcuts }));
+vi.mock("../account/preferences/SidebarShortcuts", () => ({ SidebarShortcuts: () => null }));
+vi.mock("../design/SettingsNav", () => ({ SettingsNav: () => null }));
+// Only the Security and Appearance sections are shown. The probe reads what the screen's settings model says about the account.
+vi.mock("../account/preferences/sections/index", async () => {
+  const { SecurityPane } = await import("../account/preferences/sections/SecurityPane");
+  const { AppearancePane } = await import("../account/preferences/sections/AppearancePane");
+  const { useSignedInSettings } = await import("../account/preferences/SettingsModel");
+  const probed = (Inner: () => ReactNode) => () => {
+    mocks.guest({ guest: useSignedInSettings().guest });
+    return <Inner />;
+  };
+  return { panes: { security: { Pane: probed(SecurityPane) }, appearance: { Pane: probed(AppearancePane) } } };
+});
 vi.mock("../account/preferences/ReaderPreferences", () => ({ ReaderPreferences: () => null }));
 vi.mock("../design/SettingsList", () => ({ SettingsSection: () => null, SettingsRow: () => null }));
 vi.mock("../account/deletion/AccountDeletionRow", () => ({ AccountDeletionRow: () => null }));
@@ -155,12 +175,12 @@ function mount(initialRole: "guest" | "member" = "guest", server?: ServerProfile
     return null;
   }
   let displayName: string | undefined;
-  const render = ({ id = identity, settings = false, state = account.state } = {}) =>
+  const render = ({ id = identity, settings = false, state = account.state, section = "security" as "security" | "appearance" } = {}) =>
     act(async () =>
       root.render(
         <>
           <Home account={{ identity: id, state, displayName }} />
-          {settings && <AccountScreen />}
+          {settings && <AccountScreen section={section} />}
         </>,
       ),
     );
@@ -200,7 +220,7 @@ function mount(initialRole: "guest" | "member" = "guest", server?: ServerProfile
 it("updates the mounted branding preference immediately from Appearance without a preference session, scoped to the account", async () => {
   const { render, current } = mount("member");
   mocks.request.mockResolvedValue(response("member"));
-  await render({ settings: true });
+  await render({ settings: true, section: "appearance" });
   const toggle = () => mocks.toggle.mock.calls.findLast(([props]) => props.label === "account.sidebarBranding")![0];
   expect(toggle().value).toBe(true);
   expect(current().showBrand).toBe(true);
@@ -209,7 +229,7 @@ it("updates the mounted branding preference immediately from Appearance without 
   expect(current().showBrand).toBe(false);
   await render({ id: { ...identity, instanceId: "b".repeat(32) } });
   expect(current().showBrand).toBe(true);
-  await render({ settings: true });
+  await render({ settings: true, section: "appearance" });
   expect(current().showBrand).toBe(false);
   await act(async () => toggle().onChange(true));
   expect(current().showBrand).toBe(true);
@@ -308,7 +328,7 @@ const roleChanges = [
 ] as const;
 
 function checkSettings(expected: { guest: boolean; member: boolean }) {
-  expect({ guest: mocks.shortcuts.mock.lastCall?.[0].guest, member: mocks.security.mock.lastCall?.[0].member }).toEqual(expected);
+  expect({ guest: mocks.guest.mock.lastCall?.[0].guest, member: mocks.security.mock.lastCall?.[0].member }).toEqual(expected);
 }
 
 it.each(roleChanges)("accepts Home's $from → $to refresh after closing My account cancels a later read", async ({ from, to }) => {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { usePageInsetStyle } from "../shell/GutterFrame";
 import { useIsFocused } from "@react-navigation/native";
 import { AccessibilityInfo, AppState, Pressable, SectionList, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
@@ -38,8 +39,10 @@ export function ReminderInbox(props: InboxProps) {
   return focused ? <AccountReminderInbox key={accountKey(props.account)} {...props} /> : null;
 }
 
-function AccountReminderInbox({ account, open, contentStyle, accessibilityLabel, initialOffset = 0, saveOffset, heading = true }: InboxProps) {
+function AccountReminderInbox({ account, open, contentStyle: base, accessibilityLabel, initialOffset = 0, saveOffset, heading = true }: InboxProps) {
   const { t, scheme, locale, dateOrder } = useAccountPresentation();
+  const inset = usePageInsetStyle();
+  const contentStyle = [base, inset];
   const list = useRef<SectionList<InboxFrame, InboxSection>>(null);
   const position = useScrollPosition(initialOffset, (y) => list.current?.getScrollResponder()?.scrollTo({ y, animated: false }), saveOffset);
   const [visit, setVisit] = useState<{ snapshot: Inbox; highlighted: ReadonlySet<string> }>();

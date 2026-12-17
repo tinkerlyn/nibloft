@@ -58,6 +58,7 @@ sidebar toggle) uses SF Symbols.
   groups with `registerToolbar(group)`. Both return unregister functions. The inspector remembers the last tab for
   each page type per scene. Features use these APIs to control their content and actions.
 - **Tokens:** `layout.sidebar`, `layout.inspector`, `layout.contentMin`, `breakpoints`, `motion.slow`.
+- **Page frame:** every pane wraps its page in `GutterFrame` (`src/shell/GutterFrame.tsx`), which gives pages the gutter of `layout.pageGutter` by the pane's width. Pages read it with `usePageInset()` and never add a horizontal inset of their own (shell.md § 7).
 
 ### SidebarList, SidebarRow, SidebarSectionHeader
 
@@ -157,6 +158,17 @@ sidebar toggle) uses SF Symbols.
   titles). Respects `maxScale`.
 
 ## Content components
+
+### SettingsNav and SettingsList
+
+- **SettingsNav** (`src/design/SettingsNav.tsx`): the vertical navigation of a two-column settings screen. Wide: a
+  sidebar-style list on the grouped background, rows of at least 44 pt with an SF Symbol in the tint and the label, the
+  selected row filled (`fillSelected`, semibold label), hover `fillHover`, pressed `fillPressed`, keyboard focus a
+  `focusRing` outline. Compact (`grouped`): an inset grouped list with disclosure chevrons that pushes the section.
+  The list is named for VoiceOver, each row is a button with the "selected" state, and `onKey` receives ↑ and ↓ from the
+  shell's native key view (`NativeTaskKeys` with `arrowsOnly`; React Native delivers key-down events to a View on Android
+  only), so Space and Return stay with the focused row. Used by My account (shell.md § My account); `layout.settings` sizes the columns.
+- **SettingsList** (`src/design/SettingsList.tsx`): inset grouped sections, rows and switch rows inside a pane.
 
 ### Chip
 

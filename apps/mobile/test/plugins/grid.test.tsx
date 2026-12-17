@@ -44,6 +44,7 @@ vi.mock("../../src/account/preferences/AccountProvider", () => ({
 vi.mock("../../src/database/table/DatabaseKeys", () => ({ DatabaseKeys: "DatabaseKeys" }));
 vi.mock("../../modules/popover", () => ({ NativeCheckbox: "Checkbox", NativePopoverAnchor: "PopoverAnchor", NativeMenuButton: "MenuButton" }));
 vi.mock("../../modules/shell", () => ({ NativeShellSymbol: "Symbol" }));
+vi.mock("../../src/shell/GutterFrame", () => ({ usePageInset: () => 0, usePageInsetStyle: () => undefined }));
 vi.mock("../../src/sync/native", () => ({ nativePageId: () => "page-id" }));
 vi.mock("../../src/database/table/RecyclingRows", () => ({ RecyclingRows: "RecyclingRows" }));
 vi.mock("../../src/database/cells", () => ({ Cell: "Cell", CellEditor: "CellEditor" }));

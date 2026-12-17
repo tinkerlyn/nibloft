@@ -1,6 +1,7 @@
 import { useRef, type ReactNode } from "react";
 import { ScrollView, StyleSheet, type ScrollViewInstance } from "react-native";
 import { layout, space } from "../design/tokens";
+import { usePageInsetStyle } from "../shell/GutterFrame";
 import { useScrollPosition } from "./useScrollPosition";
 
 type Props = {
@@ -12,9 +13,10 @@ type Props = {
 
 export function PaneScroll({ label, initialOffset, saveOffset, children }: Props) {
   const scroll = useRef<ScrollViewInstance>(null);
+  const inset = usePageInsetStyle();
   const position = useScrollPosition(initialOffset, (y) => scroll.current?.scrollTo({ y, animated: false }), saveOffset);
   return (
-    <ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={paneContentStyle} accessibilityLabel={label} scrollEventThrottle={64} {...position}>
+    <ScrollView ref={scroll} style={styles.scroll} contentContainerStyle={{ ...paneContentStyle, ...inset }} accessibilityLabel={label} scrollEventThrottle={64} {...position}>
       {children}
     </ScrollView>
   );

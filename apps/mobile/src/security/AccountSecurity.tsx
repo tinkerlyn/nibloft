@@ -19,6 +19,9 @@ import { countUnfinishedImports } from "../import/native";
 import { CodesSection, PasskeysSection, SessionsSection, type SecurityActions } from "./SecuritySections";
 import { withStepUp } from "./stepUp";
 
+/** Which settings of the panel to show: sign-in and security, or the API tokens and agent connections (the web's "AI agents and API"). */
+export type SecurityPart = "security" | "agents";
+
 export function AccountSecurity({
   identity,
   profile,
@@ -26,7 +29,9 @@ export function AccountSecurity({
   member,
   appUpdate,
   onSignedOut,
+  part = "security",
 }: {
+  part?: SecurityPart;
   identity: AccountIdentity;
   profile: ServerProfile;
   online: boolean;
@@ -55,6 +60,7 @@ export function AccountSecurity({
       focused={focused}
       appUpdate={appUpdate}
       onSignedOut={onSignedOut}
+      part={part}
     />
   );
 }
@@ -67,7 +73,9 @@ function SecurityPanel({
   focused,
   appUpdate,
   onSignedOut,
+  part,
 }: {
+  part: SecurityPart;
   identity: AccountIdentity;
   profile: ServerProfile;
   accountOnline: boolean;
@@ -184,10 +192,14 @@ function SecurityPanel({
           )}
         </View>
       )}
-      <SessionsSection api={security} access={access} />
-      <PasskeysSection api={security} access={access} />
-      <CodesSection api={security} access={access} />
-      {member && <ConnectionSections api={connections} access={access} catalog={profile.descriptor.operations.catalog?.snapshot === true} />}
+      {part === "security" && (
+        <>
+          <SessionsSection api={security} access={access} />
+          <PasskeysSection api={security} access={access} />
+          <CodesSection api={security} access={access} />
+        </>
+      )}
+      {part === "agents" && member && <ConnectionSections api={connections} access={access} catalog={profile.descriptor.operations.catalog?.snapshot === true} />}
     </View>
   );
 }

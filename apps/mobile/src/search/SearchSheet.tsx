@@ -8,7 +8,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { NativeSearchField, NativeSearchGlyph, NativeSheetContent } from "../../modules/shell";
 import { paletteShortcut } from "../commands/actions";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
-import { colors, hitTarget, pageTypeGlyph, radius, space, typography } from "../design/tokens";
+import { colors, hitTarget, pageGutter, pageTypeGlyph, radius, space, typography } from "../design/tokens";
 import type { SyncEngine } from "../sync";
 import { searchTerms, type SearchHit, type SearchResponse } from "./query";
 import { Banner, EmptyState, Skeleton } from "./states";
@@ -70,6 +70,8 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
   }
   const [state, setState] = useState<SearchResponse & { engine?: SyncEngine; error?: boolean }>();
   const [activeId, setActiveId] = useState<string>();
+  // The sheet takes the same gutter as a page, by its own width.
+  const [sheetWidth, setSheetWidth] = useState(0);
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const offsets = useRef(new Map<string, number>());
   const spokenCount = useRef<number>(undefined);
@@ -177,9 +179,12 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
       presentationStyle="pageSheet"
       animationType="slide"
     >
-      <SafeAreaView style={[styles.container, { backgroundColor: colors.background[scheme] }]}>
+      <SafeAreaView
+        style={[styles.container, { backgroundColor: colors.background[scheme] }]}
+        onLayout={({ nativeEvent }) => setSheetWidth(nativeEvent.layout.width)}
+      >
         <NativeSheetContent
-          style={styles.sheet}
+          style={[styles.sheet, sheetWidth ? { paddingHorizontal: pageGutter(sheetWidth) } : undefined]}
           prefersLargeDetent={fontScale >= 1.8}
           detents="large"
           onAccessibilityEscape={() => dismiss()}

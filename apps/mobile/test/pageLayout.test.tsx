@@ -28,6 +28,11 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: "SafeAreaView" }));
 vi.mock("@react-navigation/native", () => ({ useNavigation: () => ({}) }));
+const frame = vi.hoisted(() => ({ inset: 0 }));
+vi.mock("../src/shell/GutterFrame", () => ({
+  usePageInset: () => frame.inset,
+  usePageInsetStyle: () => (frame.inset ? { paddingHorizontal: frame.inset } : undefined),
+}));
 vi.mock("../modules/document-input", () => ({}));
 vi.mock("../modules/shell", () => ({ NativeShellSymbol: "Symbol" }));
 vi.mock("../modules/popover", () => ({ NativeSegmented: "Segmented", NativeMenuButton: "Menu" }));
@@ -123,4 +128,25 @@ it.each([
   const title = { id: "title", name: "Name", type: "title", position: 0, config: {} } as const;
   const [column] = tableColumns([title], [{ propertyId: title.id, width: 900 }], available, 1);
   expect(column).toMatchObject({ pinned: true, width: Math.floor(paneWidth * 0.53) });
+});
+
+it("applies the page frame's gutter once, to the content of every page, and not to the pane itself", () => {
+  frame.inset = layout.pageGutter.regular;
+  try {
+    const scroll = PaneScroll({ label: "Document", initialOffset: 0, saveOffset: vi.fn(), children: null });
+    expect(scroll.props.contentContainerStyle).toMatchObject({ width: "100%", minWidth: 0, paddingHorizontal: frame.inset });
+    const database = DatabasePage({ ...common, title: "Database", openRow: vi.fn(), inspectRow: vi.fn(), selectView: vi.fn(), canEditRow: () => true });
+    const page = database.type(database.props);
+    // The page fills the pane: the title, the toolbar and the views take the gutter, as the document does.
+    expect(Object.assign({}, ...page.props.style)).not.toHaveProperty("paddingHorizontal");
+    const [title] = Children.toArray(page.props.children) as { props: { style: object[] } }[];
+    expect(Object.assign({}, ...title.props.style)).toMatchObject({ paddingHorizontal: frame.inset });
+    const full = DatabaseRowPage({ ...row, pages: new Map(), offline: true, renderSurface: vi.fn() });
+    expect(full.props.contentContainerStyle).toMatchObject({ width: "100%", paddingHorizontal: frame.inset });
+    // The inspector's preview ignores the frame: its pane supplies the inset.
+    const preview = DatabaseRowPage({ ...row, openFull: vi.fn() });
+    expect(preview.props.contentContainerStyle).not.toHaveProperty("paddingHorizontal");
+  } finally {
+    frame.inset = 0;
+  }
 });

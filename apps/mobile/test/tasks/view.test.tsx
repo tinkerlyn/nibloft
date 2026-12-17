@@ -14,6 +14,7 @@ vi.mock("react-native", () => ({
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
 }));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
+vi.mock("../../src/shell/GutterFrame", () => ({ usePageInsetStyle: () => undefined }));
 vi.mock("../../modules/shell", () => ({ NativeShellSymbol: "Symbol", NativeTaskKeys: "TaskKeys" }));
 vi.mock("../../modules/controls", () => ({ MenuButton: "MenuButton", SearchField: "SearchField", SegmentedControl: "SegmentedControl" }));
 vi.mock("../../src/design/feedback", () => ({ EmptyState: "EmptyState" }));

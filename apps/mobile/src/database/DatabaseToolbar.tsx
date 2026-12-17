@@ -2,6 +2,7 @@ import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { NativeSegmented, type NativeMenuItem } from "../../modules/popover";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
+import { usePageInsetStyle } from "../shell/GutterFrame";
 import { PageAction, PageMenu } from "../design/PageAction";
 import { colors, hitTarget, space, typeScale } from "../design/tokens";
 import type { ViewInfo } from "./model";
@@ -20,6 +21,7 @@ type Props = {
 
 export function DatabaseToolbar({ info, scale, selectView, addView, rowChoices, disabledReason, insert, moreMenu, showPanel }: Props) {
   const { scheme, t } = useAccountPresentation();
+  const inset = usePageInsetStyle();
   const [available, setAvailable] = useState(0);
   const [measured, setMeasured] = useState<{ items: string; scale: number; width: number }>();
   const views = info.views.map((view) => ({ id: view.id, title: view.name || t(`view.${view.type}`) }));
@@ -37,7 +39,7 @@ export function DatabaseToolbar({ info, scale, selectView, addView, rowChoices, 
   const create = { scheme, title: t("table.newRow"), label: t("table.newRow"), symbol: "plus" };
 
   return (
-    <View style={[styles.controls, { borderColor: colors.separator[scheme] }]}>
+    <View style={[styles.controls, inset, { borderColor: colors.separator[scheme] }]}>
       {!!views.length && (
         <View style={styles.views} onLayout={({ nativeEvent }) => setAvailable(nativeEvent.layout.width)}>
           {segmented ? (

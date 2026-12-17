@@ -7,3 +7,7 @@ Each sidebar visibility tap stores the item locally alongside the command. A con
 The server's preference command supports `sidebarHidden` only for shortcut visibility. Migration 1002 adds `account_preferences.shortcut_order` to the account replica. The order works offline and across windows on this iPad. It stays local when visibility syncs and resets when the replica is erased. Each move runs against the latest saved order in a write transaction. Hidden and unavailable shortcuts retain their slots. The Timer tile maps to the existing `plugin:timer` flag. The footer ignores legacy `newSpace` flags while visibility edits carry them forward for other clients.
 
 R02 can replace command storage and reconciliation through `PreferenceQueue` (`refresh`, `readyBatch`, `acknowledge`, `park`, and `retryParked`). `SqlitePreferences` also provides `enqueue`, `pending`, `retryField`, `setSidebar`, `moveShortcut`, `setTheme`, `setReader`, `snapshot`, and `subscribe` for the settings screen. Theme and reader preferences remain local.
+
+## The My account screen
+
+`AccountScreen` shows `accountSections.ts`'s sections as a list beside the chosen section (a navigation stack in a compact window). Each section is a pane in `sections/`, mounted in `sections/index.tsx`. `SettingsModel.tsx` holds what a signed-in account's panes share: the synced preferences, `save`, the guest or member role and the profile of the current authorization. The layout is specified in `docs/design/shell.md` § My account.

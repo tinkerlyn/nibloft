@@ -1,4 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { usePageInsetStyle } from "../shell/GutterFrame";
 import { useIsFocused } from "@react-navigation/native";
 import { AccessibilityInfo, AppState, FlatList, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { MenuButton, SearchField, type MenuItem } from "../../modules/controls";
@@ -41,17 +42,20 @@ export function taskLocator({ pageId, value }: TaskRow): SearchLocator | undefin
 export function TasksView(props: Props) {
   const focused = useIsFocused();
   const { t } = useAccountPresentation();
+  const inset = usePageInsetStyle();
   if (!focused) return null;
   if (props.available) return <TaskList {...props} />;
   return (
-    <View style={[props.contentStyle, styles.header]}>
+    <View style={[props.contentStyle, inset, styles.header]}>
       <SettingsText kind="title">{t("tasks.title")}</SettingsText>
       <SettingsText kind="detail">{t(props.needsSignIn ? "mobileTasks.signIn" : "mobileTasks.accessPaused")}</SettingsText>
     </View>
   );
 }
 
-function TaskList({ engine, available, supported, offline, open, spaces, contentStyle }: Props) {
+function TaskList({ engine, available, supported, offline, open, spaces, contentStyle: base }: Props) {
+  const inset = usePageInsetStyle();
+  const contentStyle = [base, inset];
   const { t, scheme, locale, dateOrder } = useAccountPresentation();
   const sync = useSyncExternalStore(engine?.subscribeStatus ?? subscribeEmpty, engine?.getSnapshot ?? noSyncState);
   const syncUnavailable = sync?.phase === "retry" || sync?.phase === "paused";

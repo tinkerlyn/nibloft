@@ -638,8 +638,15 @@ export const layout = {
   inspector: { width: 320, minWidth: 300, maxWidth: 400, accessibilityWidth: 400 },
   /** iPad: below this available width, the sidebar or inspector overlays the page instead of docking. */
   contentMin: 600,
-  /** iPad pages fill their own safe-area pane, including in Open Beside. Only individual controls and text have insets. */
+  /** iPad pages fill their own safe-area pane, including in Open Beside. The page frame (`GutterFrame`) supplies the gutter below; content styles carry no horizontal inset of their own. */
   page: { width: "100%", minWidth: 0 },
+  /**
+   * The gutter between a page's content and the edge of its pane: the sidebar, the inspector, the screen edge or the
+   * other pane of Open Beside. It applies to every page kind, also to a full-width one, by the width of the pane
+   * (`pageGutter`). Web: apps/web/src/pages/PagePage.tsx `px-5 sm:px-12` (20, 48) for a page, also a full-width one;
+   * a narrow pane in between takes 32.
+   */
+  pageGutter: { compact: 20, medium: 32, regular: 48 },
   /** Cover height. Web: apps/web/src/components/PageCover.tsx BANNER `h-36 sm:h-52` (144/208). */
   cover: { height: 208, heightCompact: 144 },
   /** Open beside. Web: apps/web/src/lib/panes.ts `MIN_PANE_WIDTH 320`; apps/web/src/components/SplitView.tsx ratio default 0.5. */
@@ -688,6 +695,11 @@ export const layout = {
   thumbnails: { railWidth: 96, thumbWidth: 72, scrubberHeight: 64 },
   /** Sheets and popovers. */
   sheet: { formWidth: 640, formHeight: 560 },
+  /**
+   * My account and the other two-column settings screens. The list takes a third of the window, between `minNavWidth`
+   * and `navWidth` (see `settingsNavWidth`); the detail keeps the readable form width of the web's `max-w-2xl` (672).
+   */
+  settings: { navWidth: 320, minNavWidth: 260, navFraction: 0.34, detailMaxWidth: 640 },
   popover: { pageCardWidth: 360, menuMinWidth: 220, maxHeightFraction: 0.7 },
   /** Banners at the top of a page (trashed, locked, offline, newer version). */
   banner: { minHeight: 44 },
@@ -695,6 +707,18 @@ export const layout = {
   emptyState: { maxWidth: 420 },
   toast: { bottomInset: 16, maxWidth: 480 },
 } as const;
+
+/** The gutter of a page in a pane this wide (see `layout.pageGutter`). */
+export function pageGutter(paneWidth: number): number {
+  const { compact, medium, regular } = layout.pageGutter;
+  return paneWidth >= breakpoints.medium ? regular : paneWidth >= breakpoints.narrowest ? medium : compact;
+}
+
+/** Width of the list column of a two-column settings screen in a window of this width. */
+export function settingsNavWidth(windowWidth: number): number {
+  const { navWidth, minNavWidth, navFraction } = layout.settings;
+  return Math.min(navWidth, Math.max(minNavWidth, Math.round(windowWidth * navFraction)));
+}
 
 /** Hit targets. Apple HIG: 44 × 44 pt, 28 × 28 pt absolute minimum with the pointer only. */
 export const hitTarget = { min: 44, pointerOnlyMin: 28 } as const;

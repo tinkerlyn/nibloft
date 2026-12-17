@@ -118,6 +118,6 @@ export function CoverPreview({ engine, pageId, online, scheme, t }: Props) {
 }
 
 const styles = StyleSheet.create({
-  banner: { minHeight: 116, overflow: "hidden", borderRadius: radius.card, justifyContent: "flex-end", alignItems: "flex-end" },
+  banner: { minHeight: 116, overflow: "hidden", justifyContent: "flex-end", alignItems: "flex-end" },
   credit: { margin: space[2], padding: space[1], borderRadius: radius.chip },
 });

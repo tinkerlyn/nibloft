@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { TimerProvider } from "../plugins/timer/core/TimerProvider";
 import { RecoveryPresenter } from "../account/recovery/RecoveryPresenter";
+import { resolveAlias } from "./aliases";
 import { ThemedStatusBar } from "./ThemedStatusBar";
 import { AccountProvider, useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
 import { AccountScreen } from "../account/preferences/AccountScreen";
@@ -9,9 +10,8 @@ import {
   createStaticNavigation,
   DarkTheme,
   DefaultTheme,
+  getStateFromPath,
   NavigationIndependentTree,
-  useLinkTo,
-  useNavigation,
   useNavigationContainerRef,
   type StaticParamList,
 } from "@react-navigation/native";
@@ -24,7 +24,6 @@ import { ConnectionDebugScreen } from "../connection/debug/ConnectionDebugScreen
 import { DocumentProjectionPrototypeScreen, useDocumentProjectionPrototype } from "../document/DocumentProjectionPrototypeScreen";
 import { DocumentInputPrototypeScreen, useDocumentInputPrototype } from "../document/input/DocumentInputPrototypeScreen";
 import { HomeScreen } from "../home/HomeScreen";
-import { OfflineSettings } from "../downloads/OfflineSettings";
 import { InkPrototypeCheckScreen, InkPrototypeScreen } from "../ink/InkPrototypeScreen";
 import { SmokeScreen } from "../smoke/SmokeScreen";
 import { OwnerSampleScreen } from "../trial/sample/OwnerSampleScreen";
@@ -35,12 +34,6 @@ import { acceptsNotificationLink, queueNotificationTarget, setNotificationNotice
 import { startNotifications, subscribeNotificationTaps } from "../notifications/runtime";
 import { BrowserAuthCheckScreen } from "../auth/BrowserAuthCheckScreen";
 import "../scenes/accounts";
-
-function OfflineRoute() {
-  const navigation = useNavigation();
-  const linkTo = useLinkTo();
-  return <OfflineSettings goBack={() => (navigation.canGoBack() ? navigation.goBack() : linkTo("/"))} />;
-}
 
 const RootStack = createNativeStackNavigator({
   initialRouteName: nibloftAbout.fixtureRequested() ? "About" : "Home",
@@ -53,15 +46,20 @@ const RootStack = createNativeStackNavigator({
     DocumentInputPrototype: { screen: DocumentInputPrototypeScreen, if: useDocumentInputPrototype, linking: "debug/document-input" },
     DocumentProjectionPrototype: { screen: DocumentProjectionPrototypeScreen, if: useDocumentProjectionPrototype, linking: "debug/document-projection" },
     About: { screen: AboutScreen, linking: "about" },
-    Account: { screen: AccountScreen, linking: "account" },
+    Account: { screen: AccountScreen, linking: "account/:section?" },
     Notifications: { screen: NotificationInbox, linking: "notifications" },
-    Offline: { screen: OfflineRoute, linking: "offline" },
     ...(__DEV__ ? { ConnectionDebug: { screen: ConnectionDebugScreen, linking: "debug/connection" } } : {}),
     SignIn: { screen: SignInRoute, linking: "sign-in" },
   },
 });
 
 const Navigation = createStaticNavigation(RootStack);
+
+/** `useLinkTo` and incoming URLs both read the path through this, so an alias behaves like the path it names. */
+const withAliases = <Linking extends object>(linking: Linking) => ({
+  ...linking,
+  getStateFromPath: (path: string, options: Parameters<typeof getStateFromPath>[1]) => getStateFromPath(resolveAlias(path), options),
+});
 
 function AccountNavigation({ fixtureScheme }: { fixtureScheme?: string }) {
   const { scheme } = useAccountPresentation();
@@ -90,7 +88,7 @@ function AccountNavigation({ fixtureScheme }: { fixtureScheme?: string }) {
     <Navigation
       ref={navigation}
       onReady={() => setReady(true)}
-      linking={fixtureScheme ? { ...authLinking, prefixes: [fixtureScheme] } : authLinking}
+      linking={withAliases(fixtureScheme ? { ...authLinking, prefixes: [fixtureScheme] } : authLinking)}
       theme={{
         ...base,
         colors: {

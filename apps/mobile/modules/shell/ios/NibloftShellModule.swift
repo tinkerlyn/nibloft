@@ -128,6 +128,7 @@ public final class NibloftShellModule: Module {
 
     View(TaskKeysView.self) {
       Events("onTaskKey")
+      Prop("arrowsOnly") { (view: TaskKeysView, value: Bool) in view.arrowsOnly = value }
       AsyncFunction("focus") { (view: TaskKeysView) in
         if view.window != nil { _ = view.becomeFirstResponder() }
       }.runOnQueue(.main)

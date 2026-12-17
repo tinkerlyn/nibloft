@@ -29,7 +29,8 @@ export function budgetOptions(current: number | null): (number | null)[] {
 }
 export type OfflineSettingsController = Pick<DownloadQueue, "subscribe" | "getSnapshot" | "pin" | "removeDownloads" | "settings" | "retry"> &
   Partial<Pick<DownloadQueue, "settingsSource">>;
-type Props = { goBack: () => void; controller?: OfflineSettingsController };
+/** `embedded` mounts the list in My account's detail pane: no navigation bar and no safe area of its own. */
+type Props = { goBack: () => void; controller?: OfflineSettingsController; embedded?: boolean };
 
 export function OfflineSettings(props: Props) {
   const accountQueue = useDownloadQueue();
@@ -39,7 +40,7 @@ export function OfflineSettings(props: Props) {
 
 function AccountSettings(props: Props) {
   const { account } = useAccountPreferences();
-  return account ? <SignedIn key={accountKey(account.identity)} {...props} identity={account.identity} /> : <Settings goBack={props.goBack} />;
+  return account ? <SignedIn key={accountKey(account.identity)} {...props} identity={account.identity} /> : <Settings goBack={props.goBack} embedded={props.embedded} />;
 }
 
 function SignedIn({ identity, ...props }: Props & { identity: AccountIdentity }) {
@@ -53,11 +54,12 @@ function SignedIn({ identity, ...props }: Props & { identity: AccountIdentity })
 const noSource = { subscribe: () => () => {}, getSnapshot: () => "locked" as const };
 const emptyHierarchy: ReturnType<typeof downloadHierarchy> = { roots: [], nodes: new Map() };
 
-function Settings({ goBack, controller: queue, guest, profileCurrent }: Props & { guest?: boolean; profileCurrent?: () => boolean }) {
+function Settings({ goBack, controller: queue, guest, profileCurrent, embedded }: Props & { guest?: boolean; profileCurrent?: () => boolean }) {
   const view = useDownloadView(queue);
   const { t, scheme, locale, dateOrder } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const [width, setWidth] = useState(0);
+  const Frame = embedded ? View : SafeAreaView;
   const pane = Math.min(width, layout.sheet.formWidth) - space[5] * 2;
   const compact = fontScale >= typeScale.accessibility || pane < layout.panes.minWidth;
   const reserved = hitTarget.min * 2 + space[5] + layout.sidebarRow.minTitleWidth * Math.max(1, fontScale);
@@ -177,8 +179,8 @@ function Settings({ goBack, controller: queue, guest, profileCurrent }: Props & 
   };
 
   return (
-    <SafeAreaView style={[styles.screen, { backgroundColor: colors.sidebarBackground[scheme] }]}>
-      <SettingsHeader title={t("mobileDownloads.title")} goBack={goBack} />
+    <Frame style={[styles.screen, { backgroundColor: colors.sidebarBackground[scheme] }]}>
+      {!embedded && <SettingsHeader title={t("mobileDownloads.title")} goBack={goBack} />}
       <FlatList
         contentContainerStyle={styles.content}
         keyboardShouldPersistTaps="handled"
@@ -275,7 +277,7 @@ function Settings({ goBack, controller: queue, guest, profileCurrent }: Props & 
           </View>
         }
       />
-    </SafeAreaView>
+    </Frame>
   );
 }
 

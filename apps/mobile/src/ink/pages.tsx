@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { PageAction } from "../design/PageAction";
+import { usePageInset } from "../shell/GutterFrame";
 import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import { uuid } from "expo";
 import { accountKey, type AccountIdentity } from "../connection/types";
@@ -26,6 +27,12 @@ import { PDFInkView, SurfaceInkView, type StudyTool } from "./views";
 
 type PageProps = { identity: AccountIdentity; pageId: string; scheme: Scheme; t: Translate; focused?: boolean };
 type InkEngine = SurfaceInkSync | FileInkSync;
+
+/** The canvas fills the pane, but its controls keep to the page's gutter like the rest of the page's chrome. */
+function useOverlayInset() {
+  const inset = usePageInset();
+  return inset ? { left: inset, right: inset } : undefined;
+}
 
 /** The strings of the tool picker's accessory and of undo, from the shared catalogue. `settles`: updates acknowledge commits. */
 function paletteConfig(kind: "notebook" | "whiteboard" | "file", t: Translate, editable: boolean) {
@@ -284,6 +291,7 @@ export function SurfaceInkPage({ board, ...props }: PageProps & { board: boolean
 }
 
 function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageProps & { engine: SurfaceInkSync; reader: PageReader; board: boolean }) {
+  const overlayInset = useOverlayInset();
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
   const state = useSyncLoop(engine, board ? "whiteboard" : "notebook", reader);
   const scopes = useMemo(() => snapshot.scopes.filter((scope) => scope.kind === (board ? "board" : "sheet")), [snapshot.scopes, board]);
@@ -321,7 +329,7 @@ function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageP
         onJournalled={state.syncNow}
         onError={setNotice}
       />
-      <View style={styles.overlay} pointerEvents="box-none">
+      <View style={[styles.overlay, overlayInset]} pointerEvents="box-none">
         <InkAction state={state} scheme={scheme} t={t} missing={incomplete} />
         <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
         {(incomplete || !snapshot.editable) && (
@@ -438,6 +446,7 @@ export function FileInkPage(props: PageProps) {
 }
 
 function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { engine: FileInkSync }) {
+  const overlayInset = useOverlayInset();
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
   const state = useSyncLoop(engine, "file", usePageReader(pageId));
   const { reader } = state;
@@ -481,7 +490,7 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
         onJournalled={state.syncNow}
         onError={setNotice}
       />
-      <View style={styles.overlay} pointerEvents="box-none">
+      <View style={[styles.overlay, overlayInset]} pointerEvents="box-none">
         <InkAction state={state} scheme={scheme} t={t} />
         <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
         {notice && (

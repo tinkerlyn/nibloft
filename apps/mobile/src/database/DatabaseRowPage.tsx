@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { usePageInset } from "../shell/GutterFrame";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { NativeMenuButton } from "../../modules/popover";
 import { cellHasValue, PROPERTIES_VIEWS, type CellValue, type DatabaseProperty } from "../reuse/database";
@@ -47,6 +48,9 @@ type Props = {
 
 export function DatabaseRowPage(props: Props) {
   const { identity, databaseId, rowId, online, weekStartsOn, canEdit, scoped, openFull, send } = props;
+  const inset = usePageInset();
+  // In a page frame the frame's gutter replaces the properties' own inset, and the scrolling content applies it.
+  const framed = inset ? { paddingHorizontal: inset } : undefined;
   const { locale, dateOrder, t, scheme } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const stackFields = !!openFull && fontScale >= typeScale.accessibility;
@@ -79,7 +83,7 @@ export function DatabaseRowPage(props: Props) {
   if ((!row || !model) && !props.openFull && props.pendingFileTitle !== undefined) {
     return (
       <View style={styles.flex}>
-        <View style={styles.inset}>
+        <View style={[styles.inset, framed]}>
           <Text accessibilityRole="header" style={[styles.pageTitle, foreground]}>{props.pendingFileTitle}</Text>
           <Text style={secondary}>{t("mobileDatabase.pendingFileProperties")}</Text>
           <ProjectionAction model={model} selection={single} online={online} silent />
@@ -101,9 +105,9 @@ export function DatabaseRowPage(props: Props) {
           : window
             ? t("mobileSidebar.accessLost")
             : undefined;
-    if (!openFull && refused) return <Text style={[styles.inset, secondary]}>{message}</Text>;
+    if (!openFull && refused) return <Text style={[styles.inset, framed, secondary]}>{message}</Text>;
     return (
-      <ScrollView style={styles.flex} contentContainerStyle={openFull ? styles.preview : styles.inset}>
+      <ScrollView style={styles.flex} contentContainerStyle={openFull ? styles.preview : { ...styles.inset, ...framed }}>
         {message && (openFull ? <InspectorMessage message={message} /> : <Text style={secondary}>{message}</Text>)}
         {!refused && narrow}
       </ScrollView>
@@ -119,7 +123,7 @@ export function DatabaseRowPage(props: Props) {
   // native canvas own its gestures and scroll only the properties above it.
   const surface =
     !props.openFull && (pageType === "file" || pageType === "notebook" || pageType === "whiteboard") ? props.renderSurface(rowId, pageType) : null;
-  const propertyInset = !openFull && styles.propertyInset;
+  const propertyInset = !openFull && !framed && styles.propertyInset;
   const title = schema.properties.find((prop) => prop.type === "title");
   const properties = schema.properties.filter((prop) => prop.type !== "title");
   // Keep the editor mounted while its value clears or a different pane changes the default.
@@ -198,7 +202,7 @@ export function DatabaseRowPage(props: Props) {
   const content = (
     <ScrollView
       style={surface ? styles.surfaceProperties : styles.flex}
-      contentContainerStyle={openFull ? styles.preview : styles.content}
+      contentContainerStyle={openFull ? styles.preview : { ...styles.content, ...framed }}
       keyboardShouldPersistTaps="handled"
     >
       {title && !cellWriteReason(window.info, canEdit, title, row.row.title, row.marks[title.id]) ? (
@@ -303,7 +307,7 @@ const styles = StyleSheet.create({
   surfaceProperties: { flexGrow: 0, maxHeight: "40%" },
   preview: { paddingBottom: space[3], gap: space[1] },
   content: { ...layout.page, paddingVertical: space[3], gap: space[1] },
-  inset: { padding: space[3], gap: space[1] },
+  inset: { paddingVertical: space[3], paddingHorizontal: space[3], gap: space[1] },
   pageTitle: { fontSize: typography.stateTitle.size, fontWeight: "600" },
   openButton: { minHeight: hitTarget.min, justifyContent: "center" },
   propertyInset: { paddingHorizontal: space[3] },

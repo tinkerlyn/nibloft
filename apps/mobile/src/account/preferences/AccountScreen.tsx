@@ -1,68 +1,139 @@
-import { CaptureSettings } from "../../capture/CaptureDestination";
-import { LOCALES, LOCALE_NAMES, type MessageKey } from "../../reuse/i18n";
-import { useIsFocused, useLinkTo, useNavigation } from "@react-navigation/native";
-import { DATE_ORDERS, EMAIL_KINDS } from "../../reuse/account";
-import Constants from "expo-constants";
-import { Fragment, useCallback, useEffect, useState } from "react";
-import { AccessibilityInfo, KeyboardAvoidingView, Linking, ScrollView, StyleSheet, View } from "react-native";
+import { useLinkTo, useNavigation, useRoute } from "@react-navigation/native";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { KeyboardAvoidingView, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { nibloftAbout } from "../../../modules/nibloft-about";
-import { accountKey, connection, ConnectionError, type AccountIdentity } from "../../connection";
-import { record } from "../../connection/errors";
-import { NotificationSettings } from "../../notifications/NotificationSettings";
-import { OfflineSettings } from "../../downloads/OfflineSettings";
-import { colors, layout, space } from "../../design/tokens";
-import { AccountImport } from "../../import/AccountImport";
-import { AccountSecurity } from "../../security/AccountSecurity";
-import { supportsSecurity } from "../../security/api";
+import { accountKey } from "../../connection";
+import { SettingsNav } from "../../design/SettingsNav";
 import { SettingsRow, SettingsSection } from "../../design/SettingsList";
-import { AccountDeletionRow } from "../deletion/AccountDeletionRow";
-import { ProfileSection } from "../profile/ProfileSection";
-import type { Profile } from "../profile/api";
-import { useAccountProfile } from "../profile/current";
+import { colors, layout, layoutClass, settingsNavWidth, space, typeScale } from "../../design/tokens";
 import { useAccountPreferences, useAccountPresentation } from "./AccountProvider";
-import { themes, type Field, type Notice } from "./model";
-import { useSidebarBranding } from "./sidebarBranding";
 import { SettingsHeader } from "./SettingsHeader";
-import { SidebarShortcuts } from "./SidebarShortcuts";
-import { SidebarSwitch } from "./SidebarSwitch";
-import { ReaderPreferences } from "./ReaderPreferences";
-import { Choices, SettingsButton, SettingsGroup, SettingsSwitch, SettingsText, styles as controlStyles } from "./SettingsUI";
-import { accountJson } from "./sync";
+import { SettingsPending, SettingsStatus, SignedInSettings, useOptionalSettings } from "./SettingsModel";
+import { Choices, SettingsGroup, SettingsText } from "./SettingsUI";
+import { moveSelection, parseSection, shownSection, visibleSections, type AccountSectionId } from "./accountSections";
+import { panes } from "./sections/index";
+import { useSectionAccess } from "./useSectionAccess";
 
-const themeLabels = { system: "account.themeSystem", light: "account.themeLight", dark: "account.themeDark" } as const;
-const orderLabels = { dmy: "account.dateOrderDmy", mdy: "account.dateOrderMdy" } as const;
-const sidebarLabels = { favorites: "favorites.title", shared: "sidebar.shared", trash: "trash.title" } as const;
-const noticeLabels: Record<Notice, MessageKey> = {
-  conflict: "mobileAccount.conflict",
-  refused: "mobileAccount.refused",
-  clock: "mobileAccount.clock",
-  parked: "mobileAccount.parked",
-};
-const fieldLabels: Record<Field, MessageKey> = {
-  locale: "account.language",
-  dateOrder: "account.dateOrder",
-  sidebarHidden: "account.sidebar",
-  "email.mentions": "account.email_mentions",
-  "email.reminders": "account.email_reminders",
-  "email.replies": "account.email_replies",
-};
+/**
+ * My account, laid out like the web's account page: a list of sections on the leading side and the chosen section
+ * beside it. In a compact window the list comes first and a section replaces it, with a back button. `section` opens a
+ * given section (the `/account/<section>` link sets it as well).
+ */
+export function AccountScreen({ section }: { section?: AccountSectionId } = {}) {
+  const navigation = useNavigation();
+  const route = useRoute();
+  const { account } = useAccountPreferences();
+  const [deviceSignedOut, setDeviceSignedOut] = useState(false);
+  const requested = section ?? parseSection((route.params as { section?: string } | undefined)?.section);
+  // What the person chose; undefined until they choose, so that a wide window shows the first section and a compact one the list.
+  const [selected, setSelected] = useState<AccountSectionId | undefined>(requested);
+  useEffect(() => {
+    // A link to another section while this screen is open.
+    if (requested) setSelected(requested);
+  }, [requested]);
+  const choose = useCallback(
+    (id: AccountSectionId | undefined) => {
+      setSelected(id);
+      navigation.setParams({ section: id } as never);
+    },
+    [navigation],
+  );
+  const signedOut = useCallback(() => setDeviceSignedOut(true), []);
 
-export function AccountScreen() {
+  const layoutFor = <AccountLayout selected={selected} choose={choose} deviceSignedOut={deviceSignedOut} />;
+  return account ? (
+    <SignedInSettings key={accountKey(account.identity)} identity={account.identity} online={account.state === "online"} onSignedOut={signedOut}>
+      {layoutFor}
+    </SignedInSettings>
+  ) : (
+    layoutFor
+  );
+}
+
+function AccountLayout({
+  selected,
+  choose,
+  deviceSignedOut,
+}: {
+  selected: AccountSectionId | undefined;
+  choose: (id: AccountSectionId | undefined) => void;
+  deviceSignedOut: boolean;
+}) {
   const navigation = useNavigation();
   const go = useLinkTo();
   const { t, scheme } = useAccountPresentation();
-  const { ready, startupError, accounts, account, select } = useAccountPreferences();
-  const [deviceSignedOut, setDeviceSignedOut] = useState(false);
-  const [offline, setOffline] = useState(false);
+  const { width, fontScale } = useWindowDimensions();
+  const sections = visibleSections(useSectionAccess());
+  // At the accessibility text sizes the list would need most of the window: show it as a stack, like a compact window.
+  const compact = layoutClass(width) === "compact" || fontScale >= typeScale.accessibility;
   const goBack = () => (navigation.canGoBack() ? navigation.goBack() : go("/"));
-  if (account && offline) return <OfflineSettings goBack={() => setOffline(false)} />;
+  // A chosen section that went away (the account was signed out or demoted) shows the list again in a compact window.
+  const showing = shownSection(sections, selected, compact);
+  // A section stays mounted once opened (hidden, not removed), so what was typed in it and a save in progress survive a
+  // switch to another section. They end with the account, the authorization or this screen.
+  const [opened, setOpened] = useState<readonly AccountSectionId[]>([]);
+  if (showing && !opened.includes(showing)) setOpened([...opened, showing]);
+  const titles = (id: AccountSectionId) => t(sections.find((section) => section.id === id)?.label ?? "account.title");
+  const details = opened
+    .filter((id) => sections.some((section) => section.id === id))
+    .map((id) => (
+      <View key={id} style={id === showing ? styles.detail : styles.hidden}>
+        <Detail id={id} title={compact ? undefined : titles(id)} />
+      </View>
+    ));
+  const list = (
+    <SettingsNav
+      scheme={scheme}
+      label={t("account.nav.label")}
+      items={sections.map(({ id, label, symbol }) => ({ id, label: t(label), symbol }))}
+      selected={showing}
+      grouped={compact}
+      onSelect={(id) => choose(parseSection(id))}
+      onKey={(key) => {
+        const next = moveSelection(sections, showing, key);
+        if (next) choose(next);
+      }}
+    />
+  );
 
+  if (compact) {
+    const label = sections.find(({ id }) => id === showing)?.label;
+    return (
+      <Screen scheme={scheme}>
+        <SettingsHeader title={t(label ?? "account.title")} goBack={showing ? () => choose(undefined) : goBack} />
+        <View style={showing ? styles.hidden : styles.detail}>
+          <ListPane list={list} deviceSignedOut={deviceSignedOut} compact />
+        </View>
+        {details}
+      </Screen>
+    );
+  }
   return (
-    <SafeAreaView style={[styles.screen, { backgroundColor: colors.sidebarBackground[scheme] }]}>
+    <Screen scheme={scheme}>
       <SettingsHeader title={t("account.title")} goBack={goBack} />
-      <KeyboardAvoidingView style={styles.screen} behavior="padding">
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <View style={styles.split}>
+        <View style={[styles.nav, { width: settingsNavWidth(width), borderRightColor: colors.separator[scheme] }]}>
+          <ListPane list={list} deviceSignedOut={deviceSignedOut} />
+        </View>
+        <View style={styles.detail}>{details}</View>
+      </View>
+    </Screen>
+  );
+}
+
+function Screen({ scheme, children }: { scheme: "light" | "dark"; children: ReactNode }) {
+  return <SafeAreaView style={[styles.screen, { backgroundColor: colors.sidebarBackground[scheme] }]}>{children}</SafeAreaView>;
+}
+
+/** The leading column: which account, the sign-in entry when signed out, and the sections. */
+function ListPane({ list, deviceSignedOut, compact }: { list: ReactNode; deviceSignedOut: boolean; compact?: boolean }) {
+  const go = useLinkTo();
+  const { t, scheme } = useAccountPresentation();
+  const { ready, startupError, accounts, account, select } = useAccountPreferences();
+  return (
+    <ScrollView keyboardShouldPersistTaps="handled">
+      <View style={compact ? styles.listBox : undefined}>
+        <View style={styles.accounts}>
           {startupError ? (
             <SettingsText kind="detail">{t("mobileAuth.connectionUnavailable")}</SettingsText>
           ) : (
@@ -85,241 +156,65 @@ export function AccountScreen() {
               />
             </SettingsGroup>
           )}
-          {account ? (
-            <>
-              <SettingsSection scheme={scheme}>
-                <SettingsRow scheme={scheme} symbol="arrow.down.circle" label={t("mobileDownloads.title")} onPress={() => setOffline(true)} />
-              </SettingsSection>
-              <SignedInSettings
-                key={accountKey(account.identity)}
-                identity={account.identity}
-                online={account.state === "online"}
-                onSignedOut={() => setDeviceSignedOut(true)}
-              />
-            </>
-          ) : (
-            (ready || startupError) && (
-              <>
-                <SettingsSection scheme={scheme} footer={deviceSignedOut ? t("mobileSecurity.signedOut") : undefined}>
-                  <SettingsRow scheme={scheme} tinted chevron={false} label={t("mobileAuth.signIn")} onPress={() => go("/sign-in")} />
-                </SettingsSection>
-              </>
-            )
+          {!account && (ready || startupError) && (
+            <SettingsSection scheme={scheme} footer={deviceSignedOut ? t("mobileSecurity.signedOut") : undefined}>
+              <SettingsRow scheme={scheme} tinted chevron={false} label={t("mobileAuth.signIn")} onPress={() => go("/sign-in")} />
+            </SettingsSection>
           )}
-          <Compatibility />
-          <AccountDeletionRow />
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+        </View>
+        <View style={compact ? styles.listContent : undefined}>{list}</View>
+      </View>
+    </ScrollView>
   );
 }
 
-function SignedInSettings({ identity, online, onSignedOut }: { identity: AccountIdentity; online: boolean; onSignedOut: () => void }) {
-  const { t } = useAccountPresentation();
-  const {
-    view: { preferences, store, error, updateNeeded },
-    session,
-    profile: discovered,
-  } = useAccountPreferences();
-  const [showBrand, setShowBrand] = useSidebarBranding(accountKey(identity));
-  const { values, notices, unknown, reset } = preferences;
-  const focused = useIsFocused();
-  const { profile: current, authorization, requiresProfile } = useAccountProfile(identity, connection);
-  // Security still requires the settings screen's own profile for this authorization.
-  const [confirmed, setConfirmed] = useState<{ profile: Profile; authorization: number }>();
-  const setProfile = useCallback((profile: Profile) => setConfirmed({ profile, authorization }), [authorization]);
-  const profile = confirmed?.authorization === authorization ? confirmed.profile : undefined;
-  const [emailEnabled, setEmailEnabled] = useState<boolean>();
-  const [saveError, setSaveError] = useState(false);
-  const [linkError, setLinkError] = useState(false);
+/** The sections that save synced preferences show the sync status above their settings. */
+const syncedSections: ReadonlySet<AccountSectionId> = new Set(["language", "appearance", "reading", "emails"]);
 
-  useEffect(() => {
-    if (!online) return;
-    const controller = new AbortController();
-    const { request } = connection.forAccount(identity);
-    void accountJson(request, "/api/account/email", { signal: controller.signal }).then(
-      (data) => {
-        const { enabled } = record(data);
-        if (!controller.signal.aborted && typeof enabled === "boolean") setEmailEnabled(enabled);
-      },
-      () => {},
-    );
-    return () => controller.abort();
-  }, [identity, online]);
-
-  const announcement = Object.entries(notices)
-    .map(([field, notice]) => t(noticeLabels[notice], { setting: t(fieldLabels[field as Field]) }))
-    .join(" ");
-  useEffect(() => {
-    if (announcement) AccessibilityInfo.announceForAccessibility(announcement);
-  }, [announcement]);
-
-  const save = (work: Promise<unknown> | undefined) => {
-    setSaveError(false);
-    void work?.catch(() => setSaveError(true));
-  };
-  const role = current?.role ?? profile?.role;
-  const guest = !!requiresProfile || (role ? role === "guest" : (preferences.catalogGuest ?? true));
-  const catalog = discovered?.profile.descriptor.operations.catalog;
-  const sidebar = ["favorites", "shared", ...(!guest && catalog?.trash && catalog.sidebarExtras ? ["trash" as const] : [])] as const;
-  const canEdit = preferences.ready && !!session;
-  const fieldStatus = (field: Field) => {
-    const notice = notices[field];
-    if (!notice && !unknown.includes(field)) return null;
-    return (
-      <View style={styles.status}>
-        {notice && <SettingsText kind="detail">{t(noticeLabels[notice], { setting: t(fieldLabels[field]) })}</SettingsText>}
-        {unknown.includes(field) && <SettingsText kind="detail">{t("mobileAccount.unknownValue")}</SettingsText>}
-        {notice === "parked" && (
-          <View style={controlStyles.actions}>
-            <SettingsButton label={t("mobileAccount.retryField", { setting: t(fieldLabels[field]) })} onPress={() => save(session?.retryField(field))} />
-          </View>
-        )}
-      </View>
-    );
-  };
-  const offline = error instanceof ConnectionError && ["offline", "timeout", "tls"].includes(error.code);
-
-  return (
+/** A section's pane in the detail column, under the section's title in a wide window. */
+function Detail({ id, title }: { id: AccountSectionId; title?: string }) {
+  const { scheme } = useAccountPresentation();
+  const { Pane, scrolls } = panes[id];
+  const signedIn = useOptionalSettings() !== undefined;
+  const body = (
     <>
-      {reset && <SettingsText kind="detail">{t("mobileAccount.reset")}</SettingsText>}
-      {updateNeeded && <SettingsText kind="detail">{t("mobileAccount.updateNeeded")}</SettingsText>}
-      {(saveError || error !== undefined) && (
-        <View style={styles.status}>
-          <SettingsText kind="detail">
-            {t(
-              saveError
-                ? "mobileAccount.requestFailed"
-                : offline
-                  ? "mobileAuth.offline"
-                  : Object.values(notices).includes("clock")
-                    ? "mobileAccount.checkClock"
-                    : "mobileAccount.syncUnavailable",
-            )}
-          </SettingsText>
-          <View style={controlStyles.actions}>
-            <SettingsButton label={t("mobileAuth.tryAgain")} onPress={() => session?.retry()} />
-          </View>
-        </View>
-      )}
-      <ProfileSection key={authorization} identity={identity} online={online && focused} onProfile={setProfile} />
-      <NotificationSettings identity={identity} />
-      <SettingsGroup title={t("account.appearance")}>
-        <Choices
-          label={t("account.theme")}
-          segmented
-          choices={themes.map((value) => ({ value, label: t(themeLabels[value]) }))}
-          value={unknown.includes("theme") ? undefined : preferences.theme}
-          onChange={(value) => save(store?.setTheme(value))}
-          disabled={!store}
-        />
-        {unknown.includes("theme") && <SettingsText kind="detail">{t("mobileAccount.unknownValue")}</SettingsText>}
-        <SettingsSwitch label={t("account.sidebarBranding")} value={showBrand} onChange={setShowBrand} />
-      </SettingsGroup>
-      <SettingsGroup footer={t("account.dateOrderHelp")}>
-        <Choices
-          label={t("account.language")}
-          choices={LOCALES.map((value) => ({ value, label: LOCALE_NAMES[value] }))}
-          value={unknown.includes("locale") ? undefined : values.locale}
-          onChange={(value) => save(session?.edit({ field: "locale", value }))}
-          disabled={!canEdit}
-        />
-        {fieldStatus("locale")}
-        <Choices
-          label={t("account.dateOrder")}
-          choices={[{ value: null, label: t("account.dateOrderAuto") }, ...DATE_ORDERS.map((value) => ({ value, label: t(orderLabels[value]) }))]}
-          value={unknown.includes("dateOrder") ? undefined : values.dateOrder}
-          onChange={(value) => save(session?.edit({ field: "dateOrder", value }))}
-          disabled={!canEdit}
-        />
-        {fieldStatus("dateOrder")}
-      </SettingsGroup>
-      <SettingsGroup title={t("account.sidebar")} switchRow={SidebarSwitch}>
-        <SidebarShortcuts guest={guest} save={save} />
-        {fieldStatus("sidebarHidden")}
-        {sidebar.map((item) => (
-          <SidebarSwitch
-            key={item}
-            item={item}
-            label={t(sidebarLabels[item])}
-            value={!values.sidebarHidden.includes(item)}
-            session={canEdit ? session : undefined}
-            save={save}
-          />
-        ))}
-      </SettingsGroup>
-      {!guest && <CaptureSettings />}
-      {store && <ReaderPreferences input={preferences.reader} save={(input) => save(store.setReader(input))} />}
-      <SettingsGroup title={t("account.emails")}>
-        <SettingsText kind="detail">{t(emailEnabled === false ? "account.emailsOff" : "account.emailsHelp")}</SettingsText>
-        {EMAIL_KINDS.map((kind) => (
-          <Fragment key={kind}>
-            {emailEnabled !== false && (
-              <SettingsSwitch
-                label={t(`account.email_${kind}`)}
-                value={values[`email.${kind}`]}
-                disabled={!canEdit}
-                onChange={(value) => save(session?.edit({ field: `email.${kind}`, value }))}
-              />
-            )}
-            {fieldStatus(`email.${kind}`)}
-          </Fragment>
-        ))}
-      </SettingsGroup>
-      {/* Keep transient sync counts below the switches so a save cannot move them under the finger. */}
-      {preferences.pending > 0 && <SettingsText kind="detail">{t("mobileAccount.pending", { count: preferences.pending })}</SettingsText>}
-      <AccountImport />
-      {discovered && supportsSecurity(discovered.profile.descriptor.operations) ? (
-        <AccountSecurity
-          identity={identity}
-          profile={discovered.profile}
-          online={online}
-          member={!!profile && profile.role !== "guest" && !guest}
-          appUpdate={discovered.state === "upgrade_required"}
-          onSignedOut={onSignedOut}
-        />
-      ) : (
-        <SettingsGroup title={t("account.nav.security")}>
-          <SettingsText kind="detail">{t("mobileAccount.securityWeb")}</SettingsText>
-          <View style={controlStyles.actions}>
-            <SettingsButton
-              label={t("mobileAccount.openSecurity")}
-              onPress={() => {
-                setLinkError(false);
-                void Linking.openURL(`${identity.issuer}/account/security`).catch(() => setLinkError(true));
-              }}
-            />
-          </View>
-          {linkError && <SettingsText kind="detail">{t("credits.linkError")}</SettingsText>}
-        </SettingsGroup>
-      )}
+      {title !== undefined && <SettingsText kind="title">{title}</SettingsText>}
+      {signedIn && syncedSections.has(id) && <SettingsStatus />}
+      <Pane />
+      {signedIn && syncedSections.has(id) && <SettingsPending />}
     </>
   );
-}
-
-function Compatibility() {
-  const { t } = useAccountPresentation();
-  const {
-    profile,
-    view: { error },
-  } = useAccountPreferences();
-  const build = nibloftAbout.buildNumber();
-  const version = Constants.expoConfig?.version;
-  const descriptor = profile?.profile.descriptor;
-  const needsAppUpdate = profile?.state === "upgrade_required" || (error instanceof ConnectionError && error.code === "upgrade_required");
-  const needsServerUpdate = error instanceof ConnectionError && error.code === "update_server";
+  if (scrolls) {
+    return (
+      <View style={[styles.detailBody, { backgroundColor: colors.sidebarBackground[scheme] }]}>
+        {title !== undefined && (
+          <View style={styles.titleBox}>
+            <SettingsText kind="title">{title}</SettingsText>
+          </View>
+        )}
+        <Pane />
+      </View>
+    );
+  }
   return (
-    <SettingsGroup title={t("mobileAccount.compatibility")}>
-      {version && build && <SettingsText>{t("credits.appVersionBuild", { version, build })}</SettingsText>}
-      {descriptor && <SettingsText>{t("mobileAccount.serverVersion", { version: descriptor.version })}</SettingsText>}
-      {needsAppUpdate && <SettingsText>{t("mobileAuth.appUpdate")}</SettingsText>}
-      {needsServerUpdate && <SettingsText>{t("mobileAuth.serverTooOld")}</SettingsText>}
-    </SettingsGroup>
+    <KeyboardAvoidingView style={styles.detailBody} behavior="padding">
+      <ScrollView key={id} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        {body}
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
-  content: { alignSelf: "center", width: "100%", maxWidth: layout.sheet.formWidth, gap: space[6], padding: space[5], paddingBottom: space[16] },
-  status: { gap: space[2] },
+  split: { flex: 1, flexDirection: "row" },
+  nav: { borderRightWidth: StyleSheet.hairlineWidth },
+  detail: { flex: 1 },
+  hidden: { display: "none" },
+  detailBody: { flex: 1 },
+  accounts: { gap: space[4], paddingHorizontal: space[3], paddingTop: space[3] },
+  listBox: { alignSelf: "center", width: "100%", maxWidth: layout.settings.detailMaxWidth },
+  listContent: { padding: space[2] },
+  titleBox: { alignSelf: "center", width: "100%", maxWidth: layout.settings.detailMaxWidth, paddingHorizontal: space[5], paddingTop: space[5] },
+  content: { alignSelf: "center", width: "100%", maxWidth: layout.settings.detailMaxWidth, gap: space[6], padding: space[5], paddingBottom: space[16] },
 });

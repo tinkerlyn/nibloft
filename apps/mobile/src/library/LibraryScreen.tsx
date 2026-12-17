@@ -1,4 +1,5 @@
 import { librarySpaces, selectLibraryPages, type LibraryKind, type LibrarySort } from "../reuse/discovery";
+import { usePageInsetStyle } from "../shell/GutterFrame";
 import { intlLocale } from "../reuse/i18n";
 import { groupLibrarySpaces } from "./spaces";
 import { useDeferredValue, useMemo, useState } from "react";
@@ -12,6 +13,7 @@ import { discoveryEmptyMessage, readLibrary, useDiscovery } from "./useDiscovery
 const empty: DiscoveryPage[] = [];
 
 export function LibraryScreen({ source, open }: { source?: DiscoveryReplica; open(id: string): void }) {
+  const inset = usePageInsetStyle();
   const { dateOrder, locale, scheme, t } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
   const [width, setWidth] = useState(0);
@@ -52,7 +54,7 @@ export function LibraryScreen({ source, open }: { source?: DiscoveryReplica; ope
     <FlatList
       onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}
       style={{ flex: 1, backgroundColor: colors.background[scheme] }}
-      contentContainerStyle={discoveryStyles.page}
+      contentContainerStyle={[discoveryStyles.page, inset]}
       data={shown}
       keyExtractor={({ id }) => id}
       initialNumToRender={12}

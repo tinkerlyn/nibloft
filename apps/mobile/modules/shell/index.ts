@@ -87,6 +87,8 @@ export const NativeSearchField = requireNativeView<
 export const NativeTaskKeys = requireNativeView<
   ViewProps & {
     ref?: Ref<{ focus(): Promise<void> }>;
+    /** Handle only the arrow keys, leaving Space and Return to the focused view. */
+    arrowsOnly?: boolean;
     onTaskKey: (event: { nativeEvent: { key: "previous" | "next" | "toggle" | "open" } }) => void;
   }
 >("NibloftShell", "TaskKeysView");

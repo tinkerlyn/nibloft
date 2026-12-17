@@ -1,18 +1,14 @@
-vi.mock("../../capture/CaptureDestination", () => ({ CaptureSettings: "CaptureSettings" }));
 import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 import type { ShortcutEvent } from "../../../modules/shell";
 import { initialPreferences } from "./model";
-import { AccountScreen } from "./AccountScreen";
+import { AppearancePane } from "./sections/AppearancePane";
 
 const identity = { issuer: "https://notes.example.test", instanceId: "a".repeat(32), userId: "owner" };
-const account = { identity, state: "online" };
 const profile = {
   issuer: identity.issuer,
   instanceId: identity.instanceId,
-  descriptor: {
-    operations: { catalog: { trash: true, sidebarExtras: true }, accountAdmin: { security: true, preferences: true, deletion: true, administration: true } },
-  },
+  descriptor: { operations: { catalog: { trash: true, sidebarExtras: true } } },
 };
 const preferences = {
   ...initialPreferences,
@@ -22,59 +18,44 @@ const preferences = {
 };
 const moveShortcut = vi.fn().mockResolvedValue(undefined);
 const setSidebar = vi.fn().mockResolvedValue(undefined);
+// What the signed-in model gives the pane. A guest sees the guest shortcuts and no Trash switch.
+const model = vi.hoisted(() => ({ guest: false }));
 vi.mock("./sidebarBranding", () => ({ useSidebarBranding: () => [true, vi.fn()] }));
-vi.mock("./ReaderPreferences", () => ({ ReaderPreferences: "ReaderPreferences" }));
-vi.mock("./AccountProvider", () => ({
-  useAccountPreferences: () => ({
-    ready: true,
-    accounts: [account],
-    account,
-    profile: { profile },
+vi.mock("./SettingsModel", () => ({
+  FieldStatus: "FieldStatus",
+  useSignedInSettings: () => ({
+    identity,
+    preferences,
+    store: { moveShortcut },
     session: { setSidebar },
-    view: { preferences, store: { moveShortcut } },
+    discovered: { profile },
+    canEdit: true,
+    guest: model.guest,
+    save: (work: Promise<unknown> | undefined) => void work?.catch(() => undefined),
   }),
+}));
+vi.mock("./AccountProvider", () => ({
+  useAccountPreferences: () => ({ account: { identity }, session: { setSidebar }, view: { preferences, store: { moveShortcut } } }),
   useAccountPresentation: () => ({ t: (key: string) => key, scheme: "light" }),
 }));
-vi.mock("../../connection", async () => ({
-  ...(await import("../../connection/types")),
-  ConnectionError: (await import("../../connection/errors")).ConnectionError,
-  connection: {},
-}));
-vi.mock("@react-navigation/native", () => ({ useFocusEffect: vi.fn(), useIsFocused: () => true, useNavigation: vi.fn(), useLinkTo: vi.fn() }));
-vi.mock("expo-constants", () => ({ default: {} }));
-vi.mock("../../../modules/nibloft-about", () => ({ nibloftAbout: { buildNumber: vi.fn() } }));
-vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: "SafeAreaView" }));
-vi.mock("react-native", () => ({
-  KeyboardAvoidingView: "KeyboardAvoidingView",
-  ScrollView: "ScrollView",
-  View: "View",
-  StyleSheet: { create: (rules: unknown) => rules },
-}));
-vi.mock("../../design/SettingsList", () => ({ SettingsRow: "SettingsRow", SettingsSection: "SettingsSection" }));
+vi.mock("../../connection", () => ({ accountKey: (value: { userId: string }) => value.userId }));
+vi.mock("react-native", () => ({ View: "View", StyleSheet: { create: (rules: unknown) => rules } }));
 vi.mock("../../plugins/timer/core/TimerProvider", () => ({ useTimer: () => ({ snapshot: { enabled: true } }) }));
 let fullWidth = false;
 vi.mock("../../../modules/shell", () => ({
   NativeSidebarGrid: "NativeSidebarGrid",
   usesFullWidthSidebarShortcuts: () => fullWidth,
-  setFullWidthSidebarShortcuts: (_account: string, value: boolean) => { fullWidth = value; },
+  setFullWidthSidebarShortcuts: (_account: string, value: boolean) => {
+    fullWidth = value;
+  },
 }));
 vi.mock("../../../modules/controls", () => ({ MenuButton: "MenuButton" }));
-vi.mock("./SettingsHeader", () => ({ SettingsHeader: "SettingsHeader" }));
 vi.mock("./SettingsUI", () => ({
   Choices: "Choices",
   SettingsText: "SettingsText",
   SettingsGroup: "SettingsGroup",
   SettingsSwitch: "SettingsSwitch",
 }));
-const current = vi.hoisted(() => vi.fn((): { profile?: { role: string } } => ({})));
-vi.mock("../profile/current", () => ({ useAccountProfile: () => ({ authorization: 0, ...current() }) }));
-vi.mock("../profile/ProfileSection", () => ({ ProfileSection: "ProfileSection" }));
-vi.mock("../deletion/AccountDeletionRow", () => ({ AccountDeletionRow: "AccountDeletionRow" }));
-vi.mock("../../security/AccountSecurity", () => ({ AccountSecurity: "AccountSecurity" }));
-vi.mock("../../spaces/SpaceSettingsSheet", () => ({ SpaceSettingsSheet: "SpaceSettingsSheet" }));
-vi.mock("../../downloads/OfflineSettings", () => ({ OfflineSettings: "OfflineSettings" }));
-vi.mock("../../notifications/NotificationSettings", () => ({ NotificationSettings: "NotificationSettings" }));
-vi.mock("../../import/AccountImport", () => ({ AccountImport: "AccountImport" }));
 
 const state = new Map<number, unknown>();
 let next = 0;
@@ -98,7 +79,6 @@ type Props = {
   children?: ReactNode;
   label?: string;
   title?: string;
-  onProfile?: (profile: unknown) => void;
   onPress?: () => void;
 };
 function elements(node: ReactNode): ReactElement<Props>[] {
@@ -109,21 +89,8 @@ function elements(node: ReactNode): ReactElement<Props>[] {
 
 function render() {
   next = 0;
-  return elements(AccountScreen());
+  return elements(AppearancePane());
 }
-
-it("keeps My account personal even for a server owner", () => {
-  state.clear();
-  render().find(({ type }) => type === "ProfileSection")!.props.onProfile!({ id: identity.userId, role: "admin" });
-  const screen = render();
-  const labels = screen.map(({ props }) => props.label ?? props.title);
-  expect(labels).not.toContain("admin.title");
-  expect(labels).toEqual(expect.arrayContaining(["mobileDownloads.title", "account.appearance", "account.language", "account.sidebar", "account.emails"]));
-  expect(screen.map(({ type }) => type)).toEqual(expect.arrayContaining(["ProfileSection", "NotificationSettings", "AccountImport", "AccountDeletionRow"]));
-  expect(screen.find(({ type }) => type === "AccountSecurity")?.props).toMatchObject({ identity, member: true });
-  expect(labels).not.toContain("workspace.settings");
-  expect(screen.some(({ type }) => type === "SpaceSettingsSheet")).toBe(false);
-});
 
 function grids(screen = render()) {
   return screen
@@ -134,8 +101,17 @@ function grids(screen = render()) {
     });
 }
 
+it("shows the theme, the sidebar's name and the sidebar settings together, as the web's Appearance does", () => {
+  state.clear();
+  model.guest = false;
+  const labels = render().map(({ props }) => props.label ?? props.title);
+  expect(labels).toEqual(expect.arrayContaining(["account.theme", "account.sidebarBranding", "account.appearance", "account.sidebar"]));
+  expect(labels).not.toContain("workspace.settings");
+});
+
 it("moves shortcuts after React Native supplies the event target tag, in both layouts", () => {
   state.clear();
+  model.guest = false;
   const screen = render();
   const [shown, hidden] = grids(screen);
   expect(shown!.ids).toEqual(["home", "tasks", "reminders", "library", "search", "capture"]);
@@ -165,6 +141,7 @@ it("moves shortcuts after React Native supplies the event target tag, in both la
 
 it("retains each rapid tap until SQLite publishes, and restores even the last hidden guest shortcut", async () => {
   state.clear();
+  model.guest = false;
   setSidebar.mockClear();
   const first = Promise.withResolvers<void>();
   const last = Promise.withResolvers<void>();
@@ -182,7 +159,7 @@ it("retains each rapid tap until SQLite publishes, and restores even the last hi
     ["plugin:timer", false],
   ]);
 
-  render().find(({ type }) => type === "ProfileSection")!.props.onProfile!({ id: identity.userId, role: "guest" });
+  model.guest = true;
   const guest = render();
   expect(grids(guest).map(({ ids }) => ids)).toEqual([["home", "reminders", "search"]]);
   expect(guest.map(({ props }) => props.label)).not.toContain("trash.title");
@@ -196,18 +173,4 @@ it("retains each rapid tap until SQLite publishes, and restores even the last hi
   expect(remaining[0]).toMatchObject({ hidden: true, ids: grid.ids });
   remaining[0]!.edit({ action: "show", id: "search" });
   expect(grids()[0]).toMatchObject({ hidden: false, ids: ["search"] });
-});
-
-it("follows a newer sidebar role without granting access to account security from a sidebar read", () => {
-  state.clear();
-  render().find(({ type }) => type === "ProfileSection")!.props.onProfile!({ id: identity.userId, role: "guest" });
-  current.mockReturnValueOnce({ profile: { role: "member" } });
-  const promoted = render();
-  expect(grids(promoted)[0]?.ids).toEqual(["home", "tasks", "reminders", "library", "search", "capture"]);
-  expect(promoted.find(({ type }) => type === "AccountSecurity")?.props).toMatchObject({ member: false });
-  promoted.find(({ type }) => type === "ProfileSection")!.props.onProfile!({ id: identity.userId, role: "member" });
-  current.mockReturnValueOnce({ profile: { role: "guest" } });
-  const demoted = render();
-  expect(grids(demoted).map(({ ids }) => ids)).toEqual([["home", "reminders", "search"]]);
-  expect(demoted.find(({ type }) => type === "AccountSecurity")?.props).toMatchObject({ member: false });
 });

@@ -11,6 +11,7 @@ import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
 import { PageAction } from "../design/PageAction";
 import { colors, layout, space, typography } from "../design/tokens";
+import { usePageInset } from "../shell/GutterFrame";
 import { nativePageId } from "../sync/native";
 import { AdvancedCellContext } from "./cells/advanced/context";
 import { createReason } from "./cells/core/value";
@@ -83,6 +84,8 @@ function DatabaseView({
   const { scheme, t } = useAccountPresentation();
   const plugins = usePluginCatalog();
   const { fontScale } = useWindowDimensions();
+  const inset = usePageInset();
+  const sideInset = inset ? { paddingHorizontal: inset } : undefined;
   const [subFolds, setSubFolds] = useState<ReadonlySet<string>>(() => new Set());
   const [groupFolds, setGroupFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const options = useMemo(() => ({ viewId, folded: subFolds, weekStartsOn }), [viewId, subFolds, weekStartsOn]);
@@ -106,7 +109,7 @@ function DatabaseView({
 
   if (!info || !layout) {
     return (
-      <View style={styles.empty}>
+      <View style={[styles.empty, sideInset]}>
         <Text accessibilityRole="header" accessibilityLabel={title} maxFontSizeMultiplier={2} style={[styles.title, foreground]}>
           {title}
         </Text>
@@ -202,7 +205,7 @@ function DatabaseView({
         accessibilityLabel={info.schema.database?.title || title}
         numberOfLines={2}
         maxFontSizeMultiplier={2}
-        style={[styles.title, styles.titleInset, foreground]}
+        style={[styles.title, styles.titleInset, sideInset, foreground]}
       >
         {info.schema.database?.title || title}
       </Text>
@@ -237,14 +240,14 @@ function DatabaseView({
       {canEditForms && model && (
         <FormControls model={model} selection={selection} newId={nativePageId} send={send} open={panel === "forms"} onClose={closePanel} />
       )}
-      {createDisabled && <Text style={[styles.note, secondary]}>{t(createDisabled)}</Text>}
+      {createDisabled && <Text style={[styles.note, sideInset, secondary]}>{t(createDisabled)}</Text>}
       {!available && (
-        <Text style={[styles.note, secondary]} numberOfLines={1} accessibilityLabel={t("mobileDatabase.fallback", { view: t(viewLabel(info.view!.type)) })}>
+        <Text style={[styles.note, sideInset, secondary]} numberOfLines={1} accessibilityLabel={t("mobileDatabase.fallback", { view: t(viewLabel(info.view!.type)) })}>
           {t("mobileDatabase.fallback", { view: t(viewLabel(info.view!.type)) })}
         </Text>
       )}
       {!!pendingCopies?.length && (
-        <ScrollView style={{ maxHeight: 180 }} contentContainerStyle={styles.tabContent}>
+        <ScrollView style={{ maxHeight: 180 }} contentContainerStyle={[styles.tabContent, sideInset]}>
           {pendingCopies.map((copy) => (
             <Text key={copy.id} accessibilityLiveRegion="polite" style={[styles.note, secondary]}>
               {copy.title || t("common.untitled")} · {t("sync.pending", { count: 1 })}
@@ -252,9 +255,10 @@ function DatabaseView({
           ))}
         </ScrollView>
       )}
-      {!info.count && !pendingCopies?.length && <Text style={[styles.note, secondary]}>{t("view.noRows")}</Text>}
+      {!info.count && !pendingCopies?.length && <Text style={[styles.note, sideInset, secondary]}>{t("view.noRows")}</Text>}
       <ProjectionAction key="projection" {...{ model, selection, online }} silent />
       <AdvancedCellContext.Provider value={{ model, selection, weekStartsOn, online }}>
+        <View style={[styles.views, sideInset]}>
         <Renderer
           info={info}
           source={layout}
@@ -268,6 +272,7 @@ function DatabaseView({
           rowActions={actions}
           scale={fontScale}
         />
+        </View>
       </AdvancedCellContext.Provider>
     </View>
   );
@@ -279,9 +284,10 @@ function viewLabel(type: DatabaseViewInfo["type"]) {
 
 const styles = StyleSheet.create({
   page: { ...layout.page, flex: 1 },
-  empty: { padding: space[4], gap: space[2] },
+  empty: { paddingVertical: space[4], gap: space[2] },
   title: { fontSize: typography.pageTitle.size, fontWeight: typography.pageTitle.weight },
-  titleInset: { paddingHorizontal: space[4], paddingTop: space[2] },
+  titleInset: { paddingTop: space[2] },
   tabContent: { alignItems: "center", gap: space[1] },
-  note: { paddingHorizontal: space[4], paddingVertical: space[1] },
+  note: { paddingVertical: space[1] },
+  views: { flex: 1, minWidth: 0 },
 });

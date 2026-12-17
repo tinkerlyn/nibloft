@@ -49,6 +49,7 @@ import { Toast } from "../design/feedback";
 import { UnavailableInspector } from "../design/InspectorSection";
 import { InspectorPane } from "./InspectorPane";
 import { builtins } from "../gallery/builtins.generated";
+import { GutterBleed, GutterFrame, GutterInset } from "./GutterFrame";
 import { TemplateGallery } from "../gallery/TemplateGallery";
 import { supportsGallery } from "../gallery/creation";
 import { useTemplateGallery } from "../gallery/useTemplateGallery";
@@ -1501,7 +1502,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           loadFailed={replica.error}
           catalogReady={replica.catalogReady}
           cover={homeId && replica.engine && operations?.catalog?.coverRevisions && (
-            <CoverPreview key={homeId} engine={replica.engine} pageId={homeId} online={!replica.offline} scheme={scheme} t={t} />
+            <GutterBleed>
+              <CoverPreview key={homeId} engine={replica.engine} pageId={homeId} online={!replica.offline} scheme={scheme} t={t} />
+            </GutterBleed>
           )}
           send={replica.send}
         />
@@ -1797,7 +1800,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       return (
         <>
           {frame && replica.engine && operations?.catalog?.coverRevisions && (
-            <CoverPreview key={frame.id} engine={replica.engine} pageId={frame.id} online={!replica.offline} scheme={scheme} t={t} />
+            <GutterBleed>
+              <CoverPreview key={frame.id} engine={replica.engine} pageId={frame.id} online={!replica.offline} scheme={scheme} t={t} />
+            </GutterBleed>
           )}
           <Text accessibilityRole="header" dynamicTypeRamp={typography.pageTitle.textStyle} style={[styles.pageTitle, foreground]}>
             {targetTitle(target)}
@@ -1914,7 +1919,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (type === "file") return <FileInkPage {...props} />;
     if (type === "notebook" && !operations?.commands?.offlineNotebook &&
       replica.pending.some(({ target, type }) => target === pageId && (type === "page.create" || type === "row.create"))) {
-      return <Text style={[styles.message, foreground]}>{t(replica.offline ? "notebook.waitingForSync" : "notebook.loading")}</Text>;
+      return (
+        <GutterInset>
+          <Text style={[styles.message, foreground]}>{t(replica.offline ? "notebook.waitingForSync" : "notebook.loading")}</Text>
+        </GutterInset>
+      );
     }
     return <SurfaceInkPage board={type === "whiteboard"} {...props} />;
   }
@@ -1927,15 +1936,22 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (!frame || (type !== "notebook" && type !== "whiteboard" && type !== "file")) return;
     return (
       <View key={`ink:${frame.id}`} style={{ flex: 1 }}>
-        <Text accessibilityRole="header" numberOfLines={1} style={[styles.pageTitle, styles.inkTitle, { color: colors.labelPrimary[scheme] }]}>
-          {targetTitle(target)}
-        </Text>
+        <GutterInset>
+          <Text accessibilityRole="header" numberOfLines={1} style={[styles.pageTitle, styles.inkTitle, { color: colors.labelPrimary[scheme] }]}>
+            {targetTitle(target)}
+          </Text>
+        </GutterInset>
         {renderSurface(frame.id, type, paneId)}
       </View>
     );
   }
 
+  /** Every page sits in a frame that keeps a gutter between its content and the pane's edges. */
   function paneContent(paneId: PaneId, pane: Pane) {
+    return <GutterFrame>{pageContent(paneId, pane)}</GutterFrame>;
+  }
+
+  function pageContent(paneId: PaneId, pane: Pane) {
     const tab = shownTab(pane);
     const { target, offset } = shownEntry(pane);
     const key = [tab.id, tab.current, target.type, target.id, scrollVersion[paneId]].join(":");
@@ -2210,7 +2226,7 @@ const styles = StyleSheet.create({
   notice: { padding: space[2], fontSize: typography.stateMessage.size },
   slot: { position: "absolute", top: 0, left: 0 },
   pageTitle: { fontSize: typography.pageTitle.size, fontWeight: typography.pageTitle.weight },
-  inkTitle: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8 },
+  inkTitle: { paddingTop: 12, paddingBottom: 8 },
   title: { fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight, flexShrink: 1 },
   message: { fontSize: typography.stateMessage.size },
   button: { minHeight: hitTarget.min, padding: space[2], justifyContent: "center" },
