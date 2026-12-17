@@ -22,7 +22,7 @@ import { createCommandStore } from "./store.js";
 
 export const mobileArea: MobileArea = {
   describe: () => ({ operations: { commands: {
-    pages: true, rows: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true,
+    pages: true, rows: true, offlineNotebook: true, offlineFile: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true,
     deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true,
     galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: GALLERY_BLUEPRINT_VERSION,
   } } }),

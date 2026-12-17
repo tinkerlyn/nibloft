@@ -81,7 +81,7 @@ it("visits do not extend temporary copies while pins and unsent work survive rea
   f.tick(recentWindow - 1);
   await f.queue.recordOpen("new");
   f.disk(0);
-  await f.queue.settings({ wifiOnly: true, budget: 0 });
+  await f.queue.settings({ budget: 0 });
   panes.forEach((pane) => pane.close());
   f.tick(1);
   await f.queue.settled();
@@ -192,7 +192,7 @@ it("a durable backoff observes Retry-After, while a known server change is stale
   expect(await f.queue.readDocument("file")).toMatchObject({ version: "2" });
 });
 
-it("metered networks pause and interrupt file work, then Wi-Fi resumes from the staged byte offset", async () => {
+it("disconnecting interrupts file work, then reconnecting resumes from the staged byte offset", async () => {
   const f = await open(await root());
   await catalog(f.replica, [space(), page("file")]);
   const base = f.wire.chunk;
@@ -200,20 +200,20 @@ it("metered networks pause and interrupt file work, then Wi-Fi resumes from the 
   f.wire.chunk = async (input, asset, offset, length) => {
     if (offset > 0 && cut) {
       cut = false;
-      f.network("metered");
+      f.network("offline");
     }
     return base(input, asset, offset, length);
   };
-  f.network("metered");
+  f.network("offline");
   await f.queue.pin({ kind: "page", id: "file" }, true);
   await f.queue.settled();
   expect(f.calls.bodies).toHaveLength(0);
-  expect(readiness(f, "file")).toEqual({ status: "queued", paused: "wifi" });
-  f.network("wifi");
-  await f.queue.settled();
-  expect(readiness(f, "file")).toEqual({ status: "queued", paused: "wifi" });
+  expect(readiness(f, "file")).toEqual({ status: "queued", paused: "offline" });
   expect(await f.replica.originalPath(hash(content))).toBeNull();
-  f.network("wifi");
+  f.network("online");
+  await f.queue.settled();
+  expect(readiness(f, "file")).toEqual({ status: "queued", paused: "offline" });
+  f.network("online");
   await f.queue.settled();
   expect(readiness(f, "file")?.status).toBe("ready");
   expect(f.calls.chunks).toEqual([0, 1024 ** 2, 1024 ** 2, 2 * 1024 ** 2]);
@@ -223,7 +223,7 @@ it("a full disk gives incomplete instead of publishing, and a clean removal leav
   const f = await open(await root());
   await catalog(f.replica, [space(), page("file")]);
   f.disk(1024 ** 3 + 4);
-  await f.queue.settings({ wifiOnly: true, budget: 1024 ** 3 });
+  await f.queue.settings({ budget: 1024 ** 3 });
   await f.queue.pin({ kind: "page", id: "file" }, true);
   await f.queue.settled();
   expect(readiness(f, "file")).toEqual({ status: "incomplete", reason: "free_space" });
@@ -247,7 +247,7 @@ it("grant loss clears downloaded bytes and queued rows, and same-ID accounts and
   await catalog(b.replica, [space(), page("file")]);
   await ready(a, "file");
   const uri = (await a.queue.readAsset("file", "file"))!;
-  a.network("metered");
+  a.network("offline");
   await a.queue.pin({ kind: "page", id: "pending" }, true);
   b.queue.wake();
   await b.queue.settled();
@@ -339,7 +339,7 @@ it("unpinning retains a page kept by a separate pin and a new visit cannot resta
   await f.queue.pin({ kind: "space", id: "w" }, true);
   await f.queue.settled();
   await f.queue.pin({ kind: "space", id: "w" }, false);
-  await f.queue.settings({ wifiOnly: true, budget: 0 });
+  await f.queue.settings({ budget: 0 });
   await f.queue.settled();
   expect(await f.queue.readDocument("retain")).toBeTruthy();
   expect(await f.queue.readDocument("new")).toBeNull();
@@ -354,11 +354,11 @@ it("a signed-out account neither downloads nor exposes existing bytes", async ()
   const f = await open(await root());
   await catalog(f.replica, [space(), page("file"), page("pending")]);
   await ready(f, "file");
-  f.network("metered");
+  f.network("offline");
   await f.queue.pin({ kind: "page", id: "pending" }, true);
   await f.queue.settled();
   f.session(false);
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   expect(await f.queue.readAsset("file", "file")).toBeNull();
   expect(f.queue.getSnapshot().account.used).toBe(0);

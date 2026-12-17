@@ -9,11 +9,11 @@ enum CardImageTests {
     let host = "images.example"
     let url = "https://images.example/banner?w=1200"
     func request(_ address: String) -> URLRequest? {
-      CardImage.request(address, host: host, wifiOnly: true, timeoutMs: 8000)
+      CardImage.request(address, host: host, timeoutMs: 8000)
     }
     let get = request(url)!
     precondition(get.url?.absoluteString == url && get.httpMethod == "GET" && get.httpBody == nil)
-    precondition(!get.httpShouldHandleCookies && !get.allowsCellularAccess && !get.allowsExpensiveNetworkAccess && !get.allowsConstrainedNetworkAccess)
+    precondition(!get.httpShouldHandleCookies)
     precondition(get.allHTTPHeaderFields == ["Accept": "image/jpeg, image/png, image/webp"])
     for address in ["http://images.example/a", "https://elsewhere.example/a", "https://user@images.example/a",
                     "https://images.example:9000/a", "https://images.example/a#fragment"] {

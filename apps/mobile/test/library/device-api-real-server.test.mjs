@@ -83,7 +83,7 @@ async function device(app, browser, temp, options = {}) {
   });
   const setOffline = (value) => {
     offline = value;
-    storage.network(value ? "offline" : "wifi");
+    storage.network(value ? "offline" : "online");
   };
   const settleLinks = () =>
     vi.waitFor(

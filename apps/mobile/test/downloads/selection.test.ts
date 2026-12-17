@@ -76,7 +76,7 @@ it.each([0, 1])("upgrades automatic=%i without reselecting visits, dropping copi
   const f = await open(root);
   f.queue.wake();
   await f.queue.settled();
-  expect(f.queue.getSnapshot().settings).toEqual({ wifiOnly: false, budget: 123456 });
+  expect(f.queue.getSnapshot().settings).toEqual({ budget: 123456 });
   expect(f.calls.bodies.sort()).toEqual(["inherited", "quote", "source"]);
   expect(await f.queue.readAsset("file", "pdf")).toBeTruthy();
   expect(f.queue.getSnapshot().pages.get("file")).toMatchObject({ canRemove: true, selected: false });
@@ -95,14 +95,14 @@ it.each([0, 1])("upgrades automatic=%i without reselecting visits, dropping copi
   expect(f.calls.manifests).not.toContain("file");
 });
 
-it("resets Wi-Fi and the automatic byte budget without bringing back automatic selection", async () => {
+it("resets the automatic byte budget without bringing back automatic selection", async () => {
   const f = await open();
   await catalog(f.replica, [space(), page("doc")]);
-  await f.queue.settings({ wifiOnly: false, budget: 17 });
+  await f.queue.settings({ budget: 17 });
   await f.queue.settled();
   await f.replica.write(purgeReplicaDownloads);
   await f.queue.settled();
-  expect(f.queue.getSnapshot().settings).toEqual({ wifiOnly: true, budget: null });
+  expect(f.queue.getSnapshot().settings).toEqual({ budget: null });
   expect((await f.replica.read("SELECT * FROM download_settings"))[0]).not.toHaveProperty("automatic");
   await f.queue.recordOpen("doc");
   await f.queue.settled();
@@ -124,7 +124,7 @@ it("ranks browser and local visits without loading Home, restored panes or recen
   await f.queue.recordOpen("home");
   await f.queue.recordOpen("file");
   await f.queue.settled();
-  f.network("wifi");
+  f.network("online");
   f.tick(600_000);
   await f.queue.settled();
   expect(await f.replica.read("SELECT page_id, opened_at FROM download_visits ORDER BY page_id")).toEqual([
@@ -156,7 +156,7 @@ it("loads an authorized PDF for two panes, keeps it offline while visible and co
   await f.queue.settled();
   const path = await f.queue.readAsset("file", "file");
   expect(path).toBeTruthy();
-  f.network("wifi");
+  f.network("online");
   f.tick(600_000);
   await f.queue.settled();
   expect(f.calls.manifests).toEqual(["file"]);
@@ -168,22 +168,23 @@ it("loads an authorized PDF for two panes, keeps it offline while visible and co
   expect(await f.replica.read("SELECT * FROM download_pages")).toEqual([]);
 });
 
-it("drops a failed temporary load and needs fresh intent after Wi-Fi or budget becomes available", async () => {
+it("drops a failed temporary load and needs fresh intent after connectivity or budget becomes available", async () => {
   const f = await openFile();
   const failed = vi.fn();
   const pane = f.queue.openReader("file", failed);
-  f.network("metered");
+  f.network("offline");
   pane.load();
-  f.network("wifi");
   await f.queue.settled();
-  expect(failed).toHaveBeenCalledWith("wifi");
+  expect(failed).toHaveBeenCalledWith("offline");
+  f.network("online");
+  await f.queue.settled();
   expect(f.calls).toEqual(noTransfers);
-  await f.queue.settings({ wifiOnly: true, budget: 4 });
+  await f.queue.settings({ budget: 4 });
   pane.load();
   await f.queue.settled();
   expect(failed).toHaveBeenCalledWith("budget");
   expect(await f.replica.read("SELECT * FROM download_pages")).toEqual([]);
-  await f.queue.settings({ wifiOnly: true, budget: null });
+  await f.queue.settings({ budget: null });
   f.tick(600_000);
   await f.queue.settled();
   expect(f.calls.chunks).toEqual([]);
@@ -335,7 +336,7 @@ it("cancels a temporary transfer on network loss without silently resuming it", 
   pane.load();
   await f.queue.settled();
   expect(failed).toHaveBeenCalledWith("offline");
-  f.network("wifi");
+  f.network("online");
   f.tick(600_000);
   await f.queue.settled();
   expect(f.calls.chunks).toEqual([0, 1024 ** 2]);
@@ -443,7 +444,7 @@ it("keeps a pinned PDF in the remaining pane after an interrupted Load, then rel
   await f.queue.settled();
   expect(failed).toHaveBeenCalledWith("offline");
   f.wire.chunk = chunk;
-  f.network("wifi");
+  f.network("online");
   f.tick(600_000);
   await f.queue.settled();
   expect(f.calls.chunks).toEqual([0]);
@@ -505,7 +506,7 @@ it("drops interrupted attachment stages but retains the verified Document for th
   const pane = f.queue.openReader("file");
   pane.load();
   await f.queue.settled();
-  f.network("wifi");
+  f.network("online");
   f.tick(600_000);
   await f.queue.settled();
   expect(f.calls.chunks).toEqual([0, 1024 ** 2]);
@@ -581,7 +582,7 @@ it.each(["view", "load", "pin"] as const)("rechecks a PDF before each range afte
     if (!args[2]) await catalog(f.replica, frames("other"), "2");
     return response;
   };
-  f.network("wifi");
+  f.network("online");
   if (intent === "load") pane.load();
   await f.queue.settled();
   f.tick(60_000);
@@ -651,7 +652,7 @@ it.each([false, true])("rechecks a moved page between manifest pages with indepe
   await f.queue.pin(spacePin, true);
   if (pinned) await f.queue.pin(pin("doc"), true);
   const pane = f.queue.openReader("doc");
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   f.tick(60_000);
   await f.queue.settled();

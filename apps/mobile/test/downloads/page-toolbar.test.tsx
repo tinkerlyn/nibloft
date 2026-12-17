@@ -391,7 +391,7 @@ it("tracks a registered adapter, its staged publication and required assets in a
   expect(current().button?.checked).toBe(false);
   expect(f.calls).toEqual(calls);
   await act(async () => {
-    f.network("wifi");
+    f.network("online");
     await settle();
   });
   expect(f.calls.bodies).toEqual(["board"]);

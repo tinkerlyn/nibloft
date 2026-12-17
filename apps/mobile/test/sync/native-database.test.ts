@@ -22,7 +22,7 @@ const mocks = vi.hoisted(() => ({
   endCellSave: vi.fn<(_task: number) => Promise<void>>(),
   copy: vi.fn(),
   dismissDatabaseFile: vi.fn(async () => {}),
-  network: vi.fn(() => ({ available: true, wifi: true })),
+  network: vi.fn(() => ({ available: true })),
   snapshot: vi.fn<() => { accounts: AccountConnection[]; profiles: unknown[] }>(() => ({ accounts: [], profiles: [] })),
   appListener: vi.fn(),
   networkListener: vi.fn(),
@@ -218,32 +218,27 @@ it("uses refreshed enablement for the existing native model and only reads the m
   }
 });
 
-it("checks live account and Wi-Fi policy for pins while allowing required receipt coverage on metered networks", async () => {
+it("checks reachability for pins and keeps required receipt coverage on reconnect", async () => {
   const identity = { issuer: testIdentity.canonicalOrigin, userId: "periodic", instanceId: testIdentity.instanceId };
   const server = fakeProjection(dataset(1, 5));
   const d = await device(server.transport, undefined, { catalog: [{ ...page(selection.databaseId), kind: "database" }] });
   const session = vi.fn(server.transport.session);
   mocks.open.mockResolvedValue(d.replica);
   mocks.transport.mockReturnValue({ ...server.transport, session });
-  mocks.snapshot.mockReturnValue({ accounts: [{ identity, state: "online" }], profiles: [] });
-  mocks.network.mockReturnValue({ available: true, wifi: false });
+  mocks.snapshot.mockReturnValue({ accounts: [{ identity, state: "offline" }], profiles: [] });
   try {
     const model = await openAccountDatabaseModel(identity);
     await model.follow(selection);
     await d.replica.write((tx) => tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('page',?)", [selection.databaseId]));
     await model.refreshFollowed();
     expect(session).not.toHaveBeenCalled();
-    mocks.network.mockReturnValue({ available: true, wifi: true });
+    mocks.snapshot.mockReturnValue({ accounts: [{ identity, state: "online" }], profiles: [] });
     await model.refreshFollowed();
     expect(session).toHaveBeenCalledTimes(1);
-    mocks.network.mockReturnValue({ available: true, wifi: false });
     await d.model.setCells(selection, "row-0", { amount: 4 });
     await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied', receipt_visible = 1"));
     await model.refreshFollowed();
     expect(await d.replica.read("SELECT id FROM sync_outbox")).toEqual([]);
-    await model.refreshFollowed();
-    expect(session).toHaveBeenCalledTimes(2);
-    await d.replica.write((tx) => tx.run({ table: "download_settings" }, "UPDATE download_settings SET wifi = 0"));
     await model.refreshFollowed();
     expect(session).toHaveBeenCalledTimes(3);
     mocks.snapshot.mockReturnValue({ accounts: [{ identity, state: "signed_out" }], profiles: [] });

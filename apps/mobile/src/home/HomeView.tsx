@@ -104,7 +104,7 @@ function HomeBlocks(props: HomeViewProps & { homePageId: string | undefined }) {
       }
     >
       <View>
-        {version === undefined && <ReaderActions reader={reader} />}
+        {props.homePageId && version === undefined && <ReaderActions reader={reader} />}
         {blocks.map((block) => (
           <HomeBlockView key={block.key} block={block} {...props} />
         ))}

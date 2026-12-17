@@ -1,3 +1,6 @@
+import { seedDocument } from "../document/drafts";
+import { seedSurface } from "../ink/sync/create";
+import { canCreatePage } from "./creationAccess";
 import { canEditPageTitle } from "../reuse/sidebar";
 import type { CommandDraft, RevisionObservation, SyncEngine } from "../sync";
 import { equalValue } from "../sync/editValues";
@@ -108,7 +111,18 @@ export class SidebarEdits {
     return this.serial(async () => {
       const pending = await this.engine.readPendingPageCommands();
       const parent = pending.findLast(({ target, type }) => target === payload.parentId && type === "page.create");
-      return this.engine.enqueue({ type: "page.create", payload, base: {}, dependsOn: parent ? [parent.id] : [] });
+      return this.engine.enqueue(
+        { type: "page.create", payload, base: {}, dependsOn: parent ? [parent.id] : [] }, {}, undefined,
+        function* (tx, command) {
+          if (!payload.pageType || payload.pageType === "document") yield* seedDocument(tx, payload.id, command);
+          if (payload.pageType === "whiteboard" || (payload.pageType === "notebook" && payload.initialSheetId === payload.id)) {
+            yield* seedSurface(tx, payload.id, payload.pageType);
+          }
+        },
+        function* (tx) {
+          if (!(yield* canCreatePage(tx, payload))) throw new Error("The page destination is no longer writable.");
+        },
+      );
     });
   }
 }

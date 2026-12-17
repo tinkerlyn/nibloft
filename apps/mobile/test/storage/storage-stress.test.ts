@@ -306,17 +306,26 @@ describe("namespaces", () => {
 });
 
 describe("migrations", () => {
-  test.each([204, 1002])("preserves the offline cache and UI preferences when upgrading through 305 from %i", async (last) => {
+  test.each([204, 1002, 702])("preserves the offline cache and UI preferences when upgrading from %i", async (last) => {
     const { files } = await fixture();
     const prefix = replicaMigrations.slice(0, replicaMigrations.findIndex(({ id }) => id === last) + 1);
     const old = await new ReplicaManager(nodeSql, files, prefix).open(identity);
     try {
       await old.write(function* (tx) {
-        yield* tx.run({ table: "download_settings" }, "UPDATE download_settings SET automatic = 1, wifi = 0, budget = 123456");
+        yield* tx.run({ table: "download_settings" }, last === 702
+          ? "UPDATE download_settings SET wifi = 0, budget = 123456"
+          : "UPDATE download_settings SET automatic = 1, wifi = 0, budget = 123456");
         yield* tx.run(
           { table: "download_pages" },
           "INSERT INTO download_pages(page_id, kind, generation, version, body, bytes) VALUES ('home', 'document', 'g', '1', x'0000', 2)",
         );
+        if (last === 702) {
+          yield* tx.run({ table: "download_pages" }, "UPDATE download_pages SET cached = 1");
+          yield* tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('page','home')");
+          yield* tx.run({ table: "download_assets" },
+            "INSERT INTO download_assets(page_id,asset_id,hash,size,verified) VALUES ('home','pdf',?,2,1)", ["a".repeat(64)]);
+          yield* appendDocumentUpdate(tx, { pageId: "home", operationId: "local", origin: "local", bytes: Uint8Array.of(0, 0) });
+        }
         if (last === 1002) {
           yield* tx.run({ table: "database_row_properties" }, "INSERT INTO database_row_properties VALUES ('w', 'db', 'filled')");
           yield* tx.run({ table: "account_preferences" }, "UPDATE account_preferences SET shortcut_order = ?", ['["inbox","home"]']);
@@ -341,8 +350,14 @@ describe("migrations", () => {
         { cached: 1, completed_at: null, copy_pending: 0, body: "0000" },
       ]);
       const [settings] = await current.read("SELECT * FROM download_settings");
-      expect(settings).toMatchObject({ wifi: 0, budget: 123456 });
+      expect(settings).toMatchObject({ budget: 123456 });
+      expect(settings).not.toHaveProperty("wifi");
       expect(settings).not.toHaveProperty("automatic");
+      if (last === 702) {
+        expect(await current.read("SELECT id FROM download_pins")).toEqual([{ id: "home" }]);
+        expect(await current.read("SELECT asset_id, verified FROM download_assets")).toEqual([{ asset_id: "pdf", verified: 1 }]);
+        expect(await current.read("SELECT operation_id, acknowledged FROM document_updates")).toEqual([{ operation_id: "local", acknowledged: 0 }]);
+      }
     } finally {
       await current.close();
     }
@@ -424,6 +439,9 @@ describe("migrations", () => {
       { id: 3, owner: "R01", checksum: "f16d955e677ce170d540486acc017ac6f6e919e2cfbe58fb16711bac02ceef42" },
       { id: 701, owner: "Surface", checksum: "2468e6baf8eed33f607033791cc5005fcf1fbd66e4099988baeb61e0d7a17c79" },
       { id: 702, owner: "Surface", checksum: "a3091f789ad66eb0476ab28aa19b1703fbec4db21315495ec568e2cd5b25b6a2" },
+      { id: 306, owner: "R04", checksum: "b8b07d69d9b263ff24cc371b615e77f2244b90a31da1a208ab5e09ad703448bb" },
+      { id: 600, owner: "Document", checksum: "ab19d6756d6f6c0b8d51d9522ef56dca422f57bbb4519297347910b307cb5f3f" },
+      { id: 601, owner: "Document", checksum: "5b1b376483e63823bef7c1547baf4dfbddafd21b2050005c82c6d87a2b374147" },
     ]);
   });
 
@@ -977,7 +995,7 @@ describe("checkpoint policy", () => {
       ...replicaMigrations,
       {
         owner: "R04" as const,
-        id: 306,
+        id: 307,
         statements: ["CREATE TABLE wal_probe(id INTEGER PRIMARY KEY, bytes BLOB)"],
       },
     ];

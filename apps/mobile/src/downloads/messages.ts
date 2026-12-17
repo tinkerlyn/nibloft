@@ -14,7 +14,6 @@ export const reasons = {
 export const pauses = {
   account: "mobileDownloads.accountPaused",
   offline: "mobileDownloads.offlinePaused",
-  wifi: "mobileDownloads.wifiPaused",
   free_space: "mobileDownloads.freeSpace",
   budget: "mobileDownloads.budgetPaused",
 } as const satisfies Record<Pause, string>;

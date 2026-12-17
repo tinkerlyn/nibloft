@@ -34,7 +34,6 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     configuration.urlCredentialStorage = nil
     configuration.urlCache = nil
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-    configuration.waitsForConnectivity = false
     let delegateQueue = OperationQueue()
     delegateQueue.maxConcurrentOperationCount = 1
     delegateQueue.underlyingQueue = queue

@@ -13,6 +13,10 @@ import { AccountRecovery } from "../../src/account/recovery/flow";
 import { recoveryMessages } from "../../src/account/recovery/messages";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError, apiError } from "../../src/connection/errors";
+import { readReferenceDocument } from "../../src/library/document";
+import { downloadWire } from "../../src/downloads/wire";
+import { SidebarEdits } from "../../src/sidebar/edits";
+import { DocumentDrafts } from "../../src/document/drafts";
 import { DatabaseModel } from "../../src/database/model";
 import { databaseTransport } from "../../src/database/model/wire";
 import { accountKey } from "../../src/connection/types";
@@ -25,7 +29,7 @@ import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
 import { discardTimerTail, readTimer } from "../../src/plugins/timer/core/store";
 import { frameKey, readCatalogState } from "../../src/sync/catalog";
-import { pendingSyncWork, planBatch } from "../../src/sync/outbox";
+import { pendingSyncWork, planBatch, uuid7 } from "../../src/sync/outbox";
 import { connectionTransport } from "../../src/sync/wire";
 import { startConnectionServers } from "../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
@@ -2220,6 +2224,46 @@ it("gallery.create lets the user review a definitive future UUID refusal after c
   expect(f.sqlite.prepare("SELECT id FROM pages WHERE id IN (?, ?)").all(selection.id, next.id)).toEqual([{ id: next.id }]);
 }, 90_000);
 
+it("hands an offline-authored Document over to its verified server reader after restart and sync", async () => {
+  const f = await fixture();
+  const identity = await f.signIn();
+  const workspaceId = await f.browser.personalWorkspace();
+  const id = randomUUID();
+  const operation = () => uuid7(randomBytes(16), Date.now());
+  let { engine, replica } = await f.open(identity);
+  await engine.sync();
+  await new SidebarEdits(engine).create({ id, workspaceId, parentId: null, title: "Offline draft", linkInParent: false });
+  await new DocumentDrafts(replica, () => true, operation).save(id, "Offline first paragraph\nOffline second paragraph");
+  await replica.close();
+  ({ engine, replica } = await f.open(identity));
+  const drafts = new DocumentDrafts(replica, () => true, operation);
+  expect(await drafts.read(id)).toMatchObject({ text: "Offline first paragraph\nOffline second paragraph", issue: undefined });
+  const release = drafts.retain(id);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  await drafts.flush(async (id, incarnation, updates, beforeSend) => {
+    const account = await f.client.pinAccount(identity);
+    await account.request(`${mobileApiPrefix}/documents/updates`, { method: "POST", body: { id, incarnation, updates }, beforeSend });
+  }, () => true);
+  const state = await replica.readSnapshot(readCatalogState);
+  const generation = state.watermark.incarnation;
+  const wire = downloadWire(f.client, identity);
+  const request = { pageId: id, generation, signal: new AbortController().signal };
+  const read = () => wire.bodies.get("document").fetch(request);
+  const body = await read();
+  const paragraphs = (snapshot) => readReferenceDocument(snapshot.bytes).content.map((block) => block.content[0].text);
+  expect(paragraphs(body)).toEqual(["Offline first paragraph", "Offline second paragraph"]);
+  await replica.write((tx) => tx.run({ table: "download_pages" },
+    "INSERT INTO download_pages(page_id, generation, kind, body, version) VALUES (?, ?, 'document', ?, ?)", [id, generation, body.bytes, body.version]));
+  expect(await drafts.read(id)).toMatchObject({ text: "Offline first paragraph\nOffline second paragraph", issue: undefined });
+  await release();
+  expect(await drafts.read(id)).toBeUndefined();
+  expect(await replica.read("SELECT retired FROM document_drafts")).toEqual([{ retired: 1 }]);
+  const content = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Edited on web after reconnect" }] }] };
+  ok(await f.browser.put(`/api/pages/${id}/content`, { content }));
+  expect(paragraphs(await read())).toEqual(["Edited on web after reconnect"]);
+  expect(await new DocumentDrafts(replica, () => true, operation).read(id)).toBeUndefined();
+}, 90_000);
+
 it("gallery.create recovers lost requests and replies with the original local date and one localized tree", async () => {
   const paths = [];
   const f = await fixture({ observePath: (path) => paths.push(path) });
@@ -2237,7 +2281,7 @@ it("gallery.create recovers lost requests and replies with the original local da
   const snapshot = (await engine.readSidebarSnapshot()).gallery;
   const commandId = await engine.queueGallery(selection, snapshot, () => true);
   expect(f.calls).toHaveLength(0);
-  expect((await engine.readPageTree()).spaces.flatMap(({ roots }) => roots).some(({ page }) => page.id === selection.id)).toBe(false);
+  expect((await engine.readPageTree()).spaces.flatMap(({ roots }) => roots).some(({ page }) => page.id === selection.id)).toBe(true);
   await replica.close();
   f.resetClock();
   const restored = f.restartClient();
@@ -2281,6 +2325,17 @@ it("gallery.create recovers lost requests and replies with the original local da
   expect(JSON.parse(first)).toEqual({ incarnation: snapshot.generation, commands: [pending.command] });
   expect(f.calls[1].response).toEqual(f.calls[0].response);
   expect((await engine.readSidebarSnapshot()).gallery.status).toMatchObject({ state: "applied", openId: selection.id });
+  const drafts = new DocumentDrafts(replica, () => true, randomUUID);
+  const body = await downloadWire(restored, identity).bodies.get("document").fetch({
+    pageId: selection.id, generation: snapshot.generation, signal: new AbortController().signal,
+  });
+  const reader = readReferenceDocument(body.bytes);
+  expect(reader.content.length).toBeGreaterThan(0);
+  await replica.write((tx) => tx.run({ table: "download_pages" },
+    "INSERT INTO download_pages(page_id, generation, kind, body, version) VALUES (?, ?, 'document', ?, ?)",
+    [selection.id, snapshot.generation, body.bytes, body.version]));
+  expect(await drafts.read(selection.id)).toBeUndefined();
+  expect(await replica.read("SELECT retired FROM document_drafts WHERE page_id = ?", [selection.id])).toEqual([{ retired: 1 }]);
   const children = f.sqlite.prepare("SELECT id, title FROM pages WHERE parent_id = ?").all(selection.id);
   expect(children.map(({ title }) => title)).toEqual(card.contents.map(({ title }) => title));
   const rows = f.sqlite.prepare("SELECT props FROM pages WHERE parent_id = ? AND template = 0").all(children[0].id);

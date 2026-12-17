@@ -4,7 +4,7 @@ import { guardCommit } from "../../storage/transaction";
 import { canDisplayPdf, fileCheckpoint, fileRead, forgetPdf, pdfCanvases } from "./fileCheckpoint";
 import type { AnnotationColor, InkAnchor } from "../../reuse/content";
 import type { FileInkItem, InkEdit } from "../store";
-import { InkAccess } from "./access";
+import { InkAccess, localPdf } from "./access";
 import { activeFileInk } from "./cache";
 import { InkRefresh } from "./refresh";
 import { newUuid } from "./uuid";
@@ -126,7 +126,8 @@ export class FileInkSync {
     // Our own foreground reads must never launch another refresh.
     const detach = replica.subscribe(({ changes }) => {
       if (!changes.some(({ table, key }) => table === "file_ink_reads" && (!key || key === pageId))) return;
-      if (!changes.some(({ table }) => table === "download_pages")) return;
+      if (!changes.some(({ table }) => table === "download_pages" || table === "file_page_outbox")) return;
+      if (changes.some(({ table, key }) => table === "file_page_outbox" && key === pageId)) forgetPdf(replica, pageId);
       this.invalidate();
     });
     this.detachCheckpoint = detach;
@@ -222,7 +223,10 @@ export class FileInkSync {
   // account and file hash as well, including when an attachment ID is reused.
   async localPath(file: FileIdentity, read: () => Promise<string | null>) {
     if (!this.access.available || file !== this.file) return null;
-    const path = await read();
+    const authored = await this.replica.readSnapshot((tx) => localPdf(tx, this.pageId));
+    const path = authored?.hash === file.sha256
+      ? (await this.replica.authoredUploadSource(file.sha256))?.path ?? null
+      : await read();
     if (!path || !this.access.available || file !== this.file) return null;
     const expected = await this.replica.originalPath(file.sha256);
     return this.access.available && this.file === file && path === expected ? path : null;
@@ -326,7 +330,7 @@ export class FileInkSync {
         do {
           this.again = false;
           await this.load();
-          if (!this.access.available) return;
+          if (!this.access.available || !(await this.access.confirmed())) return;
           await this.pull();
           this.access.check();
           await this.send();
@@ -340,6 +344,7 @@ export class FileInkSync {
 
   async pull(guard?: InkReadGuard): Promise<void> {
     await this.load();
+    if (this.file?.id === this.pageId && (await this.replica.readSnapshot((tx) => localPdf(tx, this.pageId)))) return;
     this.access.checkRequest();
     guard?.current();
     const incarnation = await this.transport.incarnation();
@@ -427,6 +432,17 @@ export class FileInkSync {
       }
       if ((!read || read.incarnation !== incarnation) && (yield* tx.all(`SELECT 1 FROM file_ink_commands WHERE page_id = ? AND ${activeFileInk} LIMIT 1`, [pageId])).length)
         throw new Error("Missing original PDF identity");
+      // Reusing an unchanged checkpoint keeps the verified PDF available
+      // while mounted panes poll for annotation changes.
+      if (
+        !full &&
+        read?.incarnation === incarnation &&
+        read.cursor === last.cursor &&
+        read.file_id === file.id &&
+        read.file_sha256 === file.sha256 &&
+        pages.every((page) => page.annotations.length === 0 && page.deleted.length === 0)
+      )
+        return true;
       if (full) yield* tx.run({ table: "file_ink_annotations", key: pageId }, "DELETE FROM file_ink_annotations WHERE page_id = ?", [pageId]);
       else
         for (const id of previous.keys())
@@ -482,7 +498,8 @@ export class FileInkSync {
         return { id: command.id, annotationId: command.annotationId, type: command.type, baseRev };
       });
       this.access.checkRequest();
-      const outcomes = await this.transport.write(this.pageId, incarnation, this.file, wire, this.access.beforeSend(batch.map((command) => command.id)));
+      const file = this.file;
+      const outcomes = await this.transport.write(this.pageId, incarnation, file, wire, this.access.beforeSend(batch.map((command) => command.id), file));
       this.access.check();
       let stale = false;
       for (const command of batch) {

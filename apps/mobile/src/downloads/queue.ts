@@ -41,6 +41,7 @@ import {
   fence,
   hasDownloadTarget,
   missingPdf,
+  readableDocument,
   readableRows,
   readData,
   readableGeneration,
@@ -49,13 +50,6 @@ import {
   type DownloadData,
 } from "./store";
 import { DownloadFailure, type BodyRequest, type DownloadWire } from "./wire";
-
-const readableDocument = `FROM download_pages p
-       JOIN sync_catalog c ON c.singleton = 1 AND p.generation = json_extract(c.watermark, '$.incarnation')
-       LEFT JOIN sync_frames f ON f.key = 'page:' || p.page_id WHERE p.page_id = ? AND p.kind = 'document' AND p.body IS NOT NULL
-       AND p.reason IS NOT 'body_unavailable' AND ${readableGeneration} AND NOT EXISTS (SELECT 1 FROM sync_recovery)
-       AND CASE WHEN f.key IS NOT NULL THEN f.frame->>'kind' <> 'database' AND coalesce(f.frame->>'pageType', 'document') = 'document'
-         ELSE EXISTS (SELECT 1 ${readableRows} AND r.subject = p.page_id AND coalesce(r.body->>'$.row.pageType', 'document') = 'document') END`;
 
 const dispatchTables = new Set(["download_pins", "sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const refreshTables = new Set([...dispatchTables, "download_pages"]);
@@ -106,8 +100,8 @@ const retryBase = 1_000;
 const maxBackoff = 5 * 60_000;
 const selectionTables = new Set([...dispatchTables, "download_settings", "ink_access"]);
 const auditInterval = 7 * 24 * 60 * 60_000;
-type Network = "wifi" | "metered" | "offline";
-type MetadataWrite = { key: string; job: Exclude<FetchJob, { kind: "asset" }>; write: (tx: WriteTransaction) => Task<void> };
+type Network = "online" | "offline";
+type MetadataWrite = { signal: AbortSignal; key: string; job: Exclude<FetchJob, { kind: "asset" }>; write: (tx: WriteTransaction) => Task<void> };
 function propertyTarget(job: FetchJob, data: DownloadData, live: DownloadData, plan: ReturnType<typeof planDownloads>) {
   if (job.kind !== "properties") return true;
   const {
@@ -181,8 +175,12 @@ export class DownloadQueue {
   private budget?: number;
   private seed = true;
   private hasSurfaceDownload = true;
-  private readers = new ReaderScopes((cancel) => {
-    if (cancel) this.abort?.abort();
+  private dismissedCopies = new Set<string>();
+  private pageJobs = new Map<string, Set<AbortController>>();
+  private readers = new ReaderScopes((released) => {
+    if (released && !this.plan?.pinned.has(released)) {
+      for (const controller of this.pageJobs.get(released) ?? []) controller.abort();
+    }
     this.invalid = true;
     this.wake();
   });
@@ -231,6 +229,9 @@ export class DownloadQueue {
       if (changes.some(({ table, key }) => table === "database_selections" && (!key || key.startsWith('["unavailable",')))) this.projectionRevocation++;
       const frames = changes.some(({ table }) => table === "sync_frames");
       if (frames) this.seed = true;
+      for (const { table, key } of changes) {
+        if (table === "document_updates" && key && this.readers.current.get(key) === "auto") this.refreshDue.set(key, 0);
+      }
       // Remember revocations even when the page returns before a worker can
       // commit. Retire the purged copy from the published snapshot immediately.
       const lost = new Set<string>();
@@ -449,7 +450,6 @@ export class DownloadQueue {
     if (!this.accountAllowed() || this.data?.blocked) return "account";
     const path = this.services.network();
     if (path === "offline") return "offline";
-    if ((this.data?.settings.wifiOnly ?? true) && path !== "wifi") return "wifi";
   }
 
   /** Share the live path and account policy with explicit foreground requests. */
@@ -458,11 +458,11 @@ export class DownloadQueue {
     return this.networkPause();
   };
 
-  allowsProjection = (replica: Replica, wifiOnly: boolean) =>
-    replica === this.replica && !this.foregroundPause() && (!wifiOnly || this.services.network() === "wifi");
+  canReadProjection = (replica: Replica) => replica === this.replica && !this.foregroundPause();
 
   environmentChanged = () => {
     this.pause = this.networkPause();
+    if (!this.pause) for (const [id, mode] of this.readers.current) if (mode === "auto") this.refreshDue.set(id, 0);
     if (this.pause) {
       this.inkInterruption++;
       this.abort?.abort();
@@ -562,6 +562,11 @@ export class DownloadQueue {
       for (const id of this.refreshDue.keys()) if (!sameRefreshTarget(this.data, data, id)) this.refreshDue.delete(id);
     }
     if (this.data?.generation && (data.generation !== this.data.generation || data.session !== this.data.session)) this.readers.finish(this.view, "account");
+    if (this.data) for (const [id, mode] of this.readers.current) {
+      if (mode === "auto" && !this.data.stored.get(id)?.version && data.stored.get(id)?.version) {
+        this.refreshDue.set(id, now + refreshAfter);
+      }
+    }
     this.data = data;
     if (replan && this.selectionRevision === this.plannedRevision) {
       this.hasSurfaceDownload = [...data.stored.values()].some((state) => state.version?.startsWith("surface:"));
@@ -595,7 +600,7 @@ export class DownloadQueue {
     this.plan = plan;
     this.publishedRevision = this.plannedRevision;
     if (replan && !this.invalid) this.recheckingProjection = false;
-    if (replan) for (const id of this.refreshDue.keys()) if (!plan.pinned.has(id)) this.refreshDue.delete(id);
+    if (replan) for (const id of this.refreshDue.keys()) if (!plan.pinned.has(id) && data.readers?.get(id) !== "auto") this.refreshDue.delete(id);
     if (data.blocked) {
       this.readers.finish(this.view, "account");
       this.publish();
@@ -672,6 +677,24 @@ export class DownloadQueue {
       )
         return "original";
     });
+    const cache = [...this.readers.current].flatMap(([id, mode]) =>
+      mode === "auto" && !this.dismissedCopies.has(id) && data.stored.get(id)?.cached === false && this.view.pages.get(id)?.readiness.status === "ready" ? [id] : [],
+    );
+    if (cache.length) {
+      const current = this.readers.current;
+      const check = (): undefined => {
+        if (current !== this.readers.current || !this.accountAllowed() || cache.some((id) => this.dismissedCopies.has(id))) throw new DownloadFenced();
+      };
+      await this.replica.write(function* (tx) {
+        yield* fence(tx, data.generation);
+        check();
+        guardCommit(tx, check);
+        yield* tx.run({ table: "download_pages" }, "UPDATE download_pages SET cached = 1 WHERE page_id IN (SELECT value FROM json_each(?))",
+          [JSON.stringify(cache)]);
+      });
+      this.pending = this.invalid = true;
+      return;
+    }
     if (networkBlocked || lowSpace || this.pending) return;
 
     const controller = new AbortController();
@@ -688,6 +711,7 @@ export class DownloadQueue {
         })
         .sort(
           (a, b) =>
+            Number(data.readers?.get(b.page.id) === "auto") - Number(data.readers?.get(a.page.id) === "auto") ||
             Number(plan.pinned.has(b.page.id)) - Number(plan.pinned.has(a.page.id)) ||
             (data.visits.get(b.page.id)?.at ?? 0) - (data.visits.get(a.page.id)?.at ?? 0),
         );
@@ -704,7 +728,7 @@ export class DownloadQueue {
       this.invalid = true;
       if (!signal.aborted && this.accountAllowed()) this.pending = true;
     } else {
-      await this.refresh(data, plan.pinned, signal);
+      await this.refresh(data, new Set([...plan.pinned, ...[...this.readers.current].filter(([, mode]) => mode === "auto").map(([id]) => id)]), signal);
     }
   }
 
@@ -737,7 +761,7 @@ export class DownloadQueue {
         guard();
         if ((live.dormantExpiry ?? Infinity) <= clock()) throw new DownloadFenced();
       });
-      if (fresh && (live.settings.budget !== data.settings.budget || live.settings.wifiOnly !== data.settings.wifiOnly)) throw new DownloadFenced();
+      if (fresh && live.settings.budget !== data.settings.budget) throw new DownloadFenced();
       return { ...(current ?? planDownloads(live)), live };
     })();
   };
@@ -756,7 +780,8 @@ export class DownloadQueue {
         // A feature stage can span grants. It needs the exact epoch. For
         // page-local metadata allow only known revocations on other pages.
         if (settings?.grant_epoch !== data.grantEpoch + (staged ? 0 : getRevocationCount())) return accepted;
-        for (const { key, job, write } of batch) {
+        for (const { key, job, write, signal: pageSignal } of batch) {
+          if (pageSignal.aborted) continue;
           if (revoked.has(job.page.id) || ((job.kind === "manifest" || job.kind === "properties") && revoked.size)) continue;
           if (!propertyTarget(job, data, live, plan)) continue;
           if (needsPin(job) && !pinned.has(job.page.id)) continue;
@@ -913,8 +938,30 @@ export class DownloadQueue {
     await this.collect();
   }
 
-  private async work(job: FetchJob, data: DownloadData, signal: AbortSignal, batch?: MetadataWrite[]) {
+  private async work(job: FetchJob, data: DownloadData, batchSignal: AbortSignal, batch?: MetadataWrite[]) {
+    const id = job.page.id;
+    if (this.plan?.pinned.has(id)) return this.runJob(job, data, batchSignal, batch);
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    batchSignal.addEventListener("abort", abort, { once: true });
+    const pending = this.pageJobs.get(id) ?? new Set<AbortController>();
+    pending.add(controller);
+    this.pageJobs.set(id, pending);
+    try {
+      if (batchSignal.aborted) controller.abort();
+      await this.runJob(job, data, controller.signal, batch);
+    } finally {
+      batchSignal.removeEventListener("abort", abort);
+      pending.delete(controller);
+      if (!pending.size) this.pageJobs.delete(id);
+    }
+  }
+
+  private async runJob(job: FetchJob, data: DownloadData, signal: AbortSignal, batch?: MetadataWrite[]) {
     const pageId = job.page.id;
+    const reader = data.readers?.get(pageId);
+    // A pane close must be able to fence its own COMMIT without rolling back pinned metadata.
+    const isolated = (reader === "auto" || reader === "load") && !this.plan?.pinned.has(pageId);
     const key = JSON.stringify([job.kind, pageId, job.kind === "asset" && job.asset.id]);
     const state = data.stored.get(pageId);
     const request = { pageId, generation: data.generation, signal };
@@ -946,7 +993,7 @@ export class DownloadQueue {
       } else if (job.kind === "body") {
         const { write, staged, size, replacement } = await this.body(job.kindOfBody, state, input, guard);
         replacedPdf = replacement;
-        const entry = { key, job, write };
+        const entry = { key, job, write, signal };
         // Fetch concurrently, but keep the capacity slot through isolated
         // feature COMMIT or rollback. The next worker sees its actual cost.
         await this.capacity.add(async () => {
@@ -956,7 +1003,7 @@ export class DownloadQueue {
             if (error instanceof DownloadFailure) throw new DownloadFailure(error.reason, error.permanent, size);
             throw error;
           }
-          if (staged) await this.saveMetadata([entry], data, signal, true);
+          if (staged || isolated) await this.saveMetadata([entry], data, signal, staged);
           else batch!.push(entry);
         });
       } else if (job.kind === "properties") {
@@ -985,9 +1032,13 @@ export class DownloadQueue {
             if (error instanceof DownloadFailure) throw new DownloadFailure(error.reason, error.permanent, stage.bytes);
             throw error;
           }
-          await this.saveMetadata([{ key, job, write }], data, signal, true);
+          await this.saveMetadata([{ key, job, write, signal }], data, signal, true);
         });
-      } else batch!.push({ key, job, write: await this.manifest(input, state, guard) });
+      } else {
+        const entry = { key, job, signal, write: await this.manifest(input, state, guard) };
+        if (isolated) await this.saveMetadata([entry], data, signal);
+        else batch!.push(entry);
+      }
     } catch (failure) {
       const error = failure instanceof PdfChanged ? failure.cause : failure;
       replacedPdf ||= failure instanceof PdfChanged;
@@ -1060,8 +1111,8 @@ export class DownloadQueue {
           if (!selected.has(pageId) || !sameTarget(data, live, pageId)) return;
           yield* write(tx);
         });
-      } else if (invalidate || job.kind === "properties") await this.saveMetadata([{ key, job, write }], data, signal, true);
-      else batch!.push({ key, job, write });
+      } else if (isolated || invalidate || job.kind === "properties") await this.saveMetadata([{ key, job, write, signal }], data, signal, !!invalidate || job.kind === "properties");
+      else batch!.push({ key, job, write, signal });
     } finally {
       detach?.();
       if (!batch?.some((entry) => entry.key === key)) this.held.delete(key);
@@ -1440,7 +1491,7 @@ export class DownloadQueue {
       if (page.kind !== "document") updates.push({ id: page.id, manifest: true });
     }
     // A changed selection can split a batch. Commit completed checks and
-    // rebuild the remainder from current pins (never temporary readers).
+    // rebuild the remainder from current pins and open panes.
     const allowed = this.guard({ pageId: "", generation, signal });
     const checked: string[] = [];
     const checkAtDispatch = () => {
@@ -1507,7 +1558,7 @@ export class DownloadQueue {
     await this.replica.write(function* (tx) {
       const { pinned, live } = yield* liveSelection(tx, generation, allowed);
       for (const id of combined.keys()) {
-        if (!pinned.has(id) || revoked.has(id) || !sameRefreshTarget(data, live, id)) combined.delete(id);
+        if ((!pinned.has(id) && live.readers?.get(id) !== "auto") || revoked.has(id) || !sameRefreshTarget(data, live, id)) combined.delete(id);
       }
       if (!combined.size) return;
       const rows = JSON.stringify([...combined.values()]);
@@ -1541,8 +1592,16 @@ export class DownloadQueue {
     if (updates.some(({ version, manifest }) => version || manifest)) this.invalid = this.pending = true;
   }
 
-  // Mounting is passive, including Home and restored tabs. Load belongs to
-  // the mounted pane and never changes the account's offline selections.
+  viewPage(pageId: string) {
+    if (this.readers.current.get(pageId) !== "auto") this.refreshDue.set(pageId, 0);
+    const pane = this.readers.open(pageId, () => {}, true);
+    return () => {
+      pane.close();
+      if (!this.readers.current.has(pageId)) this.dismissedCopies.delete(pageId);
+    };
+  }
+
+  // Explicit one-shot reads are useful to callers without a mounted reader.
   openReader(pageId: string, failed: (reason: ReadFailure) => void = () => {}) {
     const pane = this.readers.open(pageId, failed);
     return {
@@ -1551,7 +1610,6 @@ export class DownloadQueue {
         const network = this.services.network();
         if (!this.accountAllowed() || this.replica.restoredFromBackup) failed("account");
         else if (network === "offline") failed("offline");
-        else if (network === "metered" && (this.data?.settings.wifiOnly ?? true)) failed("wifi");
         else {
           pane.load();
           return true;
@@ -1599,15 +1657,23 @@ export class DownloadQueue {
 
   removeDownloads = async ({ kind, id }: Selection) => {
     const { drafts } = this;
-    await this.mutate(function* (tx) {
-      yield* tx.run({ table: "download_pins", key: id }, "DELETE FROM download_pins WHERE kind = ? AND id = ?", [kind, id]);
-      if (kind === "page") {
-        yield* tx.run({ table: "download_pages", key: id }, "UPDATE download_pages SET cached = 0 WHERE page_id = ?", [id]);
-        const before = drafts.current;
-        if ((yield* dirtyPages(tx, before)).has(id) || drafts.current.pages.has(id) || (before !== drafts.current && drafts.current.unresolved))
-          throw new DownloadFailure("unsent");
-      }
-    }, true);
+    const dismiss = kind === "page" && this.readers.current.get(id) === "auto";
+    const alreadyDismissed = this.dismissedCopies.has(id);
+    if (dismiss) this.dismissedCopies.add(id);
+    try {
+      await this.mutate(function* (tx) {
+        yield* tx.run({ table: "download_pins", key: id }, "DELETE FROM download_pins WHERE kind = ? AND id = ?", [kind, id]);
+        if (kind === "page") {
+          yield* tx.run({ table: "download_pages", key: id }, "UPDATE download_pages SET cached = 0 WHERE page_id = ?", [id]);
+          const before = drafts.current;
+          if ((yield* dirtyPages(tx, before)).has(id) || drafts.current.pages.has(id) || (before !== drafts.current && drafts.current.unresolved))
+            throw new DownloadFailure("unsent");
+        }
+      }, true);
+    } catch (error) {
+      if (dismiss && !alreadyDismissed) this.dismissedCopies.delete(id);
+      throw error;
+    }
   };
 
   retry = async (pageId: string) => {
@@ -1630,7 +1696,7 @@ export class DownloadQueue {
     if (settings.budget !== null && (!Number.isSafeInteger(settings.budget) || settings.budget < 0)) throw new TypeError("Invalid byte budget.");
     const before = this.data?.settings;
     await this.mutate(function* (tx) {
-      yield* tx.run({ table: "download_settings" }, "UPDATE download_settings SET wifi = ?, budget = ?", [Number(settings.wifiOnly), settings.budget]);
+      yield* tx.run({ table: "download_settings" }, "UPDATE download_settings SET budget = ?", [settings.budget]);
       if (before && settings.budget !== before.budget) {
         yield* tx.run({ table: "download_visits" }, "UPDATE download_visits SET budget_evicted = 0 WHERE budget_evicted = 1");
         yield* tx.run({ table: "download_pages" }, "UPDATE download_pages SET retry_at = 0 WHERE reason = 'budget'");

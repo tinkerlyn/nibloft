@@ -11,6 +11,7 @@ import { AdvancedCellContext } from "./cells/advanced/context";
 import { scopedCellReason } from "./cells/advanced/registry";
 import { Cell, CellEditor, type CellEditorHandle } from "./cells";
 import { cellFormat, cellValue, cellWriteReason, writeReason } from "./cells/core/value";
+import { usePageReader } from "../downloads/ReaderActions";
 import { DocumentReader } from "../document/read/DocumentReader";
 import type { Reader } from "../document/read/Prose";
 import { PluginPage } from "../plugins/fallback/PluginPage";
@@ -38,6 +39,7 @@ type Props = {
   | {
       openFull?: undefined;
       pages: Reader["pages"];
+      pendingFileTitle?: string;
       offline: boolean;
       renderSurface: (pageId: string, type: "file" | "notebook" | "whiteboard") => ReactNode;
     }
@@ -69,15 +71,23 @@ export function DatabaseRowPage(props: Props) {
   const foreground = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
   const bodyGranted = origin?.databaseHasRow || (!props.openFull && props.pages?.has(rowId));
-  const loads = (
-    <View key="loads" style={!openFull && styles.propertyInset}>
-      <ProjectionAction model={model} selection={single} online={online} refresh={!!row} />
-      {row && !openFull && !bodyGranted && hasDocumentBody({ kind: "row", pageType: row.row.pageType }) && (
-        <Text style={secondary}>{t(scoped ? "mobileSidebar.notAvailable" : "mobileDatabase.bodyNeedsDatabase")}</Text>
-      )}
-      {row && !scoped && <ProjectionAction model={model} selection={parent} online={online} refresh={origin?.databaseCached} />}
-    </View>
+  const narrow = <ProjectionAction key="narrow" model={model} selection={single} online={online} silent={!!window} />;
+  const needSourceBody = row && !openFull && !bodyGranted && hasDocumentBody({ kind: "row", pageType: row.row.pageType });
+  const source = row && !scoped && (
+    <ProjectionAction model={model} selection={parent} online={online} silent={!needSourceBody || (online && origin?.databaseCached)} />
   );
+  if ((!row || !model) && !props.openFull && props.pendingFileTitle !== undefined) {
+    return (
+      <View style={styles.flex}>
+        <View style={styles.inset}>
+          <Text accessibilityRole="header" style={[styles.pageTitle, foreground]}>{props.pendingFileTitle}</Text>
+          <Text style={secondary}>{t("mobileDatabase.pendingFileProperties")}</Text>
+          <ProjectionAction model={model} selection={single} online={online} silent />
+        </View>
+        {props.renderSurface(rowId, "file")}
+      </View>
+    );
+  }
   if (!window || !row || !model) {
     const refused = props.held.some(
       ({ command }) => command.type === "row.create" && command.payload.databaseId === databaseId && command.payload.id === rowId,
@@ -90,12 +100,12 @@ export function DatabaseRowPage(props: Props) {
           ? t("common.loading")
           : window
             ? t("mobileSidebar.accessLost")
-            : t("mobileSidebar.notDownloaded");
+            : undefined;
     if (!openFull && refused) return <Text style={[styles.inset, secondary]}>{message}</Text>;
     return (
       <ScrollView style={styles.flex} contentContainerStyle={openFull ? styles.preview : styles.inset}>
-        {openFull ? <InspectorMessage message={message} /> : <Text style={secondary}>{message}</Text>}
-        {!refused && loads}
+        {message && (openFull ? <InspectorMessage message={message} /> : <Text style={secondary}>{message}</Text>)}
+        {!refused && narrow}
       </ScrollView>
     );
   }
@@ -216,7 +226,10 @@ export function DatabaseRowPage(props: Props) {
           onPress={openFull}
         />
       )}
-      {loads}
+      {narrow}
+      {source}
+      {openFull && <ViewedRow pageId={rowId} />}
+      {needSourceBody && online && (scoped || origin?.databaseCached) && <Text style={secondary}>{t("mobileSidebar.notAvailable")}</Text>}
       {properties.length > 0 && (
         <View style={[styles.section, propertyInset]}>
           {openFull ? (
@@ -265,7 +278,7 @@ export function DatabaseRowPage(props: Props) {
           <DocumentReader
             pageId={rowId}
             pages={props.pages}
-            otherwise={<Text style={secondary}>{t(props.offline ? "mobileSidebar.notDownloadedMessage" : "mobileSidebar.notAvailable")}</Text>}
+            otherwise={<Text style={secondary}>{t(props.offline ? "mobileDownloads.unavailableOffline" : "mobileSidebar.notAvailable")}</Text>}
           />
         ) : null)}
     </ScrollView>
@@ -278,6 +291,11 @@ export function DatabaseRowPage(props: Props) {
   ) : (
     content
   );
+}
+
+function ViewedRow({ pageId }: { pageId: string }) {
+  usePageReader(pageId);
+  return null;
 }
 
 const styles = StyleSheet.create({

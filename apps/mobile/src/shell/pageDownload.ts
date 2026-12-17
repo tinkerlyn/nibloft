@@ -79,9 +79,9 @@ export function downloadButton({ exact, inherited, supported, readiness, outdate
     : t(exact ? "mobilePageOffline.selected" : "mobilePageOffline.off");
   const status = !supported
     ? t("mobilePageOffline.unsupported")
-    : !kept && readiness.status === "ready"
-      ? t("mobilePageOffline.temporary")
-      : statusText(readiness, t, locale);
+    : kept
+      ? statusText(readiness, t, locale)
+      : readiness.status === "ready" ? t("mobilePageOffline.temporary") : undefined;
   let symbol = "arrow.down.circle";
   if (checked) symbol = "checkmark.circle.fill";
   else if (kept) {

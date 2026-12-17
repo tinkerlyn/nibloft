@@ -344,6 +344,7 @@ describe("File page journal", () => {
 
   it.each([false, true])("exports both File intents and one verified PDF, quarantined=%s", async (quarantine) => {
     const f = await fixture();
+    f.setFrames([{ ...page, kind: "database" }, { ...sidebar, hidden: [] }, space]);
     const { engine, replica } = await f.open();
     await engine.sync();
     const destination = { workspaceId, databaseId: pageId, props: JSON.stringify({ course: "History" }) };
@@ -1786,8 +1787,19 @@ describe("gallery.create", () => {
     const results = await Promise.allSettled([f.queue(), f.queue()]);
     expect(results.map(({ status }) => status)).toEqual(["fulfilled", "rejected"]);
     expect(await f.status()).toMatchObject({ state: "queued", command: { payload: selection } });
-    expect((await engine.readPageTree()).spaces[0]!.roots.map(({ page }) => page.id)).toEqual([pageId]);
+    expect((await engine.readPageTree()).spaces[0]!.roots.map(({ page }) => page.id)).toEqual([pageId, selection.id]);
     expect(await engine.readPendingPageCommands()).toEqual([]);
+  });
+
+  it("shows a queued template beneath its cached writable parent and refuses a read-only placement", async () => {
+    const f = await ready();
+    const forbidden = { ...page, id: randomUUID(), role: "viewer" as const };
+    await f.replica.write((tx) => tx.run({ table: "sync_frames" }, "INSERT INTO sync_frames(key, frame) VALUES (?, ?)",
+      ["page:" + forbidden.id, JSON.stringify(forbidden)]));
+    await expect(f.engine.queueGallery({ ...f.selection, parentId: forbidden.id }, context, active)).rejects.toMatchObject({ code: "forbidden" });
+    await f.engine.queueGallery({ ...f.selection, parentId: pageId }, context, active);
+    const parent = (await f.engine.readPageTree()).spaces[0]!.roots.find(({ page }) => page.id === pageId);
+    expect(parent?.children.map(({ page }) => [page.id, page.parentId])).toEqual([[f.selection.id, pageId]]);
   });
 
   it("retries the identical envelope through a backward clock correction", async () => {

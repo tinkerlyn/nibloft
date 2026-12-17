@@ -1,3 +1,5 @@
+import { canCreatePage } from "../sidebar/creationAccess";
+import { inkGrant, purgeInk } from "../ink/sync/cache";
 import { keepCreatedFile } from "../downloads/createdFile";
 import type { AuthoredFile, StagedUpload } from "../connection/assets";
 import type { RequestResult } from "../connection/client";
@@ -38,8 +40,8 @@ const receiptWindow = 30 * 86400000;
 export function* pendingFiles(tx: ReadTransaction): Task<PendingFile[]> {
   const entries = yield* tx.all<Entry>("SELECT * FROM file_page_outbox ORDER BY sequence");
   return entries.map(({ id, intent, failure }) => {
-    const { destination, title } = JSON.parse(intent) as FileIntent;
-    return { id, destination, title, ...(failure && { failure: JSON.parse(failure) as FileFailure }) };
+    const { destination, title, localPageId } = JSON.parse(intent) as FileIntent;
+    return { id, destination, title, ...(localPageId && { pageId: localPageId }), ...(failure && { failure: JSON.parse(failure) as FileFailure }) };
   });
 }
 
@@ -87,11 +89,10 @@ export class FilePageQueue {
     this.sending?.abort();
   }
 
-  async pick(destination: Destination, pick: (path: string) => Promise<AuthoredFile | null>) {
+  async pick(destination: Destination, pick: (path: string) => Promise<AuthoredFile | null>, localPageId?: string) {
     if (!this.available()) throw new ConnectionError("cancelled");
     const { replica, available } = this;
-    const generation = (await replica.readSnapshot(readCatalogState))?.watermark.incarnation;
-    if (!generation) throw new ConnectionError("cancelled");
+    if (!(await replica.readSnapshot(readCatalogState))) throw new ConnectionError("cancelled");
     // The protected stage ID is random, account-local and valid as an ordinary creation key.
     const { path, id } = await replica.createAuthoredFile();
     let published = false;
@@ -99,12 +100,21 @@ export class FilePageQueue {
       const file = await pick(path);
       if (!file || !available() || !(await replica.hasProvisionalStage(id))) return;
       const title = file.filename.replace(/\.pdf$/i, "").trim() || file.filename;
-      const intent: FileIntent = { destination, file, title };
+      const intent: FileIntent = { destination, file, title, ...(localPageId && { localPageId }) };
       await replica.publishBlob(
         id,
         { hash: file.hash, size: file.size, owner: "file-page:" + id, pendingUploadId: id },
         function* (tx) {
           if (!available() || (yield* tx.all("SELECT 1 FROM sync_recovery")).length) throw new ConnectionError("cancelled");
+          const current = yield* readCatalogState(tx);
+          if ((!current || current.reset) ||
+            !(yield* canCreatePage(tx, { workspaceId: destination.workspaceId, parentId: destination.databaseId ?? destination.parentId }, !!destination.databaseId))) {
+            throw new ConnectionError("forbidden");
+          }
+          const generation = current.watermark.incarnation;
+          if (localPageId) yield* tx.run({ table: "file_ink_reads", key: localPageId },
+            "INSERT INTO file_ink_reads(page_id, incarnation, cursor, file_id, file_sha256) VALUES (?, ?, NULL, ?, ?)",
+            [localPageId, generation, localPageId, file.hash]);
           yield* tx.run({ table, key: id }, "INSERT INTO file_page_outbox(id, generation, intent) VALUES (?, ?, ?)", [id, generation, JSON.stringify(intent)]);
         },
         { onCleanupError: () => console.warn("Committed PDF stage cleanup deferred") },
@@ -121,7 +131,11 @@ export class FilePageQueue {
     await this.replica.write(function* (tx) {
       const [row] = yield* tx.all<Entry>("SELECT * FROM file_page_outbox WHERE id = ? AND failure IS NOT NULL", [id]);
       if (!row) return;
-      if (action === "discard") yield* release(tx, id, (JSON.parse(row.intent) as FileIntent).file.hash);
+      if (action === "discard") {
+        const { localPageId } = JSON.parse(row.intent) as FileIntent;
+        if (localPageId) yield* purgeInk(tx, localPageId);
+        yield* release(tx, id, (JSON.parse(row.intent) as FileIntent).file.hash);
+      }
       else yield* tx.run({ table, key: id }, "UPDATE file_page_outbox SET failure = NULL, attempts = 0, retry_at = NULL WHERE id = ?", [id]);
     });
     if (action === "discard") await finishFilePurges(this.replica);
@@ -217,13 +231,19 @@ export class FilePageQueue {
         if (!available() || signal.aborted || !state || state.reset || state.session !== session || (yield* tx.all("SELECT 1 FROM sync_recovery")).length)
           return "stop";
         const current = state.watermark.incarnation;
+        if (frozen.localPageId && generation !== current) return "unconfirmed";
         if (sent_at !== null && (generation !== current || now - sent_at >= receiptWindow)) return "unconfirmed";
-        if (!(yield* authorized(tx, destination))) return "denied";
+        if (!(yield* authorized(tx, destination))) {
+          if (sent_at === null && (yield* canCreatePage(tx, { workspaceId: destination.workspaceId, parentId: destination.databaseId ?? destination.parentId },
+            !!destination.databaseId))) return "waiting";
+          return "denied";
+        }
         if (sent_at === null)
           yield* tx.run({ table, key: id }, "UPDATE file_page_outbox SET generation = ?, sent_at = ? WHERE id = ?", [current, now, id]);
         return "send";
       });
       if (ready === "stop" || signal.aborted || !available()) return;
+      if (ready === "waiting") continue;
       if (ready !== "send") {
         await this.hold(id, ready === "denied" ? { message: "typedCreate.noAccess", retry: true } : { message: "mobilePageActions.unconfirmed" });
         continue;
@@ -233,6 +253,7 @@ export class FilePageQueue {
         const response = await send(session, id, fileFields(frozen), { ...file, ...source }, signal);
         if (response.notModified) throw new ConnectionError("malformed");
         result = fileReceipt(response.data, file);
+        if (frozen.localPageId && result.pageId !== frozen.localPageId) throw new ConnectionError("malformed");
       } catch (error) {
         if (signal.aborted) return;
         await this.failed(entry, error, "upload");
@@ -256,7 +277,7 @@ export class FilePageQueue {
     for (const { id, receipt, generation, intent } of confirmed) {
       if (!this.available()) return;
       const { pageId, attachmentId } = JSON.parse(receipt!) as FileReceipt;
-      const { file } = JSON.parse(intent) as FileIntent;
+      const { file, localPageId } = JSON.parse(intent) as FileIntent;
       const now = this.now();
       const settled = await replica.write(function* (tx) {
         const catalog = yield* readCatalogState(tx);
@@ -271,7 +292,15 @@ export class FilePageQueue {
           ]);
           return false;
         }
-        if (current && attachmentId) yield* keepCreatedFile(tx, generation, pageId, attachmentId, file, now);
+        if (current && attachmentId) {
+          if (localPageId) {
+            const [frame] = yield* tx.all("SELECT 1 FROM sync_frames WHERE key = 'page:' || ?", [pageId]);
+            if (!frame && (yield* inkGrant(tx, pageId))?.type !== "file") return false;
+            yield* tx.run({ table: "file_ink_reads", key: pageId }, "UPDATE file_ink_reads SET file_id = ? WHERE page_id = ? AND file_id = ? AND file_sha256 = ?",
+              [attachmentId, pageId, localPageId, file.hash]);
+          }
+          yield* keepCreatedFile(tx, generation, pageId, attachmentId, file, now);
+        }
         yield* release(tx, id, file.hash, pageId);
         return current;
       });

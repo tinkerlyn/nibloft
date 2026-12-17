@@ -116,17 +116,19 @@ function GallerySheet({ close, creation, placement, openConfirmed }: GalleryProp
           onPress: () => {
             if (!spaceChoice) return;
             void run(async () => {
+              const id = creation.newId().toLowerCase();
               await creation.engine.queueGallery(
                 {
                   templateId: card.id,
                   locale,
                   workspaceId: spaceChoice.id,
                   parentId: placement?.parentId ?? undefined,
-                  id: creation.newId().toLowerCase(),
+                  id,
                 },
                 creation.snapshot,
                 active,
               );
+              if (active()) creation.open(id);
               creation.send();
             }, "mobileSidebar.editFailed");
           },

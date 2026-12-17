@@ -5,7 +5,7 @@ import { connection, onConnectionPathChanged } from "../connection/runtime";
 import { accountKey, type AccountConnection } from "../connection/types";
 import type { GallerySnapshot } from "../gallery/creation";
 import type { NotSent, PageTree, SyncEngine } from "../sync";
-import { openAccountSync, retainCoverPreparation } from "../sync/native";
+import { openAccountSync, retainCoverPreparation, wakeAccountSync } from "../sync/native";
 import { sidebarOffline } from "./connectivity";
 import { SidebarEdits } from "./edits";
 import { emptyTree } from "./model";
@@ -142,6 +142,7 @@ export function useReplicaSidebar(account: AccountConnection, prefetchProfile = 
 
   function send() {
     if (!offline) void engine?.sync();
+    else if (account.state === "offline") wakeAccountSync(identity);
   }
 
   return {

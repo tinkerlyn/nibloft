@@ -380,7 +380,7 @@ it("keeps the whole change batch due after cancellation rolls back its guarded c
   f.tick(300_000);
   await f.queue.settled();
   expect(await f.replica.read("SELECT page_id FROM download_pages WHERE wanted_version IS NOT NULL")).toEqual([]);
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   expect(f.calls.changes.sort()).toEqual(["row-0", "row-0", "row-1", "row-1"]);
   expect((await f.queue.readDocument("row-0"))?.version).toBe("2");

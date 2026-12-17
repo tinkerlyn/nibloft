@@ -65,8 +65,7 @@ export function downloadHierarchy(
   const shared = group("shared", t("sidebar.shared"), "person.2");
   const other = group("other", t("mobileDownloads.otherPages"), "doc.on.doc");
   const favorites = group("favorites", t("favorites.title"), "star");
-  const legacyInbox = tree.sidebar?.inboxPageId;
-  const specials = new Set([tree.sidebar?.homePageId, legacyInbox]);
+  const specials = new Set([tree.sidebar?.homePageId]);
   const references = new Map([...tree.favorites, ...(tree.unlisted ?? []), ...tree.recents].map((page) => [page.id, page]));
   // A busy queue can still contain a previous shortcut. Require the current
   // account page reference as well as a non-projected download grant.
@@ -116,7 +115,7 @@ export function downloadHierarchy(
     // New local placement may lead the queue. Do not count ungranted
     // titles, but avoid certifying an incomplete catalog as a full space.
     if (current && (!frame || frame.retentionOnly)) pendingSpaces.add(current.workspaceId);
-    if (!current || !frame || frame.retentionOnly || id === legacyInbox || (restricted && specials.has(id)) || hidden.has(frame.workspaceId) || hidden.has(current.workspaceId))
+    if (!current || !frame || frame.retentionOnly || (restricted && specials.has(id)) || hidden.has(frame.workspaceId) || hidden.has(current.workspaceId))
       return;
     return current;
   };

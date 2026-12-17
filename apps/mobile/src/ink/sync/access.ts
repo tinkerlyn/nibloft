@@ -1,9 +1,45 @@
+import { canCreatePage } from "../../sidebar/creationAccess";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
 import { activeFileInk, activeSurfaceInk, inkGrant, inkInvalidated, purgeInk, type InkGrant } from "./cache";
 
-const authority = new Set(["sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections", "ink_access"]);
-const dispatchTables = new Set([...authority, "ink_sources", "ink_recovery", "file_ink_commands", "surface_ink_ops"]);
+const authority = new Set(["sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections", "sync_outbox", "file_page_outbox", "ink_access"]);
+const dispatchTables = new Set([...authority, "ink_sources", "ink_recovery", "file_ink_commands", "file_ink_reads", "surface_ink_ops"]);
+
+function* pendingPdfCreation(tx: ReadTransaction, pageId: string): Task<boolean> {
+  return !!(yield* tx.all("SELECT 1 FROM file_page_outbox WHERE intent->>'localPageId' = ? LIMIT 1", [pageId])).length;
+}
+
+function* localSurfaceGrant(tx: ReadTransaction, id: string): Task<InkGrant | undefined> {
+  const [local] = yield* tx.all<InkGrant & { workspaceId: string; parentId: string; database: number }>(
+    `SELECT o.session, o.generation, o.command->>'$.payload.pageType' AS type,
+       NULL AS source, NULL AS selection, NULL AS registration, NULL AS fence,
+       coalesce(o.command->>'$.payload.workspaceId', f.frame->>'workspaceId') AS workspaceId,
+       coalesce(o.command->>'$.payload.parentId', o.command->>'$.payload.databaseId') AS parentId,
+       o.command->>'type' = 'row.create' AS [database]
+     FROM sync_outbox o JOIN sync_catalog c ON c.session = o.session AND c.watermark->>'incarnation' = o.generation
+     JOIN surface_ink_heads h ON h.page_id = ?
+     LEFT JOIN sync_frames f ON f.key = 'page:' || (o.command->>'$.payload.databaseId')
+     WHERE o.command->>'$.payload.id' = h.page_id AND o.command->>'type' IN ('page.create','row.create')
+       AND o.state IN ('queued','sent','applied') AND c.reset IS NULL AND NOT EXISTS (SELECT 1 FROM sync_recovery)
+       AND h.manifest->>'seq' = 0 AND h.manifest->>'pageType' = o.command->>'$.payload.pageType'`, [id],
+  );
+  if (local && (yield* canCreatePage(tx, local, !!local.database))) return local;
+}
+
+export function* localPdf(tx: ReadTransaction, id: string): Task<(InkGrant & { hash: string }) | undefined> {
+  const [local] = yield* tx.all<InkGrant & { hash: string; workspaceId: string; parentId: string; database: number }>(
+    `SELECT c.session, p.generation, 'file' AS type, p.intent->>'$.file.hash' AS hash,
+       NULL AS source, NULL AS selection, NULL AS registration, NULL AS fence,
+       p.intent->>'$.destination.workspaceId' AS workspaceId,
+       coalesce(p.intent->>'$.destination.databaseId', p.intent->>'$.destination.parentId') AS parentId,
+       p.intent->>'$.destination.databaseId' IS NOT NULL AS [database]
+     FROM file_page_outbox p JOIN sync_catalog c ON c.watermark->>'incarnation' = p.generation
+     WHERE p.intent->>'localPageId' = ? AND p.failure IS NULL
+       AND c.reset IS NULL AND NOT EXISTS (SELECT 1 FROM sync_recovery)`, [id],
+  );
+  if (local && (yield* canCreatePage(tx, local, !!local.database))) return local;
+}
 
 function sameGrant(a: InkGrant, b: InkGrant) {
   return (
@@ -80,6 +116,16 @@ export class InkAccess {
     if (!this.available) throw new Error("Ink is unavailable. Reopen this page.");
   };
 
+  confirmed() {
+    const { pageId, kind } = this;
+    return this.replica.readSnapshot(function* (tx) {
+      // The new catalog page can arrive before the upload receipt binds its
+      // ink checkpoint to the server's attachment ID in the same commit.
+      if (kind === "file" && (yield* pendingPdfCreation(tx, pageId))) return;
+      return yield* inkGrant(tx, pageId);
+    });
+  }
+
   checkRequest() {
     this.check();
     if (this.replica.isCommitting(authority)) throw new Error("Ink access is changing. Try again.");
@@ -89,7 +135,7 @@ export class InkAccess {
     if (this.retired || this.replica.restoredFromBackup) return;
     const { pageId, kind } = this;
     const state = await this.replica.readSnapshot(function* (tx) {
-      const grant = yield* inkGrant(tx, pageId);
+      const grant = (yield* inkGrant(tx, pageId)) ?? (kind === "surface" ? yield* localSurfaceGrant(tx, pageId) : yield* localPdf(tx, pageId));
       if (!grant || !(kind === "file" ? grant.type === "file" : grant.type === "notebook" || grant.type === "whiteboard")) return;
       return { grant, value: yield* work(tx) };
     });
@@ -116,9 +162,10 @@ export class InkAccess {
       const { sequences, attached } = await this.replica.write(function* (tx) {
         const match =
           "fileId" in target
-            ? yield* tx.all("SELECT 1 FROM file_ink_reads WHERE page_id = ? AND incarnation = ? AND file_id = ? AND file_sha256 = ?", [
+            ? yield* tx.all("SELECT 1 FROM file_ink_reads WHERE page_id = ? AND incarnation = ? AND (file_id = ? OR ? = page_id) AND file_sha256 = ?", [
                 pageId,
                 target.incarnation,
+                target.fileId,
                 target.fileId,
                 target.sha256,
               ])
@@ -159,7 +206,7 @@ export class InkAccess {
 
   // The connection can wait for credentials and can retry a rejected credential.
   // Check the durable batch at each dispatch, including after an overlapping commit.
-  beforeSend(ids: readonly string[]) {
+  beforeSend(ids: readonly string[], file?: { id: string; sha256: string }) {
     const { grant, pageId, check } = this;
     const checkPending = this.checkPending.bind(this);
     return () => {
@@ -167,6 +214,10 @@ export class InkAccess {
       return this.replica.prepareDispatch(function* (tx) {
         const current = yield* inkGrant(tx, pageId);
         if (!current || !grant || !sameGrant(current, grant)) throw new Error("Ink access changed. Reopen this page.");
+        if (file && ((yield* pendingPdfCreation(tx, pageId)) || !(yield* tx.all(
+          "SELECT 1 FROM file_ink_reads WHERE page_id = ? AND incarnation = ? AND file_id = ? AND file_sha256 = ?",
+          [pageId, current.generation, file.id, file.sha256],
+        )).length)) throw new Error("The PDF attachment is changing.");
         yield* checkPending(tx, ids);
         return check;
       }, dispatchTables);

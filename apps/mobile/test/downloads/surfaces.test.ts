@@ -146,7 +146,7 @@ async function open(root = directory(), seed = true, kind: "notebook" | "whitebo
   return { ...f, manifest, items, page, hooks, request, sent, read, adapter, select };
 }
 
-it("upgrades the 302 missing-adapter pin via 303, waits for Wi-Fi and releases only the unchanged owned copy", async () => {
+it("upgrades the 302 missing-adapter pin via 303, waits for connectivity and releases only the unchanged owned copy", async () => {
   const root = directory();
   const old = await new ReplicaManager(
     nodeSql,
@@ -171,11 +171,11 @@ it("upgrades the 302 missing-adapter pin via 303, waits for Wi-Fi and releases o
     await old.close();
   }
   const f = await open(root, false);
-  f.network("metered");
+  f.network("offline");
   await f.queue.settled();
   expect(f.sent).toEqual([]);
   expect(await f.replica.read("SELECT missing_adapter FROM download_pages")).toEqual([{ missing_adapter: 1 }]);
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   expect(f.sent).toEqual(["manifest", "first", "last", "manifest"]);
   expect(f.queue.getStatuses().get(id)).toBe("ready");
@@ -189,21 +189,21 @@ it("upgrades the 302 missing-adapter pin via 303, waits for Wi-Fi and releases o
   expect(await cold.replica.read("SELECT * FROM surface_ink_cursors")).toEqual([]);
   const pane = cold.queue.openReader(id);
   await cold.queue.recordOpen(id);
-  cold.network("wifi");
+  cold.network("online");
   cold.tick(86400000);
   await cold.queue.settled();
   pane.close();
   expect(cold.sent).toEqual([]);
 });
 
-it.each(["unpin", "move", "revoke", "wifi", "feature", "retry"] as const)("rechecks the same authorization at continuation dispatch (%s)", async (reason) => {
+it.each(["unpin", "move", "revoke", "online", "feature", "retry"] as const)("rechecks the same authorization at continuation dispatch (%s)", async (reason) => {
   const f = await open();
   f.hooks.retry = reason === "retry";
   f.hooks.before = async (part) => {
     if (part !== "last" || (reason === "retry" && !f.sent.includes("last"))) return;
     if (reason === "move") await catalog(f.replica, [space(), space("other"), { ...frame, workspaceId: "other" }], "2");
     else if (reason === "revoke") await catalog(f.replica, [space()], "2");
-    else if (reason === "wifi") f.network("metered");
+    else if (reason === "online") f.network("offline");
     else if (reason === "feature") f.hooks.enabled = false;
     else await f.queue.pin(pin, false);
   };
@@ -406,7 +406,7 @@ it.each(["notebook", "whiteboard"] as const)("opens a pinned %s offline for the 
 it("reserves the whole UTF-8 feature projection and rolls interrupted replacement back with metadata", async () => {
   const f = await open();
   f.items[0]!.payload = { ...payload, label: "軌跡" };
-  await f.queue.settings({ wifiOnly: true, budget: 1 });
+  await f.queue.settings({ budget: 1 });
   await f.select();
   const size = f.queue.getSnapshot().pinnedBytes;
   const headBytes = Buffer.byteLength(id + JSON.stringify(f.manifest) + "etag");
@@ -414,7 +414,7 @@ it("reserves the whole UTF-8 feature projection and rolls interrupted replacemen
   const rows = f.items.map((row) => Buffer.byteLength(id + row.id + row.scopeId + row.order + row.type + JSON.stringify(row.payload)) + 8);
   expect(size).toBe(1 + headBytes + cursorBytes + rows[0]! + rows[1]!);
   expect((await f.read()).manifest).toBeNull();
-  await f.queue.settings({ wifiOnly: true, budget: size });
+  await f.queue.settings({ budget: size });
   await f.queue.settled();
   expect(f.queue.getSnapshot().account.used).toBe(size);
   const before = await f.read();
@@ -548,7 +548,7 @@ it.each([false, true])("requires a current source projection through dispatch of
   expect((await f.read()).manifest).toBeNull();
 
   f.hooks.before = async () => {};
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   expect(await f.replica.read("SELECT * FROM ink_sources")).toEqual([{ page_id: id, database_id: "db" }]);
   expect((await f.read()).manifest).toMatchObject({ pageId: id });
@@ -611,7 +611,7 @@ it.each(["notebook", "whiteboard"] as const)("invalidates a pin on an interrupte
   expect(cold.queue.getStatuses().get(id)).toBe("stale");
   Object.assign(cold.manifest, manifest);
   cold.items.splice(0, cold.items.length, ...items);
-  cold.network("wifi");
+  cold.network("online");
   await cold.queue.settled();
   expect(cold.sent.filter((s) => s === "manifest")).toHaveLength(2);
   expect(cold.queue.getStatuses().get(id)).toBe("ready");
@@ -655,7 +655,7 @@ it.each(["clean", "draw"] as const)("retains three open sheets across unpin unti
   const state = await cold.read();
   expect([state.scopes.length, state.items.length, state.pending]).toEqual(mode === "draw" ? [3, 4, 1] : [0, 0, 0]);
   if (mode === "draw") expect(state.items.map((row) => row.id).sort()).toEqual([...f.items.map((row) => row.id), stroke.id].sort());
-  cold.network("wifi");
+  cold.network("online");
   cold.tick(600000);
   await cold.queue.settled();
   expect(cold.sent).toEqual([]);

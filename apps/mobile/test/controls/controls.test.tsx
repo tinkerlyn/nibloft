@@ -404,7 +404,7 @@ it("wraps both Italian storage texts at 375 pt / 33 pt and saves a numeric or au
   const budget = 256 * 1024 * 1024;
   await act(async () => only("menu").onPick!({ nativeEvent: { id: String(budget) } }));
   expect(settings).toHaveBeenCalledWith({ ...emptyView.settings, budget });
-  const custom = { ...emptyView, settings: { automatic: false, wifiOnly: true, budget: 1234567 } };
+  const custom = { ...emptyView, settings: { automatic: false, budget: 1234567 } };
   controller.getSnapshot = () => custom;
   await act(async () => root.render(screen()));
   expect(JSON.parse(String(only("menu").configuration)).items).toContainEqual(expect.objectContaining({ id: "1234567", state: "on" }));
@@ -678,6 +678,8 @@ it("requires a deliberate space choice, confirms once in the preview locale and 
     expect.any(Function),
   );
   expect(creation.send).toHaveBeenCalledOnce();
+  expect(creation.open).toHaveBeenCalledWith("abc");
+  creation.open.mockClear();
   const command = {
     type: "gallery.create" as const,
     id: "cmd",

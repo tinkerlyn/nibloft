@@ -219,7 +219,7 @@ it("rechecks a compacted document edit committed between reader cleanup planning
 it("rechecks budget candidates when an edit lands during a fetch and evicts the next clean page", async () => {
   const f = await open();
   await catalog(f.replica, [space(), page("old"), page("clean"), page("new")]);
-  await f.queue.settings({ wifiOnly: true, budget: 4 });
+  await f.queue.settings({ budget: 4 });
   await cacheCopy(f, "old", now - 2);
   await cacheCopy(f, "clean", now - 1);
   await f.queue.settled();
@@ -328,7 +328,7 @@ it.each(["close", "budget", "projection"])("reopens the row and its draft offlin
   if (cause === "budget") {
     // Leave space for exactly one Document in addition to the cached source.
     await f.queue.settled();
-    await f.queue.settings({ wifiOnly: true, budget: f.queue.getSnapshot().account.used + 2 });
+    await f.queue.settings({ budget: f.queue.getSnapshot().account.used + 2 });
   }
   const pane = f.queue.openReader("row");
   if (cause === "budget") {

@@ -1,4 +1,4 @@
-import type { DownloadView, Pause, Reason } from "./model";
+import type { DownloadView, Pause, Reason, ReaderMode } from "./model";
 
 export type ReadFailure = Pause | Reason;
 type Pane = { failed: (reason: ReadFailure) => void };
@@ -7,19 +7,20 @@ type Pane = { failed: (reason: ReadFailure) => void };
 // first pane's local copy without pressing Load itself.
 export class ReaderScopes {
   private panes = new Map<string, Set<Pane>>();
-  current = new Map<string, "view" | "load">();
+  current = new Map<string, ReaderMode>();
 
-  constructor(private changed: (cancel: boolean) => void) {}
+  constructor(private changed: (released?: string) => void) {}
 
-  open(id: string, failed: Pane["failed"]) {
+  open(id: string, failed: Pane["failed"], automatic = false) {
     const pane = { failed };
     const panes = this.panes.get(id) ?? new Set<Pane>();
     panes.add(pane);
     this.panes.set(id, panes);
-    if (!this.current.has(id)) this.set(id, "view");
+    if (automatic) this.set(id, "auto");
+    else if (!this.current.has(id)) this.set(id, "view");
     return {
       load: () => {
-        if (panes.has(pane)) this.set(id, "load");
+        if (panes.has(pane) && this.current.get(id) !== "auto") this.set(id, "load");
       },
       close: () => {
         if (!panes.delete(pane) || panes.size) return;
@@ -29,13 +30,13 @@ export class ReaderScopes {
     };
   }
 
-  private set(id: string, mode: "view" | "load" | undefined) {
+  private set(id: string, mode: ReaderMode | undefined) {
     const old = this.current.get(id);
     if (old === mode) return;
     this.current = new Map(this.current);
     if (mode) this.current.set(id, mode);
     else this.current.delete(id);
-    this.changed(old === "load" && !mode);
+    this.changed((old === "load" || old === "auto") && !mode ? id : undefined);
   }
 
   // A request is one-shot. Pauses and failures need another gesture, even if

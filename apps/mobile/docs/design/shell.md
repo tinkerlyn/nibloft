@@ -180,7 +180,7 @@ server support, guest access and the person's sidebar preferences.
 
 **Deviation** from mockup A. The sidebar lists all spaces as sections. Database rows appear inside the database.
 
-**Deviation** from the web. Offline covers downloads, storage and Wi-Fi preferences in place of desktop Sync.
+**Deviation** from the web. Offline covers downloads and storage in place of desktop Sync.
 New space lives in the menu to keep the tree clear on smaller iPad windows. The iPad app omits
 instance administration.
 

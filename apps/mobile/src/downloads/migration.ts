@@ -61,6 +61,12 @@ export const downloadsMigration: Migration = {
   ],
 };
 
+export const downloadNetworkMigration: Migration = {
+  owner: "R04",
+  id: 306,
+  statements: ["ALTER TABLE download_settings DROP COLUMN wifi"],
+};
+
 export const downloadRowMigration: Migration = {
   owner: "R04",
   id: 305,

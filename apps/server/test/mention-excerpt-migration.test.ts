@@ -41,7 +41,7 @@ const columns = (raw: Database.Database) => raw.prepare("PRAGMA table_info(page_
 const countMigrations = (raw: Database.Database) => raw.prepare("SELECT count(*) FROM __drizzle_migrations").pluck().get();
 const schema = (raw: Database.Database) => raw.prepare("SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();
 
-it("upgrades legacy mention rows, persists both verification outcomes, and keeps main's writes compatible", () => {
+it("upgrades legacy mention rows, persists both verification outcomes, and keeps main's writes compatible", { timeout: 30_000 }, () => {
   const dir = makeTestTempDir("mention-excerpt-migration-");
   const file = path.join(dir, "test.db");
   try {

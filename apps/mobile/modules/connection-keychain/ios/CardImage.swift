@@ -26,14 +26,11 @@ struct CardImage: Sendable {
   static let decoding = DispatchQueue(label: "dev.nibloft.card-image", qos: .userInitiated, autoreleaseFrequency: .workItem)
   private static let types = ["image/jpeg": UTType.jpeg, "image/png": .png, "image/webp": .webP]
 
-  static func request(_ address: String, host: String, wifiOnly: Bool, timeoutMs: Double) -> URLRequest? {
+  static func request(_ address: String, host: String, timeoutMs: Double) -> URLRequest? {
     guard (1 ... 8_000).contains(timeoutMs),
-      var request = ConnectionHTTP.request(address, method: "GET", headers: ["Accept": "image/jpeg, image/png, image/webp"],
+      let request = ConnectionHTTP.request(address, method: "GET", headers: ["Accept": "image/jpeg, image/png, image/webp"],
                                            body: nil, timeoutMs: timeoutMs),
       let url = request.url, url.scheme == "https", url.port == nil, url.host == host else { return nil }
-    request.allowsCellularAccess = !wifiOnly
-    request.allowsExpensiveNetworkAccess = !wifiOnly
-    request.allowsConstrainedNetworkAccess = !wifiOnly
     return request
   }
 

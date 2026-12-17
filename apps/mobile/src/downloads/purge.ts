@@ -126,6 +126,6 @@ export function* purgeReplicaDownloads(tx: WriteTransaction): Task<void> {
   yield* tx.run({ table: "download_fingerprints" }, "DELETE FROM download_fingerprints");
   yield* tx.run(
     { table: "download_settings", key: "reset" },
-    "UPDATE download_settings SET wifi = 1, budget = NULL, audit_at = NULL, grant_epoch = grant_epoch + 1",
+    "UPDATE download_settings SET budget = NULL, audit_at = NULL, grant_epoch = grant_epoch + 1",
   );
 }

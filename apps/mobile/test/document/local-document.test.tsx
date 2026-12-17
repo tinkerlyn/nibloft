@@ -1,0 +1,157 @@
+import { createRequire } from "node:module";
+import { act, useLayoutEffect, type ReactNode } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { Doc } from "yjs";
+import { LocalDocument } from "../../src/document/LocalDocument";
+import { draftParagraphs, draftText, editDraft } from "../../src/document/draftText";
+
+type Input = { value: string; editable: boolean; onChangeText(value: string): void };
+const h = vi.hoisted(() => ({
+  identity: {},
+  input: undefined as Input | undefined,
+  unmounted: 0,
+  buttons: new Map<string, () => void>(),
+  labels: new Set<string>(),
+  alert: vi.fn(),
+  copy: vi.fn(async (_text: string) => {}),
+  store: {
+    authored: vi.fn(async () => true), read: vi.fn(),
+    retain: vi.fn(), subscribe: vi.fn(), save: vi.fn(), retry: vi.fn(), discard: vi.fn(),
+  },
+}));
+vi.mock("react", async () => {
+  const { createRequire } = await import("node:module");
+  return createRequire(new URL("../../../web/package.json", import.meta.url))("react");
+});
+vi.mock("react-native", () => ({
+  Alert: { alert: h.alert },
+  View: ({ children }: { children: ReactNode }) => children,
+  Text: ({ children }: { children: string }) => {
+    useLayoutEffect(() => {
+      h.labels.add(children);
+      return () => { h.labels.delete(children); };
+    }, [children]);
+    return null;
+  },
+  TextInput: (props: Input) => {
+    useLayoutEffect(() => { h.input = props; });
+    useLayoutEffect(() => () => { h.input = undefined; h.unmounted++; }, []);
+    return null;
+  },
+  Pressable: ({ children, onPress }: { children: { props: { children: string } }; onPress: () => void }) => {
+    useLayoutEffect(() => {
+      const label = children.props.children;
+      h.buttons.set(label, onPress);
+      return () => { h.buttons.delete(label); };
+    }, [children, onPress]);
+    return null;
+  },
+}));
+vi.mock("../../modules/shell", () => ({ copyShellText: h.copy }));
+vi.mock("../../src/account/preferences/AccountProvider", () => ({
+  useAccountPreferences: () => ({ account: { identity: h.identity } }),
+  useAccountPresentation: () => ({ scheme: "light", t: (key: string) => key }),
+}));
+vi.mock("../../src/sync/native", () => ({
+  openDocumentDrafts: async () => h.store, flushDocumentDrafts: () => undefined, wakeAccountSync: vi.fn(),
+}));
+
+const { createRoot } = createRequire(new URL("../../../web/package.json", import.meta.url))("react-dom/client") as {
+  createRoot: (container: unknown) => { render(node: ReactNode): void; unmount(): void };
+};
+let root: ReturnType<typeof createRoot>;
+let change: () => void;
+const show = (pageId = "page") => <LocalDocument pageId={pageId}>{null}</LocalDocument>;
+beforeEach(() => {
+  vi.clearAllMocks();
+  h.unmounted = 0;
+  const document = { nodeType: 9, addEventListener() {} };
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("window", { document, HTMLIFrameElement: class {} });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  root = createRoot({ nodeType: 1, tagName: "DIV", nodeName: "DIV", ownerDocument: document,
+    namespaceURI: "http://www.w3.org/1999/xhtml", addEventListener() {}, textContent: "" });
+  h.store.subscribe.mockImplementation((_id, listener) => { change = listener; return () => undefined; });
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+});
+
+it("keeps the input mounted through acknowledgement and shows the reader note on reopen", async () => {
+  const base = Uint8Array.of(1);
+  let value: { text: string; base: Uint8Array } | undefined = { text: "", base };
+  h.store.read.mockImplementation(async () => value);
+  h.store.retain.mockReturnValue(async () => { value = undefined; });
+  h.store.save.mockImplementation(async (_id, text) => { value = { text, base }; return base; });
+  await act(async () => root.render(show()));
+  expect(h.input?.editable).toBe(true);
+  await act(async () => h.input?.onChangeText("Before acknowledgement"));
+  await act(async () => change());
+  expect(h.input?.editable).toBe(true);
+  expect(h.unmounted).toBe(0);
+  await act(async () => h.input?.onChangeText("Before acknowledgement, and after"));
+  expect(h.store.save).toHaveBeenLastCalledWith("page", "Before acknowledgement, and after", base);
+  await act(async () => root.render(null));
+  expect(h.unmounted).toBe(1);
+  await act(async () => root.render(show()));
+  expect(h.input).toBeUndefined();
+  expect(h.labels.has("documentReader.continueOnWeb")).toBe(true);
+  expect(h.store.subscribe).toHaveBeenCalledTimes(1);
+});
+
+it("keeps coalesced input when a newer read arrives in the middle of a save", async () => {
+  const original = Uint8Array.of(1);
+  const local = Uint8Array.of(2);
+  h.store.read.mockResolvedValue({ text: "One", base: original });
+  h.store.retain.mockReturnValue(async () => undefined);
+  const first = Promise.withResolvers<Uint8Array>();
+  h.store.save.mockReturnValueOnce(first.promise).mockImplementationOnce(async () => {
+    h.store.read.mockResolvedValue({ text: "Web One plus typing", base: local });
+    return local;
+  });
+  await act(async () => root.render(show()));
+  await act(async () => h.input?.onChangeText("One plus"));
+  h.store.read.mockResolvedValue({ text: "Web One", base: Uint8Array.of(3) });
+  await act(async () => change());
+  await act(async () => h.input?.onChangeText("One plus typing"));
+  await act(async () => first.resolve(local));
+  expect(h.store.save).toHaveBeenNthCalledWith(2, "page", "One plus typing", local);
+  expect(h.input?.value).toBe("Web One plus typing");
+  expect(h.unmounted).toBe(0);
+});
+
+it("copies a refused draft and only discards it after confirmation", async () => {
+  h.store.read.mockResolvedValue({ text: "Unsent", issue: "gone" });
+  h.store.retain.mockReturnValue(async () => undefined);
+  h.store.discard.mockResolvedValue(undefined);
+  await act(async () => root.render(show()));
+  expect(h.labels.has("documentReader.draft.gone")).toBe(true);
+  expect(h.buttons.has("mobileDiscussion.retry")).toBe(true);
+  await act(async () => h.buttons.get("documentReader.copyDraft")?.());
+  expect(h.copy).toHaveBeenCalledWith("Unsent");
+  await act(async () => h.buttons.get("documentReader.discardDraft")?.());
+  expect(h.store.discard).not.toHaveBeenCalled();
+  await act(async () => h.alert.mock.lastCall?.[2].find(({ style }: { style: string }) => style === "destructive").onPress());
+  expect(h.store.discard).toHaveBeenCalledWith("page");
+  expect(h.input).toBeUndefined();
+  expect(h.labels.has("documentReader.continueOnWeb")).toBe(true);
+});
+
+it.each([
+  ["A\nB\nC", "New\nA\nB\nC", [1, 2, 3]],
+  ["A\nB\nC", "A\nNew\nB\nC", [0, 2, 3]],
+  ["A\nB\nC", "A\nB\nC\nNew", [0, 1, 2]],
+  ["New\nA\nB\nC", "A\nB\nC", [-1, 0, 1, 2]],
+  ["A\nNew\nB\nC", "A\nB\nC", [0, -1, 1, 2]],
+  ["A\nB\nC\nNew", "A\nB\nC", [0, 1, 2, -1]],
+])("preserves paragraph identity when changing %j to %j", (before, after, positions) => {
+  const doc = new Doc();
+  editDraft(doc, [], before);
+  const original = draftParagraphs(doc)!;
+  editDraft(doc, original, after);
+  const next = draftParagraphs(doc)!;
+  expect(original.map((block) => next.indexOf(block))).toEqual(positions);
+  expect(draftText(next)).toBe(after);
+  doc.destroy();
+});

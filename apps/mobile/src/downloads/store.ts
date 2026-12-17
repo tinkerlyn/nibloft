@@ -37,6 +37,13 @@ export const readableRows = `${sourceTables}
   CROSS JOIN database_frames r ON r.selection = s.key AND r.kind = 'row' AND r.source = s.database_id
   WHERE ${sourceScope}`;
 
+export const readableDocument = `FROM download_pages p
+       JOIN sync_catalog c ON c.singleton = 1 AND p.generation = json_extract(c.watermark, '$.incarnation')
+       LEFT JOIN sync_frames f ON f.key = 'page:' || p.page_id WHERE p.page_id = ? AND p.kind = 'document' AND p.body IS NOT NULL
+       AND p.reason IS NOT 'body_unavailable' AND ${readableGeneration} AND NOT EXISTS (SELECT 1 FROM sync_recovery)
+       AND CASE WHEN f.key IS NOT NULL THEN f.frame->>'kind' <> 'database' AND coalesce(f.frame->>'pageType', 'document') = 'document'
+         ELSE EXISTS (SELECT 1 ${readableRows} AND r.subject = p.page_id AND coalesce(r.body->>'$.row.pageType', 'document') = 'document') END`;
+
 export function* hasDownloadTarget(tx: ReadTransaction, { kind, id }: Selection): Task<boolean> {
   if ((yield* tx.all("SELECT 1 FROM sync_frames WHERE key = ?", [kind + ":" + id])).length) return true;
   return kind === "page" && (yield* tx.all(`SELECT 1 ${readableRows} AND r.subject = ? LIMIT 1`, [id])).length > 0;
@@ -358,8 +365,8 @@ export function* readData(
     (first, { dormant_at }) => (dormant_at === null ? first : Math.min(first, Math.min(now, dormant_at) + recentWindow)),
     Infinity,
   );
-  const [values] = yield* tx.all<{ wifi: number; budget: number | null; grant_epoch: number }>("SELECT wifi, budget, grant_epoch FROM download_settings");
-  const settings = { wifiOnly: !!values!.wifi, budget: values!.budget };
+  const [values] = yield* tx.all<{ budget: number | null; grant_epoch: number }>("SELECT budget, grant_epoch FROM download_settings");
+  const settings = { budget: values!.budget };
   const assets = new Map<string, DownloadAsset[]>();
   if (!locked)
     for (const row of yield* tx.all<AssetRow>("SELECT * FROM download_assets ORDER BY page_id, asset_id")) {

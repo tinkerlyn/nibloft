@@ -44,7 +44,7 @@ it("revokes overlapping attachment IDs only, and independently reauthorizes them
   expect(f.queue.getStatuses().get("retained")).not.toBe("ready");
   expect(f.queue.getStatuses().get("different")).toBe("ready");
   await catalog(f.replica, [space(), page("retained"), page("different")], "3");
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   expect(await f.queue.readAsset("retained", item.id)).toBeTruthy();
   expect(f.calls.chunks).toHaveLength(3);
@@ -123,7 +123,7 @@ it("keeps a linked grant pending across a late manifest and cold reopen until a 
   });
   expect(cold.calls).toEqual({ bodies: [], changes: [], manifests: [], chunks: [] });
 
-  cold.network("wifi");
+  cold.network("online");
   await cold.queue.settled();
   expect(await pending(cold)).toEqual([{ grant_pending: 0, verified: 1, manifest_due: 0, completed_at: now }]);
   expect(await cold.queue.readAsset("linked", linkedAsset.id)).toBe(path);
@@ -219,7 +219,7 @@ it("clamps an explicit future timestamp and normalizes persisted future dates af
 it("makes room for explicit reading and prioritizes pins and unsent pages over old copies", async () => {
   const f = await open();
   await catalog(f.replica, [space(), ...["old", "new", "pin", "draft", "third"].map((id) => page(id))]);
-  await f.queue.settings({ budget: 6, wifiOnly: true });
+  await f.queue.settings({ budget: 6 });
   await f.queue.pin({ kind: "page", id: "pin" }, true);
   await cacheCopy(f, "draft");
   await f.queue.settled();
@@ -236,7 +236,7 @@ it("makes room for explicit reading and prioritizes pins and unsent pages over o
   expect(await f.queue.readDocument("pin")).toBeTruthy();
   expect(await f.queue.readDocument("draft")).toBeTruthy();
   expect(f.calls.bodies.filter((id) => id === "old")).toHaveLength(1);
-  await f.queue.settings({ budget: 0, wifiOnly: true });
+  await f.queue.settings({ budget: 0 });
   await f.queue.pin({ kind: "page", id: "third" }, true);
   await f.queue.settled();
   expect(f.queue.getSnapshot().paused).toBe("budget");
@@ -247,7 +247,7 @@ it("makes room for explicit reading and prioritizes pins and unsent pages over o
 it("keeps a still-selected quote's required source under budget pressure", async () => {
   const f = await open();
   await catalog(f.replica, [space(), page("quote"), page("source"), page("candidate")]);
-  await f.queue.settings({ budget: 4, wifiOnly: true });
+  await f.queue.settings({ budget: 4 });
   f.queue.openReader("quote").load();
   await f.queue.settled();
   expect(f.queue.getStatuses().get("quote")).toBe("ready");
@@ -263,7 +263,7 @@ it("keeps a still-selected quote's required source under budget pressure", async
 it("a second reader cannot evict the first reader", async () => {
   const f = await open();
   await catalog(f.replica, [space(), page("newer"), page("older")]);
-  await f.queue.settings({ budget: 2, wifiOnly: true });
+  await f.queue.settings({ budget: 2 });
   f.queue.openReader("newer").load();
   await f.queue.settled();
   const failed = vi.fn();
@@ -383,7 +383,7 @@ it("keeps the status map unchanged across byte, disk and catalog-title updates",
   const updates = vi.fn();
   const unsubscribe = f.queue.subscribeStatuses(updates);
   await catalog(f.replica, [space(), { ...page("file"), title: "Renamed" }], "2");
-  f.network("metered");
+  f.network("offline");
   await f.queue.settled();
   expect(f.queue.getStatuses()).toBe(statuses);
   expect(updates).not.toHaveBeenCalled();

@@ -17,20 +17,21 @@ export function observeAccountDownloads(identity: AccountIdentity, update: (queu
   let current = running.get(key);
   if (!current) {
     const users = new Set<(queue?: DownloadQueue) => void>();
-    const networkFor = ({ available, wifi }: ReturnType<typeof connectionKeychain.downloadNetwork>): "offline" | "metered" | "wifi" =>
-      available ? (wifi ? "wifi" : "metered") : "offline";
-    let network = networkFor(connectionKeychain.downloadNetwork());
+    const account = () => connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === key);
+    let pathAvailable = connectionKeychain.downloadNetwork().available;
+    const network = () => active && pathAvailable && account()?.state === "online" ? "online" : "offline";
+    let lastNetwork: ReturnType<typeof network>;
     let active = AppState.currentState !== "background";
     let stopped = false;
     let opening = false;
     let updateBodies: (() => void) | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const allowed = () => {
-      const account = connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === key);
+      const current = account();
       return (
-        !!account &&
-        !account.recoveryPending &&
-        !["signed_out", "needs_sign_in", "server_identity_changed", "upgrade_required"].includes(account.state) &&
+        !!current &&
+        !current.recoveryPending &&
+        !["signed_out", "needs_sign_in", "server_identity_changed", "upgrade_required"].includes(current.state) &&
         !getRecoverySnapshot().some((entry) => accountKey(entry.identity) === key)
       );
     };
@@ -45,7 +46,14 @@ export function observeAccountDownloads(identity: AccountIdentity, update: (queu
         }
         return;
       }
-      if (entry.queue) return updateBodies?.();
+      if (entry.queue) {
+        const next = network();
+        if (next !== lastNetwork) {
+          lastNetwork = next;
+          entry.queue.environmentChanged();
+        }
+        return updateBodies?.();
+      }
       if (opening) return;
       clearTimeout(retry);
       opening = true;
@@ -68,7 +76,7 @@ export function observeAccountDownloads(identity: AccountIdentity, update: (queu
             randomId: expoReplicaFiles.randomId,
             digest: expoReplicaFiles.digest,
             fingerprint: expoReplicaFiles.fingerprint,
-            network: () => (active ? network : "offline"),
+            network,
             account: allowed,
           });
           updateBodies = () => {
@@ -77,6 +85,7 @@ export function observeAccountDownloads(identity: AccountIdentity, update: (queu
             wire.bodies = new Map(wire.bodies).set("file", file);
             queue.wake();
           };
+          lastNetwork = network();
           entry.queue = queue;
           for (const user of users) user(queue);
           queue.wake();
@@ -91,13 +100,13 @@ export function observeAccountDownloads(identity: AccountIdentity, update: (queu
     const unsubscribe = connection.subscribe(check);
     const recovery = subscribeRecovery(check);
     const path = connectionKeychain.addListener("connectionPathChanged", (state) => {
-      network = networkFor(state);
-      entry.queue?.environmentChanged();
+      pathAvailable = state.available;
+      check();
+      if (state.available) entry.queue?.wake();
     });
     const app = AppState.addEventListener("change", (state) => {
       active = state === "active";
-      entry.queue?.environmentChanged();
-      if (active) check();
+      check();
     });
     const entry = {
       users,

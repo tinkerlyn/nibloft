@@ -285,11 +285,7 @@ it("browses and searches a virtual window past 20 without transfers, then indepe
   expect(control("Stop keeping offline, Nested").accessibilityState?.checked).toBe(true);
   expect(remove).not.toHaveBeenCalled();
   expect(f.calls).toEqual({ bodies: [], manifests: [], chunks: [], changes: [] });
-  await act(async () => {
-    control("Download over Wi-Fi only").onValueChange(false);
-    await f.queue.settled();
-  });
-  expect(f.queue.getSnapshot().settings).toEqual({ wifiOnly: false, budget: null });
+  expect(f.queue.getSnapshot().settings).toEqual({ budget: null });
 });
 
 it("keeps safe removal separate, revokes old actions on account switch and grant loss, and observes guest restrictions", async () => {
@@ -816,7 +812,6 @@ it.each(["invalidation", "guest"])("hides the entire account workspace on %s and
   const settings = vi.spyOn(f.queue, "settings");
   await mount()(f);
   await waitForLabel("Keep offline, Home");
-  const setWifi = control("Download over Wi-Fi only").onValueChange;
   const oldShare = control("Keep offline, Invitation").onPress;
   const oldFavorite = control("Keep offline, Private favorite").onPress;
   await search("Private");
@@ -839,7 +834,6 @@ it.each(["invalidation", "guest"])("hides the entire account workspace on %s and
     oldChild();
     confirm();
     oldShare();
-    setWifi(false);
     await f.queue.settled();
   });
   expect(pin).not.toHaveBeenCalled();
@@ -1007,7 +1001,7 @@ it("restores independent legacy pins offline and only counts bodies a registered
   }
   expect(await f.queue.readAsset("file", "file")).toBeTruthy();
   await act(async () => {
-    f.network("wifi");
+    f.network("online");
     await f.queue.settled();
   });
   expect(f.calls).toEqual({ bodies: [], manifests: [], chunks: [], changes: [] });

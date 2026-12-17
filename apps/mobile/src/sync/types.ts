@@ -181,7 +181,7 @@ export type SyncServices = {
   randomBytes: (length: number) => Uint8Array;
   now?: () => number;
   jitter?: () => number;
-  discussionNetwork?: () => { available: boolean; wifi: boolean };
+  discussionNetwork?: () => { available: boolean };
   coverPreparationAllowed?: () => boolean;
   coverPreparationFinished?: () => void;
 };

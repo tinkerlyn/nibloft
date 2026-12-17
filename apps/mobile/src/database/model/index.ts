@@ -1,3 +1,5 @@
+import { seedDocument } from "../../document/drafts";
+import { seedSurface } from "../../ink/sync/create";
 import { changeButtonForm, FormError, formPayload, type FormEdit } from "../../forms/admin/draft";
 import { canConfigureForms } from "../../forms/admin/projection";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
@@ -47,7 +49,8 @@ type Dependencies = {
   transport: DatabaseTransport;
   now?: () => number;
   canRead?: () => boolean;
-  allowPeriodicRefresh?: (wifiOnly: boolean) => boolean;
+  offlineNotebook?: () => boolean;
+  refreshWhileOnline?: () => boolean;
   cellDraft?: (databaseId: string, rowId: string, propertyId: string) => CellDraftSlot;
   plugins?: () => PluginCatalog | undefined;
 };
@@ -179,7 +182,7 @@ export class DatabaseModel {
 
   /** A tap is valid only for this catalog, pane and account. A row may be
    * absent from the catalog when the database itself grants access. */
-  async loadForViewing(selection: DatabaseSelection, controller: AbortController, allowed: (replica: Replica, wifiOnly: boolean) => boolean) {
+  async loadForViewing(selection: DatabaseSelection, controller: AbortController, allowed: (replica: Replica) => boolean) {
     const { databaseId, rowId } = selection;
     if (selection.owner || !this.canRead() || this.replica.restoredFromBackup || controller.signal.aborted) return "superseded";
     let catalogRevision = 0;
@@ -196,7 +199,7 @@ export class DatabaseModel {
       const read = await this.data.foregroundRead(
         selection,
         controller,
-        (wifiOnly) => this.canRead() && allowed(this.replica, wifiOnly),
+        () => this.canRead() && allowed(this.replica),
         () => catalogRevision,
       );
       if (!read) return "unavailable";
@@ -271,7 +274,7 @@ export class DatabaseModel {
 
   async refreshFollowed(): Promise<void> {
     if (!this.canRead()) return;
-    const allowed = (wifiOnly: boolean) => this.canRead() && (this.dependencies.allowPeriodicRefresh?.(wifiOnly) ?? true);
+    const allowed = () => this.canRead() && (this.dependencies.refreshWhileOnline?.() ?? true);
     for await (const { selection, trim, guard } of this.data.periodicRefreshes(allowed, this.dependencies.now ?? Date.now)) {
       try {
         const result = await this.startRefresh(selection, false, guard);
@@ -693,7 +696,11 @@ export class DatabaseModel {
 
   async createRow(selection: DatabaseSelection, input: RowCreate, checks: readonly WriteCheck[] = []): Promise<string> {
     const { draft, context, guard } = await this.prepareRowCreate(selection, input, checks);
-    return this.dependencies.sync.enqueue(draft, {}, context, undefined, guard);
+    return this.dependencies.sync.enqueue(draft, {}, context, function* (tx, command) {
+      const { id, pageType, databaseId, initialSheetId } = draft.payload;
+      if (!pageType || pageType === "document") yield* seedDocument(tx, id, command, databaseId);
+      if (pageType === "whiteboard" || (pageType === "notebook" && initialSheetId === id)) yield* seedSurface(tx, id, pageType);
+    }, guard);
   }
 
   private async prepareRowCreate(selection: DatabaseSelection, input: RowCreate, checks: readonly WriteCheck[]): Promise<RowCommandWrite<"row.create">> {
@@ -711,7 +718,10 @@ export class DatabaseModel {
     }
     const draft: RowCommandWrite<"row.create">["draft"] = {
       type: "row.create",
-      payload: { id, databaseId: selection.databaseId, title, pageType, after, links: input.links, values: cleanValues(schema.properties, values) },
+      payload: {
+        id, databaseId: selection.databaseId, title, pageType, after, links: input.links, values: cleanValues(schema.properties, values),
+        ...(pageType === "notebook" && this.dependencies.offlineNotebook?.() && { initialSheetId: id }),
+      },
       base: {},
       dependsOn: [],
     };

@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { NativeShellSymbol } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
-import { ProjectionAction } from "../database/ProjectionAction";
+import { ProjectionStatus, useProjection } from "../database/ProjectionAction";
 import { colors, hitTarget, optionChip, pageTypeGlyph, radius, shadow, space, typography } from "../design/tokens";
 import { dateTimeFormat, intlLocale } from "../reuse/i18n";
 import { formatMentionDate } from "../reuse/tasks";
@@ -235,8 +235,8 @@ function UpcomingSourceLoader({
   source: CalendarSource;
   report(databaseId: string, value: UpcomingSource | "loading" | "missing"): void;
 }) {
-  const { t } = useAccountPresentation();
-  const { model, selection, title, window, loading, failed } = useDatabaseWindow(identity, source.databaseId, null, 250);
+  const { model, selection, window, failed } = useDatabaseWindow(identity, source.databaseId, null, 250);
+  const status = useProjection({ model, selection, online });
   const value = useMemo<UpcomingSource | "loading" | "missing">(
     () =>
       window
@@ -247,18 +247,13 @@ function UpcomingSourceLoader({
             properties: window.info.schema.properties,
             rows: window.rows.map(({ row }) => row),
           }
-        : loading
+        : !failed && status.message === "common.loading"
           ? "loading"
           : "missing",
-    [window, loading, source],
+    [window, failed, status.message, source],
   );
   useEffect(() => report(source.databaseId, value), [report, source.databaseId, value]);
-  return (
-    <>
-      {failed && <EmptyNote>{t("mobileDatabase.loadFailed")}</EmptyNote>}
-      <ProjectionAction {...{ model, selection, online }} refresh={!!window} name={window?.info.schema.database?.title || title || t("common.untitled")} />
-    </>
-  );
+  return !window && status.retry ? <ProjectionStatus {...status} /> : null;
 }
 
 /** Dated rows of some databases in the next days, soonest first (web `UpcomingEventsView`). */
@@ -302,8 +297,8 @@ export function UpcomingWidget({ identity, online, offline, sources, days }: Dat
         <EmptyNote>
           {pending && !offline
             ? t("common.loading")
-            : missing > 0
-              ? t(offline ? "mobileHome.connectToLoad" : "mobileSidebar.notDownloaded")
+            : missing > 0 || (pending && offline)
+              ? t(offline ? "mobileDownloads.unavailableOffline" : "mobileDatabase.loadFailed")
               : t("widget.upcomingEmpty", { count: days })}
         </EmptyNote>
       ) : (
@@ -380,7 +375,6 @@ export function DatabaseRowsWidget({
 function DatabaseRows({
   identity,
   online,
-  offline,
   databaseId,
   viewId,
   limit,
@@ -388,7 +382,8 @@ function DatabaseRows({
 }: DatabaseWidgetProps & { databaseId: string; viewId: string | null; limit: number; send(): void }) {
   const { t, scheme } = useAccountPresentation();
   const { open } = useShell();
-  const { model, selection, title: name, window, loading, failed } = useDatabaseWindow(identity, databaseId, viewId, limit);
+  const { model, selection, title: name, window, failed } = useDatabaseWindow(identity, databaseId, viewId, limit);
+  const status = useProjection({ model, selection, online });
   const info = window?.info;
   const database = info?.schema.database;
   const check = info?.schema.properties.find((property) => property.type === "checkbox");
@@ -405,11 +400,8 @@ function DatabaseRows({
   const rows = window?.rows ?? [];
   return (
     <Widget symbol="tablecells" title={title} tools={info && <ToolLink label={t("common.open")} onPress={() => open({ type: "page", id: databaseId })} />}>
-      <ProjectionAction {...{ model, selection, online }} refresh={!!window} />
       {!window ? (
-        <EmptyNote>
-          {t(failed ? "mobileDatabase.loadFailed" : loading ? "common.loading" : offline ? "mobileHome.connectToLoad" : "mobileSidebar.notDownloaded")}
-        </EmptyNote>
+        <ProjectionStatus {...status} message={failed ? "mobileDatabase.loadFailed" : status.message} />
       ) : !rows.length ? (
         <EmptyNote>{t("widget.rowsEmpty")}</EmptyNote>
       ) : (

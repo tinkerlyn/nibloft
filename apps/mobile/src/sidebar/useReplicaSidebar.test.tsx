@@ -517,12 +517,12 @@ it.each([
   [true, 2, false],
   [false, 1, false],
   [undefined, 1, false],
-] as const)("gates native creation on signed membership and advertised support (%s, %s)", async (galleryCreate, galleryBlueprintVersion, enabled) => {
+] as const)("gates native creation on a cached writable grant or signed membership and advertised support (%s, %s)", async (galleryCreate, galleryBlueprintVersion, enabled) => {
   const server = { ...identity, descriptor: { operations: { commands: { galleryCreate, galleryBlueprintVersion } } } } as unknown as ServerProfile;
   const { current, render, authorize } = mount("member", server);
   await render({ state: "offline" });
   expect(current().gallery.allowed).toBe(true);
-  expect(current().gallery.creation).toBeUndefined();
+  expect(!!current().gallery.creation?.enabled).toBe(enabled);
   mocks.request.mockResolvedValue(response("member"));
   await render();
   expect(!!current().gallery.creation?.enabled).toBe(enabled);

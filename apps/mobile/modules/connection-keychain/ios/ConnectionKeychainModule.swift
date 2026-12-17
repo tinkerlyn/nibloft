@@ -14,10 +14,7 @@ public final class ConnectionKeychainModule: Module {
   private var monitor: NWPathMonitor?
 
   private static func downloadPath(_ path: NWPath?) -> [String: Bool] {
-    guard let path, path.status == .satisfied else { return ["available": false, "wifi": false] }
-    let unmetered = (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
-      && !path.isExpensive && !path.isConstrained
-    return ["available": true, "wifi": unmetered]
+    ["available": path?.status != .unsatisfied]
   }
 
   public func definition() -> ModuleDefinition {
@@ -98,9 +95,9 @@ public final class ConnectionKeychainModule: Module {
       self.http.start(id: id, request: request, limit: limit) { promise.resolve($0) }
     }
 
-    AsyncFunction("requestCardImage") { (id: String, url: String, host: String, wifiOnly: Bool, timeoutMs: Double, kind: String, promise: Promise) in
+    AsyncFunction("requestCardImage") { (id: String, url: String, host: String, timeoutMs: Double, kind: String, promise: Promise) in
       guard let profile = CardImage.Profile(rawValue: kind),
-        let request = CardImage.request(url, host: host, wifiOnly: wifiOnly, timeoutMs: timeoutMs) else {
+        let request = CardImage.request(url, host: host, timeoutMs: timeoutMs) else {
         promise.resolve(["error": "invalid_url"])
         return
       }

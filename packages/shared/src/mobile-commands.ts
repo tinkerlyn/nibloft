@@ -149,10 +149,10 @@ export const mobileDatabaseCommandSchema = z.discriminatedUnion("type", [
 export type MobileDatabaseCommand = z.infer<typeof mobileDatabaseCommandSchema>;
 
 export const mobileCommandSchema = z.discriminatedUnion("type", [
-  command("page.create", createPageInput.omit({ templateId: true }).strict().extend({ id: targetId })),
+  command("page.create", createPageInput.omit({ templateId: true }).strict().extend({ id: targetId, initialSheetId: targetId.optional() })),
   command("page.rename", z.strictObject({ id, title: updatePageInput.shape.title.unwrap() })),
   command("page.move", movePageInput.strict().extend({ id })),
-  command("row.create", createRowInput.omit({ templateId: true }).strict().extend({ id: targetId, databaseId: id })),
+  command("row.create", createRowInput.omit({ templateId: true }).strict().extend({ id: targetId, databaseId: id, initialSheetId: targetId.optional() })),
   command("row.setCells", z.strictObject({ id, databaseId: id, values: rowInput.shape.values.unwrap(), exactBases: z.literal(true).optional() })),
   command(
     "preferences.set",

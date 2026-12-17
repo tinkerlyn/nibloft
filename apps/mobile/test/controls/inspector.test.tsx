@@ -46,7 +46,7 @@ const ui = vi.hoisted(() => ({
   openAccount: vi.fn(),
   state: "offline",
   userId: "ada",
-  path: { available: true, wifi: true },
+  path: { available: true },
   listeners: new Set<() => void>(),
   options: vi.fn(),
   focus: vi.fn(),
@@ -139,7 +139,7 @@ function mount() {
   ui.scheme = "light";
   ui.state = "offline";
   ui.userId = account.userId;
-  ui.path = { available: true, wifi: true };
+  ui.path = { available: true };
   const root = createRoot({
     nodeType: 1,
     tagName: "DIV",
@@ -634,9 +634,9 @@ async function foreground(session = async () => "session") {
   ui.scale = 3.571;
   ui.openAccount.mockResolvedValue(engine);
   const open = (id = "page") => render(<DiscussionPanel account={{ ...account, userId: ui.userId }} pageId={id} />);
-  const path = (available: boolean, wifi: boolean) =>
+  const path = (available: boolean, online = available) =>
     act(async () => {
-      ui.path = { available, wifi };
+      ui.path = { available: available && online };
       for (const listener of ui.listeners) listener();
     });
   const pin = (kind: "page" | "space", id: string, value: boolean) =>
@@ -702,7 +702,6 @@ async function sessionPanel() {
   });
   const transport = connectionTransport(client, account);
   const f = await foreground(transport.session);
-  await f.open();
   return {
     ...f,
     sessions,
@@ -736,7 +735,7 @@ it("keeps the cached thread and reply through HTTP 426 and compatibility recover
     ],
   };
   f.fragments.mockResolvedValueOnce(cached);
-  await press(t("documentReader.load"));
+  await f.open();
   await f.settle();
   await change("unsent reply");
   f.setCompatible(false);
@@ -759,8 +758,9 @@ it("keeps the cached thread and reply through HTTP 426 and compatibility recover
   expect(ui.state).toBe("online");
   await f.open();
   expect(input().value).toBe("unsent reply");
-  expect(f.sessions).toHaveBeenCalledTimes(2);
-  expect(f.heads).toHaveBeenCalledOnce();
+  await f.settle();
+  expect(f.sessions).toHaveBeenCalledTimes(3);
+  expect(f.heads).toHaveBeenCalledTimes(2);
   expect(button(t("mobileTracker.refresh"))).toBeDefined();
   const sequence = "t".repeat(22);
   f.heads.mockResolvedValueOnce({ incarnation: generation, changed: [{ id: "page", sequence }], unavailable: [] });
@@ -786,7 +786,6 @@ it("queues authored work locally during an upgrade and still hides the page on g
   const f = await foreground();
   const sync = vi.spyOn(f.engine, "sync");
   await f.open();
-  await press(t("documentReader.load"));
   await f.settle();
   ui.state = "upgrade_required";
   await f.open();
@@ -811,7 +810,7 @@ it("cancels the session retry on close and allows another panel to load independ
   const wait = Promise.withResolvers<void>();
   f.delay.mockReturnValueOnce(wait.promise);
   f.sessions.mockRejectedValueOnce(new ConnectionError("timeout"));
-  await press(t("documentReader.load"));
+  await f.open();
   expect(f.delay).toHaveBeenCalledOnce();
   await f.render(null);
   wait.resolve();
@@ -820,7 +819,6 @@ it("cancels the session retry on close and allows another panel to load independ
   expect(f.sessions.mock.calls[0]![0].signal?.aborted).toBe(true);
   expect(f.heads).not.toHaveBeenCalled();
   await f.open("other");
-  await press(t("documentReader.load"));
   await f.settle();
   expect(f.sessions).toHaveBeenCalledTimes(2);
   expect(f.heads).toHaveBeenCalledOnce();
@@ -838,7 +836,7 @@ it("leaves an independent session retry running when the waiting panel closes", 
   f.sessions.mockRejectedValueOnce(new ConnectionError("timeout"));
   const reader = f.engine.refreshDiscussion("other");
   await retrying.promise;
-  await press(t("documentReader.load"));
+  await f.open();
   await f.render(null);
   wait.resolve();
   await reader;
@@ -848,48 +846,43 @@ it("leaves an independent session retry running when the waiting panel closes", 
   expect(f.heads.mock.calls[0]![0].pages).toEqual([{ id: "other" }]);
 });
 
-it("rechecks the live Wi-Fi requirement before a session retry even before the path notification arrives", async () => {
+it("rechecks the live connection before a session retry even before the path notification arrives", async () => {
   const f = await sessionPanel();
   f.delay.mockImplementationOnce(async () => {
-    ui.path.wifi = false;
+    ui.path.available = false;
   });
   f.sessions.mockRejectedValueOnce(new ConnectionError("timeout"));
-  await press(t("documentReader.load"));
+  await f.open();
   await f.settle();
   expect(f.delay).toHaveBeenCalledOnce();
   expect(f.sessions).toHaveBeenCalledOnce();
   expect(f.heads).not.toHaveBeenCalled();
 });
 
-it("stops a session retry when Wi-Fi drops after its final SQLite snapshot", async () => {
+it("stops a session retry when connectivity drops after its final SQLite snapshot", async () => {
   const f = await sessionPanel();
   const prepare = f.replica.prepareDispatch.bind(f.replica);
   f.delay.mockImplementationOnce(async () => {
     vi.spyOn(f.replica, "prepareDispatch").mockImplementationOnce(async (...args) => {
       const dispatch = await prepare(...args);
-      ui.path.wifi = false;
+      ui.path.available = false;
       return dispatch;
     });
   });
   f.sessions.mockResolvedValueOnce({ status: 503, headers: {}, body: "{}" });
-  await press(t("documentReader.load"));
+  await f.open();
   await f.settle();
-  expect(ui.path.wifi).toBe(false);
+  expect(ui.path.available).toBe(false);
   expect(f.sessions).toHaveBeenCalledOnce();
   expect(f.heads).not.toHaveBeenCalled();
 });
 
-it("restores Comments locally, retries one failed Load and leaves empty viewer comments passive through reconnect and reopen", async () => {
+it("loads unpinned comments on open and reconnect, and offers a retry after failure", async () => {
   const f = await foreground();
-  await f.render(<Comments width={300} />);
-  expect(f.read).toHaveBeenCalledWith("page", true);
-  expect(f.watch).not.toHaveBeenCalled();
-  expect(f.heads).not.toHaveBeenCalled();
-  expect([...ui.nodes.values()].find(({ props }) => props === button(t("documentReader.load")))?.inHeader).toBe(true);
-  await f.open("other");
   f.heads.mockRejectedValueOnce(new Error("network"));
-  await press(t("documentReader.load"));
+  await f.open("other");
   await f.settle();
+  expect(f.read).toHaveBeenCalledWith("other", true);
   expect(f.heads).toHaveBeenCalledOnce();
   await press(t("mobileDiscussion.retry"));
   await f.settle();
@@ -897,21 +890,20 @@ it("restores Comments locally, retries one failed Load and leaves empty viewer c
   expect(f.fragments).toHaveBeenCalledOnce();
   expect(button(t("mobileDiscussion.startThread"))).toBeUndefined();
   expect(button(t("mobileTracker.refresh"))).toBeDefined();
-  await press(t("mobileTracker.refresh"));
-  await f.settle();
   await f.path(false, false);
   await f.path(true, true);
-  await f.pass();
-  expect(button(t("mobileTracker.refresh"))).toBeDefined();
+  await f.settle();
+  expect(f.heads).toHaveBeenCalledTimes(3);
   await f.render(null);
   await f.open("other");
+  await f.settle();
+  expect(f.heads).toHaveBeenCalledTimes(4);
   expect(f.watch).not.toHaveBeenCalled();
-  expect(f.heads).toHaveBeenCalledTimes(3);
   expect(await f.replica.read("SELECT * FROM download_pins")).toEqual([]);
   expect(f.calls.bodies).toEqual([]);
 });
 
-it.each(["space", "page"] as const)("limits a %s pin watch to a live, authorized Wi-Fi path and cancels late fragments on unpin", async (kind) => {
+it.each(["space", "page"] as const)("limits a %s pin watch to a live, authorized connection and cancels late fragments on unpin", async (kind) => {
   const f = await foreground();
   const id = kind === "page" ? "page" : "w";
   await f.pin(kind, id, true);
@@ -919,7 +911,7 @@ it.each(["space", "page"] as const)("limits a %s pin watch to a live, authorized
   await f.open();
   expect(f.watch).not.toHaveBeenCalled();
   expect(f.heads).not.toHaveBeenCalled();
-  expect(nodes("text").some(({ children }) => children === t("mobileDownloads.wifiPaused"))).toBe(true);
+  expect(nodes("text").some(({ children }) => children === t("mobileDiscussion.offlineWrites"))).toBe(true);
   const delayed = Promise.withResolvers<Awaited<ReturnType<PersonalTransport["page"]>>>();
   f.fragments.mockReturnValueOnce(delayed.promise);
   await f.path(true, true);
@@ -946,7 +938,7 @@ it.each(["space", "page"] as const)("limits a %s pin watch to a live, authorized
 });
 
 it.each(["close", "switch", "account", "disconnect", "rapid reconnect", "revoke"] as const)(
-  "cancels a deliberate read on %s without handing its intent to another pane",
+  "fences an automatic read on %s before it can commit",
   async (event) => {
     const f = await foreground();
     const delayed = Promise.withResolvers<Awaited<ReturnType<PersonalTransport["heads"]>>>();
@@ -959,7 +951,6 @@ it.each(["close", "switch", "account", "disconnect", "rapid reconnect", "revoke"
         {other}
       </>,
     );
-    await press(t("documentReader.load"));
     const [, , beforeSend, signal] = f.heads.mock.calls[0]!;
     if (event === "close") await f.render(<>{other}</>);
     if (event === "switch") await f.open("other");
@@ -975,7 +966,7 @@ it.each(["close", "switch", "account", "disconnect", "rapid reconnect", "revoke"
     if (event === "rapid reconnect") {
       await act(async () => {
         for (const available of [false, true]) {
-          ui.path = { available, wifi: available };
+          ui.path = { available };
           for (const listener of ui.listeners) listener();
         }
       });
@@ -988,10 +979,10 @@ it.each(["close", "switch", "account", "disconnect", "rapid reconnect", "revoke"
     }
     expect(signal?.aborted).toBe(true);
     await expect(beforeSend!()).rejects.toThrow();
-    delayed.resolve({ incarnation: generation, changed: [{ id: "page", sequence: "s".repeat(22) }], unavailable: [] });
+    const stale = "x".repeat(22);
+    delayed.resolve({ incarnation: generation, changed: [{ id: "page", sequence: stale }], unavailable: [] });
     await f.settle();
-    expect(f.fragments).not.toHaveBeenCalled();
-    expect(f.heads).toHaveBeenCalledOnce();
+    expect(f.fragments.mock.calls.some(([, , , dispatched]) => dispatched === signal)).toBe(false);
     expect(f.watch).not.toHaveBeenCalled();
   },
 );
@@ -999,7 +990,6 @@ it.each(["close", "switch", "account", "disconnect", "rapid reconnect", "revoke"
 it("keeps local drafts editable and queues an offline comment without starting a watch or fetch", async () => {
   const f = await foreground();
   await f.open();
-  await press(t("documentReader.load"));
   await f.settle();
   await f.path(false, false);
   await press(t("mobileDiscussion.startThread"));
@@ -1030,19 +1020,20 @@ it("does not inherit a space pin through a database projection and drops the row
   });
   await f.pin("space", "w", true);
   await f.open("row");
-  expect(button(t("documentReader.load"))).toBeDefined();
-  expect(f.heads).not.toHaveBeenCalled();
+  await f.settle();
+  expect(button(t("mobileTracker.refresh"))).toBeDefined();
+  expect(f.watch).not.toHaveBeenCalled();
+  expect(f.heads).toHaveBeenCalledOnce();
   await f.pin("page", "row", true);
   await f.settle();
-  expect(f.heads).toHaveBeenCalledOnce();
+  expect(f.heads).toHaveBeenCalledTimes(2);
   await act(async () => {
     await f.replica.write((tx) => tx.run({ table: "database_frames" }, "DELETE FROM database_frames WHERE subject = 'row'"));
   });
   expect(button(t("mobileTracker.refresh"))).toBeUndefined();
-  expect(button(t("documentReader.load"))).toBeUndefined();
   expect(f.watch.mock.calls[0]![1]?.signal?.aborted).toBe(true);
   await f.pass();
-  expect(f.heads).toHaveBeenCalledOnce();
+  expect(f.heads).toHaveBeenCalledTimes(2);
 });
 
 it("keeps the surviving pane's pin watch and releases the final watch when the account becomes unavailable", async () => {

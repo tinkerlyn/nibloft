@@ -63,7 +63,7 @@ it("downloads a never-opened favorite's properties, keeps them offline, and repl
     return queue;
   };
   const wire = downloadWire(connection, identity);
-  const queue = makeQueue(first.replica, wire, () => "wifi");
+  const queue = makeQueue(first.replica, wire, () => "online");
   const pin = { kind: "page", id: row.id };
   const source = { databaseId: database.id };
   const selected = { ...source, rowId: row.id };
@@ -111,7 +111,7 @@ it("downloads a never-opened favorite's properties, keeps them offline, and repl
     const { property: notes } = ok(await f.browser.post(db + "/properties", { type: "text", name: "Notes", config: {} }));
     ok(await f.browser.patch(db + "/rows/" + row.id, { values: { [notes.id]: "Added while offline" } }));
     elapsed += refreshAfter;
-    network = "wifi";
+    network = "online";
     offline.environmentChanged();
     await offline.settled();
     expect((await view.readRowWindow(row.id)).rows[0].row.values).toMatchObject({
@@ -195,7 +195,7 @@ it.each([303, 304])("upgrades from R04/%i with a pinned row, a verified original
     now: Date.now,
     freeBytes: async () => 8 * 1024 ** 3,
     randomId: () => crypto.randomUUID(),
-    network: () => online ? "wifi" : "offline",
+    network: () => online ? "online" : "offline",
     account: () => true,
     digest: async (path) => {
       const bytes = await readFile(path);

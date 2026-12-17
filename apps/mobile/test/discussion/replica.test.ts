@@ -110,7 +110,7 @@ async function fixture(writes = false) {
     commands: vi.fn<PersonalTransport["commands"]>(),
   };
   const catalog: (PageFrame | SpaceFrame)[] = [];
-  const network = { available: true, wifi: true };
+  const network = { available: true };
   const watermark = () => ({ incarnation: gen, frameCount: 1 + catalog.length, seq: "1", proof: "a".repeat(43) });
   const transport: SyncTransport = {
     personal,
@@ -598,7 +598,7 @@ async function pinSpace(f: Awaited<ReturnType<typeof fixture>>, replica: Replica
   await replica.write((tx) => tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('space','space')"));
 }
 
-it("resumes only a live page pin in its own account and honors the Wi-Fi setting independently of the personal stream", async () => {
+it("resumes only a live page pin in its own account and requires server reachability independently of the personal stream", async () => {
   const f = await fixture();
   f.catalog.push(writablePage, { ...writablePage, id: "expired" }, { ...writablePage, id: "sibling" });
   const first = await f.open();
@@ -609,19 +609,17 @@ it("resumes only a live page pin in its own account and honors the Wi-Fi setting
       [pageId],
     ),
   );
-  f.network.wifi = false;
+  f.network.available = false;
   await first.replica.write((tx) => replaceCommentPage(tx, "sibling", sequence, observation, []));
   expect(await first.engine.sync()).toEqual({ phase: "idle" });
   expect(await first.read()).toEqual([event("old", 1)]);
   expect(await first.replica.read("SELECT page_id FROM personal_comment_pages")).toEqual([]);
   await first.replica.close();
   const other = await f.open({ ...testIdentity, accountId: "other" });
-  f.network.wifi = true;
+  f.network.available = true;
   expect(await other.engine.sync()).toEqual({ phase: "idle" });
   expect(f.personal.heads).not.toHaveBeenCalled();
-  const { engine, replica } = await f.open();
-  f.network.wifi = false;
-  await replica.write((tx) => tx.run({ table: "download_settings" }, "UPDATE download_settings SET wifi = 0"));
+  const { engine } = await f.open();
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(f.personal.heads.mock.calls.map(([input]) => input.pages)).toEqual([[{ id: pageId }]]);
   expect((await engine.readDiscussion(pageId)).threads).toHaveLength(1);
@@ -652,7 +650,7 @@ it("requires a row pin and discards a late response from an earlier projection g
   expect((await engine.readDiscussion(pageId)).threads[0]?.comments[0]?.id).toBe("one");
 });
 
-it.each(["unpin", "move", "move with page pin", "metered", "regrant"])("rechecks a space pin between fragments after %s", async (change) => {
+it.each(["unpin", "move", "move with page pin", "offline", "regrant"])("rechecks a space pin between fragments after %s", async (change) => {
   const f = await fixture();
   const { engine, replica } = await f.open();
   f.catalog.push(writablePage);
@@ -662,7 +660,7 @@ it.each(["unpin", "move", "move with page pin", "metered", "regrant"])("rechecks
     await replica.write((tx) => tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind,id) VALUES ('page',?)", [pageId]));
   f.personal.page.mockImplementationOnce(async () => {
     if (change === "unpin") await replica.write((tx) => tx.run({ table: "download_pins" }, "DELETE FROM download_pins"));
-    else if (change === "metered") f.network.wifi = false;
+    else if (change === "offline") f.network.available = false;
     else if (change === "regrant") {
       const { watermark } = (await replica.readSnapshot(readCatalogState))!;
       const frames = await replica.readSnapshot(readFrames);
@@ -684,8 +682,8 @@ it.each(["unpin", "move", "move with page pin", "metered", "regrant"])("rechecks
   const kept = change === "move with page pin";
   expect(f.personal.page).toHaveBeenCalledTimes(kept ? 2 : 1);
   expect((await engine.readDiscussion(pageId)).threads).toHaveLength(kept ? 1 : 0);
-  if (change === "metered" || change === "regrant") {
-    f.network.wifi = true;
+  if (change === "offline" || change === "regrant") {
+    f.network.available = true;
     expect(await engine.sync()).toEqual({ phase: "idle" });
     expect(f.personal.page.mock.calls[1]?.[0]).toEqual({ id: pageId, incarnation: generation });
     expect((await engine.readDiscussion(pageId)).threads[0]?.comments.map(({ id }) => id)).toEqual(["one"]);
@@ -718,7 +716,7 @@ it.each(["heads", "retry", "publication"])("drops a stale result after an unpin 
   expect((await engine.readDiscussion(pageId)).threads).toEqual([]);
 });
 
-it.each(["metered", "freeze"])("rolls back a pinned discussion when %s interrupts the first of 20 thread inserts", async (change) => {
+it.each(["offline", "freeze"])("rolls back a pinned discussion when %s interrupts the first of 20 thread inserts", async (change) => {
   const f = await fixture();
   const { engine, replica } = await f.open();
   f.catalog.push(writablePage);
@@ -732,7 +730,7 @@ it.each(["metered", "freeze"])("rolls back a pinned discussion when %s interrupt
   f.personal.page.mockResolvedValue({ id: pageId, incarnation: generation, sequence: next, cursor: null, threads });
   const interrupt = vi.fn(() => {
     if (change === "freeze") engine.freeze();
-    else f.network.wifi = false;
+    else f.network.available = false;
   });
   f.afterWrite("INSERT INTO personal_comment_threads", interrupt);
   f.advance(900_000);
@@ -743,7 +741,7 @@ it.each(["metered", "freeze"])("rolls back a pinned discussion when %s interrupt
   ]);
   expect(await replica.read("SELECT * FROM personal_comment_threads")).toEqual(cached);
 
-  f.network.wifi = true;
+  f.network.available = true;
   if (change === "freeze") await replica.close();
   const retry = change === "freeze" ? await f.open() : { engine, replica };
   expect(await retry.engine.sync()).toEqual({ phase: "idle" });
@@ -752,7 +750,7 @@ it.each(["metered", "freeze"])("rolls back a pinned discussion when %s interrupt
   expect((await retry.engine.readDiscussion(pageId)).threads).toHaveLength(20);
 });
 
-it.each(["matching head", "unavailable head", "gone page"])("rolls back a pinned %s when Wi-Fi drops during the write", async (result) => {
+it.each(["matching head", "unavailable head", "gone page"])("rolls back a pinned %s when connectivity drops during the write", async (result) => {
   const f = await fixture();
   const { engine, replica } = await f.open();
   f.catalog.push(writablePage);
@@ -761,7 +759,7 @@ it.each(["matching head", "unavailable head", "gone page"])("rolls back a pinned
   const cached = await replica.read("SELECT * FROM personal_comment_threads");
   expect(cached).toHaveLength(1);
   const interrupt = () => {
-    f.network.wifi = false;
+    f.network.available = false;
   };
   if (result === "matching head") {
     // A receipt arriving after the sweep began was not in the priority batch.
@@ -780,7 +778,7 @@ it.each(["matching head", "unavailable head", "gone page"])("rolls back a pinned
   if (result !== "matching head") f.afterWrite("DELETE FROM personal_comment_threads", interrupt);
   f.advance(900_000);
   expect(await engine.sync()).toEqual({ phase: "idle" });
-  expect(f.network.wifi).toBe(false);
+  expect(f.network.available).toBe(false);
   if (result === "matching head") expect(await replica.read("SELECT state FROM sync_outbox")).toEqual([{ state: "applied" }]);
   expect(await replica.read("SELECT sequence, unavailable FROM personal_comment_pages")).toEqual([{ sequence, unavailable: 0 }]);
   expect(await replica.read("SELECT * FROM personal_comment_threads")).toEqual(cached);
@@ -1659,7 +1657,7 @@ it("confirms an unpinned edit after restart, then stops probing the retained pag
   const id = await discussionWrite(f.engine, { type: "comment.edit", commentId: "one", body: "Offline edit" });
   await f.replica.close();
   const { engine, replica } = await f.open();
-  f.network.wifi = false;
+  f.network.available = false;
   f.personal.heads.mockClear();
   f.personal.page.mockClear();
   const target = { ...commentTarget, fields: { body: { revision, value: "Offline edit" } } };

@@ -113,7 +113,7 @@ it("chooses what to show before a copy exists", () => {
   expect(readerState({ queue: true, document: undefined, readiness: { status: "ready" } })).toBe("pending");
   expect(readerState({ ...none, readiness: { status: "downloading", bytes: 1, total: 2 } })).toBe("loading");
   expect(readerState({ ...none, readiness: { status: "queued" } })).toBe("loading");
-  expect(readerState({ ...none, readiness: { status: "queued", paused: "wifi" } })).toBe("load");
+  expect(readerState({ ...none, readiness: { status: "queued", paused: "offline" } })).toBe("load");
   expect(readerState({ ...none, readiness: { status: "not_downloaded" } })).toBe("load");
   expect(readerState({ ...none, readiness: { status: "incomplete", reason: "body_unavailable" } })).toBe("load");
 });
@@ -162,7 +162,7 @@ it.each([true, false])("reopens a row outside the catalog with only a child data
 
     // Losing the projection fences both reads immediately, even before eviction.
     await database.unfollow(selection);
-    f.network("wifi");
+    f.network("online");
     expect(await f.queue.canPreview("entry", "1")).toBe(false);
     expect(await loadDocument(f.queue, "entry")).toBeNull();
     expect(await f.queue.readAsset("entry", ids.attachment)).toBeNull();
@@ -203,7 +203,7 @@ it.each(["pin", "load"])("reads a card-only snapshot offline after %s without au
   });
   try {
     await catalog(f.replica, [space(), page("notes"), page("other")]);
-    await f.queue.settings({ wifiOnly: true, budget: null });
+    await f.queue.settings({ budget: null });
     const home = f.queue.openReader("notes");
     await f.queue.recordOpen("notes");
     await f.queue.settled();
@@ -219,7 +219,7 @@ it.each(["pin", "load"])("reads a card-only snapshot offline after %s without au
     expect(await f.queue.canPreview("notes", "1")).toBe(true);
     expect(await f.queue.canPreview("notes", "2")).toBe(false);
     expect(await f.queue.canPreview("other", "1")).toBe(false);
-    f.network("metered");
+    f.network("offline");
     expect(await f.queue.canPreview("notes", "1")).toBe(false);
     f.network("offline");
     expect(await f.queue.canPreview("notes", "1")).toBe(false);
@@ -240,7 +240,7 @@ it.each(["pin", "load"])("reads a card-only snapshot offline after %s without au
     expect(!!(await f.queue.readAsset("notes", ids.attachment))).toBe(intent === "pin");
     expect(!!(await loadDocument(f.queue, "notes", identity.issuer))).toBe(intent === "pin");
     f.session(false);
-    f.network("wifi");
+    f.network("online");
     expect(await f.queue.canPreview("notes", "1")).toBe(false);
     expect(await f.queue.readAsset("notes", ids.attachment)).toBeNull();
   } finally {

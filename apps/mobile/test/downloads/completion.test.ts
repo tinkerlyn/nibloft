@@ -34,7 +34,7 @@ it("dates the final verified asset, survives cold offline and drops metadata on 
     await catalog(f.replica, [space(), page("file")]);
     const chunk = f.wire.chunk;
     f.wire.chunk = async (...args) => {
-      if (args[2]) f.network("metered");
+      if (args[2]) f.network("offline");
       return chunk(...args);
     };
     await f.queue.pin(pin("file"), true);
@@ -42,12 +42,12 @@ it("dates the final verified asset, survives cold offline and drops metadata on 
     expect(f.queue.getSnapshot().pages.get("file")?.copy).toMatchObject({
       updatedAt: null,
       used: 2 + 1024 ** 2,
-      readiness: { status: "queued", paused: "wifi" },
+      readiness: { status: "queued", paused: "offline" },
     });
     expect(await f.replica.read("SELECT checked_at, completed_at FROM download_pages")).toEqual([{ checked_at: now, completed_at: null }]);
     f.tick(60_000);
     f.wire.chunk = chunk;
-    f.network("wifi");
+    f.network("online");
     await f.queue.settled();
     expect(await f.replica.read("SELECT checked_at, completed_at FROM download_pages")).toEqual([{ checked_at: now, completed_at: now + 60_000 }]);
     f.tick(refreshAfter);
@@ -108,7 +108,7 @@ it("keeps the previous success through stale, failed body, failed replacement ma
   await f.queue.settled();
   expect(copy()).toMatchObject({ updatedAt: now, outdated: true });
   f.wire.manifest = manifest;
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   expect(copy()).toMatchObject({ updatedAt: now + refreshAfter + 60_000, outdated: false, readiness: { status: "ready" } });
 });
@@ -191,7 +191,7 @@ it("does not revive or download a purged unpinned copy across an offline restart
        UNION ALL SELECT operation_id, hex(bytes) AS body FROM document_updates`,
     ),
   ).toEqual([{ operation_id: "offline-edit", body: "010203" }]);
-  restarted.network("wifi");
+  restarted.network("online");
   await restarted.queue.settled();
   expect(restarted.calls).toEqual(noCalls);
 });

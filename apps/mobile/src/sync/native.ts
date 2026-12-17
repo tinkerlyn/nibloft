@@ -1,3 +1,6 @@
+import { DocumentDrafts } from "../document/drafts";
+import { newUuid } from "../ink/sync/uuid";
+import { mobileDocumentUpdatesResultSchema } from "../reuse/contracts";
 import { pendingFileInk, pendingSurfaceInk } from "../ink/sync/migration";
 import { pendingFileWork } from "../file/queue";
 import { pendingCaptureWork } from "../capture/queue";
@@ -7,8 +10,8 @@ import { AccountRecovery, type RecoveryIntent } from "../account/recovery/flow";
 import { fileJournal } from "../account/recovery/native";
 import { DatabaseModel } from "../database/model";
 import { databaseTransport } from "../database/model/wire";
-import { type AccountRecoveryReason } from "../connection/client";
-import { connection, downloadNetwork, onConnectionPathChanged, partitionId } from "../connection/runtime";
+import { mobileApiPrefix, type AccountRecoveryReason } from "../connection/client";
+import { connection, onConnectionPathChanged, partitionId } from "../connection/runtime";
 import { nativeCellDrafts } from "../database/nativeDrafts";
 import { accountKey, isReauthentication, profileKey, type AccountIdentity, type ConnectionState, type DeletedAccountRecoveryReason } from "../connection/types";
 import { pluginsForProfile } from "../plugins/fallback/catalog";
@@ -33,11 +36,14 @@ type Slot = {
   state?: ConnectionState;
   engine?: SyncEngine;
   database?: DatabaseModel;
+  documents?: DocumentDrafts;
   recovery: Promise<AccountRecovery>;
   queue: Queue;
   timer?: ReturnType<typeof setTimeout>;
   ending: boolean;
   coverUsers: number;
+  probeDelay: number;
+  probeAt: number;
 };
 
 type RecoveryNotice = { identity: AccountIdentity; unfinishedImports?: number; phase: "choice" | "confirm" | "reauth" | "deferred" };
@@ -57,6 +63,8 @@ function slotFor(identity: AccountIdentity): Slot {
       queue: new Queue(),
       ending: false,
       coverUsers: 0,
+      probeDelay: 5_000,
+      probeAt: 0,
     };
     slots.set(key, slot);
   }
@@ -117,23 +125,27 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       transport: connectionTransport(connection, identity),
       digest: async (value) => new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, new TextEncoder().encode(value))),
       randomBytes: (length) => getRandomValues(new Uint8Array(length)),
-      discussionNetwork: () => (foreground && available && !slot.ending ? downloadNetwork() : { available: false, wifi: false }),
+      discussionNetwork: () => ({ available: foreground && available && !slot.ending && slot.state === "online" }),
       coverPreparationAllowed: () => foreground && available && !slot.ending && slot.coverUsers > 0,
       coverPreparationFinished: () => updateAccount(identity, slot.state ?? "online"),
     });
     const engine = slot.engine;
     const canRead = () => !slot.ending && slot.engine === engine;
+    slot.documents = new DocumentDrafts(replica, () => canRead() && !replica.restoredFromBackup, newUuid, () =>
+      connection.getSnapshot().profiles.some(({ profile }) => profileKey(profile) === profileKey(identity) &&
+        profile.descriptor.operations.documents?.updates === true));
     slot.database = new DatabaseModel(replica, {
       accountId: identity.userId,
       sync: engine,
       transport: databaseTransport(connection, identity),
       canRead,
-      allowPeriodicRefresh: (wifiOnly) => {
+      offlineNotebook: () => connection.getSnapshot().profiles.some(({ profile }) =>
+        profileKey(profile) === profileKey(identity) && profile.descriptor.operations.commands?.offlineNotebook === true),
+      refreshWhileOnline: () => {
         if (!foreground || !available) return false;
         const account = connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === accountKey(identity));
         if (!account || account.recoveryPending || account.deletionIntent === "confirmed" || account.state !== "online") return false;
-        const network = downloadNetwork();
-        return network.available && (!wifiOnly || network.wifi);
+        return true;
       },
       plugins: () => pluginsForProfile(connection.getSnapshot().profiles.find(({ profile }) => profileKey(profile) === profileKey(identity))),
       cellDraft: nativeCellDrafts(replica, canRead),
@@ -145,6 +157,28 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
 export async function openAccountDatabaseModel(identity: AccountIdentity): Promise<DatabaseModel> {
   await openAccountSync(identity);
   return slotFor(identity).database!;
+}
+
+export async function openDocumentDrafts(identity: AccountIdentity) {
+  await openAccountSync(identity);
+  return slotFor(identity).documents!;
+}
+
+export function flushDocumentDrafts(identity: AccountIdentity) {
+  const slot = slotFor(identity);
+  const online = () => foreground && available && !slot.ending && connection.getSnapshot().accounts.some(
+    (entry) => accountKey(entry.identity) === accountKey(identity) && entry.state === "online" && !entry.recoveryPending && !entry.deletionIntent,
+  );
+  if (!online()) return;
+  return slot.documents?.flush(async (id, incarnation, updates, beforeSend) => {
+    const account = await connection.pinAccount(identity);
+    const response = await account.request(`${mobileApiPrefix}/documents/updates`, {
+      method: "POST", body: { id, incarnation, updates }, beforeSend,
+    });
+    const data = mobileDocumentUpdatesResultSchema.parse(response.notModified ? null : response.data);
+    if (data.incarnation !== incarnation || data.outcomes.length !== updates.length ||
+      data.outcomes.some(({ id }, index) => id !== updates[index]?.id)) throw new Error("Invalid Document receipt.");
+  }, online, async () => slot.engine?.syncTaskChanges());
 }
 
 async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryReason) {
@@ -222,12 +256,20 @@ export function finishDeletedAccount(identity: AccountIdentity, reason: DeletedA
   });
 }
 
+export function wakeAccountSync(identity: AccountIdentity) {
+  const slot = slotFor(identity);
+  slot.probeAt = 0;
+  slot.probeDelay = 5_000;
+  updateAccount(identity, slot.state ?? "online");
+}
+
 function updateAccount(identity: AccountIdentity, state: ConnectionState, justSignedIn = false) {
   const slot = slotFor(identity);
   clearTimeout(slot.timer);
   slot.state = state;
   void slot.queue
     .add(async () => {
+      clearTimeout(slot.timer);
       const recovery = await slot.recovery;
       const account = connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === accountKey(identity));
       // Deletion recovery must use the recorded confirmation source before any purge.
@@ -272,11 +314,25 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
       }
       if (!foreground || !available || state === "signed_out" || state === "needs_sign_in" || state === "server_identity_changed") return;
       const engine = await openAccountSync(identity);
+      if (slot.state === "offline") {
+        if (Date.now() >= slot.probeAt) {
+          await connection.checkAccount(identity).catch(() => undefined);
+          slot.probeAt = Date.now() + slot.probeDelay;
+          slot.probeDelay = Math.min(60_000, slot.probeDelay * 2);
+        }
+        if (slot.state === "offline") {
+          slot.timer = setTimeout(() => updateAccount(identity, slot.state ?? state), Math.max(100, slot.probeAt - Date.now()));
+          return;
+        }
+      }
+      slot.probeAt = 0;
+      slot.probeDelay = 5_000;
       const result = await (justSignedIn ? engine.signedIn() : engine.sync());
       if (slot.ending || !foreground) return;
       if (result.phase === "idle" || (result.phase === "retry" && result.reason === "cover_preparation")) {
         slot.database?.setClock();
         void slot.database?.refreshFollowed().catch(() => undefined);
+        void flushDocumentDrafts(identity)?.catch(() => undefined);
       }
       if (result.phase === "retry") {
         const wait = Math.max(100, Math.min(2_147_483_647, result.retryAt - Date.now()));
@@ -298,7 +354,15 @@ export function startAccountSync() {
       const key = accountKey(identity);
       current.set(key, state);
       const old = previous.get(key);
-      if (!changedOnly || old === undefined || recoveryPending || ((state === "signed_out" || state === "needs_sign_in") && old !== state)) {
+      const slot = slots.get(key);
+      if (slot) {
+        slot.state = state;
+        if (!changedOnly || state === "online") {
+          slot.probeAt = 0;
+          slot.probeDelay = 5_000;
+        }
+      }
+      if (!changedOnly || old === undefined || recoveryPending || ((state === "online" || state === "signed_out" || state === "needs_sign_in") && old !== state)) {
         updateAccount(identity, state);
       }
     }

@@ -39,7 +39,7 @@ it("requests just the preview, with no account headers, credential lookup or aut
     width: 1800,
     height: 1200,
   });
-  expect(native.requestCardImage).toHaveBeenCalledExactlyOnceWith(expect.any(String), preview.url, preview.host, true, 8000, "link");
+  expect(native.requestCardImage).toHaveBeenCalledExactlyOnceWith(expect.any(String), preview.url, preview.host, 8000, "link");
   expect(native.request).not.toHaveBeenCalled();
   expect(native.requestBinary).not.toHaveBeenCalled();
   expect(native.readCredential).not.toHaveBeenCalled();

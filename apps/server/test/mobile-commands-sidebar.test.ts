@@ -112,6 +112,23 @@ afterEach(async () => {
   removeTestTempDirSync(app.config.dataDir);
 });
 
+it("creates an offline Notebook under its queued parent with the first sheet identity intact on replay", async () => {
+  ok(await admin.put("/api/admin/settings", { pageTypes: { notebook: true } }));
+  const parentId = randomUUID();
+  const id = randomUUID();
+  const parent = command("page.create", { id: parentId, workspaceId: space, parentId: null, title: "Parent", linkInParent: false });
+  const notebook = command("page.create", { id, workspaceId: space, parentId, title: "Notebook", pageType: "notebook",
+    initialSheetId: id, linkInParent: false }, {}, [parent.id]);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(await send([parent, notebook])).toMatchObject([{ outcome: "applied" }, { outcome: "applied" }]);
+  }
+  expect(value<string>("SELECT parent_id FROM pages WHERE id = ?", id)).toBe(parentId);
+  expect(value<string>(
+    "SELECT s.id FROM surface_scopes s JOIN surface_heads h ON h.pk = s.head WHERE h.page_id = ?", id,
+  )).toBe(id);
+});
+
+
 const favorites = async (browser = admin) => ok(await browser.get("/api/favorites")).pages.map((page: { id: string }) => page.id);
 const spaces = async (browser = admin) => ok(await browser.get("/api/workspaces")).workspaces.map((workspace: { id: string }) => workspace.id);
 const starPositions = (actor = userId) =>

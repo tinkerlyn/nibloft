@@ -117,7 +117,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         commands: {
           pages: true, rows: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true,
           deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true,
-          galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: 1,
+          galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: 1, offlineNotebook: true, offlineFile: true,
         },
         documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
         assets: { manifest: true, resumableUpload: true, coverUpload: true, coverGallery: true },

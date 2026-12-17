@@ -255,7 +255,7 @@ it("real S07 and S08 routes seed browser recents, read a snapshot and delta, and
     f.network("offline");
     await f.queue.settled();
     expect(await loadDocument(f.queue, quoteId)).toBeTruthy();
-    f.network("wifi");
+    f.network("online");
     f.tick(300_001);
     await f.queue.settled();
     detach();
@@ -295,7 +295,7 @@ it("keeps a never-opened row and its embedded original after a cold offline rest
     expect(await engine.sync()).toEqual({ phase: "idle" });
     expect(await f.replica.read("SELECT key FROM sync_frames WHERE key IN (?,?)", ["page:" + row.id, "page:" + single.id])).toEqual([]);
     const model = new DatabaseModel(f.replica, { accountId: identity.userId, sync: engine, transport: databaseTransport(client, identity) });
-    expect(await model.loadForViewing({ databaseId: database.id }, new AbortController(), f.queue.allowsProjection)).toBe("current");
+    expect(await model.loadForViewing({ databaseId: database.id }, new AbortController(), f.queue.canReadProjection)).toBe("current");
     await f.queue.settled();
     const ids = (suffix, key) => requests.filter(({ pathname }) => pathname.endsWith(suffix)).map(({ searchParams }) => searchParams.get(key));
     const bodies = () => ids("/documents/snapshot", "id");
@@ -428,7 +428,7 @@ it("blocks a shared Files original at foreground denial and on cold offline reop
     try {
       // Removing access resets the checkpoint. Disconnect at that commit,
       // before the foreground guard can retry with a fresh snapshot.
-      await expect(current().model.loadForViewing({ databaseId: database.id }, new AbortController(), f.queue.allowsProjection)).rejects.toMatchObject({
+      await expect(current().model.loadForViewing({ databaseId: database.id }, new AbortController(), f.queue.canReadProjection)).rejects.toMatchObject({
         code: "cancelled",
       });
     } finally {
@@ -498,7 +498,7 @@ it.each([false, true])("refreshes only the pinned audience when the source pin i
     const { model } = current();
     expect(await engine.sync()).toEqual({ phase: "idle" });
     for (const selection of [source, scope]) {
-      expect(await model.loadForViewing(selection, new AbortController(), f.queue.allowsProjection)).toBe("current");
+      expect(await model.loadForViewing(selection, new AbortController(), f.queue.canReadProjection)).toBe("current");
     }
     await f.queue.pin({ kind: "page", id: row.id }, true);
     if (sourcePinned) await f.queue.pin({ kind: "page", id: database.id }, true);
@@ -538,7 +538,7 @@ it("uses one foreground delta and one receipt snapshot, then polls the pin on sc
     const reads = () => requests.filter(({ pathname }) => pathname.includes("/database/")).map(({ pathname }) => pathname.split("/").at(-1));
     expect(reads()).toEqual(["projection"]);
     expect((await browser.patch(path + "/rows/" + row.id, { values: { [property.id]: 2 } })).statusCode).toBe(200);
-    expect(await model.loadForViewing(selection, new AbortController(), f.queue.allowsProjection)).toBe("current");
+    expect(await model.loadForViewing(selection, new AbortController(), f.queue.canReadProjection)).toBe("current");
     await f.queue.settled();
     expect(reads()).toEqual(["projection", "changes"]);
     requests.length = 0;
@@ -822,14 +822,14 @@ it.each(["erase", "stroke"])(
       expect(cold.getSnapshot()).toEqual({ file: { id: fileId, sha256 }, items: expected, pending: 1, failed: 0 });
       expect(await readFile(await f.queue.readAsset(pageId, fileId, sha256))).toEqual(pdf);
       expect(requests).toHaveLength(before);
-      f.network("wifi");
+      f.network("online");
       await cold.sync();
       await f.queue.settled();
       expect(cold.getSnapshot()).toMatchObject({ pending: 0, failed: 0, items: expected });
       expect(await f.replica.read("SELECT * FROM file_ink_commands")).toEqual([]);
       expect(await f.replica.read("SELECT * FROM download_pages WHERE page_id = ?", [pageId])).toEqual([]);
       f = await restart();
-      f.network("wifi");
+      f.network("online");
       await f.queue.pin({ kind: "page", id: pageId }, true);
       await f.queue.settled();
       const reopened = new FileInkSync(f.replica, pageId, api);

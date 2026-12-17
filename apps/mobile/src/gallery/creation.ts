@@ -36,6 +36,7 @@ export type GalleryStatus = {
   state: Entry["state"];
   reason: string | null;
   openId?: string;
+  pendingId?: string;
 };
 export type GallerySnapshot = CommandContext & { spaces: SpaceFrame[]; status?: GalleryStatus };
 
@@ -62,5 +63,8 @@ export function gallerySnapshot(catalog: CatalogState, frames: MobileCatalogEntr
     !Object.keys(receipt.target.fields).length &&
     spaces.some((space) => space.id === workspaceId) &&
     frames.some((page) => page.type === "page" && page.id === id && page.workspaceId === workspaceId && page.parentId === (parentId ?? null) && page.kind === "page");
-  return { session, generation, spaces, status: { command, state, reason, ...(confirmed && { openId: id }) } };
+  const pending = (state === "queued" || state === "sent") && entry.session === session && entry.generation === generation &&
+    galleryEnvelope(entry) && spaces.some((space) => space.id === workspaceId);
+  return { session, generation, spaces, status: { command, state, reason,
+    ...(confirmed && { openId: id }), ...(pending && { pendingId: id }) } };
 }

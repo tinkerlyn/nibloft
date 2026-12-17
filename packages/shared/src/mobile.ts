@@ -14,7 +14,7 @@ export const mobileOperationsSchema = z.object({
   catalog: z.object({ snapshot: flag, libraryMetadata: flag, sidebarVersion: z.literal(1).optional(), sidebarExtras: flag, trash: flag, lifecycleRevisions: flag, coverRevisions: flag }).optional(),
   changes: z.object({ deltas: flag }).optional(),
   commands: z.object({
-    pages: flag, rows: flag, sidebar: flag, inboxCapture: flag, views: flag, properties: flag, rowOrder: flag,
+    pages: flag, rows: flag, offlineNotebook: flag, offlineFile: flag, sidebar: flag, inboxCapture: flag, views: flag, properties: flag, rowOrder: flag,
     deletePermanently: flag, setIcon: flag, setCover: flag, duplicateRow: flag, exactCellDependencies: flag, exactCellBases: flag,
     galleryCreate: flag, galleryPlacement: flag, galleryBlueprintVersion: version.optional(),
   }).optional(),

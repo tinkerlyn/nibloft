@@ -4,7 +4,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { migrationRanges, replicaMigrations, validateMigrations, type Migration } from "../../src/storage/migrations";
+import { replicaMigrations, validateMigrations } from "../../src/storage/migrations";
 import { ReplicaManager } from "../../src/storage/manager";
 import { pushStore, deliveryLedger } from "../../src/notifications/store";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
@@ -30,10 +30,8 @@ it("upgrades a main-built replica with data, then refuses a different migration 
     expect(await upgraded.read("SELECT value FROM timer_snapshot WHERE singleton = ?", [1])).toEqual([{ value: '{"probe":true}' }]);
     await upgraded.close();
     // Another migration lands at the position this replica already filled with 900.
-    const used = new Set<string>(replicaMigrations.map((m) => m.owner));
-    const [owner, id] = (Object.entries(migrationRanges) as [Migration["owner"], number][]).find(([name]) => !used.has(name))!;
-    const other: Migration = { owner, id, statements: ["CREATE TABLE other_probe (x INTEGER) STRICT"] };
-    const swapped = [...released, other, ...replicaMigrations.slice(position)];
+    const other = { ...replicaMigrations[position]!, statements: ["CREATE TABLE other_probe (x INTEGER) STRICT"] };
+    const swapped = [...released, other, ...replicaMigrations.slice(position + 1)];
     expect(() => validateMigrations(swapped)).not.toThrow();
     await expect(new ReplicaManager(nodeSql, nodeFiles(root), swapped).open(identity)).rejects.toMatchObject({ code: "migration" });
   } finally {

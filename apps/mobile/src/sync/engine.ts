@@ -1,3 +1,5 @@
+import { canCreatePage } from "../sidebar/creationAccess";
+import { seedDocument } from "../document/drafts";
 import { galleryDestination, gallerySnapshot, type GallerySelection } from "../gallery/creation";
 import { localDay } from "../reuse/database";
 import { needsInkSnapshot } from "../ink/sync/cache";
@@ -411,7 +413,7 @@ export class SyncEngine {
         changes.some(
           ({ table, key }) =>
             table === "sync_frames" || table === "sync_outbox" || table === "file_page_outbox" || table === "sync_recovery" ||
-            (catalog && table === "sidebar_revisions") || (table === "sync_catalog" && (catalog || key === "reset")),
+            (catalog && ["sidebar_revisions", "document_drafts", "sync_detached_updates"].includes(table)) || (table === "sync_catalog" && (catalog || key === "reset")),
         )
       )
         listener();
@@ -663,8 +665,10 @@ export class SyncEngine {
         anchorDate: localDay(new Date(queuedAt)),
         blueprintVersion: GALLERY_BLUEPRINT_VERSION,
       });
+      if (payload.parentId && !(yield* canCreatePage(tx, payload))) throw new ConnectionError("forbidden");
       const clock = { randomBytes: services.randomBytes, now: () => queuedAt };
       const id = yield* enqueueIn(tx, clock, { type: "gallery.create", payload, base: {}, dependsOn: [] }, {}, { session, generation });
+      yield* seedDocument(tx, payload.id, id);
       // A stale sheet or an account switch during the SQLite steps rolls back the insert.
       if (!allowed()) throw new ConnectionError("cancelled");
       return id;

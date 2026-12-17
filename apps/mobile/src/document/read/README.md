@@ -4,13 +4,13 @@
 
 ## How the body gets here
 
-1. Opening a pane records a visit for ranking and checks the account's local copy. **Load** asks the queue for a temporary verified Yjs snapshot, dependencies and manifest assets. **Keep offline** pins the page. A space pin also selects its catalog pages. Both paths use the same account, authorization, Wi-Fi and storage checks.
+1. Opening a pane records a visit for ranking and checks the account's local copy. The pane asks the queue for a verified Yjs snapshot, dependencies and manifest assets. **Keep offline** pins the page. A space pin also selects its catalog pages. Both paths use the same account, authorization and storage checks.
 2. `loadDocument(queue, pageId, issuer)` reads that snapshot with `queue.readDocument`, decodes it with Yjs, converts the `default` XML fragment to TipTap JSON (`readReferenceDocument`, shared with backlinks) and maps it with `readBlocks`. The result is cached per version, so reopening a recent page skips the parse.
 3. Attachment images resolve through `queue.readAsset(pageId, attachmentId)` to a verified local file. Until it is downloaded, an image shows a labelled placeholder.
 
 Documents, full rows and top-level Home cards use the same native renderer for `linkCards`. Each banner comes from `attrs.cards[].image`. A relative attachment path or an absolute one under the current issuer resolves through the page’s downloaded assets. Cards keep their title, description and link when a banner is missing or fails to decode. Opening a card grid never contacts external image or favicon hosts. The separate `icon` field, inline link chips, plugin embeds and database galleries do not supply card banners.
 
-For external HTTPS document images, card banners, page covers and pending photo covers, **Load image** names the actual image host. Tapping the card itself still opens its destination. Only the image button sends an image request. Each tap contacts that host directly, so it can see the iPad’s network address and the image URL, including any query string. There is no background retry or saved permission. While offline or waiting for Wi-Fi, the reader keeps the link and its text.
+For external HTTPS document images, card banners, page covers and pending photo covers, **Load image** names the actual image host. Tapping the card itself still opens its destination. Only the image button sends an image request. Each tap contacts that host directly, so it can see the iPad’s network address and the image URL, including any query string. There is no background retry or saved permission. While offline, the reader keeps the link and its text.
 
 The reader checks the signed-in account, the page or row grant and the downloaded version before dispatch and again before display. Covers use the catalog page grant and the current saved or pending cover, even when the body has never been downloaded. The anonymous native GET uses the connection module’s ephemeral transport without cookies, credentials, referrer or redirect following. The address filter excludes literal IPs, local names, nonstandard ports, this account’s host and attachment routes. It does not inspect DNS answers.
 
@@ -25,9 +25,9 @@ At most two document or cover requests can hold source data at a time. A further
 
 Full database rows mount the reader below their properties. Most rows have no catalog frame, so the queue checks the current database replica for the opened row and its readable parent before fetching or reading it. The properties inspector keeps its **Open full page** action.
 
-An existing copy opens offline. A missing copy offers Load and Keep offline. Only queued or active work shows progress. Pauses and failures show a message. The last pane to close releases temporary bytes unless a pin, an existing cache entry or local work still needs them. A reconnect never recreates a temporary request. Sign-out, recovery and lost access fence stored reads.
+An existing copy opens offline. A missing copy begins loading as soon as the server is reachable. Only queued or active work shows progress. Pauses and failures show a message. The last pane to close releases its selection. A verified copy can remain in the evictable cache. Sign-out, recovery and lost access fence stored reads.
 
-Routine checks for pins bring a newer version. The reader reads again when the download state changes. A temporary copy receives no background refresh.
+Routine checks for open pages and pins bring a newer version. The reader reads again when the download state changes.
 
 ## What it draws
 

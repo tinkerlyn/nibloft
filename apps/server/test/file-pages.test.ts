@@ -124,6 +124,27 @@ describe("File page HTTP creation", () => {
     problem(await upload("changed", { workspaceId: workspace, parentId: created.page.id }, pdf, client, auth), 409, "page_type_leaf");
   });
 
+  it("rejects a dash-less local File page ID even when it matches the upload key", async () => {
+    const client = new Client(app);
+    const auth = bearer((await signInDevice(client, admin)).access_token);
+    const id = randomUUID().replaceAll("-", "");
+    problem(await upload(id, { workspaceId: workspace, localPageId: id }, pdf, client, auth), 400, "validation");
+    noCreation();
+  });
+
+  it.skipIf(!hasPdfInfo)("keeps a canonical offline File ID separate from its upload key", async () => {
+    const client = new Client(app);
+    const auth = bearer((await signInDevice(client, admin)).access_token);
+    const localPageId = randomUUID();
+    const fields = { workspaceId: workspace, localPageId };
+    const key = randomUUID().replaceAll("-", "");
+    const result = ok(await upload(key, fields, pdf, client, auth), 201);
+    expect(result.page.id).toBe(localPageId);
+    expect(ok(await upload(key, fields, pdf, client, auth))).toMatchObject({ page: { id: localPageId }, body: result.body });
+    problem(await upload(key, { ...fields, title: "Another PDF" }, pdf, client, auth), 409, "idempotency_key_reused");
+    problem(await upload("second-key", fields, pdf, client, auth), 409, "page_id_unavailable");
+  });
+
   it.skipIf(!hasPdfInfo)("includes a new iPad File row in the reader's catalog", async () => {
     const client = new Client(app);
     const auth = bearer((await signInDevice(client, admin)).access_token);

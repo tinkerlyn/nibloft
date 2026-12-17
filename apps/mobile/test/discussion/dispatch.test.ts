@@ -186,7 +186,7 @@ it.each(["acknowledged unpin", "pending unpin", "pending search", "panel unpin"]
     () => true,
     () => now,
     undefined,
-    () => ({ available: true, wifi: true }),
+    () => ({ available: true }),
   );
   if (change === "panel unpin") {
     const refresh = async () => {
@@ -218,12 +218,11 @@ it.each(["acknowledged unpin", "pending unpin", "pending search", "panel unpin"]
   expect(requests).toEqual(kept ? [id, id] : [id]);
 });
 
-it.each(["head unpin", "retry unpin", "move", "grant loss", "metered", "Wi-Fi only", "rollback", "other pin"] as const)(
+it.each(["head unpin", "retry unpin", "move", "grant loss", "offline", "rollback", "other pin"] as const)(
   "checks the selection at transport dispatch after the asynchronous guard with %s",
   async (change) => {
     const { replica, queue } = await setup();
-    const network = { available: true, wifi: change !== "Wi-Fi only" };
-    if (!network.wifi) await queue.settings({ wifiOnly: false, budget: null });
+    const network = { available: true };
     await queue.pin(change === "move" ? { kind: "space", id: "w" } : pin, true);
     await queue.settled();
     const requests: string[] = [];
@@ -254,11 +253,8 @@ it.each(["head unpin", "retry unpin", "move", "grant loss", "metered", "Wi-Fi on
           case "grant loss":
             await catalog(replica, [space(), page("other", "away")], "2");
             break;
-          case "metered":
-            network.wifi = false;
-            break;
-          case "Wi-Fi only":
-            await queue.settings({ wifiOnly: true, budget: null });
+          case "offline":
+            network.available = false;
             break;
           case "rollback":
             await expect(
@@ -324,7 +320,7 @@ it("drops a withdrawn fragment at dispatch and continues the rest of the same he
     () => true,
     () => now,
     undefined,
-    () => ({ available: true, wifi: true }),
+    () => ({ available: true }),
   );
   await personal.pull(context);
   expect(requests).toEqual([id, "other"]);

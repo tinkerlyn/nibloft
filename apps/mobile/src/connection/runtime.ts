@@ -78,11 +78,11 @@ function nativeRequest<T>({ signal, timeoutMs }: Pick<WireRequest, "signal" | "t
 }
 
 /** No bearer client, custom headers, redirects or retry. Recheck the exact host shown on the button. */
-export async function requestCardImage(issuer: string, preview: { url: string; host: string }, wifiOnly: boolean, signal: AbortSignal, profile: ImageProfile) {
+export async function requestCardImage(issuer: string, preview: { url: string; host: string }, signal: AbortSignal, profile: ImageProfile) {
   const target = externalCardImage(preview.url, issuer);
   if (!target || target.host !== preview.host) throw new ConnectionError("invalid_url");
   const { base64, mime, width, height } = await nativeRequest<DisplayImage>({ signal, timeoutMs: defaultTimeoutMs }, (id) =>
-    connectionKeychain.requestCardImage(id, target.url, target.host, wifiOnly, defaultTimeoutMs, profile),
+    connectionKeychain.requestCardImage(id, target.url, target.host, defaultTimeoutMs, profile),
   );
   assertActive(signal);
   if ((mime !== "image/jpeg" && mime !== "image/png") || !base64 || !Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1)

@@ -8,27 +8,27 @@ import { discussionCheck, type DiscussionAccess } from "../sync/personal/foregro
 
 function path(network = connectionKeychain.downloadNetwork()) {
   if (AppState.currentState !== "active" || !network.available) return "offline";
-  return network.wifi ? "wifi" : "metered";
+  return "online";
 }
 
 export function useDiscussionRefresh(engine: SyncEngine | undefined, key: string, pageId: string, access: DiscussionAccess | undefined, online: boolean) {
   const [network, setNetwork] = useState(() => path());
   const [state, setState] = useState<"idle" | "loading" | "failed">("idle");
   const refresh = useRef<() => void>(undefined);
+  const automatic = useRef<string>(undefined);
 
   useLayoutEffect(() => {
     let pending: AbortController | undefined;
     let watch: AbortController | undefined;
     let stop: (() => void) | undefined;
-    const allowed = (wifiOnly: boolean) => {
+    const allowed = () => {
       const account = connection.getSnapshot().accounts.find(({ identity }) => accountKey(identity) === key);
       const current = path();
       return (
         engine?.personalDataAvailable() === true &&
         account?.state === "online" &&
         !account.recoveryPending &&
-        current !== "offline" &&
-        (!wifiOnly || current === "wifi")
+        current !== "offline"
       );
     };
     const close = () => {
@@ -42,7 +42,7 @@ export function useDiscussionRefresh(engine: SyncEngine | undefined, key: string
     // A gesture belongs to this pane and this attempt only, including while
     // waiting for an earlier sync pass. Never put it in the watched set.
     const request = () => {
-      if (!engine || !access || pending || refresh.current !== request || !allowed(!!access.wifi)) return;
+      if (!engine || !access || pending || refresh.current !== request || !allowed()) return;
       const attempt = new AbortController();
       pending = attempt;
       setState("loading");
@@ -61,7 +61,8 @@ export function useDiscussionRefresh(engine: SyncEngine | undefined, key: string
     // reconnect into one render with the same final connection state.
     const update = (current = path()) => {
       setNetwork(current);
-      if (!online || !engine?.personal || !access || current === "offline" || (access.wifi && current !== "wifi") || !allowed(!!access.wifi)) {
+      if (!online || current === "offline") automatic.current = undefined;
+      if (!online || !engine?.personal || !access || current === "offline" || !allowed()) {
         close();
         setState("idle");
         return;
@@ -72,6 +73,10 @@ export function useDiscussionRefresh(engine: SyncEngine | undefined, key: string
       if (access.pinned) {
         watch = new AbortController();
         stop = engine.personal.watchPage(pageId, discussionCheck(pageId, access, watch.signal, allowed));
+      }
+      const scope = JSON.stringify([key, pageId, access.session, access.generation, access.epoch, access.source]);
+      if (access.pinned || automatic.current !== scope) {
+        automatic.current = scope;
         request();
       }
     };
@@ -87,12 +92,10 @@ export function useDiscussionRefresh(engine: SyncEngine | undefined, key: string
     };
   }, [engine, key, pageId, access, online]);
 
-  const wifiPaused = !!access?.wifi && network === "metered";
   return {
     loading: state === "loading",
     failed: state === "failed",
     offline: network === "offline",
-    wifiPaused,
-    onRefresh: online && network !== "offline" && !wifiPaused && access && engine?.personal ? () => refresh.current?.() : undefined,
+    onRefresh: online && network !== "offline" && access && engine?.personal ? () => refresh.current?.() : undefined,
   };
 }

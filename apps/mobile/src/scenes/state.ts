@@ -90,16 +90,16 @@ export function sceneActivity(
   return catalogReady && restored && !pendingRestore ? encodeScene(account, state) : null;
 }
 
-export function catalogNavigation(navigation: WindowTabs, catalogReady: boolean, readable: (id: string) => boolean) {
-  return catalogReady ? pruneWindow(navigation, readable) : navigation;
+export function catalogNavigation(navigation: WindowTabs, catalogReady: boolean, readable: (id: string) => boolean, recoverable?: ReadonlySet<string>) {
+  return catalogReady ? pruneWindow(navigation, readable, recoverable) : navigation;
 }
 
-export function prepareSceneRestore(pending: { snapshot?: string } | undefined, account: string, catalogReady: boolean, readable: (id: string) => boolean) {
+export function prepareSceneRestore(pending: { snapshot?: string } | undefined, account: string, catalogReady: boolean, readable: (id: string) => boolean, recoverable?: ReadonlySet<string>) {
   if (!pending || (pending.snapshot && !catalogReady)) return;
-  return { saved: restoreScene(pending.snapshot, account, readable) };
+  return { saved: restoreScene(pending.snapshot, account, readable, recoverable) };
 }
 
-export function restoreScene(saved: string | undefined, account: string, readable: (id: string) => boolean) {
+export function restoreScene(saved: string | undefined, account: string, readable: (id: string) => boolean, recoverable?: ReadonlySet<string>) {
   if (!saved) return;
   try {
     const value = record(JSON.parse(saved));
@@ -109,7 +109,7 @@ export function restoreScene(saved: string | undefined, account: string, readabl
     if (!main) return;
     const side = paneOf(nav?.side);
     const navigation: WindowTabs = { main, side, focused: side && nav?.focused === "side" ? "side" : "main", visible: nav?.visible !== false };
-    const filtered = pruneWindow(navigation, readable);
+    const filtered = pruneWindow(navigation, readable, recoverable);
     const state: SceneState = {
       navigation: filtered,
       docked: value.docked !== false,

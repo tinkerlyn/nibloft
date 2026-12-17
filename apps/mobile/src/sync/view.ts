@@ -1,3 +1,4 @@
+import { builtins } from "../gallery/builtins.generated";
 import { gallerySnapshot, type GallerySnapshot } from "../gallery/creation";
 import type { PendingFile } from "../file/create";
 import { pendingFiles } from "../file/queue";
@@ -22,6 +23,7 @@ export type PageTree = {
   /** Cached navigation can survive a reset while download grants are unavailable. */
   grantsPending?: boolean;
   fileCreates?: PendingFile[];
+  documentRecovery?: string[];
   pendingRowCopies?: { id: string; databaseId: string; title: string }[];
   cancellableTrash?: string[];
   deletingTrash?: MobileCatalogTrashedPage[];
@@ -223,13 +225,23 @@ function tree(frames: MobileCatalogEntry[], pages: Map<string, PageFrame>, comma
 
 export async function readSidebarSnapshot(replica: Replica, frozen = false): Promise<{ catalogReady: boolean; tree: PageTree; gallery?: GallerySnapshot }> {
   if (frozen) return { catalogReady: false, tree: tree([], new Map()) };
-  const { catalogReady, frames, commands, gallery, catalogStamp, trashScope, fileCreates, grantsPending } = await replica.readSnapshot(function* (tx) {
+  const { catalogReady, frames, commands, gallery, catalogStamp, trashScope, fileCreates, documentRecovery, grantsPending } = await replica.readSnapshot(function* (tx) {
     const catalog = yield* readCatalogState(tx);
     const recovery = yield* tx.all("SELECT 1 FROM sync_recovery");
     if (recovery.length || !catalog || replica.restoredFromBackup) return { catalogReady: false, frames: [], commands: [] };
     const frames = yield* readFrames(tx);
     const commands = yield* readOutbox(tx);
     const fileCreates = yield* pendingFiles(tx);
+    // Keep recovery addresses separate from catalog pages. These IDs grant
+    // access to local draft work only, never to the removed page's content.
+    const documentRecovery = (yield* tx.all<{ page_id: string }>(
+      `SELECT d.page_id FROM document_drafts d WHERE d.session = ? AND d.retired = 0 AND
+         (d.blocked = 1 OR EXISTS (SELECT 1 FROM sync_detached_updates x WHERE x.page_id = d.page_id)
+          OR (d.generation <> ? AND EXISTS (
+            SELECT 1 FROM document_updates u WHERE u.page_id = d.page_id AND u.origin = 'local' AND u.acknowledged = 0
+          ))) ORDER BY d.page_id`,
+      [catalog.session, catalog.watermark.incarnation],
+    )).map(({ page_id }) => page_id);
     if (!catalog.reset) {
       const trashScope = frames.some((frame) => frame.type === "sidebar" && frame.trash)
         ? JSON.stringify([catalog.session, catalog.watermark.incarnation])
@@ -240,6 +252,7 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
         commands,
         gallery: gallerySnapshot(catalog, frames, commands),
         fileCreates,
+        documentRecovery,
         trashScope,
         catalogStamp: trashScope && catalog.watermark.seq,
       };
@@ -248,17 +261,45 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
       catalogReady: true,
       grantsPending: true,
       fileCreates,
+      documentRecovery,
       frames: frames.map((frame) => (frame.type === "sidebar" ? { ...frame, trash: undefined } : frame)),
       commands: commands.filter(({ command }) => !isSidebarCommand(command) && !isPageActionCommand(command)),
     };
   });
+  const pages = overlay(frames, commands);
+  const pendingGallery = gallery?.status;
+  if (!grantsPending && pendingGallery?.pendingId && !pages.has(pendingGallery.pendingId)) {
+    const { workspaceId, parentId = null, locale, templateId } = pendingGallery.command.payload;
+    const template = builtins[locale].find(({ id }) => id === templateId);
+    const parent = parentId ? pages.get(parentId) : undefined;
+    if (template && (!parentId || (parent?.workspaceId === workspaceId && !parent.locked && (parent.role === "editor" || parent.role === "full")))) pages.set(pendingGallery.pendingId, {
+      type: "page", id: pendingGallery.pendingId, workspaceId, parentId, title: template.name, icon: template.icon,
+      pageType: null, kind: "page", role: "editor", position: Number.MAX_SAFE_INTEGER,
+      tree: { section: "space", parentId, createdAt: 0, spaceRow: null, sharedGrant: null },
+    });
+  }
+  if (!grantsPending) for (const { pageId: id, title, destination, failure } of fileCreates ?? []) {
+    if (!id || failure || pages.has(id)) continue;
+    const { workspaceId } = destination;
+    const parentId = destination.databaseId ?? destination.parentId ?? null;
+    const parent = parentId ? pages.get(parentId) : undefined;
+    if (parentId && (!parent || parent.workspaceId !== workspaceId || parent.locked || parent.role === "viewer")) continue;
+    const row = !!destination.databaseId;
+    pages.set(id, {
+      type: "page", id, workspaceId, parentId, title, kind: row ? "row" : "page", pageType: "file", icon: null,
+      role: parent?.role ?? "editor", position: Number.MAX_SAFE_INTEGER,
+      // The pending File sidebar row already carries its status and opening action.
+      tree: null,
+    });
+  }
   return {
     catalogReady,
     gallery,
     tree: {
-      ...tree(frames, overlay(frames, commands), commands),
+      ...tree(frames, pages, commands),
       ...(grantsPending && { grantsPending }),
       ...(fileCreates?.length && { fileCreates }),
+      ...(documentRecovery?.length && { documentRecovery }),
       ...(trashScope && { trashScope, catalogStamp }),
     },
   };

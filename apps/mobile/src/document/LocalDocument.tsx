@@ -1,0 +1,172 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Alert, Pressable, Text, TextInput, View } from "react-native";
+import { copyShellText } from "../../modules/shell";
+import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
+import type { AccountIdentity } from "../connection/types";
+import { colors, space } from "../design/tokens";
+import { flushDocumentDrafts, openDocumentDrafts, wakeAccountSync } from "../sync/native";
+import type { DocumentDrafts } from "./drafts";
+
+export function LocalDocument({ pageId, children }: { pageId: string; children: ReactNode }) {
+  const identity = useAccountPreferences().account?.identity;
+  const [local, setLocal] = useState<{ store: DocumentDrafts; identity: typeof identity; pageId: string }>();
+  useEffect(() => {
+    if (!identity) return;
+    let live = true;
+    void openDocumentDrafts(identity).then(async (store) => {
+      if (await store.authored(pageId) && live) setLocal({ store, identity, pageId });
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [identity, pageId]);
+  if (!identity || local?.identity !== identity || local.pageId !== pageId) return children;
+  return <MountedDraft key={pageId} store={local.store} identity={identity} pageId={pageId}>{children}</MountedDraft>;
+}
+
+type Read = NonNullable<Awaited<ReturnType<DocumentDrafts["read"]>>>;
+
+function MountedDraft({ store, identity, pageId, children }: {
+  store: DocumentDrafts; identity: AccountIdentity; pageId: string; children: ReactNode;
+}) {
+  const { t, scheme } = useAccountPresentation();
+  const [draft, setDraft] = useState<Read>();
+  const [error, setError] = useState(false);
+  const [started, setStarted] = useState(false);
+  const live = useRef(false);
+  const base = useRef<Uint8Array | undefined>(undefined);
+  const task = useRef<Promise<void> | undefined>(undefined);
+  const queued = useRef<string | undefined>(undefined);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const refresh = useRef<(() => Promise<void>) | undefined>(undefined);
+  const flush = () => { void flushDocumentDrafts(identity)?.catch(() => undefined); };
+
+  useEffect(() => {
+    live.current = true;
+    let active = true;
+    let revision = 0;
+    let release: (() => Promise<unknown>) | undefined;
+    let stop: (() => void) | undefined;
+    const read = async () => {
+      const current = ++revision;
+      const value = await store.read(pageId);
+      if (!active || current !== revision) return;
+      if (!task.current && queued.current === undefined) {
+        base.current = value?.base;
+        setDraft(value);
+      }
+    };
+    void store.read(pageId).then((value) => {
+      if (!active) return;
+      setStarted(true);
+      base.current = value?.base;
+      setDraft(value);
+      if (value) {
+        release = store.retain(pageId);
+        refresh.current = read;
+        stop = store.subscribe(pageId, () => { void read().catch(() => undefined); });
+        return read();
+      }
+    }).catch(() => undefined);
+    return () => {
+      live.current = false;
+      active = false;
+      stop?.();
+      refresh.current = undefined;
+      clearTimeout(timer.current);
+      void Promise.resolve(task.current).finally(async () => {
+        await release?.();
+        void flushDocumentDrafts(identity)?.catch(() => undefined);
+      }).catch(() => undefined);
+    };
+  }, [store, identity, pageId]);
+
+  function submit() {
+    if (task.current) return;
+    clearTimeout(timer.current);
+    const write = async () => {
+      let retried = false;
+      while (queued.current !== undefined) {
+        const value = queued.current;
+        queued.current = undefined;
+        try {
+          base.current = await store.save(pageId, value, base.current);
+          retried = false;
+        } catch {
+          queued.current ??= value;
+          if (!retried) {
+            // Keep the basis of the typed input. save() rebases its Yjs delta on
+            // the current replica even when a snapshot changed during the write.
+            const current = await store.read(pageId).catch(() => undefined);
+            if (live.current && current?.issue) setDraft({ ...current, text: queued.current });
+            retried = true;
+            continue;
+          }
+          if (live.current) setError(true);
+          return;
+        }
+      }
+      if (live.current) setError(false);
+    };
+    task.current = write().finally(() => {
+      task.current = undefined;
+      if (!live.current) return;
+      timer.current = setTimeout(flush, 400);
+      void refresh.current?.().catch(() => undefined);
+    });
+  }
+
+  const secondary = { color: colors.labelSecondary[scheme] };
+  if (!draft) return (
+    <>
+      {started && <Text dynamicTypeRamp="footnote" style={secondary}>{t("documentReader.continueOnWeb")}</Text>}
+      {children}
+    </>
+  );
+
+  const editable = !!draft.base && (!draft.issue || draft.issue === "upgrade");
+  const recover = !!draft.issue && (draft.issue !== "rich" || !!draft.text);
+  const action = (label: string, press: () => void) => (
+    <Pressable accessibilityRole="button" onPress={press}>
+      <Text style={{ color: colors.tint[scheme], paddingVertical: space[2] }}>{label}</Text>
+    </Pressable>
+  );
+  return (
+    <View style={{ gap: space[2] }}>
+      {draft.issue === "rich" && children}
+      {(draft.issue !== "rich" || !!draft.text) && <TextInput
+        accessibilityLabel={t("documentReader.pageText")}
+        placeholder={t("documentReader.pageText")}
+        placeholderTextColor={colors.labelSecondary[scheme]}
+        style={{ color: colors.labelPrimary[scheme], minHeight: 100, fontSize: 17, textAlignVertical: "top" }}
+        value={draft.text}
+        editable={editable}
+        multiline
+        scrollEnabled={false}
+        maxLength={24_000}
+        onChangeText={(value) => {
+          queued.current = value;
+          setDraft({ ...draft, text: value });
+          submit();
+        }}
+      />}
+      {draft.issue && <Text style={secondary}>{t(`documentReader.draft.${draft.issue}`)}</Text>}
+      {error && <Text style={secondary}>{t("mobileSidebar.editFailed")}</Text>}
+      {(recover || error) && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space[3] }}>
+        {draft.issue !== "rich" && action(t("mobileDiscussion.retry"), () => void store.retry(pageId).then(() => {
+          wakeAccountSync(identity);
+          if (queued.current !== undefined) submit();
+          else void refresh.current?.();
+        }).catch(() => setError(true)))}
+        {action(t("documentReader.copyDraft"), () => void copyShellText(queued.current ?? draft.text).catch(() => setError(true)))}
+        {action(t("documentReader.discardDraft"), () => Alert.alert(t("documentReader.discardDraft"), t("documentReader.confirmDiscard"), [
+          { text: t("common.cancel"), style: "cancel" },
+          { text: t("documentReader.discardDraft"), style: "destructive", onPress: () => {
+            queued.current = undefined;
+            void Promise.resolve(task.current).then(() => store.discard(pageId))
+              .then(() => { if (live.current) setDraft(undefined); })
+              .catch(() => setError(true));
+          } },
+        ]))}
+      </View>}
+    </View>
+  );
+}

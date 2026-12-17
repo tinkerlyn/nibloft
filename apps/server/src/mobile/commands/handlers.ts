@@ -65,6 +65,13 @@ function assertAvailable({ tx, actor, revisions }: CommandContext, id: string, b
   if (found || reservedPageId(tx, id)) throw invalidCommand(t("error.surfacePageIdUnavailable"));
 }
 
+function initialSheet(payload: { id: string; pageType?: string; initialSheetId?: string }) {
+  if (payload.initialSheetId !== undefined && (payload.pageType !== "notebook" || payload.initialSheetId !== payload.id)) {
+    throw invalidCommand(t("error.surfacePageIdUnavailable"));
+  }
+  return payload.initialSheetId;
+}
+
 function requireOnline(): never {
   throw onlineOnly();
 }
@@ -83,7 +90,7 @@ const handlers: Handlers = {
     if (payload.parentId) revisions.currentPage(tx, payload.parentId, "editor");
     requireNewPageDestination(tx, actor.userId, payload);
     assertJsonPageType(tx, payload.pageType, undefined, payload.workspaceId);
-    const page = insertPage(tx, payload.id, actor.userId, payload);
+    const page = insertPage(tx, payload.id, actor.userId, payload, initialSheet(payload));
     if (page.parentId && payload.linkInParent) {
       enqueueEffect(tx, actor, id, { type: "relocate_link", pageId: page.id, previousParent: null, parentId: page.parentId, closePages: false });
     }
@@ -133,7 +140,7 @@ const handlers: Handlers = {
     const prepared = prepareRow(tx, input);
     const record = trackRelationBases(ctx, prepared, null);
     const row = insertRow(tx, input, prepared);
-    initJsonBody(tx, row);
+    initJsonBody(tx, row, initialSheet(payload));
     const after = rowSnapshot(tx, payload.databaseId, row.id);
     if (after) enqueueRowEffect(tx, actor, id, { databaseId: payload.databaseId, rowId: row.id, before: null, after });
     return record(id, revisions.snapshot(tx, row.id));

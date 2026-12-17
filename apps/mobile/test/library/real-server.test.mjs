@@ -128,7 +128,7 @@ it("matches browser discovery for members and guest backlinks, and purges link r
       });
       const setOffline = (next) => {
         offline = next;
-        f.network(next ? "offline" : "wifi");
+        f.network(next ? "offline" : "online");
       };
       devices.push({ f, engine, setOffline, label, browser });
       expect(await engine.sync()).toEqual({ phase: "idle" });

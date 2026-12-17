@@ -3,7 +3,7 @@ import { readableRows } from "../../downloads/store";
 import type { ReadTransaction, Replica, Task } from "../../storage";
 import type { CommandContext } from "../types";
 
-export type DiscussionAccess = CommandContext & { source: string; epoch: number; pinned: number; wifi: number };
+export type DiscussionAccess = CommandContext & { source: string; epoch: number; pinned: number };
 export type PageCheck = ((tx: ReadTransaction) => Task<() => undefined>) & { signal?: AbortSignal };
 export class DiscussionCancelled extends Error {}
 
@@ -28,7 +28,7 @@ export function pageDispatch(replica: Replica, check: PageCheck) {
 // the database's space pin. Keep the granting projection's identity through commit.
 export function* discussionAccess(tx: ReadTransaction, id: string, now: number): Task<DiscussionAccess | undefined> {
   const [access] = yield* tx.all<DiscussionAccess>(
-    `SELECT c.session, c.watermark->>'incarnation' AS generation, d.grant_epoch AS epoch, d.wifi,
+    `SELECT c.session, c.watermark->>'incarnation' AS generation, d.grant_epoch AS epoch,
        CASE WHEN f.key IS NOT NULL THEN ''
          ELSE (SELECT json_array(s.registration, s.fence, s.position) ${readableRows} AND r.subject = ? LIMIT 1) END AS source,
        EXISTS (SELECT 1 FROM download_pins p WHERE (p.dormant_at IS NULL OR p.dormant_at > ?)
@@ -42,7 +42,7 @@ export function* discussionAccess(tx: ReadTransaction, id: string, now: number):
   return access?.source != null ? access : undefined;
 }
 
-export function discussionCheck(id: string, initial: DiscussionAccess, signal: AbortSignal, allowed: (wifiOnly: boolean) => boolean): PageCheck {
+export function discussionCheck(id: string, initial: DiscussionAccess, signal: AbortSignal, allowed: () => boolean): PageCheck {
   function* check(tx: ReadTransaction) {
     const current = yield* discussionAccess(tx, id, Date.now());
     if (
@@ -55,7 +55,7 @@ export function discussionCheck(id: string, initial: DiscussionAccess, signal: A
     )
       throw new DiscussionCancelled();
     const live = (): undefined => {
-      if (signal.aborted || !allowed(!!current.wifi)) throw new DiscussionCancelled();
+      if (signal.aborted || !allowed()) throw new DiscussionCancelled();
     };
     live();
     return live;

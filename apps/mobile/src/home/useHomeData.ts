@@ -73,7 +73,7 @@ export function useHomeTasks(engine: SyncEngine | undefined, available: boolean)
 
 const emptySubscribe = () => () => {};
 
-/** The first rows of one database view from the local replica. The widget owns its Load button. */
+/** The first rows of one database view from the local replica. The mounted widget refreshes the projection. */
 export function useDatabaseWindow(identity: AccountIdentity, databaseId: string, viewId: string | null, limit: number) {
   const selection = useMemo<DatabaseSelection>(() => ({ databaseId }), [databaseId]);
   const { model, failed } = useDatabase(identity, selection);

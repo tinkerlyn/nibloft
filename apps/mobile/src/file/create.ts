@@ -7,16 +7,17 @@ import type { PageFrame } from "../sync/types";
 
 export type Destination =
   { workspaceId: string; parentId: string | null; databaseId?: never } | { workspaceId: string; databaseId: string; props?: string; parentId?: never };
-export type FileIntent = { destination: Destination; title: string; file: AuthoredFile };
+export type FileIntent = { destination: Destination; title: string; file: AuthoredFile; localPageId?: string };
 export type FileFailure = { message: MessageKey; limit?: number; retry?: boolean };
-export type PendingFile = { id: string; title: string; destination: Destination; failure?: FileFailure };
+export type PendingFile = { id: string; title: string; destination: Destination; failure?: FileFailure; pageId?: string };
 
 export function writableParent(page: PageFrame) {
   return (page.role === "full" || page.role === "editor") && (page.kind === "database" || hasDocumentBody(page));
 }
 
-export function fileFields({ title, destination }: FileIntent) {
+export function fileFields({ title, destination, localPageId }: FileIntent) {
   const fields: Record<string, string> = { title };
+  if (localPageId) fields.localPageId = localPageId;
   if (destination.databaseId) {
     fields.databaseId = destination.databaseId;
     if (destination.props) fields.props = destination.props;

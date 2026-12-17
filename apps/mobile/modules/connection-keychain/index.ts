@@ -20,7 +20,7 @@ export const connectionKeychain = requireNativeModule<{
   checkInput?(): string | null;
   preferredLanguages(): string[];
   downloadFreeBytes(): number;
-  downloadNetwork(): { available: boolean; wifi: boolean };
+  downloadNetwork(): { available: boolean };
   clock(): { elapsedMs: number; wallMs: number; bootId: string | null };
   request(
     id: string,
@@ -35,7 +35,6 @@ export const connectionKeychain = requireNativeModule<{
     id: string,
     url: string,
     host: string,
-    wifiOnly: boolean,
     timeoutMs: number,
     profile: ImageProfile,
   ): Promise<DisplayImage | Failure | { error: "malformed" | "server_error" | "throttled" }>;
@@ -77,7 +76,7 @@ export const connectionKeychain = requireNativeModule<{
   requestImport(id: string, url: string, headers: Record<string, string>, path: string, contentType: string, timeoutMs: number): Promise<Response | Failure>;
   addListener(event: "importUploadProgress", listener: (event: { id: string; percent: number }) => void): { remove(): void };
   cancelRequest(id: string): Promise<void>;
-  addListener(event: "connectionPathChanged", listener: (event: { available: boolean; wifi: boolean }) => void): { remove(): void };
+  addListener(event: "connectionPathChanged", listener: (event: { available: boolean }) => void): { remove(): void };
   acquireLock(key: string): Promise<string>;
   releaseLock(key: string, id: string): Promise<void>;
 }>("ConnectionKeychain");

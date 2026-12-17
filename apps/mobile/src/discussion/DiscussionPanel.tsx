@@ -143,7 +143,6 @@ function ConnectedDiscussion({ account, pageId }: DiscussionPanelProps) {
       localOnly={localOnly}
       failed={!localOnly && (loadError || unavailable || refresh.failed || network === "failed")}
       loading={refresh.loading}
-      wifiPaused={refresh.wifiPaused}
       drafts={drafts}
       onRefresh={loadError && !unavailable ? () => retryOpen((attempt) => attempt + 1) : refresh.onRefresh}
       commentWrites={!unavailable && engine?.supportsCommentWrites() === true}
@@ -393,7 +392,6 @@ type ContentProps = {
   failed: boolean;
   drafts: Drafts;
   loading: boolean;
-  wifiPaused: boolean;
   onRefresh?: () => void;
   commentWrites: boolean;
   onWrite: (id: string, action: DiscussionAction) => Promise<string>;
@@ -408,7 +406,6 @@ function DiscussionContent({
   localOnly,
   failed,
   loading,
-  wifiPaused,
   drafts,
   commentWrites,
   onRefresh,
@@ -418,7 +415,7 @@ function DiscussionContent({
 }: ContentProps) {
   const { scheme, t } = useAccountPresentation();
   const refreshTitle = t(
-    loading ? "mobileDiscussion.loading" : failed ? "mobileDiscussion.retry" : cache?.status === "ready" ? "mobileTracker.refresh" : "documentReader.load",
+    loading ? "mobileDiscussion.loading" : failed ? "mobileDiscussion.retry" : "mobileTracker.refresh",
   );
   const [compose, setCompose] = useState<{ type: "comment.create" } | { type: "comment.edit"; threadId: string; commentId: string }>();
   const [selectedId, select] = useState<string | null>();
@@ -613,7 +610,6 @@ function DiscussionContent({
               )}
               {localOnly === "upgrade_required" && <Banner kind="offline" message={t("mobileAuth.appUpdate")} />}
               {localOnly === "offline" && <Banner kind="offline" message={t(commentWrites ? "mobileDiscussion.offlineWrites" : "mobileDiscussion.offline")} />}
-              {!localOnly && wifiPaused && <Banner kind="offline" message={t("mobileDownloads.wifiPaused")} />}
               {failed && !loading && <Banner message={t("mobileDiscussion.loadFailed")} />}
               {!localOnly && !failed && (!cache || (loading && cache.status === "loading")) && <Skeleton label={t("mobileDiscussion.loading")} />}
               {!loading && cache?.status === "loading" && <InspectorMessage message={t("mobileDiscussion.noCache")} />}

@@ -105,7 +105,6 @@ it("checks only verified kept content and distinguishes an active reader, depend
 it("keeps unpin available with honest progress, stale, paused and retryable states in every locale", () => {
   const cases: [Readiness, string][] = [
     [{ status: "queued" }, "Waiting to download"],
-    [{ status: "queued", paused: "wifi" }, "Wi-Fi"],
     [{ status: "queued", paused: "budget" }, "limit"],
     [{ status: "downloading", bytes: 1, total: 4 }, "25%"],
     [{ status: "downloading", bytes: 0, total: 0 }, "Downloading…"],

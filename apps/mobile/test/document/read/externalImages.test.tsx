@@ -134,7 +134,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   native.pane = 360;
   native.sources.length = 0;
-  native.requestCardImage.mockResolvedValue(jpeg);
+  native.requestCardImage.mockReset().mockResolvedValue(jpeg);
   account = { identity, state: "online" };
   saved = url;
   pending = undefined;
@@ -176,12 +176,12 @@ it("keeps the caption, alt, alignment and crop across offline restoration, cance
   expect(text()).toContain("Dawn");
   expect(button()).toBeUndefined();
   await act(async () => {
-    f.network("metered");
+    f.network("offline");
     await f.queue.settled();
   });
   expect(button()).toBeUndefined();
   await act(async () => {
-    f.network("wifi");
+    f.network("online");
     await f.queue.settled();
   });
   expect(button()?.accessibilityLabel).toBe("Bild laden, media.example, Lake");
@@ -198,7 +198,7 @@ it("keeps the caption, alt, alignment and crop across offline restoration, cance
   expect(button()?.accessibilityLabel).toBe("Bild erneut laden, media.example, Lake");
   expect(native.requestCardImage).toHaveBeenCalledTimes(2);
   await press();
-  expect(native.requestCardImage).toHaveBeenLastCalledWith(expect.any(String), url, "media.example", true, 8000, "document");
+  expect(native.requestCardImage).toHaveBeenLastCalledWith(expect.any(String), url, "media.example", 8000, "document");
   expect(image()?.source?.uri).toBe(data);
   expect(image()?.style).toMatchObject({ width: 720, left: -72 });
   expect([...native.hosts].find((host) => host.accessibilityRole === "image")).toMatchObject({
@@ -284,7 +284,7 @@ it("checks a catalog cover without loading the body, including a pending remote 
   });
   expect(image()).toBeUndefined();
   await act(async () => {
-    f.network("wifi");
+    f.network("online");
     await f.queue.settled();
   });
   expect(native.requestCardImage).toHaveBeenCalledTimes(3);
@@ -304,14 +304,8 @@ it("cancels a pending cover on replacement, account change and loss of the live 
   await render(cover());
   second.resolve(jpeg);
   expect(image()).toBeUndefined();
-  await act(async () => {
-    await f.queue.settings({ wifiOnly: false, budget: null });
-    await f.queue.settled();
-    f.network("metered");
-    await f.queue.settled();
-  });
   const third = await start();
-  expect(native.requestCardImage).toHaveBeenLastCalledWith(expect.any(String), url, "media.example", false, 8000, "document");
+  expect(native.requestCardImage).toHaveBeenLastCalledWith(expect.any(String), url, "media.example", 8000, "document");
   await act(async () => {
     await catalog(f.replica, [space()], "2");
     await f.queue.settled();
@@ -376,7 +370,7 @@ it("displays the re-encoded PNG in a cover frame and keeps credit visible", asyn
   await render(cover());
   native.requestCardImage.mockResolvedValueOnce(png);
   await press();
-  expect(native.requestCardImage).toHaveBeenCalledExactlyOnceWith(expect.any(String), url, "media.example", true, 8000, "document");
+  expect(native.requestCardImage).toHaveBeenCalledExactlyOnceWith(expect.any(String), url, "media.example", 8000, "document");
   expect(image()).toMatchObject({ source: { uri: "data:image/png;base64,iVBORw==" }, resizeMode: "cover", style: {} });
   expect(text()).toContain("Sam");
 });

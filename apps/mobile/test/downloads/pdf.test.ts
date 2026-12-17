@@ -235,10 +235,10 @@ it.each(["file", "hash", "head", "generation", "reset", "cursor", "cycle", "delt
   },
 );
 
-it.each(["unpin", "metered", "regrant", "signout"] as const)("fences a late first page and its retry on %s", async (action) => {
+it.each(["unpin", "offline", "regrant", "signout"] as const)("fences a late first page and its retry on %s", async (action) => {
   const f = await setup(async (_query, options) => {
     if (action === "unpin") await f.queue.pin(pin, false);
-    if (action === "metered") f.network("metered");
+    if (action === "offline") f.network("offline");
     if (action === "signout") f.session(false);
     if (action === "regrant") {
       await catalog(f.replica, [space()], "2");
@@ -412,7 +412,7 @@ it.each(["unknown", "replacement", "same", "revision"] as const)("preserves queu
 it.each(["floor", "budget", "rollback"] as const)("rolls back confirmed data and metadata together under %s", async (failure) => {
   const f = await setup();
   if (failure === "floor") f.disk(freeSpaceFloor + 5);
-  if (failure === "budget") await f.queue.settings({ wifiOnly: true, budget: 5 });
+  if (failure === "budget") await f.queue.settings({ budget: 5 });
   if (failure === "rollback") {
     const fetch = f.adapter.fetch;
     f.adapter.fetch = async (input) => {
@@ -592,13 +592,13 @@ it("withholds the previous original when a replacement continuation fails and ob
   expect(f.request).toHaveBeenCalledTimes(3);
 });
 
-it("starts neither request on metered networks and resumes the pin on Wi-Fi", async () => {
+it("starts neither request while offline and resumes the pin when the server returns", async () => {
   const f = await setup();
-  f.network("metered");
+  f.network("offline");
   await f.start();
   expect(f.request).not.toHaveBeenCalled();
   expect(f.chunk).not.toHaveBeenCalled();
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   expect(f.state()?.status).toBe("ready");
 });

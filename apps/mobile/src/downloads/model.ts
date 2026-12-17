@@ -7,10 +7,12 @@ export const freeSpaceFloor = 1024 ** 3;
 export const noRetry = Number.MAX_SAFE_INTEGER;
 export const refreshAfter = 5 * 60_000;
 export type Selection = { kind: "space" | "page"; id: string };
-export type Settings = { wifiOnly: boolean; budget: number | null };
+export type ReaderMode = "view" | "load" | "auto";
+
+export type Settings = { budget: number | null };
 export type Reason =
   "storage" | "free_space" | "budget" | "unsent" | "object_unavailable" | "dependency_unavailable" | "body_unavailable" | "integrity" | "network";
-export type Pause = "account" | "offline" | "wifi" | "free_space" | "budget";
+export type Pause = "account" | "offline" | "free_space" | "budget";
 export type Readiness =
   | { status: "not_downloaded" | "ready" | "stale" }
   | { status: "queued"; paused?: Pause }
@@ -108,7 +110,7 @@ export type PlanningInput = {
   visits: ReadonlyMap<string, Visit>;
   stored: ReadonlyMap<string, DownloadPage>;
   dirty: ReadonlySet<string>;
-  readers?: ReadonlyMap<string, "view" | "load">;
+  readers?: ReadonlyMap<string, ReaderMode>;
   /** Full body capabilities, excluding the original-only File fallback. */
   supportedBodies?: ReadonlySet<BodyKind>;
   generation: string;
@@ -164,7 +166,7 @@ export function planDownloads({
     }
   }
   const selected = new Set(pinned);
-  for (const [id, mode] of readers) if (mode === "load" && catalog.has(id)) selected.add(id);
+  for (const [id, mode] of readers) if (mode !== "view" && catalog.has(id)) selected.add(id);
   let next = dormantExpiry ?? Infinity;
 
   const required = new Set<string>();
@@ -183,11 +185,11 @@ export function planDownloads({
       }
     }
   };
-  // A mounted pane can keep an already readable copy alive. Only an
-  // explicit Load can start a transfer. Neither survives a queue restart.
+  // A mounted pane keeps its readable copy or selects the missing body.
+  // Reader leases are scoped to this queue and never persist.
   const viewing = [...readers.keys()].filter((id) => {
     const page = stored.get(id);
-    return readers.get(id) === "load" || (page?.version && (page.kind !== "file" || page.assets.some((asset) => asset.verified)));
+    return readers.get(id) !== "view" || (page?.version && (page.kind !== "file" || page.assets.some((asset) => asset.verified)));
   });
   const protectedPages = new Set([...pinned, ...dirty, ...viewing].filter((id) => catalog.has(id)));
   for (const id of retainedRows ?? []) {
@@ -328,7 +330,7 @@ export type PageDownload = {
   selected: boolean;
   /** Retention reasons for this authorized copy, independent of direct pins. */
   dependency: boolean;
-  reader?: "view" | "load";
+  reader?: ReaderMode;
   protectedWork: boolean;
   cached: boolean;
 };
@@ -357,7 +359,7 @@ export const emptyView: DownloadView = {
   pins: [],
   catalog: new Map(),
   catalogSpaces: new Map(),
-  settings: { wifiOnly: true, budget: null },
+  settings: { budget: null },
   budget: 0,
   pinnedBytes: 0,
 };

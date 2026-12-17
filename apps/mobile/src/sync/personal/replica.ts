@@ -42,7 +42,7 @@ function* guardPageWrite(tx: WriteTransaction, context: CommandContext, active: 
 }
 
 function* discussionSettings(tx: ReadTransaction) {
-  const [settings] = yield* tx.all<{ grant_epoch: number; wifi: number }>("SELECT grant_epoch, wifi FROM download_settings");
+  const [settings] = yield* tx.all<{ grant_epoch: number }>("SELECT grant_epoch FROM download_settings");
   return settings!;
 }
 
@@ -174,7 +174,7 @@ export class PersonalReplica {
     if (pageError) throw pageError;
     if (!priority) return;
     await this.pullBackfill(context, priority);
-    // Local cleanup must still run when Wi-Fi policy pauses a pinned sweep.
+    // Local cleanup must still run when the connection pauses a pinned sweep.
     const now = this.now();
     if (now >= this.nextPruneAt) {
       const { active, watched, panels } = this;
@@ -367,7 +367,7 @@ export class PersonalReplica {
         if (!active()) throw new ConnectionError("cancelled");
         if (pins) {
           const path = network?.();
-          if (!path?.available || (settings.wifi && !path.wifi)) throw new SelectionChanged();
+          if (!path?.available) throw new SelectionChanged();
         } else if (ids.some((id) => !watched.has(id) && !pending?.has(id))) throw new SelectionChanged();
       };
       check();

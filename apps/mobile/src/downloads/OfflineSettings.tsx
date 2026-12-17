@@ -214,14 +214,6 @@ function Settings({ goBack, controller: queue, guest, profileCurrent }: Props & 
                 />
               </SettingsCell>
             </SettingsSection>
-            <SettingsGroup title={t("mobileDownloads.preferences")}>
-              <SettingsSwitch
-                label={t("mobileDownloads.wifiOnly")}
-                value={view.settings.wifiOnly}
-                disabled={!allowed}
-                onChange={(wifiOnly) => updateSettings({ wifiOnly })}
-              />
-            </SettingsGroup>
 
             <SettingsGroup title={t("mobileDownloads.add")} footer={[t("mobileDownloads.unpinHelp"), t("mobileDownloads.removeHelp")].join(" ")}>
               <SettingsText kind="detail">{t("mobileDownloads.selectionHelp")}</SettingsText>

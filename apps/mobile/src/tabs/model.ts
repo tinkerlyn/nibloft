@@ -154,11 +154,11 @@ export function displayedPanes(state: WindowTabs, fitsTwo: boolean): PaneId[] {
   return !state.side ? ["main"] : fitsTwo ? ["main", "side"] : [state.focused];
 }
 
-export function pruneWindow(state: WindowTabs, readable: (id: string) => boolean): WindowTabs {
+export function pruneWindow(state: WindowTabs, readable: (id: string) => boolean, recoverable?: ReadonlySet<string>): WindowTabs {
   function prune(pane: Pane): Pane {
     const tabs = new Map<string, Tab>();
     for (const tab of pane.tabs) {
-      const entries = tab.entries.filter(({ target }) => target.type === "destination" || readable(target.databaseId ?? target.id));
+      const entries = tab.entries.filter(({ target }) => target.type === "destination" || readable(target.databaseId ?? target.id) || recoverable?.has(target.id));
       if (!entries.length) continue;
       if (entries.length === tab.entries.length) {
         tabs.set(tab.id, tab);

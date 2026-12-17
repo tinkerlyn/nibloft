@@ -1212,7 +1212,7 @@ export class DatabaseReplica {
     };
   }
 
-  async *periodicRefreshes(allowed: (wifiOnly: boolean) => boolean, now: () => number) {
+  async *periodicRefreshes(allowed: () => boolean, now: () => number) {
     const { replica, transport } = this;
     const queueOwnsSources = () => this.sourcePinsInQueue;
     let revision = 0;
@@ -1220,7 +1220,6 @@ export class DatabaseReplica {
       | {
           ids: ReadonlySet<string>;
           rowsInQueue: ReadonlySet<string>;
-          wifiOnly: boolean;
           expires: number;
         }
       | undefined;
@@ -1244,13 +1243,11 @@ export class DatabaseReplica {
         const supportsProperties = !selection.rowId && !selection.owner && !!this.openPropertyRevisionReader?.();
         const supportsDefinitions = supportsProperties || (!selection.rowId && transport.supportsViews?.());
         let checked = -1;
-        let wifiOnly = false;
         let expires = Infinity;
         let revisionBase: ProjectionState | undefined;
         const revisionsOnly = (published: ProjectionState) => {
           revisionBase = published;
           checked = -1;
-          wifiOnly = false;
           expires = Infinity;
         };
         function* eligible(tx: ReadTransaction): Task<boolean> {
@@ -1277,8 +1274,7 @@ export class DatabaseReplica {
               (yield* settledReceipts(tx, selection, state, session)).length ||
               (supportsDefinitions && (yield* pendingDefinitionReceipts(tx, state, session)).length)
             ) {
-              wifiOnly = false;
-              expires = Infinity;
+                  expires = Infinity;
               return true;
             }
           }
@@ -1309,17 +1305,16 @@ export class DatabaseReplica {
                   rowsInQueue.add(id);
               }
             }
-            pins = { ids: pinRoots(data).roots, rowsInQueue, wifiOnly: data.settings.wifiOnly, expires: expiry?.at ?? Infinity };
+            pins = { ids: pinRoots(data).roots, rowsInQueue, expires: expiry?.at ?? Infinity };
           }
           if (queueOwnsSources() && selection.rowId && pins.rowsInQueue.has(selection.rowId)) return false;
-          wifiOnly = pins.wifiOnly;
           expires = pins.expires;
           return yield* pinnedAudience(tx, selection, state, pins.ids);
         }
         // Reuse a decision only until a commit or pin expiry. The last check
         // runs synchronously at publication, under the SQLite writer lock.
         const check = (): undefined => {
-          if (revision !== checked || now() >= expires || replica.restoredFromBackup || !allowed(wifiOnly)) throw new ConnectionError("cancelled");
+          if (revision !== checked || now() >= expires || replica.restoredFromBackup || !allowed()) throw new ConnectionError("cancelled");
         };
         const checkAtDispatch = (): undefined => {
           // A native commit can already be visible before subscribers run.
@@ -1392,7 +1387,7 @@ export class DatabaseReplica {
   async foregroundRead(
     selection: DatabaseSelection,
     controller: AbortController,
-    allowed: (wifiOnly: boolean) => boolean,
+    allowed: () => boolean,
     catalogRevision: () => number,
   ): Promise<RefreshGuard | undefined> {
     const { databaseId, rowId } = selection;
@@ -1416,9 +1411,8 @@ export class DatabaseReplica {
                 (command->>'type' = 'row.duplicate' AND command->>'$.payload.copyId' = ?)) LIMIT 1`,
         [databaseId, rowId, rowId],
       )).length) return;
-      const [settings] = yield* tx.all<{ wifi: number }>("SELECT wifi FROM download_settings");
       const check = (): undefined => {
-        if (controller.signal.aborted || replica.restoredFromBackup || !allowed(settings?.wifi !== 0)) throw new ConnectionError("cancelled");
+        if (controller.signal.aborted || replica.restoredFromBackup || !allowed()) throw new ConnectionError("cancelled");
       };
       const inputs = new Set(["sync_catalog", "sync_frames", "sync_recovery", "download_settings"]);
       const checkAtDispatch = (): undefined => {

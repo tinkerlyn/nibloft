@@ -1,3 +1,4 @@
+import { documentDraftLifecycleMigration, documentDraftMigration } from "../document/migration";
 import { fileCreateMigration, fileRetryMigration } from "../file/migration";
 import { coverDraftMigration, preloadBudgetMigration } from "../page-actions/migration";
 import { discoveryMigration, libraryDeviceMigration } from "../library/migration";
@@ -10,7 +11,7 @@ import { surfaceDownloadMigration } from "../downloads/surface-migration";
 import { downloadAdapterMigration } from "../downloads/adapter-migration";
 import { downloadRecheckMigration } from "../downloads/recheck-migration";
 import { downloadSelectionMigration } from "../downloads/selection-migration";
-import { downloadsMigration, downloadRowMigration } from "../downloads/migration";
+import { downloadsMigration, downloadNetworkMigration, downloadRowMigration } from "../downloads/migration";
 import { pushMigration } from "../notifications/migration";
 import { timerTrackingMigration } from "../plugins/timer/tracking/migration";
 import { timerMigration } from "../plugins/timer/core/migration";
@@ -91,6 +92,9 @@ export const replicaMigrations: readonly Migration[] = [
   inkCacheMigration,
   surfaceDownloadMigration,
   legacyAuthoredSheetsMigration,
+  downloadNetworkMigration,
+  documentDraftMigration,
+  documentDraftLifecycleMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

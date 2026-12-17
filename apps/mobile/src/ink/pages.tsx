@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { PageAction } from "../design/PageAction";
 import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import { uuid } from "expo";
 import { accountKey, type AccountIdentity } from "../connection/types";
-import { PageAction } from "../design/PageAction";
 import { colors, layout, syncStatus, type Scheme } from "../design/tokens";
 import { ReaderActions, usePageReader } from "../downloads/ReaderActions";
 import { pauses } from "../downloads/messages";
@@ -21,8 +21,7 @@ import { PDFInkView, SurfaceInkView, type StudyTool } from "./views";
 
 /**
  * Notebook, Whiteboard and File pages on iPad: the native PencilKit views with Apple's tool picker, fed by the
- * offline-first ink engines of ./sync. Opening a pane hydrates local state only. The foreground timer services
- * authored edits and effective pins. Other reads require a fresh gesture, even after reconnecting.
+ * offline-first ink engines of ./sync. A pane hydrates its cached state and refreshes while the server is reachable.
  */
 
 type PageProps = { identity: AccountIdentity; pageId: string; scheme: Scheme; t: Translate; focused?: boolean };
@@ -73,6 +72,7 @@ type PageReader = ReturnType<typeof usePageReader>;
 function useSyncLoop(engine: InkEngine, kind: "file" | "notebook" | "whiteboard", reader: PageReader) {
   const { pageId } = engine;
   const { queue } = reader;
+  const supported = useSyncExternalStore(queue?.subscribe ?? subscribeEmpty, () => queue?.getSnapshot().supportedBodies.has(kind));
   const pinned = useSyncExternalStore(queue?.subscribe ?? subscribeEmpty, () => queue?.inkPolicy(pageId, kind) === "pinned");
   const [error, setError] = useState<string>();
   const [issue, setIssue] = useState<MessageKey>();
@@ -95,29 +95,28 @@ function useSyncLoop(engine: InkEngine, kind: "file" | "notebook" | "whiteboard"
 
   // A detached view still owns its journal. Only pending work can start a send.
   const syncNow = useCallback(() => {
-    if (AppState.currentState !== "active" || !engine.getSnapshot().pending) return;
+    if (AppState.currentState !== "active" || queue?.foregroundPause() === "offline" || !engine.getSnapshot().pending) return;
     void engine.sync().then(
       () => setError(undefined),
       (error: unknown) => setError(isTransient(error) ? undefined : message(error)),
     );
-  }, [engine]);
+  }, [engine, queue]);
 
   const read = useCallback(
     async (explicit: boolean) => {
       if (!pane.active || engine.access.retired || AppState.currentState !== "active" || !queue) return;
       // A poll may have joined another pane's now-cancelled read. Let the
       // engine decide whether an explicit Load can still share that pass.
-      if (pane.reading && (!explicit || (pane.reading.explicit && pane.reading.isCurrent()))) return;
+      if (pane.reading?.isCurrent()) return;
       const policy = queue.inkPolicy(pageId, kind);
-      if (policy !== "pinned" && !explicit) return;
       if (policy !== "pinned" && policy !== "manual") {
-        setIssue(pauses[policy]);
+        if (explicit) setIssue(pauses[policy]);
         return;
       }
-      setIssue(undefined);
+      if (explicit) setIssue(undefined);
       let guard: InkReadGuard | undefined;
       try {
-        guard = queue.inkReadGuard(pageId, kind, !explicit, () => pane.active && AppState.currentState === "active");
+        guard = queue.inkReadGuard(pageId, kind, !explicit && policy === "pinned", () => pane.active && AppState.currentState === "active");
         pane.reads.add(guard);
         pane.reading = guard;
         if (explicit) setLoading(guard);
@@ -151,7 +150,7 @@ function useSyncLoop(engine: InkEngine, kind: "file" | "notebook" | "whiteboard"
   useEffect(() => {
     const run = () => {
       if (engine.getSnapshot().pending) syncNow();
-      else if (pinned) void read(false);
+      else if (!reader.pause && (pinned || !supported || reader.readiness.status === "ready" || reader.readiness.status === "stale")) void read(false);
     };
     run();
     const timer = setInterval(run, INK_POLL_MS);
@@ -160,40 +159,19 @@ function useSyncLoop(engine: InkEngine, kind: "file" | "notebook" | "whiteboard"
       clearInterval(timer);
       subscription.remove();
     };
-  }, [engine, pinned, read, syncNow]);
-  // ReaderActions can outlive a render. A stale native tap must not acquire
-  // a new pane's original, even if the page ID is identical.
-  const currentReader = {
-    ...reader,
-    load: () => {
-      if (!pane.active || engine.access.retired || AppState.currentState !== "active" || !queue) return false;
-      const policy = queue.inkPolicy(pageId, kind);
-      if (policy !== "manual" && policy !== "pinned") {
-        setIssue(pauses[policy]);
-        return false;
-      }
-      return reader.load();
-    },
-    keep: () => {
-      if (pane.active && !engine.access.retired) reader.keep();
-    },
-  };
-  return { reader: currentReader, syncNow, error, issue, busy, load: () => void read(true) };
+  }, [engine, pinned, read, reader.pause, reader.readiness.status, supported, syncNow]);
+  return { reader, syncNow, error, issue, busy, load: () => void read(true) };
 }
 
 function InkAction({ state, scheme, t, missing }: Pick<PageProps, "scheme" | "t"> & { state: ReturnType<typeof useSyncLoop>; missing?: boolean }) {
-  const title = t(missing ? "documentReader.load" : "mobileTracker.refresh");
+  const label = t("mobileTracker.refresh");
   return (
     <View style={[styles.action, { alignSelf: missing ? "center" : "flex-end", backgroundColor: colors.background[scheme] }]}>
+      {missing ? <ReaderActions reader={state.reader} /> : (
+        <PageAction scheme={scheme} symbol="arrow.clockwise" label={label}
+          disabled={state.busy || !state.reader.queue || !!state.reader.pause} onPress={state.load} />
+      )}
       {state.issue && <Text style={{ color: colors.labelSecondary[scheme] }}>{t(state.issue)}</Text>}
-      <PageAction
-        scheme={scheme}
-        symbol={missing ? "arrow.down.circle" : "arrow.clockwise"}
-        title={missing ? title : undefined}
-        label={title}
-        disabled={state.busy || !state.reader.queue}
-        onPress={state.load}
-      />
     </View>
   );
 }
@@ -321,7 +299,7 @@ function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageP
   if (!scope) {
     return (
       <View style={styles.center}>
-        <Text style={{ color: colors.labelSecondary[scheme] }}>{state.error ?? t("documentReader.notDownloaded")}</Text>
+        {state.error && <Text style={{ color: colors.labelSecondary[scheme] }}>{state.error}</Text>}
         <InkAction state={state} scheme={scheme} t={t} missing />
       </View>
     );
@@ -485,14 +463,8 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
     if (!queue) return <Centered scheme={scheme}>{t("mobileDownloads.accountPaused")}</Centered>;
     return (
       <View style={styles.center}>
-        {readiness.status === "ready" ? (
-          <InkAction state={state} scheme={scheme} t={t} missing />
-        ) : (
-          <>
-            <ReaderActions reader={reader} onLoad={state.load} loading={state.busy} />
-            {state.issue && <Text style={{ color: colors.labelSecondary[scheme] }}>{t(state.issue)}</Text>}
-          </>
-        )}
+        <ReaderActions reader={reader} />
+        {state.issue && <Text style={{ color: colors.labelSecondary[scheme] }}>{t(state.issue)}</Text>}
         {state.error && <Text style={{ color: colors.labelSecondary[scheme] }}>{state.error}</Text>}
       </View>
     );

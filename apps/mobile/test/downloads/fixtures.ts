@@ -52,7 +52,7 @@ export async function fixture(
   replicaClocks.set(replica, () => time);
   let version = "1";
   let free = 8 * 1024 ** 3;
-  let connected: ReturnType<DownloadServices["network"]> = "wifi";
+  let connected: ReturnType<DownloadServices["network"]> = "online";
   let signedIn = true;
   const calls = { bodies: [] as string[], chunks: [] as number[], manifests: [] as string[], changes: [] as string[] };
   const bodies: BodyDownloader = {

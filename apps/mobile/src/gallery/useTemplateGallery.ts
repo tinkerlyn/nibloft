@@ -13,11 +13,12 @@ export function useTemplateGallery(account: AccountConnection, replica: ReturnTy
   // open sheet to this uninterrupted period of access, never to the next one.
   const scope = useMemo(() => (allowed ? { key, authorization } : undefined), [allowed, key, authorization]);
   const [opened, setOpened] = useState<{ scope: NonNullable<typeof scope>; placement?: GalleryPlacement }>();
-  // An offline grant is enough to browse and review the queue. Creation also
-  // needs a signed identity for this authorization and a matching discovery.
-  const signed = profile?.id === account.identity.userId && (profile.role === "member" || profile.role === "admin");
+  // On cold offline launch, use the same validated membership as the sidebar.
+  const member = profile
+    ? profile.id === account.identity.userId && (profile.role === "member" || profile.role === "admin")
+    : !sidebarGuest && !!gallerySnapshot?.spaces.length;
   const enabled =
-    signed &&
+    member &&
     // A background probe from offline retains the same signed authorization.
     (account.state === "online" || account.state === "offline" || account.state === "connecting") &&
     server?.issuer === account.identity.issuer &&

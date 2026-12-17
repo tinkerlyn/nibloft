@@ -49,6 +49,7 @@ vi.mock("react", async () => {
   return createRequire(new URL("../../../web/package.json", import.meta.url))("react");
 });
 vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
   Pressable: record,
   Text: record,
   View: container,
@@ -61,6 +62,7 @@ vi.mock("react-native", () => ({
 vi.mock("../../modules/shell", () => ({ NativeShellSymbol: () => null }));
 vi.mock("../../modules/popover", () => ({ NativeMenuButton: () => null, NativeSegmented: () => null }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
+  useAccountPreferences: () => ({}),
   useAccountPresentation: () => ({ t: (key: string) => key, locale: "en", scheme: "light", dateOrder: null }),
 }));
 vi.mock("../../src/sync/native", () => ({ openAccountDatabaseModel: ui.open, nativePageId: vi.fn() }));
@@ -139,7 +141,7 @@ async function mount(role: "viewer" | "editor" = "editor", shared = false) {
   const d = await device({ page: pages, session: sessions }, undefined, {
     catalog: shared ? [{ ...sharedRow, role }] : [space(), { ...database, role }, { ...database, id: target.databaseId, title: "other" }],
   });
-  let network: "wifi" | "metered" = "wifi";
+  let network: "online" | "offline" = "online";
   const queue = new DownloadQueue(d.replica, {
     network: () => network,
     account: () => true,
@@ -196,63 +198,48 @@ async function mount(role: "viewer" | "editor" = "editor", shared = false) {
   };
 }
 
-it("restores an empty database locally, fences metered requests and loads once without pinning or refreshing on reconnect", async () => {
+it("loads an open database on reconnect, reuses its cache and never pins it", async () => {
   const f = await mount();
-  await f.render(<DatabasePage {...f.db} online={false} />);
-  await show(() => has("mobileSidebar.notDownloaded"));
-  expect(button("mobileDatabase.loadDatabase")?.disabled).toBe(true);
-  await f.changeNetwork("metered");
+  await f.changeNetwork("offline");
   await f.render(<DatabasePage {...f.db} />);
-  expect(has("mobileDownloads.wifiPaused")).toBe(true);
-  expect(button("mobileDatabase.loadDatabase")?.onPress).toBeUndefined();
-  await f.changeNetwork("wifi");
+  await show(() => has("mobileDownloads.unavailableOffline"));
   expect(f.sessions).not.toHaveBeenCalled();
-  await press("mobileDatabase.loadDatabase");
+  await f.changeNetwork("online");
   await show(() => has("grid"));
   expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([selection]);
-  await f.render(<DatabasePage {...f.db} online={false} />);
+  await f.changeNetwork("offline");
   expect(has("grid")).toBe(true);
-  await f.render(<DatabasePage {...f.db} />);
-  expect(f.sessions).toHaveBeenCalledOnce();
-  f.source.fault(() => {
-    throw new ConnectionError("offline");
-  });
-  await press("mobileDatabase.refreshDatabase");
-  await show(() => has("mobileDatabase.loadFailed"));
-  expect(has("grid")).toBe(true);
-  f.source.fault();
-  await press("mobileDatabase.refreshDatabase");
-  await show(() => !has("mobileDatabase.loadFailed") && !button("mobileDatabase.refreshDatabase")?.disabled);
-  expect(f.pages).toHaveBeenCalledTimes(3);
-  expect(await f.replica.read("SELECT * FROM download_pins")).toEqual([]);
+  await f.changeNetwork("online");
+  await show(() => f.pages.mock.calls.length === 2);
+  expect(f.queue.getSnapshot().pins).toEqual([]);
 });
 
-it.each([true, false])("opens a cold row without its database, loads only the row, and keeps edits offline (inspector %s)", async (inspector) => {
+it.each(["automatic", "button"])("retries a failed database open by %s", async (retry) => {
+  const f = await mount();
+  f.pages.mockRejectedValueOnce(new Error("temporary fixture outage"));
+  await f.render(<DatabasePage {...f.db} />);
+  await show(() => has("mobileDatabase.loadFailed"));
+  expect(button("surfaceSync.retry")).toBeTruthy();
+  if (retry === "button") await press("surfaceSync.retry");
+  await show(() => has("grid"));
+  expect(f.pages).toHaveBeenCalledTimes(2);
+});
+
+it.each([true, false])("opens a cold row and keeps its edits offline (inspector %s)", async (inspector) => {
   const f = await mount();
   const pane = (online: boolean) =>
     inspector ? <DatabaseRowPage {...f.full} online={online} openFull={vi.fn()} /> : <DatabaseRowPage {...f.full} online={online} offline={!online} />;
-  await f.render(pane(true));
-  await show(() => button("mobileDatabase.loadRow"));
-  expect(has("reader")).toBe(false);
+  await f.render(pane(false));
+  await show(() => has("mobileDownloads.unavailableOffline"));
   expect(f.sessions).not.toHaveBeenCalled();
-  expect(await f.replica.read("SELECT row_scope FROM database_selections")).toEqual([{ row_scope: "one" }]);
-  await press("mobileDatabase.loadRow");
-  await show(() => cell("done"));
-  expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([single]);
-  expect(cell("date")?.onEdit).toBeUndefined();
-  expect(button("mobileDatabase.loadDatabase")).toBeDefined();
+  await f.render(pane(true));
+  await show(() => cell("date")?.onEdit);
+  expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([single, selection]);
   await f.render(pane(false));
   await act(async () => cell("done")!.onEdit!());
   await show(() => cell("done")?.value === true);
   expect(f.send).toHaveBeenCalledOnce();
-  await f.render(pane(true));
-  expect(f.sessions).toHaveBeenCalledOnce();
-  await press("mobileDatabase.loadDatabase");
-  await show(() => cell("date")?.onEdit);
-  expect(has("reader")).toBe(!inspector);
-  expect(cell("done")?.value).toBe(true);
-  expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([single, selection]);
-  expect(await f.replica.read("SELECT * FROM download_pins")).toEqual([]);
+  expect(f.queue.getSnapshot().pins).toEqual([]);
 });
 
 it("uses the subscribed parent cache offline, keeps a row refresh narrow and clears both copies on denial", async () => {
@@ -262,30 +249,26 @@ it("uses the subscribed parent cache offline, keeps a row refresh narrow and cle
   await f.render(<DatabaseRowPage {...f.full} online={false} offline />);
   await show(() => cell("date")?.onEdit);
   expect(has("reader")).toBe(true);
-  await f.render(<DatabaseRowPage {...f.full} />);
-  expect(f.pages).not.toHaveBeenCalled();
   f.individual.fault(() => {
     throw new ConnectionError("forbidden", { status: 403 });
   });
-  await press("mobileDatabase.refreshRow");
-  await show(() => !cell("done") && button("mobileDatabase.loadRow"));
+  await act(async () => f.model.loadForViewing(single, new AbortController(), f.queue.canReadProjection));
+  await show(() => !cell("done"));
   expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([single]);
   expect(has("reader")).toBe(false);
 });
 
 it("keeps a shared viewer scoped, and refuses a changed session before projection traffic", async () => {
   const f = await mount("viewer", true);
-  await f.render(<DatabaseRowPage {...f.full} />);
-  await show(() => button("mobileDatabase.loadRow"));
   f.sessions.mockResolvedValueOnce("other");
-  await press("mobileDatabase.loadRow");
-  await show(() => has("mobileDatabase.loadFailed"));
+  await f.render(<DatabaseRowPage {...f.full} />);
+  await show(() => f.sessions.mock.calls.length === 1);
   expect(f.pages).not.toHaveBeenCalled();
-  await press("mobileDatabase.loadRow");
+  await f.render(<DatabaseRowPage {...f.full} online={false} />);
+  await f.render(<DatabaseRowPage {...f.full} />);
   await show(() => cell("done"));
   expect(has("reader")).toBe(true);
   expect(cell("done")?.onEdit).toBeUndefined();
-  expect(button("mobileDatabase.loadDatabase")).toBeUndefined();
   expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([single]);
 });
 
@@ -315,7 +298,7 @@ it("keeps local Home defaults for members and guest sharing without trying the b
   expect(f.send).not.toHaveBeenCalled();
 });
 
-it("loads only the chosen Home source, shares updates with the rows widget and keeps its checkbox usable offline", async () => {
+it("loads the Home sources and keeps a widget checkbox usable offline", async () => {
   const f = await mount();
   const sources = [
     { ...selection, propertyId: null, color: "blue" as const },
@@ -328,95 +311,58 @@ it("loads only the chosen Home source, shares updates with the rows widget and k
     </>
   );
   await f.render(widgets(true));
-  await show(() => button("mobileDatabase.loadDatabase · source") && button("mobileDatabase.loadDatabase"));
-  await f.render(widgets(false));
-  await f.render(widgets(true));
-  expect(f.sessions).not.toHaveBeenCalled();
-  await press("mobileDatabase.loadDatabase · source");
   await show(() => button("done"));
-  expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([selection]);
-  expect(button("mobileDatabase.loadDatabase · other")).toBeDefined();
+  expect(f.pages.mock.calls.some(([scope]) => scope.databaseId === selection.databaseId)).toBe(true);
   await f.render(widgets(false));
   await press("done");
   await show(() => f.send.mock.calls.length);
-  await f.render(widgets(true));
-  await press("mobileDatabase.refreshDatabase");
-  await show(() => f.pages.mock.calls.length === 2);
-  expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([selection, selection]);
   expect(f.queue.getSnapshot().pins).toEqual([]);
 });
 
 it("does not offer edits for a viewing-only Home source and clears the previous window when switching accounts", async () => {
   const f = await mount("viewer");
   await follow(f.model);
-  const props = { identity, ...selection, online: true, offline: false, viewId: null, limit: 5, send: f.send };
+  const props = { identity, ...selection, online: false, offline: true, viewId: null, limit: 5, send: f.send };
   await f.render(<DatabaseRowsWidget {...props} />);
   await show(() => button("done")?.disabled);
-  const old = button("mobileDatabase.refreshDatabase")!.onPress!;
   ui.open.mockImplementation(() => new Promise(() => {}));
   await f.render(<DatabaseRowsWidget {...props} identity={{ ...identity, userId: "someone-else" }} />);
   expect(button("done")).toBeUndefined();
-  await act(async () => old());
   expect(f.sessions).toHaveBeenCalledOnce();
 });
 
-it.each(["metered", "unmount", "reset"] as const)("cancels a pending user load on %s and never retries on its own", async (reason) => {
+it.each(["offline", "unmount", "reset"] as const)("fences an automatic load on %s", async (reason) => {
   const f = await mount();
   const pending = Promise.withResolvers<string>();
   f.sessions.mockReturnValueOnce(pending.promise);
   await f.render(<DatabasePage {...f.db} />);
-  await show(() => button("mobileDatabase.loadDatabase"));
-  const load = button("mobileDatabase.loadDatabase")!.onPress!;
-  await act(async () => {
-    load();
-    load();
-  });
   await show(() => f.sessions.mock.calls.length === 1);
-  if (reason === "metered") await f.changeNetwork("metered");
+  if (reason === "offline") await f.changeNetwork("offline");
   if (reason === "unmount") await f.render(null);
-  if (reason === "reset")
-    await act(async () => {
-      await f.replica.write((tx) => markReset(tx, "access_changed"));
-    });
-  await act(async () => {
-    pending.resolve(session);
-    await f.queue.settled();
-  });
-  if (reason === "metered") await f.changeNetwork("wifi");
-  await f.render(<DatabasePage {...f.db} />);
-  await show(() => button("mobileDatabase.loadDatabase"));
-  expect(f.sessions).toHaveBeenCalledOnce();
+  if (reason === "reset") await act(async () => f.replica.write((tx) => markReset(tx, "access_changed")));
+  await act(async () => { pending.resolve(session); });
   expect(f.pages).not.toHaveBeenCalled();
+  if (reason === "offline") {
+    await f.changeNetwork("online");
+    await show(() => has("grid"));
+  }
 });
 
-it("refuses an unknown widget database before session lookup and respects a metered opt-in", async () => {
+it("refuses an unknown widget database before session lookup", async () => {
   const f = await mount();
   await f.render(<DatabaseRowsWidget identity={identity} databaseId="unknown" online offline={false} viewId={null} limit={5} send={f.send} />);
-  await show(() => button("mobileDatabase.loadDatabase"));
-  await press("mobileDatabase.loadDatabase");
   await show(() => has("mobileSidebar.notAvailable"));
   expect(f.sessions).not.toHaveBeenCalled();
-  await f.changeNetwork("metered");
-  await act(async () => {
-    await f.queue.settings({ wifiOnly: false, budget: null });
-    await f.queue.settled();
-  });
-  await f.render(<DatabasePage {...f.db} />);
-  await show(() => button("mobileDatabase.loadDatabase")?.onPress);
-  await press("mobileDatabase.loadDatabase");
-  await show(() => has("grid"));
-  expect(f.pages).toHaveBeenCalledOnce();
 });
 
 it("revokes an older standalone copy when the first database snapshot no longer contains that row", async () => {
   const f = await mount();
-  await f.render(<DatabaseRowPage {...f.full} />);
-  await show(() => button("mobileDatabase.loadRow"));
-  await press("mobileDatabase.loadRow");
+  await f.render(<DatabaseRowPage {...f.full} online={false} />);
+  await act(async () => f.model.loadForViewing(single, new AbortController(), f.queue.canReadProjection));
   await show(() => cell("done")?.onEdit);
   f.source.snapshot(selection.databaseId, [f.schema, row("two", null, {})]);
   f.source.nextFrames([], 2);
-  await press("mobileDatabase.loadDatabase");
+  await act(async () => f.model.loadForViewing(selection, new AbortController(), f.queue.canReadProjection));
   await show(() => has("mobileSidebar.accessLost"));
   expect(cell("done")).toBeUndefined();
   expect(has("reader")).toBe(false);
@@ -454,13 +400,12 @@ it.each([1, 2])("allows an explicit row outside the cached database without gran
   f.source.snapshot(selection.databaseId, [f.schema, row("two", null, {})]);
   await follow(f.model);
   f.individual.nextFrames([], sequence);
-  await f.render(<DatabaseRowPage {...f.full} />);
-  await show(() => has("mobileSidebar.accessLost") && button("mobileDatabase.loadRow"));
-  await press("mobileDatabase.loadRow");
+  await f.render(<DatabaseRowPage {...f.full} online={false} />);
+  await show(() => has("mobileSidebar.accessLost"));
+  await act(async () => f.model.loadForViewing(single, new AbortController(), f.queue.canReadProjection));
   await show(() => cell("done")?.onEdit);
   expect(cell("date")?.onEdit).toBeUndefined();
   expect(has("reader")).toBe(false);
-  expect(button("mobileDatabase.refreshDatabase")).toBeDefined();
   expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([selection, single]);
 });
 
@@ -474,16 +419,16 @@ it.each([
   await follow(f.model);
   f.individual.nextFrames([], rowSeq);
   f.individual.snapshot(selection.databaseId, [{ ...f.schema, role }, row("one", null, { done: false })]);
-  await f.render(<DatabaseRowPage {...f.full} />);
+  await f.render(<DatabaseRowPage {...f.full} online={false} />);
   await show(() => cell("date")?.onEdit);
-  await press("mobileDatabase.refreshRow");
-  await show(() => f.pages.mock.calls.length === 2 && button("mobileDatabase.refreshRow")?.onPress);
+  await act(async () => f.model.loadForViewing(single, new AbortController(), f.queue.canReadProjection));
+  await show(() => f.pages.mock.calls.length === 2);
   expect(cell("date")?.onEdit).toBeDefined();
-  await press("mobileDatabase.refreshDatabase");
-  await show(() => f.pages.mock.calls.length === 3 && button("mobileDatabase.refreshDatabase")?.onPress);
+  await act(async () => f.model.loadForViewing(selection, new AbortController(), f.queue.canReadProjection).catch(() => undefined));
+  await show(() => f.pages.mock.calls.length === 3);
   expect(cell("date")?.onEdit).toBeDefined();
   expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([selection, single, selection]);
-  await f.render(<DatabaseRowPage {...f.full} canEdit={false} />);
+  await f.render(<DatabaseRowPage {...f.full} online={false} canEdit={false} />);
   expect(cell("date")?.onEdit).toBeUndefined();
   expect(cell("done")?.onEdit).toBeUndefined();
 });
@@ -492,10 +437,9 @@ it("keeps a direct full grant scoped to the row when the database is read-only",
   const f = await mount("viewer");
   await follow(f.model);
   f.individual.snapshot(selection.databaseId, [{ ...f.schema, role: "full" }, row("one", null, { done: false })]);
-  await f.render(<DatabaseRowPage {...f.full} />);
-  await show(() => button("mobileDatabase.refreshRow"));
+  await f.render(<DatabaseRowPage {...f.full} online={false} />);
   expect(cell("done")?.onEdit).toBeUndefined();
-  await press("mobileDatabase.refreshRow");
+  await act(async () => f.model.loadForViewing(single, new AbortController(), f.queue.canReadProjection));
   await show(() => cell("done")?.onEdit);
   expect(cell("date")?.onEdit).toBeUndefined();
   expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([selection, single]);
@@ -506,14 +450,14 @@ it("reconciles a newer individual edit on the first parent delta even when it to
   await follow(f.model);
   f.individual.nextFrames([], 2);
   f.individual.snapshot(selection.databaseId, [f.schema, row("one", null, { done: true })]);
-  await f.render(<DatabaseRowPage {...f.full} />);
+  await f.render(<DatabaseRowPage {...f.full} online={false} />);
   await show(() => cell("date")?.onEdit);
-  await press("mobileDatabase.refreshRow");
+  await act(async () => f.model.loadForViewing(single, new AbortController(), f.queue.canReadProjection));
   await show(() => cell("done")?.value === true);
   expect(cell("date")?.onEdit).toBeUndefined();
   // The first row reverted to the parent's original value before the sibling changed.
   f.source.nextFrames([row("two", "one", { done: true })], 4);
-  await press("mobileDatabase.refreshDatabase");
+  await act(async () => f.model.loadForViewing(selection, new AbortController(), f.queue.canReadProjection).catch(() => undefined));
   await show(() => cell("date")?.onEdit && cell("done")?.value === false);
   expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([selection, single, selection]);
 });
@@ -523,9 +467,9 @@ it.each([1, 2])("does not promote a newly read viewer to the cached database edi
   await follow(f.model);
   f.individual.nextFrames([], sequence);
   f.individual.snapshot(selection.databaseId, [{ ...f.schema, role: "viewer" }, row("one", null, { done: false })]);
-  await f.render(<DatabaseRowPage {...f.full} />);
+  await f.render(<DatabaseRowPage {...f.full} online={false} />);
   await show(() => cell("date")?.onEdit);
-  await press("mobileDatabase.refreshRow");
+  await act(async () => f.model.loadForViewing(single, new AbortController(), f.queue.canReadProjection));
   await show(() => cell("done") && !cell("done")?.onEdit);
   expect(cell("date")?.onEdit).toBeUndefined();
 });
@@ -538,14 +482,14 @@ it("prefers the latest authorized row, then restores full editing as the source 
     { type: "schema", ...selection, role: "editor", properties: [property("done", "checkbox"), property("date", "date")] },
     row("one", null, { done: true }),
   ]);
-  await f.render(<DatabaseRowPage {...f.full} />);
+  await f.render(<DatabaseRowPage {...f.full} online={false} />);
   await show(() => cell("date")?.onEdit);
-  await press("mobileDatabase.refreshRow");
+  await act(async () => f.model.loadForViewing(single, new AbortController(), f.queue.canReadProjection));
   await show(() => cell("done")?.value === true);
   expect(cell("date")?.onEdit).toBeUndefined();
   expect(has("reader")).toBe(true);
   f.source.nextFrames([row("one", null, { done: true })], 2);
-  await press("mobileDatabase.refreshDatabase");
+  await act(async () => f.model.loadForViewing(selection, new AbortController(), f.queue.canReadProjection).catch(() => undefined));
   await show(() => cell("date")?.onEdit);
   expect(cell("done")?.value).toBe(true);
   expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([selection, single, selection]);
@@ -554,11 +498,11 @@ it("prefers the latest authorized row, then restores full editing as the source 
 it("clears a mounted cache on server session change without issuing a projection for that session", async () => {
   const f = await mount();
   await follow(f.model);
-  await f.render(<DatabasePage {...f.db} />);
+  await f.render(<DatabasePage {...f.db} online={false} />);
   await show(() => has("grid"));
   f.sessions.mockResolvedValueOnce("replacement");
-  await press("mobileDatabase.refreshDatabase");
-  await show(() => !has("grid") && has("mobileDatabase.loadFailed"));
+  await act(async () => f.model.loadForViewing(selection, new AbortController(), f.queue.canReadProjection).catch(() => undefined));
+  await show(() => !has("grid"));
   expect(f.pages).toHaveBeenCalledOnce();
 });
 
@@ -567,10 +511,9 @@ it("does not ask the server for a pending local creation and retains its inline 
   await follow(f.model);
   const id = "32fbbdab-46d3-4fdb-b234-d077de446732";
   await f.model.createRow(selection, { id, title: "Pending" });
-  await f.render(<DatabaseRowPage {...f.full} rowId={id} />);
+  await f.render(<DatabaseRowPage {...f.full} online={false} rowId={id} />);
   await show(() => cell("done")?.onEdit);
-  await press("mobileDatabase.refreshRow");
-  await show(() => has("mobileSidebar.notAvailable"));
+  await act(async () => f.model.loadForViewing({ ...selection, rowId: id }, new AbortController(), f.queue.canReadProjection));
   expect(f.sessions).toHaveBeenCalledOnce();
   expect(cell("done")?.onEdit).toBeDefined();
 });
@@ -579,8 +522,8 @@ it("keeps a pinned database subscribed to the account loop without a second fore
   const f = await mount();
   await f.queue.pin({ kind: "space", id: "w" }, true);
   await f.queue.settled();
-  await f.render(<DatabasePage {...f.db} />);
-  await show(() => button("mobileDatabase.loadDatabase"));
+  await f.render(<DatabasePage {...f.db} online={false} />);
+  await show(() => has("mobileDownloads.unavailableOffline"));
   expect(f.sessions).not.toHaveBeenCalled();
   await act(async () => {
     await f.model.refreshFollowed();

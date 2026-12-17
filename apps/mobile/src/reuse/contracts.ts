@@ -26,6 +26,7 @@ export {
   mobileAssetManifestResponse,
   mobileDocumentChangesSchema,
   mobileDocumentSnapshotSchema,
+  mobileDocumentUpdatesResultSchema,
   compareMobileCatalogSiblings,
   mobileCatalogChangesSchema,
   mobileCatalogFingerprintInput,

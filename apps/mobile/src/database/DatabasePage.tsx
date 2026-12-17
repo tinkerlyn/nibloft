@@ -110,10 +110,8 @@ function DatabaseView({
         <Text accessibilityRole="header" accessibilityLabel={title} maxFontSizeMultiplier={2} style={[styles.title, foreground]}>
           {title}
         </Text>
-        <View style={{ paddingHorizontal: space[2] }}>
-          <ProjectionAction {...{ model, selection, online }} />
-        </View>
-        <Text style={secondary}>{t(failed || snapshot.failed ? "mobileDatabase.loadFailed" : !ready ? "common.loading" : "mobileSidebar.notDownloaded")}</Text>
+        <ProjectionAction key="projection" {...{ model, selection, online }} />
+        {(failed || snapshot.failed) && <Text style={secondary}>{t("mobileDatabase.loadFailed")}</Text>}
         {ready && viewId && <PageAction scheme={scheme} label={t("view.tabs")} title={t("view.tabs")} onPress={() => selectView(undefined)} />}
       </View>
     );
@@ -208,9 +206,6 @@ function DatabaseView({
       >
         {info.schema.database?.title || title}
       </Text>
-      <View style={{ paddingHorizontal: space[2] }}>
-        <ProjectionAction {...{ model, selection, online }} refresh />
-      </View>
       <DatabaseToolbar
         info={info}
         scale={fontScale}
@@ -258,6 +253,7 @@ function DatabaseView({
         </ScrollView>
       )}
       {!info.count && !pendingCopies?.length && <Text style={[styles.note, secondary]}>{t("view.noRows")}</Text>}
+      <ProjectionAction key="projection" {...{ model, selection, online }} silent />
       <AdvancedCellContext.Provider value={{ model, selection, weekStartsOn, online }}>
         <Renderer
           info={info}

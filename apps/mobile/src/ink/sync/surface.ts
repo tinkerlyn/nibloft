@@ -195,12 +195,16 @@ export class SurfaceInkSync {
     this.unsubscribeProjection = replica.subscribe(({ changes }) => {
       if (this.access.retired) return;
       const replaced = changes.some(({ table, key }) => table === "surface_ink_heads" && key === "download:" + pageId);
+      const creating = this.manifest?.seq === 0 && this.manifest.authoredSheets?.includes(pageId);
+      const creationChanged = creating && changes.some(({ table }) =>
+        table === "sync_outbox" || table === "sync_frames" || table === "database_frames" || table === "sync_catalog",
+      );
       const mayHaveEvicted =
         !this.listeners.size &&
         !this.ops.length &&
         !this.failed &&
         changes.some(({ table, key }) => table === "download_pages" && (key === "unavailable:" + pageId || key === "unavailable"));
-      if (!replaced && !mayHaveEvicted) return;
+      if (!replaced && !mayHaveEvicted && !creationChanged) return;
       this.projection++;
       this.loading = undefined;
       if (this.listeners.size) void this.load().catch(() => undefined);
@@ -422,7 +426,7 @@ export class SurfaceInkSync {
           if (!this.access.available) return;
           await this.pull();
           this.access.check();
-          await this.send();
+          if (this.manifest?.seq !== 0 || !this.manifest.authoredSheets?.includes(this.pageId)) await this.send();
         } while (this.again && this.ops.length);
       } finally {
         this.running = undefined;
@@ -467,6 +471,8 @@ export class SurfaceInkSync {
         if (request) yield* request.commit(tx);
       },
     };
+    if (this.manifest?.seq === 0 && this.manifest.authoredSheets?.includes(this.pageId) &&
+      !(await this.access.confirmed())) return;
     this.access.checkRequest();
     guard.current();
     const answer = await this.transport.manifest(this.pageId, force ? null : this.etag, guard.beforeSend);

@@ -10,10 +10,9 @@ export type PreviewTarget = string | { cover: string; current: () => Promise<boo
 
 /** A mounted reader can keep a copy after unpinning. Drop its one-shot consent on that transition. */
 export function previewPolicy(queue: Queue, pageId: string) {
-  const { pins, catalog, settings } = queue.getSnapshot();
+  const { pins, catalog } = queue.getSnapshot();
   const spaceId = catalog.get(pageId)?.workspaceId;
   return JSON.stringify([
-    settings.wifiOnly,
     pins.some((pin) => pin.kind === "page" && pin.id === pageId),
     pins.some((pin) => pin.kind === "space" && pin.id === spaceId),
   ]);
@@ -35,7 +34,7 @@ export function cardPreviews(queue: Queue, identity: AccountIdentity, pageId: st
       const readable = async () =>
         active() && (typeof target === "string" || (await target.current())) && (await queue.canPreview(pageId, version)) && active();
       if (!(await readable())) return;
-      const image = await requestCardImage(identity.issuer, preview, queue.getSnapshot().settings.wifiOnly, signal, profile);
+      const image = await requestCardImage(identity.issuer, preview, signal, profile);
       if (await readable()) return image;
     },
   };

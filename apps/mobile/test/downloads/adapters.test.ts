@@ -95,7 +95,7 @@ it("recovers a pre-upgrade space pin only when adapters arrive, even after an of
     upgraded.network("offline");
     await upgraded.queue.settled();
     expect(upgraded.queue.getSnapshot().account).toMatchObject({ pages: 3, ready: 0 });
-    upgraded.network("wifi");
+    upgraded.network("online");
     upgraded.tick(86400000);
     await upgraded.queue.settled();
     expect(await upgraded.replica.read("SELECT attempts, retry_at FROM download_pages")).toEqual(Array(3).fill({ attempts: 1, retry_at: noRetry }));
@@ -109,7 +109,7 @@ it("recovers a pre-upgrade space pin only when adapters arrive, even after an of
   register(f, ...(["whiteboard", "notebook", "database"] as const).map((kind) => ({ ...adapter, kind })));
   await f.queue.settled();
   expect(f.calls.bodies).toEqual([]);
-  f.network("wifi");
+  f.network("online");
   f.tick(86400000);
   await f.queue.settled();
   expect(f.calls.bodies.sort()).toEqual(["board", "book", "db"]);
@@ -249,7 +249,7 @@ it("repairs a new individual pin on registration and refreshes the body and its 
   expect(f.queue.getSnapshot().account).toMatchObject({ ready: 1, used: 24 });
   const reader = f.queue.openReader("board");
   await f.queue.pin(pin("board"), false);
-  f.network("wifi");
+  f.network("online");
   f.tick(86400000);
   await f.queue.settled();
   expect(a.fetch).toHaveBeenCalledTimes(2);
@@ -312,7 +312,7 @@ it.each(["budget", "free_space"] as const)("reserves staged data before publicat
   const a = staged();
   register(f, a.adapter);
   await catalog(f.replica, [space(), board]);
-  if (reason === "budget") await f.queue.settings({ wifiOnly: true, budget: 1 });
+  if (reason === "budget") await f.queue.settings({ budget: 1 });
   else f.disk(freeSpaceFloor + 5);
   await f.queue.pin(pin("board"), true);
   await f.queue.settled();
@@ -322,7 +322,7 @@ it.each(["budget", "free_space"] as const)("reserves staged data before publicat
   expect(f.queue.getSnapshot().pinnedBytes).toBe(18);
   expect(f.queue.getSnapshot().account.used).toBe(0);
   f.disk(freeSpaceFloor + 18);
-  await f.queue.settings({ wifiOnly: true, budget: 18 });
+  await f.queue.settings({ budget: 18 });
   f.tick(1001);
   await f.queue.settled();
   expect(a.publish).toHaveBeenCalledOnce();
@@ -336,7 +336,7 @@ it.each(["commit", "rollback", "cancel"] as const)("rechecks capacity for a conc
   const a = staged();
   a.update("v1", 12);
   await catalog(f.replica, [space(), board, otherBoard, page("cache")]);
-  await f.queue.settings({ wifiOnly: true, budget: outcome === "commit" ? 28 : 16 });
+  await f.queue.settings({ budget: outcome === "commit" ? 28 : 16 });
   await cacheCopy(f, "cache");
   const failed = vi.fn();
   const first = f.queue.openReader("board", failed);
@@ -396,7 +396,7 @@ it("lets an independent Document pin finish while a staged pin repeatedly rolls 
     throw new Error("recoverable publication failure");
   });
   await catalog(f.replica, [space(), board, page("doc")]);
-  await f.queue.settings({ wifiOnly: true, budget: 14 });
+  await f.queue.settings({ budget: 14 });
   await f.queue.pin(workspace, true);
   await f.queue.settled();
   expect(await f.queue.readDocument("doc")).toMatchObject({ version: "1" });
@@ -418,11 +418,11 @@ it("fences both the publishing and waiting workers when the byte limit changes",
   a.update("v1", 12);
   register(f, a.adapter);
   await catalog(f.replica, [space(), board, otherBoard]);
-  await f.queue.settings({ wifiOnly: true, budget: 28 });
+  await f.queue.settings({ budget: 28 });
   let changed: Promise<void> | undefined;
   a.publish.mockImplementationOnce(() => {
     // Cancel outside the SQL callback, before the guarded COMMIT.
-    changed = Promise.resolve().then(() => f.queue.settings({ wifiOnly: true, budget: 14 }));
+    changed = Promise.resolve().then(() => f.queue.settings({ budget: 14 }));
   });
   await f.queue.pin(workspace, true);
   await f.queue.settled();
@@ -430,7 +430,7 @@ it("fences both the publishing and waiting workers when the byte limit changes",
   await f.queue.settled();
   expect(f.queue.getSnapshot()).toMatchObject({ budget: 14, paused: "budget", account: { used: 14, ready: 1 } });
   expect(await heads(f)).toHaveLength(1);
-  await f.queue.settings({ wifiOnly: true, budget: 28 });
+  await f.queue.settings({ budget: 28 });
   await f.queue.settled();
   expect(f.queue.getSnapshot().account).toMatchObject({ used: 28, ready: 2 });
   expect(await heads(f)).toHaveLength(2);
@@ -442,7 +442,7 @@ it.each(["exact", "over", "rollback", "floor"] as const)("charges staged replace
   a.update("v1", 12);
   register(f, a.adapter);
   await catalog(f.replica, [space(), board, otherBoard]);
-  await f.queue.settings({ wifiOnly: true, budget: 28 });
+  await f.queue.settings({ budget: 28 });
   await f.queue.pin(workspace, true);
   await f.queue.settled();
   expect(f.queue.getSnapshot().account.used).toBe(28);
@@ -497,7 +497,7 @@ it.each([6, 7])("shares the committed replacement budget with Document and asset
     return { bytes: asset.id === "shared" ? shared : extra, restart: false };
   };
   await catalog(f.replica, [space(), board, page("doc"), page("alias"), page("asset")]);
-  await f.queue.settings({ wifiOnly: true, budget: 28 });
+  await f.queue.settings({ budget: 28 });
   await f.queue.pin(workspace, true);
   await f.queue.settled();
   expect(f.queue.getSnapshot().account).toMatchObject({ used: 28, ready: 4 });
@@ -604,7 +604,7 @@ it.each(["publish", "commit", "cancel"] as const)("rolls back feature SQL and me
   expect(await heads(f)).toEqual([{ page_id: "board", manifest: "v1" }]);
   expect((await stored(f))[0]).toMatchObject({ version: "v1", bytes: 18, reason: failure === "cancel" ? null : "network" });
   if (failure !== "cancel") expect(await f.queue.readDocument("other")).toMatchObject({ version: "2" });
-  f.network("wifi");
+  f.network("online");
   f.tick(1001);
   await f.queue.settled();
   expect(await heads(f)).toEqual([{ page_id: "board", manifest: "v2" }]);
@@ -782,7 +782,7 @@ it("never publishes a partial body and retains independent progress on a large r
   const a = staged();
   register(f, { ...a.adapter, verify: () => false });
   await catalog(f.replica, [space(), board, page("other")]);
-  await f.queue.settings({ wifiOnly: true, budget: 18 });
+  await f.queue.settings({ budget: 18 });
   await f.queue.pin(workspace, true);
   await f.queue.settled();
   expect(f.queue.getSnapshot().pages.get("board")?.readiness).toEqual({ status: "incomplete", reason: "integrity" });
@@ -877,7 +877,7 @@ it("finishes an explicit File replacement against its new manifest and stays pas
   expect(f.queue.getSnapshot().pages.get("file")).toMatchObject({ reader: "view", selected: false, readiness: { status: "ready" } });
   f.network("offline");
   f.tick(300001);
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   expect(a.fetch).toHaveBeenCalledOnce();
   expect(manifest).toHaveBeenCalledOnce();

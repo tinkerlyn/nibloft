@@ -97,7 +97,7 @@ enum CoverMultipart {
       let boundary = UUID().uuidString.lowercased()
       if let pdfFields {
         for (key, value) in pdfFields {
-          guard ["workspaceId", "parentId", "databaseId", "title", "props"].contains(key), value.utf8.count <= 65536
+          guard ["workspaceId", "parentId", "databaseId", "title", "props", "localPageId"].contains(key), value.utf8.count <= 65536
           else { throw ImportMultipart.Failure.invalid }
           try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(key)\"\r\n\r\n\(value)\r\n".utf8))
         }

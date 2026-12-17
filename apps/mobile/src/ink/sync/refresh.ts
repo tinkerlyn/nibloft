@@ -13,7 +13,7 @@ export class InkRefresh {
       // A joining pane must stop waiting when the owner closes, even if the
       // transport is stalled. Journal reconciliation still waits for the pull.
       if (this.active.guard.isCurrent()) return Promise.race([this.active.promise, this.active.guard.closed]);
-      // A poll or reconnect alone must never replace a cancelled request.
+      // A pin watch must never replace a cancelled foreground request.
       if (!guard.explicit) return Promise.resolve();
       this.active.guard.close();
     }

@@ -75,7 +75,7 @@ it("repairs migration 303 on cold reconnect and publishes all pages atomically",
   expect(await f.stored()).toEqual([]);
   expect(f.transport.session).not.toHaveBeenCalled();
   expect(await f.replica.read("SELECT missing_adapter FROM download_pages")).toEqual([{ missing_adapter: 1 }]);
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   expect(f.transport.page).toHaveBeenCalledTimes(3);
   expect(f.queue.getSnapshot().account).toMatchObject({ ready: 2, pages: 2 });
@@ -107,7 +107,7 @@ it.each(["partial", "oversize", "wrong schema", "broken chain", "session", "gene
 
 it.each(["budget", "free_space"] as const)("reserves the complete source before its first commit under %s pressure", async (reason) => {
   const f = await setup();
-  if (reason === "budget") await f.queue.settings({ wifiOnly: true, budget: 5 });
+  if (reason === "budget") await f.queue.settings({ budget: 5 });
   else f.disk(freeSpaceFloor + 5);
   await f.pinAndWait();
   expect(await f.stored()).toEqual([]);
@@ -117,7 +117,7 @@ it.each(["budget", "free_space"] as const)("reserves the complete source before 
   const required = f.queue.getSnapshot().pinnedBytes;
   expect(required).toBeGreaterThan(5);
   f.disk(freeSpaceFloor + required + 2);
-  await f.queue.settings({ wifiOnly: true, budget: required + 2 });
+  await f.queue.settings({ budget: required + 2 });
   f.tick(1001);
   await f.queue.settled();
   expect(f.queue.getSnapshot().account).toMatchObject({ used: required + 2, ready: 2 });
@@ -135,14 +135,14 @@ it("charges an existing source once, rejects growth, and retains the old registr
   expect(prior!.registration).toBe(first!.registration);
   const used = prior!.bytes + 2;
   expect(f.queue.getSnapshot()).toMatchObject({ pinnedBytes: used, account: { used, ready: 2 } });
-  await f.queue.settings({ wifiOnly: true, budget: used });
+  await f.queue.settings({ budget: used });
   f.projection.nextFrames([row("added", "row-0", {})]);
   f.tick(refreshAfter);
   await f.queue.settled();
   expect(await f.stored()).toEqual([prior]);
   expect(f.queue.getSnapshot()).toMatchObject({ paused: "budget", account: { used } });
   const needed = f.queue.getSnapshot().pinnedBytes + 2;
-  await f.queue.settings({ wifiOnly: true, budget: needed });
+  await f.queue.settings({ budget: needed });
   await f.queue.settled();
   expect(f.queue.getSnapshot()).toMatchObject({ pinnedBytes: needed, account: { used: needed, ready: 3 } });
   await f.queue.pin(pin, false);
@@ -189,7 +189,7 @@ it("rolls the new registration, rows, metadata and reservation back at the nativ
   vi.restoreAllMocks();
   expect(await f.stored()).toEqual([]);
   expect(await f.replica.read("SELECT * FROM download_pages")).toEqual([]);
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   expect(f.queue.getSnapshot().account.ready).toBe(2);
 });
@@ -324,7 +324,7 @@ it("rechecks a concurrent foreground source's growth under the writer lock", asy
   foreground.snapshot(other.databaseId, [{ type: "schema", ...other, properties: [], role: "full" }, row("big", null, { notes: "y".repeat(9000) })]);
   const db = new DatabaseReplica(f.replica, { ...foreground.transport, session: async () => "session" });
   await db.follow(other);
-  await f.queue.settings({ wifiOnly: true, budget: 10_000 });
+  await f.queue.settings({ budget: 10_000 });
   const fetch = f.adapter.fetch;
   f.adapter.fetch = async (input) => {
     const result = await fetch(input);
@@ -393,7 +393,7 @@ it("retains verified rows through an interrupted checkpoint replacement without 
   reopened.projection.fault((mode, offset) => {
     if (mode === "projection" && offset) throw new ConnectionError("offline");
   });
-  reopened.network("wifi");
+  reopened.network("online");
   reopened.tick(refreshAfter + 1001);
   await reopened.queue.settled();
   expect(reopened.queue.getStatuses().get(database.id)).toBe("incomplete");
@@ -449,7 +449,7 @@ it.each(["foreground", "queue"])("requires a fresh manifest after %s denial, kee
     .mockRejectedValueOnce(new ConnectionError("offline"))
     .mockResolvedValue([original("attachment")]);
   f.wire.manifest = async ({ pageId }) => (pageId === database.id ? manifest() : []);
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   expect(f.queue.getStatuses().get(database.id)).not.toBe("ready");
   expect(await f.queue.readAsset(database.id, "attachment")).toBeNull();
@@ -603,7 +603,7 @@ it("retires a projection-only row omitted by a fresh foreground replacement afte
 
   reopened.projection.nextFrames([row(rowId, null, {})], 3);
   expect(await reopened.db.refresh(selection)).toBe("current");
-  reopened.network("wifi");
+  reopened.network("online");
   await reopened.queue.settled();
   expect(reopened.calls.bodies).toEqual([rowId]);
   expect(reopened.queue.getStatuses().get(rowId)).toBe("ready");

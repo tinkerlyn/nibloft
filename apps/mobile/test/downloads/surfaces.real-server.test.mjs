@@ -80,7 +80,7 @@ it("pins never-opened surfaces individually and across a space and cold-opens ev
     wire: downloadWire(client, identity, surfaceDownloaders(replica, client, identity)),
     now: () => now,
     freeBytes: async () => 8 * 1024 ** 3,
-    network: () => "wifi",
+    network: () => "online",
     account: () => true,
     randomId: files.randomId,
     digest: files.digest,

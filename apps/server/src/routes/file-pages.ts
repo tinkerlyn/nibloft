@@ -2,6 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
+import { z } from "zod";
+import { eq } from "drizzle-orm";
+import { pages } from "../db/schema.js";
+import { reservedPageId } from "../page-ids.js";
 import { filePageInput, t, type FilePageInput } from "@nibloft/shared";
 import { recheckMobileAccess } from "../mobile/access.js";
 import { recordVisit } from "../home.js";
@@ -16,6 +20,7 @@ import { creationReceipt, findCreation, getCreationKey, readCreationKey, recordC
 import { readablePageDetail } from "../page-detail.js";
 import { assertPageTypeCreatable } from "../page-types.js";
 
+const localUuid = z.uuid().regex(/^[a-f0-9-]+$/);
 const invalidForm = () => new HttpError(400, "validation", t("error.filePageForm"));
 function readFields(fields: Record<string, unknown>): FilePageInput {
   if (typeof fields.props === "string") {
@@ -59,7 +64,7 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
     let published = false;
     try {
       const fields: Record<string, unknown> = Object.create(null);
-      let upload: { input: FilePageInput; file: string; filename: string; size: number; sha256: string } | undefined;
+      let upload: { input: FilePageInput; localPageId?: string; file: string; filename: string; size: number; sha256: string } | undefined;
       try {
         for await (const part of req.parts({
           limits: { fileSize: byteLimit + 1, fields: 7, fieldSize: 64 * 1024, fieldNameSize: 64 },
@@ -75,7 +80,14 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
             throw invalidForm();
           }
           let input;
+          let localPageId: string | undefined;
           try {
+            if (Object.hasOwn(fields, "localPageId")) {
+              const canonical = localUuid.safeParse(fields.localPageId);
+              if (!req.mobilePrincipal || !canonical.success) throw invalidForm();
+              localPageId = canonical.data;
+              delete fields.localPageId;
+            }
             input = readFields(fields);
             if (!existing) {
               assertPageTypeCreatable(db, "file");
@@ -96,7 +108,7 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
           if (part.file.truncated || spool.size > byteLimit) throw tooLarge();
           const name = (part.filename || "file.pdf").replace(/[\\/\u0000-\u001f\u007f]/g, "_");
           const filename = Array.from(name).slice(0, 255).join("");
-          upload = { input, file: spool.file, filename, size: spool.size, sha256: hash.digest("hex") };
+          upload = { input, localPageId, file: spool.file, filename, size: spool.size, sha256: hash.digest("hex") };
         }
       } catch (err) {
         const { code, message } = err as { code?: string; message?: string };
@@ -107,10 +119,11 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
       }
       if (!upload) throw invalidForm();
       assertConnected();
-      const { input, file, filename, size, sha256 } = upload;
+      const { input, localPageId, file, filename, size, sha256 } = upload;
       const title = input.title ?? (path.basename(filename, path.extname(filename)) || filename);
       const receipt = creationReceipt(user.id, key, {
         route: "file",
+        ...(localPageId && { localPageId }),
         destination: input.databaseId ? { databaseId: input.databaseId } : { workspaceId: input.workspaceId, parentId: input.parentId ?? null },
         title,
         props: input.props ?? {},
@@ -141,7 +154,10 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
           if (previous) return { page: previous, created: false };
           let page;
           try {
-            page = insertFilePage(tx, { ...input, id: randomUUID(), userId: user.id, title, attachment });
+            if (localPageId && (reservedPageId(tx, localPageId) || tx.select({ id: pages.id }).from(pages).where(eq(pages.id, localPageId)).get())) {
+              throw new HttpError(409, "page_id_unavailable", t("error.surfacePageIdUnavailable"));
+            }
+            page = insertFilePage(tx, { ...input, id: localPageId ?? randomUUID(), userId: user.id, title, attachment });
           } catch (err) {
             if (err instanceof HttpError && err.statusCode === 400) throw new HttpError(400, "validation", err.message);
             throw err;

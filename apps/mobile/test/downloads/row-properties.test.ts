@@ -81,11 +81,11 @@ it("refreshes an individual pin after reusing an unpinned parent's properties", 
   expect(f.transport.page).not.toHaveBeenCalled();
   f.projection.snapshot(database.id, [f.entry, row(report.id, null, { amount: 42 })]);
   f.projection.next([], 2);
-  f.network("metered");
+  f.network("offline");
   f.tick(refreshAfter);
   await f.queue.settled();
   f.session(false);
-  f.network("wifi");
+  f.network("online");
   await f.queue.settled();
   expect(f.transport.page).not.toHaveBeenCalled();
   f.session(true);
@@ -203,13 +203,13 @@ it("acquires an explicit pin after the inherited source grant is released", asyn
 
 it.each(["budget", "free_space"] as const)("reserves row properties under %s pressure without discarding the body", async (reason) => {
   const f = await setup();
-  if (reason === "budget") await f.queue.settings({ wifiOnly: true, budget: 4 });
+  if (reason === "budget") await f.queue.settings({ budget: 4 });
   else f.disk(freeSpaceFloor + 4);
   await f.pinAndWait();
   expect(await f.selections()).toEqual([]);
   expect(await f.queue.readDocument(report.id)).toBeTruthy();
   expect(f.status()).toEqual({ status: "incomplete", reason });
-  if (reason === "budget") await f.queue.settings({ wifiOnly: true, budget: f.queue.getSnapshot().pinnedBytes });
+  if (reason === "budget") await f.queue.settings({ budget: f.queue.getSnapshot().pinnedBytes });
   else {
     f.disk(freeSpaceFloor + f.queue.getSnapshot().pinnedBytes);
     await f.queue.retry(report.id);
@@ -230,7 +230,7 @@ it("can reclaim an evictable body to fit the selected row properties", async () 
   await f.queue.settled();
   await cacheCopy(f, "cached", now);
   expect(await f.queue.readDocument("cached")).toBeTruthy();
-  await f.queue.settings({ wifiOnly: true, budget: initial!.bytes + 2 });
+  await f.queue.settings({ budget: initial!.bytes + 2 });
   await f.pinAndWait();
   expect(await f.queue.readDocument("cached")).toBeNull();
   expect(f.status()).toEqual({ status: "ready" });

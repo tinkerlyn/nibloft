@@ -1,4 +1,5 @@
 import { useFilePages } from "../file/useFilePages";
+import { LocalDocument } from "../document/LocalDocument";
 import { writableParent } from "../file/create";
 import { connectionKeychain } from "../../modules/connection-keychain";
 import { ConnectionError } from "../connection/errors";
@@ -47,6 +48,7 @@ import {
 import { Toast } from "../design/feedback";
 import { UnavailableInspector } from "../design/InspectorSection";
 import { InspectorPane } from "./InspectorPane";
+import { builtins } from "../gallery/builtins.generated";
 import { TemplateGallery } from "../gallery/TemplateGallery";
 import { supportsGallery } from "../gallery/creation";
 import { useTemplateGallery } from "../gallery/useTemplateGallery";
@@ -191,7 +193,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   // Ink journalled for pages that are not open (after a relaunch or reconnecting) is sent once the account is online.
   useEffect(() => {
     if (replica.engine && !replica.offline) void drainInk(account.identity).catch(() => undefined);
-  }, [replica.engine, replica.offline, account.identity]);
+  }, [replica.engine, replica.offline, replica.pending, account.identity]);
   const [search, setSearch] = useState(false);
   const [capture, setCapture] = useState<true | Capture>();
   const imports = useImports(account, server, replica);
@@ -240,7 +242,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const [renameId, setRenameId] = useState<string>();
   const catalogReady = replica.catalogReady && canRestoreScene(account);
   const catalog = useMemo(() => indexCatalog(replica.tree), [replica.tree]);
-  const navigation = useMemo(() => catalogNavigation(windowTabs, catalogReady, (id) => catalog.pages.has(id)), [catalog, catalogReady, windowTabs]);
+  const documentRecovery = useMemo(() => new Set(replica.tree.documentRecovery), [replica.tree.documentRecovery]);
+  const navigation = useMemo(() => catalogNavigation(windowTabs, catalogReady, (id) => catalog.pages.has(id), documentRecovery),
+    [catalog, catalogReady, windowTabs, documentRecovery]);
   const { focused: focusedPane } = navigation;
   const main = shownEntry(navigation.main).target;
   const side = navigation.side && shownEntry(navigation.side).target;
@@ -290,7 +294,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     [sceneKey, navigation, docked, inspector, inspectorTabs, opened, closed, compact.page, focus, catalogReady, restored, pendingRestore],
   );
   useLayoutEffect(() => {
-    const restoredScene = prepareSceneRestore(pendingRestore, sceneKey, catalogReady, (id) => catalog.pages.has(id));
+    const restoredScene = prepareSceneRestore(pendingRestore, sceneKey, catalogReady, (id) => catalog.pages.has(id), documentRecovery);
     if (!restoredScene) return;
     const { saved } = restoredScene;
     if (saved) {
@@ -308,7 +312,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
     setPendingRestore(undefined);
     setRestored(true);
-  }, [pendingRestore, catalogReady, sceneKey, catalog]);
+  }, [pendingRestore, catalogReady, sceneKey, catalog, documentRecovery]);
   useLayoutEffect(() => {
     if (navigation === windowTabs) return;
     setWindowTabs(navigation);
@@ -397,7 +401,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const types = useMemo(() => PAGE_TYPES.filter((type) => server?.descriptor.pageTypes.creatable.includes(type)), [server]);
   const rowTypes = useMemo(() => types.filter((type) => type === "file" || operations?.commands?.rows), [types, operations]);
   const plugins = usePluginCatalog();
-  const filePages = useFilePages(replica.engine, replica.tree.fileCreates, replica.offline, t, focusedPane, ensureExpanded, setPendingPage);
+  const filePages = useFilePages(replica.engine, replica.tree.fileCreates, replica.offline, t, focusedPane, ensureExpanded, setPendingPage, operations?.commands?.offlineFile === true);
   function openSharing(frame: PageFrame) {
     const destination = pageShareDestination(frame.role, guest, sharing);
     if (destination === "private") setSharingId(frame.id);
@@ -405,9 +409,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   const count = replica.pending.length;
-  const statusStyle = replica.held.length ? syncStatus.failed : replica.offline ? syncStatus.offline : syncStatus.syncing;
-  const status = replica.held.length
-    ? t("offline.failed", { count: replica.held.length })
+  const failed = replica.held.length + documentRecovery.size;
+  const statusStyle = failed ? syncStatus.failed : replica.offline ? syncStatus.offline : syncStatus.syncing;
+  const status = failed
+    ? t("offline.failed", { count: failed })
     : replica.offline
       ? count
         ? t("offline.pending", { count })
@@ -918,7 +923,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
     const id = nativePageId();
     void replica.edits
-      ?.create({ id, workspaceId: placement.workspaceId, parentId: placement.parentId, title: "", pageType: type, linkInParent: true })
+      ?.create({ id, workspaceId: placement.workspaceId, parentId: placement.parentId, title: "", pageType: type, linkInParent: true,
+        ...(type === "notebook" && operations?.commands?.offlineNotebook && { initialSheetId: id }),
+      })
       .then(() => {
         ensureExpanded("space:" + placement.workspaceId);
         if (placement.parentId) ensureExpanded("page:" + placement.parentId);
@@ -1194,6 +1201,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   function targetTitle(target: Target) {
     if (target.type === "page") {
       const frame = catalog.pages.get(target.id);
+      const localFile = replica.tree.fileCreates?.find(({ pageId, failure }) => pageId === target.id && !failure);
+      if (frame && localFile) return pageTitle(frame, t);
       return rowTitle(target) ?? (frame ? pageTitle(frame, t) : t("common.untitled"));
     }
     const row = rows.get(target.id);
@@ -1552,6 +1561,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               )}
             </View>
           ))}
+          {[...documentRecovery].map((id) => (
+            <View key={id} style={styles.held}>
+              {catalog.pages.get(id)?.title && <Text style={[styles.title, foreground]}>{catalog.pages.get(id)?.title}</Text>}
+              {button(t("documentReader.recoverDraft"), () => go({ type: "page", id }))}
+            </View>
+          ))}
           {replica.held.map((record) => {
             const { command } = record;
             if (command.type === "gallery.create") return (
@@ -1769,12 +1784,13 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       // A block locator was produced from a cached body, even if its attachments are still incomplete.
       const needsDownload = replica.offline && !target.locator?.block && readiness !== "ready" && readiness !== "stale";
       const pluginType = frame && fallbackPageType(frame);
+      const gallery = replica.gallerySnapshot?.status;
+      const starter = gallery?.pendingId === target.id && builtins[gallery.command.payload.locale].find(
+        ({ id }) => id === gallery.command.payload.templateId,
+      );
       const unavailable =
         frame && needsDownload ? (
-          <>
-            <Text style={[styles.title, foreground]}>{t("mobileSidebar.notDownloaded")}</Text>
-            <Text style={[styles.message, foreground]}>{t("mobileSidebar.notDownloadedMessage")}</Text>
-          </>
+          <Text style={[styles.message, foreground]}>{t("mobileDownloads.unavailableOffline")}</Text>
         ) : (
           <Text style={[styles.message, foreground]}>{t(frame ? "mobileSidebar.notAvailable" : "mobileSidebar.accessLost")}</Text>
         );
@@ -1794,15 +1810,22 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               open={(id, databaseId) => go({ type: "page", id, databaseId })}
             />
           )}
+          {starter && (
+            <View style={{ gap: space[2] }}>
+              <Text style={[styles.message, foreground]}>{starter.description}</Text>
+              {starter.contents.map(({ title, icon }) => <Text style={foreground} key={title}>{[icon, title].filter(Boolean).join(" ")}</Text>)}
+              <Text style={[styles.message, foreground]}>{t("mobileGallery.offlineContents")}</Text>
+            </View>
+          )}
           {frame && pluginType ? (
             <PluginPage type={pluginType} pageId={frame.id} />
           ) : frame && target.locator?.block && hasDocumentBody(frame) ? (
             <SearchPassage key={JSON.stringify(target.locator)} engine={replica.engine} locator={target.locator} />
           ) : frame && hasDocumentBody(frame) ? (
             <DocumentReader key={`body:${frame.id}`} pageId={frame.id} pages={catalog.pages} otherwise={unavailable} />
-          ) : (
-            unavailable
-          )}
+          ) : !frame ? (
+            <LocalDocument key={target.id} pageId={target.id}>{unavailable}</LocalDocument>
+          ) : unavailable}
         </>
       );
     }
@@ -1821,7 +1844,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
 
   function databaseBody(target: Target, paneId: PaneId) {
     if (target.type !== "page") return;
+    const pendingFile = replica.tree.fileCreates?.find((item) => item.pageId === target.id && !item.failure);
     const frame = catalog.pages.get(target.id);
+    if (!frame && documentRecovery.has(target.id)) return;
     if (frame?.kind === "database") {
       const id = frame.id;
       return (
@@ -1873,6 +1898,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           weekStartsOn={weekStartsOn}
           canEdit={canEditRow(target.id)}
           scoped={!catalog.pages.has(databaseId)}
+          pendingFileTitle={pendingFile?.title}
           pages={catalog.pages}
           offline={replica.offline}
           renderSurface={(pageId, type) => renderSurface(pageId, type, paneId)}
@@ -1886,13 +1912,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     // Only the focused pane's ink view takes Apple's tool picker and the undo target.
     const props = { identity: account.identity, pageId, scheme, t, focused: !showingBoth || focusedPane === paneId };
     if (type === "file") return <FileInkPage {...props} />;
-    // The server assigns the first sheet or board when the queued creation is applied.
-    if (replica.pending.some((command) => (command.type === "page.create" || command.type === "row.create") && command.target === pageId)) {
-      return (
-        <Text style={[styles.message, foreground]}>
-          {t(replica.offline ? "notebook.offline" : type === "whiteboard" ? "whiteboard.loading" : "notebook.loading")}
-        </Text>
-      );
+    if (type === "notebook" && !operations?.commands?.offlineNotebook &&
+      replica.pending.some(({ target, type }) => target === pageId && (type === "page.create" || type === "row.create"))) {
+      return <Text style={[styles.message, foreground]}>{t(replica.offline ? "notebook.waitingForSync" : "notebook.loading")}</Text>;
     }
     return <SurfaceInkPage board={type === "whiteboard"} {...props} />;
   }
@@ -2079,12 +2101,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           newId: nativePageId,
           open: (id) => {
             const created = catalog.pages.get(id);
-            if (!created) return;
-            const spaceRow = "space:" + created.workspaceId;
-            if (closed.has(spaceRow)) ensureExpanded(spaceRow);
-            if (created.parentId) ensureExpanded("page:" + created.parentId);
+            const spaceRow = created && "space:" + created.workspaceId;
+            if (spaceRow && closed.has(spaceRow)) ensureExpanded(spaceRow);
+            if (created?.parentId) ensureExpanded("page:" + created.parentId);
             templates.close();
-            go({ type: "page", id });
+            if (catalog.pages.has(id)) go({ type: "page", id });
+            else setPendingPage({ id, pane: focusedPane });
           },
         }} />
       )}

@@ -3,6 +3,7 @@ import { Alert } from "react-native";
 import { connectionKeychain } from "../../modules/connection-keychain";
 import { ConnectionError } from "../connection/errors";
 import type { Translate } from "../sidebar/model";
+import { nativePageId } from "../sync/native";
 import type { SyncEngine } from "../sync";
 import type { PaneId } from "../tabs/model";
 import { fileFailure, type Destination, type PendingFile } from "./create";
@@ -15,6 +16,7 @@ export function useFilePages(
   pane: PaneId,
   expand: (id: string) => void,
   open: (target: { id: string; pane: PaneId }) => void,
+  local: boolean,
 ) {
   const opening = useRef(new Map<string, PaneId>());
   const shown = useRef(new Set<string>());
@@ -23,7 +25,7 @@ export function useFilePages(
       engine?.filePages.subscribe((key, id) => {
         const target = opening.current.get(key);
         opening.current.delete(key);
-        if (target) open({ id, pane: target });
+        if (target && key !== id) open({ id, pane: target });
       }),
     [engine, open],
   );
@@ -37,6 +39,7 @@ export function useFilePages(
 
   function show(item: PendingFile) {
     const { id, title, failure } = item;
+    if (!failure && item.pageId) return open({ id: item.pageId, pane });
     if (!failure || !engine) {
       opening.current.set(id, pane);
       send();
@@ -73,6 +76,7 @@ export function useFilePages(
   async function pick(destination: Destination) {
     if (!engine) return;
     try {
+      const pageId = local ? nativePageId() : undefined;
       const id = await engine.filePages.pick(destination, async (path) => {
         const picked = await connectionKeychain.pickPagePDF(path);
         if (picked && "error" in picked) {
@@ -80,12 +84,13 @@ export function useFilePages(
           throw new ConnectionError(picked.error);
         }
         return picked;
-      });
+      }, pageId);
       if (!id) return;
       opening.current.set(id, pane);
       expand("space:" + destination.workspaceId);
       const parent = destination.databaseId ?? destination.parentId;
       if (parent) expand("page:" + parent);
+      if (pageId) open({ id: pageId, pane });
       send();
     } catch (error) {
       if (error instanceof ConnectionError && error.code === "cancelled") return;

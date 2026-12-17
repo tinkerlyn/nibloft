@@ -270,7 +270,7 @@ it.each(["close", "unpin", "share", "close follower"] as const)("keeps independe
     accountId: testIdentity.accountId,
     sync: d.sync,
     transport: d.transport,
-    allowPeriodicRefresh: allowed,
+    refreshWhileOnline: allowed,
   });
   const explicit = vi.spyOn(model, "refreshForViewing");
   const release = await model.retainForViewing(selection);

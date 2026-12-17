@@ -1,3 +1,4 @@
+import { LocalDocument } from "../LocalDocument";
 import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { useAccountPreferences, useAccountPresentation } from "../../account/preferences/AccountProvider";
@@ -19,7 +20,6 @@ export const NEXT_BATCH = 80;
 
 type Props = { pageId: string; pages: Reader["pages"]; otherwise: ReactNode };
 
-/** Local reads on mount. Only an explicit Load or pin requests a missing copy. */
 export function DocumentReader({ pageId, pages, otherwise }: Props) {
   const access = usePageReader(pageId);
   const { queue, readiness } = access;
@@ -68,8 +68,9 @@ export function DocumentReader({ pageId, pages, otherwise }: Props) {
 
   const state = readerState({ queue: !!queue, document, readiness });
   const { scheme, t } = presentation;
+  let content: ReactNode = state === "pending" ? null : otherwise;
   if (state === "blocks") {
-    return (
+    content = (
       <ReaderContext.Provider value={reader}>
         {readiness.status === "incomplete" && (
           <Text dynamicTypeRamp="subheadline" style={[typeStyle(typography.stateMessage), { color: colors.labelSecondary[scheme] }]}>
@@ -79,21 +80,20 @@ export function DocumentReader({ pageId, pages, otherwise }: Props) {
         <DocumentBody key={document!.version} blocks={document!.blocks} />
       </ReaderContext.Provider>
     );
-  }
-  if (state === "loading") {
-    return (
-      <View style={styles.status} accessible accessibilityRole="progressbar" accessibilityLabel={t("mobileDownloads.queued")}>
+  } else if (state === "loading") {
+    content = (
+      <View style={styles.status} accessible accessibilityRole="progressbar" accessibilityLabel={t("common.loading")}>
         <ActivityIndicator color={colors.labelSecondary[scheme]} />
         <Text dynamicTypeRamp="subheadline" style={[typeStyle(typography.stateMessage), { color: colors.labelSecondary[scheme] }]}>
           {readiness.status === "downloading" && readiness.total > 0
             ? t("mobileDownloads.progress", { used: formatBytes(readiness.bytes), total: formatBytes(readiness.total) })
-            : t("mobileDownloads.queued")}
+            : t("common.loading")}
         </Text>
       </View>
     );
   }
-  if (state === "load") return <ReaderActions reader={access} />;
-  return state === "pending" ? null : <>{otherwise}</>;
+  else if (state === "load") content = <ReaderActions reader={access} />;
+  return <LocalDocument key={pageId} pageId={pageId}>{content}</LocalDocument>;
 }
 
 function formatBytes(bytes: number) {
