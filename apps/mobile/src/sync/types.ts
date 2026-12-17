@@ -133,8 +133,8 @@ export interface SyncTransport {
   session(guard?: Pick<RequestOptions, "signal" | "beforeSend">): Promise<string>;
   snapshot(cursor?: string, session?: string, sidebarVersion?: 1 | 2, options?: Omit<CatalogProjection, "sidebarVersion">): Promise<MobileCatalogSnapshot>;
   changes(input: ChangesRequest, session?: string): Promise<MobileCatalogChanges>;
-  supportsGallery?(): boolean;
-  checkGalleryAccess?(session: string): Promise<"no_permission" | "gallery_unavailable" | undefined>;
+  supportsGallery?(nested?: boolean): boolean;
+  checkGalleryAccess?(session: string, nested?: boolean): Promise<"no_permission" | "gallery_unavailable" | undefined>;
   commands(
     input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | PropertyCommand | ViewCommand)[] },
     session?: string,

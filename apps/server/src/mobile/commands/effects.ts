@@ -101,6 +101,7 @@ export function commandEffects(app: FastifyInstance) {
     if (effect.previousParent && page?.parentId !== effect.previousParent) {
       await unlinkChildPage(collab, db, effect.previousParent, effect.pageId);
     }
+    if (effect.parentId) await collab.loadingDocuments.get(effect.parentId);
     const live = currentPage();
     if (live && effect.parentId && live.parentId === effect.parentId && !hasLinkLine(collab, db, effect.parentId, live.id)) {
       await linkChildPage(collab, db, effect.parentId, live);

@@ -1,22 +1,26 @@
 import { useState } from "react";
 import { View } from "react-native";
-import { MenuButton, type MenuItem } from "../../../modules/controls";
 import { NativeSidebarGrid, type ShortcutEvent } from "../../../modules/shell";
-import { hitTarget, layout, space } from "../../design/tokens";
+import { accountKey } from "../../connection/types";
+import { layout, space } from "../../design/tokens";
 import { useTimer } from "../../plugins/timer/core/TimerProvider";
 import { sidebarShortcuts, type Shortcut } from "../../sidebar/shortcuts";
 import { useAccountPreferences, useAccountPresentation } from "./AccountProvider";
-import { SettingsText } from "./SettingsUI";
+import { SettingsSwitch, SettingsText } from "./SettingsUI";
+import { useShortcutLayout } from "./sidebarShortcutLayout";
 
-function Grid({ items, hidden, edit }: { items: Shortcut[]; hidden: boolean; edit: (event: ShortcutEvent) => void }) {
+function Grid({ items, hidden, fullWidth, edit }: { items: Shortcut[]; hidden: boolean; fullWidth: boolean; edit: (event: ShortcutEvent) => void }) {
   const { t } = useAccountPresentation();
-  const [height, setHeight] = useState(16 + Math.ceil(items.length / 3) * 50);
+  const { compactColumns, minRowHeight, gap, inset } = layout.sidebarShortcuts;
+  const initialRows = Math.ceil(items.length / (fullWidth ? 1 : compactColumns));
+  const [height, setHeight] = useState(2 * inset + initialRows * minRowHeight + Math.max(0, initialRows - 1) * gap);
   return (
     <NativeSidebarGrid
       style={{ height, alignSelf: "center", width: "100%", maxWidth: layout.sidebar.width }}
       configuration={JSON.stringify({
         items,
         hidden,
+        fullWidth,
         action: t(hidden ? "common.show" : "mobileSidebar.hideShortcut"),
         earlier: t("mobileSidebar.earlier"),
         later: t("mobileSidebar.later"),
@@ -32,7 +36,9 @@ export function SidebarShortcuts({ guest, save }: { guest: boolean; save: (work:
   const {
     view: { preferences, store },
     session,
+    account,
   } = useAccountPreferences();
+  const [fullWidth, setFullWidth] = useShortcutLayout(account && accountKey(account.identity));
   const { snapshot: timer } = useTimer();
   const [pending, setPending] = useState<Record<string, { show: boolean }>>({});
   if (!preferences.ready || !session || !store) return <SettingsText kind="detail">{t("common.loading")}</SettingsText>;
@@ -73,7 +79,7 @@ export function SidebarShortcuts({ guest, save }: { guest: boolean; save: (work:
       );
       return;
     }
-    const target = visible.find(({ id }) => id === event.target);
+    const target = visible.find(({ id }) => id === event.targetId);
     if (!target || source.hidden || source === target) return;
     save(
       store.moveShortcut({
@@ -85,39 +91,15 @@ export function SidebarShortcuts({ guest, save }: { guest: boolean; save: (work:
     );
   }
 
-  const moves = new Map<string, ShortcutEvent>();
-  const menu = visible.map(({ id, title, symbol }, index): MenuItem => ({
-    type: "menu",
-    title,
-    symbol,
-    children: [-1, 1].flatMap((step) => {
-      const target = visible[index + step];
-      if (!target) return [];
-      const key = id + "." + target.id;
-      moves.set(key, { action: "move", id, target: target.id });
-      return [{ id: key, title: t(step < 0 ? "mobileSidebar.earlier" : "mobileSidebar.later"), symbol: step < 0 ? "arrow.up" : "arrow.down" }];
-    }),
-  }));
   return (
     <View style={{ gap: space[2] }}>
+      <SettingsSwitch label={t("account.sidebarFullWidth")} value={fullWidth} onChange={setFullWidth} />
       <SettingsText kind="detail">{t("mobileSidebar.shortcutHelp")}</SettingsText>
-      {!!visible.length && <Grid items={visible} hidden={false} edit={edit} />}
-      {visible.length > 1 && (
-        <MenuButton
-          title={t("mobileSidebar.reorder")}
-          symbol="arrow.up.arrow.down"
-          items={menu}
-          style={{ alignSelf: "center", minHeight: hitTarget.min, maxWidth: "100%" }}
-          onPick={(key) => {
-            const move = moves.get(key);
-            if (move) edit(move);
-          }}
-        />
-      )}
+      {!!visible.length && <Grid items={visible} hidden={false} fullWidth={fullWidth} edit={edit} />}
       {!!hidden.length && (
         <>
           <SettingsText kind="header">{t("mobileSidebar.hiddenShortcuts")}</SettingsText>
-          <Grid items={hidden} hidden edit={edit} />
+          <Grid items={hidden} hidden fullWidth={fullWidth} edit={edit} />
         </>
       )}
     </View>

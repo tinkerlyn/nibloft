@@ -8,9 +8,24 @@ struct SidebarShortcut: Decodable, Equatable {
 }
 
 enum SidebarGrid {
-  static func columns(width: CGFloat, captionSize: CGFloat) -> Int {
-    let minimum = max(72, captionSize * 6)
-    return max(1, min(3, Int((width - 16 + 2) / (minimum + 2))))
+  enum Layout {
+    static let minRowHeight: CGFloat = 48
+    static let columnMinWidth: CGFloat = 72
+    static let columnCaptionFactor: CGFloat = 6
+    static let maxColumns = 3
+    static let inset: CGFloat = 8
+    static let gap: CGFloat = 2
+  }
+
+  static func columns(width: CGFloat, captionSize: CGFloat, fullWidth: Bool = false) -> Int {
+    if fullWidth { return 1 }
+    let minimum = max(Layout.columnMinWidth, captionSize * Layout.columnCaptionFactor)
+    return max(1, min(Layout.maxColumns, Int((width - 2 * Layout.inset + Layout.gap) / (minimum + Layout.gap))))
+  }
+
+  static func moveEvent(source: String, target: String) -> [String: String] {
+    // React Native reserves "target" for the dispatching view's tag.
+    ["id": source, "action": "move", "targetId": target]
   }
 
   /// Keep the original destination and tool rows until the user interleaves

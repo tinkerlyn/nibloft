@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { accountKey, type AccountConnection, type ServerProfile } from "../connection/types";
 import { canRestoreScene } from "../scenes/policy";
 import type { useReplicaSidebar } from "../sidebar/useReplicaSidebar";
-import { supportsGallery } from "./creation";
+import { supportsGallery, type GalleryPlacement } from "./creation";
 
 export function useTemplateGallery(account: AccountConnection, replica: ReturnType<typeof useReplicaSidebar>, server?: ServerProfile) {
   const key = accountKey(account.identity);
@@ -12,7 +12,7 @@ export function useTemplateGallery(account: AccountConnection, replica: ReturnTy
   // A palette dismissal may finish after a switch, even A → B → A. Bind it and the
   // open sheet to this uninterrupted period of access, never to the next one.
   const scope = useMemo(() => (allowed ? { key, authorization } : undefined), [allowed, key, authorization]);
-  const [opened, setOpened] = useState<typeof scope>();
+  const [opened, setOpened] = useState<{ scope: NonNullable<typeof scope>; placement?: GalleryPlacement }>();
   // An offline grant is enough to browse and review the queue. Creation also
   // needs a signed identity for this authorization and a matching discovery.
   const signed = profile?.id === account.identity.userId && (profile.role === "member" || profile.role === "admin");
@@ -31,8 +31,10 @@ export function useTemplateGallery(account: AccountConnection, replica: ReturnTy
     allowed,
     creation,
     role: profile?.role ?? (guest ? "guest" : allowed ? "member" : undefined),
-    visible: !!scope && opened === scope,
-    open: () => setOpened(scope),
+    visible: !!opened && opened.scope === scope,
+    placement: opened?.scope === scope ? opened?.placement : undefined,
+    open: () => { if (scope) setOpened({ scope }); },
+    openAt: (placement: GalleryPlacement) => { if (scope) setOpened({ scope, placement }); },
     close: () => setOpened(undefined),
   } as const;
 }

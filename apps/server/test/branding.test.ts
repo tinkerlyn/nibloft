@@ -185,6 +185,11 @@ describe("branding", () => {
     const served = await new Client(app).get(svgUrl);
     expect(served.headers["content-type"]).toBe("image/svg+xml");
     expect(served.headers["content-security-policy"]).toContain("sandbox");
+    const rendered = await new Client(app).get(svgUrl + "&format=png");
+    expect(rendered.statusCode, rendered.body).toBe(200);
+    expect(rendered.headers["content-type"]).toBe("image/png");
+    expect(rendered.headers["cache-control"]).toContain("immutable");
+    expect(logoExtension(rendered.rawPayload)).toBe(".png");
     expect(fs.readdirSync(path.join(app.config.dataDir, "branding"))).toHaveLength(1);
 
     // Settings saved from another form keep the logo.
@@ -198,6 +203,23 @@ describe("branding", () => {
 
     const changes = (await boris.get("/api/admin/audit")).json().events.filter((e: { action: string }) => e.action === "settings.changed");
     expect(changes.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("serves a bounded PNG thumbnail of a large SVG logo", async () => {
+    const source = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="2400" height="2400" viewBox="0 0 2400 2400"><rect width="2400" height="2400"/></svg>',
+    );
+    const res = await upload(boris, source, "large-logo.svg");
+    expect(res.statusCode, res.body).toBe(200);
+    const url: string = res.json().branding.logoUrl;
+    const client = new Client(app);
+    expect((await client.get(url)).rawPayload).toEqual(source);
+    const raster = await client.get(url + "&format=png");
+    expect(raster.statusCode, raster.body).toBe(200);
+    expect(raster.headers["content-type"]).toBe("image/png");
+    expect(logoExtension(raster.rawPayload)).toBe(".png");
+    expect(raster.rawPayload.readUInt32BE(16)).toBe(160);
+    expect(raster.rawPayload.readUInt32BE(20)).toBe(160);
   });
 
   it("puts the name and the logo at the top of e-mails", async () => {

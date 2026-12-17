@@ -632,6 +632,8 @@ export const layout = {
    * `MAX_WIDTH 480`, resizable. iPad scales the default and minimum by the larger row text (17 vs 14).
    */
   sidebar: { width: 300, minWidth: 260, maxWidth: 480 },
+  /** Initial settings preview size until the native SidebarGrid reports its measured height. */
+  sidebarShortcuts: { compactColumns: 3, minRowHeight: 48, gap: 2, inset: 8 },
   /** Inspector column. iPad: the web shows page details in a drawer; 320 holds a property row and a comment. */
   inspector: { width: 320, minWidth: 300, maxWidth: 400, accessibilityWidth: 400 },
   /** iPad: below this available width, the sidebar or inspector overlays the page instead of docking. */
@@ -646,13 +648,16 @@ export const layout = {
   sidebarRow: {
     /** Also the width and height of disclosure, options and creation buttons. */
     minHeight: 44,
-    /** Indent per tree level. Web: apps/web/src/components/PageTree.tsx `paddingLeft: depth * 12`; iPad aligns nested levels with the icon width. */
-    indent: 20,
+    /** Reduce the system sidebar list inset while preserving the disclosure hit area. */
+    sectionLeadingReduction: 8,
+    /** Indent per tree level, including the offset from a space header to its root pages. */
+    indent: 12,
     /** Reserve this width for the title and any visible actions before increasing the indent. */
     minTitleWidth: 120,
     sectionGap: space[5],
     iconSize: 20,
-    iconGap: 10,
+    iconPadding: 4,
+    iconGap: 8,
     horizontalInset: 8,
     horizontalPadding: 10,
   },

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
+import sharp from "sharp";
 import { LOGO_MAX_BYTES, t } from "@nibloft/shared";
 import { HttpError, notFound, requireAdmin } from "../http.js";
 import { getInstanceSettings, saveInstanceSettings } from "../settings.js";
@@ -9,10 +10,32 @@ import { brandingDir, getBranding, LOGO_MIME, logoExtension, removeOldLogos } fr
 import { recheckMobileAccess } from "../mobile/access.js";
 import { audit, settingsTarget } from "../audit.js";
 
+const logoThumbnailSize = 160;
+const logoPixelLimit = 4_000_000;
+const svgDefaultDensity = 72;
+
+async function renderSvgLogo(source: Buffer): Promise<Buffer | null> {
+  if (source.length > LOGO_MAX_BYTES) return null;
+  try {
+    // Read the intrinsic dimensions without rasterising. Set the density before Sharp applies its pixel limit.
+    const { format, width, height } = await sharp(source).metadata();
+    if (format !== "svg" || !width || !height) return null;
+    const density = Math.max(1, Math.min(svgDefaultDensity, Math.floor((svgDefaultDensity * logoThumbnailSize) / Math.max(width, height))));
+    const png = await sharp(source, { density, limitInputPixels: logoPixelLimit })
+      .resize(logoThumbnailSize, logoThumbnailSize, { fit: "inside" })
+      .png()
+      .toBuffer();
+    return png.length <= LOGO_MAX_BYTES ? png : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The instance's name and logo: read by every page (signed in or not), changed by administrators. */
 export const brandingRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
   const dataDir = app.config.dataDir;
+  let raster: { logo: string; png: Promise<Buffer | null> } | undefined;
 
   app.get("/branding", async () => ({ branding: getBranding(db) }));
 
@@ -22,7 +45,22 @@ export const brandingRoutes: FastifyPluginAsync = async (app) => {
     if (!logo) throw notFound();
     const file = path.join(brandingDir(dataDir), logo);
     if (!fs.existsSync(file)) throw notFound();
-    const versioned = typeof (req.query as Record<string, unknown>)?.v === "string";
+    const query = req.query as Record<string, unknown>;
+    const versioned = typeof query.v === "string";
+    const extension = path.extname(file);
+    // UIKit needs a raster image. Keep the public SVG response available to browsers.
+    if (query.format === "png" && extension === ".svg") {
+      if (raster?.logo !== logo) {
+        const png = fs.promises.readFile(file)
+          .then(renderSvgLogo)
+          .catch(() => null);
+        raster = { logo, png };
+      }
+      const png = await raster.png;
+      if (!png) throw notFound();
+      reply.header("Cache-Control", versioned ? "public, max-age=31536000, immutable" : "no-cache");
+      return reply.header("X-Content-Type-Options", "nosniff").type("image/png").send(png);
+    }
     return (
       reply
         .header("Content-Type", LOGO_MIME[path.extname(logo)] ?? "application/octet-stream")
@@ -50,12 +88,15 @@ export const brandingRoutes: FastifyPluginAsync = async (app) => {
     // The type comes from the file content, not from what the browser claims.
     const ext = logoExtension(data);
     if (!ext) throw new HttpError(400, "bad_image", t("error.logoFormat"));
+    const png = ext === ".svg" ? await renderSvgLogo(data) : undefined;
+    if (png === null) throw new HttpError(400, "bad_image", t("error.logoFormat"));
     if (req.mobilePrincipal) recheckMobileAccess(db, req);
     const dir = brandingDir(dataDir);
     fs.mkdirSync(dir, { recursive: true });
     const name = `logo-${randomBytes(8).toString("hex")}${ext}`;
     fs.writeFileSync(path.join(dir, name), data);
     saveInstanceSettings(db, { ...getInstanceSettings(db), logo: name });
+    raster = png ? { logo: name, png: Promise.resolve(png) } : undefined;
     removeOldLogos(dataDir, name);
     audit(db, req, { action: "settings.changed", target: settingsTarget("server"), details: { keys: ["logo"] } });
     return { branding: getBranding(db) };
@@ -65,6 +106,7 @@ export const brandingRoutes: FastifyPluginAsync = async (app) => {
     requireAdmin(req);
     if (getInstanceSettings(db).logo) {
       saveInstanceSettings(db, { ...getInstanceSettings(db), logo: null });
+      raster = undefined;
       removeOldLogos(dataDir, null);
       audit(db, req, { action: "settings.changed", target: settingsTarget("server"), details: { keys: ["logo"] } });
     }

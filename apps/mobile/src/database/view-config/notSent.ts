@@ -4,7 +4,7 @@ import type { ViewCommand } from "./command";
 
 const labels: Record<string, Parameters<Translate>[0]> = {
   name: "common.rename",
-  position: "mobileSidebar.reorder",
+  position: "mobileView.reorder",
   type: "view.layout",
   "config:columns": "view.columns",
   "config:calculations": "table.calculations",

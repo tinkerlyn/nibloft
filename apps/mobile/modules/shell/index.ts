@@ -18,7 +18,7 @@ export type ShellEvent = {
   keepFocus?: boolean;
 };
 
-export type ShortcutEvent = { action: "show" | "hide" | "move"; id: string; target?: string };
+export type ShortcutEvent = { action: "show" | "hide" | "move"; id: string; targetId?: string };
 
 export const NativeSidebarGrid = requireNativeView<
   ViewProps & {
@@ -50,6 +50,8 @@ const shell = requireNativeModule<{
   openWindow(account: string): Promise<void>;
   showsSidebarBrand(account: string): boolean;
   setShowsSidebarBrand(account: string, show: boolean): void;
+  usesFullWidthSidebarShortcuts(account: string): boolean;
+  setFullWidthSidebarShortcuts(account: string, fullWidth: boolean): void;
   collapsedSpaces(account: string): string[];
   setSpaceCollapsed(account: string, space: string, collapsed: boolean): void;
   retainSceneAccounts(accounts: string[]): Promise<void>;
@@ -62,6 +64,8 @@ const shell = requireNativeModule<{
 export const openShellWindow = shell.openWindow;
 export const showsSidebarBrand = shell.showsSidebarBrand;
 export const setShowsSidebarBrand = shell.setShowsSidebarBrand;
+export const usesFullWidthSidebarShortcuts = shell.usesFullWidthSidebarShortcuts;
+export const setFullWidthSidebarShortcuts = shell.setFullWidthSidebarShortcuts;
 export const collapsedSpaces = shell.collapsedSpaces;
 export const setSpaceCollapsed = shell.setSpaceCollapsed;
 export const retainSceneAccounts = shell.retainSceneAccounts;

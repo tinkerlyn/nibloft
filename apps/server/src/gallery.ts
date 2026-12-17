@@ -1,14 +1,34 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import * as Y from "yjs";
 import { BUILTIN_TEMPLATES, type GalleryTemplate, type Locale, type ProseMirrorNode } from "@nibloft/shared";
 import { yDocToProsemirrorJSON, type Collab } from "./collab.js";
 import type { DbLike } from "./db/index.js";
-import { databaseProperties, databaseViews, pages } from "./db/schema.js";
+import { databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { builtinCategory, builtinTemplate, type BuiltinTree } from "./gallery-builtins.js";
+import { notFound } from "./http.js";
 import { checkContent } from "./markdown-in.js";
+import { isAccountSpace } from "./own-space.js";
+import { requireNewPageDestination } from "./page-creation.js";
 import { newUnreservedPageId } from "./page-ids.js";
 import { nextPosition } from "./pages.js";
+import { getChain, type ChainEntry } from "./permissions.js";
+
+export function isGallerySpacePage(db: DbLike, chain: ChainEntry[]) {
+  if (!chain.length || isAccountSpace(db, chain[0].workspaceId)) return false;
+  // Legacy Home and Inbox trees may not yet have moved to the account space.
+  const path = chain.map((p) => p.id);
+  return !db
+    .select({ id: users.id })
+    .from(users)
+    .where(or(inArray(users.homePageId, path), inArray(users.inboxPageId, path)))
+    .get();
+}
+
+export function requireGalleryParent(db: DbLike, userId: string, workspaceId: string, parentId: string) {
+  requireNewPageDestination(db, userId, { workspaceId, parentId });
+  if (!isGallerySpacePage(db, getChain(db, parentId))) throw notFound();
+}
 
 /** Only cache the cards. Sample dates and identifiers are generated again on use. */
 const cards = new Map<Locale, GalleryTemplate[]>();

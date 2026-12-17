@@ -13,6 +13,7 @@ struct SidebarTests {
   static func testIcons() {
     for glyph in ["👩🏽‍💻", "🇭🇺", "1️⃣", "★", "A"] {
       precondition(SidebarIcon(glyph) == .glyph(glyph))
+      precondition(SidebarIcon(String(repeating: glyph, count: 12)) == .glyph(glyph))
     }
     let data = URL(string: "data:image/png;base64,QQ==")!
     precondition(SidebarIcon(data.absoluteString) == .inline(data))
@@ -37,6 +38,10 @@ struct SidebarTests {
     }
     let columns = SidebarGrid.columns(width: 300, captionSize: 11)
     precondition(columns == 3)
+    precondition(SidebarGrid.columns(width: 300, captionSize: 11, fullWidth: true) == 1)
+    let move = SidebarGrid.moveEvent(source: "home", target: "capture")
+    precondition(move["id"] == "home" && move["action"] == "move" && move["targetId"] == "capture")
+    precondition(move["target"] == nil)
     precondition(SidebarGrid.columns(width: 260, captionSize: 11) == 3)
     precondition(SidebarGrid.columns(width: 200, captionSize: 11) == 2)
     precondition(SidebarGrid.columns(width: 300, captionSize: 24) == 1)
@@ -63,6 +68,10 @@ struct SidebarTests {
 
     let first = reopen()
     let second = reopen()
+    precondition(!first.usesFullWidth("a"))
+    first.setFullWidth(true, account: "a")
+    first.setFullWidth(true, account: "b")
+    precondition(second.usesFullWidth("a") && !second.usesFullWidth("c"))
     precondition(first.showsBrand("a"))
     first.setShowsBrand(false, account: "a")
     precondition(!second.showsBrand("a") && !reopen().showsBrand("a"))
@@ -78,6 +87,7 @@ struct SidebarTests {
     precondition(reopen().collapsed("a") == ["space:2"])
     precondition(reopen().collapsed("b") == ["space:1"])
     second.retain(["a"])
+    precondition(reopen().usesFullWidth("a") && !reopen().usesFullWidth("b"))
     precondition(!reopen().showsBrand("a") && reopen().showsBrand("b"))
     second.setShowsBrand(true, account: "a")
     precondition(reopen().showsBrand("a"))
@@ -88,6 +98,11 @@ struct SidebarTests {
   }
 
   static func testCreation() {
+    let types = ["document", "file", "notebook", "whiteboard"]
+    let newPage = ShellAction(id: "new", title: "New page")
+    precondition(SidebarActions([newPage], types: types, pageMenu: true, template: true).creation ==
+                 .menu(["emptyPage", "fromTemplate", "file", "notebook", "whiteboard"]))
+    precondition(SidebarActions([newPage], types: ["document"], pageMenu: true).creation == .menu(["emptyPage"]))
     for id in ["new", "spaceNew"] {
       let command = ShellAction(id: id, title: id)
       let all = ["document", "file", "notebook", "whiteboard"]

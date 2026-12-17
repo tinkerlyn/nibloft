@@ -987,7 +987,7 @@ export async function planBatch(
       else if (lineageChanged) rejected.set(id, "delivery_unconfirmed_after_reset");
       else if (expired) rejected.set(id, "expired");
       else if (wire.payload.blueprintVersion !== GALLERY_BLUEPRINT_VERSION) rejected.set(id, "definition_edited");
-      else if (!services.transport?.supportsGallery?.() || !services.transport.checkGalleryAccess) rejected.set(id, "gallery_unavailable");
+      else if (!services.transport?.supportsGallery?.(!!wire.payload.parentId) || !services.transport.checkGalleryAccess) rejected.set(id, "gallery_unavailable");
       else if (!galleryDestination(frames.get("space:" + wire.payload.workspaceId))) rejected.set(id, "no_permission");
       else {
         if (batch.length) break;

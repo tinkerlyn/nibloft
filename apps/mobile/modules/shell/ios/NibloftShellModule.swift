@@ -45,6 +45,14 @@ public final class NibloftShellModule: Module {
       SidebarPreferences().setShowsBrand(show, account: account)
     }
 
+    Function("usesFullWidthSidebarShortcuts") { (account: String) -> Bool in
+      SidebarPreferences().usesFullWidth(account)
+    }
+
+    Function("setFullWidthSidebarShortcuts") { (account: String, fullWidth: Bool) in
+      SidebarPreferences().setFullWidth(fullWidth, account: account)
+    }
+
     Function("collapsedSpaces") { (account: String) -> [String] in
       SidebarPreferences().collapsed(account)
     }
@@ -204,8 +212,13 @@ struct ShellConfiguration: Decodable, Equatable {
   let layoutClass: String
   let sceneKey: String
   let workspaceCommands: [WorkspaceCommand]
+  let sidebarBrand: SidebarBrand?
+  let fullWidthShortcuts: Bool?
+  let loadSidebarIcons: Bool?
   let createTypes: [String]
   let rowTypes: [String]
+  let gallerySpaces: [String]?
+  let galleryPlacement: Bool?
   let toolbarGroups: [ShellToolbarGroup]
   var pageDownload: PageDownloadAction?
   let title: String

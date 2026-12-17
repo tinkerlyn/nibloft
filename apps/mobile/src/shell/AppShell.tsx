@@ -48,6 +48,7 @@ import { Toast } from "../design/feedback";
 import { UnavailableInspector } from "../design/InspectorSection";
 import { InspectorPane } from "./InspectorPane";
 import { TemplateGallery } from "../gallery/TemplateGallery";
+import { supportsGallery } from "../gallery/creation";
 import { useTemplateGallery } from "../gallery/useTemplateGallery";
 import { SearchSheet } from "../search/SearchSheet";
 import { SearchPassage } from "../search/SearchPassage";
@@ -145,8 +146,11 @@ import { shortcutGrants } from "../sidebar/readAccess";
 import { sidebarUpdate } from "../sidebar/updates";
 import { describeNotSent } from "../sidebar/notSent";
 import { isCommentWrite } from "../sync/personal/commands";
+import { useShortcutLayout } from "../account/preferences/sidebarShortcutLayout";
+import { DEFAULT_APP_NAME } from "../reuse/i18n";
 import { useSidebarBranding } from "../account/preferences/sidebarBranding";
-import { useSidebarLogo } from "../sidebar/useSidebarLogo";
+import { bundledSidebarLogo, useSidebarLogo } from "../sidebar/useSidebarLogo";
+import { useSidebarIcons } from "../sidebar/useSidebarIcons";
 import { useReplicaSidebar } from "../sidebar/useReplicaSidebar";
 import { ShellContext, type InspectorTab, type Shell, type ShellToolbarGroup } from "./context";
 import { backDestination, canOpenTarget, columnModes, databaseRowParent, escapeShell, home, sameTarget, sidebarToggle } from "./state";
@@ -180,7 +184,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const replica = useReplicaSidebar(account);
   const templates = useTemplateGallery(account, replica, server);
   const [showBrand] = useSidebarBranding(sceneKey);
+  const [fullWidthShortcuts] = useShortcutLayout(sceneKey);
   const brandIcon = useSidebarLogo(account.identity.issuer, showBrand ? server?.descriptor.branding.logoUrl : null, replica.canPrefetch);
+  const sidebarIcons = useSidebarIcons(sceneKey, account.identity.issuer, replica.canPrefetch);
   const { captures, supported: captureSupported } = useCaptures(replica.engine, server?.descriptor.operations, replica.offline);
   // Ink journalled for pages that are not open (after a relaunch or reconnecting) is sent once the account is online.
   useEffect(() => {
@@ -425,13 +431,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         open: opened,
         closed,
         guest: sidebarGuest,
-        gallery: templates.allowed,
         readable,
         account: replica.profile?.name ?? account.displayName ?? t("account.title"),
         avatar: replica.avatar,
-        brand: server?.descriptor.branding,
-        brandIcon,
-        showBrand,
+        icons: sidebarIcons.icons,
         version: server?.descriptor.version,
         status,
         timer: timer.enabled,
@@ -451,8 +454,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       replica.profile,
       account.displayName,
       replica.avatar,
-      brandIcon,
-      showBrand,
+      sidebarIcons.icons,
       server,
       status,
       timer.enabled,
@@ -464,7 +466,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       rowTypes,
       hidden,
       sidebarGuest,
-      templates.allowed,
       readable,
       importMenus,
     ],
@@ -927,28 +928,52 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       .catch(editError);
   }
 
-  function beginCreate(placement: Placement, selection?: string) {
+  const galleryPlacement = supportsGallery(operations?.commands, true);
+  const gallerySpaces = templates.creation?.enabled ? templates.creation.snapshot.spaces.map(({ id }) => id) : [];
+  function canUseTemplate({ workspaceId, parentId }: Placement) {
+    if (!gallerySpaces.includes(workspaceId)) return false;
+    if (!parentId) return true;
+    const parent = catalog.pages.get(parentId);
+    return galleryPlacement && !!parent && parent.workspaceId === workspaceId && parent.kind !== "database" && writableParent(parent);
+  }
+
+  function beginCreate(placement: Placement, selection?: string, fromSidebar = false) {
     const parent = placement.parentId ? catalog.pages.get(placement.parentId) : undefined;
-    if (parent && !writableParent(parent)) return;
-    const createTypes = parent?.kind === "database" ? rowTypes : types;
+    if (placement.parentId && (!parent || !writableParent(parent))) return;
+    const database = parent?.kind === "database";
+    const createTypes = database ? rowTypes : types;
     if (!commands || guest || !createTypes.length) return;
-    if (selection !== undefined) {
-      const type = createTypes.find((type) => type === selection);
+    function pick(choice: string) {
+      if (choice === "fromTemplate") {
+        if (fromSidebar && canUseTemplate(placement)) {
+          setOverlay(false);
+          templates.openAt(placement);
+        }
+        return;
+      }
+      const type = createTypes.find((type) => type === (choice === "emptyPage" ? "document" : choice));
       if (type) create(placement, type);
-      return;
     }
+    if (selection !== undefined) return pick(selection);
     // Keyboard commands and accessibility actions have no button to anchor a menu to.
-    if (createTypes.length === 1) return create(placement, createTypes[0]!);
+    const options = fromSidebar && !database
+      ? [
+          ...createTypes.filter((type) => type === "document").map(() => "emptyPage"),
+          ...(canUseTemplate(placement) ? ["fromTemplate"] : []),
+          ...createTypes.filter((type) => type !== "document"),
+        ]
+      : createTypes;
+    if (options.length === 1 && (!fromSidebar || database)) return pick(options[0]!);
     ActionSheetIOS.showActionSheetWithOptions(
       {
-        title: t(parent?.kind === "database" ? "table.newRow" : "page.new"),
-        options: [...createTypes.map((type) => config.labels[type]), t("common.cancel")],
-        cancelButtonIndex: createTypes.length,
+        title: t(database ? "table.newRow" : "page.new"),
+        options: [...options.map((type) => config.labels[type as keyof typeof config.labels] ?? type), t("common.cancel")],
+        cancelButtonIndex: options.length,
         userInterfaceStyle: scheme,
       },
       (index) => {
-        const type = createTypes[index];
-        if (type) create(placement, type);
+        const choice = options[index];
+        if (choice) pick(choice);
       },
     );
   }
@@ -968,6 +993,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   function navigateEvent(event: ShellEvent) {
     const { action } = event;
     if (action === "pageDownload" || action === "manageDownload") return offlinePage.press(event.text, action === "manageDownload");
+    if (action === "sidebarIcon" && event.text) return sidebarIcons.load(event.text);
     if (action === "renameCancel") return setRenameId(undefined);
     if (action === "bounds") {
       setSize({
@@ -1048,7 +1074,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     const row = event.row ? rows.get(event.row) : undefined;
     if (row?.id === "profile" && row.actions.some(({ id }) => id === action)) {
       setOverlay(false);
-      if (action === "gallery") return templates.open();
       return go({ type: "destination", id: action });
     }
     if (action === "open" && row?.kind === "tool") setOverlay(false);
@@ -1077,7 +1102,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         return openImport(action, parent?.workspaceId ?? row.workspaceId, parent?.id);
       }
       if (action === "spaceSettings" && row.workspaceId) return setSpaceSettings({ id: row.workspaceId });
-      if (action === "spaceNew" && row.workspaceId) return beginCreate({ workspaceId: row.workspaceId, parentId: null }, event.text);
+      if (action === "spaceNew" && row.workspaceId) return beginCreate({ workspaceId: row.workspaceId, parentId: null }, event.text, true);
       const source = row.target?.type === "page" ? catalog.pages.get(row.target.id) : undefined;
       if (!source) {
         if (action === "drop") Alert.alert(t("mobileSidebar.moveFailed"));
@@ -1100,7 +1125,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       } else if (action === "copy") {
         void copyShellLink(account.identity.issuer + "/page/" + encodeURIComponent(source.id));
       } else if (action === "new") {
-        beginCreate({ workspaceId: source.workspaceId, parentId: source.id }, event.text);
+        beginCreate({ workspaceId: source.workspaceId, parentId: source.id }, event.text, true);
       } else if (action === "move") {
         setQuery("");
         setMove(source);
@@ -1313,13 +1338,26 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     }
   }
 
+  const templateParent = templates.placement?.parentId ? catalog.pages.get(templates.placement.parentId) : undefined;
   const config = {
     ...modes,
     layoutClass,
     sceneKey,
     workspaceCommands: nativeCommands(palette),
+    sidebarBrand: showBrand ? {
+      name: server?.descriptor.branding.name ?? DEFAULT_APP_NAME,
+      icon: brandIcon,
+      fallbackIcon: bundledSidebarLogo(),
+      credit: server?.descriptor.branding.logoUrl || (server && server.descriptor.branding.name !== DEFAULT_APP_NAME)
+        ? t("branding.poweredBy")
+        : undefined,
+    } : undefined,
+    fullWidthShortcuts,
+    loadSidebarIcons: replica.canPrefetch,
     createTypes: types,
     rowTypes,
+    gallerySpaces,
+    galleryPlacement,
     title: targetTitle(selected),
     subtitle,
     symbol: pageRow?.pageType ? (pageTypeGlyph[pageRow.pageType as keyof typeof pageTypeGlyph]?.sfSymbol ?? pageTypeGlyph.unknown.sfSymbol) : "",
@@ -1370,6 +1408,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       expanded: t("mobileSidebar.expanded"),
       collapsed: t("mobileSidebar.collapsed"),
       document: t("pageType.document"),
+      emptyPage: t("typedCreate.emptyPage"),
+      fromTemplate: t("typedCreate.fromTemplate"),
+      "symbol:emptyPage": pageTypeGlyph.document.sfSymbol,
+      "symbol:fromTemplate": "rectangle.grid.2x2",
       notebook: t("pageType.notebook"),
       whiteboard: t("pageType.whiteboard"),
       file: t("typedCreate.file"),
@@ -1404,11 +1446,13 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       windowMinHeight: windowMinimum.height,
       rowHeight: layout.sidebarRow.minHeight,
       indent: layout.sidebarRow.indent,
+      sectionLeadingReduction: layout.sidebarRow.sectionLeadingReduction,
       minTitleWidth: layout.sidebarRow.minTitleWidth,
       inset: layout.sidebarRow.horizontalInset,
       gap: layout.sidebarRow.iconGap,
       padding: layout.sidebarRow.horizontalPadding,
       iconSize: layout.sidebarRow.iconSize,
+      iconPadding: layout.sidebarRow.iconPadding,
       radius: radius.row,
       pillRadius: radius.capsule,
       focusLine: layout.panes.focusLineHeight,
@@ -2029,11 +2073,19 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         />
       )}
       {templates.visible && (
-        <TemplateGallery key={sceneKey} close={templates.close} creation={templates.creation && {
+        <TemplateGallery key={sceneKey} close={templates.close} placement={templates.placement && {
+          ...templates.placement,
+          parentTitle: templateParent && pageTitle(templateParent, t),
+        }} creation={templates.creation && {
           ...templates.creation,
+          enabled: templates.creation.enabled && (!templates.placement || canUseTemplate(templates.placement)),
           newId: nativePageId,
           open: (id) => {
-            if (!catalog.pages.has(id)) return;
+            const created = catalog.pages.get(id);
+            if (!created) return;
+            const spaceRow = "space:" + created.workspaceId;
+            if (closed.has(spaceRow)) ensureExpanded(spaceRow);
+            if (created.parentId) ensureExpanded("page:" + created.parentId);
             templates.close();
             go({ type: "page", id });
           },

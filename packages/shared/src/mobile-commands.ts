@@ -260,6 +260,7 @@ export const mobileGalleryCommandSchema = command(
   z.strictObject({
     id: targetId,
     workspaceId: id,
+    parentId: id.optional(),
     templateId: z.templateLiteral(["builtin:", z.enum(BUILTIN_TEMPLATES)]),
     locale: localeSchema,
     // Leave room for sample dates on either side of the anchor.

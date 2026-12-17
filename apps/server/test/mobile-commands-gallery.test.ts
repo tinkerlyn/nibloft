@@ -12,6 +12,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readContent } from "../src/collab.js";
 import { timeOrderedId } from "../src/audit.js";
 import { pages } from "../src/db/schema.js";
 import { BUILTIN_TEXT } from "../src/gallery-builtins-text.js";
@@ -110,6 +111,35 @@ it("creates all seven localized trees at the exact catalog roots with dates anch
   expect(counts()).toEqual(written);
 });
 
+it("links a starter alongside an empty child, without duplicating the link when the receipt is retried", async () => {
+  const parentId = await admin.createPage(workspaceId, "Parent");
+  const emptyId = randomUUID();
+  expect(await submit([{
+    id: timeOrderedId(),
+    type: "page.create",
+    base: {},
+    dependsOn: [],
+    payload: { id: emptyId, workspaceId, parentId, pageType: "document", title: "Empty", linkInParent: true },
+  }])).toMatchObject([{ outcome: "applied", target: { id: emptyId } }]);
+  const otherSpace = await catalogSpace(admin, "Elsewhere");
+  const wrongWorkspace = create({ workspaceId: otherSpace, parentId });
+  const queued = create({ parentId });
+  const [outcome, denied] = await submit([queued, wrongWorkspace]);
+  expect(outcome).toMatchObject({ outcome: "applied", target: { id: queued.payload.id } });
+  expect(denied).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  expect(children(parentId).map(({ id }) => id)).toEqual([emptyId, queued.payload.id]);
+  expect(children(queued.payload.id).length).toBeGreaterThan(0);
+  const childLinks = () => readContent(app.collab, app.db, parentId).content?.flatMap(
+    (block) => block.content?.filter((node) => node.type === "pageLink").map((node) => node.attrs?.pageId) ?? [],
+  );
+  expect(childLinks()).toEqual([emptyId, queued.payload.id]);
+  // The client can lose the successful reply even though both the page and the link are already committed.
+  expect(await submit([queued])).toEqual([outcome]);
+  expect(childLinks()).toEqual([emptyId, queued.payload.id]);
+  ok(await admin.delete("/api/pages/" + parentId));
+  expect(await submit([create({ parentId })])).toMatchObject([{ outcome: "refused", reason: "no_permission" }]);
+});
+
 it("binds the entire request, including blocked attempts, and never reconstructs success from an occupied ID", async () => {
   const prerequisite = create();
   const queued = { ...create(), dependsOn: [prerequisite.id] };
@@ -202,7 +232,7 @@ it("keeps web routes session-only and rejects malformed, fill, custom and change
   expect((await admin.post(path, { incarnation, commands: [command] })).statusCode).toBe(401);
   for (const patch of [
     { pageId: randomUUID() },
-    { parentId: null },
+    { parentId: {} },
     { templateId: randomUUID() },
     { templateId: "builtin:other" },
     { locale: "hu" },

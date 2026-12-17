@@ -8,8 +8,9 @@ import {
 import type { Entry } from "../sync/outbox";
 import type { CatalogState, CommandContext, SpaceFrame } from "../sync/types";
 
-export function supportsGallery(commands: MobileDiscovery["operations"]["commands"]) {
-  return commands?.galleryCreate === true && commands.galleryBlueprintVersion === GALLERY_BLUEPRINT_VERSION;
+export function supportsGallery(commands: MobileDiscovery["operations"]["commands"], nested = false) {
+  return commands?.galleryCreate === true && commands.galleryBlueprintVersion === GALLERY_BLUEPRINT_VERSION &&
+    (!nested || commands.galleryPlacement === true);
 }
 
 export function galleryDestination(frame?: MobileCatalogEntry): frame is SpaceFrame {
@@ -28,7 +29,8 @@ export function galleryEnvelope(entry: Entry) {
   if (wire.success && JSON.stringify(wire.data) === JSON.stringify(command)) return wire.data;
 }
 
-export type GallerySelection = Pick<MobileGalleryCommand["payload"], "id" | "workspaceId" | "locale"> & { templateId: string };
+export type GalleryPlacement = { workspaceId: string; parentId: string | null };
+export type GallerySelection = Pick<MobileGalleryCommand["payload"], "id" | "workspaceId" | "locale" | "parentId"> & { templateId: string };
 export type GalleryStatus = {
   command: MobileGalleryCommand;
   state: Entry["state"];
@@ -46,7 +48,7 @@ export function gallerySnapshot(catalog: CatalogState, frames: MobileCatalogEntr
   const entry = entries.find(({ command }) => command.type === "gallery.create");
   if (!entry || entry.command.type !== "gallery.create") return { session, generation, spaces };
   const { command, state, receipt, reason } = entry;
-  const { id, workspaceId } = command.payload;
+  const { id, workspaceId, parentId } = command.payload;
   // receipt_visible clears on the first catalog commit following the reply.
   const confirmed =
     state === "applied" &&
@@ -59,6 +61,6 @@ export function gallerySnapshot(catalog: CatalogState, frames: MobileCatalogEntr
     receipt.target.id === id &&
     !Object.keys(receipt.target.fields).length &&
     spaces.some((space) => space.id === workspaceId) &&
-    frames.some((page) => page.type === "page" && page.id === id && page.workspaceId === workspaceId && page.parentId === null && page.kind === "page");
+    frames.some((page) => page.type === "page" && page.id === id && page.workspaceId === workspaceId && page.parentId === (parentId ?? null) && page.kind === "page");
   return { session, generation, spaces, status: { command, state, reason, ...(confirmed && { openId: id }) } };
 }

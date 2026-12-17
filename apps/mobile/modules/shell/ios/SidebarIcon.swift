@@ -14,7 +14,7 @@ enum SidebarIcon: Equatable {
       self = .inline(url)
     } else {
       guard value.rangeOfCharacter(from: Self.referenceCharacters) == nil else { return nil }
-      self = .glyph(value)
+      self = .glyph(String(value.prefix(1)))
     }
   }
 
@@ -22,7 +22,7 @@ enum SidebarIcon: Equatable {
     url.scheme == "data" && url.host == nil
   }
 
-  // Only the footer supplies a file URL, for its bundled instance mark.
+  // Only the brand header supplies a file URL, for its bundled instance mark.
   static func isLocalImage(_ url: URL) -> Bool {
     isInlineImage(url) || (url.isFileURL && (url.host ?? "").isEmpty)
   }

@@ -93,10 +93,10 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     async viewRevisions(target, session) {
       return mobileCommandRevisionSchema.parse(await request(pinned(session), viewRevisionQuery(target)));
     },
-    supportsGallery: () => supportsGallery(operations()?.commands),
-    async checkGalleryAccess(session) {
+    supportsGallery: (nested) => supportsGallery(operations()?.commands, nested),
+    async checkGalleryAccess(session, nested) {
       const profile = await connection.checkServerProfile(identity);
-      if (!supportsGallery(profile.descriptor.operations.commands)) return "gallery_unavailable";
+      if (!supportsGallery(profile.descriptor.operations.commands, nested)) return "gallery_unavailable";
       // Catalog paging may have taken time. Check this pinned authorization
       // again immediately before dispatch, including on an uncertain retry.
       const current = record(await request(pinned(session), "/sessions/current"));

@@ -17,10 +17,8 @@ function sameRow(row: SidebarRow, other: SidebarRow) {
     row.moveEarlier === other.moveEarlier &&
     row.moveLater === other.moveLater &&
     row.parentRow === other.parentRow &&
+    row.workspaceId === other.workspaceId &&
     row.note === other.note &&
-    row.brandName === other.brandName &&
-    row.brandIcon === other.brandIcon &&
-    row.brandCredit === other.brandCredit &&
     row.drag === other.drag &&
     row.drop === other.drop &&
     row.nest === other.nest &&

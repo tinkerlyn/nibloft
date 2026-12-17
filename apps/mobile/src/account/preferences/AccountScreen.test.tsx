@@ -52,7 +52,12 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("../../design/SettingsList", () => ({ SettingsRow: "SettingsRow", SettingsSection: "SettingsSection" }));
 vi.mock("../../plugins/timer/core/TimerProvider", () => ({ useTimer: () => ({ snapshot: { enabled: true } }) }));
-vi.mock("../../../modules/shell", () => ({ NativeSidebarGrid: "NativeSidebarGrid" }));
+let fullWidth = false;
+vi.mock("../../../modules/shell", () => ({
+  NativeSidebarGrid: "NativeSidebarGrid",
+  usesFullWidthSidebarShortcuts: () => fullWidth,
+  setFullWidthSidebarShortcuts: (_account: string, value: boolean) => { fullWidth = value; },
+}));
 vi.mock("../../../modules/controls", () => ({ MenuButton: "MenuButton" }));
 vi.mock("./SettingsHeader", () => ({ SettingsHeader: "SettingsHeader" }));
 vi.mock("./SettingsUI", () => ({
@@ -78,6 +83,7 @@ vi.mock("react", async (original) => ({
   useCallback: (callback: unknown) => callback,
   useEffect: vi.fn(),
   useLayoutEffect: vi.fn(),
+  useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
   useState: (initial: unknown) => {
     const index = next++;
     const read = () => (state.has(index) ? state.get(index) : initial);
@@ -87,8 +93,8 @@ vi.mock("react", async (original) => ({
 
 type Props = {
   configuration?: string;
-  onShortcut?: (event: { nativeEvent: ShortcutEvent }) => void;
-  onPick?: (key: string) => void;
+  onShortcut?: (event: { nativeEvent: ShortcutEvent & { target?: number } }) => void;
+  onChange?: (value: boolean) => void;
   children?: ReactNode;
   label?: string;
   title?: string;
@@ -123,12 +129,12 @@ function grids(screen = render()) {
   return screen
     .filter(({ type }) => type === "NativeSidebarGrid")
     .map(({ props }) => {
-      const { items, hidden } = JSON.parse(props.configuration!) as { items: { id: string }[]; hidden: boolean };
-      return { hidden, ids: items.map(({ id }) => id), edit: (nativeEvent: ShortcutEvent) => props.onShortcut!({ nativeEvent }) };
+      const { items, hidden, fullWidth } = JSON.parse(props.configuration!) as { items: { id: string }[]; hidden: boolean; fullWidth: boolean };
+      return { hidden, fullWidth, ids: items.map(({ id }) => id), edit: (nativeEvent: ShortcutEvent & { target?: number }) => props.onShortcut!({ nativeEvent }) };
     });
 }
 
-it("edits only actual shortcuts, with a matching menu alternative and no New Space toggle", () => {
+it("moves shortcuts after React Native supplies the event target tag, in both layouts", () => {
   state.clear();
   const screen = render();
   const [shown, hidden] = grids(screen);
@@ -138,16 +144,23 @@ it("edits only actual shortcuts, with a matching menu alternative and no New Spa
   expect(switches).toEqual(expect.arrayContaining(["account.sidebarBranding", "favorites.title", "sidebar.shared", "trash.title"]));
   expect(switches).not.toContain("workspace.new");
   expect(switches).not.toContain("inbox.title");
-  const reorder = screen.find(({ type }) => type === "MenuButton")!.props.onPick!;
+  expect(screen.some(({ props }) => props.title === "mobileSidebar.reorder")).toBe(false);
+  expect(shown!.fullWidth).toBe(false);
+  const layoutSwitch = screen.find(({ props }) => props.label === "account.sidebarFullWidth")!.props;
+  layoutSwitch.onChange!(true);
+  const [fullWidthShown, fullWidthHidden] = grids();
+  expect(fullWidthShown!.fullWidth).toBe(true);
+  expect(fullWidthHidden!.fullWidth).toBe(true);
   moveShortcut.mockClear();
-  shown!.edit({ action: "move", id: "capture", target: "home" });
-  reorder("home.inbox");
+  shown!.edit({ action: "move", id: "capture", targetId: "home", target: 42 });
+  fullWidthShown!.edit({ action: "move", id: "home", targetId: "inbox", target: 43 });
   expect(moveShortcut.mock.calls).toEqual([
     [{ id: "capture", target: "home", before: true, visible: shown!.ids }],
     [{ id: "home", target: "inbox", before: false, visible: shown!.ids }],
   ]);
-  shown!.edit({ action: "move", id: "timer", target: "home" });
+  shown!.edit({ action: "move", id: "timer", targetId: "home", target: 44 });
   expect(moveShortcut).toHaveBeenCalledTimes(2);
+  layoutSwitch.onChange!(false);
 });
 
 it("retains each rapid tap until SQLite publishes, and restores even the last hidden guest shortcut", async () => {
@@ -175,7 +188,7 @@ it("retains each rapid tap until SQLite publishes, and restores even the last hi
   expect(guest.map(({ props }) => props.label)).not.toContain("trash.title");
   const grid = grids(guest)[0]!;
   grid.edit({ action: "show", id: "timer" });
-  grid.edit({ action: "move", id: "capture", target: "search" });
+  grid.edit({ action: "move", id: "capture", targetId: "search" });
   expect(setSidebar).toHaveBeenCalledTimes(2);
   for (const id of grid.ids) grid.edit({ action: "hide", id });
   const remaining = grids();

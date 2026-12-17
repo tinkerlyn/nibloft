@@ -60,7 +60,7 @@ A field in `base` takes the revision string from the last observed value or `{ c
 | `page.setIcon` | `id`, `icon` (including `null`) | `icon` | `setIcon` |
 | `page.setCover` | `id`, at least one of `cover` and `coverPosition`, optional `coverCredit` with `cover` | `cover` | `setCover` |
 | `row.duplicate` | Source `id`, `databaseId`, new UUID `copyId` | `{}` | `duplicateRow` |
-| `gallery.create` | New root `id`, `workspaceId`, `templateId`, `locale`, `anchorDate`, `blueprintVersion` | `{}` | `galleryCreate` and matching `galleryBlueprintVersion` |
+| `gallery.create` | New `id`, `workspaceId`, optional `parentId`, `templateId`, `locale`, `anchorDate`, `blueprintVersion` | `{}` | `galleryCreate` and matching `galleryBlueprintVersion` (and `galleryPlacement` for `parentId`) |
 
 Buttons, signed-in forms and automation controls use the same batch endpoint. See the [actions contract](../parity/actions/README.md) for definitions, payloads and queueing.
 
@@ -83,7 +83,7 @@ All four commands use the ordinary device-lineage receipt window and reject chan
 
 ## Create a built-in starter on iPad
 
-1. Keep browsing local. Enable creation for a member or administrator when `operations.commands.galleryCreate === true` and `galleryBlueprintVersion` in the same object matches the bundled `GALLERY_BLUEPRINT_VERSION`. Offer only shared spaces where the user is an owner or editor. Missing support leaves browsing available. Never call the browser gallery routes.
+1. Keep browsing local. Enable creation for a member or administrator when `operations.commands.galleryCreate === true` and `galleryBlueprintVersion` in the same object matches the bundled `GALLERY_BLUEPRINT_VERSION`. Offer only shared spaces where the user is an owner or editor. Missing support leaves browsing available. Never call the browser gallery routes. With `operations.commands.galleryPlacement === true`, the device can also pass a writable document parent in that shared space. Its absence creates at the space root.
 2. Opt the journal and its persisted-command parser into `MobileGalleryCommand` and `mobileGalleryCommandSchema` alongside the existing page actions. Save the selected card ID, preview locale, device-local calendar date and bundled version at queue time. Allocate a lowercase UUIDv7 for the command and a separate lowercase UUID for the new root. Use the existing device outbox, generation and delivery rules. The iPad sends this command in its own batch. An exact cell retry keeps its original proof and waits for compatible discovery independently of gallery support.
 
 ```json

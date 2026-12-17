@@ -1,13 +1,25 @@
 import UIKit
 
 private final class SidebarTile: UIButton {
+  private enum Layout {
+    static let glyphPointSize: CGFloat = 18
+    static let glyphHeight: CGFloat = 20
+    static let rowGlyphWidth: CGFloat = 22
+    static let rowSpacing: CGFloat = 10
+    static let compactSpacing: CGFloat = 4
+    static let rowLeading: CGFloat = 10
+    static let rowTrailing: CGFloat = 22
+    static let compactInset: CGFloat = 3
+    static let verticalInset: CGFloat = 4
+  }
+
   private let glyph = UIImageView()
   private let caption = UILabel()
   private let badge = UILabel()
   private let destination: Bool
   private var hover = false
 
-  init(row: SidebarShortcut, open: @escaping (String) -> Void) {
+  init(row: SidebarShortcut, fullWidth: Bool, open: @escaping (String) -> Void) {
     destination = row.kind == "destination"
     super.init(frame: .zero)
     let id = row.id
@@ -17,31 +29,33 @@ private final class SidebarTile: UIButton {
     layer.cornerRadius = 8
     addAction(UIAction { _ in open(id) }, for: .primaryActionTriggered)
     addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(pointer)))
-    glyph.image = row.symbol.flatMap { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18)) }
+    glyph.image = row.symbol.flatMap { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: Layout.glyphPointSize)) }
     glyph.contentMode = .scaleAspectFit
     caption.text = row.title
-    caption.textAlignment = .center
-    caption.font = .preferredFont(forTextStyle: .caption2)
+    caption.textAlignment = fullWidth ? .natural : .center
+    caption.font = .preferredFont(forTextStyle: fullWidth ? .subheadline : .caption2)
     caption.adjustsFontForContentSizeCategory = true
     caption.numberOfLines = 2
     caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     caption.setContentCompressionResistancePriority(.required, for: .vertical)
     let content = UIStackView(arrangedSubviews: [glyph, caption])
-    content.axis = .vertical
-    content.spacing = 4
+    content.axis = fullWidth ? .horizontal : .vertical
+    content.alignment = fullWidth ? .center : .fill
+    content.spacing = fullWidth ? Layout.rowSpacing : Layout.compactSpacing
+    if fullWidth { glyph.widthAnchor.constraint(equalToConstant: Layout.rowGlyphWidth).isActive = true }
     content.isUserInteractionEnabled = false
     content.translatesAutoresizingMaskIntoConstraints = false
     addSubview(content)
-    let preferredHeight = heightAnchor.constraint(equalToConstant: 48)
+    let preferredHeight = heightAnchor.constraint(equalToConstant: SidebarGrid.Layout.minRowHeight)
     preferredHeight.priority = .defaultLow
     NSLayoutConstraint.activate([
       preferredHeight,
-      heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
-      glyph.heightAnchor.constraint(equalToConstant: 20),
-      content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
-      content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
+      heightAnchor.constraint(greaterThanOrEqualToConstant: SidebarGrid.Layout.minRowHeight),
+      glyph.heightAnchor.constraint(equalToConstant: Layout.glyphHeight),
+      content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: fullWidth ? Layout.rowLeading : Layout.compactInset),
+      content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -(fullWidth ? Layout.rowTrailing : Layout.compactInset)),
       content.centerYAnchor.constraint(equalTo: centerYAnchor),
-      content.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4)
+      content.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: Layout.verticalInset)
     ])
     badge.isHidden = true
     badge.isAccessibilityElement = false
@@ -110,7 +124,8 @@ private final class SidebarTile: UIButton {
 final class SidebarToolbar: UIStackView {
   private var tiles: [String: SidebarTile] = [:]
   private var items: [SidebarShortcut] = []
-  private var columns = 3
+  private var columns = SidebarGrid.Layout.maxColumns
+  private var fullWidth = false
   private var reminderCount = 0
   private var timer: SidebarTimer?
   var send: (String, String) -> Void = { _, _ in }
@@ -118,9 +133,10 @@ final class SidebarToolbar: UIStackView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     axis = .vertical
-    spacing = 2
+    spacing = SidebarGrid.Layout.gap
     isLayoutMarginsRelativeArrangement = true
-    directionalLayoutMargins = .init(top: 8, leading: 8, bottom: 8, trailing: 8)
+    let inset = SidebarGrid.Layout.inset
+    directionalLayoutMargins = .init(top: inset, leading: inset, bottom: inset, trailing: inset)
   }
   required init(coder: NSCoder) { fatalError("Programmatic toolbar") }
 
@@ -132,7 +148,7 @@ final class SidebarToolbar: UIStackView {
   func fitColumns(width: CGFloat) {
     guard width > 0 else { return }
     let caption = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traitCollection)
-    let count = SidebarGrid.columns(width: width, captionSize: caption.pointSize)
+    let count = SidebarGrid.columns(width: width, captionSize: caption.pointSize, fullWidth: fullWidth)
     guard columns != count else { return }
     columns = count
     arrange()
@@ -143,7 +159,7 @@ final class SidebarToolbar: UIStackView {
     for row in SidebarGrid.lines(items, columns: columns) {
       let line = UIStackView()
       line.distribution = .fillEqually
-      line.spacing = 2
+      line.spacing = SidebarGrid.Layout.gap
       for item in row {
         if let item, let tile = tiles[item.id] { line.addArrangedSubview(tile) }
         else { line.addArrangedSubview(UIView()) }
@@ -152,12 +168,14 @@ final class SidebarToolbar: UIStackView {
     }
   }
 
-  func configure(_ next: [SidebarShortcut], force: Bool = false) {
-    guard force || items != next else { return }
+  func configure(_ next: [SidebarShortcut], fullWidth: Bool, force: Bool = false) {
+    guard force || items != next || self.fullWidth != fullWidth else { return }
+    self.fullWidth = fullWidth
+    if fullWidth { columns = 1 }
     items = next
     tiles.removeAll()
     for item in items {
-      tiles[item.id] = SidebarTile(row: item) { [weak self] in self?.send("open", $0) }
+      tiles[item.id] = SidebarTile(row: item, fullWidth: fullWidth) { [weak self] in self?.send("open", $0) }
     }
     arrange()
     updateReminders(reminderCount)

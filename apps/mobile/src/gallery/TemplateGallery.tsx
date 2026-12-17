@@ -7,7 +7,7 @@ import { SettingsList } from "../design/SettingsList";
 import { Sheet } from "../design/Sheet";
 import { space } from "../design/tokens";
 import { fold } from "../search/text";
-import type { GallerySnapshot, GalleryStatus } from "./creation";
+import type { GalleryPlacement, GallerySnapshot, GalleryStatus } from "./creation";
 import type { SyncEngine } from "../sync";
 import { builtins } from "./builtins.generated";
 
@@ -17,7 +17,7 @@ type Category = (typeof categories)[number];
 type Creation = {
   snapshot: GallerySnapshot;
   enabled: boolean;
-  engine: Pick<SyncEngine, "queueGallery" | "dismissGallery" | "readSidebarSnapshot">;
+  engine: Pick<SyncEngine, "queueGallery" | "dismissGallery" | "reviewGallery">;
   send(): void;
   newId(): string;
   open(id: string): void;
@@ -34,22 +34,33 @@ function statusMessage({ state, reason, openId }: GalleryStatus) {
   return "mobileGallery.unconfirmed";
 }
 
-export function TemplateGallery({ close, creation }: { close(): void; creation?: Creation }) {
+type GalleryProps = {
+  close(): void;
+  creation?: Creation;
+  placement?: GalleryPlacement & { parentTitle?: string };
+};
+
+export function TemplateGallery({ close, creation, placement }: GalleryProps) {
   const { locale } = useAccountPresentation();
   const snapshot = creation?.snapshot;
-  // Expire any selection and callbacks when the available destinations change.
-  const key = JSON.stringify([
-    locale,
-    creation?.enabled,
-    snapshot?.session,
-    snapshot?.generation,
-    snapshot?.spaces.map(({ id }) => id),
-    snapshot?.status?.command.id,
-  ]);
-  return <GallerySheet key={key} close={close} creation={creation} />;
+  // Reviewing a receipt replaces the inner sheet. Keep the open action bound to the outer destination.
+  const scope = JSON.stringify([locale, creation?.enabled, snapshot?.session, snapshot?.generation, placement?.workspaceId, placement?.parentId]);
+  const current = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    current.current = scope;
+    return () => { current.current = null; };
+  }, [scope]);
+  async function openConfirmed(commandId: string, pageId: string) {
+    const active = () => current.current === scope;
+    if (!creation?.enabled || !active()) return;
+    await creation.engine.reviewGallery(commandId, pageId, active);
+    if (active()) creation.open(pageId);
+  }
+  const key = JSON.stringify([scope, snapshot?.spaces.map(({ id }) => id), snapshot?.status?.command.id]);
+  return <GallerySheet key={key} close={close} creation={creation} placement={placement} openConfirmed={openConfirmed} />;
 }
 
-function GallerySheet({ close, creation }: { close(): void; creation?: Creation }) {
+function GallerySheet({ close, creation, placement, openConfirmed }: GalleryProps & { openConfirmed(id: string, pageId: string): Promise<void> }) {
   const { scheme, locale, t } = useAccountPresentation();
   const search = useRef<SearchFieldHandle>(null);
   const [query, setQuery] = useState("");
@@ -83,9 +94,10 @@ function GallerySheet({ close, creation }: { close(): void; creation?: Creation 
   }
 
   const status = creation?.snapshot.status;
+  const openId = status?.openId;
   const spaces = creation?.snapshot.spaces ?? [];
   const card = builtins[locale].find((item) => item.id === selected);
-  const spaceChoice = spaces.find((space) => space.id === workspaceId);
+  const spaceChoice = spaces.find((space) => space.id === (placement?.workspaceId ?? workspaceId));
   if (creation?.enabled && !status && card) {
     return (
       <Sheet
@@ -109,6 +121,7 @@ function GallerySheet({ close, creation }: { close(): void; creation?: Creation 
                   templateId: card.id,
                   locale,
                   workspaceId: spaceChoice.id,
+                  parentId: placement?.parentId ?? undefined,
                   id: creation.newId().toLowerCase(),
                 },
                 creation.snapshot,
@@ -121,8 +134,9 @@ function GallerySheet({ close, creation }: { close(): void; creation?: Creation 
         grouped
       >
         <SettingsList>
-          <SettingsGroup title={t("gallery.choose")} footer={t("mobileGallery.confirm")}>
-            {spaces.map((space) => (
+          <SettingsGroup title={t(placement ? "gallery.createIn" : "gallery.choose")} footer={t("mobileGallery.confirm")}>
+            {placement && spaceChoice && <SettingsText>{[spaceChoice.name, placement.parentTitle].filter(Boolean).join(" › ")}</SettingsText>}
+            {!placement && spaces.map((space) => (
               <SettingsButton
                 key={space.id}
                 label={space.name}
@@ -163,17 +177,13 @@ function GallerySheet({ close, creation }: { close(): void; creation?: Creation 
             <SettingsText>{[destination?.name ?? t("gallery.stale"), intent.anchorDate].join(" · ")}</SettingsText>
             <SettingsText>{t(statusMessage(status))}</SettingsText>
             {status.reason === "no_permission" && <SettingsText kind="detail">{t("mobileGallery.unconfirmed")}</SettingsText>}
-            {status.openId && creation.enabled && (
+            {openId && creation.enabled && (
               <SettingsButton
                 label={t("common.open")}
                 accessibilityLabel={t("common.open")}
                 disabled={busy}
                 onPress={() =>
-                  void run(async () => {
-                    const latest = (await creation.engine.readSidebarSnapshot()).gallery?.status;
-                    if (!latest?.openId || latest.openId !== status.openId || latest.command.id !== status.command.id) throw new Error();
-                    if (active()) creation.open(latest.openId);
-                  }, "gallery.unavailable")
+                  void run(() => openConfirmed(status.command.id, openId), "gallery.unavailable")
                 }
               />
             )}
@@ -228,7 +238,7 @@ function GallerySheet({ close, creation }: { close(): void; creation?: Creation 
                 </View>
               );
             })}
-            {creation?.enabled && !status && spaces.length > 0 && (
+            {creation?.enabled && !status && (placement ? !!spaceChoice : spaces.length > 0) && (
               <SettingsButton label={t("gallery.use")} accessibilityLabel={[t("gallery.use"), card.name].join(", ")} onPress={() => select(card.id)} />
             )}
           </SettingsGroup>

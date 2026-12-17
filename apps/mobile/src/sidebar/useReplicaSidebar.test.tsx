@@ -187,35 +187,32 @@ function mount(initialRole: "guest" | "member" = "guest", server?: ServerProfile
       account: "Pat",
       creatable: [],
       guest: current.sidebarGuest,
-      gallery: current.gallery.allowed,
-      showBrand: current.showBrand,
       hidden: ["newSpace"],
     });
     expect(model.rows.slice(0, model.bodyStart).map(({ id }) => id)).toEqual(sidebarShortcuts({ t, guest, hidden: [] }).map(({ id }) => id));
     expect(model.rows.slice(model.footerStart).some(({ actions }) => actions.some(({ id }) => id === "newSpace"))).toBe(!guest);
-    expect(model.rows[model.footerStart]!.actions.some(({ id }) => id === "gallery")).toBe(!guest);
-    return model.rows[model.footerStart]!;
+    expect(model.rows[model.footerStart]!.actions.some(({ id }) => id === "gallery")).toBe(false);
   };
   const accountApi = profileApi({ request: mocks.request, getSmallAsset: vi.fn(), postSmallAsset: vi.fn() }, identity);
   return { render, catalog, refreshHome, check, accountApi, authorize: () => authorize(identity), current: () => current };
 }
 
-it("updates the mounted footer immediately from Appearance without a preference session, scoped to the account", async () => {
-  const { render, check } = mount("member");
+it("updates the mounted branding preference immediately from Appearance without a preference session, scoped to the account", async () => {
+  const { render, current } = mount("member");
   mocks.request.mockResolvedValue(response("member"));
   await render({ settings: true });
   const toggle = () => mocks.toggle.mock.calls.findLast(([props]) => props.label === "account.sidebarBranding")![0];
   expect(toggle().value).toBe(true);
-  expect(check(false).brandName).toBe("Nibloft");
+  expect(current().showBrand).toBe(true);
   await act(async () => toggle().onChange(false));
   expect(toggle().value).toBe(false);
-  expect(check(false).brandName).toBeUndefined();
+  expect(current().showBrand).toBe(false);
   await render({ id: { ...identity, instanceId: "b".repeat(32) } });
-  expect(check(false).brandName).toBe("Nibloft");
+  expect(current().showBrand).toBe(true);
   await render({ settings: true });
-  expect(check(false).brandName).toBeUndefined();
+  expect(current().showBrand).toBe(false);
   await act(async () => toggle().onChange(true));
-  expect(check(false).brandName).toBe("Nibloft");
+  expect(current().showBrand).toBe(true);
 });
 
 it("keeps a mounted sidebar in step with My account through promotion, demotion and account changes", async () => {

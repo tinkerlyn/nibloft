@@ -646,7 +646,7 @@ it("requires a deliberate space choice, confirms once in the preview locale and 
     newId: vi.fn(() => "ABC"),
     open: vi.fn(),
     send: vi.fn(),
-    engine: { queueGallery: vi.fn(async () => "cmd"), dismissGallery: vi.fn(), readSidebarSnapshot: vi.fn() },
+    engine: { queueGallery: vi.fn(async () => "cmd"), dismissGallery: vi.fn(), reviewGallery: vi.fn(async () => {}) },
   };
   const close = vi.fn();
   const root = await render(<TemplateGallery close={close} creation={creation} />);
@@ -700,10 +700,15 @@ it("requires a deliberate space choice, confirms once in the preview locale and 
   const applied = { ...snapshot, status: { ...pending.status, state: "applied" as const, openId: "abc" } };
   await act(async () => root.render(<TemplateGallery close={close} creation={{ ...creation, snapshot: applied }} />));
   expect(creation.open).not.toHaveBeenCalled();
-  creation.engine.readSidebarSnapshot.mockResolvedValueOnce({ gallery: pending }).mockResolvedValueOnce({ gallery: applied });
+  creation.engine.reviewGallery.mockRejectedValueOnce(new Error("Result changed"));
   await act(async () => button(t("common.open"))!());
   expect(creation.open).not.toHaveBeenCalled();
   await act(async () => button(t("common.open"))!());
+  expect(creation.engine.reviewGallery).toHaveBeenCalledWith(command.id, "abc", expect.any(Function));
   expect(creation.open).toHaveBeenCalledWith("abc");
+  await act(async () => root.render(
+    <TemplateGallery close={close} creation={creation} placement={{ workspaceId: space.id, parentId: "next-parent" }} />,
+  ));
+  expect(button([t("gallery.use"), card.name].join(", "))).toBeDefined();
   await act(async () => root.unmount());
 });

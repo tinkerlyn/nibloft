@@ -1,4 +1,4 @@
-import { eq, inArray, or } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import {
   currentLocale,
@@ -14,18 +14,18 @@ import {
 } from "@nibloft/shared";
 import { linkChildPage } from "../collab.js";
 import type { DbLike } from "../db/index.js";
-import { pages, users } from "../db/schema.js";
-import { builtinList, emptyGalleryPage, insertBuiltin } from "../gallery.js";
+import { pages } from "../db/schema.js";
+import { builtinList, emptyGalleryPage, insertBuiltin, isGallerySpacePage, requireGalleryParent } from "../gallery.js";
 import { builtinTemplate, isBuiltinTemplate } from "../gallery-builtins.js";
 import { guestForbidden, isGuest } from "../guests.js";
 import { HttpError, notFound, parseBody, unauthorized } from "../http.js";
 import { assertUnlocked } from "../locks.js";
 import { replaceDocument } from "../mobile/parity/content-admin/history.js";
 import { isAccountSpace } from "../own-space.js";
-import { creationReceipt, findCreation, readCreationKey, recordCreation, requireNewPageDestination } from "../page-creation.js";
+import { creationReceipt, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
 import { assertDocumentBody } from "../page-types.js";
 import { nextPosition } from "../pages.js";
-import { CAN_CREATE_ROOT_PAGES, getChain, requirePageRole, requireWorkspaceRole, type ChainEntry } from "../permissions.js";
+import { CAN_CREATE_ROOT_PAGES, getChain, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { requestCredential, resolveCredential } from "../request-credentials.js";
 import { copyTree } from "../templates.js";
 import { listPageTemplates } from "./pages.js";
@@ -41,23 +41,11 @@ function galleryMember(db: DbLike, req: FastifyRequest) {
 
 const badTemplate = () => new HttpError(400, "bad_template", t("error.badTemplate"));
 
-function isSpacePage(db: DbLike, chain: ChainEntry[]) {
-  if (!chain.length || isAccountSpace(db, chain[0].workspaceId)) return false;
-  // Legacy Home and Inbox trees may not yet have moved to the account space.
-  const path = chain.map((p) => p.id);
-  return !db
-    .select({ id: users.id })
-    .from(users)
-    .where(or(inArray(users.homePageId, path), inArray(users.inboxPageId, path)))
-    .get();
-}
-
 function destination(db: DbLike, req: FastifyRequest, userId: string, input: UseGalleryTemplateInput) {
   if ("workspaceId" in input) {
     if (input.parentId) {
       // A subpage: the same rules as any new page below this one, and never in a Home or Inbox tree.
-      requireNewPageDestination(db, userId, { workspaceId: input.workspaceId, parentId: input.parentId });
-      if (isAccountSpace(db, input.workspaceId) || !isSpacePage(db, getChain(db, input.parentId))) throw notFound();
+      requireGalleryParent(db, userId, input.workspaceId, input.parentId);
       return input.workspaceId;
     }
     requireWorkspaceRole(db, userId, input.workspaceId, CAN_CREATE_ROOT_PAGES);
@@ -69,7 +57,7 @@ function destination(db: DbLike, req: FastifyRequest, userId: string, input: Use
 
 function pageDestination(db: DbLike, req: FastifyRequest, userId: string, pageId: string, sourceId?: string) {
   const { page, chain } = requirePageRole(db, userId, pageId, "editor");
-  if (!isSpacePage(db, chain)) throw notFound();
+  if (!isGallerySpacePage(db, chain)) throw notFound();
   if (page.kind !== "page" || page.template || chain.some((c) => c.id === sourceId)) throw badTemplate();
   assertDocumentBody(page);
   assertUnlocked(page);
@@ -86,7 +74,7 @@ export const galleryRoutes: FastifyPluginAsync = async (app) => {
     const userId = galleryMember(db, req);
     const locale = parseBody(galleryQuery, req.query).locale ?? currentLocale();
     const spaces = listPageTemplates(db, userId)
-      .filter((page) => hasDocumentBody(page) && isSpacePage(db, getChain(db, page.id)))
+      .filter((page) => hasDocumentBody(page) && isGallerySpacePage(db, getChain(db, page.id)))
       .map((page): GalleryTemplate => ({
         id: page.id,
         source: "space",
@@ -182,7 +170,7 @@ export const galleryRoutes: FastifyPluginAsync = async (app) => {
     if (previous) return finish(previous);
     const workspaceId = destination(db, req, userId, input);
     const { page, chain } = requirePageRole(db, userId, input.id, "viewer");
-    if (!isSpacePage(db, chain)) throw notFound();
+    if (!isGallerySpacePage(db, chain)) throw notFound();
     if (page.kind !== "page" || !page.template) throw badTemplate();
     assertDocumentBody(page);
     // A template can't be copied below itself.
@@ -210,7 +198,7 @@ export const galleryRoutes: FastifyPluginAsync = async (app) => {
               concurrent = replay(tx);
               if (concurrent) return false;
               if (destination(tx, req, userId, input) !== workspaceId) throw notFound();
-              if (!isSpacePage(tx, getChain(tx, page.id))) throw notFound();
+              if (!isGallerySpacePage(tx, getChain(tx, page.id))) throw notFound();
               write(tx);
               return true;
             },

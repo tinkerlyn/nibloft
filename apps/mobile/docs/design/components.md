@@ -61,12 +61,15 @@ sidebar toggle) uses SF Symbols.
 
 ### SidebarList, SidebarRow, SidebarSectionHeader
 
-- **Row anatomy** follows shell.md § 4. Indent pages 20 pt per level under the space. Place a 44 pt disclosure
+- **Row anatomy** follows shell.md § 4. Indent pages 12 pt per level under the space. Place a 44 pt disclosure
   before the icon and title. Spaces show only + when creation is available. Long-press the name for Space
   settings and other actions. Page actions appear on selection, focus or hover.
 - **Row kinds:** destination (Search, Capture, Home, Reminders, Tasks, Library, Graph, plugin items, footer items),
-  page (tree node), favorite, section header (Favorites, space, Shared), account row with optional branding,
-  status (sync pill), and an empty space row. Members can create a shared space from the account menu.
+  page (tree node), favorite, section header (Favorites, space, Shared), account row,
+  status (sync pill), and an empty space row. Members can create a space from the account menu.
+- **Header and shortcuts:** the optional instance logo and name are pinned above the shortcuts. The same toolbar
+  lays out compact tiles or full-width rows in the sidebar and My account. Drag a visible shortcut in My account
+  to reorder it, or use its VoiceOver actions.
 - **States:** rest, hover (`fillHover`), pressed (`fillPressed`), selected (`fillSelected` + regular `treeTitle`),
   keyboard focused (focus ring), dragging (lifted), drop before/after (`dropLine`), drop inside (`dropInside`), renaming
   (inline field), unavailable offline (`labelQuaternary` + cloud-slash), disabled (guest).

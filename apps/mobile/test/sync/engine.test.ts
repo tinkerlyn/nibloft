@@ -1892,11 +1892,36 @@ describe("gallery.create", () => {
       expect((await f.status())?.openId).toBeUndefined();
       expect(await f.replica.read("SELECT * FROM sync_command_proofs")).toEqual([]);
       await expect(f.queue()).rejects.toThrow();
+      await expect(f.engine.reviewGallery(id, root.id, active)).rejects.toThrow();
       await f.engine.dismissGallery(id, active);
       expect(await f.status()).toBeUndefined();
       expect(f.submissions).toHaveLength(1);
     },
   );
+
+  it("reviews a confirmed page locally and lets the next template go in a different destination", async () => {
+    const f = await ready();
+    const id = await f.queue();
+    await expect(f.engine.reviewGallery(id, f.selection.id, active)).rejects.toThrow();
+    await f.engine.sync();
+    expect(await f.status()).toMatchObject({ state: "applied" });
+    await expect(f.engine.reviewGallery(id, f.selection.id, active)).rejects.toThrow();
+
+    const root = { ...page, id: f.selection.id };
+    f.setFrames([page, root, { ...sidebar, hidden: [] }, space]);
+    f.changes(async () => f.reply([{ type: "upsert", entry: root }]));
+    await f.engine.sync();
+    expect(await f.status()).toMatchObject({ openId: root.id });
+    await expect(f.engine.reviewGallery(id, root.id, () => false)).rejects.toThrow();
+
+    const replies = f.submissions.length;
+    await f.engine.reviewGallery(id, root.id, active);
+    expect(await f.status()).toBeUndefined();
+    expect(f.submissions).toHaveLength(replies);
+    const nested = { ...f.selection, id: randomUUID(), parentId: pageId };
+    await f.engine.queueGallery(nested, context, active);
+    expect(await f.status()).toMatchObject({ state: "queued", command: { payload: nested } });
+  });
 
   it("requires the actual authorized root, and ignores another account with the same server and session", async () => {
     const f = await ready();

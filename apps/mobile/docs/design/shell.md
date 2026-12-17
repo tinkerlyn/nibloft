@@ -123,10 +123,11 @@ Both registrations return a cleanup function for the feature to call on unmount.
 ## 4. Sidebar
 
 The iPad sidebar honours the account's hidden items (`user.sidebarHidden`, My account › Sidebar) and the guest variant.
-Shortcut order can be customised per account on this iPad.
+Shortcut order and layout can be customised per account on this iPad.
 
 ```
 ┌──────────────────────────────┐
+│ [logo] Nibloft               │     optional instance logo and name
 │ ( ⚠ Offline, 2 changes … )   │  1  sync status pill, only when something is unsent or failed
 │    ⌂         ☑        🔔 3   │
 │   Home      Tasks  Reminders │  2  guests see Shared and Reminders
@@ -146,37 +147,35 @@ Shortcut order can be customised per account on this iPad.
 │ ▾ ⇄ Shared                   │  6  only when pages are shared with the person
 │ ─────── pinned footer ────── │
 │ (AO) Amara Osei        ⌃⌄  🗑 │
-│      [logo] Nibloft          │  7  optional caption within the same account button
 └──────────────────────────────┘
 ```
 
 The toolbar has up to three tiles per row. Each tile is at least 48 pt tall, with an 18 pt symbol above a
-Dynamic Type caption. Only destinations stay selected. Hidden shortcuts leave no gaps or empty groups.
+Dynamic Type caption. Turn on **Full-width shortcut buttons** to give each shortcut its own row with the
+icon and label side by side. Only destinations stay selected. Hidden shortcuts leave no gaps or empty groups.
 My account › Sidebar uses the same native toolbar and layout rules. With destinations followed by tools, the
 two groups start on separate rows. Drag a tile onto another to take its position, including across groups.
 Mixed shortcuts flow in reading order. Narrow widths and larger text sizes reduce the number of columns.
-The Reorder menu and VoiceOver actions move a tile earlier or later. Tap a minus tile to hide it or a plus tile
+VoiceOver actions move a tile earlier or later. Tap a minus tile to hide it or a plus tile
 under Hidden shortcuts to restore it. Inbox appears once the account has an Inbox page. Timer appears only
 when enabled. Favorites, Shared and supported Trash retain their own switches below the grid.
 
 The Reminders badge counts due reminders and unread activity from the local inbox. It displays up to 99+
 and exposes the full count to VoiceOver. A running Timer shows a dot. Tap the tile for the sheet or hold
-for available controls. Shortcuts start at the window-control-aware safe area. There is no navigation bar or
-New Window button above them.
+for available controls. The optional brand header starts at the window-control-aware safe area. Shortcuts
+start below it and scroll independently of the page tree.
 
 The sidebar toggle is the first button in the page toolbar. It stays available in focus mode to open the
 sidebar as an overlay. In compact windows, choosing a page pushes it over the sidebar root. The toggle returns
 to the sidebar. The leading-edge swipe and keyboard commands remain available.
 
-On web and iPad, **My account › Appearance** shows the app name and logo by default. The caption fits inside the
-existing account button. On iPad at larger Dynamic Type sizes the mark sits beside the account name and the full
-app name remains in the menu and VoiceOver label. A custom instance keeps its “Powered by Nibloft” menu credit.
-The switch works offline, independently of shortcuts. Each browser stores it per user in local storage and each
-iPad stores it with the account’s collapsed spaces in UserDefaults. This allows different choices per device, so
-the setting does not sync. The iPad uses the bundled nib until the instance logo is available.
+**My account › Appearance** shows the instance name and logo by default. The pinned header displays a 40 pt
+mark beside the name. A custom instance keeps its “Powered by Nibloft” credit there. Each iPad stores the
+branding and shortcut layout switches per account in UserDefaults, alongside collapsed spaces. The iPad uses
+the bundled nib until the instance logo is available.
 
-The profile button shows an avatar or initials and opens My account, Offline, New space (members only)
-and Sign out. Legacy `newSpace` flags never hide the menu action. The adjacent Trash shortcut respects
+The profile button shows an avatar or initials and the person's name. It opens My account, Offline, New space
+(members only) and Sign out. Legacy `newSpace` flags never hide the menu action. The adjacent Trash shortcut respects
 server support, guest access and the person's sidebar preferences.
 
 **Deviation** from mockup A. The sidebar lists all spaces as sections. Database rows appear inside the database.
@@ -205,17 +204,17 @@ and individual page branches still restore with the window.
 | Part | Spec |
 | --- | --- |
 | Height | At least 44 pt at every text size (`layout.sidebarRow.minHeight`). At accessibility sizes the title wraps to two lines and the row grows. |
-| Indent | Root pages sit 20 pt inside the header. Each further level adds 20 pt until the title and actions need the remaining width. |
+| Indent | Space headers use a reduced leading inset. Root pages sit 12 pt inside the header. Each further level adds 12 pt until the title and actions need the remaining width. |
 | Disclosure | A 44 × 44 pt leading button in secondary label colour for sections and tertiary for pages. Leaves reserve the same space with no button. |
-| Icon | The space or page icon, or a 20 pt symbol for the space or page type. |
+| Icon | Custom images and fallback symbols fit inside a padded slot. Emoji can use their natural glyph width. The iPad uses the symbol until the custom image is available. |
 | Title | Regular 15 pt Dynamic Type subheadline (`typography.treeTitle`), including when selected. Selection uses `fillSelected` and `radius.row`. Untitled pages use `labelTertiary`. |
 | Actions | Space headers show only + when available. Pages reveal ⋯ and any + after the unsent dot on selection, keyboard focus or pointer hover. Each control is 44 × 44 pt. Hide them while renaming. |
 
-**Creation** uses one + with no adjacent arrow. If Document is the only type, tapping + creates it immediately.
-Otherwise a native menu lists only the types enabled by server discovery, in order of Document, File (PDF)…,
-Notebook and Whiteboard. On writable pages it adds a subpage. On databases it adds a row using the available
-row types. The mobile contract treats a database as a structure and has no create-database command. Hide +
-when no creation command or type is available, including on read-only spaces and leaf page types.
+**Creation** uses one + with no adjacent arrow. The page menu starts with **Empty page** and **Page from
+template** when the server supports them, followed by File (PDF), Notebook and Whiteboard as available. The
+template gallery confirms the space or parent from which it was opened. On databases, + creates a row using
+the available row types. Hide + when no creation command or type is available, including on read-only spaces
+and leaf page types.
 
 **Context menus** open on a long press or secondary click anywhere on the row title or icon. Space names
 offer Space settings, creation and supported imports. Pages, subpages, databases and favorited database rows

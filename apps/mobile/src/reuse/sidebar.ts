@@ -7,6 +7,8 @@ export {
   sidebarPageMenuActions,
   canOrganise,
   compareMobileCatalogSiblings,
+  customIconId,
+  customIconUrl,
   hasDocumentBody,
   iconSchema,
   resolvePageType,

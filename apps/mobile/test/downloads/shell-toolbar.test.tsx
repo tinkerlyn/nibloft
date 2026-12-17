@@ -78,6 +78,7 @@ vi.mock("../../src/account/preferences/AccountProvider", () => ({
   useAccountPreferences: () => ({ beforeAccountChange: {}, view: { preferences: {} } }),
   useAccountPresentation: () => ({ scheme: "light", locale: "en", t }),
 }));
+vi.mock("../../src/account/preferences/sidebarShortcutLayout", () => ({ useShortcutLayout: () => [false] }));
 vi.mock("../../src/account/preferences/sidebarBranding", () => ({ useSidebarBranding: () => [false] }));
 vi.mock("../../src/sidebar/useSidebarLogo", () => ({ useSidebarLogo: vi.fn() }));
 vi.mock("../../src/sidebar/useReminderCount", () => ({ useReminderCount: vi.fn() }));
@@ -149,7 +150,7 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
   const server = galleryStatus
     ? ({
         ...account.identity,
-        descriptor: { operations: { commands: { galleryCreate: true, galleryBlueprintVersion: 1 } }, pageTypes: { creatable: [] } },
+        descriptor: { operations: { commands: { pages: true, galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: 1 } }, pageTypes: { creatable: ["document"] } },
       } as unknown as ServerProfile)
     : undefined;
   if (offline) f.network("offline");
@@ -170,7 +171,12 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
   native.queue = f.queue;
   native.open.mockResolvedValue(f.replica);
   native.authorize.mockReturnValue(() => {});
+  const reviewGallery = vi.fn(async (_commandId: string, _pageId: string, active: () => boolean) => {
+    if (!active()) throw new Error();
+    galleryStatus = undefined;
+  });
   native.engine.mockResolvedValue({
+    reviewGallery,
     readSidebarSnapshot: async () => {
       const snapshot = await readSidebarSnapshot(f.replica);
       if (snapshot.gallery && galleryStatus) snapshot.gallery.status = galleryStatus;
@@ -203,12 +209,12 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     await act(async () => root.render(<AppShell account={current} server={server} openAccount={vi.fn()} openOffline={manage} />));
   };
   await render();
-  return { f, account, event, props, config, restore, pins, role, manage, release, render };
+  return { f, account, event, props, config, restore, pins, role, manage, release, render, reviewGallery };
 }
 
 it("opens a confirmed gallery page only in the focused pane and waits for an explicit pin", async () => {
   const created = { ...member, id: "created", title: "Meeting notes" };
-  const { f, account, event, props, config, role, pins } = await mount([space("a"), member, created, page("other", "a")], true, {
+  const { f, account, event, props, config, role, pins, reviewGallery } = await mount([space("a"), member, created, page("other", "a")], true, {
     state: "applied",
     reason: null,
     openId: created.id,
@@ -225,10 +231,11 @@ it("opens a confirmed gallery page only in the focused pane and waits for an exp
   const navigation = openBeside({ ...nav, main: openTab(nav.main, target("other")) }, target("note"));
   await act(async () => event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation })));
   const before = config().pageDownload.token;
-  await act(async () => props().onShellEvent({ nativeEvent: { row: "profile", action: "gallery" } }));
+  await act(async () => props().onShellEvent({ nativeEvent: { row: "space:a", action: "spaceNew", text: "fromTemplate" } }));
   expect(config().pageDownload.label).toContain("note");
   const open = native.button.mock.calls.find(([button]) => button.label === t("common.open"))![0];
   await act(async () => open.onPress());
+  expect(reviewGallery).toHaveBeenCalledWith("command", created.id, expect.any(Function));
   expect(config()).toMatchObject({ title: created.title, pageDownload: { label: expect.stringContaining(created.title), checked: false } });
   event("pageDownload", before);
   await act(async () => event("otherPane"));

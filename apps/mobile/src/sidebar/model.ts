@@ -4,7 +4,7 @@ import { lifecycleMenu } from "../page-actions/model";
 import type { SearchLocator } from "../search/query";
 import { canReadShares } from "../sharing/model";
 import { MOBILE_COMMAND_REORDER_IDS_MAX } from "../reuse/contracts";
-import { DEFAULT_APP_NAME, type MessageKey } from "../reuse/i18n";
+import { type MessageKey } from "../reuse/i18n";
 import { canOrganise, hasDocumentBody, resolvePageType } from "../reuse/sidebar";
 import { sidebarShortcuts, type ShortcutId } from "./shortcuts";
 import type { PageNode, PageTree } from "../sync";
@@ -32,9 +32,6 @@ export type SidebarRow = {
   parentRow?: string;
   workspaceId?: string;
   note?: string;
-  brandName?: string;
-  brandIcon?: string;
-  brandCredit?: string;
   drag?: boolean;
   drop?: boolean;
   nest?: boolean;
@@ -115,13 +112,10 @@ export type SidebarOptions = {
   open: ReadonlySet<string>;
   closed: ReadonlySet<string>;
   guest: boolean;
-  gallery?: boolean;
   readable?: { home: boolean; inbox: boolean };
   account: string;
   avatar?: string;
-  brand?: { name: string; logoUrl: string | null };
-  brandIcon?: string;
-  showBrand?: boolean;
+  icons?: ReadonlyMap<string, string | null>;
   version?: string;
   status?: string;
   timer?: boolean;
@@ -143,6 +137,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
   const menus = new Map<string, RowAction[]>();
   const favoriteIds = tree.favorites.map(({ id }) => id);
   const favorites = new Set(favoriteIds);
+  const displayIcon = (icon: string | null) => icon && (options.icons?.get(icon) ?? icon);
   const append = (row: Pick<SidebarRow, "id" | "kind" | "title"> & Partial<SidebarRow>) =>
     rows.push({
       depth: 0,
@@ -208,7 +203,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
       kind,
       depth,
       title: pageTitle(page, t),
-      icon: page.icon,
+      icon: displayIcon(page.icon),
       pageType: page.kind === "database" ? "database" : resolvePageType(page.kind, page.pageType),
       expanded: open.has(id),
       hasChildren,
@@ -271,7 +266,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     if (!guest && editable && options.creatable.length)
       actions.push({ id: "spaceNew", title: t("page.new"), reason: options.commands ? undefined : t("mobileSidebar.commandUnavailable") });
     actions.push(...(options.importActions?.spaces.get(space.id) ?? []));
-    if (!section(id, space.name, "person.2", { icon: space.icon, actions, workspaceId: space.id, drop: editable })) continue;
+    if (!section(id, space.name, "person.2", { icon: displayIcon(space.icon), actions, workspaceId: space.id, drop: editable })) continue;
     appendFiles(id, 0);
     if (roots.length) forest(roots, "space", id, editable);
     else if (!hasFiles(id)) append({ id: id + ":empty", kind: "empty", title: t("tree.empty"), parentRow: id });
@@ -282,18 +277,13 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     { id: "account", title: t("account.title") },
     { id: "offline", title: t("offline.label") },
   ];
-  if (!guest && options.gallery) actions.push({ id: "gallery", title: t("gallery.title"), group: 1 });
   if (!guest) actions.push({ id: "newSpace", title: t("workspace.new"), group: 1 });
   actions.push({ id: "logout", title: t("auth.logout"), group: 2, destructive: true });
-  const brandName = options.brand?.name ?? DEFAULT_APP_NAME;
   append({
     id: "profile",
     kind: "account",
     title: options.account,
     icon: options.avatar,
-    brandName: options.showBrand === false ? undefined : brandName,
-    brandIcon: options.showBrand === false ? undefined : options.brandIcon,
-    brandCredit: brandName !== DEFAULT_APP_NAME || options.brand?.logoUrl ? t("branding.poweredBy") : undefined,
     note: options.version ? "v" + options.version : undefined,
     actions,
   });

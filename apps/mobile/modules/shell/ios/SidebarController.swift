@@ -1,3 +1,4 @@
+import ImageIO
 import UIKit
 
 private struct SidebarOrder {
@@ -43,10 +44,8 @@ struct SidebarRow: Decodable {
   let moveLater: Bool?
   let actions: [ShellAction]
   let parentRow: String?
+  let workspaceId: String?
   let note: String?
-  let brandName: String?
-  let brandIcon: String?
-  let brandCredit: String?
   let drag: Bool?
   let drop: Bool?
   let nest: Bool?
@@ -72,7 +71,14 @@ final class SidebarIconCache {
     if let failed = failures.object(forKey: url as NSURL), failed.timeIntervalSinceNow > 0 { return nil }
     if let task = pending[url] { return await task.value }
     let task = Task {
-      (try? Data(contentsOf: url)).flatMap(UIImage.init(data:))
+      guard let data = try? Data(contentsOf: url),
+            let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil as UIImage? }
+      let options = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: 160,
+      ] as CFDictionary
+      return CGImageSourceCreateThumbnailAtIndex(source, 0, options).map { UIImage(cgImage: $0) }
     }
     pending[url] = task
     let image = await task.value
@@ -142,6 +148,10 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     icon.contentMode = .scaleAspectFit
     icon.accessibilityElementsHidden = true
     emoji.accessibilityElementsHidden = true
+    emoji.textAlignment = .center
+    emoji.adjustsFontSizeToFitWidth = true
+    emoji.minimumScaleFactor = 0.6
+    emoji.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     title.lineBreakMode = .byTruncatingTail
     title.isUserInteractionEnabled = false
     indent.isUserInteractionEnabled = false
@@ -257,8 +267,8 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
       main.heightAnchor.constraint(greaterThanOrEqualToConstant: minimum),
       main.widthAnchor.constraint(greaterThanOrEqualToConstant: minimum),
       editor.heightAnchor.constraint(greaterThanOrEqualToConstant: minimum),
-      icon.widthAnchor.constraint(equalToConstant: iconSize), icon.heightAnchor.constraint(equalToConstant: iconSize),
-      emoji.widthAnchor.constraint(equalToConstant: iconSize)
+      icon.widthAnchor.constraint(equalToConstant: iconSize + (m["iconPadding"] ?? 0)),
+      icon.heightAnchor.constraint(equalToConstant: iconSize),
     ]
     // Hidden stack views temporarily get zero size. Protect the buttons before the icon or indent.
     dimensions.forEach { $0.priority = UILayoutPriority(900) }
@@ -267,6 +277,11 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
       size.forEach { $0.priority = UILayoutPriority(999) }
       dimensions += size
     }
+    // Keep the glyph aligned with images when there is room. At large text sizes the title wins.
+    let glyphWidth = iconSize + (m["iconPadding"] ?? 0)
+    let preferredGlyphWidth = emoji.widthAnchor.constraint(equalToConstant: glyphWidth)
+    preferredGlyphWidth.priority = .defaultHigh
+    dimensions += [emoji.widthAnchor.constraint(lessThanOrEqualToConstant: glyphWidth), preferredGlyphWidth]
     let step = page ? m["indent"] ?? 0 : 0
     let first = indent.widthAnchor.constraint(greaterThanOrEqualToConstant: step)
     first.priority = UILayoutPriority(800)
@@ -298,8 +313,12 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     detail.numberOfLines = 1
     main.accessibilityIdentifier = row.id
     main.accessibilityValue = row.hasChildren ? config.labels[row.expanded ? "expanded" : "collapsed"] : nil
-    let actions = SidebarActions(row.actions, types: row.pageType == "database" ? config.rowTypes : config.createTypes,
-                                 isSection: row.kind == "section")
+    let isSection = row.kind == "section"
+    let pageMenu = row.pageType != "database"
+    let template = pageMenu && (isSection || config.galleryPlacement == true) &&
+      (row.workspaceId.map { config.gallerySpaces?.contains($0) == true } ?? false)
+    let actions = SidebarActions(row.actions, types: pageMenu ? config.createTypes : config.rowTypes,
+                                 isSection: isSection, pageMenu: pageMenu, template: template)
     more.menu = actions.more.isEmpty ? nil : makeMenu(actions.more) { callback($0, nil) }
     more.accessibilityLabel = config.labels["options"].map { "\($0), \(row.title)" }
     more.accessibilityIdentifier = row.id + ":options"
@@ -411,6 +430,7 @@ private final class SidebarCell: UICollectionViewListCell {
 
 final class SidebarController: UIViewController, UIDragInteractionDelegate, UICollectionViewDelegate, UICollectionViewDragDelegate, UICollectionViewDropDelegate {
   private lazy var collection = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
+  private let brand = SidebarBrandHeader()
   private let headerScroll = UIScrollView()
   private let header = UIStackView()
   private let notices = UIStackView()
@@ -432,8 +452,14 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
   var config: ShellConfiguration? {
     didSet {
       guard let config, isViewLoaded else { return }
-      if oldValue?.metrics["sectionGap"] != config.metrics["sectionGap"] { collection.collectionViewLayout.invalidateLayout() }
-      if oldValue?.createTypes != config.createTypes || oldValue?.rowTypes != config.rowTypes || oldValue?.scheme != config.scheme || oldValue?.labels != config.labels || oldValue?.metrics != config.metrics || oldValue?.colors != config.colors {
+      if oldValue?.metrics["sectionGap"] != config.metrics["sectionGap"] ||
+        oldValue?.metrics["sectionLeadingReduction"] != config.metrics["sectionLeadingReduction"] {
+        collection.collectionViewLayout.invalidateLayout()
+      }
+      if oldValue?.sidebarBrand != config.sidebarBrand { brand.configure(config.sidebarBrand) }
+      if oldValue?.fullWidthShortcuts != config.fullWidthShortcuts { updateHeader(changed: []) }
+      if oldValue?.createTypes != config.createTypes || oldValue?.rowTypes != config.rowTypes ||
+        oldValue?.loadSidebarIcons != config.loadSidebarIcons || oldValue?.gallerySpaces != config.gallerySpaces || oldValue?.galleryPlacement != config.galleryPlacement || oldValue?.scheme != config.scheme || oldValue?.labels != config.labels || oldValue?.metrics != config.metrics || oldValue?.colors != config.colors {
         reconfigureVisible()
         view.setNeedsLayout()
       }
@@ -460,7 +486,8 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
     }
     stack.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(stack)
-    [headerScroll, rule, collection, footer].forEach { stack.addArrangedSubview($0) }
+    brand.configure(config?.sidebarBrand)
+    [brand, headerScroll, rule, collection, footer].forEach { stack.addArrangedSubview($0) }
     // Fit the natural grid height until a short window requires separate shortcut scrolling.
     let fit = headerScroll.heightAnchor.constraint(equalTo: header.heightAnchor)
     fit.priority = UILayoutPriority(249)
@@ -502,6 +529,8 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
     list.showsSeparators = false
     return UICollectionViewCompositionalLayout { [weak self] index, environment in
       let section = NSCollectionLayoutSection.list(using: list, layoutEnvironment: environment)
+      let reduction = self?.config?.metrics["sectionLeadingReduction"] ?? 0
+      section.contentInsets.leading = max(0, section.contentInsets.leading - reduction)
       if index > 0 { section.contentInsets.top += self?.config?.metrics["sectionGap"] ?? 0 }
       return section
     }
@@ -525,7 +554,8 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
     }
     notices.isHidden = messages.isEmpty
     let tiles = shortcuts.filter { $0.kind == "destination" || $0.kind == "tool" }
-    toolbar.configure(tiles.map { SidebarShortcut(id: $0.id, kind: $0.kind, title: $0.title, symbol: $0.symbol) })
+    toolbar.configure(tiles.map { SidebarShortcut(id: $0.id, kind: $0.kind, title: $0.title, symbol: $0.symbol) },
+                      fullWidth: config?.fullWidthShortcuts == true)
     for row in tiles where row.kind == "destination" {
       if let button = toolbar.tile(row.id) { configureDestination(button, row: row) }
     }
@@ -651,6 +681,9 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
     item.configure(row, config: config, editing: editingRow == row.id, selected: isSelected(row, selection: selection),
                    keyboard: row.id == keyboardRow, badge: row.pageID.flatMap { badges[$0] }) { [weak self] action, text in
       self?.handle(action, id: row.id, text: text)
+    }
+    if config.loadSidebarIcons == true, let icon = row.icon, icon.hasPrefix("icon:") || icon.hasPrefix("custom:") {
+      handle("sidebarIcon", id: row.id, text: icon)
     }
   }
 

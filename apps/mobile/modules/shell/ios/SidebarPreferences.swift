@@ -1,11 +1,12 @@
 import CryptoKit
 import Foundation
 
-/// Scene activities disappear with their window. Keep opaque space IDs and the branding choice here,
+/// Scene activities disappear with their window. Keep opaque space IDs and sidebar appearance choices here,
 /// keyed by the same server, instance and user tuple as the account replica.
 struct SidebarPreferences {
   private static let prefix = "nibloft.collapsedSpaces."
   private static let hiddenBrand = "nibloft.sidebarBrandHidden."
+  private static let fullWidth = "nibloft.sidebarShortcutsFullWidth."
   private static let lock = NSLock()
   private let defaults: UserDefaults
 
@@ -25,6 +26,16 @@ struct SidebarPreferences {
     else { defaults.set(true, forKey: key) }
   }
 
+  func usesFullWidth(_ account: String) -> Bool {
+    defaults.bool(forKey: key(account, prefix: Self.fullWidth))
+  }
+
+  func setFullWidth(_ fullWidth: Bool, account: String) {
+    let key = key(account, prefix: Self.fullWidth)
+    if fullWidth { defaults.set(true, forKey: key) }
+    else { defaults.removeObject(forKey: key) }
+  }
+
   func collapsed(_ account: String) -> [String] {
     defaults.stringArray(forKey: key(account)) ?? []
   }
@@ -41,7 +52,7 @@ struct SidebarPreferences {
   }
 
   func retain(_ accounts: [String]) {
-    let prefixes = [Self.prefix, Self.hiddenBrand]
+    let prefixes = [Self.prefix, Self.hiddenBrand, Self.fullWidth]
     let keep = Set(accounts.flatMap { account in prefixes.map { key(account, prefix: $0) } })
     Self.lock.withLock {
       for key in defaults.dictionaryRepresentation().keys where !keep.contains(key) && prefixes.contains(where: key.hasPrefix) {

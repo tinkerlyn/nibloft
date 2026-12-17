@@ -13,7 +13,7 @@ import { rowSnapshot } from "../../automations.js";
 import { writeInitialContent } from "../../collab.js";
 import type { DbLike } from "../../db/index.js";
 import { users, workspaces } from "../../db/schema.js";
-import { insertBuiltin } from "../../gallery.js";
+import { insertBuiltin, requireGalleryParent } from "../../gallery.js";
 import { builtinTemplate } from "../../gallery-builtins.js";
 import { notFound } from "../../http.js";
 import { assertUnlocked } from "../../locks.js";
@@ -53,16 +53,18 @@ function editPageField(ctx: CommandContext, command: Extract<MobilePageCommand, 
 }
 
 export const pageHandlers: PageHandlers = {
-  "gallery.create": ({ tx, actor, revisions }, { base, payload }) => {
-    const { id, workspaceId, templateId, locale, anchorDate, blueprintVersion } = payload;
+  "gallery.create": ({ tx, actor, revisions }, { id: commandId, base, payload }) => {
+    const { id, workspaceId, parentId, templateId, locale, anchorDate, blueprintVersion } = payload;
     const { userId } = actor;
     requireEmptyBase(base);
     requireGalleryAccess(tx, userId, workspaceId);
     requireWorkspaceRole(tx, userId, workspaceId, CAN_CREATE_ROOT_PAGES);
+    if (parentId) requireGalleryParent(tx, userId, workspaceId, parentId);
     const key = BUILTIN_TEMPLATES.find((name) => `builtin:${name}` === templateId);
     if (!key || blueprintVersion !== GALLERY_BLUEPRINT_VERSION) throw definitionEdited();
     assertCopyId(tx, id);
-    insertBuiltin(tx, builtinTemplate(key, locale, anchorDate), { workspaceId, userId, newRootId: id }, writeInitialContent);
+    insertBuiltin(tx, builtinTemplate(key, locale, anchorDate), { workspaceId, userId, newRootId: id, parentId }, writeInitialContent);
+    if (parentId) enqueueEffect(tx, actor, commandId, { type: "relocate_link", pageId: id, previousParent: null, parentId, closePages: false });
     return revisions.frameSnapshot(tx, id, []);
   },
   "page.deletePermanently": (ctx, command) => {

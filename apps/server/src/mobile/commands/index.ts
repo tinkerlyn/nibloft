@@ -24,7 +24,7 @@ export const mobileArea: MobileArea = {
   describe: () => ({ operations: { commands: {
     pages: true, rows: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true,
     deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true,
-    galleryCreate: true, galleryBlueprintVersion: GALLERY_BLUEPRINT_VERSION,
+    galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: GALLERY_BLUEPRINT_VERSION,
   } } }),
   routes: async (app) => {
     const { db } = app;

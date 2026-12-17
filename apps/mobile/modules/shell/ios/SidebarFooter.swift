@@ -7,12 +7,6 @@ final class SidebarFooter: UIView {
   private let avatar = UIImageView()
   private let initials = UILabel()
   private let name = UILabel()
-  private let labels = UIStackView()
-  private let brand = UIStackView()
-  private let brandName = UILabel()
-  private let mark = UIImageView()
-  private var markTask: Task<Void, Never>?
-  private var markURL: URL?
   private var imageTask: Task<Void, Never>?
   private var imageURL: URL?
   var open: (String) -> Void = { _ in }
@@ -37,30 +31,7 @@ final class SidebarFooter: UIView {
     name.font = .preferredFont(forTextStyle: .subheadline)
     name.adjustsFontForContentSizeCategory = true
     name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    mark.contentMode = .scaleAspectFit
-    mark.tintColor = .secondaryLabel
-    // A hidden arranged subview temporarily has zero width or height.
-    let markSize = [mark.widthAnchor.constraint(equalToConstant: 14), mark.heightAnchor.constraint(equalToConstant: 14)]
-    markSize.forEach { $0.priority = UILayoutPriority(999) }
-    NSLayoutConstraint.activate(markSize)
-    mark.clipsToBounds = true
-    mark.layer.cornerRadius = 3
-    mark.layer.borderWidth = 0.5
-    mark.layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
-    brandName.textColor = .secondaryLabel
-    brandName.font = .preferredFont(forTextStyle: .caption1)
-    brandName.adjustsFontForContentSizeCategory = true
-    brandName.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    brand.addArrangedSubview(mark)
-    brand.addArrangedSubview(brandName)
-    brand.alignment = .center
-    brand.spacing = 4
-    labels.addArrangedSubview(name)
-    labels.addArrangedSubview(brand)
-    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (footer: SidebarFooter, _) in
-      footer.layoutBrand()
-    }
-    let identity = UIStackView(arrangedSubviews: [avatar, labels, chevrons])
+    let identity = UIStackView(arrangedSubviews: [avatar, name, chevrons])
     identity.isUserInteractionEnabled = false
     identity.alignment = .center
     identity.spacing = 10
@@ -95,37 +66,9 @@ final class SidebarFooter: UIView {
   }
   required init?(coder: NSCoder) { nil }
 
-  // Keep the 44 pt account target. At larger sizes give the name the full line
-  // and keep the instance name available in the menu and to VoiceOver.
-  private func layoutBrand() {
-    let category = traitCollection.preferredContentSizeCategory
-    let inline = category.isAccessibilityCategory || category > .extraLarge
-    labels.axis = inline ? .horizontal : .vertical
-    labels.alignment = inline ? .center : .fill
-    labels.spacing = inline ? 6 : 0
-    brandName.isHidden = inline
-  }
-
-  private func configureBrand(_ row: SidebarRow) {
-    brand.isHidden = row.brandName == nil
-    brandName.text = row.brandName
-    layoutBrand()
-    let url = row.brandIcon.flatMap(URL.init(string:))
-    guard url != markURL || mark.image == nil else { return }
-    markURL = url
-    markTask?.cancel()
-    mark.image = UIImage(systemName: "pencil.tip")
-    guard let url else { return }
-    markTask = Task { [weak self] in
-      guard let image = await SidebarIconCache.shared.image(at: url), !Task.isCancelled else { return }
-      self?.mark.image = image
-    }
-  }
-
   func configure(_ row: SidebarRow, trashRow: SidebarRow?) {
     name.text = row.title
-    configureBrand(row)
-    profile.accessibilityLabel = [row.title, row.actions.first?.title, row.brandName].compactMap { $0 }.joined(separator: ", ")
+    profile.accessibilityLabel = [row.title, row.actions.first?.title].compactMap { $0 }.joined(separator: ", ")
     let words = row.title.split(whereSeparator: { $0.isWhitespace })
     initials.text = [words.first?.first, words.count > 1 ? words.last?.first : nil].compactMap { $0 }.map(String.init).joined().uppercased()
     let url = row.icon.flatMap(URL.init(string:))
@@ -143,12 +86,11 @@ final class SidebarFooter: UIView {
       }
     }
     let symbols = [
-      "account": "person", "offline": "arrow.down.to.line", "gallery": "rectangle.grid.2x2",
+      "account": "person", "offline": "arrow.down.to.line",
       "newSpace": "plus", "logout": "rectangle.portrait.and.arrow.right",
     ]
     let groups = Dictionary(grouping: row.actions, by: { $0.group ?? 0 })
-    let menuTitle = [row.brandName, row.brandCredit].compactMap { $0 }.joined(separator: " · ")
-    profile.menu = UIMenu(title: menuTitle, children: groups.keys.sorted().map { key in
+    profile.menu = UIMenu(children: groups.keys.sorted().map { key in
       UIMenu(options: .displayInline, children: groups[key, default: []].map { action in
         UIAction(title: action.title, subtitle: action.id == "logout" ? row.note : nil,
                  image: symbols[action.id].flatMap { UIImage(systemName: $0) },

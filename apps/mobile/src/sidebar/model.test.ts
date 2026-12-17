@@ -258,35 +258,19 @@ describe("sidebar model", () => {
     expect(noTrash.rows[noTrash.footerStart]?.actions.map(({ id }) => id)).toContain("newSpace");
   });
 
-  it("only refreshes the account row when branding changes, even with shortcuts hidden and an offline warning", () => {
+  it("keeps the profile footer personal even with shortcuts hidden and an offline warning", () => {
     const input = {
       ...options(tree([])),
       avatar: "data:image/png;base64,avatar",
       status: "Offline",
       version: "1.2",
       hidden: ["home", "search", "tasks", "capture", "reminders", "library", "graph"],
-      brandIcon: "file:///instance-logo.png",
     };
-    const on = buildSidebar(input);
-    const profile = on.rows[on.footerStart]!;
-    expect(profile).toMatchObject({ title: "Pat", icon: input.avatar, note: "v1.2", brandName: "Nibloft", brandIcon: input.brandIcon });
-    expect(profile.brandCredit).toBeUndefined();
-    expect(on.rows.slice(0, on.bodyStart).map(({ id }) => id)).toEqual(["status"]);
-    const custom = { ...input, brand: { name: "Study", logoUrl: "/api/branding/logo?v=abcd" }, brandIcon: "data:image/png;base64,logo" };
-    const shown = buildSidebar(custom);
-    const hidden = buildSidebar({ ...custom, showBrand: false });
-    expect(shown.rows[shown.footerStart]).toMatchObject({ brandName: "Study", brandIcon: custom.brandIcon, brandCredit: "Powered by Nibloft" });
-    expect(hidden.rows[hidden.footerStart]).toEqual({ ...profile, brandName: undefined, brandIcon: undefined, brandCredit: "Powered by Nibloft" });
-    for (const [before, after] of [
-      [on, shown],
-      [shown, hidden],
-      [hidden, shown],
-      [shown, buildSidebar({ ...custom, brandIcon: "new" })],
-    ]) {
-      const update = sidebarUpdate(before, after);
-      expect(update?.rows.map(({ id }) => id)).toEqual(["profile"]);
-      expect(update?.order).toBeUndefined();
-    }
+    const model = buildSidebar(input);
+    const profile = model.rows[model.footerStart]!;
+    expect(profile).toMatchObject({ title: "Pat", icon: input.avatar, note: "v1.2" });
+    expect(profile.actions.map(({ id }) => id)).toEqual(["account", "offline", "newSpace", "logout"]);
+    expect(model.rows.slice(0, model.bodyStart).map(({ id }) => id)).toEqual(["status"]);
   });
 
   it("offers navigation on destinations and readable rows without granting move rights or making tools into tabs", () => {
@@ -296,7 +280,7 @@ describe("sidebar model", () => {
     row.page.kind = "row";
     row.page.role = "viewer";
     const input = { ...tree([db]), favorites: [row.page], shared: [node("shared", null)] };
-    const { rows } = buildSidebar({ ...options(input), sidebarCommands: true, timer: true, status: "Offline", brand: { name: "Study", logoUrl: null } });
+    const { rows } = buildSidebar({ ...options(input), sidebarCommands: true, timer: true, status: "Offline" });
     for (const id of ["page:db", "favorite:row", "page:shared", "home", "tasks", "library", "graph", "reminders", "trash", "status"]) {
       expect(
         rows

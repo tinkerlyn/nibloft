@@ -19,13 +19,16 @@ struct SidebarActions {
   let command: ShellAction?
   let creation: Creation
 
-  init(_ actions: [ShellAction], types: [String], isSection: Bool = false) {
+  init(_ actions: [ShellAction], types: [String], isSection: Bool = false, pageMenu: Bool = false, template: Bool = false) {
     func creates(_ action: ShellAction) -> Bool { action.id == "new" || action.id == "spaceNew" }
     more = isSection ? [] : actions.filter { !creates($0) }
     voice = actions.filter { $0.reason == nil && $0.id != "open" }
     command = actions.first { creates($0) && $0.reason == nil }
     if command == nil || types.isEmpty { creation = .hidden }
-    else if types == ["document"] { creation = .document }
-    else { creation = .menu(types) }
+    else if !pageMenu && types == ["document"] { creation = .document }
+    else if pageMenu {
+      let empty = types.contains("document") ? ["emptyPage"] : []
+      creation = .menu(empty + (template ? ["fromTemplate"] : []) + types.filter { $0 != "document" })
+    } else { creation = .menu(types) }
   }
 }

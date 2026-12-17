@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { useSidebarBranding } from "../account/preferences/sidebarBranding";
+import { sidebarIconPath } from "./useSidebarIcons";
 import { sidebarLogoUrl, useSidebarLogo } from "./useSidebarLogo";
 
 const state = vi.hoisted(() => ({
@@ -51,7 +52,7 @@ it("uses the bundled mark offline, fetching only the public logo path under the 
   state.request.mockResolvedValue({ status: 200, headers: { "content-type": "image/png" }, base64: "abcd" });
   useSidebarLogo(issuer, path, true);
   await Promise.resolve();
-  expect(state.request).toHaveBeenCalledWith(expect.any(String), issuer + path, {}, 8000);
+  expect(state.request).toHaveBeenCalledWith(expect.any(String), issuer + path + "&format=png", {}, 8000);
   expect(state.cache).toHaveBeenCalledWith({ url: issuer + path, uri: "data:image/png;base64,abcd" });
 });
 
@@ -63,4 +64,14 @@ it("discards a late image after a switch or account change", async () => {
   await Promise.resolve();
   expect(state.cancel).toHaveBeenCalledWith(state.request.mock.lastCall?.[0]);
   expect(state.cache).not.toHaveBeenCalled();
+});
+
+
+it("fetches only same-instance custom icon asset paths", () => {
+  const id = "e9c65e61-a15b-48ce-9f4f-622f812d9f63";
+  expect(sidebarIconPath("icon:" + id)).toBe(`/api/icons/${id}/image`);
+  expect(sidebarIconPath("custom:" + id)).toBe(`/api/icons/${id}/image`);
+  for (const value of ["👩🏽‍💻", "custom:../icons", "custom:https://example.com/image", "custom:" + id + "?x=1"]) {
+    expect(sidebarIconPath(value)).toBeUndefined();
+  }
 });

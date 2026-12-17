@@ -7,6 +7,7 @@ final class SidebarGridView: ExpoView, UIDragInteractionDelegate, UIDropInteract
   private struct Configuration: Decodable {
     let items: [SidebarShortcut]
     let hidden: Bool
+    let fullWidth: Bool
     let action: String
     let earlier: String
     let later: String
@@ -15,6 +16,9 @@ final class SidebarGridView: ExpoView, UIDragInteractionDelegate, UIDropInteract
   private let toolbar = SidebarToolbar()
   private var configuration: String?
   private var items: [SidebarShortcut] = []
+  private var dragActive = false
+  private var deferred: String?
+  private var landing: CGPoint?
   private var reported: CGFloat = 0
   private weak var destination: UIButton?
   let onGridHeight = EventDispatcher()
@@ -49,11 +53,15 @@ final class SidebarGridView: ExpoView, UIDragInteractionDelegate, UIDropInteract
   }
 
   func configure(_ json: String) {
+    if dragActive {
+      deferred = json
+      return
+    }
     guard json != configuration, let config = try? JSONDecoder().decode(Configuration.self, from: Data(json.utf8)) else { return }
     let focused = items.first { toolbar.tile($0.id)?.accessibilityElementIsFocused() == true }?.id
     configuration = json
     items = config.items
-    toolbar.configure(items, force: true)
+    toolbar.configure(items, fullWidth: config.fullWidth, force: true)
     toolbar.send = { [weak self] _, id in self?.onShortcut(["id": id, "action": config.hidden ? "show" : "hide"]) }
     for (index, item) in items.enumerated() {
       guard let tile = toolbar.tile(item.id) else { continue }
@@ -88,7 +96,7 @@ final class SidebarGridView: ExpoView, UIDragInteractionDelegate, UIDropInteract
   }
 
   private func move(_ source: String, to target: String) {
-    onShortcut(["id": source, "action": "move", "target": target])
+    onShortcut(SidebarGrid.moveEvent(source: source, target: target))
   }
 
   func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
@@ -96,6 +104,20 @@ final class SidebarGridView: ExpoView, UIDragInteractionDelegate, UIDropInteract
     let item = UIDragItem(itemProvider: NSItemProvider())
     item.localObject = button
     return [item]
+  }
+
+  func dragInteraction(_ interaction: UIDragInteraction, sessionWillBegin session: UIDragSession) {
+    dragActive = true
+    landing = nil
+  }
+
+  func dragInteraction(_ interaction: UIDragInteraction, session: UIDragSession, didEndWith operation: UIDropOperation) {
+    dragActive = false
+    landing = nil
+    if let next = deferred {
+      deferred = nil
+      configure(next)
+    }
   }
 
   func dragInteraction(_ interaction: UIDragInteraction, sessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool { true }
@@ -132,8 +154,15 @@ final class SidebarGridView: ExpoView, UIDragInteractionDelegate, UIDropInteract
 
   func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
     defer { highlight(nil) }
-    guard let id = source(session), let target = target(session, excluding: id)?.accessibilityIdentifier else { return }
+    guard let id = source(session), let button = target(session, excluding: id), let target = button.accessibilityIdentifier else { return }
+    landing = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: toolbar)
     move(id, to: target)
+  }
+
+  func dropInteraction(_ interaction: UIDropInteraction, previewForDropping item: UIDragItem,
+                       withDefault defaultPreview: UITargetedDragPreview) -> UITargetedDragPreview? {
+    guard let landing, toolbar.window != nil else { return defaultPreview }
+    return defaultPreview.retargetedPreview(with: UIDragPreviewTarget(container: toolbar, center: landing))
   }
 
   func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) { highlight(nil) }

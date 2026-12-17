@@ -1,4 +1,4 @@
-import { galleryDestination, type GallerySelection } from "../gallery/creation";
+import { galleryDestination, gallerySnapshot, type GallerySelection } from "../gallery/creation";
 import { localDay } from "../reuse/database";
 import { needsInkSnapshot } from "../ink/sync/cache";
 import { FilePageQueue } from "../file/queue";
@@ -650,7 +650,7 @@ export class SyncEngine {
   }
 
   queueGallery(selection: GallerySelection, context: CommandContext, active: () => boolean) {
-    const allowed = () => this.personalDataAvailable() && active() && this.services.transport.supportsGallery?.() === true;
+    const allowed = () => this.personalDataAvailable() && active() && this.services.transport.supportsGallery?.(!!selection.parentId) === true;
     const { session, generation } = context;
     const input = { ...selection };
     const { now, services } = this;
@@ -667,6 +667,20 @@ export class SyncEngine {
       // A stale sheet or an account switch during the SQLite steps rolls back the insert.
       if (!allowed()) throw new ConnectionError("cancelled");
       return id;
+    });
+  }
+
+  reviewGallery(id: string, pageId: string, active: () => boolean) {
+    const available = () => active() && this.personalDataAvailable();
+    return this.replica.write(function* (tx) {
+      const catalog = yield* readCatalogState(tx);
+      if (!catalog || catalog.reset || (yield* recoveryLocked(tx)) || !available()) throw new ConnectionError("cancelled");
+      const frames = yield* readFrames(tx);
+      const entries = yield* readOutbox(tx);
+      const latest = gallerySnapshot(catalog, frames, entries).status;
+      if (latest?.command.id !== id || latest.openId !== pageId || !available()) throw new ConnectionError("cancelled");
+      yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE id = ?", [id]);
+      if (!available()) throw new ConnectionError("cancelled");
     });
   }
 
@@ -696,12 +710,12 @@ export class SyncEngine {
 
   private async sendGallery(command: MobileGalleryCommand, { session, generation }: CommandContext) {
     const { transport } = this.services;
-    const denied = transport.checkGalleryAccess ? await transport.checkGalleryAccess(session) : "gallery_unavailable";
+    const denied = transport.checkGalleryAccess ? await transport.checkGalleryAccess(session, !!command.payload.parentId) : "gallery_unavailable";
     if (denied) throw new ConnectionError("forbidden", { serverCode: denied });
     const beforeSend = async () => {
       const catalog = await this.readSpaceCatalog();
       if (this.frozen || !catalog || catalog.reset || catalog.session !== session || catalog.generation !== generation) throw new ConnectionError("cancelled");
-      if (!transport.supportsGallery?.()) throw new ConnectionError("forbidden", { serverCode: "gallery_unavailable" });
+      if (!transport.supportsGallery?.(!!command.payload.parentId)) throw new ConnectionError("forbidden", { serverCode: "gallery_unavailable" });
       if (!catalog.spaces.some((space) => space.id === command.payload.workspaceId && galleryDestination(space)))
         throw new ConnectionError("forbidden", { serverCode: "no_permission" });
       if (commandTime(command.id) <= this.now() - MOBILE_COMMAND_RETENTION_MS) throw new ConnectionError("forbidden", { serverCode: "expired" });
