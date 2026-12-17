@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { eq } from "drizzle-orm";
 import { BUILTIN_TEMPLATES, LOCALES, localDay, propertyConfigSchema, viewConfigSchema, type GalleryList, type ProseMirrorNode } from "@nibloft/shared";
-import { readContent, setProsemirrorJSON, writeInitialContent } from "../src/collab.js";
+import { hasLinkLine, readContent, setProsemirrorJSON, unlinkChildPage, writeInitialContent } from "../src/collab.js";
 import { attachments, databaseProperties, databaseViews, pageCreationKeys, pages, sessions, users, workspaces } from "../src/db/schema.js";
 import { fileStore } from "../src/files.js";
 import { builtinTemplate } from "../src/gallery-builtins.js";
@@ -315,6 +315,88 @@ describe("gallery access", () => {
     await admin.put("/api/admin/settings", { pageTypes: { notebook: true } });
     const notebook = (await admin.post("/api/pages", { workspaceId: space, pageType: "notebook" })).json().page.id;
     expect((await apply(notebook)).json().error).toBe("unsupported_page_type");
+  });
+});
+
+describe("subpage destination", () => {
+  it("creates a built-in or space template below a page of the space, links it there and replays once", async () => {
+    const parent = await admin.createPage(space, "Parent");
+    await admin.createPage(space, "Existing", parent);
+    const headers = key();
+    const input = { id: "builtin:wiki", workspaceId: space, parentId: parent };
+    const created = result(await admin.post(use, input, headers));
+    expect(result(await admin.post(use, input, headers))).toBe(created);
+    expect(page(created)).toMatchObject({ parentId: parent, workspaceId: space });
+    expect(children(parent).map((p) => p.id)).toContain(created);
+    expect(children(parent).at(-1)!.id).toBe(created);
+    // One link line in the parent, none for the replay.
+    expect(JSON.stringify(readContent(app.collab, app.db, parent)).split(created).length - 1).toBe(1);
+    const source = await template();
+    const copy = result(await admin.post(use, { id: source, workspaceId: space, parentId: parent }, key()));
+    expect(page(copy)).toMatchObject({ parentId: parent, title: "Template" });
+    expect(page(copy).template).toBe(false);
+  });
+
+  it("applies the rules of any new subpage and never nests a template below itself", async () => {
+    const parent = await admin.createPage(space, "Parent");
+    const other = (await admin.post("/api/workspaces", { name: "Other" })).json().workspace.id;
+    const database = (await admin.post("/api/databases", { workspaceId: space, title: "Test" })).json().database.id;
+    const source = await template(space, parent);
+    const into = (parentId: string, workspaceId = space, id = "builtin:wiki") => admin.post(use, { id, workspaceId, parentId });
+    expect((await into(database)).statusCode).toBe(400);
+    expect((await into(parent, other)).statusCode).toBe(404);
+    expect((await into("missing")).statusCode).toBe(404);
+    expect((await into(source, space, source)).json().error).toBe("bad_template");
+    const descendant = await admin.createPage(space, "Descendant", source);
+    expect((await into(descendant, space, source)).json().error).toBe("bad_template");
+    const reader = await member();
+    expect((await admin.put(`/api/pages/${parent}/shares`, { userId: await reader.id(), role: "viewer" })).statusCode).toBe(200);
+    expect((await reader.get(`/api/pages/${parent}`)).statusCode).toBe(200);
+    expect((await reader.post(use, { id: "builtin:wiki", workspaceId: space, parentId: parent })).statusCode).toBe(404);
+    const home = (await admin.get("/api/home")).json().pageId;
+    expect((await into(home, page(home).workspaceId)).statusCode).toBe(404);
+    expect(children(parent).filter((p) => p.title !== "Template")).toEqual([]);
+    expect((await admin.delete(`/api/pages/${parent}`)).statusCode).toBe(200);
+    expect(page(descendant).deletedAt).toBeNull();
+    expect((await into(descendant)).statusCode).toBe(404);
+  });
+
+  it("allows document rows but rejects typed rows and synced-block storage as parents", async () => {
+    const host = await admin.createPage(space, "Host");
+    const storage = (await admin.post(`/api/pages/${host}/synced-blocks`, {})).json().id;
+    const database = (await admin.post("/api/databases", { workspaceId: space, title: "Test" })).json().database.id;
+    const addRow = async () => (await admin.post(`/api/databases/${database}/rows`, {})).json().row.id;
+    const into = (parentId: string) => admin.post(use, { id: "builtin:meeting", workspaceId: space, parentId });
+    expect(page(storage).kind).toBe("block");
+    expect((await into(storage)).statusCode).toBe(404);
+    expect(children(storage)).toEqual([]);
+    const userId = await admin.id();
+    for (const pageType of ["file", "notebook", "whiteboard"] as const) {
+      const row = randomUUID();
+      app.db.insert(pages).values({ id: row, workspaceId: space, parentId: database, kind: "row", pageType, createdBy: userId }).run();
+      const response = await into(row);
+      expect(response.statusCode).toBe(409);
+      expect(response.json().error).toBe("page_type_leaf");
+      expect(children(row)).toEqual([]);
+    }
+    const row = await addRow();
+    const child = result(await into(row));
+    expect(page(child).parentId).toBe(row);
+    expect(hasLinkLine(app.collab, app.db, row, child)).toBe(true);
+  });
+
+  it.each(["built-in", "space"])("repairs a %s copy whose receipt was saved before its parent link", async (source) => {
+    const parentId = await admin.createPage(space, "Parent");
+    const headers = key();
+    const input = { id: source === "built-in" ? "builtin:wiki" : await template(), workspaceId: space, parentId };
+    const created = result(await admin.post(use, input, headers));
+    await unlinkChildPage(app.collab, app.db, parentId, created);
+    expect(hasLinkLine(app.collab, app.db, parentId, created)).toBe(false);
+    const responses = await Promise.all([admin.post(use, input, headers), admin.post(use, input, headers)]);
+    expect(responses.map(result)).toEqual([created, created]);
+    expect(children(parentId).map((child) => child.id)).toEqual([created]);
+    expect(hasLinkLine(app.collab, app.db, parentId, created)).toBe(true);
+    expect(JSON.stringify(readContent(app.collab, app.db, parentId)).split(created)).toHaveLength(2);
   });
 });
 

@@ -25,7 +25,7 @@ export function LibraryPage() {
   );
 
   return (
-    <div className="mx-auto max-w-5xl px-5 py-8 sm:px-8 sm:py-12">
+    <div className="mx-auto max-w-5xl px-(--nt-gutter) py-(--nt-gutter-y)">
       <h1 className="mb-1 text-2xl font-bold">{t("library.title")}</h1>
       <p className="mb-5 text-sm text-neutral-500">{all.data ? t("library.count", { count: all.data.length }) : t("common.loading")}</p>
       <div className="mb-4 flex flex-wrap items-center gap-2">

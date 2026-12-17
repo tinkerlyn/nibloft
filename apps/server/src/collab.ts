@@ -475,6 +475,7 @@ export async function linkChildPage(collab: Collab, db: Db, parentId: string, pa
   await editContent(collab, db, parentId, (d) =>
     d.transact(() => {
       const fragment = d.getXmlFragment(CONTENT_FIELD);
+      if (fragment.toArray().some((node) => isLinkLine(node, page.id))) return;
       const last = fragment.length ? fragment.get(fragment.length - 1) : null;
       const blankLast = last instanceof Y.XmlElement && last.nodeName === "paragraph" && last.length === 0 && fragment.length > 1;
       fillY(fragment, [block], blankLast ? fragment.length - 1 : fragment.length);

@@ -10,6 +10,13 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Added
 
+- **Sidebar brand header and shortcut order (web)**: the app name and logo now sit in a header at the top of the sidebar
+  and the account button shows only you. In My account › Appearance, drag the shortcuts (or use the arrow keys on a
+  handle) to put them in your order, and tick "Full-width shortcut buttons" to show one labelled row per shortcut
+  instead of compact icons. Both choices, like the brand header toggle, are saved per account on the device.
+- **Page from template in the "+" menus**: the "+" beside a space or a page lists Empty page, then Page from template
+  (which opens the gallery with that space or page as the destination, so the template becomes a subpage), then the
+  other page types. The separate sidebar entry for the gallery is gone; the command palette still opens it.
 - **Headings, lists and alignment in the selection toolbar**: a menu turns the selected lines into text or a heading
   (table cells included), two buttons make them a bulleted or numbered list, and a new alignment menu sets them left,
   centred, right or justified (Ctrl+Shift+L, E, R, J), handy in tables. On phones, the editing bar gets a numbered list
@@ -135,6 +142,10 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Changed
 
+- **Page padding**: pages, lists, settings, the graph and the headers of the PDF reader, notebooks and whiteboards share
+  one set of comfortable gutters (`--nt-gutter*` in `index.css`) that grow with the width of the pane, with the sidebar
+  open or collapsed. Full-width pages keep a gutter, and headers no longer touch the sidebar.
+- **"New shared space" is now "New space"** in every language.
 - **The personal space is an ordinary space.** Every new member still starts with a space called "Personal space",
   but its owner can now rename it, share it with people and groups, leave it once someone else owns it, or delete it,
   on the web and on the iPad, like any other space. Existing personal spaces keep the name their owner saw, in the

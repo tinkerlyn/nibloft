@@ -248,7 +248,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
       ) : (
         <>
           <header
-            className="flex min-h-11 shrink-0 items-center gap-0.5 border-b border-neutral-200 bg-white px-1.5 text-sm sm:gap-1 sm:px-2 dark:border-neutral-800 dark:bg-neutral-900"
+            className="flex min-h-11 shrink-0 items-center gap-0.5 border-b border-neutral-200 bg-white px-(--nt-bar-gutter) text-sm sm:gap-1 dark:border-neutral-800 dark:bg-neutral-900"
             data-surface-bar
           >
             <MenuButton />

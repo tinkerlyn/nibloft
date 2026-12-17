@@ -50,17 +50,21 @@ export function usePageGallery(page: PageDetail, blank: boolean) {
 type Props = {
   account: string;
   workspaceId?: string;
+  /** A page of that space: the template is created as its subpage, and the space can't be changed. */
+  parent?: { id: string; title: string; breadcrumb: readonly { id: string }[] };
   destination?: { page: PageDetail; eligible: boolean; checking?: boolean; blank?: boolean };
+  /** What to do with a new page, instead of opening it. */
+  onCreated?: (id: string) => void;
   onClose: () => void;
 };
 
-export function TemplateGallery({ account, workspaceId, destination, onClose }: Props) {
+export function TemplateGallery({ account, workspaceId, parent, destination, onCreated, onClose }: Props) {
   const page = destination?.page;
   const pageId = page?.id;
   const [originalPageId] = useState(pageId);
-  const [attempt, setAttempt] = useState(() => pendingGallery(account, pageId));
+  const [attempt, setAttempt] = useState(() => pendingGallery(account, pageId ? { pageId } : workspaceId ? { workspaceId, parentId: parent?.id } : undefined));
   const [selected, setSelected] = useState(attempt?.body.id);
-  const [spaceId, setSpaceId] = useState(attempt && "workspaceId" in attempt.body ? attempt.body.workspaceId : (workspaceId ?? ""));
+  const [spaceId, setSpaceId] = useState(workspaceId ?? "");
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<GalleryFilter>("all");
   const [error, setError] = useState("");
@@ -91,7 +95,7 @@ export function TemplateGallery({ account, workspaceId, destination, onClose }: 
     gcTime: 0,
     retry: false,
   });
-  const all = availableTemplates(gallery.isSuccess ? gallery.data.templates : [], page);
+  const all = availableTemplates(gallery.isSuccess ? gallery.data.templates : [], page ?? parent);
   const results = all.filter((tpl) => galleryMatches(tpl, "all", query));
   const list = results.filter((tpl) => galleryMatches(tpl, filter));
   const current = all.find((tpl) => tpl.id === selected);
@@ -164,7 +168,11 @@ export function TemplateGallery({ account, workspaceId, destination, onClose }: 
     let action = attempt;
     let sent = false;
     try {
-      action ??= startGallery(account, { id: current.id, locale: gallery.data.locale, ...(page ? { pageId: page.id } : { workspaceId: space!.id }) });
+      action ??= startGallery(account, {
+        id: current.id,
+        locale: gallery.data.locale,
+        ...(page ? { pageId: page.id } : { workspaceId: space!.id, ...(parent ? { parentId: parent.id } : {}) }),
+      });
       const submission = action;
       const id = await galleryRequest(account, active, AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]), (signal) => {
         if (!ready.current) throw new ApiError(404, "not_found", t("gallery.unavailable"));
@@ -176,7 +184,10 @@ export function TemplateGallery({ account, workspaceId, destination, onClose }: 
       void refresh();
       void qc.invalidateQueries({ queryKey: keys.workspaces });
       onClose();
-      if (!page) void navigate(`/page/${id}`);
+      if (!page) {
+        if (onCreated) onCreated(id);
+        else void navigate(`/page/${id}`);
+      }
     } catch (cause) {
       if (controller.signal.aborted || !active()) return;
       const failure = galleryError(cause);
@@ -232,6 +243,10 @@ export function TemplateGallery({ account, workspaceId, destination, onClose }: 
             <span className="order-last w-full truncate text-sm text-neutral-600 sm:order-none sm:w-auto sm:max-w-64 dark:text-neutral-300" data-gallery-target>
               {t("gallery.intoPage", { title: pageTitle(page.title) })}
             </span>
+          ) : parent ? (
+            <span className="order-last w-full truncate text-sm text-neutral-600 sm:order-none sm:w-auto sm:max-w-64 dark:text-neutral-300" data-gallery-target>
+              {t("gallery.intoSubpage", { title: pageTitle(parent.title) })}
+            </span>
           ) : (
             <label className="order-last flex w-full items-center gap-2 text-sm sm:order-none sm:w-auto">
               <span className="shrink-0">{t("gallery.createIn")}</span>
@@ -241,7 +256,13 @@ export function TemplateGallery({ account, workspaceId, destination, onClose }: 
                 value={space?.id ?? ""}
                 disabled={!!attempt || busy || !writable.length}
                 onChange={(e) => {
-                  setSpaceId(e.target.value);
+                  const workspaceId = e.target.value;
+                  const saved = pendingGallery(account, { workspaceId });
+                  setSpaceId(workspaceId);
+                  if (saved) {
+                    setAttempt(saved);
+                    setSelected(saved.body.id);
+                  }
                   setError("");
                 }}
               >

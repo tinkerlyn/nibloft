@@ -40,8 +40,8 @@ export function galleryMatches(tpl: GalleryTemplate, filter: GalleryFilter, quer
     .every((word) => text.includes(word));
 }
 
-export function availableTemplates(templates: GalleryTemplate[], page?: PageDetail) {
-  return templates.filter((tpl) => !page || (page.id !== tpl.id && !page.breadcrumb.some((p) => p.id === tpl.id)));
+export function availableTemplates(templates: GalleryTemplate[], target?: { id: string; breadcrumb: readonly { id: string }[] }) {
+  return templates.filter((tpl) => !target || (target.id !== tpl.id && !target.breadcrumb.some((p) => p.id === tpl.id)));
 }
 
 // A gallery is personal even when two accounts can write in the same space. Verify the live
@@ -67,49 +67,60 @@ export async function galleryRequest<T>(account: string, active: () => boolean, 
 }
 
 export type GalleryAttempt = { key: string; body: UseGalleryTemplateInput; started: number };
+type GalleryDestination = { pageId: string } | { workspaceId: string; parentId?: string };
 const pending = new Map<string, GalleryAttempt>();
-const slot = (account: string, pageId?: string) => "nibloft-gallery:" + JSON.stringify([account, pageId]);
+const legacySlot = (account: string, pageId?: string) => "nibloft-gallery:" + JSON.stringify([account, pageId]);
+const slot = (account: string, target: GalleryDestination) =>
+  "pageId" in target ? legacySlot(account, target.pageId) : "nibloft-gallery:" + JSON.stringify([account, "create", target.workspaceId, target.parentId]);
+const slots = (account: string, target: GalleryDestination) =>
+  "pageId" in target ? [slot(account, target)] : [slot(account, target), legacySlot(account, target.parentId ? "parent:" + target.parentId : undefined)];
 
 /** Retain IDs and the listed locale, never page names or contents. Receipts expire after 30 days. */
-export function pendingGallery(account: string, pageId?: string): GalleryAttempt | undefined {
-  const name = slot(account, pageId);
+export function pendingGallery(account: string, target?: GalleryDestination): GalleryAttempt | undefined {
+  if (!target) return;
+  for (const name of slots(account, target)) {
+    const saved = readAttempt(name);
+    if (saved && slot(account, saved.body) === slot(account, target)) return saved;
+  }
+}
+
+function readAttempt(name: string): GalleryAttempt | undefined {
   try {
     const saved = pending.get(name) ?? JSON.parse(sessionStorage.getItem(name) ?? "null");
     if (!saved || typeof saved.key !== "string" || !/^[0-9a-f-]{36}$/.test(saved.key) || !(saved.started > Date.now() - 30 * 86400000)) return;
     const body = useGalleryTemplateInput.parse(saved.body);
-    if (body.locale && ("pageId" in body ? body.pageId : undefined) === pageId) return saved;
+    if (body.locale) return saved;
   } catch {
     // Invalid or unavailable browser storage.
   }
 }
 
 export function startGallery(account: string, body: UseGalleryTemplateInput): GalleryAttempt {
-  const pageId = "pageId" in body ? body.pageId : undefined;
-  const previous = pendingGallery(account, pageId);
+  const previous = pendingGallery(account, body);
   if (previous) {
-    if (previous.body.id === body.id && ("pageId" in body || ("workspaceId" in previous.body && previous.body.workspaceId === body.workspaceId)))
-      return previous;
+    if (previous.body.id === body.id) return previous;
     throw new ApiError(409, "idempotency_key_reused", t("gallery.conflict"));
   }
   const attempt = { key: crypto.randomUUID(), started: Date.now(), body };
-  saveAttempt(account, attempt);
+  const name = slot(account, body);
+  pending.set(name, attempt);
+  try {
+    sessionStorage.setItem(name, JSON.stringify(attempt));
+  } catch {
+    // The tab's in-memory copy still supports closing and reopening the dialog.
+  }
   return attempt;
 }
 
 export function forgetGallery(account: string, attempt: GalleryAttempt) {
-  const pageId = "pageId" in attempt.body ? attempt.body.pageId : undefined;
-  if (pendingGallery(account, pageId)?.key === attempt.key) saveAttempt(account, attempt, true);
-}
-
-function saveAttempt(account: string, attempt: GalleryAttempt, clear = false) {
-  const name = slot(account, "pageId" in attempt.body ? attempt.body.pageId : undefined);
-  if (clear) pending.delete(name);
-  else pending.set(name, attempt);
-  try {
-    if (clear) sessionStorage.removeItem(name);
-    else sessionStorage.setItem(name, JSON.stringify(attempt));
-  } catch {
-    // The tab's in-memory copy still supports closing and reopening the dialog.
+  for (const name of slots(account, attempt.body)) {
+    if (readAttempt(name)?.key !== attempt.key) continue;
+    pending.delete(name);
+    try {
+      sessionStorage.removeItem(name);
+    } catch {
+      // Storage may be unavailable.
+    }
   }
 }
 

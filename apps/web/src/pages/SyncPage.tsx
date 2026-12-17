@@ -98,7 +98,7 @@ export function SyncPage() {
   }
 
   return (
-    <div className="mx-auto max-w-3xl px-5 py-8 sm:px-8 sm:py-12">
+    <div className="mx-auto max-w-3xl px-(--nt-gutter) py-(--nt-gutter-y)">
       <h1 className="mb-2 text-2xl font-bold">{t("sync.title")}</h1>
       <p className="mb-6 text-sm text-neutral-500">{t("sync.intro")}</p>
 

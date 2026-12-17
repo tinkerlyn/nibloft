@@ -2,8 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { AlertTriangle, ChevronsUpDown, LogOut, RefreshCw, ShieldCheck, Trash2, User } from "lucide-react";
 import { t, type PublicUser } from "@nibloft/shared";
-import { BrandLogo, useBranding } from "../lib/branding";
-import { useSidebarBranding } from "../lib/sidebarBranding";
+import { useBranding } from "../lib/branding";
 import { signOut } from "../lib/session-actions";
 import { syncErrorText, type SyncLink } from "../pages/SyncPage";
 import { Avatar } from "./Avatar";
@@ -13,24 +12,16 @@ import { useUpdateStatus } from "./UpdateNotice";
 const item = "flex min-h-9.5 w-full items-center gap-2.5 rounded-md px-2.5 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800 touch:min-h-11";
 const link = `${item} aria-[current=page]:bg-neutral-100 aria-[current=page]:font-medium dark:aria-[current=page]:bg-neutral-800`;
 
-/** Shared with the instance branding preview, without the account menu or its actions. */
-export function SidebarAccountLabel({ user, brandName, warning }: { user: Pick<PublicUser, "name" | "avatarUrl">; brandName?: string; warning?: boolean }) {
+/** The person: avatar, name, and the menu's chevron. */
+export function SidebarAccountLabel({ user, warning }: { user: Pick<PublicUser, "name" | "avatarUrl">; warning?: boolean }) {
   return (
     <>
       <span className="relative shrink-0">
         <Avatar name={user.name} url={user.avatarUrl} size={28} />
         {warning && <span className="absolute right-0 bottom-0 size-2 rounded-full bg-amber-500 ring-2 ring-neutral-50 dark:ring-neutral-950" />}
       </span>
-      <span className="min-w-0">
-        <span className="block truncate leading-4">{user.name}</span>
-        {brandName && (
-          <span className="mt-0.5 flex items-center gap-1 text-xs leading-3.5 text-neutral-600 dark:text-neutral-400" data-sidebar-brand>
-            <BrandLogo className="size-3.5 shrink-0 rounded-[3px] dark:ring-1 dark:ring-white/15" />
-            <span className="truncate">{brandName}</span>
-          </span>
-        )}
-      </span>
-      <ChevronsUpDown size={15} className="ml-auto shrink-0 text-neutral-500" />
+      <span className="min-w-0 flex-1 truncate">{user.name}</span>
+      <ChevronsUpDown size={15} className="shrink-0 text-neutral-500" />
     </>
   );
 }
@@ -43,7 +34,6 @@ export function SidebarFooter({ user, showTrash, syncLinks }: { user: PublicUser
   const closeSidebar = useCloseSidebar();
   const navigate = useNavigate();
   const branding = useBranding();
-  const showBrand = useSidebarBranding(user.id);
   const credit = branding.customName || branding.logoUrl ? t("branding.poweredBy") : null;
   const admin = user.role === "admin";
   const update = useUpdateStatus(admin).data;
@@ -92,8 +82,8 @@ export function SidebarFooter({ user, showTrash, syncLinks }: { user: PublicUser
         type="button"
         aria-expanded={open}
         aria-controls={panelId}
-        aria-label={[user.name, t("account.title"), warning, showBrand && branding.name].filter(Boolean).join(" · ")}
-        title={[warning, user.name, showBrand && branding.name].filter(Boolean).join(" · ")}
+        aria-label={[user.name, t("account.title"), warning].filter(Boolean).join(" · ")}
+        title={[warning, user.name].filter(Boolean).join(" · ")}
         onClick={(event) => {
           // Safari doesn't focus buttons on click. Keep Escape and Tab within reach.
           event.currentTarget.focus({ preventScroll: true });
@@ -101,7 +91,7 @@ export function SidebarFooter({ user, showTrash, syncLinks }: { user: PublicUser
         }}
         className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left text-sm font-medium hover:bg-neutral-200/50 aria-expanded:bg-neutral-200/70 dark:hover:bg-neutral-800/60 dark:aria-expanded:bg-neutral-800"
       >
-        <SidebarAccountLabel user={user} brandName={showBrand ? branding.name : undefined} warning={!!warning} />
+        <SidebarAccountLabel user={user} warning={!!warning} />
       </button>
       <div
         ref={panel}
@@ -111,7 +101,6 @@ export function SidebarFooter({ user, showTrash, syncLinks }: { user: PublicUser
       >
         {credit && (
           <div className="px-2.5 py-1.5 text-xs text-neutral-600 dark:text-neutral-400" data-powered-by>
-            {showBrand && <span className="block font-medium wrap-anywhere">{branding.name}</span>}
             {credit}
           </div>
         )}

@@ -62,7 +62,7 @@ export function SettingsLayout({
     else window.scrollTo(0, 0);
   }, [current]);
   return (
-    <div ref={root} className="mx-auto max-w-6xl px-5 py-8 sm:px-8 sm:py-12">
+    <div ref={root} className="mx-auto max-w-6xl px-(--nt-gutter) py-(--nt-gutter-y)">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-bold">{title}</h1>
         {action}
@@ -127,7 +127,7 @@ function SectionNav({ base, sections, current, label }: { base: string; sections
       <nav
         ref={tabs}
         aria-label={label}
-        className="sticky top-[49px] z-10 -mx-5 mb-4 overflow-x-auto border-b border-neutral-200 bg-white/90 px-5 py-2 backdrop-blur sm:-mx-8 sm:px-8 lg:hidden dark:border-neutral-800 dark:bg-neutral-950/90"
+        className="sticky top-[49px] z-10 -mx-(--nt-gutter) mb-4 overflow-x-auto border-b border-neutral-200 bg-white/90 px-(--nt-gutter) py-2 backdrop-blur lg:hidden dark:border-neutral-800 dark:bg-neutral-950/90"
       >
         <ul className="flex w-max gap-1.5">
           {sections.map(({ id, icon: Icon, label }) => (

@@ -21,10 +21,10 @@ export function SkeletonLines({ count = 4, className = "" }: { count?: number; c
 export function PageSkeleton() {
   return (
     <div className="nt-skeleton" role="status" aria-label={t("common.loading")}>
-      <div className="flex h-10 items-center px-3 md:px-4">
+      <div className="flex h-10 items-center px-(--nt-bar-gutter)">
         <SkeletonBar className="h-4 w-40" />
       </div>
-      <div className="mx-auto max-w-3xl px-5 pt-8 sm:px-12 sm:pt-16">
+      <div className="mx-auto max-w-3xl px-(--nt-gutter) pt-(--nt-gutter-y)">
         <SkeletonBar className="mb-8 h-10 w-2/3" />
         <div className="space-y-3">
           <SkeletonBar className="h-4 w-full" />

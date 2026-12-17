@@ -48,7 +48,14 @@ function isInside(all: PageSummary[], pageId: string, ancestorId: string): boole
   return false;
 }
 
-function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & { node: TreeNode; depth: number }) {
+function PageTreeItem({
+  node,
+  depth,
+  workspaceId,
+  editable,
+  all,
+  breadcrumb = [],
+}: TreeProps & { node: TreeNode; depth: number; breadcrumb?: readonly PageSummary[] }) {
   const [open, setOpen] = useState(false);
   const [drop, setDrop] = useState<DropZone | null>(null);
   const [menu, setMenu] = useState<MenuAnchor | null>(null);
@@ -183,6 +190,8 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
             <NewPageControl
               workspaceId={workspaceId}
               parentId={page.id}
+              parentTitle={page.title}
+              parentBreadcrumb={breadcrumb}
               onCreated={(id) => {
                 setOpen(true);
                 navigate(`/page/${id}`);
@@ -196,7 +205,16 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
       {open && children.length > 0 && (
         <ul className="nt-unfold mt-0.5 space-y-0.5">
           {children.map((c) => (
-            <PageTreeItem key={c.page.id} node={c} depth={depth + 1} workspaceId={workspaceId} editable={editable} all={all} nodes={[]} />
+            <PageTreeItem
+              key={c.page.id}
+              node={c}
+              depth={depth + 1}
+              workspaceId={workspaceId}
+              editable={editable}
+              all={all}
+              nodes={[]}
+              breadcrumb={[...breadcrumb, page]}
+            />
           ))}
         </ul>
       )}

@@ -81,7 +81,7 @@ export function PagePage({ id: given }: { id?: string }) {
   if (page.isLoading) return <PageSkeleton />;
   if (page.isError || !page.data) {
     return (
-      <div className="mx-auto max-w-3xl px-5 py-8 sm:px-8 sm:py-16 text-neutral-500">
+      <div className="mx-auto max-w-3xl px-(--nt-gutter) py-(--nt-gutter-y) text-neutral-500">
         <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100">{t("page.notFound")}</h1>
         <p className="mt-2">{t("page.notFoundHelp")}</p>
       </div>
@@ -206,8 +206,10 @@ function PageView({ page }: { page: PageDetail }) {
   }
 
   const toggleLock = () => save({ locked: !page.locked });
-  // A narrow pane keeps a phone's margins, but a database keeps room on its left for the rows' handles.
-  const margins = narrow ? (page.kind === "database" ? "px-12" : "px-5") : `px-5 sm:px-12 ${page.fullWidth ? "sm:px-24" : ""}`;
+  // The table's two row controls and their gap take 2.375rem to the left of the first column.
+  const margins = page.fullWidth
+    ? page.kind === "database" ? "pl-[max(var(--nt-gutter-full),2.375rem)] pr-(--nt-gutter-full)" : "px-(--nt-gutter-full)"
+    : page.kind === "database" ? "pl-[max(var(--nt-gutter),2.375rem)] pr-(--nt-gutter)" : "px-(--nt-gutter)";
 
   const creationDialog = usePalette(page, {
     lock: toggleLock,
@@ -222,7 +224,7 @@ function PageView({ page }: { page: PageDetail }) {
   return (
     <div ref={root}>
       {creationDialog}
-      <header className="print:hidden flex items-center justify-between gap-2 px-3 py-1.5 text-sm max-md:sticky max-md:top-0 max-md:z-30 max-md:border-b max-md:border-neutral-200 max-md:bg-white/95 max-md:backdrop-blur sm:gap-4 md:px-4 md:py-2 dark:max-md:border-neutral-800 dark:max-md:bg-neutral-900/95">
+      <header className="print:hidden flex items-center justify-between gap-2 px-(--nt-bar-gutter) py-1.5 text-sm max-md:sticky max-md:top-0 max-md:z-30 max-md:border-b max-md:border-neutral-200 max-md:bg-white/95 max-md:backdrop-blur sm:gap-4 md:py-2 dark:max-md:border-neutral-800 dark:max-md:bg-neutral-900/95">
         <nav className="flex min-w-0 items-center gap-1 text-neutral-500">
           <MenuButton />
           {page.breadcrumb.map((b) => (
@@ -301,7 +303,7 @@ function PageView({ page }: { page: PageDetail }) {
         <PageCover pageId={page.id} cover={page.cover} position={page.coverPosition} credit={page.coverCredit} editable={canEdit} onChange={save} />
       )}
       <div
-        className={`mx-auto pb-24 ${page.cover ? "pt-6" : narrow ? "pt-8" : "pt-8 sm:pt-16"} ${margins} ${page.fullWidth ? "max-w-none" : page.kind === "database" ? "max-w-6xl" : "max-w-3xl"}`}
+        className={`mx-auto pb-24 ${page.cover ? "pt-6" : "pt-(--nt-gutter-y)"} ${margins} ${page.fullWidth ? "max-w-none" : page.kind === "database" ? "max-w-6xl" : "max-w-3xl"}`}
       >
         <div className="flex flex-wrap items-end gap-1">
           {!page.home && <IconPicker icon={page.icon} editable={canEdit} onChange={(icon) => save({ icon })} />}

@@ -22,9 +22,12 @@ import { api, ApiError } from "../lib/api";
 import { useSession } from "../lib/session";
 import { getTheme, setTheme, type ThemeChoice } from "../lib/theme";
 import { setSidebarBranding, useSidebarBranding } from "../lib/sidebarBranding";
+import { DEFAULT_SHORTCUTS, setSidebarFullWidth, useSidebarFullWidth } from "../lib/sidebarShortcuts";
 import { setTabsEnabled, useTabs } from "../lib/tabs";
 import { pickFiles } from "../editor/upload";
 import { Avatar } from "../components/Avatar";
+import { SidebarShortcutsSetting } from "../components/SidebarShortcutsSetting";
+import { useShortcutIds } from "../components/SidebarToolbar";
 import { Button, ErrorText, Field, LanguageSelect, Rich, Select } from "../components/ui";
 import { setLocale } from "../lib/i18n";
 import { NotionImport } from "../components/NotionImport";
@@ -716,16 +719,23 @@ const SIDEBAR_LABELS: Record<BuiltinSidebarItem, () => string> = {
   trash: () => t("trash.title"),
 };
 const GUEST_SIDEBAR: readonly BuiltinSidebarItem[] = ["search", "reminders", "favorites", "shared"];
+/** The built-in items that are shortcut buttons (the others are sections of the sidebar below them). */
+const SHORTCUTS: ReadonlySet<string> = new Set(DEFAULT_SHORTCUTS);
 
-/** Items to hide from the sidebar, kept with the account so that every device shows the same. */
+/**
+ * What the sidebar shows: the items to hide (kept with the account, so that every device shows the same), the order
+ * of the shortcut buttons and their shape (kept in this browser).
+ */
 function SidebarSection({ user }: { user: PublicUser }) {
   const setMe = useSetMe();
   const [error, setError] = useState<unknown>(null);
+  const defaults = useShortcutIds();
+  const wide = useSidebarFullWidth(user.id);
   const builtin = user.role === "guest" ? GUEST_SIDEBAR : SIDEBAR_ITEMS;
-  const items: { id: SidebarItem; label: string }[] = [
-    ...builtin.map((id) => ({ id, label: SIDEBAR_LABELS[id]() })),
-    ...pluginSidebarItems().map(([id, item]) => ({ id: `plugin:${id}` as const, label: item.label })),
-  ];
+  const shortcuts: Record<string, string> = {};
+  for (const id of builtin) if (SHORTCUTS.has(id)) shortcuts[id] = SIDEBAR_LABELS[id]();
+  for (const [id, item] of pluginSidebarItems()) shortcuts[`plugin:${id}`] = item.label;
+  const sections = builtin.filter((id) => !SHORTCUTS.has(id)).map((id) => ({ id, label: SIDEBAR_LABELS[id]() }));
   // Entries of plugins no longer installed are dropped on the next save, so the list can't fill up over time.
   const installed = usePlugins().data;
   const stillThere = (i: SidebarItem) => !installed || !i.startsWith("plugin:") || installed.some((p) => `plugin:${p.id}` === i);
@@ -743,13 +753,35 @@ function SidebarSection({ user }: { user: PublicUser }) {
   }
   return (
     <Section title={t("account.sidebar")}>
-      <p className="mb-3 text-sm text-neutral-600 dark:text-neutral-400">{t("account.sidebarHelp")}</p>
-      <div className="grid gap-2 sm:grid-cols-2" data-sidebar-items>
-        {items.map(({ id: item, label }) => (
-          <label key={item} className="flex items-center gap-2 text-sm">
+      <p className="mb-4 text-sm text-neutral-600 dark:text-neutral-400">{t("account.sidebarHelp")}</p>
+      <h3 className="mb-1 text-sm font-medium">{t("account.sidebarShortcuts")}</h3>
+      <SidebarShortcutsSetting
+        userId={user.id}
+        defaults={defaults}
+        labels={shortcuts}
+        hidden={new Set(user.sidebarHidden)}
+        onToggle={(id, show) => void toggle(id as SidebarItem, show)}
+      />
+      <label className="mt-3 flex min-h-11 items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          className="mt-0.5 size-4 shrink-0 accent-blue-600"
+          checked={wide}
+          onChange={(e) => setSidebarFullWidth(user.id, e.target.checked)}
+          data-sidebar-full-width
+        />
+        <span>
+          {t("account.sidebarFullWidth")}
+          <span className="mt-0.5 block text-xs text-neutral-500">{t("account.sidebarFullWidthHelp")}</span>
+        </span>
+      </label>
+      <h3 className="mt-5 mb-2 text-sm font-medium">{t("account.sidebarSections")}</h3>
+      <div className="grid gap-2 sm:grid-cols-2" data-sidebar-sections>
+        {sections.map(({ id: item, label }) => (
+          <label key={item} className="flex min-h-9 items-center gap-2 text-sm touch:min-h-11">
             <input
               type="checkbox"
-              className="h-4 w-4 accent-blue-600"
+              className="size-4 shrink-0 accent-blue-600"
               checked={!user.sidebarHidden.includes(item)}
               onChange={(e) => void toggle(item, e.target.checked)}
               data-sidebar-item={item}

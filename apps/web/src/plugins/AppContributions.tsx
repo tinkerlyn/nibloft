@@ -1,6 +1,5 @@
 import { Timer } from "lucide-react";
 import { memo, type ComponentType } from "react";
-import type { SidebarItem } from "@nibloft/shared";
 import { useCloseSidebar } from "../components/SidebarLayout";
 import { useRegisterActions } from "../lib/actions";
 import { PluginBoundary } from "./PluginBoundary";
@@ -27,18 +26,19 @@ const WidgetSlot = memo(function WidgetSlot({ Widget }: { Widget: ComponentType<
   );
 });
 
-export function PluginSidebarItems({ hidden }: { hidden: ReadonlySet<SidebarItem> }) {
+/** One plugin's shortcut button, unless the plugin is gone or left it out for now. */
+export function PluginSidebarShortcut({ id, wide }: { id: string; wide?: boolean }) {
   useAppPluginsVersion();
-  return pluginSidebarItems()
-    .filter(([id]) => !hidden.has(`plugin:${id}`))
-    .map(([id, item]) => (
-      <PluginBoundary key={id} resetOn={item}>
-        <PluginSidebarButton id={id} item={item} />
-      </PluginBoundary>
-    ));
+  const item = pluginSidebarItems().find(([key]) => key === id)?.[1];
+  if (!item) return null;
+  return (
+    <PluginBoundary resetOn={item}>
+      <PluginSidebarButton id={id} item={item} wide={wide} />
+    </PluginBoundary>
+  );
 }
 
-function PluginSidebarButton({ id, item }: { id: string; item: PluginSidebarItem }) {
+function PluginSidebarButton({ id, item, wide }: { id: string; item: PluginSidebarItem; wide?: boolean }) {
   const close = useCloseSidebar();
   const { Badge } = item;
   if (item.visible && !item.visible()) return null;
@@ -46,6 +46,7 @@ function PluginSidebarButton({ id, item }: { id: string; item: PluginSidebarItem
     <button
       type="button"
       data-plugin-sidebar-item={id}
+      data-shortcut={`plugin:${id}`}
       title={item.label}
       aria-label={item.label}
       onClick={() => {
@@ -60,7 +61,7 @@ function PluginSidebarButton({ id, item }: { id: string; item: PluginSidebarItem
           {item.icon}
         </span>
       )}
-      <span className="hidden touch:block">{item.label}</span>
+      <span className={wide ? "min-w-0 truncate" : "hidden touch:block"}>{item.label}</span>
       {Badge && (
         <span className="nt-sidebar-badge">
           <PluginBoundary resetOn={Badge}>

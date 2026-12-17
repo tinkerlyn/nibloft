@@ -72,10 +72,10 @@ function remapTree(tx: DbLike, tree: BuiltinTree, into?: string): BuiltinTree {
 export function insertBuiltin(
   tx: DbLike,
   tree: BuiltinTree,
-  target: { workspaceId: string; userId: string } & ({ pageId?: string; newRootId?: never } | { newRootId: string; pageId?: never }),
+  target: { workspaceId: string; userId: string; parentId?: string } & ({ pageId?: string; newRootId?: never } | { newRootId: string; pageId?: never }),
   writeContent: (tx: DbLike, id: string, content: ProseMirrorNode) => void,
 ) {
-  const { workspaceId, userId, pageId } = target;
+  const { workspaceId, userId, pageId, parentId } = target;
   // Only pageId fills an existing page. A client-supplied newRootId always goes through INSERT.
   const copy = remapTree(tx, tree, target.newRootId ?? pageId);
   for (const { content, ...page } of copy.pages) {
@@ -87,7 +87,8 @@ export function insertBuiltin(
           ...page,
           workspaceId,
           createdBy: userId,
-          position: page.id === copy.root ? nextPosition(tx, workspaceId, null) : page.position,
+          // The root goes below the chosen page, or at the end of the space's top level.
+          ...(page.id === copy.root ? { parentId: parentId ?? null, position: nextPosition(tx, workspaceId, parentId ?? null) } : {}),
         })
         .run();
     }

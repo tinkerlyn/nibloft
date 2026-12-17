@@ -76,6 +76,9 @@ const starters: GalleryTemplate[] = BUILTIN_TEMPLATES.map((key) => ({
 const custom: GalleryTemplate = { id: "custom", name: "Lab notes", category: null, source: "space", description: "", icon: null, contents: [] };
 const templates = [...starters, custom];
 const input = { id: starters[0].id, workspaceId: space.id, locale: "fr" as const };
+const other = { ...space, id: "other", name: "Other" };
+const childTarget = { ...input, parentId: page.id };
+const siblingTarget = { ...input, parentId: "sibling" };
 const render = (content: React.ReactNode, spaces: WorkspaceSummary[] = [space]) => {
   const qc = new QueryClient();
   qc.setQueryData(["workspaces"], spaces);
@@ -89,8 +92,8 @@ const render = (content: React.ReactNode, spaces: WorkspaceSummary[] = [space]) 
 afterEach(() => {
   vi.unstubAllGlobals();
   palette.role = "member";
-  for (const pageId of [undefined, page.id]) {
-    const action = pendingGallery("alice", pageId);
+  for (const target of [input, { pageId: page.id }, childTarget, siblingTarget]) {
+    const action = pendingGallery("alice", target);
     if (action) forgetGallery("alice", action);
   }
 });
@@ -114,7 +117,7 @@ describe("gallery listing and selection", () => {
 
   it("reopens the original preview with its row counts and a fixed destination for an exact retry", () => {
     startGallery("alice", input);
-    const html = render(<TemplateGallery account="alice" workspaceId="other" onClose={() => {}} />, [space, { ...space, id: "other", name: "Other" }]);
+    const html = render(<TemplateGallery account="alice" workspaceId={space.id} onClose={() => {}} />, [space, other]);
     expect(html).toContain('data-gallery-details="builtin:project"');
     expect(html).toContain("3 rows");
     expect(html).toContain(t("gallery.retry"));
@@ -122,13 +125,59 @@ describe("gallery listing and selection", () => {
     expect(html).toMatch(/<select[^>]+disabled/);
   });
 
+  it("keeps a pending root copy in its original space when opening the gallery in another space", () => {
+    const first = startGallery("alice", input);
+    const html = render(<TemplateGallery account="alice" workspaceId={other.id} onClose={() => {}} />, [space, other]);
+    expect(html).toMatch(/<option value="other" selected/);
+    expect(html).not.toMatch(/<select[^>]+disabled/);
+    expect(html).not.toContain("data-gallery-details");
+    const second = startGallery("alice", { ...input, workspaceId: other.id });
+    expect(second.key).not.toBe(first.key);
+    forgetGallery("alice", second);
+    expect(pendingGallery("alice", input)).toEqual(first);
+  });
+
+  it("restores a pending subpage only under the matching parent and space", () => {
+    const attempt = startGallery("alice", childTarget);
+    const open = (id: string, workspaceId: string) =>
+      render(<TemplateGallery account="alice" workspaceId={workspaceId} parent={{ id, title: "Parent", breadcrumb: [] }} onClose={() => {}} />, [space, other]);
+    expect(open(page.id, space.id)).toContain(t("gallery.retry"));
+    expect(open("sibling", space.id)).not.toContain("data-gallery-details");
+    expect(open(page.id, other.id)).not.toContain("data-gallery-details");
+    expect(startGallery("alice", siblingTarget).key).not.toBe(attempt.key);
+  });
+
+  it("can finish an older top-level receipt from its original space only", () => {
+    const name = "nibloft-gallery:" + JSON.stringify(["alice", null]);
+    const saved = { key: crypto.randomUUID(), body: input, started: Date.now() };
+    const storage = new Map([[name, JSON.stringify(saved)]]);
+    vi.stubGlobal("sessionStorage", { getItem: (key: string) => storage.get(key), removeItem: (key: string) => storage.delete(key) });
+    expect(pendingGallery("alice", { workspaceId: other.id })).toBeUndefined();
+    expect(pendingGallery("alice", input)).toEqual(saved);
+    forgetGallery("alice", saved);
+    expect(storage.has(name)).toBe(false);
+  });
+
+  it("omits a template above a subpage destination while keeping the built-in cards", () => {
+    const html = render(
+      <TemplateGallery
+        account="alice"
+        workspaceId={space.id}
+        parent={{ id: page.id, title: page.title, breadcrumb: [{ id: custom.id }] }}
+        onClose={() => {}}
+      />,
+    );
+    expect(html.match(/data-gallery-card=/g)).toHaveLength(starters.length);
+    expect(html).not.toContain("Lab notes");
+  });
+
   it("never substitutes a remaining writable space for a lost one or enables a read-only destination", () => {
     startGallery("alice", input);
-    const lost = render(<TemplateGallery account="alice" onClose={() => {}} />, [{ ...space, id: "other", name: "Other" }]);
+    const lost = render(<TemplateGallery account="alice" workspaceId={space.id} onClose={() => {}} />, [other]);
     expect(lost).toContain(t("gallery.stale"));
     expect(lost).toMatch(/<button[^>]+ disabled=[^>]+data-gallery-use/);
     expect(lost).not.toMatch(/<option value="other" selected/);
-    const readOnly = render(<TemplateGallery account="alice" onClose={() => {}} />, [{ ...space, role: "viewer" }]);
+    const readOnly = render(<TemplateGallery account="alice" workspaceId={space.id} onClose={() => {}} />, [{ ...space, role: "viewer" }]);
     expect(readOnly).not.toContain('value="team"');
     expect(readOnly).toMatch(/<button[^>]+ disabled=[^>]+data-gallery-use/);
   });
@@ -279,8 +328,8 @@ describe("copy receipts and account changes", () => {
     expect(first.key).toMatch(/^[a-f0-9-]{36}$/);
     expect(startGallery("alice", input)).toEqual(first);
     await expect(applyGallery(first, signal)).rejects.toMatchObject({ status: 0 });
-    expect(pendingGallery("bob")).toBeUndefined();
-    expect(pendingGallery("alice", page.id)).toBeUndefined();
+    expect(pendingGallery("bob", input)).toBeUndefined();
+    expect(pendingGallery("alice", { pageId: page.id })).toBeUndefined();
     const retry = startGallery("alice", { ...input, locale: "it" });
     expect(retry).toEqual(first);
     await expect(applyGallery(retry, signal)).resolves.toBe("new");
@@ -304,8 +353,8 @@ describe("copy receipts and account changes", () => {
     vi.stubGlobal("fetch", fetch);
     const action = startGallery("alice", body);
     await expect(applyGallery(action, signal)).rejects.toMatchObject({ code: "document_loading" });
-    expect(pendingGallery("alice")).toBeUndefined();
-    const retry = pendingGallery("alice", page.id)!;
+    expect(pendingGallery("alice", input)).toBeUndefined();
+    const retry = pendingGallery("alice", { pageId: page.id })!;
     await expect(applyGallery(retry, signal)).rejects.toThrow(t("gallery.uncertain"));
     await expect(applyGallery(retry, signal)).resolves.toBe(page.id);
     for (const [, options] of fetch.mock.calls) {

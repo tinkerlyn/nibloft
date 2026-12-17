@@ -18,21 +18,49 @@ body {
   @apply bg-white text-neutral-900 antialiased dark:bg-neutral-900 dark:text-neutral-100;
 }
 
-/* Each group can disappear through Appearance settings or plugin visibility. */
+/* ---------- The page frame ----------
+   One place for the space around a page's content, so that nothing touches the sidebar or the window's edge:
+   - --nt-gutter: the side margins of a page (documents, databases, lists, settings…);
+   - --nt-gutter-full: those of a full-width page, which keeps a visible gutter;
+   - --nt-gutter-y: the room above and below a page;
+   - --nt-bar-gutter: the sides of a page's top bar and of its tools (edge-to-edge canvases and readers keep theirs).
+   They follow the width of the pane the page is in (a container query on the pane, see data-pane-scroller), not
+   the window's: a split view's panes, or a window just wide enough for the sidebar, get the compact values. */
+:root {
+  --nt-gutter: 1.5rem;
+  --nt-gutter-full: 1.5rem;
+  --nt-gutter-y: 2rem;
+  --nt-bar-gutter: 0.75rem;
+}
+[data-pane-scroller] {
+  container: pane / inline-size;
+}
+@container pane (min-width: 40rem) {
+  [data-pane-scroller] > * {
+    --nt-gutter: 3rem;
+    --nt-gutter-full: 4rem;
+    --nt-gutter-y: 3rem;
+    --nt-bar-gutter: 1rem;
+  }
+}
+@container pane (min-width: 64rem) {
+  [data-pane-scroller] > * {
+    --nt-gutter-full: 6rem;
+  }
+}
+
+/* The shortcut buttons: compact icon buttons in a grid, or (data-rows) one full-width row, with the name, for each.
+   The toolbar disappears when Appearance settings or plugin visibility leave it empty. */
 .nt-sidebar-toolbar {
-  @apply flex gap-3 border-b border-neutral-200 px-2 pt-2.5 pb-[9px] text-neutral-600 dark:border-neutral-800 dark:text-neutral-400;
+  @apply border-b border-neutral-200 px-2 pt-2.5 pb-[9px] text-neutral-600 dark:border-neutral-800 dark:text-neutral-400;
 }
 .nt-sidebar-toolbar:not(:has(.nt-sidebar-group > *)),
 .nt-sidebar-group:empty {
   display: none;
 }
 .nt-sidebar-group {
-  @apply relative grid min-w-0 flex-1 gap-0.5;
-  grid-template-columns: repeat(auto-fit, minmax(1.625rem, 1fr));
-}
-:where(.nt-sidebar-group:not(:empty) + .nt-sidebar-group:not(:empty))::before {
-  content: "";
-  @apply absolute top-1/4 bottom-1/4 -left-1.5 border-l border-neutral-300 dark:border-neutral-700;
+  @apply relative grid min-w-0 gap-0.5;
+  grid-template-columns: repeat(auto-fill, minmax(2.25rem, 1fr));
 }
 .nt-sidebar-group > :is(a, button) {
   @apply relative flex min-h-9 min-w-0 flex-col items-center justify-center gap-1 rounded-lg text-center text-xs hover:bg-neutral-200/50 focus-visible:outline-2 focus-visible:-outline-offset-2 dark:hover:bg-neutral-800/60;
@@ -41,36 +69,38 @@ body {
   @apply bg-neutral-200/70 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100;
 }
 /* Full plugin badges (including the running clock) appear on hover or focus, with a dot at rest. */
-.nt-sidebar-badge:not(:empty) {
+.nt-sidebar-group:not([data-rows]) .nt-sidebar-badge:not(:empty) {
   @apply absolute top-0 right-0 size-2 overflow-hidden rounded-full bg-blue-500 text-white;
 }
-.nt-sidebar-group > button:not(:hover, :focus-visible) .nt-sidebar-badge > * {
+.nt-sidebar-group:not([data-rows]) > button:not(:hover, :focus-visible) .nt-sidebar-badge > * {
   visibility: hidden;
 }
-.nt-sidebar-group > button:is(:hover, :focus-visible) .nt-sidebar-badge:not(:empty) {
+.nt-sidebar-group:not([data-rows]) > button:is(:hover, :focus-visible) .nt-sidebar-badge:not(:empty) {
   @apply z-10 h-auto w-max max-w-32 rounded-md bg-neutral-800 px-1.5 py-0.5 text-[11px] dark:bg-neutral-700;
   top: auto;
   bottom: -0.5rem;
 }
-/* Extra destinations and plugins get a full row per group. */
-.nt-sidebar-toolbar:has(.nt-sidebar-group > :nth-child(4)) {
-  @apply flex-col gap-1;
-}
-.nt-sidebar-toolbar:has(.nt-sidebar-group > :nth-child(4)) .nt-sidebar-group::before {
-  display: none;
-}
 @media (hover: none) and (pointer: coarse) {
-  .nt-sidebar-toolbar {
-    @apply flex-col gap-1;
-  }
   .nt-sidebar-group {
     grid-template-columns: repeat(auto-fit, minmax(min(calc((100% - 0.25rem) / 3), 4.5rem), 1fr));
   }
-  .nt-sidebar-group::before {
-    display: none;
-  }
   .nt-sidebar-group > :is(a, button) {
     @apply min-h-12 py-1 text-[11px] leading-tight wrap-anywhere;
+  }
+}
+/* One row per shortcut, like an ordinary list of links (after the rules above, which they replace). */
+.nt-sidebar-group[data-rows] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.nt-sidebar-group[data-rows] > :is(a, button) {
+  @apply min-h-9 flex-row justify-start gap-2.5 px-2.5 text-left text-sm leading-normal;
+}
+.nt-sidebar-group[data-rows] .nt-sidebar-badge:not(:empty) {
+  @apply ml-auto shrink-0 text-xs text-neutral-600 dark:text-neutral-400;
+}
+@media (hover: none) and (pointer: coarse) {
+  .nt-sidebar-group[data-rows] > :is(a, button) {
+    @apply min-h-11 text-sm;
   }
 }
 

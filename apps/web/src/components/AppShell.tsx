@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, NavLink, Outlet, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Plus, Settings, Share2, Users, Download, Search, Star, X, FileUp, LayoutTemplate } from "lucide-react";
+import { Plus, Settings, Share2, Users, Download, Search, Star, X, FileUp } from "lucide-react";
 import { createPortal } from "react-dom";
 import { FileImportDialog } from "./FileImport";
 import { Toasts } from "./Toasts";
@@ -17,6 +17,8 @@ import { buildTree, pageTitle } from "../lib/tree";
 import { DRAG_TYPE, FAVORITE_TYPE, PageTree } from "./PageTree";
 import { TabBar, useTabsSync } from "./TabBar";
 import { PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
+import { SidebarBrand } from "./SidebarBrand";
+import { useSidebarBranding } from "../lib/sidebarBranding";
 import { SidebarFooter } from "./SidebarFooter";
 import { Button, CancelButton, ErrorText, Field, Modal } from "./ui";
 import { usePlugins } from "../plugins/registry";
@@ -46,6 +48,8 @@ export function AppShell() {
   // Items the person hid from their sidebar (My account › Appearance); their shortcuts and pages still work.
   const hidden = new Set(user?.sidebarHidden ?? []);
   const shown = (item: SidebarItem) => !hidden.has(item);
+  // The logo and name above the shortcuts: a per-browser choice (My account › Appearance).
+  const showBrand = useSidebarBranding(user?.id ?? "");
   const workspaces = useWorkspaces();
   const qc = useQueryClient();
   // Loaded ahead: page editors wait for the plugins' blocks before opening.
@@ -96,23 +100,13 @@ export function AppShell() {
   const shortcuts = (
     <>
       <SyncStatus className="mx-3 mt-2 w-fit" />
-      <SidebarToolbar guest={guest} hidden={hidden} due={due} search={() => setSearching(true)} capture={() => setCapturing(true)} />
+      <SidebarToolbar userId={user?.id ?? ""} guest={guest} hidden={hidden} due={due} search={() => setSearching(true)} capture={() => setCapturing(true)} />
     </>
   );
 
   const sidebar = (
     <>
       <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto px-2 py-3">
-        {canBrowse(user?.role) && (
-          <button
-            type="button"
-            onClick={openGallery}
-            data-open-gallery
-            className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium text-neutral-700 hover:bg-neutral-200/50 dark:text-neutral-300 dark:hover:bg-neutral-800/60"
-          >
-            <LayoutTemplate size={16} /> {t("gallery.title")}
-          </button>
-        )}
         {shown("favorites") && <FavoritesSection />}
         <SpaceList spaces={workspaces.data ?? []} />
         {shown("shared") && <SharedSection />}
@@ -131,7 +125,7 @@ export function AppShell() {
 
   return (
     <>
-      <SidebarLayout shortcuts={shortcuts} sidebar={sidebar} top={<TabBar />}>
+      <SidebarLayout brand={user && showBrand ? <SidebarBrand /> : null} shortcuts={shortcuts} sidebar={sidebar} top={<TabBar />}>
         <SplitView>
           {!onPage && (
             <MobileBar>

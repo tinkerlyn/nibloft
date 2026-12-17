@@ -175,14 +175,14 @@ The switch works offline, independently of shortcuts. Each browser stores it per
 iPad stores it with the account’s collapsed spaces in UserDefaults. This allows different choices per device, so
 the setting does not sync. The iPad uses the bundled nib until the instance logo is available.
 
-The profile button shows an avatar or initials and opens My account, Offline, New shared space (members only)
+The profile button shows an avatar or initials and opens My account, Offline, New space (members only)
 and Sign out. Legacy `newSpace` flags never hide the menu action. The adjacent Trash shortcut respects
 server support, guest access and the person's sidebar preferences.
 
 **Deviation** from mockup A. The sidebar lists all spaces as sections. Database rows appear inside the database.
 
 **Deviation** from the web. Offline covers downloads, storage and Wi-Fi preferences in place of desktop Sync.
-New shared space lives in the menu to keep the tree clear on smaller iPad windows. The iPad app omits
+New space lives in the menu to keep the tree clear on smaller iPad windows. The iPad app omits
 instance administration.
 
 ### Row anatomy

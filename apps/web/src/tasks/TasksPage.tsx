@@ -137,7 +137,7 @@ export function TasksPage() {
   }, [tasks, groupBy, today]);
 
   return (
-    <div className="mx-auto max-w-3xl px-5 py-8 sm:px-8 sm:py-12" data-tasks-page>
+    <div className="mx-auto max-w-3xl px-(--nt-gutter) py-(--nt-gutter-y)" data-tasks-page>
       <h1 className="mb-1 text-2xl font-bold">{t("tasks.title")}</h1>
       <p className="mb-5 text-sm text-neutral-500">{query.data ? t("tasks.count", { count: tasks.length }) : t("common.loading")}</p>
       <div className="mb-6 flex flex-wrap items-center gap-2">

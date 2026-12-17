@@ -41,39 +41,62 @@ async function footer(id: string) {
   );
 }
 
-it("keeps the mark inside the account button, persists per account across reloads and preserves actions and warnings", async () => {
-  const on = await footer("a");
-  expect(on).toMatch(/<button [^>]*aria-label="Amara Osei · My account · Check sync · Nibloft"[^>]*>.*data-sidebar-brand.*src="\/favicon.svg".*<\/button>/);
-  expect(on).not.toContain('href="/"');
+/** What the app shell puts at the top of the sidebar: the header, unless this account hid it in this browser. */
+async function header(id: string) {
+  const { SidebarBrand } = await import("../src/components/SidebarBrand");
+  const { useSidebarBranding } = await import("../src/lib/sidebarBranding");
+  function Slot() {
+    return useSidebarBranding(id) ? <SidebarBrand /> : null;
+  }
+  return renderToStaticMarkup(
+    <MemoryRouter>
+      <Slot />
+    </MemoryRouter>,
+  );
+}
+
+it("puts the logo and the name side by side in a header above the shortcuts, and only the person in the account button", async () => {
+  const head = await header("a");
+  expect(head).toMatch(/<a [^>]*href="\/"[^>]*>.*data-sidebar-brand.*<img [^>]*src="\/favicon.svg"[^>]*size-8.*>Nibloft<\/span>/);
+  expect(head).toContain("data-sidebar-brand-header");
+  const account = await footer("a");
+  expect(account).toMatch(/<button [^>]*aria-label="Amara Osei · My account · Check sync"[^>]*>.*src="\/avatar".*Amara Osei.*<\/button>/);
+  expect(account).not.toMatch(/data-sidebar-brand|favicon|Nibloft/);
+  expect(account).not.toContain('href="/"');
+});
+
+it("hides the header per account in this browser, persisted across reloads, and keeps the account menu's actions and warnings", async () => {
   const { setSidebarBranding } = await import("../src/lib/sidebarBranding");
   setSidebarBranding("a", false);
-  expect(await footer("a")).not.toContain("data-sidebar-brand");
-  expect(await footer("b")).toContain("data-sidebar-brand");
+  expect(await header("a")).toBe("");
+  expect(saved.get("nibloft-sidebar-branding:a")).toBe("0");
+  expect(await header("b")).toContain("data-sidebar-brand");
   vi.resetModules();
+  expect(await header("a")).toBe("");
   const off = await footer("a");
-  expect(off).not.toContain("Nibloft");
   for (const fragment of ['src="/avatar"', "Amara Osei", "Check sync", 'href="/account"', 'href="/sync"', 'href="/trash"', t("auth.logout")]) {
     expect(off).toContain(fragment);
   }
   (await import("../src/lib/sidebarBranding")).setSidebarBranding("a", true);
-  expect(await footer("a")).toContain("data-sidebar-brand");
+  expect(await header("a")).toContain("data-sidebar-brand");
   expect(saved.size).toBe(0);
 });
 
-it("uses the instance name and logo, retaining attribution even with browser storage blocked and branding hidden", async () => {
+it("uses the instance name and logo, retaining attribution even with browser storage blocked and the header hidden", async () => {
   vi.stubGlobal("localStorage", undefined);
   const original = { ...instance };
   try {
     Object.assign(instance, { customName: true, name: "Study & Co", logoUrl: "/api/branding/logo?v=abcd" });
-    const on = await footer("a");
+    const on = await header("a");
     expect(on).toContain("Study &amp; Co");
     expect(on).toContain('src="/api/branding/logo?v=abcd"');
-    expect(on).toContain(t("branding.poweredBy"));
+    expect(await footer("a")).toContain(t("branding.poweredBy"));
     (await import("../src/lib/sidebarBranding")).setSidebarBranding("a", false);
+    expect(await header("a")).toBe("");
     const off = await footer("a");
     expect(off).not.toMatch(/Study|data-sidebar-brand|branding\/logo/);
     expect(off).toContain(t("branding.poweredBy"));
-    expect(await footer("b")).toContain("Study &amp; Co");
+    expect(await header("b")).toContain("Study &amp; Co");
   } finally {
     Object.assign(instance, original);
   }
@@ -84,7 +107,7 @@ it.each([
   { appName: "Study & Co", logoUrl: null },
   { appName: "", logoUrl: "/api/branding/logo?v=abcd" },
   { appName: "Study & Co", logoUrl: "/api/branding/logo?v=abcd" },
-])("previews the compact account row and sign-in card for $appName and $logoUrl", async ({ appName, logoUrl }) => {
+])("previews the header above the account row and the sign-in card for $appName and $logoUrl", async ({ appName, logoUrl }) => {
   const original = { ...instance };
   try {
     Object.assign(instance, { customName: !!appName, name: appName || "Nibloft", logoUrl });
@@ -92,7 +115,7 @@ it.each([
     const { BrandingAdmin } = await import("../src/pages/BrandingAdmin");
     const preview = renderToStaticMarkup(<BrandingAdmin />).split("data-branding-preview")[1]!;
     const [row, card] = preview.split("data-branding-sign-in");
-    expect(row).toMatch(/src="\/avatar".*Amara Osei.*data-sidebar-brand/);
+    expect(row).toMatch(/data-sidebar-brand.*src="\/avatar".*Amara Osei/);
     expect(row).not.toContain(t("branding.poweredBy"));
     for (const section of [row, card]) {
       expect(section).toContain(`src="${logoUrl ?? "/favicon.svg"}"`);

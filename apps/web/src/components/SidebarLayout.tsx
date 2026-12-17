@@ -53,11 +53,14 @@ function readCollapsed() {
  */
 export function SidebarLayout({
   sidebar,
+  brand,
   shortcuts,
   top,
   children,
 }: {
   sidebar: ReactNode;
+  /** The very top of the sidebar: the instance's logo and name (null when hidden), above the shortcuts. */
+  brand?: ReactNode;
   shortcuts?: ReactNode;
   /** Over the content, outside its scrolling (the tab bar). */
   top?: ReactNode;
@@ -217,9 +220,10 @@ export function SidebarLayout({
           onTransitionEnd={(e) => collapsed && e.target === e.currentTarget && e.propertyName === "transform" && setFloating(true)}
           className={`print:hidden group/sidebar fixed top-0 left-0 z-50 flex h-dvh w-72 max-w-[85vw] shrink-0 flex-col border-r pb-[env(safe-area-inset-bottom)] md:h-auto md:pb-0 border-neutral-200 bg-neutral-50 transition-transform duration-(--nt-dur-slow) ease-(--nt-ease-in-out) md:w-(--sidebar-w) dark:border-neutral-800 dark:bg-neutral-950 ${open ? "translate-x-0 shadow-2xl" : "-translate-x-full"} ${desktop}`}
         >
-          <div className={shortcuts ? "relative min-h-8 shrink-0" : "relative"}>
+          <div className={brand ? "relative mt-[env(safe-area-inset-top)] min-h-8 shrink-0" : shortcuts ? "relative min-h-8 shrink-0" : "relative"}>
+            {brand}
             {shortcuts && <div className="max-h-[45dvh] overflow-y-auto">{shortcuts}</div>}
-            {/* Outside the scrolling area and above the resize handle, centered on the toolbar rule. */}
+            {/* Outside the scrolling area and above the resize handle: level with the brand row when there is one, else centered on the toolbar rule. */}
             <button
               type="button"
               onClick={mobile ? () => setOpen(false) : toggle}
@@ -227,7 +231,7 @@ export function SidebarLayout({
               aria-label={toggleLabel}
               data-sidebar-toggle
               hidden={sidebarHidden}
-              className={`absolute -right-4 z-30 grid size-8 place-items-center rounded-full opacity-0 transition-opacity group-hover/sidebar:opacity-100 focus-visible:opacity-100 touch:opacity-100 ${shortcuts ? "bottom-0 translate-y-1/2" : "top-2"}`}
+              className={`absolute -right-4 z-30 grid size-8 place-items-center rounded-full opacity-0 transition-opacity group-hover/sidebar:opacity-100 focus-visible:opacity-100 touch:opacity-100 ${brand ? "top-3" : shortcuts ? "bottom-0 translate-y-1/2" : "top-2"}`}
             >
               <span className="grid size-6 place-items-center rounded-full border border-neutral-300 bg-white text-neutral-600 shadow-sm hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300 dark:hover:bg-neutral-800">
                 {dock ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}

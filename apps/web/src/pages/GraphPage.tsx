@@ -45,7 +45,7 @@ export function GraphPage() {
 
   return (
     <div className="flex h-[calc(100dvh-3.25rem)] flex-col md:h-dvh">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 pt-6 pb-3 sm:px-8">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-(--nt-gutter) pt-6 pb-3">
         <h1 className="mr-auto text-2xl font-bold">{t("graph.title")}</h1>
         <label className="flex items-center gap-1.5 text-sm text-neutral-600 dark:text-neutral-300">
           <input type="checkbox" className="h-4 w-4 accent-blue-600" checked={children} onChange={(e) => setChildren(e.target.checked)} />
@@ -56,9 +56,9 @@ export function GraphPage() {
           {t("graph.orphans")}
         </label>
       </div>
-      <p className="px-5 pb-2 text-xs text-neutral-500 sm:px-8">{t("graph.help")}</p>
+      <p className="px-(--nt-gutter) pb-2 text-xs text-neutral-500">{t("graph.help")}</p>
       <div className="relative min-h-0 flex-1">
-        {data ? <GraphCanvas nodes={data.nodes} links={data.links} /> : <p className="px-8 text-sm text-neutral-500">{t("common.loading")}</p>}
+        {data ? <GraphCanvas nodes={data.nodes} links={data.links} /> : <p className="px-(--nt-gutter) text-sm text-neutral-500">{t("common.loading")}</p>}
       </div>
     </div>
   );

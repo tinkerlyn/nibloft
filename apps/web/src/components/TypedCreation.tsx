@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronDown, FileUp, Plus } from "lucide-react";
+import { Check, ChevronDown, FileUp, LayoutTemplate, Plus } from "lucide-react";
 import { atLeast, matchTitle, OPTIONAL_PAGE_TYPES, t, type DatabaseData, type KnownPageType, type NewRowValues } from "@nibloft/shared";
 import { api, ApiError, createFilePage, createPage, isOfflineError, useOnline } from "../lib/api";
 import { createSurface } from "../lib/create-surface";
 import { canUseOfflineOwner } from "../lib/offline";
 import { useSession } from "../lib/session";
 import { useCapabilities } from "../lib/capabilities";
-import { keys, useRefreshPages } from "../lib/queries";
+import { canBrowse, writableSpace } from "../lib/gallery";
+import { keys, useRefreshPages, useWorkspaces } from "../lib/queries";
 import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
 import { ActionMenu, actionItem } from "./ActionMenu";
+import { TemplateGallery } from "./TemplateGallery";
 import { Button, Field, Modal } from "./ui";
 
 type Destination = { workspaceId: string; parentId?: string } | { databaseId: string; prefill: NewRowValues };
@@ -126,11 +128,33 @@ export function CreationSplit({
   );
 }
 
-/** One plus for spaces and pages. Skip the menu when a document is the only choice. */
-export function NewPageControl({ workspaceId, parentId, onCreated }: { workspaceId: string; parentId?: string; onCreated: (id: string) => void }) {
+/**
+ * One plus for spaces and pages. Its menu starts with an empty page and, where templates can be used, a page made
+ * from one (the gallery opens with this space and parent as the destination), then the optional page types. Skip
+ * the menu when an empty page is the only choice.
+ */
+export function NewPageControl({
+  workspaceId,
+  parentId,
+  parentTitle = "",
+  parentBreadcrumb = [],
+  onCreated,
+}: {
+  workspaceId: string;
+  parentId?: string;
+  parentTitle?: string;
+  parentBreadcrumb?: readonly { id: string }[];
+  onCreated: (id: string) => void;
+}) {
+  const { user } = useSession();
   const { types, choose, dialog } = useTypedCreation();
+  const workspaces = useWorkspaces();
+  const [gallery, setGallery] = useState(false);
   const label = parentId ? t("tree.addSubpage") : t("page.new");
   const refresh = useRefreshPages();
+  // Templates are copied into shared spaces by members and administrators who can write there.
+  const space = workspaces.data?.find((w) => w.id === workspaceId);
+  const templates = !!user && canBrowse(user.role) && !!space && writableSpace(space);
   async function addDocument() {
     const { page } = await createPage({ workspaceId, parentId: parentId ?? null, title: "" });
     await refresh();
@@ -142,9 +166,41 @@ export function NewPageControl({ workspaceId, parentId, onCreated }: { workspace
   }
   return (
     <>
-      {types.length ? (
-        <ActionMenu icon={<Plus size={17} />} label={label} className="nt-tree-action" width={205} align="end">
-          {(close) => creationItems(["document", ...types], close, create)}
+      {types.length || templates ? (
+        <ActionMenu icon={<Plus size={17} />} label={label} className="nt-tree-action" width={225} align="end">
+          {(close) => (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                className={actionItem}
+                data-new-page-empty
+                onClick={() => {
+                  close();
+                  create("document");
+                }}
+              >
+                <PageTypeIcon type="document" className="size-4" />
+                {t("typedCreate.emptyPage")}
+              </button>
+              {templates && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={actionItem}
+                  data-new-page-template
+                  onClick={() => {
+                    close();
+                    setGallery(true);
+                  }}
+                >
+                  <LayoutTemplate size={16} />
+                  {t("typedCreate.fromTemplate")}
+                </button>
+              )}
+              {creationItems(types, close, create)}
+            </>
+          )}
         </ActionMenu>
       ) : (
         <button type="button" onClick={addDocument} className="nt-tree-action" title={label} aria-label={label}>
@@ -152,6 +208,15 @@ export function NewPageControl({ workspaceId, parentId, onCreated }: { workspace
         </button>
       )}
       {dialog}
+      {gallery && user && (
+        <TemplateGallery
+          account={user.id}
+          workspaceId={workspaceId}
+          parent={parentId ? { id: parentId, title: parentTitle, breadcrumb: parentBreadcrumb } : undefined}
+          onCreated={onCreated}
+          onClose={() => setGallery(false)}
+        />
+      )}
     </>
   );
 }

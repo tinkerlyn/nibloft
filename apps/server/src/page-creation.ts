@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { and, eq, lt } from "drizzle-orm";
-import { idempotencyKeySchema, type CreatePageInput, pageTypeDeclarationSchema, t, type KnownPageType } from "@nibloft/shared";
+import { hasDocumentBody, idempotencyKeySchema, type CreatePageInput, pageTypeDeclarationSchema, t, type KnownPageType } from "@nibloft/shared";
 import type { FastifyRequest } from "fastify";
 import type { DbLike } from "./db/index.js";
 import { pageCreationKeys, pages } from "./db/schema.js";
@@ -97,6 +97,7 @@ export function requireNewPageDestination(tx: DbLike, userId: string, input: Pic
     if (parent.workspaceId !== input.workspaceId) throw notFound();
     assertMayHaveChildren(parent);
     if (parent.kind === "database") throw new HttpError(400, "database_parent", t("error.addRowInstead"));
+    if (!hasDocumentBody(parent)) throw notFound();
   } else {
     requireWorkspaceRole(tx, userId, input.workspaceId, CAN_CREATE_ROOT_PAGES);
   }

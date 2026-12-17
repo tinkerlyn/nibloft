@@ -35,7 +35,7 @@ function Welcome() {
       <header className="px-3 py-1.5 md:hidden">
         <MenuButton />
       </header>
-      <div className="mx-auto max-w-3xl px-5 py-8 sm:px-8 sm:py-16">
+      <div className="mx-auto max-w-3xl px-(--nt-gutter) py-(--nt-gutter-y)">
         <h1 className="text-3xl font-bold">{t("home.hello", { name: user?.name ?? "" })} 👋</h1>
         <p className="mt-3 text-neutral-500">
           <Rich text={t("home.intro")} />
@@ -55,7 +55,7 @@ export function GuestHomePage() {
       <header className="px-3 py-1.5 md:hidden">
         <MenuButton />
       </header>
-      <div className="mx-auto max-w-3xl px-5 py-8 sm:px-8 sm:py-16" data-guest-home>
+      <div className="mx-auto max-w-3xl px-(--nt-gutter) py-(--nt-gutter-y)" data-guest-home>
         <h1 className="text-3xl font-bold">{t("home.hello", { name: user?.name ?? "" })} 👋</h1>
         <p className="mt-3 text-neutral-500">{t("guest.homeIntro")}</p>
         {shared.isSuccess && !roots.length && <p className="mt-8 text-sm text-neutral-500">{t("guest.homeEmpty")}</p>}

@@ -68,7 +68,7 @@ export function PublicPage() {
     <>
       {page.data?.cover && <CoverBanner cover={page.data.cover} position={page.data.coverPosition} credit={page.data.coverCredit} />}
       <div
-        className={`mx-auto px-5 pb-24 ${page.data?.cover ? "pt-6" : "pt-8 sm:pt-16"} sm:px-12 ${page.data?.fullWidth ? "max-w-none sm:px-24" : page.data?.kind === "database" || Surface ? "max-w-6xl" : "max-w-3xl"}`}
+        className={`mx-auto pb-24 ${page.data?.cover ? "pt-6" : "pt-(--nt-gutter-y)"} ${page.data?.fullWidth ? "max-w-none px-(--nt-gutter-full)" : page.data?.kind === "database" || Surface ? "max-w-6xl px-(--nt-gutter)" : "max-w-3xl px-(--nt-gutter)"}`}
       >
         {page.data && (
           <>
@@ -118,7 +118,12 @@ export function PublicPage() {
   );
 
   // A single page needs no sidebar.
-  if (!pages.length) return <main className="h-full overflow-y-auto">{content}</main>;
+  if (!pages.length)
+    return (
+      <main data-pane-scroller className="h-full overflow-y-auto">
+        {content}
+      </main>
+    );
   return (
     <SidebarLayout
       sidebar={
@@ -127,8 +132,10 @@ export function PublicPage() {
         </div>
       }
     >
-      <MobileBar />
-      {content}
+      <div data-pane-scroller className="h-full overflow-y-auto">
+        <MobileBar />
+        {content}
+      </div>
     </SidebarLayout>
   );
 }

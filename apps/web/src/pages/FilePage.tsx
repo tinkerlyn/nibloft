@@ -21,7 +21,7 @@ export function FilePage() {
     const missing = info.error instanceof ApiError && (info.error.status === 404 || info.error.status === 403);
     return (
       <div className="flex h-full flex-col">
-        <header className="flex h-11 items-center px-2">
+        <header className="flex h-11 items-center px-(--nt-bar-gutter)">
           <MenuButton />
         </header>
         <p className="m-auto p-6 text-center text-sm text-neutral-500" data-file-missing>
@@ -52,7 +52,7 @@ function FileCard({ info }: { info: FileInfo }) {
   const date = new Intl.DateTimeFormat(intlLocale(), { dateStyle: "medium" }).format(new Date(file.createdAt));
   return (
     <div className="flex h-full flex-col">
-      <header className="flex h-11 shrink-0 items-center gap-1 border-b border-neutral-200 px-2 text-sm text-neutral-500 md:px-3 dark:border-neutral-800">
+      <header className="flex h-11 shrink-0 items-center gap-1 border-b border-neutral-200 px-(--nt-bar-gutter) text-sm text-neutral-500 dark:border-neutral-800">
         <MenuButton />
         <Link to={`/page/${info.page.id}`} className="truncate rounded px-1 hover:bg-neutral-100 dark:hover:bg-neutral-800">
           <PageGlyph icon={info.page.icon} kind={info.page.kind as "page"} pageType={info.page.pageType} generic={false} /> {pageTitle(info.page.title)}

@@ -16,6 +16,7 @@ import { api, ApiError } from "../lib/api";
 import { BrandLogo, useBranding, useSetBranding } from "../lib/branding";
 import { useSession } from "../lib/session";
 import { pickFiles } from "../editor/upload";
+import { BrandMark } from "../components/SidebarBrand";
 import { SidebarAccountLabel } from "../components/SidebarFooter";
 import { Button, ErrorText } from "../components/ui";
 
@@ -178,12 +179,17 @@ export function BrandingAdmin() {
           )}
           <ErrorText error={error} />
         </div>
-        {/* Always show the draft in the account row, even if this browser hides the caption. */}
+        {/* Always show the draft in the sidebar's header, even if this browser hides it. */}
         <div aria-label={t("branding.preview")}>
           <span className="mb-1 block text-sm font-medium">{t("branding.preview")}</span>
           <div className="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800" data-branding-preview>
-            <div className="flex min-h-11 items-center gap-2 bg-neutral-50 px-3 py-1 text-sm font-medium dark:bg-neutral-950">
-              <SidebarAccountLabel user={user ?? { name: t("account.title"), avatarUrl: null }} brandName={previewName} />
+            <div className="bg-neutral-50 dark:bg-neutral-950">
+              <div className="flex min-h-14 items-center px-4">
+                <BrandMark name={previewName} />
+              </div>
+              <div className="flex min-h-11 items-center gap-2 border-t border-neutral-200 px-3 py-1 text-sm font-medium dark:border-neutral-800">
+                <SidebarAccountLabel user={user ?? { name: t("account.title"), avatarUrl: null }} />
+              </div>
             </div>
             <div className="flex flex-col items-center gap-2 border-t border-neutral-200 px-3 py-5 dark:border-neutral-800" data-branding-sign-in>
               <BrandLogo className="h-10 w-10" />

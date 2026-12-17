@@ -1,4 +1,4 @@
-import { inArray, or } from "drizzle-orm";
+import { eq, inArray, or } from "drizzle-orm";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import {
   currentLocale,
@@ -12,8 +12,9 @@ import {
   type UseGalleryTemplateInput,
   type UseGalleryTemplateResult,
 } from "@nibloft/shared";
+import { linkChildPage } from "../collab.js";
 import type { DbLike } from "../db/index.js";
-import { users } from "../db/schema.js";
+import { pages, users } from "../db/schema.js";
 import { builtinList, emptyGalleryPage, insertBuiltin } from "../gallery.js";
 import { builtinTemplate, isBuiltinTemplate } from "../gallery-builtins.js";
 import { guestForbidden, isGuest } from "../guests.js";
@@ -21,7 +22,7 @@ import { HttpError, notFound, parseBody, unauthorized } from "../http.js";
 import { assertUnlocked } from "../locks.js";
 import { replaceDocument } from "../mobile/parity/content-admin/history.js";
 import { isAccountSpace } from "../own-space.js";
-import { creationReceipt, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
+import { creationReceipt, findCreation, readCreationKey, recordCreation, requireNewPageDestination } from "../page-creation.js";
 import { assertDocumentBody } from "../page-types.js";
 import { nextPosition } from "../pages.js";
 import { CAN_CREATE_ROOT_PAGES, getChain, requirePageRole, requireWorkspaceRole, type ChainEntry } from "../permissions.js";
@@ -53,6 +54,12 @@ function isSpacePage(db: DbLike, chain: ChainEntry[]) {
 
 function destination(db: DbLike, req: FastifyRequest, userId: string, input: UseGalleryTemplateInput) {
   if ("workspaceId" in input) {
+    if (input.parentId) {
+      // A subpage: the same rules as any new page below this one, and never in a Home or Inbox tree.
+      requireNewPageDestination(db, userId, { workspaceId: input.workspaceId, parentId: input.parentId });
+      if (isAccountSpace(db, input.workspaceId) || !isSpacePage(db, getChain(db, input.parentId))) throw notFound();
+      return input.workspaceId;
+    }
     requireWorkspaceRole(db, userId, input.workspaceId, CAN_CREATE_ROOT_PAGES);
     if (isAccountSpace(db, input.workspaceId)) throw notFound();
     return input.workspaceId;
@@ -114,6 +121,7 @@ export const galleryRoutes: FastifyPluginAsync = async (app) => {
     const key = readCreationKey(req);
     const receipt = key ? creationReceipt(userId, key, { route: "gallery/use", ...input }) : undefined;
     const into = "pageId" in input ? input.pageId : undefined;
+    const parentId = "parentId" in input ? input.parentId : undefined;
     if (into && app.collab.loadingDocuments.has(into)) {
       requirePageRole(db, userId, into, "editor");
       await app.collab.loadingDocuments.get(into);
@@ -133,6 +141,24 @@ export const galleryRoutes: FastifyPluginAsync = async (app) => {
       publish.push(replaceDocument(app, tx, id, content));
     };
     const afterCommit = () => publish.forEach((notify) => notify());
+    // A subpage also appears as a link in its parent's content, as for any page created from the sidebar.
+    const finish = async (pageId: string): Promise<UseGalleryTemplateResult> => {
+      if (parentId) {
+        await app.collab.loadingDocuments.get(parentId);
+        const created = db
+          .select({ id: pages.id, title: pages.title, parentId: pages.parentId, workspaceId: pages.workspaceId })
+          .from(pages)
+          .where(eq(pages.id, pageId))
+          .get();
+        if (created?.parentId === parentId && "workspaceId" in input && created.workspaceId === input.workspaceId) {
+          // A receipt can predate the link. Recheck edit access and repair the link without duplicating it.
+          galleryMember(db, req);
+          destination(db, req, userId, input);
+          await linkChildPage(app.collab, db, parentId, created);
+        }
+      }
+      return { pageId };
+    };
 
     if (input.id.startsWith("builtin:")) {
       const builtin = input.id.slice(8);
@@ -142,23 +168,25 @@ export const galleryRoutes: FastifyPluginAsync = async (app) => {
           const previous = replay(tx);
           if (previous) return previous;
           const workspaceId = destination(tx, req, userId, input);
-          const id = insertBuiltin(tx, builtinTemplate(builtin, locale), { workspaceId, userId, pageId: into }, applyContent);
+          const id = insertBuiltin(tx, builtinTemplate(builtin, locale), { workspaceId, userId, pageId: into, parentId }, applyContent);
           recordCreation(tx, receipt, id);
           return id;
         },
         { behavior: "immediate" },
       );
       afterCommit();
-      return { pageId };
+      return finish(pageId);
     }
 
     const previous = replay(db);
-    if (previous) return { pageId: previous };
+    if (previous) return finish(previous);
     const workspaceId = destination(db, req, userId, input);
     const { page, chain } = requirePageRole(db, userId, input.id, "viewer");
     if (!isSpacePage(db, chain)) throw notFound();
     if (page.kind !== "page" || !page.template) throw badTemplate();
     assertDocumentBody(page);
+    // A template can't be copied below itself.
+    if (parentId && getChain(db, parentId).some((ancestor) => ancestor.id === page.id)) throw badTemplate();
     let concurrent: string | undefined;
     const copied = await copyTree(
       db,
@@ -168,8 +196,8 @@ export const galleryRoutes: FastifyPluginAsync = async (app) => {
       {
         userId,
         workspaceId,
-        parentId: into ?? null,
-        position: into ? 0 : nextPosition(db, workspaceId, null),
+        parentId: into ?? parentId ?? null,
+        position: into ? 0 : nextPosition(db, workspaceId, parentId ?? null),
         requireReadableReferences: true,
         onFilesCopied: app.extractor.wake,
         applyContent,
@@ -191,6 +219,6 @@ export const galleryRoutes: FastifyPluginAsync = async (app) => {
       },
       into ? { pageId: into, preserveIdentity: true } : undefined,
     );
-    return { pageId: concurrent ?? copied };
+    return finish(concurrent ?? copied);
   });
 };

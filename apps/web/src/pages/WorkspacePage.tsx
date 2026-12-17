@@ -85,7 +85,7 @@ export function WorkspacePage() {
   const roles = pickedGroup(newUser) ? GROUP_WORKSPACE_ROLES : WORKSPACE_ROLES;
 
   return (
-    <div className="mx-auto max-w-3xl space-y-10 px-5 py-8 sm:px-8 sm:py-12">
+    <div className="mx-auto max-w-3xl space-y-10 px-(--nt-gutter) py-(--nt-gutter-y)">
       <div>
         <IconPicker icon={ws.icon} editable={isOwner} onChange={(icon) => setIcon.mutate(icon)} />
         <p className="text-sm text-neutral-500">{t("workspace.shared")}</p>
