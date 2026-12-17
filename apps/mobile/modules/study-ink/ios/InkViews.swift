@@ -139,7 +139,6 @@ import PencilKit
     canvas.onError = { [weak self] in self?.report($0) }
     canvas.onIdle = { [weak self] in self?.model.idle() }
     canvas.onReproject = { [weak self] in self?.refresh() }
-    canvas.onVisualChange = { [weak self] in self?.didCommit() }
     canvas.onEdit = { [weak self] commit in try self?.model.edit(commit) }
   }
 
@@ -178,7 +177,6 @@ import PencilKit
   func inkReport(_ error: Error) { report(error) }
 
   func refresh() {}
-  func didCommit() {}
 
   func markReady() {
     if !ready { ready = true; events?.onReady() }
@@ -245,12 +243,83 @@ import PencilKit
     pdfView.backgroundColor = UIColor(white: 0.88, alpha: 1)
     addSubview(pdfView)
     NotificationCenter.default.addObserver(self, selector: #selector(pageChanged), name: .PDFViewPageChanged, object: pdfView)
+    NotificationCenter.default.addObserver(self, selector: #selector(scaleChanged), name: .PDFViewScaleChanged, object: pdfView)
+    for name in [Notification.Name.PDFViewVisiblePagesChanged, .PDFViewDocumentChanged, .PDFViewDisplayModeChanged] {
+      NotificationCenter.default.addObserver(self, selector: #selector(visibleChanged), name: name, object: pdfView)
+    }
   }
 
   override var activeCanvas: InkCanvas? { pdfView.currentPage.flatMap { active[$0]?.canvas } ?? canvases.first }
 
-  /// The picker follows the page on screen: its canvas becomes first responder.
-  @objc private func pageChanged() { showPicker() }
+  /// The picker follows the page on screen: its canvas becomes first responder. A jump to another page can bring a page
+  /// that waited for its ink on screen without scrolling the observed scroll view.
+  @objc private func pageChanged() {
+    showPicker()
+    recheckVisible()
+  }
+
+  @objc private func visibleChanged() { recheckVisible() }
+
+  private var resolutionWork: DispatchWorkItem?
+  /// The pages as they are on screen, over them while PencilKit draws their ink at a new scale.
+  private lazy var cover = InkCanvasCover(host: self) { [weak self] in
+    guard let self, let still = self.pdfView.snapshotView(afterScreenUpdates: false) else { return nil }
+    still.frame = self.pdfView.frame
+    return still
+  }
+  private var scrollView = ObservedScrollView<UIScrollView>()
+  private var scrollObservation: NSKeyValueObservation?
+  private var recheckDue = false
+
+  /// Zoomed in, a page's canvas covers what is on screen of it and a margin: it follows the scroll view PDFKit pans, the
+  /// one it pans now (another document or display mode can bring a new one).
+  private func observeScrolling() {
+    let current = pdfView.documentView?.superview as? UIScrollView
+      ?? pdfView.subviews.lazy.compactMap({ $0 as? UIScrollView }).first
+    guard scrollView.needsObserving(current), let current else { return }
+    scrollObservation?.invalidate()
+    scrollObservation = current.observe(\.contentOffset) { [weak self] _, _ in
+      MainActor.assumeIsolated { self?.scrolled() }
+    }
+  }
+
+  private func scrolled() {
+    cover.hide()
+    followVisible()
+  }
+
+  /// Every page's canvas checks what is on screen of its page; a zoom lays them out once it has rested (`scaleChanged`).
+  private func followVisible() {
+    if let scroll = scrollView.view, scroll.isZooming || scroll.isZoomBouncing { return }
+    for overlay in active.values { overlay.followVisible() }
+  }
+
+  /// Once PDFKit has laid out what an event changed (a jump to another page by search, outline or thumbnail, a rotation,
+  /// a resize, another document or display mode), each canvas checks what is on screen of its page: not every such
+  /// change scrolls the observed scroll view, and a page left without its ink until the next touch is what this avoids.
+  private func recheckVisible() {
+    guard !recheckDue else { return }
+    recheckDue = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.recheckDue = false
+      self.observeScrolling()
+      self.followVisible()
+    }
+  }
+
+  /// PDFKit zooms by scaling the page views, which stretches the ink canvases. Once the zoom has rested, each canvas is
+  /// laid out at the new on-screen scale so PencilKit draws the ink as sharp as the page.
+  @objc private func scaleChanged() {
+    cover.hide()
+    resolutionWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      for overlay in self.active.values { overlay.updateResolution() }
+    }
+    resolutionWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
+  }
 
   func setPDF(_ localFile: String?) {
     let url = localFile.map { URL(string: $0) } ?? StudyInkResources.url("Sample", extension: "pdf")
@@ -291,16 +360,31 @@ import PencilKit
         pdfView.scaleFactor = widthFit.resize(fit: fit, currentScale: currentScale)
       }
     }
+    observeScrolling()
     for page in active.keys { sync(page, force: false) }
+    // A rotation or a resize can bring a waiting page on screen without a scroll.
+    recheckVisible()
   }
 
   func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> UIView? {
     if let overlay = active[page] { return overlay }
     let overlay = PDFInkOverlay(page: page)
     active[page] = overlay
+    cover.attach(overlay.canvas)
+    overlay.cover = cover
+    overlay.visibleRect = { [weak self, weak overlay] in
+      guard let self, let overlay, overlay.window != nil else { return nil }
+      return overlay.convert(self.pdfView.bounds, from: self.pdfView)
+    }
     bind(overlay.canvas)
     overlay.canvas.currentTool = toolState
     overlay.canvas.onLayout = { [weak self, weak page] in if let page { self?.sync(page, force: false) } }
+    // A zoom that rested while the canvas was busy reaches it once it is quiet.
+    let idle = overlay.canvas.onIdle
+    overlay.canvas.onIdle = { [weak overlay] in
+      idle?()
+      overlay?.updateResolutionIfDue()
+    }
     return overlay
   }
 
@@ -334,13 +418,6 @@ import PencilKit
   }
 
 
-  override func didCommit() {
-    guard let document = pdfView.document else { return }
-    for (page, overlay) in active {
-      if let space = spaces[page] { overlay.projectFile(itemsOnPage(document.index(for: page)), space: space) }
-    }
-  }
-
   private func itemsOnPage(_ index: Int) -> [InkItem] {
     items.filter { $0.anchor?.pages.first?.page == index }
   }
@@ -352,7 +429,6 @@ import PencilKit
     if !force, let previous = spaces[page], space.isClose(to: previous) { return }
     do {
       let pageItems = itemsOnPage(index)
-      overlay.projectFile(pageItems, space: space)
       overlay.canvas.toolScale = space.pageWidth / max(1, page.bounds(for: .cropBox).width)
       try overlay.canvas.project(pageItems, space: .pdf(page: index, space: space))
       spaces[page] = space
@@ -362,71 +438,118 @@ import PencilKit
 }
 
 
+/// One page's ink. PencilKit draws it all, live and committed, in a canvas laid out at the page's on-screen scale and
+/// scaled back down (`updateResolution`): PDFKit zooms by scaling the page views, and a canvas laid out in page points
+/// was stretched to a blurry bitmap. The canvas's content is the page; the canvas itself spans the page, or once zoomed
+/// in what is on screen of it and a margin (`InkCanvas.region`), and scrolls its content along as the page scrolls
+/// (`followVisible`), so the strokes never move for it. It multiplies onto the page, so a highlighter tints the text
+/// beneath without covering it.
 @MainActor private final class PDFInkOverlay: UIView {
   let canvas = InkCanvas(frame: .zero)
-  private let page: PDFPage
-  private var paths: [(path: CGPath, color: CGColor, highlight: Bool)] = []
-  private var pdfToCanvas = CGAffineTransform.identity
-  private var showsPortableInk = true
+  /// Covers the page while PencilKit draws the ink at a new scale (StudyPDFView's).
+  weak var cover: InkCanvasCover?
+  /// What is on screen of the page, in this view's coordinates; nil before it is known.
+  var visibleRect: () -> CGRect? = { nil }
+  /// The page's on-screen scale the canvas was laid out for.
+  private var resolution: CGFloat = 0
+  /// The part of the page the canvas spans, in this view's coordinates, and at what share of `resolution`.
+  private var region = InkCanvas.Region(frame: .zero, scale: 1)
+  /// A rested zoom or a scroll that reached a busy canvas.
+  private var resolutionDue = false
+  /// Nothing of the page was on screen when the canvas was to be laid out: it waits until some of it is.
+  private var waiting = false
 
   init(page: PDFPage) {
-    self.page = page
     super.init(frame: .zero)
     isOpaque = false
     backgroundColor = .clear
     clipsToBounds = true
+    canvas.layer.anchorPoint = .zero
+    canvas.layer.compositingFilter = "multiplyBlendMode"
     addSubview(canvas)
-    canvas.rendersPortableInk = true
-    canvas.onPortableVisibility = { [weak self] visible in
-      self?.showsPortableInk = visible
-      self?.setNeedsDisplay()
-    }
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  // A layout pass keeps the resolution and the region: PDFKit lays the page out on every frame of a pinch, and a canvas
+  // laid out again on each of them showed no ink while PencilKit drew it anew.
   override func layoutSubviews() {
     super.layoutSubviews()
-    canvas.frame = bounds
+    layoutCanvas(rescale: false, follow: false)
   }
 
-  func projectFile(_ items: [InkItem], space: PDFInkSpace) {
-    paths = items.flatMap { $0.anchor?.strokes ?? [] }.map { stroke in
-      let highlight = stroke.tool == .highlighter
-      let color = PencilInk.color(FileInkStroke.palette[stroke.color] ?? stroke.color)
-      let fill = highlight ? color.withAlphaComponent(color.cgColor.alpha * 0.4) : color
-      return (FileInkOutline.path(stroke, space: space), fill.cgColor, highlight)
-    }
-    let box = page.bounds(for: .cropBox)
-    let pdfToNormalized = CGAffineTransform(a: 1 / box.width, b: 0, c: 0, d: -1 / box.height,
-                                            tx: -box.minX / box.width, ty: box.maxY / box.height)
-    pdfToCanvas = pdfToNormalized.concatenating(space.normalizedToCanvas)
-    setNeedsDisplay()
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil { layoutCanvas(rescale: false, follow: false) }
   }
 
-  override func draw(_ rect: CGRect) {
-    guard showsPortableInk, !paths.isEmpty, let context = UIGraphicsGetCurrentContext() else { return }
-    // UIKit composites this view over PDFKit. Redraw only the source beneath
-    // highlighters so multiply also affects text and scanned pixels on the page.
-    let highlights = paths.filter(\.highlight)
-    if !highlights.isEmpty, let pageRef = page.pageRef {
-      let coverage = CGMutablePath()
-      for ink in highlights { coverage.addPath(ink.path) }
-      context.saveGState()
-      context.addPath(coverage)
-      context.clip()
-      context.setFillColor(UIColor.white.cgColor)
-      context.fill(bounds)
-      context.concatenate(pdfToCanvas)
-      context.drawPDFPage(pageRef)
-      context.restoreGState()
+  /// Once the zoom has rested: lays the canvas out again if the page's on-screen scale changed by more than a percent.
+  func updateResolution() {
+    resolutionDue = true
+    layoutCanvas(rescale: true, follow: true)
+  }
+
+  /// When the canvas is quiet again, the rested zoom or scroll it missed.
+  func updateResolutionIfDue() {
+    if resolutionDue { layoutCanvas(rescale: true, follow: true) }
+  }
+
+  /// What is on screen of the page may have changed (a scroll, a jump to another page, a rotation, a resize): the canvas
+  /// moves along before what is on screen reaches its edge, and one that waited is laid out once some of its page shows.
+  func followVisible() {
+    guard window != nil else { return }
+    switch PDFCanvasFollow.decide(visible: visibleRect(), page: bounds, region: resolution > 0 ? region.frame : nil,
+                                  waiting: waiting, busy: canvas.busy) {
+    case .stay: return
+    case .whenQuiet: resolutionDue = true
+    case .layOut: layoutCanvas(rescale: false, follow: true)
     }
-    for ink in paths {
-      context.addPath(ink.path)
-      context.setFillColor(ink.color)
-      context.setBlendMode(ink.highlight ? .multiply : .normal)
-      context.fillPath()
+  }
+
+  private func layoutCanvas(rescale requested: Bool, follow requestedFollow: Bool) {
+    guard window != nil, !bounds.isEmpty, !canvas.busy else { return }
+    // A canvas that waited for its page to come on screen is laid out afresh: scale and region.
+    let rescale = requested || waiting, follow = requestedFollow || waiting
+    var next = resolution
+    if rescale || resolution == 0 {
+      let origin = convert(CGPoint.zero, to: nil), unit = convert(CGPoint(x: 1, y: 0), to: nil)
+      let onScreen = hypot(unit.x - origin.x, unit.y - origin.y)
+      guard onScreen.isFinite, onScreen > 0 else { return }
+      if resolution == 0 || abs(onScreen / resolution - 1) > 0.01 { next = onScreen }
+      resolutionDue = false
     }
+    var area = region
+    if follow || next != resolution || region.frame.isEmpty || !bounds.contains(region.frame) {
+      // Nothing of the page on screen (scrolled past while zoomed in): the canvas waits, as it was, until some of the page
+      // is (`followVisible`, a layout pass or a rested zoom). Spanning the whole page instead asked a zoomed page's canvas
+      // for many times the pixel budget.
+      guard let visible = visibleRect(),
+            let fresh = InkCanvas.region(around: visible, within: bounds, pixelsPerPoint: next * max(1, traitCollection.displayScale))
+      else { waiting = true; return }
+      area = fresh
+    }
+    waiting = false
+    // Canvas points per overlay point: the on-screen scale, less where what is visible alone is past the pixel budget.
+    let density = next * area.scale, frame = area.frame
+    let content = CGSize(width: bounds.width * density, height: bounds.height * density)
+    let viewport = CGRect(x: frame.minX * density, y: frame.minY * density, width: frame.width * density, height: frame.height * density)
+    let rescaled = next != resolution || area.scale != region.scale || abs(canvas.contentSize.width - content.width) > 0.5
+      || abs(canvas.contentSize.height - content.height) > 0.5
+    let resized = abs(canvas.bounds.width - viewport.width) > 0.5 || abs(canvas.bounds.height - viewport.height) > 0.5
+    let moved = abs(canvas.bounds.minX - viewport.minX) > 0.5 || abs(canvas.bounds.minY - viewport.minY) > 0.5
+    guard rescaled || resized || moved else { return }
+    // The page shows the ink as it was until PencilKit has drawn it at the new scale. Scrolling the content needs no
+    // cover: PencilKit draws what scrolls into the canvas as it does in any scrolling canvas.
+    if rescaled || resized, !canvas.drawing.strokes.isEmpty { cover?.show(for: canvas) }
+    resolution = next
+    region = area
+    canvas.transform = CGAffineTransform(scaleX: 1 / density, y: 1 / density)
+    canvas.layer.position = frame.origin
+    canvas.contentSize = content
+    // Moved only: the size stays exactly as it was, so PencilKit keeps its drawing.
+    canvas.bounds = resized || rescaled ? viewport : CGRect(origin: viewport.origin, size: canvas.bounds.size)
+    // Project the ink at the new scale now (`onLayout`), before anything is drawn with the old strokes.
+    canvas.layoutIfNeeded()
   }
 }
 
@@ -474,21 +597,29 @@ struct SheetPaper: Decodable, Equatable {
 
 /// Notebook (one sheet, fitted to the width) and Whiteboard (an endless board). Fingers move and zoom: one finger
 /// when fingers do not draw, two when they do; pinch always.
+///
+/// PencilKit draws all the ink, live and committed; the paper beneath draws only the sheet or the board's dots. The
+/// canvas covers the screen and a margin (`InkCanvas.region`). While the fingers move, it is moved and scaled as a whole;
+/// when they lift it is laid out in the new camera and its strokes follow by a transform, under a still of the paper
+/// and ink until PencilKit has drawn them (InkCanvasCover).
 @MainActor final class StudySurfaceView: StudyInkView, UIGestureRecognizerDelegate, StudyInkEvents {
   let onCommit = EventDispatcher()
   let onInkError = EventDispatcher()
   let onReady = EventDispatcher()
   private let canvas = InkCanvas(frame: .zero)
+  private lazy var cover = InkCanvasCover(host: self) { [weak self] in self?.still() }
   private let paper = InkPaperView()
   private var lastBounds = CGRect.zero
   private var zoom: CGFloat = 1
   private var pan = CGPoint.zero
-  private var gestureStart: (zoom: CGFloat, pan: CGPoint, focus: CGPoint)?
-  private var portableVisible = true
+  /// The camera and the canvas frame when the fingers came down.
+  private var gestureStart: (zoom: CGFloat, pan: CGPoint, focus: CGPoint, camera: Camera)?
   private let panRecognizer = UIPanGestureRecognizer()
   private let pinchRecognizer = UIPinchGestureRecognizer()
   private var scale: CGFloat = 1
   private var origin = CGPoint.zero
+  /// The canvas's transform at rest: identity, or a scale up where it is laid out smaller than its frame.
+  private var canvasBase = CGAffineTransform.identity
   var isBoard = false {
     didSet { if oldValue != isBoard { zoom = 1; pan = .zero; lastBounds = .zero; setNeedsLayout() } }
   }
@@ -497,19 +628,27 @@ struct SheetPaper: Decodable, Equatable {
   }
   override var canvases: [InkCanvas] { [canvas] }
 
+  /// Where the world is on screen: screen = world × scale + screenOrigin, in this view's coordinates; and the canvas
+  /// frame. A Notebook canvas is the sheet; a board canvas reaches a view beyond each edge, so a pan or a zoom out shows
+  /// the strokes there while the fingers move.
+  private struct Camera {
+    var scale: CGFloat
+    var screenOrigin: CGPoint
+    /// Notebook: the sheet, in view coordinates.
+    var sheetFrame: CGRect?
+    /// The screen and a margin around it (`InkCanvas.region`), on the sheet for a Notebook.
+    var canvasFrame: CGRect
+    /// Canvas points per view point: below 1 only where the screen alone is past the canvas pixel budget.
+    var canvasScale: CGFloat
+  }
+
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
     backgroundColor = .clear
     clipsToBounds = true
     addSubview(paper)
     addSubview(canvas)
-    canvas.rendersPortableInk = true
-    canvas.onPortableVisibility = { [weak self] visible in
-      guard let self else { return }
-      self.portableVisible = visible
-      self.paper.showsInk = visible || self.gestureStart != nil
-      self.paper.setNeedsDisplay()
-    }
+    cover.attach(canvas)
     bind(canvas)
     // A resize during a stroke waits for the old camera to finish capturing that stroke.
     let idle = canvas.onIdle
@@ -526,6 +665,7 @@ struct SheetPaper: Decodable, Equatable {
     pinchRecognizer.addTarget(self, action: #selector(moved(_:)))
     panRecognizer.maximumNumberOfTouches = 2
     toolChanged()
+    updateBlend()
   }
 
   func setSheet(_ json: String?) {
@@ -545,56 +685,92 @@ struct SheetPaper: Decodable, Equatable {
     canvas.dark = isBoard && dark
     paper.dark = dark
     paper.board = isBoard
+    updateBlend()
     refresh()
+  }
+
+  /// Ink multiplies onto light paper, so a highlighter tints what is beneath it as on the web (`strokeBlend`). A dark
+  /// board composites normally: a translucent highlighter there looks as the web's screen blend does.
+  private func updateBlend() {
+    canvas.layer.compositingFilter = isBoard && dark ? nil : "multiplyBlendMode"
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    guard bounds != lastBounds, !bounds.isEmpty, !canvas.busy else { return }
+    guard bounds != lastBounds, !bounds.isEmpty, !canvas.busy, gestureStart == nil else { return }
     lastBounds = bounds
     place()
     refresh()
     markReady()
   }
 
-  /// Lays out the camera: screen = world × scale + origin, in canvas coordinates.
-  private func place() {
+  /// The camera for the current zoom and pan, which it clamps.
+  private func currentCamera() -> Camera {
+    let pixels = max(1, traitCollection.displayScale)
+    func region(within content: CGRect?) -> InkCanvas.Region {
+      InkCanvas.region(around: bounds, within: content, pixelsPerPoint: pixels) ?? InkCanvas.Region(frame: bounds, scale: 1)
+    }
     if isBoard {
       zoom = min(8, max(0.1, zoom))
-      scale = zoom
-      canvas.frame = bounds
-      origin = CGPoint(x: bounds.midX + pan.x, y: bounds.midY + pan.y)
-      paper.frame = bounds
-    } else {
-      zoom = min(4, max(1, zoom))
-      let layout = NotebookLayout(bounds: bounds, sheetHeight: sheet.height, zoom: zoom, pan: pan)
-      scale = layout.scale
-      pan = layout.pan
-      canvas.frame = layout.frame
-      origin = .zero
-      paper.frame = canvas.frame
+      let region = region(within: nil)
+      return Camera(scale: zoom, screenOrigin: CGPoint(x: bounds.midX + pan.x, y: bounds.midY + pan.y), sheetFrame: nil,
+                    canvasFrame: region.frame, canvasScale: region.scale)
     }
-    paper.board = isBoard
-    paper.sheet = sheet
-    paper.origin = origin
-    paper.worldScale = scale
-    paper.setNeedsDisplay()
+    zoom = min(4, max(1, zoom))
+    let layout = NotebookLayout(bounds: bounds, sheetHeight: sheet.height, zoom: zoom, pan: pan)
+    pan = layout.pan
+    let region = region(within: layout.frame)
+    return Camera(scale: layout.scale, screenOrigin: layout.frame.origin, sheetFrame: layout.frame,
+                  canvasFrame: region.frame, canvasScale: region.scale)
+  }
+
+  /// The paper and the ink as they are on screen, for InkCanvasCover: the paper is opaque where there is ink.
+  private func still() -> UIView? {
+    guard let paperStill = paper.snapshotView(afterScreenUpdates: false),
+          let inkStill = canvas.snapshotView(afterScreenUpdates: false) else { return nil }
+    let still = UIView(frame: bounds)
+    still.clipsToBounds = true
+    paperStill.frame = paper.frame
+    inkStill.layer.anchorPoint = canvas.layer.anchorPoint
+    inkStill.bounds = canvas.bounds
+    inkStill.center = canvas.center
+    inkStill.transform = canvas.transform
+    inkStill.layer.compositingFilter = canvas.layer.compositingFilter
+    still.addSubview(paperStill)
+    still.addSubview(inkStill)
+    return still
+  }
+
+  /// Lays out the camera: canvas = world × scale + origin, in canvas coordinates. A canvas past the pixel budget at the
+  /// screen's scale is laid out smaller and scaled up to its frame (`canvasBase`).
+  private func place() {
+    let camera = currentCamera()
+    let s = camera.canvasScale, frame = camera.canvasFrame
+    scale = camera.scale * s
+    origin = CGPoint(x: (camera.screenOrigin.x - frame.minX) * s, y: (camera.screenOrigin.y - frame.minY) * s)
+    canvasBase = CGAffineTransform(scaleX: 1 / s, y: 1 / s)
+    canvas.transform = canvasBase
+    canvas.bounds = CGRect(origin: canvas.bounds.origin, size: CGSize(width: frame.width * s, height: frame.height * s))
+    canvas.center = CGPoint(x: frame.midX, y: frame.midY)
+    drawPaper(camera)
     canvas.toolScale = scale
   }
 
-  override func refresh() {
-    guard !canvas.bounds.isEmpty else { return }
-    canvas.dark = isBoard && dark
-    paper.dark = dark
-    updatePaper()
-    do { try canvas.project(items, space: .surface(scale: scale, origin: origin, dark: isBoard && dark)) }
-    catch { report(error) }
+  private func drawPaper(_ camera: Camera) {
+    paper.frame = bounds
+    paper.board = isBoard
+    paper.sheet = sheet
+    paper.origin = camera.screenOrigin
+    paper.sheetFrame = camera.sheetFrame
+    paper.worldScale = camera.scale
+    paper.setNeedsDisplay()
   }
 
-  override func didCommit() { updatePaper() }
-
-  private func updatePaper() {
-    do { try paper.setInk(items.compactMap(\.payload)) }
+  override func refresh() {
+    guard !canvas.bounds.isEmpty, gestureStart == nil else { return }
+    canvas.dark = isBoard && dark
+    paper.dark = dark
+    do { try canvas.project(items, space: .surface(scale: scale, origin: origin, dark: isBoard && dark)) }
     catch { report(error) }
   }
 
@@ -617,12 +793,10 @@ struct SheetPaper: Decodable, Equatable {
     switch recognizer.state {
     case .began:
       if gestureStart == nil {
-        gestureStart = (zoom, pan, recognizer.location(in: self))
+        cover.hide()
+        gestureStart = (zoom, pan, recognizer.location(in: self), currentCamera())
         panRecognizer.setTranslation(.zero, in: self)
         pinchRecognizer.scale = 1
-        // Committed ink is drawn by the paper while moving; the canvas catches up when the fingers lift.
-        canvas.isHidden = true
-        paper.showsInk = true
       }
     case .changed:
       guard let start = gestureStart else { return }
@@ -641,29 +815,92 @@ struct SheetPaper: Decodable, Equatable {
                       y: anchor.y - (anchor.y - start.pan.y) * ratio + translation.y)
       }
       zoom = nextZoom
-      place()
+      let camera = currentCamera()
+      // Move and scale the canvas as drawn: screen point x of the start camera goes to k·x + d.
+      let k = camera.scale / start.camera.scale
+      let d = CGPoint(x: camera.screenOrigin.x - k * start.camera.screenOrigin.x, y: camera.screenOrigin.y - k * start.camera.screenOrigin.y)
+      let center = CGPoint(x: start.camera.canvasFrame.midX, y: start.camera.canvasFrame.midY)
+      canvas.transform = canvasBase.concatenating(
+        CGAffineTransform(a: k, b: 0, c: 0, d: k, tx: d.x - (1 - k) * center.x, ty: d.y - (1 - k) * center.y))
+      drawPaper(camera)
     case .ended, .cancelled, .failed:
       let other = recognizer === panRecognizer ? pinchRecognizer as UIGestureRecognizer : panRecognizer
       guard ![.began, .changed].contains(other.state), gestureStart != nil else { return }
       gestureStart = nil
-      canvas.isHidden = false
-      paper.showsInk = portableVisible
+      // The ink, as moved, stays on screen until PencilKit has drawn it in the new camera.
+      if !canvas.drawing.strokes.isEmpty { cover.show(for: canvas) }
       place()
       refresh()
+      if bounds != lastBounds { setNeedsLayout() }
     default: break
     }
   }
 }
 
+/// A still of the ink and what is beneath it, over them while PencilKit draws a replaced drawing or a canvas at a new
+/// scale, so no frame shows the ink half drawn or in two places. The still is opaque where there is ink (the page with
+/// its ink): a still of the ink alone multiplied onto the ink beneath showed it twice as dark, and a canvas hidden
+/// meanwhile was sometimes never drawn by PencilKit. It goes once every canvas it waits for has drawn, when a touch, a
+/// scroll or a zoom begins, or after half a second.
+@MainActor final class InkCanvasCover {
+  private weak var host: UIView?
+  private let makeStill: () -> UIView?
+  private var still: UIView?
+  private var waiting = Set<ObjectIdentifier>()
+  private var timeout: DispatchWorkItem?
+
+  /// `makeStill` gives the still, laid out in `host`, which shows it above everything else.
+  init(host: UIView, makeStill: @escaping () -> UIView?) {
+    self.host = host
+    self.makeStill = makeStill
+  }
+
+  /// Covers the canvas's replaced drawings until PencilKit has drawn them.
+  func attach(_ canvas: InkCanvas) {
+    canvas.onWillReplaceDrawing = { [weak self, weak canvas] in
+      // Nothing drawn yet: nothing to keep on screen.
+      guard let self, let canvas, !canvas.drawing.strokes.isEmpty else { return }
+      self.show(for: canvas)
+    }
+    canvas.onDrawn = { [weak self, weak canvas] in
+      guard let self, let canvas else { return }
+      self.waiting.remove(ObjectIdentifier(canvas))
+      if self.waiting.isEmpty { self.hide() }
+    }
+    canvas.onTouchBegan = { [weak self] in self?.hide() }
+  }
+
+  func show(for canvas: InkCanvas) {
+    waiting.insert(ObjectIdentifier(canvas))
+    guard still == nil, let host, host.window != nil, !host.bounds.isEmpty, let made = makeStill() else { return }
+    made.isUserInteractionEnabled = false
+    host.addSubview(made)
+    still = made
+    let timeout = DispatchWorkItem { [weak self] in self?.hide() }
+    self.timeout = timeout
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: timeout)
+  }
+
+  func hide() {
+    timeout?.cancel()
+    timeout = nil
+    waiting.removeAll()
+    still?.removeFromSuperview()
+    still = nil
+  }
+}
+
+/// The sheet (white paper with its rules, grid or dots) or the board (its background and dots). The ink is PencilKit's.
+/// It is as large as the view, whatever the zoom: a sheet-sized paper reached hundreds of megabytes at 4×.
 @MainActor private final class InkPaperView: UIView {
   var board = false
   var sheet = SheetPaper()
   var dark = false
+  /// Where world (0, 0) is, in this view's coordinates.
   var origin = CGPoint.zero
-  var showsInk = true
+  /// The sheet, in this view's coordinates (Notebook).
+  var sheetFrame: CGRect?
   var worldScale: CGFloat = 1
-  private var ink: [(path: CGPath, color: String, transform: CGAffineTransform, multiply: Bool)] = []
-  private var payloads = [InkItem.Payload]()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -673,25 +910,12 @@ struct SheetPaper: Decodable, Equatable {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  func setInk(_ next: [InkItem.Payload]) throws {
-    if next != payloads {
-      ink = try next.map { payload in
-        let stroke = try InkCodec.decodeBase64(payload.data)
-        return (SurfaceOutline.path(stroke), stroke.color, payload.matrix, stroke.blend == .multiply)
-      }
-      payloads = next
-    }
-    setNeedsDisplay()
-  }
-
   private static func rgba(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat) -> CGColor {
     UIColor(red: r / 255, green: g / 255, blue: b / 255, alpha: a).cgColor
   }
 
   override func draw(_ rect: CGRect) {
     guard let context = UIGraphicsGetCurrentContext() else { return }
-    // Notebook paper stays light, as the web's does unless dark paper is asked for (paper.ts `paperColors`).
-    let inkDark = board && dark
     if board {
       context.setFillColor(dark ? Self.rgba(24, 24, 27, 1) : UIColor.white.cgColor)
       context.fill(bounds)
@@ -707,48 +931,37 @@ struct SheetPaper: Decodable, Equatable {
           context.fill(CGRect(x: x - 0.9, y: y - 0.9, width: 1.8, height: 1.8))
         }
       }
-    } else {
-      context.setFillColor(UIColor.white.cgColor)
-      context.fill(bounds)
-      let geometry = sheet.geometry()
-      let custom = sheet.color.map { PencilInk.color($0).cgColor }
-      let line = max(1 / max(1, contentScaleFactor), 0.6 * worldScale)
-      if geometry.dots {
-        context.setFillColor(custom ?? Self.rgba(90, 100, 120, 0.45))
-        let radius = max(0.9, 1.1 * worldScale)
-        for y in geometry.rows {
-          for x in geometry.columns {
-            context.fillEllipse(in: CGRect(x: x * worldScale - radius, y: y * worldScale - radius, width: 2 * radius, height: 2 * radius))
-          }
-        }
-      } else {
-        context.setFillColor(custom ?? Self.rgba(96, 130, 180, 0.30))
-        for y in geometry.rows { context.fill(CGRect(x: 0, y: y * worldScale - line / 2, width: bounds.width, height: line)) }
-        for x in geometry.columns { context.fill(CGRect(x: x * worldScale - line / 2, y: 0, width: line, height: bounds.height)) }
-        if let margin = geometry.margin {
-          context.setFillColor(Self.rgba(214, 90, 90, 0.40))
-          context.fill(CGRect(x: margin * worldScale - line / 2, y: 0, width: line, height: bounds.height))
+      return
+    }
+    // Notebook paper stays light, as the web's does unless dark paper is asked for (paper.ts `paperColors`).
+    guard let sheetFrame else { return }
+    let visible = sheetFrame.intersection(bounds)
+    guard !visible.isNull, !visible.isEmpty else { return }
+    context.setFillColor(UIColor.white.cgColor)
+    context.fill(visible)
+    context.clip(to: visible)
+    let geometry = sheet.geometry()
+    let custom = sheet.color.map { PencilInk.color($0).cgColor }
+    let line = max(1 / max(1, contentScaleFactor), 0.6 * worldScale)
+    let x0 = sheetFrame.minX, y0 = sheetFrame.minY
+    // Only what is visible: at 4× most rows are off screen.
+    let rows = geometry.rows.filter { y0 + $0 * worldScale >= visible.minY - 4 && y0 + $0 * worldScale <= visible.maxY + 4 }
+    let columns = geometry.columns.filter { x0 + $0 * worldScale >= visible.minX - 4 && x0 + $0 * worldScale <= visible.maxX + 4 }
+    if geometry.dots {
+      context.setFillColor(custom ?? Self.rgba(90, 100, 120, 0.45))
+      let radius = max(0.9, 1.1 * worldScale)
+      for y in rows {
+        for x in columns {
+          context.fillEllipse(in: CGRect(x: x0 + x * worldScale - radius, y: y0 + y * worldScale - radius, width: 2 * radius, height: 2 * radius))
         }
       }
-    }
-    if showsInk {
-      context.translateBy(x: origin.x, y: origin.y)
-      context.scaleBy(x: worldScale, y: worldScale)
-      // As apps/web/src/surface/ink/render.ts: a Notebook draws its highlighters first and pen ink over them
-      // (`renderItems`), a board keeps its z-order (`renderOrderedItems`). Multiply turns into screen on a dark board
-      // (`strokeBlend`).
-      let multiply: CGBlendMode = inkDark ? .screen : .multiply
-      let passes: [Bool?] = board ? [nil] : [true, false]
-      for pass in passes {
-        for item in ink where pass == nil || item.multiply == pass {
-          context.saveGState()
-          context.concatenate(item.transform)
-          context.addPath(item.path)
-          context.setFillColor(PencilInk.color(item.color, dark: inkDark).cgColor)
-          context.setBlendMode(item.multiply ? multiply : .normal)
-          context.fillPath()
-          context.restoreGState()
-        }
+    } else {
+      context.setFillColor(custom ?? Self.rgba(96, 130, 180, 0.30))
+      for y in rows { context.fill(CGRect(x: visible.minX, y: y0 + y * worldScale - line / 2, width: visible.width, height: line)) }
+      for x in columns { context.fill(CGRect(x: x0 + x * worldScale - line / 2, y: visible.minY, width: line, height: visible.height)) }
+      if let margin = geometry.margin {
+        context.setFillColor(Self.rgba(214, 90, 90, 0.40))
+        context.fill(CGRect(x: x0 + margin * worldScale - line / 2, y: visible.minY, width: line, height: visible.height))
       }
     }
   }

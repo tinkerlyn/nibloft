@@ -2,7 +2,25 @@ import { describe, expect, it } from "vitest";
 import { inkAnchorSchema } from "@nibloft/shared";
 import { asRotation, mergeLineRects, normalizeRect, rectFromCorners, rectToShown, rectToStored, toShown, toStored, type Rect } from "../src/reader/geometry";
 import { computeLayout, fitScale, leftOf, locate, pageAtY, visibleRange, yOf, zoomStep } from "../src/reader/layout";
-import { centerPath, hasPressure, outlinePath, simplify, smooth, strokeNear, strokeOnScreen, toStroke, type DrawnPoint } from "../src/reader/ink";
+import {
+  addRelease,
+  centerPath,
+  centerSamples,
+  centerSamplesBetween,
+  hasPressure,
+  LIVE_PIECE_CURVES,
+  LiveOutline,
+  outlinePath,
+  penPressure,
+  pressureWidth,
+  shownStrokePath,
+  simplify,
+  smooth,
+  strokeNear,
+  strokeOnScreen,
+  toStroke,
+  type DrawnPoint,
+} from "../src/reader/ink";
 import { cleanQuote, findAll, pageText, pieceAt, quoteContext } from "../src/reader/text";
 
 const close = (a: number[], b: number[]) => a.forEach((v, i) => expect(v).toBeCloseTo(b[i]!, 6));
@@ -148,8 +166,117 @@ describe("reader ink", () => {
       ],
       4,
     );
-    expect(outline).toMatch(/^M.*A.*A.*Z$/);
+    expect(outline).toMatch(/^M[^A]*Z$/);
     expect(outline).not.toContain("NaN");
+  });
+
+  // The owner saw PDF ink on the web as "cut shapes": both round ends of a pressure stroke curved into it, and its sides
+  // wobbled with the direction of each sample. The outline is now a round nib swept along the smoothed line.
+  it("draws a pressure stroke as a round nib swept along its line, ends bulging outwards", () => {
+    const stroke = [
+      { x: 0, y: 0, pressure: 0.2 },
+      { x: 10, y: 0, pressure: 0.8 },
+      { x: 20, y: 0, pressure: 0.5 },
+    ];
+    const inside = rings(outlinePath(stroke, 4));
+    const start = pressureWidth(4, 0.2) / 2;
+    const end = pressureWidth(4, 0.5) / 2;
+    expect(contains(inside, -start + 0.1, 0)).toBe(true);
+    expect(contains(inside, -start - 0.1, 0)).toBe(false);
+    expect(contains(inside, 20 + end - 0.1, 0)).toBe(true);
+    expect(contains(inside, 20 + end + 0.1, 0)).toBe(false);
+    // The pressure follows the same curve as the line: at x = 10 (t ≈ 0.586 from the start towards (15, 0)) it is 0.645.
+    const middle = pressureWidth(4, 0.645) / 2;
+    expect(contains(inside, 10, middle - 0.1)).toBe(true);
+    expect(contains(inside, 10, middle + 0.1)).toBe(false);
+    expect(contains(inside, 0, start - 0.1)).toBe(true);
+  });
+
+  it("keeps the sides of a curved pressure stroke smooth", () => {
+    // A quarter circle of radius 40, sparsely sampled, pressure rising.
+    const stroke = Array.from({ length: 7 }, (_, i) => {
+      const a = (i / 6) * (Math.PI / 2);
+      return { x: 40 * Math.cos(a), y: 40 * Math.sin(a), pressure: 0.2 + i * 0.1 };
+    });
+    const samples = centerSamples(stroke);
+    // The samples lie on centerPath's curves: the first is a quadratic from the first point through the second
+    // towards the middle of the second and third.
+    const control = stroke[1]!;
+    const end = { x: (stroke[1]!.x + stroke[2]!.x) / 2, y: (stroke[1]!.y + stroke[2]!.y) / 2 };
+    const half = { x: 0.25 * stroke[0]!.x + 0.5 * control.x + 0.25 * end.x, y: 0.25 * stroke[0]!.y + 0.5 * control.y + 0.25 * end.y };
+    expect(samples.some((p) => Math.hypot(p.x - half.x, p.y - half.y) < 1e-9)).toBe(true);
+    const inside = rings(outlinePath(stroke, 6));
+    // Every outline vertex is on the nib's edge: as far from the line as the nib's radius there, never further.
+    for (const ring of inside) {
+      for (const [x, y] of ring) {
+        const nearest = Math.min(...samples.map((p) => Math.hypot(x - p.x, y - p.y) - pressureWidth(6, p.pressure) / 2));
+        expect(nearest).toBeLessThan(0.05);
+        expect(nearest).toBeGreaterThan(-0.6);
+      }
+    }
+    // And the whole nib is covered along the line.
+    for (const p of samples) {
+      const r = pressureWidth(6, p.pressure) / 2 - 0.05;
+      for (let k = 0; k < 8; k++) expect(contains(inside, p.x + r * Math.cos((k * Math.PI) / 4), p.y + r * Math.sin((k * Math.PI) / 4))).toBe(true);
+    }
+  });
+
+  // A long pen stroke was outlined whole on every pointer move. Live, it is drawn in finished pieces and the rest, which
+  // sweep the nib along the same samples as the whole stroke.
+  it("outlines a live pen stroke in final pieces that join into the whole stroke", () => {
+    const stroke = wandering(300, 11);
+    const runs: [number, number][] = [
+      [1, 65],
+      [65, 129],
+      [129, 299],
+    ];
+    const joined = [...runs.flatMap(([from, to], i) => centerSamplesBetween(stroke, from, to).slice(i ? 1 : 0)), stroke[299]];
+    expect(joined).toEqual(centerSamples(stroke));
+    // Drawn point by point or all at once, a stroke makes the same pieces: a piece never changes once drawn.
+    const live = new LiveOutline(3);
+    const pieces: string[] = [];
+    for (let n = 1; n <= stroke.length; n++) pieces.push(...live.finished(stroke.slice(0, n)));
+    expect(new LiveOutline(3).finished(stroke)).toEqual(pieces);
+    expect(pieces).toHaveLength(Math.floor((stroke.length - 2) / LIVE_PIECE_CURVES));
+    // Together with the rest they cover the whole line, to its last point.
+    const parts = [...pieces, live.rest(stroke)].map(rings);
+    for (const p of centerSamples(stroke)) expect(parts.some((inside) => contains(inside, p.x, p.y))).toBe(true);
+    expect(live.rest(stroke)).not.toContain("NaN");
+    expect(new LiveOutline(3).rest(stroke.slice(0, 2))).toMatch(/^M[^A]*Z$/);
+  });
+
+  it("outlines a stored stroke once for each size it is shown at", () => {
+    const page = { width: 400, height: 800 };
+    const stroke = toStroke(wandering(120, 5), page, 0, { tool: "pen", color: "#000000", width: 2 })!;
+    const shown = shownStrokePath(stroke, page, 0);
+    expect(shownStrokePath(stroke, { ...page }, 0)).toBe(shown);
+    const { points, width } = strokeOnScreen(stroke, page, 0);
+    expect(shown).toMatchObject({ d: outlinePath(points, width), filled: true, strokeWidth: width });
+    const zoomed = shownStrokePath(stroke, { width: 800, height: 1600 }, 0);
+    expect(zoomed).not.toBe(shown);
+    const big = strokeOnScreen(stroke, { width: 800, height: 1600 }, 0);
+    expect(zoomed.d).toBe(outlinePath(big.points, big.width));
+    expect(shownStrokePath(stroke, { width: 800, height: 1600 }, 90)).not.toBe(zoomed);
+    const highlight = toStroke(wandering(40, 3), page, 0, { tool: "highlighter", color: "yellow", width: 12 })!;
+    expect(shownStrokePath(highlight, page, 0)).toMatchObject({ filled: false, d: centerPath(strokeOnScreen(highlight, page, 0).points) });
+  });
+
+  it("ends a stroke where the pen lifted, with the pressure it had", () => {
+    // A pen's pointerup reports no pressure: the stroke keeps the last it had rather than pinching to nothing.
+    expect(penPressure(0, 0.62)).toBe(0.62);
+    expect(penPressure(0.3, 0.62)).toBe(0.3);
+    expect(penPressure(0, undefined)).toBe(0.5);
+    const drawn: DrawnPoint[] = [
+      { x: 10, y: 10, pressure: 0.5, t: 0 },
+      { x: 40, y: 12, pressure: 0.6, t: 8 },
+    ];
+    // A flick: the pen lifts 120 pixels further on, before the next frame.
+    addRelease(drawn, { x: 160, y: 20, pressure: penPressure(0, drawn[1]!.pressure), t: 12 });
+    // A release where the last sample was adds nothing.
+    addRelease(drawn, { x: 160, y: 20, pressure: 0.6, t: 13 });
+    expect(drawn).toHaveLength(3);
+    const stroke = toStroke(drawn, { width: 200, height: 100 }, 0, { tool: "pen", color: "#2563eb", width: 2 })!;
+    expect(stroke.points.at(-1)).toEqual([0.8, 0.2, 0.6, 12]);
   });
 
   it("finds the stroke under the eraser", () => {
@@ -182,3 +309,39 @@ describe("reader text", () => {
     expect(pieceAt(page, 40)).toEqual({ piece: 3, at: 5 });
   });
 });
+
+/** The polygons of an outline path made of M, L and Z commands. */
+/** A hand-drawn line: `n` points 2 px apart, turning and pressing at random (seeded). */
+function wandering(n: number, seed: number): DrawnPoint[] {
+  const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  let x = 100;
+  let y = 100;
+  let a = 0;
+  return Array.from({ length: n }, (_, i) => {
+    a += (rand() - 0.5) * 0.6;
+    x += Math.cos(a) * 2;
+    y += Math.sin(a) * 2;
+    return { x, y, pressure: 0.3 + 0.4 * rand(), t: i * 4 };
+  });
+}
+
+function rings(path: string): [number, number][][] {
+  return path
+    .split("Z")
+    .filter(Boolean)
+    .map((ring) => [...ring.matchAll(/[ML](-?[\d.e-]+) (-?[\d.e-]+)/g)].map((m) => [Number(m[1]), Number(m[2])] as [number, number]));
+}
+
+/** Nonzero winding containment of a point in an outline's polygons. */
+function contains(polygons: [number, number][][], x: number, y: number): boolean {
+  let winding = 0;
+  for (const ring of polygons) {
+    for (let i = 0; i < ring.length; i++) {
+      const [x0, y0] = ring[i]!;
+      const [x1, y1] = ring[(i + 1) % ring.length]!;
+      if (y0 <= y && y1 > y && (x1 - x0) * (y - y0) - (x - x0) * (y1 - y0) > 0) winding++;
+      else if (y0 > y && y1 <= y && (x1 - x0) * (y - y0) - (x - x0) * (y1 - y0) < 0) winding--;
+    }
+  }
+  return winding !== 0;
+}

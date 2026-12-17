@@ -45,6 +45,8 @@ assert(!output.error, output.error);
 assert.equal(output.native.codecs.golden, 7);
 assert.deepEqual(output.native.pdf.rotations, [0, 90, 180, 270]);
 assert.equal(output.native.erasure.partialFragments, 2);
+assert.equal(output.native.band.runs, 2, "A File highlighter's band is clipped at the page edge as its saved stroke");
+assert(output.native.band.maxCentreLineDistance <= 0.5, `Band and saved stroke apart by ${output.native.band.maxCentreLineDistance} pt`);
 // Live PencilKit ink and the committed outline (the web's shape) must paint the same thickness.
 const fidelity = output.native.fidelity;
 assert(fidelity.liveVersusCommitted.length >= 100, "Expected the live-versus-committed grid");

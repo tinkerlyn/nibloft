@@ -30,8 +30,9 @@ import PencilKit
     try require(canvas.delegate != nil && (canvas.delegate as AnyObject?) !== canvas, "Separate PencilKit input delegate")
     let coverage = try checkCoverage(fixture.visual)
     let fidelity = try await checkFidelity()
+    let band = try checkBand()
     let report: [String: Any] = ["codecs": codecs, "pdf": pdf, "conversion": conversion, "erasure": erase, "coverage": coverage,
-                                "fidelity": fidelity, "drawingDelegateSeparate": true]
+                                "fidelity": fidelity, "band": band, "drawingDelegateSeparate": true]
     let data = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
     return String(decoding: data, as: UTF8.self)
   }
@@ -247,8 +248,8 @@ import PencilKit
             "pencilKitRoundTripIntersectionOverUnion": replayIoU, "portableIntersectionOverUnion": portableIoU, "portableMaxBoundsDifferenceInkUnits": portableDifference]
   }
 
-  /// Live versus committed thickness. PencilKit paints the stroke while the Pencil is down (measured on screen);
-  /// afterwards the page fills the portable outline built from the captured widths. For each ink and a grid of
+  /// iPad versus web thickness. PencilKit paints the stroke (measured on screen); the web fills the canonical outline
+  /// built from the captured widths (`SurfaceOutline`, the same swept disks). For each ink and a grid of
   /// stored point sizes, forces and altitudes, both are rasterized at the same scale and their thickness compared.
   private static func checkFidelity() async throws -> [String: Any] {
     let inks: [(String, PKInk.InkType)] = [("pen", .pen), ("monoline", .monoline), ("fountain", .fountainPen), ("marker", .marker), ("pencil", .pencil)]
@@ -275,22 +276,86 @@ import PencilKit
         }
       }
     }
-    // The palette's widths: the nib PencilKit is given must paint the width the web stores, at full force.
+    // The palette's widths: the nib PencilKit is given must paint the width the web stores, at full force. A live
+    // monoline stores its points at the tool width + 2 (measured on iPadOS 26), the pen and highlighter at about the
+    // tool width. The monoline's widths are asserted wherever its tool can reach them.
     var tools = [[String: Any]]()
+    var worstMonoline = 0.0
     for (name, highlighter) in [("pen", false), ("monoline", false), ("highlighter", true)] {
-      for width in [1.5, 2.5, 5.0, 10.0, 24.0] {
+      for width in [1.0, 1.5, 2.5, 5.0, 8.0, 10.0, 24.0] {
         var tool = InkToolState()
         tool.mode = highlighter ? .highlighter : .pen
         tool.ink = highlighter ? "pen" : name
         tool.color = "#000000"
         tool.width = width
         guard let nib = tool.pencilTool as? PKInkingTool else { continue }
-        let native = straight(ink: tool.inkType, size: nib.width, force: 1, altitude: .pi / 2)
+        let size = tool.inkType == .monoline ? nib.width + 2 : nib.width
+        let native = straight(ink: tool.inkType, size: size, force: 1, altitude: .pi / 2)
         let live = InkFidelity.thickness(try await InkFidelity.liveImage([native]), from: 80, to: 160)
+        if tool.inkType == .monoline, tool.inkType.validWidthRange.contains(InkNib.toolWidth(rendered: width, ink: .monoline)) {
+          worstMonoline = max(worstMonoline, abs(live / width - 1))
+        }
         tools.append(["ink": name, "width": width, "nib": (Double(nib.width) * 1000).rounded() / 1000, "live": (live * 1000).rounded() / 1000])
       }
     }
-    return ["liveVersusCommitted": rows, "worstRatioError": (worst * 1000).rounded() / 1000, "toolWidths": tools]
+    try require(worstMonoline <= 0.15, "Monoline tool widths paint the stored width: worst error \(worstMonoline)")
+    return ["liveVersusCommitted": rows, "worstRatioError": (worst * 1000).rounded() / 1000, "toolWidths": tools,
+            "worstMonolineToolError": (worstMonoline * 1000).rounded() / 1000]
+  }
+
+  /// A File highlighter's live band (`InkLiveBands`, from the touches) and the stroke it is saved as (the PencilKit stroke
+  /// through the same touches, captured): the same centre line, a sharp corner and a crossing of the page's edge
+  /// included, clipped to the page alike, so handing the band over to the committed ink changes no shape.
+  private static func checkBand() throws -> [String: Any] {
+    // A page on screen from y 40 to 1120.
+    guard let space = PDFInkSpace(box: CGRect(x: 0, y: 0, width: 1, height: 1), project: { CGPoint(x: $0.x * 834, y: 40 + (1 - $0.y) * 1080) })
+    else { throw InkFailure("Degenerate band page") }
+    var touches = [CGPoint]()
+    for i in 0..<40 { touches.append(CGPoint(x: 120 + Double(i) * 12, y: 300 + Double(i) * 0.4)) }
+    // A sharp corner, then down past the page's bottom edge and back onto the page.
+    for i in 1..<80 { touches.append(CGPoint(x: 588 - Double(i) * 3, y: 315.6 + Double(i) * 12)) }
+    for i in 1..<30 { touches.append(CGPoint(x: 351 - Double(i) * 6, y: 1263.6 - Double(i) * 10)) }
+    var tool = InkToolState(mode: .highlighter, color: "yellow", width: 16)
+    tool.fileColors = true
+    let samples = touches.enumerated().map { index, location in
+      PKStrokePoint(location: location, timeOffset: Double(index) / 120, size: CGSize(width: 16, height: 16), opacity: 1,
+                    force: 0.5, azimuth: 0, altitude: .pi / 2)
+    }
+    let stroke = PKStroke(ink: PKInk(.pen, color: .clear), path: PKStrokePath(controlPoints: samples, creationDate: Date()))
+    let saved = try PencilInk.captureFile(stroke, space: space, tool: tool)
+    let live = polylines(InkLiveBands.shape(of: touches, width: 16, space: space))
+    let committed = polylines(InkLiveBands.shape(of: saved, space: space))
+    try require(saved.count == 2 && live.count == 2 && committed.count == 2, "Band clipped at the page edge as the saved stroke")
+    func distance(_ point: CGPoint, _ line: [CGPoint]) -> Double {
+      zip(line, line.dropFirst()).map { a, b in
+        let dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy
+        let t = length > 0 ? max(0, min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / length)) : 0
+        return hypot(point.x - (a.x + t * dx), point.y - (a.y + t * dy))
+      }.min() ?? hypot(point.x - line[0].x, point.y - line[0].y)
+    }
+    var worst = 0.0
+    for (a, b) in zip(live, committed) {
+      for point in a { worst = max(worst, distance(point, b)) }
+      for point in b { worst = max(worst, distance(point, a)) }
+    }
+    let page = CGRect(x: 0, y: 40, width: 834, height: 1080).insetBy(dx: -0.01, dy: -0.01)
+    try require((live + committed).flatMap { $0 }.allSatisfy { page.contains($0) }, "Band and saved stroke within the page")
+    try require(worst <= 0.5, "Band and saved stroke share a centre line, apart by \(worst) pt")
+    return ["runs": committed.count, "maxCentreLineDistance": worst]
+  }
+
+  /// The subpaths of a path of lines, as points.
+  private static func polylines(_ path: CGPath) -> [[CGPoint]] {
+    var lines = [[CGPoint]]()
+    path.applyWithBlock { element in
+      let point = element.pointee.points[0]
+      switch element.pointee.type {
+      case .moveToPoint: lines.append([point])
+      case .addLineToPoint: lines[lines.count - 1].append(point)
+      default: break
+      }
+    }
+    return lines
   }
 
   private static func straight(ink: PKInk.InkType, size: Double, force: Double, altitude: Double) -> PKStroke {

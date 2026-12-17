@@ -188,11 +188,18 @@ Pass samples shaped as `{ x, y, width, force?, altitude?, azimuth?, timeOffset? 
 observed diameter for `width`: the width PencilKit paints for the point, not the point's stored size. Take the
 geometric mean of the width and height of a noncircular nib as its size first. PencilKit on iPadOS 26 paints a pen
 or monoline point 2 × size − 4 points wide from a size of about 2.5 up (tapering to nothing near 1.6), a marker
-about half its size and a pencil about 1.7 × its size; force and altitude do not change the painted width. The iPad
+about half its size from a size of about 3 up and never less than about 0.96 points (iPadOS 26.5), and a pencil
+about 1.7 × its size; force and altitude do not change the painted width. The iPad
 bridge keeps this mapping in `apps/mobile/modules/study-ink/ios/InkNib.swift`, and `pnpm ios:ink-check` measures
 it again on screen. Use a single bridge convention for this conversion. Keep the selected tool's nominal width
-separately, using the same conversion. When importing a stroke without its tool width, choose a representative
-observed width for the nominal field and keep each sample's own diameter.
+separately, as the width the tool paints. A tool's width is not a point size for every ink: a monoline tool of
+width W stores its points at W + 2 and so paints 2 × W, while the pen, pencil and marker store a firm stroke's
+points at about the tool width (`InkNib.toolPainted`). When importing a stroke without its tool width, choose a
+representative observed width for the nominal field and keep each sample's own diameter.
+
+The iPad stores PencilKit's control points as the samples. PencilKit's path is a B-spline that runs near its
+control points rather than through them; at Pencil sampling rates the difference is a small fraction of a point
+(0.33 points for finger samples 10 points apart at 60 Hz), so nothing is resampled.
 
 | Channel                    | Capture                                                                                  | Rebuild               |
 | -------------------------- | ---------------------------------------------------------------------------------------- | --------------------- |
@@ -231,7 +238,12 @@ To build a `PKStrokePoint`, use the reconstructed location, offset and a square 
 reconstructed observed diameter (the inverse of the mapping above). Supply the recovered force, azimuth and altitude. If these channels are absent,
 use bridge display defaults such as force 1, azimuth 0 and altitude π/2. Keep the original channel presence when
 exporting again. Use full point opacity and carry authored alpha in the ink colour. Build a `PKStrokePath` from
-the points and the reconstructed creation date, then a `PKStroke` with the mapped ink and transform. Carry a
+the points and the reconstructed creation date, then a `PKStroke` with the mapped ink and transform. Stored samples
+lie on the stroke, but PencilKit's spline passes (P[i−1] − 2 × P[i] + P[i+1]) / 6 away from control point i, which
+cuts the corners of a sparse stroke drawn on the web. Where that distance exceeds a quarter of the sample's observed
+width, the iPad gives PencilKit the sample three times, so the spline runs straight into it and out of it as other
+renderers draw it. It reads a bitmap erase's path ranges back in samples, and skips exact repeats when capturing, so
+reopening and saving keeps the stored samples (`Corners` in `InkItems.swift`). Carry a
 known seed if the PencilKit initializer supports it, including zero. The surface item owns the transform and the
 codec owns the optional group and seed.
 
@@ -247,7 +259,9 @@ The PDF reader uses normalized fractions of the unrotated page box, with page W 
 `y = 1000 × v × H / W`. Reader nominal width fraction becomes `1000 × fraction`. Invert with `u = x / 1000`, `v = y × W / (1000 × H)`, and
 `fraction = width / 1000`. For a pressure-sensitive reader pen using its current width rule, observed width is nominal width times `(0.5 + pressure)`. A missing
 pressure uses nominal width. Map pressure into the force channel if available for the whole stroke. When converting back to a reader pen, recover pressure from
-`w / width − 0.5` where representable. Copy times in milliseconds when present. Reader highlighter uses multiply and an authored alpha matching its reader
+`w / width − 0.5` where representable: pressure keeps half to one and a half times the nominal width, so choose a nominal width whose range holds the
+stroke's observed widths (the iPad keeps the tool's width when it does, else the nearest width that does, else one that keeps the widest points). A reader
+highlighter has one width; its readers ignore pressure. Copy times in milliseconds when present. Reader highlighter uses multiply and an authored alpha matching its reader
 style. Clip or split against the reader page box when targeting its fractional coordinate range.
 
 A drawing block's world coordinates already have a nominal frame width of 1,000. Positions convert directly. A pen's observed width is its size. A highlighter's

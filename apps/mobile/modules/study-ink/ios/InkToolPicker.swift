@@ -64,7 +64,7 @@ enum InkPickerTools {
       state.ink = highlighter ? "pen" : packedName(inking.inkType)
       // The painted width at the picker's width, kept in content units: ink keeps its size on the page at any zoom.
       // The marker's chisel paints about its full width along the nib; the round highlighter takes that width.
-      state.width = highlighter ? max(1, inking.width) : max(0.25, InkNib.renderedDiameter(size: inking.width, ink: inking.inkType))
+      state.width = highlighter ? max(1, inking.width) : max(0.25, InkNib.toolPainted(width: inking.width, ink: inking.inkType))
       let (r, g, b) = components(inking.color)
       state.annotationColor = nearestAnnotation(r, g, b)
       if file {

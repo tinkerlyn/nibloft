@@ -24,18 +24,24 @@ func wait(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
   var items: [InkItem]
   var space: InkSpace
   var commits = [InkCommit]()
+  /// How often the canvas replaced its drawing.
+  var replacements = 0
 
   init(_ items: [InkItem], tool: InkToolState.Mode, space: InkSpace = camera) {
     self.items = items
     self.space = space
-    canvas.rendersPortableInk = true
+    canvas.onWillReplaceDrawing = { [weak self] in self?.replacements += 1 }
     canvas.currentTool = InkToolState(mode: tool)
     canvas.onError = { print("ink error", $0) }
-    canvas.onEdit = { [unowned self] commit in
+    canvas.onEdit = { [weak self] commit in
+      guard let self else { return }
       self.commits.append(commit)
       self.items = try applyInkEdits(commit.edits, to: self.items)
     }
-    canvas.onReproject = { [unowned self] in try? self.canvas.project(self.items, space: self.space) }
+    canvas.onReproject = { [weak self] in
+      guard let self else { return }
+      try? self.canvas.project(self.items, space: self.space)
+    }
     try? canvas.project(items, space: space)
   }
 
@@ -47,11 +53,18 @@ func wait(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
 
   var recognizer: UIGestureRecognizer { canvas.drawingGestureRecognizer }
 
+  /// Each gesture begun: when, and the ink PencilKit draws its stroke with.
+  var gestures = [(began: Date, ink: PKInk)]()
+
   func begin() {
     recognizer.numberOfTouches = 1
     recognizer.state = .began
+    gestures.append((Date(), canvas.tool.ink))
     canvas.delegate?.canvasViewDidBeginUsingTool(canvas)
   }
+
+  /// PencilKit finished drawing what is visible.
+  func rendered() { canvas.delegate?.canvasViewDidFinishRendering(canvas) }
 
   func end() {
     recognizer.numberOfTouches = 0
@@ -84,15 +97,36 @@ func wait(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
   /// PencilKit adds a finished stroke to the drawing.
   func addStroke() throws { canvas.drawing.strokes.append(try camera.project(item("new", 200))[0]) }
 
-  /// PencilKit adds a finished stroke drawn at screen point (x, 100), as a new stroke has no transform.
-  func addStroke(atScreenX x: CGFloat) {
-    canvas.drawing.strokes.append(PKStroke(path: PKStrokePath(points: [PKStrokePoint(location: CGPoint(x: x, y: 100))], creationDate: Date())))
+  /// PencilKit adds a finished stroke drawn at screen point (x, 100), as a new stroke has no transform, by gesture
+  /// `gesture` (the latest by default): with its ink, dated as it began.
+  func addStroke(atScreenX x: CGFloat, by gesture: Int? = nil) {
+    let drawn = gesture.map { gestures[$0] } ?? gestures.last
+    canvas.drawing.strokes.append(PKStroke(ink: drawn?.ink ?? PKInk(), path: PKStrokePath(points: [PKStrokePoint(location: CGPoint(x: x, y: 100))],
+                                                                                        creationDate: drawn?.began ?? Date())))
+  }
+
+  /// `strokes` as PencilKit draws them by gesture `gesture` (the latest by default): its ink, dated as it began.
+  func drawn(_ strokes: [PKStroke], by gesture: Int? = nil) -> [PKStroke] {
+    guard let drawn = gesture.map({ gestures[$0] }) ?? gestures.last else { return strokes }
+    return strokes.map { stroke in
+      var copy = stroke
+      copy.ink = drawn.ink
+      copy.path.creationDate = drawn.began
+      return copy
+    }
   }
 
   /// Where each captured stroke starts, in content units.
   var storedX: [Double] {
     commits.filter { $0.kind == .stroke }.flatMap(\.edits).flatMap(\.items).compactMap { item in
       item.payload.flatMap { try? InkCodec.decodeBase64($0.data).points.first?.x }
+    }
+  }
+
+  /// The tool and colour each captured File stroke is stored with.
+  var storedFile: [String] {
+    commits.filter { $0.kind == .stroke }.flatMap(\.edits).flatMap(\.items).compactMap { item in
+      item.anchor?.strokes.first.map { "\($0.tool.rawValue) \($0.color) \($0.width)" }
     }
   }
 
@@ -138,11 +172,11 @@ do {
   var origin: CGFloat = 100
   var expected = [Double]()
   var replacedInFlight = 0
-  var pending: (x: CGFloat, count: Int)?
+  var pending: (x: CGFloat, count: Int, gesture: Int)?
   for n in 0..<300 {
     if n % 41 == 17 {
       // The view pans only a quiet canvas (StudySurfaceView.gestureRecognizerShouldBegin).
-      if let stroke = pending { h.addStroke(atScreenX: stroke.x); pending = nil }
+      if let stroke = pending { h.addStroke(atScreenX: stroke.x, by: stroke.gesture); pending = nil }
       await wait(20)
       check(!h.canvas.busy, "quiet before the pan")
       origin += 13
@@ -154,10 +188,10 @@ do {
     if let stroke = pending {
       // The previous stroke arrives while this gesture is down.
       if h.canvas.drawing.strokes.count < stroke.count { replacedInFlight += 1 }
-      h.addStroke(atScreenX: stroke.x)
+      h.addStroke(atScreenX: stroke.x, by: stroke.gesture)
     }
     h.end()
-    pending = (x, h.canvas.drawing.strokes.count)
+    pending = (x, h.canvas.drawing.strokes.count, h.gestures.count - 1)
     if n % 7 == 3 { h.canvas.currentTool = InkToolState(color: n % 2 == 0 ? "#ff0000" : "#0000ff") }
     if n % 11 == 5 {
       // A touch PencilKit cancels.
@@ -166,7 +200,7 @@ do {
     }
     if n % 3 == 0 { await wait(1) }
   }
-  if let stroke = pending { h.addStroke(atScreenX: stroke.x) }
+  if let stroke = pending { h.addStroke(atScreenX: stroke.x, by: stroke.gesture) }
   await wait(50)
   check(h.recognizer.cancellations == 0, "no gesture is refused: \(h.recognizer.cancellations)")
   check(replacedInFlight == 0, "the drawing is never replaced while a stroke is on its way: \(replacedInFlight)")
@@ -265,7 +299,7 @@ do {
   h.canvas.currentTool = InkToolState(mode: .highlighter, color: "#ff0000", width: 12)
   await wait(40)
   h.begin()
-  h.canvas.drawing.strokes += try page.project(annotation("x", 0.1))
+  h.canvas.drawing.strokes += h.drawn(try page.project(annotation("x", 0.1)))
   h.end()
   await wait(650)
   check(h.storedColors == ["#ff0000"], "stored red: \(h.storedColors)")
@@ -298,7 +332,7 @@ do {
   await wait(30)
   h.canvas.currentTool = InkToolState(mode: .eraser)
   await wait(650)
-  check(h.canvas.tool == .eraser && h.canvas.drawing.strokes.count == 2, "the eraser is shown with the native projection")
+  check(h.canvas.tool.mode == .eraser && h.canvas.drawing.strokes.count == 2, "the eraser is shown with the native projection")
   h.canvas.drawing.strokes += try page.project(annotation("c", 0.75))
   await wait(50)
   check(h.summary == ["stroke:append"], "kept as a pen stroke: \(h.summary)")
@@ -337,7 +371,7 @@ do {
   await wait(100)
   check(h.summary == ["erase:a"], "A is erased, nothing is drawn: \(h.summary)")
   check(ids(h.items) == ["b"], "B stays once: \(ids(h.items))")
-  check(h.canvas.drawing.strokes.isEmpty, "the pen shows the portable ink, not the native projection")
+  check(h.canvas.drawing.strokes.count == 1, "PencilKit shows B, with the pen as with the eraser")
 } catch { check(false, "late eraser result: \(error)") }
 
 // The same with a pen stroke begun before the eraser's final drawing arrives: the erase and the new stroke are both
@@ -365,7 +399,7 @@ do {
   await wait(10)
   h.canvas.currentTool = InkToolState()
   await wait(10)
-  check(h.canvas.drawing.strokes.isEmpty, "the pen shows the portable ink")
+  check(h.shown == [110, 160], "PencilKit shows the committed ink with the pen: \(h.shown)")
   h.canvas.currentTool = InkToolState(mode: .eraser)
   await wait(10)
   h.eraseFirst()
@@ -415,9 +449,9 @@ do {
   h.canvas.currentTool = InkToolState(mode: .pen)
   await wait(400)
   h.begin()
-  check(h.canvas.tool == .pen, "PencilKit has the selected pen at the next gesture, not the eraser (\(h.canvas.tool))")
+  check(h.canvas.tool.mode == .pen, "PencilKit has the selected pen at the next gesture, not the eraser (\(h.canvas.tool.mode))")
   check(h.recognizer.cancellations == 0, "the pen gesture is not refused")
-  if h.canvas.tool == .eraser { h.eraseFirst() } else { try h.addStroke() }
+  if h.canvas.tool.mode == .eraser { h.eraseFirst() } else { try h.addStroke() }
   h.end()
   await wait(650)
   check(h.summary == ["stroke:append"], "the gesture drew a stroke and erased nothing: \(h.summary)")
@@ -433,7 +467,7 @@ do {
   await wait(20)
   h.begin()
   check(h.recognizer.cancellations == 0, "the pen stroke after the eraser is not refused")
-  check(h.canvas.tool == .pen, "PencilKit has the pen (\(h.canvas.tool))")
+  check(h.canvas.tool.mode == .pen, "PencilKit has the pen (\(h.canvas.tool.mode))")
   try h.addStroke()
   h.end()
   await wait(50)
@@ -454,7 +488,7 @@ do {
   try h.addStroke()
   await wait(20)
   check(h.summary == ["stroke:append"], "the stroke that was on its way is kept: \(h.summary)")
-  check(h.canvas.tool == .eraser, "the eraser reaches PencilKit once the stroke arrived (\(h.canvas.tool))")
+  check(h.canvas.tool.mode == .eraser, "the eraser reaches PencilKit once the stroke arrived (\(h.canvas.tool.mode))")
   h.begin()
   check(h.recognizer.cancellations == 1, "the next gesture erases normally")
   h.end()
@@ -504,7 +538,6 @@ do {
 // once the projection arrives.
 do {
   let canvas = InkCanvas(frame: .zero)
-  canvas.rendersPortableInk = true
   canvas.currentTool = InkToolState()
   var commits = 0
   canvas.onEdit = { _ in commits += 1 }
@@ -560,6 +593,572 @@ do {
   check(p.summary == ["stroke:append"], "and only once: \(p.summary)")
 } catch { check(false, "flush: \(error)") }
 
+// MARK: No flash: PencilKit draws the committed ink, and the drawing is never replaced with a copy of itself
+
+// A pen stroke stays in the drawing as PencilKit drew it: committing it replaces nothing, so the stroke looks the same
+// before and after the Pencil lifts. Projecting the same items again (JavaScript's acknowledgement, a layout pass)
+// replaces nothing either.
+do {
+  let h = Harness(inputs, tool: .pen)
+  let before = h.replacements
+  h.begin()
+  h.addStroke(atScreenX: 300)
+  h.end()
+  await wait(50)
+  check(h.summary == ["stroke:append"], "the stroke is committed: \(h.summary)")
+  check(h.replacements == before, "committing a stroke does not replace the drawing: \(h.replacements - before)")
+  check(h.canvas.drawing.strokes.count == 3 && h.canvas.drawing.strokes[2].path.points[0].location.x == 300,
+        "the stroke PencilKit drew is still the one shown")
+  h.pan(to: camera)
+  try h.canvas.project(h.items, space: camera)
+  await wait(20)
+  check(h.replacements == before, "projecting the same items again replaces nothing: \(h.replacements - before)")
+  check(!h.canvas.busy, "quiet afterwards")
+} catch { check(false, "no reset after commit: \(error)") }
+
+// The same on a PDF page, with the highlighter.
+do {
+  let h = Harness([annotation("a", 0.1)], tool: .highlighter, space: page)
+  let before = h.replacements
+  h.begin()
+  h.canvas.drawing.strokes += try page.project(annotation("x", 0.5))
+  h.end()
+  await wait(50)
+  check(h.summary == ["stroke:append"], "the highlighter stroke is committed: \(h.summary)")
+  check(h.replacements == before, "committing it does not replace the drawing: \(h.replacements - before)")
+  check(h.canvas.drawing.strokes.count == 2, "both strokes show")
+} catch { check(false, "no reset after a PDF commit: \(error)") }
+
+// Another camera moves the strokes PencilKit drew by a transform, the captured stroke included, in one replacement.
+do {
+  let h = Harness(inputs, tool: .pen)
+  h.begin()
+  h.addStroke(atScreenX: 300)
+  h.end()
+  await wait(50)
+  let before = h.replacements
+  h.pan(to: panned)
+  await wait(20)
+  check(h.replacements == before + 1, "one replacement for the new camera: \(h.replacements - before)")
+  check(h.shown == [150, 200, 40], "every stroke moved 40 points: \(h.shown)")
+  check(h.canvas.drawing.strokes[2].path.points[0].location.x == 300, "the captured stroke is moved, not rebuilt")
+  h.pan(to: .surface(scale: 2, origin: CGPoint(x: 100, y: 100)))
+  await wait(20)
+  let zoomed = h.canvas.drawing.strokes.map(\.transform)
+  check(zoomed.allSatisfy { $0.a == 2 && $0.d == 2 }, "zoom scales the strokes: \(zoomed.map(\.a))")
+  check(abs(zoomed[0].tx - 120) < 1e-9 && abs(zoomed[2].tx + 100) < 1e-9, "around the new origin: \(zoomed.map(\.tx))")
+  h.begin()
+  h.addStroke(atScreenX: 300)
+  h.end()
+  await wait(50)
+  check(h.storedX.last == 100, "a stroke after the zoom is stored in the zoomed camera: \(h.storedX)")
+} catch { check(false, "camera moves: \(error)") }
+
+// An undo (the view's items without the stroke) and a remote change replace the drawing once each; an erase whose result
+// the drawing already shows replaces nothing.
+do {
+  let h = Harness(inputs, tool: .pen)
+  h.begin()
+  h.addStroke(atScreenX: 300)
+  h.end()
+  await wait(50)
+  var before = h.replacements
+  h.items = inputs
+  try h.canvas.project(h.items, space: camera)
+  await wait(20)
+  check(h.replacements == before + 1 && h.shown == [110, 160], "undo shows the items without the stroke: \(h.shown)")
+  before = h.replacements
+  h.items = [inputs[0], inputs[1], item("remote", 90)]
+  try h.canvas.project(h.items, space: camera)
+  await wait(20)
+  check(h.replacements == before + 1 && h.shown == [110, 160, 190], "a remote stroke is added: \(h.shown)")
+  before = h.replacements
+  h.canvas.currentTool = InkToolState(mode: .eraser)
+  await wait(20)
+  h.begin()
+  h.eraseFirst()
+  h.end()
+  await wait(50)
+  check(h.summary.last == "erase:a", "A is erased: \(h.summary)")
+  check(h.replacements == before, "the erase result is already shown: \(h.replacements - before)")
+  check(h.shown == [160, 190], "B and the remote stroke show: \(h.shown)")
+} catch { check(false, "undo, remote, erase: \(error)") }
+
+// A captured stroke the eraser could not address through PencilKit's stroke (its stored points are not the stroke's
+// points one for one) is shown as projected from the stored item.
+do {
+  let h = Harness([], tool: .pen)
+  let before = h.replacements
+  h.begin()
+  h.canvas.drawing.strokes.append(PKStroke(path: PKStrokePath(points: [PKStrokePoint(location: CGPoint(x: 150, y: 100)), PKStrokePoint(location: CGPoint(x: 160, y: 100))], creationDate: Date())))
+  h.end()
+  await wait(50)
+  check(h.summary == ["stroke:append"], "the stroke is committed: \(h.summary)")
+  check(h.replacements == before + 1 && h.canvas.drawing.strokes.count == 1 && h.canvas.drawing.strokes[0].path.count == 1,
+        "shown as stored: \(h.replacements - before)")
+}
+
+// PencilKit lays its tiles out for a new size only when given a drawing unlike the one it has (without, the next stroke
+// vanished once committed): a canvas given its first size or a new one is given another drawing first, even when its
+// drawing already shows the ink, and also when it was projected before its first layout. PencilKit lays the canvas out
+// as its drawing is set; that layout starts no replacement inside the one under way.
+do {
+  let h = Harness([], tool: .pen)
+  check(h.replacements == 1 && h.canvas.drawingsGiven == [1, 0], "the first size, before any layout: \(h.canvas.drawingsGiven)")
+  h.canvas.layoutsWhenDrawn = true
+  h.canvas.layoutSubviews()
+  check(h.replacements == 1, "the same size again replaces nothing: \(h.replacements)")
+  h.canvas.bounds.size = CGSize(width: 800, height: 1000)
+  h.canvas.layoutSubviews()
+  check(h.replacements == 2 && h.canvas.drawingsGiven == [1, 0, 1, 0], "a new size, once: \(h.canvas.drawingsGiven)")
+  h.begin()
+  h.addStroke(atScreenX: 300)
+  h.end()
+  await wait(50)
+  check(h.summary == ["stroke:append"], "the blank drawing is never committed: \(h.summary)")
+  h.canvas.bounds.size = CGSize(width: 1000, height: 1000)
+  h.canvas.layoutSubviews()
+  check(h.replacements == 3 && h.canvas.drawingsGiven.suffix(2) == [1, 1] && h.canvas.drawing.strokes.count == 1,
+        "with ink on it too: \(h.canvas.drawingsGiven)")
+  check(h.summary == ["stroke:append"], "and nothing is committed: \(h.summary)")
+  // A canvas that only moved, its size rounded differently (a PDF canvas following a scroll), keeps its drawing.
+  h.canvas.bounds.size = CGSize(width: 1000.000000000001, height: 999.999999999999)
+  h.canvas.layoutSubviews()
+  check(h.replacements == 3, "a size off by rounding replaces nothing: \(h.replacements)")
+}
+
+// A moment after a committed stroke the canvas scrolls by a point and back, laid out each time: PencilKit now and then
+// left the tiles under the stroke undrawn. Not while the next stroke is being drawn.
+do {
+  let h = Harness(inputs, tool: .pen)
+  let before = h.canvas.layoutRequests
+  h.begin()
+  h.addStroke(atScreenX: 300)
+  h.end()
+  await wait(50)
+  check(h.summary == ["stroke:append"] && h.canvas.layoutRequests == before, "committed, not laid out yet: \(h.summary)")
+  await wait(400)
+  check(h.canvas.layoutRequests == before + 2 && h.canvas.bounds.origin == .zero,
+        "scrolled and back: \(h.canvas.layoutRequests - before), \(h.canvas.bounds.origin)")
+  h.begin()
+  h.addStroke(atScreenX: 320)
+  h.end()
+  await wait(50)
+  h.begin()
+  await wait(400)
+  check(h.canvas.layoutRequests == before + 2, "not during a stroke: \(h.canvas.layoutRequests - before)")
+  h.addStroke(atScreenX: 340)
+  h.end()
+  await wait(400)
+  check(h.canvas.layoutRequests == before + 4 && h.summary.count == 3, "after it: \(h.canvas.layoutRequests - before), \(h.summary)")
+}
+
 func ids(_ items: [InkItem]) -> [String] { items.map(\.id) }
+
+// MARK: Second review of PR #399, finding 1: a stroke keeps the tool, colour, width and camera of its own gesture
+
+let yellow = InkToolState(mode: .highlighter, color: "yellow", width: 16, fileColors: true)
+let bluePen = InkToolState(color: "#2563eb", width: 2)
+
+// The reviewer's sequence: a yellow File highlight lifts, a blue pen gesture begins, then PencilKit publishes the
+// (transparent) highlight stroke. It is saved as a yellow highlight, and the pen stroke as a blue pen stroke.
+do {
+  let h = Harness([], tool: .pen, space: page)
+  h.canvas.currentTool = yellow
+  await wait(20)
+  h.begin()
+  h.end()
+  h.canvas.currentTool = bluePen
+  await wait(20)
+  h.begin()
+  check(h.canvas.tool.ink.color == "#2563eb", "the pen reached PencilKit before the next gesture")
+  h.canvas.drawing.strokes += h.drawn(try page.project(annotation("h", 0.1)), by: 0)
+  await wait(20)
+  h.end()
+  h.canvas.drawing.strokes += h.drawn(try page.project(annotation("p", 0.5)), by: 1)
+  await wait(50)
+  check(h.storedFile == ["highlighter yellow 0.016", "pen #2563eb 0.002"], "each stroke with its own tool: \(h.storedFile)")
+  check(!h.canvas.busy, "quiet afterwards")
+} catch { check(false, "late highlight: \(error)") }
+
+// Two quick strokes with different tools, both published after both lifted, in order and in reverse order; on a
+// Whiteboard too (a translucent highlighter and a pen, no bands).
+for reversed in [false, true] {
+  do {
+    let h = Harness([], tool: .pen, space: page)
+    h.canvas.currentTool = yellow
+    h.begin()
+    h.end()
+    await wait(15)
+    h.canvas.currentTool = bluePen
+    h.begin()
+    h.end()
+    let strokes = [h.drawn(try page.project(annotation("h", 0.1)), by: 0), h.drawn(try page.project(annotation("p", 0.5)), by: 1)]
+    for stroke in reversed ? strokes.reversed() : strokes { h.canvas.drawing.strokes += stroke }
+    await wait(50)
+    let expected = ["highlighter yellow 0.016", "pen #2563eb 0.002"]
+    check(h.storedFile == (reversed ? expected.reversed() : expected), "reversed \(reversed): each with its tool: \(h.storedFile)")
+  } catch { check(false, "two late strokes: \(error)") }
+  let board = Harness([], tool: .pen)
+  board.canvas.currentTool = InkToolState(mode: .highlighter, color: "#facc15", width: 12)
+  board.begin()
+  board.end()
+  await wait(15)
+  board.canvas.currentTool = bluePen
+  board.begin()
+  board.end()
+  let order = reversed ? [1, 0] : [0, 1]
+  for gesture in order { board.addStroke(atScreenX: 150, by: gesture) }
+  await wait(50)
+  let packed = board.commits.flatMap(\.edits).flatMap(\.items).compactMap { $0.payload.flatMap { try? InkCodec.decodeBase64($0.data) } }
+  let inks = packed.map { "\($0.ink) \($0.color)" }
+  let expected = ["highlighter #facc15ff", "pen #2563ebff"]
+  check(inks == (reversed ? expected.reversed() : expected), "Whiteboard, reversed \(reversed): \(inks)")
+}
+
+// The same tool for both, the camera changed between them (a deferred projection: the view moved while a stroke was on
+// its way): each stroke in the camera its gesture began in, whichever is published first.
+for reversed in [false, true] {
+  let h = Harness([], tool: .pen)
+  h.begin()
+  h.end()
+  h.pan(to: panned)
+  await wait(15)
+  h.begin()
+  h.end()
+  for gesture in reversed ? [1, 0] : [0, 1] { h.addStroke(atScreenX: 150, by: gesture) }
+  await wait(700)
+  check(h.storedX == (reversed ? [10, 50] : [50, 10]), "reversed \(reversed): each in its own camera: \(h.storedX)")
+}
+
+// A tool, colour or width change with no new gesture before the late publish.
+do {
+  let h = Harness([], tool: .pen, space: page)
+  h.canvas.currentTool = yellow
+  h.begin()
+  h.end()
+  h.canvas.currentTool = InkToolState(color: "#ff0000", width: 2)
+  h.canvas.currentTool = InkToolState(mode: .highlighter, color: "green", width: 30, fileColors: true)
+  await wait(30)
+  h.canvas.drawing.strokes += h.drawn(try page.project(annotation("h", 0.1)), by: 0)
+  await wait(50)
+  check(h.storedFile == ["highlighter yellow 0.016"], "the gesture's tool, colour and width: \(h.storedFile)")
+} catch { check(false, "tool change before a late stroke: \(error)") }
+
+// A stroke published after the canvas was laid out again: given up (600 ms), the canvas quiet, the view zoomed and
+// projected (the drawing replaced), then the stroke drawn at screen x = 150 in the old camera arrives. It is stored in
+// its gesture's camera (x = 50, not 10), and shown where it was drawn, in the new camera.
+do {
+  let h = Harness([], tool: .pen)
+  h.begin()
+  h.end()
+  await wait(650)
+  check(!h.canvas.busy, "given up")
+  h.pan(to: panned)
+  await wait(20)
+  h.addStroke(atScreenX: 150)
+  await wait(50)
+  check(h.storedX == [50], "stored in its gesture's camera: \(h.storedX)")
+  let shown = h.canvas.drawing.strokes.last.map { Double($0.path.points[0].location.x + $0.transform.tx) }
+  check(shown == 190, "shown where it was drawn, in the new camera: \(String(describing: shown))")
+  check(!h.canvas.busy, "quiet afterwards")
+}
+
+// The same on a PDF page zoomed 2× between lift and publish: the stroke drawn at page point (0.1, 0.3) is stored there.
+do {
+  let h = Harness([], tool: .pen, space: page)
+  h.begin()
+  h.end()
+  let zoomedPage = InkSpace.pdf(page: 1, space: PDFInkSpace(normalizedToCanvas: CGAffineTransform(scaleX: 1224, y: 1584)))
+  h.pan(to: zoomedPage)
+  let drawnStroke = PKStroke(path: PKStrokePath(points: [PKStrokePoint(location: CGPoint(x: 61.2, y: 237.6))], creationDate: Date()))
+  h.canvas.drawing.strokes += h.drawn([drawnStroke])
+  await wait(50)
+  let stored = h.commits.flatMap(\.edits).flatMap(\.items).first?.anchor?.strokes.first?.points.first
+  check(stored.map { abs($0[0] - 0.1) < 1e-9 && abs($0[1] - 0.3) < 1e-9 } == true, "stored where it was drawn on the page: \(String(describing: stored))")
+} catch { check(false, "PDF zoom before a late stroke: \(error)") }
+
+// MARK: Second review of PR #399, finding 2: a band stays until PencilKit has drawn its saved stroke, and goes
+// whenever no saved stroke is behind it
+
+do {
+  func band(_ tool: InkToolState, _ h: Harness? = nil) async -> (Harness, InkLiveBands.Band?) {
+    let h = h ?? Harness([annotation("a", 0.1)], tool: .pen, space: page)
+    h.canvas.currentTool = tool
+    let before = InkLiveBands.made.count
+    // PencilKit's gesture begins once the touch has moved a way from where it landed.
+    InkLiveBands.touch = [CGPoint(x: 40, y: 100), CGPoint(x: 100, y: 100), CGPoint(x: 160, y: 104)]
+    h.recognizer.location = CGPoint(x: 160, y: 104)
+    h.begin()
+    h.recognizer.send(.began)
+    return (h, InkLiveBands.made.count > before ? InkLiveBands.made.last : nil)
+  }
+  func publish(_ h: Harness, by gesture: Int? = nil) {
+    h.canvas.drawing.strokes += h.drawn([PKStroke(path: PKStrokePath(points: [
+      PKStrokePoint(location: CGPoint(x: 100, y: 100)), PKStrokePoint(location: CGPoint(x: 170, y: 104)),
+    ], creationDate: Date()))], by: gesture)
+  }
+
+  // Drawn: the band runs along the touch from where it landed, at the stored width (16 points of a 612-point page at
+  // 100 %), from where the gesture began.
+  var (h, shown) = await band(yellow)
+  check(shown != nil && shown!.width == 16 && shown!.points == InkLiveBands.touch && shown!.began == CGPoint(x: 160, y: 104),
+        "a File highlighter draws its band: \(String(describing: shown?.points)), \(String(describing: shown?.width))")
+  // Lifted: the band stops following, and stays.
+  InkLiveBands.touch.append(CGPoint(x: 170, y: 104))
+  h.end()
+  check(shown?.shown == true && shown?.following == false && shown?.points.last == CGPoint(x: 170, y: 104), "the band stays as the finger lifts")
+  // Its stroke is saved: the band takes the saved stroke's shape and stays while the drawing is replaced with the
+  // committed stroke, and after, until PencilKit has drawn it. The cover is not needed for it.
+  var shownWhenReplaced = [Bool]()
+  h.canvas.onWillReplaceDrawing = { shownWhenReplaced.append(shown?.shown ?? false) }
+  publish(h)
+  check(shown?.shown == true, "the band stays while the stroke is committed")
+  await wait(50)
+  check(h.commits.count == 1 && shown?.saved?.first?.tool == .highlighter && shown?.saved?.first?.color == "yellow",
+        "the band has the saved stroke's shape: \(String(describing: shown?.saved))")
+  check(shownWhenReplaced == [true] && shown?.handedOff == true && shown?.shown == true,
+        "the drawing is replaced and the band stays until PencilKit has drawn it: \(shownWhenReplaced)")
+  await wait(400)
+  check(shown?.shown == true, "however long PencilKit takes")
+  h.rendered()
+  check(shown?.shown == false, "drawn: the committed stroke takes the band's place")
+
+  // Two highlights in quick succession: each band waits for its own stroke.
+  (h, shown) = await band(yellow)
+  h.end()
+  let first = shown
+  (h, shown) = await band(InkToolState(mode: .highlighter, color: "green", width: 16, fileColors: true), h)
+  publish(h, by: h.gestures.count - 2)
+  await wait(20)
+  check(first?.saved?.first?.color == "yellow" && shown?.following == true && shown?.saved == nil, "the first band takes the first stroke")
+  h.end()
+  publish(h)
+  await wait(50)
+  check(shown?.saved?.first?.color == "green" && first?.shown == true && shown?.shown == true, "the second its own; both wait to be drawn")
+  h.rendered()
+  check(first?.shown == false && shown?.shown == false, "both go once drawn")
+
+  // Cancelled while drawing (a palm, a system gesture, a second finger turning it into a pinch: StudySurfaceView and
+  // StudyPDFView cancel it), and cancelled after PencilKit ended it: PencilKit drops the stroke, so the band goes at once.
+  (h, shown) = await band(yellow)
+  h.cancelled()
+  check(shown?.shown == false, "a band cancelled while drawing goes")
+  (h, shown) = await band(yellow)
+  h.end()
+  h.recognizer.send(.cancelled)
+  check(shown?.shown == false, "a band cancelled after its end goes")
+  (h, shown) = await band(yellow)
+  h.cancelled(endFirst: true)
+  check(shown?.shown == false, "a band cancelled after PencilKit's end callback goes")
+  // A cancel after the stroke was saved keeps the band until that stroke is drawn.
+  (h, shown) = await band(yellow)
+  h.end()
+  publish(h)
+  await wait(50)
+  h.recognizer.send(.cancelled)
+  check(shown?.shown == true && h.commits.count == 1, "a saved stroke keeps its band")
+  h.rendered()
+  check(shown?.shown == false, "until it is drawn")
+
+  // No stroke came: the band goes once the canvas stops waiting for one.
+  (h, shown) = await band(yellow)
+  h.end()
+  check(shown?.shown == true, "the band waits for its stroke")
+  await wait(700)
+  check(shown?.shown == false && h.commits.isEmpty, "a band whose stroke never came goes")
+
+  // A tool change keeps a band waiting for its stroke, which then hands over as usual.
+  (h, shown) = await band(yellow)
+  h.end()
+  h.canvas.currentTool = bluePen
+  check(shown?.shown == true, "a tool change keeps a waiting band")
+  publish(h)
+  await wait(50)
+  check(shown?.handedOff == true && shown?.shown == true && h.storedFile == ["highlighter yellow 0.016"], "its stroke is saved with its tool")
+  h.rendered()
+  check(shown?.shown == false, "and drawn")
+
+  // The app goes to the background, or the canvas leaves the screen (a PDF page scrolled away): every band goes, and
+  // the drawing shows the committed strokes once back.
+  for leave in ["background", "teardown"] {
+    (h, shown) = await band(yellow)
+    h.end()
+    // The next gesture begins a stroke's length and a lift later.
+    await wait(20)
+    let open = await band(yellow, h).1
+    // The first stroke arrives while the next gesture is drawn: saved, its band waiting for the drawing to hold it.
+    publish(h, by: h.gestures.count - 2)
+    await wait(20)
+    check(shown?.saved != nil && shown?.handedOff == false && shown?.shown == true && open?.shown == true,
+          "\(leave): a saved band and an open one")
+    let replaced = h.replacements
+    if leave == "background" {
+      NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+    } else {
+      h.canvas.willMove(toWindow: nil)
+    }
+    check(shown?.shown == false && open?.shown == false, "\(leave): no band stays")
+    h.cancelled()
+    await wait(50)
+    if leave == "teardown" { h.canvas.didMoveToWindow() }
+    check(h.replacements > replaced, "\(leave): the drawing shows the committed stroke again: \(h.replacements - replaced)")
+  }
+
+  // A stroke published after the canvas was laid out in another camera: saved in its own, but its band, drawn in the old
+  // one, goes rather than stand somewhere else.
+  (h, shown) = await band(yellow)
+  h.end()
+  h.pan(to: .pdf(page: 1, space: PDFInkSpace(normalizedToCanvas: CGAffineTransform(scaleX: 1224, y: 1584))))
+  publish(h)
+  await wait(50)
+  check(h.commits.count == 1 && shown?.shown == false, "a band in a camera the canvas left goes")
+
+  // The pen, and a Notebook's or Whiteboard's highlighter (stored with each point's width), draw no band.
+  for tool in [InkToolState(mode: .pen, width: 2, fileColors: true), InkToolState(mode: .highlighter, width: 16)] {
+    let (_, none) = await band(tool)
+    check(none == nil, "\(tool.mode) with File colours \(tool.fileColors) draws no band")
+  }
+}
+
+// MARK: Second review of PR #399, finding 3: a bitmap erase never shrinks or deletes a dot it did not clearly cover
+
+// What PencilKit left of a 12-point dot after a 30-point bitmap eraser gesture (iPadOS 26.5 simulator,
+// `fixedWidthBitmap`): removed when the eraser went through its middle; kept with a mask and no path range when it went
+// over its lower half, and when it passed 3 points clear of it (the dot still shows whole); untouched when far from it.
+enum DotErase { case removed, maskedWithoutRange, untouched }
+let measuredDotErases: [(String, DotErase)] = [("through its middle", .removed), ("over its lower half", .maskedWithoutRange),
+                                                ("3 points clear of it", .maskedWithoutRange), ("far from it", .untouched)]
+for (name, outcome) in measuredDotErases {
+  let fileDot = InkItem(id: "dot", anchor: FileInkAnchor(pages: [.init(page: 1)], strokes: [
+    FileInkStroke(tool: .pen, color: "#2563eb", width: 0.02, points: [[0.5, 0.5, 0.5, 0]]),
+  ]), color: "blue")
+  let packedDot = InkItem(id: "dot", payload: .init(data: sample, transform: [1, 0, 0, 1, 40, 0]))
+  for (kind, item, space) in [("File", fileDot, page), ("Notebook", packedDot, camera)] {
+    let h = Harness([item, kind == "File" ? annotation("b", 0.1) : inputs[1]], tool: .pixelEraser, space: space)
+    let replaced = h.replacements
+    h.begin()
+    switch outcome {
+    case .removed: h.eraseFirst()
+    case .maskedWithoutRange:
+      h.canvas.drawing.strokes[0].mask = PKStrokeMask(cgPath: 7)
+      h.canvas.drawing.strokes[0].maskedPathRanges = []
+    case .untouched: break
+    }
+    h.end()
+    await wait(50)
+    switch outcome {
+    case .removed:
+      check(h.summary == ["erase:dot"] && !ids(h.items).contains("dot"), "\(kind), \(name): the dot is erased: \(h.summary)")
+    case .maskedWithoutRange:
+      check(h.commits.isEmpty && h.items.first == item, "\(kind), \(name): the dot is kept, unchanged: \(h.summary)")
+      check(h.replacements == replaced + 1 && h.canvas.drawing.strokes.first?.mask == nil, "\(kind), \(name): and shown whole again")
+    case .untouched:
+      check(h.commits.isEmpty && h.replacements == replaced, "\(kind), \(name): nothing changes: \(h.summary)")
+    }
+  }
+}
+// Out-of-order and overlapping ranges of a line's copies: one piece per visible run, none twice.
+do {
+  let line = InkItem(id: "line", anchor: FileInkAnchor(pages: [.init(page: 1)], strokes: [
+    FileInkStroke(tool: .pen, color: "#2563eb", width: 0.004, points: (0...10).map { [0.1 + Double($0) * 0.05, 0.3, 0.5, Double($0 * 10)] }),
+  ]), color: "blue")
+  let h = Harness([line], tool: .pixelEraser, space: page)
+  h.begin()
+  var right = h.canvas.drawing.strokes[0], left = right
+  right.mask = PKStrokeMask(cgPath: 1)
+  right.maskedPathRanges = [8...10, 6...7]
+  left.mask = PKStrokeMask(cgPath: 2)
+  left.maskedPathRanges = [0...2, 1.5...3, 6.5...7]
+  h.canvas.drawing.strokes = [right, left]
+  h.end()
+  await wait(50)
+  let pieces = h.items.first?.anchor?.strokes.map { [$0.points.first![0], $0.points.last![0]] } ?? []
+  let expected: [[Double]] = [[0.1, 0.25], [0.4, 0.45], [0.5, 0.6]]
+  check(pieces.count == 3 && zip(pieces, expected).allSatisfy { abs($0[0] - $1[0]) < 1e-9 && abs($0[1] - $1[1]) < 1e-9 },
+        "sorted, merged pieces: \(pieces)")
+}
+
+// MARK: Canvas size (PencilKit drops committed strokes on a canvas of more than about 4096² pixels)
+
+do {
+  let screen = CGRect(x: 0, y: 0, width: 834, height: 1210)
+  func pixels(_ r: CGRect, _ scale: CGFloat = 2) -> CGFloat { r.width * r.height * scale * scale }
+  func fits(_ r: CGRect, _ scale: CGFloat = 2) -> Bool {
+    pixels(r, scale) <= InkCanvas.pixelBudget * 1.0001 && max(r.width, r.height) * scale <= InkCanvas.pixelSide * 1.0001
+  }
+  // A sheet within the budget is covered whole.
+  let sheet = CGRect(x: 0, y: 40, width: 834, height: 1179)
+  check(InkCanvas.region(around: screen, within: sheet, pixelsPerPoint: 2) == .init(frame: sheet, scale: 1), "a fitted sheet is one canvas")
+  // A board: the screen and an even margin around it, within the budget.
+  let board = InkCanvas.region(around: screen, within: nil, pixelsPerPoint: 2)?.frame ?? .null
+  check(board.contains(screen) && fits(board), "a board's canvas holds the screen within the budget: \(board)")
+  check(abs(board.midX - screen.midX) < 0.01 && abs(board.midY - screen.midY) < 0.01, "around the screen")
+  check(pixels(board) > InkCanvas.pixelBudget * 0.9 || max(board.width, board.height) * 2 > InkCanvas.pixelSide * 0.99, "uses the budget")
+  // A Notebook at 4×: what is on screen of the sheet and a margin, on the sheet; moved inside it at its edge.
+  let zoomed = CGRect(x: -100, y: -2000, width: 3336, height: 4716)
+  let near = InkCanvas.region(around: screen, within: zoomed, pixelsPerPoint: 2)?.frame ?? .null
+  check(near.contains(screen) && zoomed.contains(near) && fits(near), "a zoomed sheet's canvas: \(near)")
+  let edge = CGRect(x: 0, y: 0, width: 3336, height: 4716)
+  let corner = InkCanvas.region(around: screen, within: edge, pixelsPerPoint: 2)?.frame ?? .null
+  check(corner.origin == .zero && corner.contains(screen) && fits(corner), "moved inside the sheet at its corner: \(corner)")
+  // A deep PDF zoom: page points at 11 pixels each.
+  let page = CGRect(x: 0, y: 0, width: 600, height: 780), seen = CGRect(x: 250, y: 300, width: 76, height: 110)
+  let deep = InkCanvas.region(around: seen, within: page, pixelsPerPoint: 11)?.frame ?? .null
+  check(deep.contains(seen) && page.contains(deep) && fits(deep, 11), "a deep zoom's canvas: \(deep)")
+  // What is visible alone past the budget (a window on a large external display: 2,400 × 1,800 points at 2× is 17.28
+  // million pixels) is covered whole, at the scale that brings it within the budget, rather than cut.
+  let huge = CGRect(x: 0, y: 0, width: 2400, height: 1800)
+  check(pixels(huge) == 17_280_000, "the reviewer's window")
+  for content in [nil, CGRect(x: -500, y: -9000, width: 3400, height: 20000)] as [CGRect?] {
+    let wide = InkCanvas.region(around: huge, within: content, pixelsPerPoint: 2)
+    check(wide?.frame == huge, "all of what is visible: \(String(describing: wide))")
+    let s = wide?.scale ?? 1
+    check(s < 1 && fits(huge, 2 * s), "within the budget at \(s): \(pixels(huge, 2 * s)) pixels")
+    check(pixels(huge, 2 * s) > InkCanvas.pixelBudget * 0.99 || max(huge.width, huge.height) * 2 * s > InkCanvas.pixelSide * 0.99,
+          "as sharp as the budget allows")
+  }
+  // Long and thin: past the side limit only.
+  let strip = CGRect(x: 0, y: 0, width: 2600, height: 300)
+  let thin = InkCanvas.region(around: strip, within: nil, pixelsPerPoint: 2)
+  check(thin?.frame == strip && abs((thin?.scale ?? 1) * 2600 * 2 - InkCanvas.pixelSide) < 0.01, "a long strip: \(String(describing: thin))")
+  // Every region it gives, for any visible part, content and pixel density, covers what is visible within the budget.
+  var random = SystemRandomNumberGenerator()
+  for _ in 0..<2000 {
+    func value(_ range: ClosedRange<CGFloat>) -> CGFloat { CGFloat.random(in: range, using: &random) }
+    let visible = CGRect(x: value(-3000...3000), y: value(-3000...3000), width: value(1...4000), height: value(1...4000))
+    let content: CGRect? = Bool.random(using: &random) ? nil
+      : CGRect(x: value(-4000...2000), y: value(-4000...2000), width: value(1...9000), height: value(1...9000))
+    let density = [1, 2, 3, 11, 16, value(0.5...24)].randomElement(using: &random)!
+    guard let r = InkCanvas.region(around: visible, within: content, pixelsPerPoint: density) else {
+      let seen = content.map { visible.intersection($0) } ?? visible
+      check(seen.isNull || seen.width <= 0 || seen.height <= 0, "only nothing visible waits: \(visible) \(String(describing: content))")
+      continue
+    }
+    let seen = content.map { visible.intersection($0) } ?? visible
+    let covered = r.frame.insetBy(dx: -0.001, dy: -0.001).contains(seen)
+    let inside = content.map { $0.insetBy(dx: -0.001, dy: -0.001).contains(r.frame) } ?? true
+    check(covered && inside && r.scale > 0 && r.scale <= 1 && fits(r.frame, max(1, density) * r.scale),
+          "within the budget: \(visible) in \(String(describing: content)) at \(density) → \(r)")
+  }
+  // A Letter page zoomed 8× on a 2× screen (16 pixels a point: 124 million for the page) scrolled off screen: no
+  // canvas at all until some of the page is visible, rather than the whole page past the budget. A page within the
+  // budget waits too; a page a sliver of which shows gets a canvas within the budget.
+  let letter = CGRect(x: 0, y: 0, width: 612, height: 792)
+  check(pixels(letter, 16) > 100_000_000, "the zoomed page is far past the budget")
+  for offscreen in [CGRect(x: 0, y: 800, width: 104, height: 151), CGRect(x: -200, y: -300, width: 104, height: 151),
+                    CGRect(x: 612, y: 0, width: 104, height: 151), CGRect(x: 0, y: 792, width: 104, height: 0), .null, .zero,
+                    CGRect(x: 0, y: CGFloat.nan, width: 104, height: 151)] {
+    check(InkCanvas.region(around: offscreen, within: letter, pixelsPerPoint: 16) == nil, "an off-screen page waits: \(offscreen)")
+    let away = offscreen.isNull ? offscreen : offscreen.offsetBy(dx: 0, dy: offscreen.minY >= 792 ? 1179 : -1179)
+    check(InkCanvas.region(around: away, within: sheet, pixelsPerPoint: 2) == nil, "an off-screen sheet waits: \(away)")
+  }
+  for sliver in [CGRect(x: 0, y: 791, width: 104, height: 151), CGRect(x: 611.5, y: 400, width: 104, height: 151),
+                 CGRect(x: -100, y: -150, width: 101, height: 151)] {
+    let region = InkCanvas.region(around: sliver, within: letter, pixelsPerPoint: 16)?.frame ?? .null
+    check(!region.isNull && letter.contains(region) && region.contains(sliver.intersection(letter)) && fits(region, 16),
+          "a sliver of the page gets a canvas within the budget: \(sliver) → \(region)")
+  }
+}
 
 if failures == 0 { print("all checks passed") } else { exit(1) }

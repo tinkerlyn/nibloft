@@ -1,3 +1,4 @@
+import { whenHidden } from "../../lib/hidden";
 import { InputPolicy } from "./policy";
 import { tiltToAngles } from "./capture";
 
@@ -26,7 +27,7 @@ export interface InkInputHandlers {
   start(sample: RawSample, info: { pointerType: string; eraser: boolean }): boolean;
   /** New samples of the drawing pointer, once per frame. */
   move(samples: RawSample[]): void;
-  /** The drawing pointer lifted: commit. */
+  /** The drawing pointer lifted, or the element stopped hearing from it (its capture went, the tab was hidden): commit. */
   end(): void;
   /** The drawing pointer was taken back (a second finger, a pen arriving, pointercancel): drop its ink. */
   cancel(): void;
@@ -250,11 +251,30 @@ export function attachInkInput(element: HTMLElement, policy: InputPolicy, handle
     movers.delete(e.pointerId);
     pinchDistance = spread();
   };
+  /**
+   * The element stopped hearing from a pointer without a pointerup or a pointercancel: its capture went (the element
+   * left the page, the browser moved the capture), or the tab was hidden mid-stroke. A line in progress ends where it got
+   * and is kept, whatever drew it: it was drawn on purpose and shown as it was drawn, and undo takes it back. Dropping it
+   * would lose ink the person saw appear; pointercancel, the browser's word that it took the pointer for something else
+   * (a palm, a system gesture), still drops a finger's or a pen's line.
+   */
+  const interrupt = (pointerId: number, timeStamp: number) => {
+    policy.up({ pointerId, timeStamp });
+    if (pointerId === drawingId) endDrawing(true);
+    if (movers.delete(pointerId)) pinchDistance = spread();
+  };
   const onLostCapture = (e: PointerEvent) => {
     // Late news of an earlier capture (a mouse has one id for every press) is not about the line being drawn now.
     if (e.target !== element || element.hasPointerCapture(e.pointerId)) return;
-    onCancel(e);
+    interrupt(e.pointerId, e.timeStamp);
   };
+  // A hidden tab hears no pointerup: the line ends now rather than staying half drawn, and a scroll or pinch stops.
+  const stopWatching = whenHidden(element.ownerDocument ?? (typeof document === "undefined" ? null : document), () => {
+    const now = performance.now();
+    if (drawingId !== null) interrupt(drawingId, now);
+    for (const id of [...movers.keys()]) interrupt(id, now);
+    stopInertia();
+  });
 
   const onLeave = (e: PointerEvent) => {
     if (e.pointerType !== "touch" && e.pointerId !== drawingId) handlers.hoverEnd?.();
@@ -294,6 +314,7 @@ export function attachInkInput(element: HTMLElement, policy: InputPolicy, handle
       element.removeEventListener("lostpointercapture", onLostCapture);
       element.removeEventListener("pointerleave", onLeave);
       element.removeEventListener("wheel", onWheel);
+      stopWatching();
     },
   };
 }

@@ -2,7 +2,7 @@ import { memo } from "react";
 import type { FileAnnotation, InkAnchor, NoteAnchor, RegionAnchor, TextAnchor } from "@nibloft/shared";
 import { ANNOTATION_HEX } from "../lib/reader";
 import { rectToShown, toShown, type Rect, type Rotation } from "./geometry";
-import { centerPath, hasPressure, inkColor, outlinePath, strokeOnScreen } from "./ink";
+import { inkColor, shownStrokePath } from "./ink";
 
 /** The rectangles an annotation has on a page, as shown. */
 export function shownRects(a: FileAnnotation, page: number, rotation: Rotation): Rect[] {
@@ -145,12 +145,12 @@ export function InkStrokePath({
   size: { width: number; height: number };
   rotation: Rotation;
 }) {
-  const { points, width } = strokeOnScreen(stroke, size, rotation);
+  const { d, filled, strokeWidth: width } = shownStrokePath(stroke, size, rotation);
   const color = inkColor(stroke.color, INK_PALETTE);
   if (stroke.tool === "highlighter")
     return (
       <path
-        d={centerPath(points)}
+        d={d}
         fill="none"
         stroke={color}
         strokeOpacity={0.4}
@@ -160,6 +160,6 @@ export function InkStrokePath({
         className="nt-reader-highlight"
       />
     );
-  if (hasPressure(points)) return <path d={outlinePath(points, width)} fill={color} />;
-  return <path d={centerPath(points)} fill="none" stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" />;
+  if (filled) return <path d={d} fill={color} />;
+  return <path d={d} fill="none" stroke={color} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" />;
 }

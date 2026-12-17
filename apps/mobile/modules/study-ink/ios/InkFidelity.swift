@@ -1,8 +1,8 @@
 import PencilKit
 import UIKit
 
-/// Live versus committed ink thickness. PencilKit draws the live gesture; after the Pencil lifts the page shows the
-/// canonical outline instead. Both are rasterized on screen at the same scale and compared across ink types.
+/// PencilKit's ink thickness versus the canonical outline the web draws from the captured widths. Both are rasterized
+/// on screen at the same scale and compared across ink types.
 @MainActor enum InkFidelity {
   struct Sample {
     let name: String

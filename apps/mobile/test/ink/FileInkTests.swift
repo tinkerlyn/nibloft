@@ -45,7 +45,7 @@ func even(_ stroke: FileInkStroke, _ diameter: Double, in space: PDFInkSpace) {
 }
 
 // A pen point of size 3.4 paints 2.8 points. Nominal width 2 used to survive lift instead.
-for (ink, size, diameter) in [(PKInk.InkType.pen, 3.4, 2.8), (.monoline, 2.5, 1.0), (.pencil, 2, 3.19), (.marker, 8, 3.8)] {
+for (ink, size, diameter) in [(PKInk.InkType.pen, 3.4, 2.8), (.monoline, 2.5, 1.0), (.pencil, 2, 3.19), (.marker, 8, 3.709)] {
   let captured = try PencilInk.captureFile(line([size, size], ink: ink), space: space, tool: pen)
   precondition(captured.count == 1 && captured[0].points.count == 2)
   even(captured[0], diameter, in: space)
@@ -56,11 +56,15 @@ even(try PencilInk.captureFile(line([3.4, 3.44]), space: space, tool: pen)[0], 2
 // A 0.08 range becomes 0.04 when clipped. The new boundary contributes its interpolated diameter.
 even(try PencilInk.captureFile(line([3.4, 3.48], xs: [500, 1500]), space: space, tool: pen)[0], 2.84, in: space)
 
-// Interpolate the already clamped pressure at the boundary, retaining variable width and timing.
+// Interpolate the pressure at the boundary, retaining variable width and timing. Painting 2 to 4 points, the stroke
+// is wider than width 2 keeps (1 to 3): it is stored with width 4 / 1.5, which keeps all of it.
 let variable = try PencilInk.captureFile(line([3, 4], xs: [500, 1500]), space: space, tool: pen)[0]
-precondition(variable.points == [[0.5, 0.9, 0.5, 0], [1, 0.9, 0.75, 5]])
-near(variable.width * space.pageWidth, 2)
-near(InkNib.renderedDiameter(PencilInk.rebuildFile(variable, space: space).path[1], ink: .pen), 2.5)
+precondition(variable.points.count == 2 && variable.points[0][0] == 0.5 && variable.points[1][0] == 1)
+near(variable.points[0][2], 0.25)
+near(variable.points[1][2], 0.625)
+near(variable.points[1][3], 5)
+near(variable.width * space.pageWidth, 4 / 1.5)
+near(InkNib.renderedDiameter(PencilInk.rebuildFile(variable, space: space).path[1], ink: .pen), 3)
 
 // The stroke varies, but each of its two visible pieces is even. Keep both in one annotation.
 let input = line([3.4, 3.4, 2.6, 2.6], xs: [500, 1500, 1500, 500])
@@ -92,4 +96,50 @@ for zoom in [0.55, 1, 2.4] {
     even(stroke, width, in: space)
   }
 }
+// A captured stroke keeps standing for its File stroke only if that paints what PencilKit painted: a pen whose force
+// the pressure keeps, a highlighter drawn at its width and colour; not a highlighter whose width followed the force, nor
+// one whose nib stopped at its widest. Strokes are drawn in the tool's colour, as the canvas draws them.
+func fits(_ stroke: PKStroke, tool: InkToolState, zoom: Double = 1, color: UIColor? = nil) throws -> Bool {
+  var drawn = stroke
+  drawn.ink = PKInk(stroke.ink.inkType, color: color ?? tool.displayColor)
+  let items = try InkSpace.pdf(page: 0, space: page(zoom)).capture(drawn, tool: tool)
+  return InkSpace.pdf(page: 0, space: page(zoom)).fits(drawn, items)
+}
+let forcedPen = try fits(line([2.6, 3, 3.4, 3.2]), tool: pen)
+precondition(forcedPen, "a pen's force is kept")
+// Pressed harder than the tool's width keeps: the stroke is stored with a width that keeps it.
+let pressed = try PencilInk.captureFile(line([3, 3.6, 4.2, 3.8]), space: space, tool: pen)[0]
+near(pressed.width * space.pageWidth, 4.4 / 1.5)
+let pressedFits = try fits(line([3, 3.6, 4.2, 3.8]), tool: pen)
+precondition(pressedFits, "a pen pressed harder than its width keeps")
+let evenPen = try fits(line([3.4, 3.4]), tool: pen)
+precondition(evenPen, "an even pen")
+// The picker's File highlighter (InkPickerTools.state).
+var marker = InkToolState(mode: .highlighter, color: "#facc15", annotationColor: "yellow", width: 12)
+marker.fileColors = true
+let markerNib = (marker.pencilTool as! PKInkingTool).width
+let evenMarker = try fits(line([markerNib, markerNib, markerNib]), tool: marker)
+precondition(evenMarker, "a highlighter drawn at its width")
+let forcedMarker = try fits(line([markerNib, markerNib * 0.7, markerNib]), tool: marker)
+precondition(!forcedMarker, "a highlighter whose width followed the force")
+let recolouredMarker = try fits(line([markerNib, markerNib]), tool: marker, color: .red)
+precondition(!recolouredMarker, "a highlighter drawn in another colour than it is stored in")
+// PencilKit's own ink for the File highlighter is invisible (the canvas draws its band, InkLiveBands): a stroke drawn with
+// it is never kept, so the drawing is replaced with the band PencilKit paints from the stored stroke.
+let bandTool = marker.pencilTool as! PKInkingTool
+precondition(marker.drawsBand && bandTool.color.alphaComponent == 0, "PencilKit's highlighter ink is invisible")
+let liveBand = try fits(line([markerNib, markerNib, markerNib]), tool: marker, color: bandTool.color)
+precondition(!liveBand, "a band tool's stroke is replaced with the stored band")
+precondition(!pen.drawsBand && !InkToolState(mode: .highlighter, width: 12).drawsBand, "only the File highlighter draws a band")
+// A pencil stroke is stored as a pencil stroke, and drawn with the pencil again.
+let pencilled = try PencilInk.captureFile(line([2, 2.4, 2]), space: space, tool: pen)
+let pencilStroke = try PencilInk.captureFile(line([2, 2.4, 2], ink: .pencil), space: space, tool: pen)
+precondition(pencilled[0].tool == .pen && pencilStroke[0].tool == .pencil, "the pencil keeps its tool")
+precondition(PencilInk.rebuildFile(pencilStroke[0], space: space).ink.inkType == .pencil, "a pencil stroke is drawn with the pencil")
+var wide = InkToolState(mode: .highlighter, color: "#facc15", annotationColor: "yellow", width: 60, scale: 2.4)
+wide.fileColors = true
+let wideNib = (wide.pencilTool as! PKInkingTool).width
+let wideMarker = try fits(line([wideNib, wideNib]), tool: wide, zoom: 2.4)
+precondition(!wideMarker, "a highlighter wider than its nib")
+
 if failures == 0 { print("all checks passed") }

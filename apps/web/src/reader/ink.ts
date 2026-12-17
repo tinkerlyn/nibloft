@@ -1,4 +1,5 @@
 import type { InkAnchor, InkTool } from "@nibloft/shared";
+import { outlineToSvgPath, strokeToOutline, type InkPoint } from "@nibloft/surface";
 import { distanceToSegment, round, toShown, toStored, type Point, type Rotation } from "./geometry";
 
 /**
@@ -15,6 +16,22 @@ export interface DrawnPoint {
   y: number;
   pressure?: number;
   t?: number;
+}
+
+/**
+ * A pen sample's pressure: the pointer's, or the sample before's where it reports none. A pen's pointerup reports 0
+ * (its button is up), which taken as is pinched the stroke's end to nothing; PencilKit's last sample keeps the force
+ * the Pencil had, and so does this. A first sample with none is a middling 0.5.
+ */
+export function penPressure(pressure: number, previous: number | undefined): number {
+  return pressure > 0 ? pressure : (previous ?? 0.5);
+}
+
+/** Adds where a pointer lifted as a stroke's last sample (a flick ends where it lifted), unless it is the last one's place. */
+export function addRelease(points: DrawnPoint[], release: DrawnPoint) {
+  const last = points[points.length - 1];
+  if (last && last.x === release.x && last.y === release.y) return;
+  points.push(release);
 }
 
 /** The tools of the pen menu (the eraser removes whole strokes). */
@@ -134,44 +151,122 @@ export const hasPressure = (points: DrawnPoint[]) => {
 export const pressureWidth = (width: number, pressure = 0.5) => width * (0.5 + pressure);
 
 /**
- * The outline of a stroke whose width follows the pressure, as one filled shape (SVG path): one side, a round end, the
- * other side back, a round start.
+ * The line `centerPath` draws, as points: its curves through the middles of the segments, cut into pieces short enough
+ * that straight lines between the samples stay within `tolerance` (px) of the curves. The pressure follows the same
+ * curves.
+ */
+export function centerSamples(points: DrawnPoint[], tolerance = 0.05): DrawnPoint[] {
+  if (points.length < 3) return points.slice();
+  return [...centerSamplesBetween(points, 1, points.length - 1, tolerance), points[points.length - 1]!];
+}
+
+const pressureAt = (p: DrawnPoint) => p.pressure ?? 0.5;
+
+/** Where `centerPath`'s curve `index` (the one bent towards point `index`) starts: the first point, or a middle. */
+function curveStart(points: DrawnPoint[], index: number): DrawnPoint {
+  if (index <= 1) return points[0]!;
+  const control = points[index - 1]!;
+  const next = points[index]!;
+  return { x: (control.x + next.x) / 2, y: (control.y + next.y) / 2, pressure: (pressureAt(control) + pressureAt(next)) / 2 };
+}
+
+/**
+ * `centerSamples` of curves `from` to `to` − 1 only (curve i bends towards point i, 1 ≤ i ≤ n − 2 of n points), from
+ * where curve `from` starts to where curve `to` − 1 ends. Runs of curves joined end to end, and the last point, are
+ * `centerSamples`; a curve is final once the point after the one it bends towards is known, so a live stroke can draw
+ * finished curves once and only redraw the rest.
+ */
+export function centerSamplesBetween(points: DrawnPoint[], from: number, to: number, tolerance = 0.05): DrawnPoint[] {
+  let start = curveStart(points, from);
+  const samples: DrawnPoint[] = [start];
+  for (let i = from; i < to; i++) {
+    const control = points[i]!;
+    const next = points[i + 1]!;
+    const end = { x: (control.x + next.x) / 2, y: (control.y + next.y) / 2, pressure: (pressureAt(control) + pressureAt(next)) / 2 };
+    // A quadratic curve strays at most a quarter of |start − 2·control + end| from its chord; n pieces divide that by n².
+    const bend = Math.hypot(start.x - 2 * control.x + end.x, start.y - 2 * control.y + end.y) / 4;
+    const pieces = Math.min(32, Math.max(1, Math.ceil(Math.sqrt(bend / tolerance))));
+    for (let k = 1; k <= pieces; k++) {
+      const t = k / pieces;
+      const a = (1 - t) * (1 - t);
+      const b = 2 * t * (1 - t);
+      const c = t * t;
+      samples.push({
+        x: a * start.x + b * control.x + c * end.x,
+        y: a * start.y + b * control.y + c * end.y,
+        pressure: a * pressureAt(start) + b * pressureAt(control) + c * end.pressure,
+      });
+    }
+    start = end;
+  }
+  return samples;
+}
+
+/**
+ * The outline of a stroke whose width follows the pressure, as one filled shape (SVG path, nonzero): a round nib swept
+ * along `centerPath`'s curves, its width following the pressure between the samples, as the canonical surface outline
+ * (`strokeToOutline` of @nibloft/surface) and the iPad draw it. Both ends are round and bulge outwards.
  */
 export function outlinePath(points: DrawnPoint[], width: number): string {
-  if (points.length < 2) {
-    const p = points[0];
-    if (!p) return "";
-    const r = f(pressureWidth(width, p.pressure) / 2);
-    return `M${f(p.x - r)} ${f(p.y)}a${r} ${r} 0 1 0 ${f(2 * r)} 0a${r} ${r} 0 1 0 ${f(-2 * r)} 0Z`;
-  }
-  const left: Point[] = [];
-  const right: Point[] = [];
-  for (let i = 0; i < points.length; i++) {
-    const a = points[Math.max(0, i - 1)]!;
-    const b = points[Math.min(points.length - 1, i + 1)]!;
-    let nx = -(b.y - a.y);
-    let ny = b.x - a.x;
-    const len = Math.hypot(nx, ny) || 1;
-    nx /= len;
-    ny /= len;
-    const r = pressureWidth(width, points[i]!.pressure) / 2;
-    left.push([points[i]!.x + nx * r, points[i]!.y + ny * r]);
-    right.push([points[i]!.x - nx * r, points[i]!.y - ny * r]);
-  }
-  const side = (pts: Point[], start: boolean) => {
-    let d = start ? `M${f(pts[0]![0])} ${f(pts[0]![1])}` : `L${f(pts[0]![0])} ${f(pts[0]![1])}`;
-    for (let i = 1; i < pts.length - 1; i++) {
-      const p = pts[i]!;
-      const q = pts[i + 1]!;
-      d += `Q${f(p[0])} ${f(p[1])} ${f((p[0] + q[0]) / 2)} ${f((p[1] + q[1]) / 2)}`;
+  if (!points.length) return "";
+  return sampledOutline(centerSamples(points), width);
+}
+
+/** The round nib swept along samples of `centerPath`'s line (`outlinePath` of a part of a stroke). */
+export function sampledOutline(samples: DrawnPoint[], width: number): string {
+  if (!samples.length) return "";
+  const nib: InkPoint[] = samples.map((p) => ({ x: p.x, y: p.y, w: pressureWidth(width, p.pressure), dt: 0 }));
+  return outlineToSvgPath(strokeToOutline({ ink: "pen", color: "default", width, blend: "normal", t0: 0, points: nib }, { tolerance: 0.02 }));
+}
+
+/** Curves a live pen stroke draws as one finished piece (`LiveOutline`). */
+export const LIVE_PIECE_CURVES = 64;
+
+/**
+ * A pen stroke's outline while it is drawn, in pieces that each sweep the round nib along a run of finished curves,
+ * and the rest. The pieces share their end samples, and a round nib swept along a line is the union of its sweeps
+ * along the line's parts, so together they cover what `outlinePath` draws for all the points; each frame outlines
+ * only the unfinished rest, never the whole stroke again.
+ */
+export class LiveOutline {
+  /** The first curve not yet in a piece. */
+  private next = 1;
+
+  constructor(private readonly width: number) {}
+
+  /** The outlines of the pieces finished since the last call, in order. */
+  finished(points: DrawnPoint[]): string[] {
+    const pieces: string[] = [];
+    // Curve i is final once point i + 1 is known.
+    while (points.length >= this.next + LIVE_PIECE_CURVES + 1) {
+      pieces.push(sampledOutline(centerSamplesBetween(points, this.next, this.next + LIVE_PIECE_CURVES), this.width));
+      this.next += LIVE_PIECE_CURVES;
     }
-    const last = pts[pts.length - 1]!;
-    return `${d}L${f(last[0])} ${f(last[1])}`;
-  };
-  const endR = f(pressureWidth(width, points[points.length - 1]!.pressure) / 2);
-  const startR = f(pressureWidth(width, points[0]!.pressure) / 2);
-  const back = right.slice().reverse();
-  return `${side(left, true)}A${endR} ${endR} 0 0 1 ${f(back[0]![0])} ${f(back[0]![1])}${side(back, false).replace(/^L[^QLA]*/, "")}A${startR} ${startR} 0 0 1 ${f(left[0]![0])} ${f(left[0]![1])}Z`;
+    return pieces;
+  }
+
+  /** The outline of what is not in a piece yet, to the last point. */
+  rest(points: DrawnPoint[]): string {
+    if (points.length < 3) return sampledOutline(points, this.width);
+    return sampledOutline([...centerSamplesBetween(points, this.next, points.length - 1), points[points.length - 1]!], this.width);
+  }
+}
+
+/**
+ * The SVG path of a stored stroke as shown (`outlinePath` for a pen with pressure, else `centerPath`), kept per stroke
+ * and page size: a page's committed strokes are outlined once, not again whenever one of them is added or the page
+ * draws again.
+ */
+const shownPaths = new WeakMap<InkStroke, { width: number; height: number; rotation: Rotation; d: string; filled: boolean; strokeWidth: number }>();
+
+export function shownStrokePath(stroke: InkStroke, page: { width: number; height: number }, rotation: Rotation) {
+  const cached = shownPaths.get(stroke);
+  if (cached && cached.width === page.width && cached.height === page.height && cached.rotation === rotation) return cached;
+  const { points, width } = strokeOnScreen(stroke, page, rotation);
+  const filled = stroke.tool !== "highlighter" && hasPressure(points);
+  const entry = { width: page.width, height: page.height, rotation, d: filled ? outlinePath(points, width) : centerPath(points), filled, strokeWidth: width };
+  shownPaths.set(stroke, entry);
+  return entry;
 }
 
 /** Whether a stroke passes within `tolerance` (fraction of the page's width) of a point (fractions, as stored). */

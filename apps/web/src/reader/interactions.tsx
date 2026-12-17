@@ -12,11 +12,12 @@ import {
 
 type TextAnnotationKind = (typeof TEXT_ANNOTATION_KINDS)[number];
 import { randomId } from "../lib/browser";
+import { whenHidden } from "../lib/hidden";
 import { toast } from "../components/Toasts";
 import { canChange, type AnnotationStore, type Author } from "./annotations";
 import type { Tool } from "./context";
 import { rectFromCorners, rectToStored, round, roundRect, type Rotation } from "./geometry";
-import { centerPath, hasPressure, INK_WIDTHS, outlinePath, strokeNear, toStroke, type DrawnPoint, type InkStroke, type PenTool } from "./ink";
+import { addRelease, centerPath, INK_WIDTHS, LiveOutline, penPressure, strokeNear, toStroke, type DrawnPoint, type InkStroke, type PenTool } from "./ink";
 import type { PageSize } from "./layout";
 import { annotationAt, annotationOffset, annotationRect, pointOnPage, rangeText, readSelection } from "./selection";
 import { cleanQuote } from "./text";
@@ -250,6 +251,9 @@ export function useInteractions(o: {
       const a = p ? annotationAt(byPage.get(p.page) ?? [], p.page, p.stored, p.box, p.rotation) : null;
       setActive(a ? { id: a.id } : null);
     },
+    onLostPointerCapture: (e: React.PointerEvent) => {
+      if (tool === "pen") ink.lost(e);
+    },
     onPointerCancel: (e: React.PointerEvent) => {
       if (tool === "pen") return ink.up(e, true);
       pointerDown.current = false;
@@ -407,6 +411,15 @@ function useInk(o: {
     points: DrawnPoint[];
     path: SVGPathElement | null;
     k: number;
+    /** The points as shown (`points` × `k`), added to as they come. */
+    shown: DrawnPoint[];
+    /** The lowest and highest pressure so far (`hasPressure`). */
+    pressure: [number, number] | null;
+    /** A pen stroke with pressure: its finished pieces (paths before `path`) and the outline of the rest. */
+    outline: LiveOutline | null;
+    pieces: SVGPathElement[];
+    /** The animation frame the next redraw waits for. */
+    frame: number;
   } | null>(null);
 
   const flushNow = (id: string) => {
@@ -490,22 +503,47 @@ function useInk(o: {
   const pointOf = (e: PointerEvent | React.PointerEvent, s: NonNullable<typeof stroke.current>): DrawnPoint => ({
     x: e.clientX - s.box.left,
     y: e.clientY - s.box.top,
-    ...(s.pen ? { pressure: (e as PointerEvent).pressure || 0.5 } : {}),
+    ...(s.pen ? { pressure: penPressure((e as PointerEvent).pressure, s.points[s.points.length - 1]?.pressure) } : {}),
     t: Math.max(0, e.timeStamp - s.start),
   });
 
-  const drawLive = () => {
-    const s = stroke.current;
-    if (!s?.path) return;
-    const pts = s.points.map((p) => ({ ...p, x: p.x * s.k, y: p.y * s.k }));
+  /**
+   * Draws the live stroke as it is now: all its points, every one of them in the line. Pointer moves only add points
+   * and ask for a redraw (`drawSoon`), so a stroke is drawn at most once a frame however fast its samples come; a pen
+   * stroke with pressure outlines only its unfinished curves (`LiveOutline`), so a long stroke costs no more a frame
+   * than a short one.
+   */
+  const drawLive = (s: NonNullable<typeof stroke.current>) => {
+    s.frame = 0;
+    if (!s.path || stroke.current !== s) return;
+    for (let i = s.shown.length; i < s.points.length; i++) {
+      const p = s.points[i]!;
+      s.shown.push({ ...p, x: p.x * s.k, y: p.y * s.k });
+      if (p.pressure !== undefined)
+        s.pressure = s.pressure ? [Math.min(s.pressure[0], p.pressure), Math.max(s.pressure[1], p.pressure)] : [p.pressure, p.pressure];
+    }
+    const pts = s.shown;
     const w = INK_WIDTHS[tool === "highlighter" ? "highlighter" : "pen"][width];
-    if (tool !== "highlighter" && hasPressure(pts)) {
-      s.path.setAttribute("d", outlinePath(pts, w));
+    // `hasPressure`: once a stroke's pressure has varied, it stays an outline.
+    const pressured = !!s.pressure && pts.length > 1 && s.pressure[1] - s.pressure[0] > 0.05;
+    if (tool !== "highlighter" && pressured) {
+      s.outline ??= new LiveOutline(w);
+      for (const d of s.outline.finished(pts)) {
+        const piece = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        piece.setAttribute("d", d);
+        piece.setAttribute("fill", color);
+        s.path.before(piece);
+        s.pieces.push(piece);
+      }
+      s.path.setAttribute("d", s.outline.rest(pts));
       s.path.setAttribute("fill", color);
       s.path.removeAttribute("stroke");
     } else {
       s.path.setAttribute("d", centerPath(pts));
     }
+  };
+  const drawSoon = (s: NonNullable<typeof stroke.current>) => {
+    if (!s.frame) s.frame = requestAnimationFrame(() => drawLive(s));
   };
 
   const down = (e: React.PointerEvent) => {
@@ -537,6 +575,11 @@ function useInk(o: {
       points: [] as DrawnPoint[],
       path: null as SVGPathElement | null,
       k: size.width / p.box.width,
+      shown: [] as DrawnPoint[],
+      pressure: null as [number, number] | null,
+      outline: null as LiveOutline | null,
+      pieces: [] as SVGPathElement[],
+      frame: 0,
     };
     stroke.current = s;
     if (eraser) return eraseAt(p.page, p.stored, p.box, p.rotation);
@@ -555,7 +598,7 @@ function useInk(o: {
       s.path = path;
     }
     s.points.push(pointOf(e, s));
-    drawLive();
+    drawLive(s);
   };
 
   const move = (e: React.PointerEvent) => {
@@ -577,7 +620,7 @@ function useInk(o: {
         eraseAt(s.page, [stored[0], stored[1]], s.box, s.rotation);
       } else s.points.push(pointOf(ev, s));
     }
-    if (!s.eraser) drawLive();
+    if (!s.eraser) drawSoon(s);
   };
 
   const up = (e: React.PointerEvent, cancelled = false) => {
@@ -587,9 +630,38 @@ function useInk(o: {
     }
     const s = stroke.current;
     if (!s || e.pointerId !== s.id) return;
+    // Where the pen lifted is the stroke's last sample: a flick faster than a frame still ends there.
+    if (!cancelled && !s.eraser) addRelease(s.points, pointOf(e, s));
+    finish(s, !cancelled);
+  };
+
+  /**
+   * The pages stopped hearing from a pointer without a pointerup or a pointercancel: its capture went, or the tab was
+   * hidden mid-stroke (no pointerup comes then). The stroke ends where it got and is kept: it was drawn on purpose and
+   * shown as it was drawn, and undo takes it back, where dropping it would lose ink the person saw appear. Only
+   * pointercancel (the browser took the pointer for a palm or a system gesture) drops it. No pointer: every one.
+   */
+  const interrupt = (pointerId?: number) => {
+    if (pan.current && (pointerId === undefined || pan.current.id === pointerId)) pan.current = null;
+    const s = stroke.current;
+    if (s && (pointerId === undefined || s.id === pointerId)) finish(s, true);
+  };
+  const lost = (e: React.PointerEvent) => {
+    // A capture that went with its pointerup, reported late (a mouse has one id for every press), ends nothing now.
+    if (latest.current.content.current?.hasPointerCapture(e.pointerId)) return;
+    interrupt(e.pointerId);
+  };
+  const interruptNow = useRef(interrupt);
+  interruptNow.current = interrupt;
+  useEffect(() => whenHidden(document, () => interruptNow.current()), []);
+
+  /** Ends a stroke: its live ink goes, and a kept one is added in the same task, so no frame shows neither. */
+  const finish = (s: NonNullable<typeof stroke.current>, keep: boolean) => {
     stroke.current = null;
+    if (s.frame) cancelAnimationFrame(s.frame);
     s.path?.remove();
-    if (cancelled || s.eraser || !s.points.length) return;
+    for (const piece of s.pieces) piece.remove();
+    if (!keep || s.eraser || !s.points.length) return;
     const w = INK_WIDTHS[tool === "highlighter" ? "highlighter" : "pen"][width] / s.k;
     const made = toStroke(s.points, { width: s.box.width, height: s.box.height }, s.rotation, {
       tool: tool === "highlighter" ? "highlighter" : "pen",
@@ -618,8 +690,14 @@ function useInk(o: {
     for (const id of [...timers.current.keys()]) flushNow(id);
     session.current.clear();
   };
-  // Leaving the reader sends what is waiting.
-  useEffect(() => () => endSession(), []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Leaving the reader ends a stroke in progress (no frame request outlives it) and sends what is waiting.
+  useEffect(
+    () => () => {
+      interruptNow.current();
+      endSession();
+    },
+    [], // eslint-disable-line react-hooks/exhaustive-deps
+  );
 
   const pen: PenState = useMemo(
     () => ({
@@ -640,7 +718,7 @@ function useInk(o: {
     [tool, color, highlighterColor, width, history],
   );
 
-  return { down, move, up, undo, redo, endSession, pen };
+  return { down, move, up, lost, undo, redo, endSession, pen };
 }
 
 /** Keeps a pointer's events coming to the pages, if it is still down (it may already be gone). */
