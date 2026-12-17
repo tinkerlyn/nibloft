@@ -1189,6 +1189,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             break;
         }
         break;
+      case "home":
       case "search":
       case "capture":
         go({ type: "destination", id: action });

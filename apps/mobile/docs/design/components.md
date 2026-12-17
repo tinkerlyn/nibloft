@@ -68,9 +68,10 @@ sidebar toggle) uses SF Symbols.
 - **Row kinds:** destination (Search, Capture, Home, Reminders, Tasks, Library, Graph, plugin items, footer items),
   page (tree node), favorite, section header (Favorites, space, Shared), account row,
   status (sync pill), and an empty space row. Members can create a space from the account menu.
-- **Header and shortcuts:** the optional instance logo and name are pinned above the shortcuts. The same toolbar
-  lays out compact tiles or full-width rows in the sidebar and My account. Drag a visible shortcut in My account
-  to reorder it, or use its VoiceOver actions.
+- **Header and shortcuts:** the optional instance logo and name are pinned above the shortcuts. The header opens Home
+  and VoiceOver announces it as a button. It stays plain during touch and pointer interaction. Compact rows balance
+  across the available width, with equal-width tiles within each row. My account uses the same toolbar for its
+  separate visible and hidden previews. Drag a visible shortcut to reorder it, or use its VoiceOver actions.
 - **States:** rest, hover (`fillHover`), pressed (`fillPressed`), selected (`fillSelected` + regular `treeTitle`),
   keyboard focused (focus ring), dragging (lifted), drop before/after (`dropLine`), drop inside (`dropInside`), renaming
   (inline field), unavailable offline (`labelQuaternary` + cloud-slash), disabled (guest).

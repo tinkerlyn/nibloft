@@ -45,18 +45,28 @@ struct SidebarTests {
     precondition(SidebarGrid.columns(width: 260, captionSize: 11) == 3)
     precondition(SidebarGrid.columns(width: 200, captionSize: 11) == 2)
     precondition(SidebarGrid.columns(width: 300, captionSize: 24) == 1)
-    let grid = SidebarGrid.lines(tiles, columns: columns)
-    precondition(grid.map { $0.compactMap { $0?.id } } == [["home", "reminders"], ["search", "capture", "timer"]])
-    for count in 1...3 {
-      for mask in 0..<(1 << tiles.count) {
-        var visible = tiles.indices.filter { mask & (1 << $0) != 0 }.map { tiles[$0] }
-        for _ in 0...visible.count {
-          let lines = SidebarGrid.lines(visible, columns: count)
-          precondition(lines.allSatisfy { !$0.isEmpty && $0.count <= count })
-          precondition(lines.flatMap { $0.compactMap { $0 } } == visible)
-          if !visible.isEmpty { visible.append(visible.removeFirst()) }
-        }
+    precondition(SidebarGrid.columns(width: 309, captionSize: 11) == 3)
+    precondition(SidebarGrid.columns(width: 310, captionSize: 11) == 4)
+    precondition(SidebarGrid.columns(width: 480, captionSize: 11) == 6)
+    precondition(SidebarGrid.lines(tiles, columns: columns).map { $0.map(\.id) } == [
+      ["home", "reminders", "search"], ["capture", "timer"]
+    ])
+    precondition(SidebarGrid.lines([], columns: 6).isEmpty)
+    for count in 1...20 {
+      let visible = (0..<count).map { SidebarShortcut(id: String($0), kind: "tool", title: String($0), symbol: nil) }
+      for capacity in 1...8 {
+        let rows = SidebarGrid.lines(visible, columns: capacity)
+        let sizes = rows.map(\.count)
+        precondition(rows.count == Int(ceil(Double(count) / Double(capacity))))
+        precondition(sizes.allSatisfy { (1...capacity).contains($0) })
+        precondition(sizes == sizes.sorted(by: >))
+        precondition(sizes.first! - sizes.last! <= 1)
+        precondition(rows.flatMap { $0 } == visible)
       }
+    }
+    let examples = (0..<13).map { SidebarShortcut(id: String($0), kind: "tool", title: String($0), symbol: nil) }
+    for (count, sizes) in [(4, [4]), (7, [4, 3]), (8, [4, 4]), (13, [5, 4, 4])] {
+      precondition(SidebarGrid.lines(Array(examples.prefix(count)), columns: 6).map(\.count) == sizes)
     }
   }
 

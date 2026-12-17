@@ -36,6 +36,7 @@ private final class SidebarTile: UIButton {
     caption.font = .preferredFont(forTextStyle: fullWidth ? .subheadline : .caption2)
     caption.adjustsFontForContentSizeCategory = true
     caption.numberOfLines = 2
+    caption.lineBreakMode = .byTruncatingTail
     caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     caption.setContentCompressionResistancePriority(.required, for: .vertical)
     let content = UIStackView(arrangedSubviews: [glyph, caption])
@@ -124,7 +125,7 @@ private final class SidebarTile: UIButton {
 final class SidebarToolbar: UIStackView {
   private var tiles: [String: SidebarTile] = [:]
   private var items: [SidebarShortcut] = []
-  private var columns = SidebarGrid.Layout.maxColumns
+  private var columns = 1
   private var fullWidth = false
   private var reminderCount = 0
   private var timer: SidebarTimer?
@@ -137,6 +138,9 @@ final class SidebarToolbar: UIStackView {
     isLayoutMarginsRelativeArrangement = true
     let inset = SidebarGrid.Layout.inset
     directionalLayoutMargins = .init(top: inset, leading: inset, bottom: inset, trailing: inset)
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (toolbar: SidebarToolbar, _) in
+      toolbar.setNeedsLayout()
+    }
   }
   required init(coder: NSCoder) { fatalError("Programmatic toolbar") }
 
@@ -161,8 +165,7 @@ final class SidebarToolbar: UIStackView {
       line.distribution = .fillEqually
       line.spacing = SidebarGrid.Layout.gap
       for item in row {
-        if let item, let tile = tiles[item.id] { line.addArrangedSubview(tile) }
-        else { line.addArrangedSubview(UIView()) }
+        if let tile = tiles[item.id] { line.addArrangedSubview(tile) }
       }
       addArrangedSubview(line)
     }
@@ -171,7 +174,8 @@ final class SidebarToolbar: UIStackView {
   func configure(_ next: [SidebarShortcut], fullWidth: Bool, force: Bool = false) {
     guard force || items != next || self.fullWidth != fullWidth else { return }
     self.fullWidth = fullWidth
-    if fullWidth { columns = 1 }
+    let caption = UIFont.preferredFont(forTextStyle: .caption2, compatibleWith: traitCollection)
+    columns = SidebarGrid.columns(width: bounds.width, captionSize: caption.pointSize, fullWidth: fullWidth)
     items = next
     tiles.removeAll()
     for item in items {

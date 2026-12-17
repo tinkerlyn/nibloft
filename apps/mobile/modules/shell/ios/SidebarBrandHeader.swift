@@ -15,9 +15,11 @@ final class SidebarBrandHeader: UIStackView {
   }
 
   private let mark = UIImageView()
+  private let home = UIButton(type: .custom)
   private let name = UILabel()
   private let credit = UILabel()
   private var imageTask: Task<Void, Never>?
+  var openHome: () -> Void = {}
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -25,9 +27,6 @@ final class SidebarBrandHeader: UIStackView {
     spacing = Layout.spacing
     isLayoutMarginsRelativeArrangement = true
     directionalLayoutMargins = Layout.margins
-    isAccessibilityElement = true
-    accessibilityTraits = [.header, .staticText]
-    accessibilityIdentifier = "sidebar-brand"
     mark.contentMode = .scaleAspectFit
     name.font = .preferredFont(forTextStyle: .title2)
     name.adjustsFontForContentSizeCategory = true
@@ -40,10 +39,23 @@ final class SidebarBrandHeader: UIStackView {
     labels.axis = .vertical
     addArrangedSubview(mark)
     addArrangedSubview(labels)
+    // A clear hit area preserves the header's appearance on touch and pointer input.
+    home.translatesAutoresizingMaskIntoConstraints = false
+    home.accessibilityTraits = [.header, .button]
+    home.accessibilityIdentifier = "sidebar-brand"
+    home.addAction(UIAction { [weak self] _ in self?.openHome() }, for: .primaryActionTriggered)
+    addSubview(home)
+    accessibilityElements = [home]
     let size = Layout.markSize
     let markHeight = mark.heightAnchor.constraint(equalToConstant: size)
     markHeight.priority = .defaultHigh
-    NSLayoutConstraint.activate([mark.widthAnchor.constraint(equalToConstant: size), markHeight])
+    NSLayoutConstraint.activate([
+      mark.widthAnchor.constraint(equalToConstant: size), markHeight,
+      home.leadingAnchor.constraint(equalTo: leadingAnchor),
+      home.trailingAnchor.constraint(equalTo: trailingAnchor),
+      home.topAnchor.constraint(equalTo: topAnchor),
+      home.bottomAnchor.constraint(equalTo: bottomAnchor)
+    ])
   }
 
   required init(coder: NSCoder) { fatalError("Programmatic header") }
@@ -55,7 +67,7 @@ final class SidebarBrandHeader: UIStackView {
     name.text = brand.name
     credit.text = brand.credit
     credit.isHidden = brand.credit == nil
-    accessibilityLabel = [brand.name, brand.credit].compactMap { $0 }.joined(separator: ", ")
+    home.accessibilityLabel = [brand.name, brand.credit].compactMap { $0 }.joined(separator: ", ")
     mark.image = UIImage(systemName: "pencil.tip")
     imageTask = Task { [weak self] in
       let paths = brand.icon == brand.fallbackIcon ? [brand.icon] : [brand.icon, brand.fallbackIcon]

@@ -122,7 +122,7 @@ Both registrations return a cleanup function for the feature to call on unmount.
 
 ## 4. Sidebar
 
-The iPad sidebar honours the account's hidden items (`user.sidebarHidden`, My account › Sidebar) and the guest variant.
+The iPad sidebar honours the account's hidden items (`user.sidebarHidden`, My account › Appearance › Sidebar) and the guest variant.
 Shortcut order and layout can be customised per account on this iPad.
 
 ```
@@ -130,11 +130,11 @@ Shortcut order and layout can be customised per account on this iPad.
 │ [logo] Nibloft               │     optional instance logo and name
 │ ( ⚠ Offline, 2 changes … )   │  1  sync status pill, only when something is unsent or failed
 │    ⌂         ☑        🔔 3   │
-│   Home      Tasks  Reminders │  2  guests see Shared and Reminders
-│    ▤         ⋰               │
-│  Library    Graph            │
-│    ⌕         ⇩        ⏱ •    │
-│  Search    Capture   Timer   │  3  guests see Search only
+│   Home      Tasks  Reminders │  2  compact shortcuts in saved order
+│    ▤         ⋰         ⌕    │
+│  Library    Graph    Search  │
+│      ⇩             ⏱ •      │
+│    Capture        Timer      │  3  two wider tiles fill the last row
 │ ───────── scrolls ────────── │
 │ ▾ ★ Favorites                │  4  only when there are favorites
 │   📅 Exam plan — January     │
@@ -150,19 +150,21 @@ Shortcut order and layout can be customised per account on this iPad.
 └──────────────────────────────┘
 ```
 
-The toolbar has up to three tiles per row. Each tile is at least 48 pt tall, with an 18 pt symbol above a
-Dynamic Type caption. Turn on **Full-width shortcut buttons** to give each shortcut its own row with the
-icon and label side by side. Only destinations stay selected. Hidden shortcuts leave no gaps or empty groups.
-My account › Sidebar uses the same native toolbar and layout rules. With destinations followed by tools, the
-two groups start on separate rows. Drag a tile onto another to take its position, including across groups.
-Mixed shortcuts flow in reading order. Narrow widths and larger text sizes reduce the number of columns.
+Each compact tile is at least 48 pt tall, with an 18 pt symbol above a Dynamic Type caption. The toolbar
+fits as many tiles per row as the available width and text size allow, then uses the fewest rows it needs.
+The rows contain as close to the same number of tiles as possible, with the larger rows first. Tiles in
+each row share its full width, and shortcuts follow the saved reading order.
+Turn on **Full-width shortcut buttons** to give each shortcut its own row with the icon and label side by side.
+Only destinations stay selected. In My account › Appearance › Sidebar, the visible and hidden previews balance independently.
+Drag a visible tile onto another to take its position.
 VoiceOver actions move a tile earlier or later. Tap a minus tile to hide it or a plus tile
-under Hidden shortcuts to restore it. Inbox appears once the account has an Inbox page. Timer appears only
-when enabled. Favorites, Shared and supported Trash retain their own switches below the grid.
+under Hidden shortcuts to restore it. Timer appears only when enabled. Favorites, Shared and supported Trash
+retain their own switches below the grid.
 
 The Reminders badge counts due reminders and unread activity from the local inbox. It displays up to 99+
 and exposes the full count to VoiceOver. A running Timer shows a dot. Tap the tile for the sheet or hold
-for available controls. The optional brand header starts at the window-control-aware safe area. Shortcuts
+for available controls. The optional brand header starts at the window-control-aware safe area. It opens Home
+and keeps its plain appearance at rest, on touch-down and under the pointer. Shortcuts
 start below it and scroll independently of the page tree.
 
 The sidebar toggle is the first button in the page toolbar. It stays available in focus mode to open the

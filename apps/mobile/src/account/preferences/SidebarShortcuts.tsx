@@ -11,12 +11,14 @@ import { useShortcutLayout } from "./sidebarShortcutLayout";
 
 function Grid({ items, hidden, fullWidth, edit }: { items: Shortcut[]; hidden: boolean; fullWidth: boolean; edit: (event: ShortcutEvent) => void }) {
   const { t } = useAccountPresentation();
-  const { compactColumns, minRowHeight, gap, inset } = layout.sidebarShortcuts;
-  const initialRows = Math.ceil(items.length / (fullWidth ? 1 : compactColumns));
-  const [height, setHeight] = useState(2 * inset + initialRows * minRowHeight + Math.max(0, initialRows - 1) * gap);
+  const { columnMinWidth, minRowHeight, gap, inset } = layout.sidebarShortcuts;
+  const columns = fullWidth ? 1 : Math.max(1, Math.floor((layout.sidebar.width - 2 * inset + gap) / (columnMinWidth + gap)));
+  const rows = Math.ceil(items.length / columns);
+  const estimatedHeight = 2 * inset + rows * minRowHeight + Math.max(0, rows - 1) * gap;
+  const [height, setHeight] = useState<number>();
   return (
     <NativeSidebarGrid
-      style={{ height, alignSelf: "center", width: "100%", maxWidth: layout.sidebar.width }}
+      style={{ height: height ?? estimatedHeight, alignSelf: "center", width: "100%", maxWidth: layout.sidebar.width }}
       configuration={JSON.stringify({
         items,
         hidden,

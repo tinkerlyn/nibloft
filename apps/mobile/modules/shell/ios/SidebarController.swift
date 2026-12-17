@@ -474,6 +474,7 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
   override func viewDidLoad() {
     super.viewDidLoad()
     [stack, header, notices].forEach { $0.axis = .vertical }
+    brand.openHome = { [weak self] in self?.send(["action": "home"]) }
     toolbar.send = { [weak self] action, id in self?.handle(action, id: id) }
     headerScroll.contentInsetAdjustmentBehavior = .never
     headerScroll.scrollsToTop = false

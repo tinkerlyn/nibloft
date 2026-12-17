@@ -141,6 +141,8 @@ final class SidebarGridView: ExpoView, UIDragInteractionDelegate, UIDropInteract
 
   private func target(_ session: UIDropSession, excluding id: String) -> UIButton? {
     let point = session.location(in: toolbar)
+    // Each balanced row has its own tile width. Use the actual tile frames and
+    // keep the drop tied to the destination ID through the settings update.
     return items.lazy.compactMap { self.toolbar.tile($0.id) }.first {
       $0.accessibilityIdentifier != id && $0.convert($0.bounds, to: toolbar).contains(point)
     }

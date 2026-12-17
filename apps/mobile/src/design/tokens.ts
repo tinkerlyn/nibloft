@@ -633,7 +633,7 @@ export const layout = {
    */
   sidebar: { width: 300, minWidth: 260, maxWidth: 480 },
   /** Initial settings preview size until the native SidebarGrid reports its measured height. */
-  sidebarShortcuts: { compactColumns: 3, minRowHeight: 48, gap: 2, inset: 8 },
+  sidebarShortcuts: { columnMinWidth: 72, minRowHeight: 48, gap: 2, inset: 8 },
   /** Inspector column. iPad: the web shows page details in a drawer; 320 holds a property row and a comment. */
   inspector: { width: 320, minWidth: 300, maxWidth: 400, accessibilityWidth: 400 },
   /** iPad: below this available width, the sidebar or inspector overlays the page instead of docking. */
