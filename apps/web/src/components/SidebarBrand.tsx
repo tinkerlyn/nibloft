@@ -15,6 +15,8 @@ export function BrandMark({ name }: { name: string }) {
 /**
  * The top of the sidebar: the instance's logo and name (Administration › Branding), then the shortcuts below.
  * Each person can hide it in this browser (My account › Appearance): then the layout is given no brand at all.
+ * It is a link to Home but reads as a plain heading, not a button: no background, border or shadow at rest, on
+ * hover or when pressed. Only the pointer changes, and a ring shows when the keyboard has it.
  */
 export function SidebarBrand() {
   const branding = useBranding();
@@ -25,7 +27,7 @@ export function SidebarBrand() {
         to="/"
         onClick={close}
         title={branding.name}
-        className="flex min-h-11 min-w-0 flex-1 items-center rounded-lg px-2 hover:bg-neutral-200/50 focus-visible:outline-2 focus-visible:-outline-offset-2 dark:hover:bg-neutral-800/60"
+        className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center rounded-lg px-2 focus-visible:outline-2 focus-visible:-outline-offset-2"
       >
         <BrandMark name={branding.name} />
       </Link>

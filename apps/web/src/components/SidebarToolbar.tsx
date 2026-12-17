@@ -1,9 +1,11 @@
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import { Bell, Home, Library, ListChecks, Search, Share2, SquarePen, Waypoints, type LucideIcon } from "lucide-react";
 import { NavLink } from "react-router-dom";
 import { t, type SidebarItem } from "@nibloft/shared";
 import { PluginSidebarShortcut } from "../plugins/AppContributions";
 import { pluginSidebarItems, useAppPluginsVersion } from "../plugins/registry";
 import { DEFAULT_SHORTCUTS, useSidebarFullWidth, useSidebarOrder } from "../lib/sidebarShortcuts";
+import { balanceShortcutRows, shortcutGrid, shortcutsPerRow } from "../lib/shortcutRows";
 import { captureShortcutLabel, isMac } from "./QuickCapture";
 
 interface Props {
@@ -21,10 +23,57 @@ export function useShortcutIds() {
   return [...DEFAULT_SHORTCUTS, ...pluginSidebarItems().map(([id]) => `plugin:${id}`)];
 }
 
+/**
+ * Compact layout: spreads the buttons that are in `group` over as few rows as fit at its width, evenly (see
+ * `balanceShortcutRows`), every row spanning all of it. The group becomes a grid of `--nt-cols` equal tracks and
+ * each button spans its row's share of them. The buttons are counted in the document, not from the list: a plugin's
+ * button can leave itself out. This runs before the browser paints, and again when the sidebar is resized or a button
+ * comes, goes or moves. The order of the buttons in the document, so for the keyboard and screen readers, is untouched.
+ */
+function useBalancedRows(group: RefObject<HTMLElement | null>, enabled: boolean) {
+  useLayoutEffect(() => {
+    const element = group.current;
+    if (!element) return;
+    const clear = () => {
+      element.removeAttribute("data-balanced");
+      element.style.removeProperty("--nt-cols");
+      for (const child of element.children) (child as HTMLElement).style.removeProperty("grid-column");
+    };
+    if (!enabled) return clear;
+    const apply = () => {
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      // The gap between buttons, and (touch) the least width a button has, are the ones of the stylesheet.
+      const gap = rem * 0.125;
+      // The group is a gap wider than the row of buttons: they have half a gap of margin on each side.
+      const width = element.clientWidth - gap;
+      if (width <= 0) return;
+      const touch = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+      const min = touch ? Math.min(rem * 4.5, (width - 2 * gap) / 3) : rem * 2.25;
+      const buttons = [...element.children] as HTMLElement[];
+      const { columns, spans } = shortcutGrid(balanceShortcutRows(buttons.length, shortcutsPerRow(width, min, gap, touch ? 3 : 1)));
+      element.dataset.balanced = "";
+      element.style.setProperty("--nt-cols", String(columns));
+      buttons.forEach((button, index) => button.style.setProperty("grid-column", `span ${spans[index]}`));
+    };
+    apply();
+    const resize = new ResizeObserver(apply);
+    resize.observe(element);
+    const changes = new MutationObserver(apply);
+    changes.observe(element, { childList: true });
+    return () => {
+      resize.disconnect();
+      changes.disconnect();
+      clear();
+    };
+  }, [group, enabled]);
+}
+
 /** Only destinations get a persistent selection. Tools leave the current page in place. */
 export function SidebarToolbar({ userId, guest, hidden, due, search, capture }: Props) {
   const order = useSidebarOrder(userId, useShortcutIds());
   const wide = useSidebarFullWidth(userId);
+  const group = useRef<HTMLDivElement>(null);
+  useBalancedRows(group, !wide);
   const links: Record<string, [string, LucideIcon, string]> = {
     home: ["/", guest ? Share2 : Home, guest ? t("sidebar.shared") : t("home.title")],
     tasks: ["/tasks", ListChecks, t("tasks.title")],
@@ -87,7 +136,7 @@ export function SidebarToolbar({ userId, guest, hidden, due, search, capture }: 
 
   return (
     <div className="nt-sidebar-toolbar">
-      <div className="nt-sidebar-group" data-rows={wide || undefined}>
+      <div ref={group} className="nt-sidebar-group" data-rows={wide || undefined}>
         {order.map(shortcut)}
       </div>
     </div>

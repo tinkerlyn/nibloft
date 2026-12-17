@@ -65,6 +65,13 @@ it("puts the logo and the name side by side in a header above the shortcuts, and
   expect(account).not.toContain('href="/"');
 });
 
+it("keeps the header a plain link to Home: pointer and focus ring, but no card on hover, press or at rest", async () => {
+  const link = (await header("a")).match(/<a [^>]*href="\/"[^>]*>/)![0];
+  expect(link).toContain("cursor-pointer");
+  expect(link).toContain("focus-visible:outline-2");
+  expect(link).not.toMatch(/(?:hover|active|focus):(?:bg|border|shadow|ring)|(?:^|[\s"])(?:bg|border|shadow|ring)-/);
+});
+
 it("hides the header per account in this browser, persisted across reloads, and keeps the account menu's actions and warnings", async () => {
   const { setSidebarBranding } = await import("../src/lib/sidebarBranding");
   setSidebarBranding("a", false);

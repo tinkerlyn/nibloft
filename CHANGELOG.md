@@ -142,6 +142,11 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ### Changed
 
+- **Plainer sidebar brand and evenly spread shortcuts (web)**: the logo and name at the top of the sidebar remain a link to
+  Home but no longer light up like a button on hover. Compact shortcut icons now fill the sidebar width: when they do not
+  fit in one row they are split into rows of nearly equal size (8 become 4 + 4, not 6 + 2), and a few icons share the
+  whole row instead of leaving empty space.
+
 - **Page padding**: pages, lists, settings, the graph and the headers of the PDF reader, notebooks and whiteboards share
   one set of comfortable gutters (`--nt-gutter*` in `index.css`) that grow with the width of the pane, with the sidebar
   open or collapsed. Full-width pages keep a gutter, and headers no longer touch the sidebar.

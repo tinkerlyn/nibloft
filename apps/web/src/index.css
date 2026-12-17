@@ -50,6 +50,9 @@ body {
 }
 
 /* The shortcut buttons: compact icon buttons in a grid, or (data-rows) one full-width row, with the name, for each.
+   Compact buttons share every row's width equally, and the rows hold nearly as many each (useBalancedRows in
+   SidebarToolbar sets data-balanced, --nt-cols and the span of each button). The rule that follows is what applies
+   until it has run: columns of at least the least width.
    The toolbar disappears when Appearance settings or plugin visibility leave it empty. */
 .nt-sidebar-toolbar {
   @apply border-b border-neutral-200 px-2 pt-2.5 pb-[9px] text-neutral-600 dark:border-neutral-800 dark:text-neutral-400;
@@ -87,6 +90,16 @@ body {
   .nt-sidebar-group > :is(a, button) {
     @apply min-h-12 py-1 text-[11px] leading-tight wrap-anywhere;
   }
+}
+/* Balanced rows. The tracks are as many as the rows' sizes need to meet at the edges (4 + 3 → 12), so the gap is a
+   margin on each button instead of a column gap, which the many tracks would add up. */
+.nt-sidebar-group[data-balanced] {
+  grid-template-columns: repeat(var(--nt-cols, 1), minmax(0, 1fr));
+  column-gap: 0;
+  margin-inline: -1px;
+}
+.nt-sidebar-group[data-balanced] > :is(a, button) {
+  margin-inline: 1px;
 }
 /* One row per shortcut, like an ordinary list of links (after the rules above, which they replace). */
 .nt-sidebar-group[data-rows] {
