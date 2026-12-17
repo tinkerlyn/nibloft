@@ -1,0 +1,29 @@
+{
+  "name": "@nibloft/desktop",
+  "productName": "Nibloft",
+  "version": "0.2.0",
+  "description": "Nibloft for Windows, macOS and Linux: the web app of a Nibloft server in its own window.",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "desktop:dev": "node build.mjs && node scripts/start-electron.mjs",
+    "desktop:bundle": "node build.mjs",
+    "ensure:electron": "node scripts/ensure-electron.mjs",
+    "typecheck": "tsc -p .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "@nibloft/shared": "workspace:*",
+    "@types/node": "^22.20.7",
+    "electron": "45.8.1",
+    "electron-builder": "26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,39 @@
+// Runs before every page of the main window, in a sandbox, isolated from the page's own scripts. It exposes nothing
+// unless the main process says the page is the picker or a page of the connected server: an identity provider's page,
+// or any other site the window passes through during sign-in, gets no bridge. The main process checks every call again.
+
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+
+import type { DesktopUpdateState, NibloftDesktopBridge } from "@nibloft/shared/desktop";
+
+import { IPC, type BridgeInfo } from "./ipc/channels.js";
+
+const info = ipcRenderer.sendSync(IPC.bridgeInfo) as BridgeInfo | null;
+
+if (info) {
+  const desktop: NibloftDesktopBridge = {
+    platform: info.platform,
+    appVersion: info.appVersion,
+    getUpdateState: () => ipcRenderer.invoke(IPC.updateGetState),
+    onUpdateState(listener) {
+      const forward = (_event: IpcRendererEvent, state: DesktopUpdateState) => listener(state);
+      ipcRenderer.on(IPC.updateState, forward);
+      return () => void ipcRenderer.removeListener(IPC.updateState, forward);
+    },
+    checkForUpdate: () => ipcRenderer.invoke(IPC.updateCheck),
+    downloadUpdate: () => ipcRenderer.invoke(IPC.updateDownload),
+    installUpdate: () => ipcRenderer.invoke(IPC.updateInstall),
+  };
+  contextBridge.exposeInMainWorld("nibloftDesktop", desktop);
+
+  if (info.kind === "launcher") {
+    contextBridge.exposeInMainWorld("nibloftLauncher", {
+      state: () => ipcRenderer.invoke(IPC.launcherState),
+      check: (url: string) => ipcRenderer.invoke(IPC.launcherCheck, url),
+      add: (url: string, name: string) => ipcRenderer.invoke(IPC.launcherAdd, url, name),
+      update: (id: string, url: string, name: string) => ipcRenderer.invoke(IPC.launcherUpdate, id, url, name),
+      remove: (id: string) => ipcRenderer.invoke(IPC.launcherRemove, id),
+      open: (id: string) => ipcRenderer.invoke(IPC.launcherOpen, id),
+    });
+  }
+}

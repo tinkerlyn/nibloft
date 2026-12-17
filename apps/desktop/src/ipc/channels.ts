@@ -1,0 +1,29 @@
+// IPC channel names, shared by the main process and the preload.
+
+export const IPC = {
+  /** Sync, asked by the preload on every page load: which bridge the page gets, if any. */
+  bridgeInfo: "desktop:bridge-info",
+
+  // `window.nibloftDesktop`: the server's pages and the picker.
+  updateGetState: "desktop:update-get-state",
+  updateCheck: "desktop:update-check",
+  updateDownload: "desktop:update-download",
+  updateInstall: "desktop:update-install",
+  /** From the main process to the page, with every change of the update state. */
+  updateState: "desktop:update-state",
+
+  // `window.nibloftLauncher`: the picker only.
+  launcherState: "launcher:state",
+  launcherCheck: "launcher:check",
+  launcherAdd: "launcher:add",
+  launcherUpdate: "launcher:update",
+  launcherRemove: "launcher:remove",
+  launcherOpen: "launcher:open",
+} as const;
+
+/** What the preload learns about the page it runs in. Null: no bridge at all. */
+export interface BridgeInfo {
+  kind: "launcher" | "server";
+  platform: "darwin" | "win32" | "linux";
+  appVersion: string;
+}

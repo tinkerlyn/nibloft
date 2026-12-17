@@ -9,7 +9,7 @@ const mobileReuseImport = /^@nibloft\/(shared|surface|document-model)(\/|$)|(^|\
 const mobileReuseMessage = "Use the entry point in apps/mobile/src/reuse.";
 
 export default tseslint.config(
-  { ignores: ["**/dist/**", "**/node_modules/**", "apps/server/migrations/**", "apps/server/plugins/*/assets/**", "apps/web/public/**", "landing/.wrangler/**"] },
+  { ignores: ["**/dist/**", "**/node_modules/**", "apps/server/migrations/**", "apps/server/plugins/*/assets/**", "apps/web/public/**", "apps/desktop/dist-electron/**", "apps/desktop/.electron-runtime/**", "landing/.wrangler/**"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

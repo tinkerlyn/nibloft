@@ -91,3 +91,6 @@ Newest last. Keep this list up to date with each significant change.
   [6f4079073d3dab376e252d10705cf769f8e3acf9](https://github.com/btronquo/Nootion/commit/6f4079073d3dab376e252d10705cf769f8e3acf9)
   (11 December 2026, AGPL-3.0-only) to Nibloft's live web editor and collaborative undo.
 - 2026-12-17: removed the Tauri desktop app inherited from Nootion, to be replaced by an Electron app.
+- 2026-12-17: a new Electron desktop app written for Nibloft (`apps/desktop`), structured after the desktop app of
+  [T3 Code](https://github.com/pingdotgg/t3code) (MIT) without copying its code, with a server picker ported from the
+  removed launcher.

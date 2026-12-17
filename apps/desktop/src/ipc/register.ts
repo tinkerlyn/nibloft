@@ -1,0 +1,50 @@
+// The main process's side of the bridges. Every call is checked by `guard.ts` before it does anything, and its
+// arguments are checked here: the picker is the app's own page, but it is still a web page.
+
+import { ipcMain, type WebContents } from "electron";
+
+import type { Shell } from "../app/shell.js";
+import { updateIpcHandlers } from "../updates/index.js";
+import { IPC, type BridgeInfo } from "./channels.js";
+import { isAllowedSender, trustedSenderKind, type TrustedKind } from "./guard.js";
+
+export interface IpcDeps {
+  shell: Shell;
+  /** The main window's page, null when it is closed. */
+  mainContents(): WebContents | null;
+  platform: BridgeInfo["platform"];
+  appVersion: string;
+}
+
+function text(value: unknown, max: number): string {
+  if (typeof value !== "string" || value.length > max) throw new Error("Invalid argument");
+  return value;
+}
+
+export function registerIpc({ shell, mainContents, platform, appVersion }: IpcDeps): void {
+  const serverOrigin = () => shell.server?.url ?? null;
+
+  // Asked synchronously by the preload of every page: the answer decides whether the page gets a bridge at all.
+  ipcMain.on(IPC.bridgeInfo, (event) => {
+    const kind = trustedSenderKind(event, mainContents(), serverOrigin());
+    event.returnValue = kind ? ({ kind, platform, appVersion } satisfies BridgeInfo) : null;
+  });
+
+  const handle = (channel: string, allowed: readonly TrustedKind[], handler: (...args: unknown[]) => unknown) => {
+    ipcMain.handle(channel, (event, ...args) => {
+      if (!isAllowedSender(event, mainContents(), serverOrigin(), allowed)) throw new Error(`Refused ${channel}`);
+      return handler(...args);
+    });
+  };
+
+  const launcher = ["launcher"] as const;
+  handle(IPC.launcherState, launcher, () => shell.launcherState());
+  handle(IPC.launcherCheck, launcher, (url) => shell.check(text(url, 2048)));
+  handle(IPC.launcherAdd, launcher, (url, name) => shell.add(text(url, 2048), text(name, 200)));
+  handle(IPC.launcherUpdate, launcher, (id, url, name) => shell.update(text(id, 100), text(url, 2048), text(name, 200)));
+  handle(IPC.launcherRemove, launcher, (id) => shell.remove(text(id, 100)));
+  handle(IPC.launcherOpen, launcher, (id) => (shell.openServer(text(id, 100)) ? { ok: true } : { ok: false, code: "unknown" }));
+
+  const pages = ["launcher", "server"] as const;
+  for (const [channel, handler] of Object.entries(updateIpcHandlers)) handle(channel, pages, handler);
+}

@@ -7,7 +7,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./timer-review": "./src/timer-review.js",
-    "./server/database-evaluation": "./src/database-evaluation-server.ts"
+    "./server/database-evaluation": "./src/database-evaluation-server.ts",
+    "./desktop": "./src/desktop.ts"
   },
   "scripts": {
     "test": "node --import tsx --test test/*.test.ts",
