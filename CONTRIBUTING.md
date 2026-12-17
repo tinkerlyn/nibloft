@@ -57,8 +57,8 @@ How to cut them, and the rules around them: [docs/RELEASING.md](docs/RELEASING.m
 `CHANGELOG.md`: the release notes are written from their titles and descriptions at release time. They do still add
 significant changes, and code adapted from Nootion, to the list in [NOTICE.md](NOTICE.md).
 
-The desktop installers are only built by hand (Actions › Desktop › Run workflow), see
-[docs/DESKTOP.md](docs/DESKTOP.md#building-the-installers).
+The desktop app is being rebuilt on Electron and is not available in this state of the repository, see
+[docs/DESKTOP.md](docs/DESKTOP.md).
 
 ## Translations
 

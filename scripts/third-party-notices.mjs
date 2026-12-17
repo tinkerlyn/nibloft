@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const separator = "\n\n" + "-".repeat(72) + "\n\n";
 const [output = path.join(root, "THIRD-PARTY-NOTICES.txt"), deployedServer] = process.argv.slice(2);
 
-// Docker uses pnpm's virtual store and desktop uses real, hoisted package directories.
+// Walks both pnpm's virtual store and real, hoisted package directories.
 function* deployedPackages(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
@@ -87,8 +87,7 @@ const text = [
     "For Nibloft’s own licence and Nootion attribution, see LICENSE and NOTICE.md.",
   ].join("\n"),
   [
-    "Node.js runtime (desktop and Docker)",
-    "The desktop installer includes the Node.js distribution’s licence and bundled component notices in local-server/NODE-LICENSE.txt.",
+    "Node.js runtime (Docker)",
     "The Docker base image includes its Node.js licence at /usr/local/LICENSE. Debian packages carry their notices under /usr/share/doc.",
     "Node.js source: https://github.com/nodejs/node",
   ].join("\n"),

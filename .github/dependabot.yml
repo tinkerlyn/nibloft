@@ -13,7 +13,7 @@ updates:
       npm-major:
         update-types: [major]
     ignore:
-      # The types follow the oldest Node that runs the server: 22, in CI and in the desktop app.
+      # The types follow the oldest Node that runs the server: 22, in CI.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions

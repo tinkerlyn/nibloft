@@ -119,11 +119,11 @@ therefore a release candidate, cut after the changelog is merged.
 
 ## The desktop app
 
-Today the desktop app in `apps/desktop` is a Tauri app whose unsigned installers are built by hand
-([docs/DESKTOP.md](DESKTOP.md)). It is moving to Electron, for Windows, macOS and Linux. The plan for its releases:
+The desktop app is being rebuilt on Electron, for Windows, macOS and Linux; the earlier Tauri app was removed
+([docs/DESKTOP.md](DESKTOP.md)). The plan for its releases:
 
-- **The same version and tag** as everything else: it ships the server for its offline mode, so a desktop 0.4.0
-  contains server 0.4.0. Its installers are attached to the GitHub release of that tag.
+- **The same version and tag** as everything else: it connects to a Nibloft server, so a desktop 0.4.0 is
+  tested against server 0.4.0. Its installers are attached to the GitHub release of that tag.
 - **Updates** come from the GitHub releases, with a beta and a stable channel, the beta channel reading pre-releases.
   The installers must then be downloadable by anyone: a public repository, or a public bucket for the update files.
 - **Signing.** macOS: a Developer ID certificate and notarization, included in the Apple Developer membership.
