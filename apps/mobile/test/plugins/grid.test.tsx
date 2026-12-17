@@ -227,7 +227,13 @@ it("routes a plugin-type row to its database and renders editable properties bef
 function renderRow(pageType?: string) {
   const record = records[1]!;
   useDatabaseRow.mockReturnValue({
-    window: { rows: [{ ...record, row: { ...record.row, pageType } }], info: props.info, related: {}, people: {} },
+    window: {
+      rows: [{ ...record, row: { ...record.row, pageType } }],
+      info: props.info,
+      related: {},
+      people: {},
+      rowOrigin: { individual: false, databaseCached: true, databaseHasRow: true },
+    },
   });
   const pages = new Map([["child", { title: "Document hub" }]]);
   const renderSurface = vi.fn(() => pageType);
@@ -258,7 +264,8 @@ it.each(["notebook", "whiteboard", "file"])("keeps the %s body below the indepen
 it("distinguishes a refused row creation from a missing row or a failure on another row", () => {
   useDatabaseRow.mockReturnValue({ window: { rows: [] } });
   const held = [{ command: { type: "row.create", payload: { databaseId: "database", id: "b", pageType: "notebook" } } }];
-  const message = (rowId: string) => DatabaseRowPage({ databaseId: "database", rowId, held } as never).props.children;
+  const render = (rowId: string) => DatabaseRowPage({ databaseId: "database", rowId, held } as never);
+  const message = (rowId: string) => find(render(rowId), "Text")?.children;
   expect(message("b")).toContain("This row could not be created");
   expect(message("b")).toContain("Changes not sent");
   expect(message("other")).toBe(tIn("en", "mobileSidebar.accessLost"));
@@ -296,6 +303,7 @@ function propertiesPage(view: "all" | "filled" | "hidden", canChange = true, can
       info: { ...props.info, schema: { properties } },
       people: {},
       related: {},
+      rowOrigin: { individual: false, databaseCached: true, databaseHasRow: true },
       rowProperties: { view, canChange, workspaceId: "space" },
     },
   });

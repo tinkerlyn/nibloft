@@ -72,11 +72,14 @@ afterEach(async () => {
   await removeTestTempDir(directory);
 });
 
+// Publishing a snapshot can wait on real SQLite and file I/O.
+const waitForSnapshot = (assertion: () => void) => vi.waitFor(assertion, { timeout: 5_000 });
+
 async function start(account: AccountIdentity) {
   const session = new PreferenceSession(account, profile(account));
   sessions.push(session);
   session.start();
-  await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ updateNeeded: true, preferences: { ready: true } }));
+  await waitForSnapshot(() => expect(session.getSnapshot()).toMatchObject({ updateNeeded: true, preferences: { ready: true } }));
   return session;
 }
 
@@ -85,7 +88,7 @@ it("wires both the instance and account into the real replica used by the sessio
   const newInstance = await start(identity("b".repeat(32)));
   const otherAccount = await start(identity("a".repeat(32), "b"));
   await first.edit({ field: "locale", value: "fr" });
-  await vi.waitFor(() => expect(first.getSnapshot().preferences.values.locale).toBe("fr"));
+  await waitForSnapshot(() => expect(first.getSnapshot().preferences.values.locale).toBe("fr"));
   expect(newInstance.getSnapshot().preferences.values.locale).toBe("en");
   expect(otherAccount.getSnapshot().preferences.values.locale).toBe("en");
   expect(await newInstance.getSnapshot().store?.pending()).toHaveLength(0);
@@ -123,7 +126,7 @@ it("keeps edits without the capability and reconciles a contract v2 profile thro
     return { data: { incarnation, outcomes: [{ id: command.id, outcome: "applied", target: target() }] } };
   });
   session.setProfile(profile(account, true, "2", 2));
-  await vi.waitFor(() => expect(session.getSnapshot()).toMatchObject({ updateNeeded: false, preferences: { pending: 0, values: { locale: "fr" } } }));
+  await waitForSnapshot(() => expect(session.getSnapshot()).toMatchObject({ updateNeeded: false, preferences: { pending: 0, values: { locale: "fr" } } }));
   expect(mocks.request.mock.calls.map(([path]) => path)).toEqual([
     "/api/mobile/v1/sessions/current",
     "/api/mobile/v1/account/preferences",
@@ -172,14 +175,14 @@ it("wakes after the same account signs in again and delivers both queued command
   });
 
   session.setProfile(profile(account, true));
-  await vi.waitFor(() => expect(session.getSnapshot().error).toBe(unauthorized));
+  await waitForSnapshot(() => expect(session.getSnapshot().error).toBe(unauthorized));
   expect(posts).toHaveLength(1);
   expect((await store.pending()).map(({ parked_version }) => parked_version)).toEqual([null, null]);
   authorize?.(identity("b".repeat(32)));
   expect(posts).toHaveLength(1);
   lineage = "new-session";
   authorize?.(account);
-  await vi.waitFor(() =>
+  await waitForSnapshot(() =>
     expect(session.getSnapshot()).toMatchObject({
       error: undefined,
       preferences: { pending: 0, values: { locale: "fr", "email.mentions": false } },
@@ -204,7 +207,7 @@ it("serializes shortcut moves across windows without sharing them with another a
     first.setSidebar("inbox", true),
   ]);
   for (const session of [first, second]) {
-    await vi.waitFor(() => {
+    await waitForSnapshot(() => {
       const current = session.getSnapshot().preferences;
       expect(current.shortcutOrder.slice(0, 5)).toEqual(["timer", "inbox", "home", "search", "tasks"]);
       expect(current.values.sidebarHidden).toEqual(["plugin:timer"]);

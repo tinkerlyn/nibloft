@@ -3,7 +3,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const removeOptions = { recursive: true, force: true };
+const removeOptions = { recursive: true, force: true, maxRetries: 3, retryDelay: 50 };
 
 export function makeTestTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));

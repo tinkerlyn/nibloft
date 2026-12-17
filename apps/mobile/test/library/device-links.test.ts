@@ -1,4 +1,3 @@
-import { performance } from "node:perf_hooks";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { expect, it, vi } from "vitest";
 import { apiError, ConnectionError } from "../../src/connection/errors";
@@ -350,20 +349,21 @@ it("pulls 50,000 links in 196 committed pages while yielding between transaction
   await scenario(async ({ replica }, start) => {
     const pages = Array.from({ length: 5_000 }, (_, i) => treePage("p" + i));
     await catalog(replica, pages);
-    const marks: number[] = [];
-    let last = performance.now();
-    const heartbeat = setInterval(() => {
-      const now = performance.now();
-      marks.push(now - last);
-      last = now;
-    }, 1);
-    let calls = 0;
+    const requests: { previous: Parameters<LinkTransport["page"]>[0]; yieldedAfter: number }[] = [];
+    let yieldedAfter = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       start(async (previous) => {
-        expect(previous).toEqual(calls ? cursor(calls) : undefined);
-        const first = calls++ * 256;
+        requests.push({ previous, yieldedAfter });
+        const requestNumber = requests.length;
+        // A timer queued here must run before the next page request. Check
+        // order so host scheduling and synchronous SQLite cannot skew the result.
+        timer = setTimeout(() => {
+          yieldedAfter = requestNumber;
+        }, 0);
+        const first = (requestNumber - 1) * 256;
         const end = Math.min(50_000, first + 256);
-        return reply(calls, {
+        return reply(requestNumber, {
           more: end < 50_000,
           changes: Array.from({ length: end - first }, (_, index) => {
             const id = first + index;
@@ -379,20 +379,18 @@ it("pulls 50,000 links in 196 committed pages while yielding between transaction
       );
       const duringPull = await discovery.catalog();
       expect(duringPull.pages).toHaveLength(5_000);
-      expect(calls).toBeLessThan(196);
+      expect(requests.length).toBeLessThan(196);
       await vi.waitFor(async () => expect(await replica.read("SELECT count(*) AS count FROM library_links")).toEqual([{ count: 50_000 }]), {
-        timeout: 20_000,
+        timeout: 25_000,
       });
-      expect(calls).toBe(196);
+      expect(requests).toEqual(
+        Array.from({ length: 196 }, (_, i) => ({ previous: i ? cursor(i) : undefined, yieldedAfter: i })),
+      );
+      expect(await readState(replica)).toMatchObject([{ phase: "ready", cursor: JSON.stringify(cursor(196)) }]);
       expect((await discovery.graphLinks("p0", 0, true)).rows).toHaveLength(8);
     } finally {
-      clearInterval(heartbeat);
+      clearTimeout(timer);
     }
-    const longest = Math.max(...marks);
-    console.info(`Library first pull: ${calls} requests, ${marks.length} event loop samples, longest ${longest.toFixed(2)} ms`);
-    expect(marks.length).toBeGreaterThan(180);
-    // A generous allowance for the shared host and the synchronous Node SQLite test driver.
-    expect(longest).toBeLessThan(200);
   });
 });
 

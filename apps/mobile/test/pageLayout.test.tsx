@@ -49,7 +49,9 @@ vi.mock("../src/database/useDatabase", () => {
   return {
     useDatabase: () => ({ model: { supportsPropertyCommands: () => false } }),
     useViewport: () => ({ snapshot: { info, layout: {} } }),
-    useDatabaseRow: () => ({ window: { info, rows: [{ row: rowData }] } }),
+    useDatabaseRow: () => ({
+      window: { info, rows: [{ row: rowData }], rowOrigin: { individual: false, databaseCached: true, databaseHasRow: true } },
+    }),
   };
 });
 
