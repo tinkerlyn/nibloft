@@ -21,7 +21,9 @@ package in the repository. All `package.json` files carry it (`pnpm release stat
 always carries the version being prepared.
 
 Versions follow [Semantic Versioning](https://semver.org/). Before 1.0, the middle number goes up for new features and
-the last one for fixes only.
+the last one for fixes only. Betas come before the version they lead to: `0.2.0-beta.1`, `0.2.0-beta.2`… and then
+`0.2.0` itself, the same commit as the last beta. `0.2.1` would be a fix released after `0.2.0`; the next version with
+new features is `0.3.0`.
 
 There are two channels, both cut by hand. There is no `develop` branch and there are no nightly builds: a release is a
 tag on `main`.
@@ -100,7 +102,9 @@ therefore a release candidate, cut after the changelog is merged.
 
 - **Version and build number.** Apple accepts only numbers as the version, so every iPad build of the 0.2.0 betas and
   of 0.2.0 itself says "0.2.0". The build number rises with every upload, including builds made between releases for
-  testing. The release tag records which build carries the release (`iPad-Build: 10` in the tag's message).
+  testing. The release tag records which build carries the release (`iPad-Build: 10` in the tag's message). A release
+  without iPad changes gets no iPad build, so the iPad version can skip numbers (0.2.0, then 0.4.0); the build
+  number keeps counting up across all of them.
 - **TestFlight groups.** "Team (Expo)" is internal and receives every build by itself. "Occasional builds" receives
   only stable versions, added by hand.
 - **The build route** is in [apps/mobile/docs/testflight.md](../apps/mobile/docs/testflight.md): an Xcode archive on
