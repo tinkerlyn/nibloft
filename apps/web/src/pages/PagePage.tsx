@@ -34,9 +34,9 @@ import {
   type PageSummary,
   type PropertiesView,
 } from "@nibloft/shared";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { sendOrQueue } from "../lib/offline";
-import { keys, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
+import { keys, PAGE_VIEW, showSavedPage, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
 import { useRegisterActions } from "../lib/actions";
 import { usePageActions } from "../lib/pageActions";
 import { MoveDialog } from "../components/PageMenu";
@@ -72,14 +72,17 @@ import { PageGlyph, pageIcon } from "../lib/icons";
 import { DatabaseIntro } from "../components/DatabaseIntro";
 import { PageSkeleton } from "../components/Skeleton";
 import { hasSplitRoom, openInSidePane, usePane, usePaneNarrow } from "../lib/panes";
+import { useEditedText } from "../lib/editedText";
 
 /** A page, by the id in the address (or the one given, for the home page). */
 export function PagePage({ id: given }: { id?: string }) {
   const { id: param = "" } = useParams();
   const id = given ?? param;
-  const page = usePage(id);
+  const page = usePage(id, true, PAGE_VIEW);
   if (page.isLoading) return <PageSkeleton />;
-  if (page.isError || !page.data) {
+  // An open page put in the trash or no longer shared stops loading, and shows as one that can't be opened. One already
+  // shown stays when only a refetch failed (the network).
+  if (!page.data || (page.isError && page.error instanceof ApiError && page.error.status === 404)) {
     return (
       <div className="mx-auto max-w-3xl px-(--nt-gutter) py-(--nt-gutter-y) text-neutral-500">
         <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100">{t("page.notFound")}</h1>
@@ -105,7 +108,8 @@ function PageView({ page }: { page: PageDetail }) {
   const canWrite = atLeast(page.role, "editor");
   const canEdit = canEditPageTitle(page);
   const canManage = page.role === "full";
-  const [title, setTitle] = useState(page.title);
+  // Follows the stored title (changed by someone else, a template applied), except over what is being typed.
+  const { value: title, edit: editTitle, settled: titleSettled } = useEditedText(page.title);
   const [sharing, setSharing] = useState(false);
   const [history, setHistory] = useState(false);
   const [printing, setPrinting] = useState(false);
@@ -156,9 +160,6 @@ function PageView({ page }: { page: PageDetail }) {
   // An empty page can start from a template.
   const offerTemplates = documentBody && canEdit && page.kind === "page" && !page.template && !page.home;
 
-  // The title can change elsewhere too (a template applied to the page).
-  useEffect(() => setTitle(page.title), [page.title]);
-
   useEffect(() => {
     if (canEdit && !page.title) titleRef.current?.focus();
   }, [canEdit, page.title]);
@@ -186,7 +187,8 @@ function PageView({ page }: { page: PageDetail }) {
   }) {
     // Kept for later when the server can't be reached.
     await sendOrQueue(`/pages/${page.id}`, patch);
-    qc.setQueryData(keys.page(page.id), { ...page, ...patch });
+    // On the page as it is now (it may have been refetched since this save started), and not undone by a stale reload.
+    await showSavedPage(qc, page.id, patch);
     await qc.invalidateQueries({ queryKey: ["pages"] });
     await qc.invalidateQueries({ queryKey: keys.shared });
     if (page.kind === "database") await qc.invalidateQueries({ queryKey: dbKey(page.id) });
@@ -194,9 +196,19 @@ function PageView({ page }: { page: PageDetail }) {
   }
 
   function onTitleChange(value: string) {
-    setTitle(value);
+    editTitle(value);
     window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => save({ title: value }), 400);
+    saveTimer.current = window.setTimeout(
+      () =>
+        void save({ title: value }).then(
+          () => titleSettled(value, true),
+          (err: unknown) => {
+            titleSettled(value, false);
+            throw err;
+          },
+        ),
+      400,
+    );
   }
 
   async function trash() {

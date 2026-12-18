@@ -30,8 +30,8 @@ afterEach(async () => {
   await app.close();
 });
 
-/** Opens a collaborative session on a page as the given client (cookie auth, like the browser). */
-function connect(c: Client, pageId: string, origin?: string) {
+/** A browser's WebSocket to the editing server (cookie auth): one socket can carry several pages. */
+function socketFor(c: Client, origin?: string) {
   const cookie = c.cookie;
   class CookieWebSocket extends WebSocket {
     constructor(url: string, protocols?: string | string[]) {
@@ -41,8 +41,12 @@ function connect(c: Client, pageId: string, origin?: string) {
       this.on("error", () => {});
     }
   }
+  return new HocuspocusProviderWebsocket({ url: `ws://${base}/collab`, WebSocketPolyfill: CookieWebSocket });
+}
+
+/** Opens a collaborative session on a page as the given client, on its own socket or on the one given. */
+function connect(c: Client, pageId: string, origin?: string, websocketProvider = socketFor(c, origin)) {
   const doc = new Y.Doc();
-  const websocketProvider = new HocuspocusProviderWebsocket({ url: `ws://${base}/collab`, WebSocketPolyfill: CookieWebSocket });
   let failed = false;
   const provider = new HocuspocusProvider({ websocketProvider, name: pageId, document: doc, token: "session", onAuthenticationFailed: () => (failed = true) });
   provider.attach();
@@ -205,6 +209,76 @@ describe("real-time editing", { timeout: 15000 }, () => {
     expect(app.collab.documents.get(row)?.getConnectionsCount() ?? 0).toBe(0);
     await wait(2000);
     expect((await boris.get(`/api/pages/${row}/content?format=markdown`)).body).not.toContain("Écrit dans la corbeille");
+  });
+
+  const storedText = (id: string) =>
+    app.db.$client.prepare<[string], { content_text: string }>("SELECT content_text FROM pages WHERE id = ?").get(id)?.content_text;
+  const live = (s: ReturnType<typeof connect>) => s.provider.isSynced && s.provider.isAuthenticated;
+
+  it("an editor who keeps access through a move is reconnected and synced again, keeping what was typed meanwhile", async () => {
+    const ws = await boris.personalWorkspace();
+    const page = await boris.createPage(ws, "Compte rendu");
+    const other = await boris.createPage(ws, "Autre");
+    const elsewhere = await boris.createPage(ws, "Ailleurs");
+    for (const id of [page, other]) await boris.put(`/api/pages/${id}/shares`, { userId: await alice.id(), role: "editor" });
+    // Alice has both pages open on one socket.
+    const socket = socketFor(alice);
+    const moved = connect(alice, page, undefined, socket);
+    const kept = connect(alice, other, undefined, socket);
+    const owner = connect(boris, page);
+    for (const s of [moved, kept, owner]) expect(await s.synced).toBe(true);
+    const reset = closings(moved);
+
+    expect((await boris.post(`/api/pages/${page}/move`, { parentId: elsewhere })).statusCode).toBe(200);
+    write(moved.doc, "Tapé pendant le déplacement");
+    write(kept.doc, "Sur l'autre page");
+    // Her socket is reset: both pages are authorized again and synced.
+    await expect.poll(reset, { timeout: 5_000 }).toBeGreaterThan(0);
+    await expect.poll(() => live(moved) && live(kept), { timeout: 5_000 }).toBe(true);
+    write(moved.doc, "Tapé après");
+    await expect.poll(() => textOf(owner.doc), { timeout: 5_000 }).toContain("Tapé après");
+    await expect.poll(() => storedText(page), { timeout: 5_000 }).toBe("Tapé pendant le déplacement\nTapé après");
+    await expect.poll(() => storedText(other), { timeout: 5_000 }).toBe("Sur l'autre page");
+  });
+
+  it("an editor of a page put in the trash is refused when it reconnects, and the other pages on its socket come back", async () => {
+    const ws = await boris.personalWorkspace();
+    const page = await boris.createPage(ws, "Brouillon");
+    const other = await boris.createPage(ws, "Autre");
+    for (const id of [page, other]) await boris.put(`/api/pages/${id}/shares`, { userId: await alice.id(), role: "editor" });
+    const socket = socketFor(alice);
+    const trashed = connect(alice, page, undefined, socket);
+    const kept = connect(alice, other, undefined, socket);
+    for (const s of [trashed, kept]) expect(await s.synced).toBe(true);
+
+    expect((await boris.delete(`/api/pages/${page}`)).statusCode).toBe(200);
+    await expect.poll(trashed.failed, { timeout: 5_000 }).toBe(true);
+    expect(live(trashed)).toBe(false);
+    write(trashed.doc, "Écrit dans la corbeille");
+    await expect.poll(() => live(kept), { timeout: 5_000 }).toBe(true);
+    write(kept.doc, "Toujours là");
+    await expect.poll(() => storedText(other), { timeout: 5_000 }).toBe("Toujours là");
+    expect(storedText(page) ?? "").not.toContain("Écrit dans la corbeille");
+  });
+
+  it("an editor who loses access through a move is refused when it reconnects, and nothing it types is kept", async () => {
+    const ws = await boris.personalWorkspace();
+    const shared = await boris.createPage(ws, "Projet");
+    const page = await boris.createPage(ws, "Compte rendu", shared);
+    const elsewhere = await boris.createPage(ws, "Privé");
+    await boris.put(`/api/pages/${shared}/shares`, { userId: await alice.id(), role: "editor" });
+    const lost = connect(alice, page);
+    const owner = connect(boris, page);
+    for (const s of [lost, owner]) expect(await s.synced).toBe(true);
+
+    expect((await boris.post(`/api/pages/${page}/move`, { parentId: elsewhere })).statusCode).toBe(200);
+    await expect.poll(lost.failed, { timeout: 5_000 }).toBe(true);
+    expect(live(lost)).toBe(false);
+    write(lost.doc, "Écrit sans accès");
+    write(owner.doc, "Le propriétaire continue");
+    await expect.poll(() => storedText(page), { timeout: 5_000 }).toBe("Le propriétaire continue");
+    await wait(500);
+    expect(textOf(owner.doc)).not.toContain("Écrit sans accès");
   });
 
   it("changing one's password or signing out ends the sessions it signed out, and only those", async () => {

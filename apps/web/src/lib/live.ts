@@ -1,8 +1,9 @@
 import { useEffect } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import type { PageDetail } from "@nibloft/shared";
 import { instanceSettingsSaved } from "./api";
 import { capabilitiesKey } from "./capabilities";
-import { keys } from "./queries";
+import { isPageView, keys } from "./queries";
 import { readerKeys } from "./reader";
 import { dispatchPluginLive } from "../plugins/registry";
 
@@ -23,6 +24,31 @@ type LiveEvent =
   | { type: "plugin"; pluginId: string; data: unknown };
 
 /**
+ * What a change to a space's page tree (or to every space's, after a lost connection) may have changed: the sidebar
+ * and lists, and the pages open in that space, which may have been renamed, moved, put in the trash or restored by
+ * someone else (a page in the trash no longer loads, and shows as such). Only the page views reload: links and tabs
+ * showing a page keep what they have (each reload is a request, and counts as a visit of that page).
+ */
+export const refreshTree = (qc: QueryClient, workspaceId?: string) =>
+  Promise.all([
+    qc.invalidateQueries({ queryKey: workspaceId ? keys.pages(workspaceId) : ["pages"] }),
+    qc.invalidateQueries({
+      queryKey: ["page"],
+      predicate: (query) =>
+        query.observers.some((observer) => isPageView(observer.options.meta)) &&
+        (!workspaceId || (query.state.data as PageDetail | undefined)?.workspaceId === workspaceId),
+    }),
+    qc.invalidateQueries({ queryKey: keys.shared }),
+    qc.invalidateQueries({ queryKey: ["gallery"] }),
+    // Discard even an in-flight first decision if the page moved or access changed.
+    qc.resetQueries({ queryKey: keys.galleryDestinations }),
+    qc.invalidateQueries({ queryKey: keys.favorites }),
+    qc.invalidateQueries({ queryKey: ["trash"] }),
+    qc.invalidateQueries({ queryKey: ["library"] }),
+    qc.invalidateQueries({ queryKey: ["graph"] }),
+  ]);
+
+/**
  * Listens to the server for changes made by others (a page added to a shared space, a new share…) and refetches
  * what they change, so the sidebar is up to date without reloading.
  */
@@ -32,18 +58,6 @@ export function useLiveEvents(signedIn: boolean) {
     if (!signedIn || typeof EventSource === "undefined") return;
     const refreshCapabilities = () => void qc.invalidateQueries({ queryKey: capabilitiesKey });
     window.addEventListener(instanceSettingsSaved, refreshCapabilities);
-    const refreshTree = (workspaceId?: string) =>
-      Promise.all([
-        qc.invalidateQueries({ queryKey: workspaceId ? keys.pages(workspaceId) : ["pages"] }),
-        qc.invalidateQueries({ queryKey: keys.shared }),
-        qc.invalidateQueries({ queryKey: ["gallery"] }),
-        // Discard even an in-flight first decision if the page moved or access changed.
-        qc.resetQueries({ queryKey: keys.galleryDestinations }),
-        qc.invalidateQueries({ queryKey: keys.favorites }),
-        qc.invalidateQueries({ queryKey: ["trash"] }),
-        qc.invalidateQueries({ queryKey: ["library"] }),
-        qc.invalidateQueries({ queryKey: ["graph"] }),
-      ]);
     let opened = false;
     let source: EventSource;
     let failures = 0;
@@ -74,7 +88,7 @@ export function useLiveEvents(signedIn: boolean) {
       if (opened)
         void Promise.all([
           qc.invalidateQueries({ queryKey: capabilitiesKey }),
-          refreshTree(),
+          refreshTree(qc),
           qc.invalidateQueries({ queryKey: keys.workspaces }),
           qc.invalidateQueries({ queryKey: ["annotations"] }),
         ]);
@@ -94,7 +108,7 @@ export function useLiveEvents(signedIn: boolean) {
       if (event.type === "surface" || event.type === "page" || event.type === "pages" || event.type === "access") emitSurfaceEvent(event);
       if (event.type === "surface") return;
       if (event.type === "plugin") dispatchPluginLive(event.pluginId, event.data);
-      else if (event.type === "pages") void refreshTree(event.workspaceId);
+      else if (event.type === "pages") void refreshTree(qc, event.workspaceId);
       // Locked or unlocked elsewhere: the page (or database) shows read-only, or editable again, at once.
       else if (event.type === "page")
         void Promise.all([
@@ -114,7 +128,7 @@ export function useLiveEvents(signedIn: boolean) {
           qc.invalidateQueries({ queryKey: keys.workspaces }),
           qc.invalidateQueries({ queryKey: ["page"] }),
           qc.invalidateQueries({ queryKey: ["file-info"] }),
-          refreshTree(),
+          refreshTree(qc),
         ]);
     };
     connect();

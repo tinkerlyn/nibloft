@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import Collaboration from "@tiptap/extension-collaboration";
@@ -45,6 +45,7 @@ import { SkeletonLines } from "../components/Skeleton";
 import { blankDocument } from "../lib/gallery";
 import { registerEditor } from "../lib/editors";
 import { usePane } from "../lib/panes";
+import { watchCollab, type CollabWatch } from "./collabStatus";
 
 /** What the editor needs to show comments: the threads, the open one, and what to do on a click or a new comment. */
 export interface EditorComments {
@@ -100,19 +101,26 @@ export function PageEditor({
   onEmpty?: (empty: boolean, blank: boolean) => void;
   comments?: EditorComments;
 }) {
-  const [collab, setCollab] = useState<{ doc: Y.Doc; provider: HocuspocusProvider; local: IndexeddbPersistence } | null>(null);
+  const [collab, setCollab] = useState<{ doc: Y.Doc; provider: HocuspocusProvider; local: IndexeddbPersistence; connection: CollabWatch } | null>(null);
   const plugins = usePlugins();
+  const qc = useQueryClient();
   useEffect(() => {
     const doc = new Y.Doc();
     const local = new IndexeddbPersistence(PAGE_DB_PREFIX + page.id, doc);
     const provider = new HocuspocusProvider({ url: collabUrl(), name: page.id, document: doc, token: "session" });
-    setCollab({ doc, provider, local });
+    // Followed from the start, before the editor shows (it waits for the plugins): nothing it goes through is missed.
+    const connection = watchCollab(provider, () => {
+      // Refused by the server: the page frame finds out why (in the trash, or no longer shared) and shows it.
+      void qc.invalidateQueries({ queryKey: keys.page(page.id) });
+    });
+    setCollab({ doc, provider, local, connection });
     return () => {
+      connection.stop();
       provider.destroy();
       void local.destroy();
       doc.destroy();
     };
-  }, [page.id]);
+  }, [page.id, qc]);
   // The editor's schema needs the plugins' blocks: without them, their blocks would be dropped from the page.
   if (plugins.isError) return <p className="text-sm text-red-600">{t("editor.pluginsFailed")}</p>;
   if (!collab || !plugins.data) return null;
@@ -126,6 +134,7 @@ export function PageEditor({
       doc={collab.doc}
       provider={collab.provider}
       local={collab.local}
+      connection={collab.connection}
       plugins={plugins.data}
     />
   );
@@ -139,6 +148,7 @@ function CollabEditor({
   doc,
   provider,
   local,
+  connection,
   plugins,
 }: {
   page: PageDetail;
@@ -148,6 +158,7 @@ function CollabEditor({
   doc: Y.Doc;
   provider: HocuspocusProvider;
   local: IndexeddbPersistence;
+  connection: CollabWatch;
   plugins: ClientPluginInfo[];
 }) {
   const { user } = useSession();
@@ -159,8 +170,8 @@ function CollabEditor({
   useUserDirectory();
   useGroups(!!user && user.role !== "guest");
   const refreshPages = useRefreshPages();
-  const [synced, setSynced] = useState(provider.isSynced);
-  const [connected, setConnected] = useState(true);
+  // The connection as it is now (collabStatus.ts); `synced`: the server's copy came in once (the page is loaded).
+  const { connected, loaded: synced, live, denied } = useSyncExternalStore(connection.subscribe, connection.get);
   const [unsynced, setUnsynced] = useState(0);
   // "Saving…" only when it takes a while (a slow connection): a save is usually too quick to read.
   const [slowSave, setSlowSave] = useState(false);
@@ -194,18 +205,12 @@ function CollabEditor({
   commentsRef.current = comments;
 
   useEffect(() => {
-    const onSynced = () => setSynced(true);
-    const onStatus = ({ status }: { status: string }) => setConnected(status === "connected");
     const onAwareness = ({ states }: { states: { clientId: number; user?: { name: string; color: string } }[] }) =>
       setPeers(states.filter((s) => s.clientId !== doc.clientID && s.user).map((s) => ({ clientId: s.clientId, name: s.user!.name, color: s.user!.color })));
     const onUnsynced = ({ number }: { number: number }) => setUnsynced(number);
-    provider.on("synced", onSynced);
-    provider.on("status", onStatus);
     provider.on("unsyncedChanges", onUnsynced);
     provider.on("awarenessChange", onAwareness);
     return () => {
-      provider.off("synced", onSynced);
-      provider.off("status", onStatus);
       provider.off("unsyncedChanges", onUnsynced);
       provider.off("awarenessChange", onAwareness);
     };
@@ -284,7 +289,8 @@ function CollabEditor({
   // Offline, a page never opened on this device can't be edited: typing into an empty copy would duplicate its content
   // once merged with the server's.
   const online = useOnline();
-  const editable = canEdit && (online || synced || hasLocal !== false);
+  // Refused by the server, nothing typed would be saved.
+  const editable = canEdit && !denied && (online || synced || hasLocal !== false);
   // Nothing to show yet (the server hasn't answered, and this device doesn't have the page): its lines to come.
   const waiting = !synced && hasLocal !== true && connected;
   useEffect(() => {
@@ -355,9 +361,18 @@ function CollabEditor({
             {p.name.slice(0, 1).toUpperCase()}
           </span>
         ))}
-        {!connected ? (
-          <span className="text-amber-600" title={hasLocal || synced ? t("editor.offlineHelp") : undefined}>
+        {denied ? (
+          <span className="text-red-600" role="status" data-editor-state="denied">
+            {t("editor.notSaved")}
+          </span>
+        ) : !connected && !(online && synced) ? (
+          <span className="text-amber-600" title={hasLocal || synced ? t("editor.offlineHelp") : undefined} data-editor-state="offline">
             {hasLocal || synced ? t("editor.offline") : t("editor.offlineNotSaved")}
+          </span>
+        ) : synced && (!live || !connected) ? (
+          // Online, coming back (the server reset the connection, or the page was closed on it).
+          <span className="text-amber-600" title={t("editor.offlineHelp")} data-editor-state="reconnecting">
+            {t("editor.reconnecting")}
           </span>
         ) : !synced ? (
           <span>{t("common.loading")}</span>
