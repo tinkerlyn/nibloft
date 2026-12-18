@@ -312,6 +312,27 @@ describe("the hidden page of a synced block", () => {
     expect(app.db.select().from(pages).all().length).toBe(before);
   });
 
+  it("is copied, moved and restored with the page holding it", async () => {
+    const { office, id, other } = await setup();
+    const copy = await boris.post(`/api/pages/${office}/duplicate`, {});
+    expect(copy.statusCode, copy.body).toBe(200);
+    const copied = app.db.select().from(pages).where(eq(pages.parentId, copy.json().page.id)).all();
+    expect(copied.map((p) => p.kind)).toEqual(["block"]);
+
+    expect((await boris.post(`/api/pages/${office}/move`, { parentId: other })).statusCode).toBe(200);
+    expect(row(id)).toMatchObject({ parentId: office, workspaceId: ws });
+    const elsewhere = (await boris.post("/api/workspaces", { name: "Ailleurs" })).json().workspace.id as string;
+    const moved = await boris.post(`/api/pages/${office}/move`, { workspaceId: elsewhere, parentId: null });
+    expect(moved.statusCode, moved.body).toBe(200);
+    expect(row(id)).toMatchObject({ parentId: office, workspaceId: elsewhere });
+
+    expect((await boris.delete(`/api/pages/${office}`)).statusCode).toBe(200);
+    expect((await boris.post(`/api/pages/${office}/restore`, {})).statusCode).toBe(200);
+    expect(row(office)!.deletedAt).toBeNull();
+    expect(row(id)!.deletedAt).toBeNull();
+    expect(JSON.stringify((await info(boris, id))!.content)).toContain("Planning");
+  });
+
   it("still goes with the page holding it, deleted for good included", async () => {
     const { office, id } = await setup();
     expect((await boris.delete(`/api/pages/${office}`)).statusCode).toBe(200);
