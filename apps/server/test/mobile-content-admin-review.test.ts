@@ -403,8 +403,20 @@ it("requires access to the page that owns an exported linked view", async () => 
     .values({ ...first, id: viewId, ownerPageId: source, ownerBlockId: randomUUID() })
     .run();
   const route = `/api/databases/${id}/export?viewId=${viewId}`;
+  const hidden = [await browser.get(route), await get(route, token)];
+  // The same answer as a view that does not exist.
+  const missing = `/api/databases/${id}/export?viewId=${randomUUID()}`;
+  for (const [response, unknown] of [
+    [hidden[0]!, await browser.get(missing)],
+    [hidden[1]!, await get(missing, token)],
+  ]) {
+    expect([response.statusCode, response.body]).toEqual([unknown.statusCode, unknown.body]);
+    error(response, 404, "not_found");
+  }
+  // Once the page is shared, both export it.
+  await share(source, userId, "viewer");
   ok(await browser.get(route));
-  error(await get(route, token), 404, "not_found");
+  ok(await get(route, token));
 });
 
 it("requires the import destination edit grant when undoing on a device", async () => {

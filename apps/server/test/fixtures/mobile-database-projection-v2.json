@@ -700,11 +700,10 @@
           "id": "target-row",
           "title": "Related row",
           "values": {
-            "target-price": 11
+            "target-price": 11,
+            "target-deep": null
           },
-          "cellAccess": {
-            "target-deep": "unavailable"
-          }
+          "cellAccess": {}
         }
       },
       {
@@ -804,9 +803,8 @@
           "dep-depth": {
             "value": {
               "kind": "number",
-              "value": 1
-            },
-            "partial": "unavailable"
+              "value": 0
+            }
           },
           "current-clock": {
             "value": {
@@ -916,9 +914,8 @@
           "dep-depth": {
             "value": {
               "kind": "number",
-              "value": 1
-            },
-            "partial": "unavailable"
+              "value": 0
+            }
           },
           "current-clock": {
             "value": {

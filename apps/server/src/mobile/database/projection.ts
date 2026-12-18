@@ -243,7 +243,11 @@ export function projectDatabase(
     db,
     properties,
     rows,
-    (id) => permissions.get(id) === true,
+    // Related databases' relations are read too: recorded, so that a change of access to them is noticed.
+    (id) => {
+      if (!permissions.has(id)) permissions.set(id, canRead(id));
+      return permissions.get(id)!;
+    },
     undefined,
     () => evaluatedAt,
     {

@@ -279,8 +279,9 @@ export function createDatabaseView(db: DbLike, userId: string, databaseId: strin
   requireViewEditor(db, userId, databaseId, owner);
   let config: Record<string, unknown> = {};
   if (input.duplicateOf) {
-    // Any view of the database: a linked view may start from one of the original's.
-    const source = findView(db, databaseId, input.duplicateOf);
+    // Any view of the database: a linked view may start from one of the original's. Another linked view's only for
+    // those who can read the page showing it.
+    const source = findView(db, userId, databaseId, input.duplicateOf);
     if (!source) throw notFound();
     config = source.config as Record<string, unknown>;
   }

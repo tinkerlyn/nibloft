@@ -20,7 +20,7 @@ import {
   type DatabaseData,
 } from "@nibloft/shared";
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
-import { databaseProperties, databaseViews, pages } from "../db/schema.js";
+import { databaseProperties, pages } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../permissions.js";
 import { nextPosition } from "../pages.js";
@@ -168,7 +168,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const { page } = requireDatabase(db, user.id, req.params.id, "viewer");
     const canRead = canReadAs(db, user.id);
     const properties = listProperties(db, page.id);
-    const view = input.viewId ? findView(db, page.id, input.viewId) : undefined;
+    const view = input.viewId ? findView(db, user.id, page.id, input.viewId) : undefined;
     if (input.viewId && !view) throw notFound();
     const idOf = (key: string) => {
       const prop = findProperty(properties, key);
@@ -383,13 +383,10 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const { page, role } = requireDatabase(db, user.id, req.params.id, "viewer");
     if (mobile) checkDatabaseExport(db, page.id);
     const data = loadDatabase(db, page, role, canReadAs(db, user.id));
-    // A linked view's view is exported as well.
-    const extra = req.query.viewId && !data.views.some((v) => v.id === req.query.viewId) ? findView(db, page.id, req.query.viewId) : undefined;
-    if (extra) {
-      if (mobile) {
-        const owner = db.select({ id: databaseViews.ownerPageId }).from(databaseViews).where(eq(databaseViews.id, extra.id)).get()?.id;
-        if (owner) requirePageRole(db, user.id, owner, "viewer");
-      }
+    // A linked view's view is exported as well. A view that isn't there, or that one can't read, is not found.
+    if (req.query.viewId && !data.views.some((v) => v.id === req.query.viewId)) {
+      const extra = findView(db, user.id, page.id, req.query.viewId);
+      if (!extra) throw notFound();
       data.views.push(extra);
     }
     const name = safeName(page.title);
