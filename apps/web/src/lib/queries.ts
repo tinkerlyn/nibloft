@@ -48,12 +48,18 @@ export function cachedPageTitle(qc: QueryClient, id: string) {
 
 /**
  * Shows a change to a page in its cache once the server has taken it (after the request saving it answered). A reload
- * of the page still in flight may have read it before that, and would put the old values back when it lands: it is
- * cancelled first (the page keeps its data; the change's own live event reloads it, with anyone else's later change).
+ * of the page still in flight may have read it before that, and would put the old values back when it lands, so it is
+ * cancelled first (the page keeps its data). It may have been bringing someone else's change, and many saves send no
+ * live event of their own to reload the page (cover, width, description, database rows…): a cancelled reload is
+ * started again after the cache write. It reads the page after the save, so it can't bring the older values back.
+ * Only the page itself is touched, not the queries nested under its key (a file's body).
  */
 export async function showSavedPage(qc: QueryClient, id: string, patch: Partial<PageDetail>) {
-  await qc.cancelQueries({ queryKey: keys.page(id) });
+  const page = { queryKey: keys.page(id), exact: true };
+  const reloading = qc.isFetching(page) > 0;
+  await qc.cancelQueries(page);
   qc.setQueryData<PageDetail>(keys.page(id), (current) => current && { ...current, ...patch });
+  if (reloading) void qc.invalidateQueries(page);
 }
 
 /** Marks the page view's own use of a page (not a link or a tab showing it): live changes reload only those. */
