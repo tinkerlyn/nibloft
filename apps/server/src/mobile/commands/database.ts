@@ -20,7 +20,6 @@ import {
   createDatabaseView,
   deleteDatabaseProperty,
   deleteDatabaseView,
-  ownerOf,
   requireViewEditor,
   updateDatabaseProperty,
   updateDatabaseView,
@@ -32,7 +31,6 @@ import type { DbLike } from "../../db/index.js";
 import { databaseProperties, databaseViews, pages } from "../../db/schema.js";
 import { HttpError, notFound } from "../../http.js";
 import { assertUnlocked } from "../../locks.js";
-import { requirePageRole } from "../../permissions.js";
 import { placeRow, prepareRowEdit, requireDatabase, requireRow, writeRowEdit } from "../../row-creation.js";
 import { MAX_PROPERTIES, MAX_ROWS, MAX_VIEWS } from "../database/limits.js";
 import { readDatabaseCreate, recordDatabaseCreate, recordDatabaseReceipt, type CreateReceipt } from "./database-receipts.js";
@@ -309,20 +307,12 @@ function propertyCapacity(tx: DbLike, databaseId: string, added = 1) {
 export const databaseHandlers: DatabaseHandlers = {
   "view.create": (ctx, { id, payload, base }) => {
     const { tx, actor } = ctx;
-    const { databaseId, owner, duplicateOf } = payload;
+    const { databaseId, owner } = payload;
     requireViewEditor(tx, actor.userId, databaseId, owner ?? null);
     noBase(base);
     assertFree(tx, databaseViews, payload.id);
     viewCapacity(tx, databaseId, owner);
-    if (duplicateOf) {
-      const source = tx
-        .select()
-        .from(databaseViews)
-        .where(and(eq(databaseViews.id, duplicateOf), eq(databaseViews.databaseId, databaseId)))
-        .get();
-      const host = ownerOf(source);
-      if (host) requirePageRole(tx, actor.userId, host.pageId, "viewer");
-    }
+    // createDatabaseView refuses a source view on a page the actor cannot read.
     createDatabaseView(tx, actor.userId, databaseId, payload.id, payload);
     recordDatabaseReceipt(ctx, id, databaseId, true, owner);
     const state = viewState(ctx, payload);

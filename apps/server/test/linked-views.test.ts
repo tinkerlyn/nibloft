@@ -123,6 +123,69 @@ describe("linked views", () => {
     expect((await alice.patch(`/api/databases/${tasks.id}/views/${data.views[0]!.id}`, { name: "Non" })).statusCode).toBe(404);
   });
 
+  it("names a linked view only for those who can read the page showing it", async () => {
+    const tasks = await tasksDb();
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    const aliceId = await alice.id();
+    await boris.put(`/api/pages/${tasks.id}/shares`, { userId: aliceId, role: "editor" });
+    // A page Alice cannot read, with a filtered linked view of the database.
+    const secret = await boris.createPage(ws, "Secret");
+    await writeContent(app.collab, app.db, secret, doc(linkedBlock(tasks.id, "lv1")));
+    const hidden = (await linked(boris, tasks.id, secret, "lv1")).views[0]!;
+    const filters = [{ propertyId: tasks.project, operator: "is", value: "Salle de bain" }];
+    expect((await boris.patch(`/api/databases/${tasks.id}/views/${hidden.id}`, { config: { filters } })).statusCode).toBe(200);
+    // A page she edits, with a linked view of her own.
+    const mine = await boris.createPage(ws, "Mine");
+    await writeContent(app.collab, app.db, mine, doc(linkedBlock(tasks.id, "lv2")));
+    await boris.put(`/api/pages/${mine}/shares`, { userId: aliceId, role: "editor" });
+    const own = (await linked(alice, tasks.id, mine, "lv2")).views[0]!;
+    const owner = { pageId: mine, blockId: "lv2" };
+
+    // Not as the source of a new view, in the database or in her linked view, nor to query, export, change or delete.
+    const refused = [
+      await alice.post(`/api/databases/${tasks.id}/views`, { name: "Copie", type: "table", duplicateOf: hidden.id }),
+      await alice.post(`/api/databases/${tasks.id}/views`, { name: "Copie", type: "table", owner, duplicateOf: hidden.id }),
+      await alice.post(`/api/databases/${tasks.id}/query`, { viewId: hidden.id }),
+      await alice.get(`/api/databases/${tasks.id}/export?viewId=${hidden.id}`),
+      await alice.get(`/api/databases/${tasks.id}/export?viewId=${hidden.id}&format=json`),
+      await alice.patch(`/api/databases/${tasks.id}/views/${hidden.id}`, { name: "Non" }),
+      await alice.delete(`/api/databases/${tasks.id}/views/${hidden.id}`),
+    ];
+    expect(refused.map((r) => r.statusCode)).toEqual([404, 404, 404, 404, 404, 404, 404]);
+    // The same answer as a view that does not exist.
+    expect(refused[0]!.json()).toEqual(
+      (await alice.post(`/api/databases/${tasks.id}/views`, { name: "Copie", type: "table", duplicateOf: "no-such-view" })).json(),
+    );
+    const views = (await original(boris, tasks.id)).views;
+    expect(views.map((v) => v.id)).toEqual([tasks.firstView.id]);
+    expect((await linked(boris, tasks.id, mine, "lv2")).views.map((v) => v.id)).toEqual([own.id]);
+    expect((await linked(boris, tasks.id, secret, "lv1")).views).toMatchObject([{ id: hidden.id, name: hidden.name, config: { filters } }]);
+
+    // The database's own views, and linked views on pages she can read, are hers to start from.
+    await boris.patch(`/api/databases/${tasks.id}/views/${tasks.firstView.id}`, {
+      config: { filters: [{ propertyId: tasks.project, operator: "is", value: "Cuisine" }] },
+    });
+    const fromDatabase = await alice.post(`/api/databases/${tasks.id}/views`, { name: "Copie", type: "table", owner, duplicateOf: tasks.firstView.id });
+    expect(fromDatabase.statusCode, fromDatabase.body).toBe(200);
+    expect(fromDatabase.json().view.config.filters).toEqual([{ propertyId: tasks.project, operator: "is", value: "Cuisine" }]);
+    const fromOwn = await alice.post(`/api/databases/${tasks.id}/views`, { name: "Copie", type: "table", duplicateOf: own.id });
+    expect(fromOwn.statusCode, fromOwn.body).toBe(200);
+    expect((await alice.post(`/api/databases/${tasks.id}/query`, { viewId: own.id })).statusCode).toBe(200);
+
+    // Once she can read the page, its linked view is too.
+    await boris.put(`/api/pages/${secret}/shares`, { userId: aliceId, role: "viewer" });
+    const copy = await alice.post(`/api/databases/${tasks.id}/views`, { name: "Copie", type: "table", owner, duplicateOf: hidden.id });
+    expect(copy.statusCode, copy.body).toBe(200);
+    expect(copy.json().view.config.filters).toEqual(filters);
+    const q = await alice.post(`/api/databases/${tasks.id}/query`, { viewId: hidden.id });
+    expect(q.statusCode).toBe(200);
+    expect(q.json().rows).toHaveLength(1);
+    const csv = await alice.get(`/api/databases/${tasks.id}/export?viewId=${hidden.id}`);
+    expect(csv.statusCode).toBe(200);
+    expect(csv.body).toContain("Carrelage");
+    expect(csv.body).not.toContain("Devis");
+  });
+
   it("keeps a removed block's views for a while, then purges them; deleting the page deletes them", async () => {
     const tasks = await tasksDb();
     const kitchen = await boris.createPage(ws, "Cuisine");

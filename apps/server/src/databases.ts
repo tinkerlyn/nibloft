@@ -48,7 +48,7 @@ import {
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
-import { getChain, getPageRole, isTrashed } from "./permissions.js";
+import { getChain, getPageRole, isTrashed, requirePageRole } from "./permissions.js";
 import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
 
@@ -108,13 +108,17 @@ export function listViews(db: DbLike, databaseId: string, owner?: ViewOwner | nu
     .sort((a, b) => a.position - b.position);
 }
 
-/** Any view of a database, its own or a linked view's (the API and exports name views by id). */
-export function findView(db: DbLike, databaseId: string, viewId: string): DatabaseViewInfo | undefined {
+/**
+ * Any view of a database, its own or a linked view's (the API and exports name views by id). A linked view belongs to
+ * the page showing it: someone who cannot read that page gets a 404, as if it did not exist.
+ */
+export function findView(db: DbLike, userId: string, databaseId: string, viewId: string): DatabaseViewInfo | undefined {
   const v = db
     .select()
     .from(databaseViews)
     .where(and(eq(databaseViews.id, viewId), eq(databaseViews.databaseId, databaseId)))
     .get();
+  if (v?.ownerPageId) requirePageRole(db, userId, v.ownerPageId, "viewer");
   return v && toViewInfo(v);
 }
 

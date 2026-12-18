@@ -403,8 +403,12 @@ it("requires access to the page that owns an exported linked view", async () => 
     .values({ ...first, id: viewId, ownerPageId: source, ownerBlockId: randomUUID() })
     .run();
   const route = `/api/databases/${id}/export?viewId=${viewId}`;
-  ok(await browser.get(route));
+  expect((await browser.get(route)).statusCode).toBe(404);
   error(await get(route, token), 404, "not_found");
+  // Once the page is shared, both export it.
+  await share(source, userId, "viewer");
+  ok(await browser.get(route));
+  ok(await get(route, token));
 });
 
 it("requires the import destination edit grant when undoing on a device", async () => {
