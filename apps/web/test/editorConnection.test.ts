@@ -7,12 +7,12 @@ class FakeProvider {
   close = vi.fn();
   configuration = { websocketProvider: { status: "connecting", webSocket: { close: this.close } as { close(): void } | null } };
   private listeners = new Map<string, Set<(arg?: unknown) => void>>();
-  on(event: string, fn: (arg?: unknown) => void) {
+  on(event: string, fn: (...args: never[]) => void) {
     if (!this.listeners.has(event)) this.listeners.set(event, new Set());
-    this.listeners.get(event)!.add(fn);
+    this.listeners.get(event)!.add(fn as (arg?: unknown) => void);
   }
-  off(event: string, fn: (arg?: unknown) => void) {
-    this.listeners.get(event)?.delete(fn);
+  off(event: string, fn: (...args: never[]) => void) {
+    this.listeners.get(event)?.delete(fn as (arg?: unknown) => void);
   }
   private emit(event: string, arg?: unknown) {
     for (const fn of this.listeners.get(event) ?? []) fn(arg);
@@ -42,14 +42,14 @@ class FakeProvider {
 
 let provider: FakeProvider;
 let state: CollabState | undefined;
-let denied: ReturnType<typeof vi.fn>;
+let denied: ReturnType<typeof vi.fn<() => void>>;
 let stop: () => void;
 
 beforeEach(() => {
   vi.useFakeTimers();
   provider = new FakeProvider();
   state = undefined;
-  denied = vi.fn();
+  denied = vi.fn<() => void>();
   stop = watchCollab(provider, (s) => (state = s), denied);
   provider.socket("connected");
   provider.synced();

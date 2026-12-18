@@ -367,11 +367,12 @@ function CollabEditor({
           <span className="text-red-600" role="status" data-editor-state="denied">
             {t("editor.notSaved")}
           </span>
-        ) : !connected ? (
+        ) : !connected && !(online && synced) ? (
           <span className="text-amber-600" title={hasLocal || synced ? t("editor.offlineHelp") : undefined} data-editor-state="offline">
             {hasLocal || synced ? t("editor.offline") : t("editor.offlineNotSaved")}
           </span>
-        ) : synced && !live ? (
+        ) : synced && (!live || !connected) ? (
+          // Online, coming back (the server reset the connection, or the page was closed on it).
           <span className="text-amber-600" title={t("editor.offlineHelp")} data-editor-state="reconnecting">
             {t("editor.reconnecting")}
           </span>
