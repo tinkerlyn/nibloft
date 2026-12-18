@@ -16,8 +16,8 @@ beforeEach(async () => {
   aliceId = await alice.id();
 });
 
-async function createDb(title: string, parentId: string | null = null): Promise<DatabaseData> {
-  const res = await boris.post("/api/databases", { workspaceId: await boris.personalWorkspace(), parentId, title });
+async function createDb(title: string, parentId: string | null = null, workspaceId?: string): Promise<DatabaseData> {
+  const res = await boris.post("/api/databases", { workspaceId: workspaceId ?? (await boris.personalWorkspace()), parentId, title });
   expect(res.statusCode, res.body).toBe(200);
   return res.json().database;
 }
@@ -41,11 +41,11 @@ const read = async (c: Client, id: string): Promise<DatabaseData> => {
 /**
  * Projects relate to Tasks, Tasks relate to Secrets. Each task counts its secrets with a formula; projects look that
  * formula up, add it up, and count the secrets through the tasks themselves. The project relates to two tasks, with
- * two and one live secrets (and one secret in the trash).
+ * two and one secrets.
  */
-async function chain(parentId: string | null = null) {
-  const projects = await createDb("Projects", parentId);
-  const tasks = await createDb("Tasks", parentId);
+async function chain(parentId: string | null = null, workspaceId?: string) {
+  const projects = await createDb("Projects", parentId, workspaceId);
+  const tasks = await createDb("Tasks", parentId, workspaceId);
   const secrets = await createDb("Secrets");
   const taskSecrets = await addProp(tasks.id, "Secrets", "relation", { databaseId: secrets.id });
   const count = await addProp(tasks.id, "Secret count", "formula", { expression: 'length(prop("Secrets"))' });
@@ -62,12 +62,10 @@ async function chain(parentId: string | null = null) {
   const s1 = await addRow(secrets, "S1");
   const s2 = await addRow(secrets, "S2");
   const s3 = await addRow(secrets, "S3");
-  const trashed = await addRow(secrets, "S4");
-  const t1 = await addRow(tasks, "T1", { [taskSecrets.id]: [s1, s2, trashed] });
+  const t1 = await addRow(tasks, "T1", { [taskSecrets.id]: [s1, s2] });
   const t2 = await addRow(tasks, "T2", { [taskSecrets.id]: [s3] });
-  expect((await boris.delete(`/api/pages/${trashed}`)).statusCode).toBe(200);
   const project = await addRow(projects, "P1", { [projectTasks.id]: [t1, t2] });
-  return { projects, tasks, secrets, count, lookup, total, viaFormula, viaRelation, project, t1, t2, secretRows: [s1, s2, s3, trashed] };
+  return { projects, tasks, secrets, taskSecrets, count, lookup, total, viaFormula, viaRelation, project, t1, t2, secretRows: [s1, s2, s3] };
 }
 type Chain = Awaited<ReturnType<typeof chain>>;
 
@@ -92,7 +90,7 @@ describe("formulas over relations follow the reader's access", () => {
     await share(s.projects.id, "viewer");
     await share(s.tasks.id, "viewer");
 
-    // The owner, who reads everything, sees every live secret (the one in the trash is not counted).
+    // The owner, who reads everything, sees every secret.
     expect((await read(boris, s.projects.id)).rows[0]!.values).toMatchObject(allowed(s));
     expect((await read(boris, s.tasks.id)).rows.map((r) => r.values[s.count.id])).toEqual([number(2), number(1)]);
 
@@ -179,5 +177,91 @@ describe("formulas over relations follow the reader's access", () => {
     for (const id of s.secretRows) expect(JSON.stringify(projection.frames)).not.toContain(id);
     // A change of access to the secrets makes the device read the database again.
     expect(projection.permissions.get(s.secrets.id)).toBe(false);
+  });
+
+  it("losing access gives a fresh answer, not the one computed before", async () => {
+    const s = await chain();
+    for (const id of [s.projects.id, s.tasks.id, s.secrets.id]) await share(id, "viewer");
+    const before = await alice.get(`/api/databases/${s.projects.id}`);
+    expect(before.json().database.rows[0].values).toMatchObject(allowed(s));
+    expect((await boris.delete(`/api/pages/${s.secrets.id}/shares/${aliceId}`)).statusCode).toBe(200);
+    const after = await alice.request("GET", `/api/databases/${s.projects.id}`, undefined, { "if-none-match": before.headers.etag as string });
+    expect(after.statusCode).toBe(200);
+    expect(after.json().database.rows[0].values).toMatchObject(restricted(s));
+  });
+
+  it("an API token limited to some spaces counts only rows in those spaces", async () => {
+    const team = (await boris.post("/api/workspaces", { name: "Team" })).json().workspace.id as string;
+    const s = await chain(null, team);
+    const made = await boris.post("/api/tokens", { name: "Script", workspaceIds: [team], readOnly: true, expiresInDays: null });
+    expect(made.statusCode, made.body).toBe(200);
+    const authorization = `Bearer ${made.json().token}`;
+    const get = (url: string) => app.inject({ method: "GET", url, headers: { authorization } });
+    expect((await get(`/api/databases/${s.secrets.id}`)).statusCode).toBe(404);
+    const res = await get(`/api/databases/${s.projects.id}`);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().database.rows[0].values).toMatchObject(restricted(s));
+    const query = await app.inject({ method: "POST", url: `/api/databases/${s.projects.id}/query`, headers: { authorization }, payload: {} });
+    expect(query.json().rows[0].values).toMatchObject(restricted(s));
+  });
+
+  it("a reader of a single row sees the restricted result, and no row they cannot read", async () => {
+    const s = await chain();
+    await share(s.tasks.id, "viewer");
+    await boris.put(`/api/pages/${s.project}/shares`, { userId: aliceId, role: "viewer" });
+    const res = await alice.get(`/api/databases/${s.projects.id}/rows/${s.project}`);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().row.values).toMatchObject(restricted(s));
+    for (const id of [s.secrets.id, ...s.secretRows]) expect(res.body).not.toContain(id);
+  });
+
+  it("a button formula counts only the rows the person pressing it can read", async () => {
+    const s = await chain();
+    await share(s.projects.id, "editor");
+    await share(s.tasks.id, "viewer");
+    const note = await addProp(s.projects.id, "Note", "text");
+    const button = await addProp(s.projects.id, "Count", "button", {
+      button: { label: "Count", steps: [{ type: "update_row", values: { [note.id]: '{{= prop("Via relation")}} / {{= prop("Total")}}' } }] },
+    });
+    const press = async (c: Client) => {
+      const res = await c.post("/api/buttons/run", {
+        now: "2026-03-01T10:00",
+        source: { kind: "column", databaseId: s.projects.id, propertyId: button.id, rowId: s.project },
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      return (await read(boris, s.projects.id)).rows[0]!.values[note.id];
+    };
+    expect(await press(boris)).toBe("3 / 3");
+    expect(await press(alice)).toBe("0 / 0");
+  });
+
+  it("holds one level further down: a lookup of a formula over a database the reader cannot read", async () => {
+    const s = await chain();
+    const deeper = await createDb("Deeper");
+    const secretDeeper = await addProp(s.secrets.id, "Deeper", "relation", { databaseId: deeper.id });
+    const deeperCount = await addProp(s.secrets.id, "Deeper count", "formula", { expression: 'length(prop("Deeper"))' });
+    const lookup = await addProp(s.tasks.id, "Deeper counts", "rollup", {
+      relationPropertyId: s.taskSecrets.id,
+      targetPropertyId: deeperCount.id,
+      rollupFunction: "sum",
+    });
+    const d1 = await addRow(deeper, "D1");
+    const secrets = await read(boris, s.secrets.id);
+    await boris.patch(`/api/databases/${s.secrets.id}/rows/${secrets.rows[0]!.id}`, { values: { [secretDeeper.id]: [d1] } });
+    for (const id of [s.tasks.id, s.secrets.id]) await share(id, "viewer");
+    const sum = async (c: Client) => (await read(c, s.tasks.id)).rows.map((r) => r.values[lookup.id]);
+    expect(await sum(boris)).toEqual([number(1), number(0)]);
+    expect(await sum(alice)).toEqual([number(0), number(0)]);
+  });
+
+  it("related rows in the trash are counted nowhere, lookups included", async () => {
+    const s = await chain();
+    const tasks = await read(boris, s.tasks.id);
+    const t1 = tasks.rows.find((r) => r.id === s.t1)!;
+    const trashed = await addRow(await read(boris, s.secrets.id), "S4");
+    await boris.patch(`/api/databases/${s.tasks.id}/rows/${s.t1}`, { values: { [s.taskSecrets.id]: [...(t1.values[s.taskSecrets.id] as string[]), trashed] } });
+    expect((await boris.delete(`/api/pages/${trashed}`)).statusCode).toBe(200);
+    expect((await read(boris, s.tasks.id)).rows.map((r) => r.values[s.count.id])).toEqual([number(2), number(1)]);
+    expect((await read(boris, s.projects.id)).rows[0]!.values).toMatchObject(allowed(s));
   });
 });

@@ -153,9 +153,14 @@ describe("linked views", () => {
     ];
     expect(refused.map((r) => r.statusCode)).toEqual([404, 404, 404, 404, 404, 404, 404]);
     // The same answer as a view that does not exist.
-    expect(refused[0]!.json()).toEqual(
-      (await alice.post(`/api/databases/${tasks.id}/views`, { name: "Copie", type: "table", duplicateOf: "no-such-view" })).json(),
-    );
+    const missing = [
+      await alice.post(`/api/databases/${tasks.id}/views`, { name: "Copie", type: "table", duplicateOf: "no-such-view" }),
+      await alice.post(`/api/databases/${tasks.id}/views`, { name: "Copie", type: "table", owner, duplicateOf: "no-such-view" }),
+      await alice.post(`/api/databases/${tasks.id}/query`, { viewId: "no-such-view" }),
+      await alice.get(`/api/databases/${tasks.id}/export?viewId=no-such-view`),
+      await alice.get(`/api/databases/${tasks.id}/export?viewId=no-such-view&format=json`),
+    ];
+    expect(missing.map((r) => [r.statusCode, r.body])).toEqual(refused.slice(0, 5).map((r) => [r.statusCode, r.body]));
     const views = (await original(boris, tasks.id)).views;
     expect(views.map((v) => v.id)).toEqual([tasks.firstView.id]);
     expect((await linked(boris, tasks.id, mine, "lv2")).views.map((v) => v.id)).toEqual([own.id]);

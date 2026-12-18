@@ -383,9 +383,12 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const { page, role } = requireDatabase(db, user.id, req.params.id, "viewer");
     if (mobile) checkDatabaseExport(db, page.id);
     const data = loadDatabase(db, page, role, canReadAs(db, user.id));
-    // A linked view's view is exported as well.
-    const extra = req.query.viewId && !data.views.some((v) => v.id === req.query.viewId) ? findView(db, user.id, page.id, req.query.viewId) : undefined;
-    if (extra) data.views.push(extra);
+    // A linked view's view is exported as well. A view that isn't there, or that one can't read, is not found.
+    if (req.query.viewId && !data.views.some((v) => v.id === req.query.viewId)) {
+      const extra = findView(db, user.id, page.id, req.query.viewId);
+      if (!extra) throw notFound();
+      data.views.push(extra);
+    }
     const name = safeName(page.title);
     if (req.query.format === "json") {
       const body = JSON.stringify(databaseJson(data, req.query.viewId), null, 2);
