@@ -24,6 +24,7 @@ import { eraseFromIntent } from "./erase-intent";
 import { confirmsEffect, hasExactRecovery, reapplyGesture, recoveryDifference } from "./recovery";
 import { CoordinationLost, type Guard, type SurfaceStorage } from "./storage";
 import { SurfaceHttpError, type SurfaceTransport } from "./transport";
+import { randomId } from "../../lib/browser";
 
 type Failure = CommitFailure["result"];
 const rejected = (error: string): Failure => ({ outcome: "rejected", error });
@@ -966,7 +967,7 @@ export class SyncedSurfaceStore implements SurfaceStore {
   private async send(batch: Gesture[], auth: PassAuth, guard: Guard): Promise<boolean> {
     const operations = batch.map(({ operation }) => operation);
     const first = batch[0];
-    const batchId = first.batch ?? crypto.randomUUID();
+    const batchId = first.batch ?? randomId();
     await this.verifyPass(auth, guard);
     await guard();
     this.checkActive();

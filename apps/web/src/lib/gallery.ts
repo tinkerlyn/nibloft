@@ -12,6 +12,7 @@ import {
   type WorkspaceSummary,
 } from "@nibloft/shared";
 import { api, ApiError, apiWithSource, creationError } from "./api";
+import { randomId } from "./browser";
 import { sessionChanging, sessionStamp, stableSession } from "./session-change";
 import { pageTitle } from "./tree";
 
@@ -101,7 +102,7 @@ export function startGallery(account: string, body: UseGalleryTemplateInput): Ga
     if (previous.body.id === body.id) return previous;
     throw new ApiError(409, "idempotency_key_reused", t("gallery.conflict"));
   }
-  const attempt = { key: crypto.randomUUID(), started: Date.now(), body };
+  const attempt = { key: randomId(), started: Date.now(), body };
   const name = slot(account, body);
   pending.set(name, attempt);
   try {

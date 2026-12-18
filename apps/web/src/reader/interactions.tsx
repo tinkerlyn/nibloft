@@ -11,7 +11,7 @@ import {
 } from "@nibloft/shared";
 
 type TextAnnotationKind = (typeof TEXT_ANNOTATION_KINDS)[number];
-import { randomId } from "../lib/browser";
+import { copyText, randomId } from "../lib/browser";
 import { whenHidden } from "../lib/hidden";
 import { toast } from "../components/Toasts";
 import { canChange, type AnnotationStore, type Author } from "./annotations";
@@ -311,7 +311,7 @@ export function useInteractions(o: {
               setActive({ id: a.id, focusComment: true });
             }}
             onCopy={() => {
-              void navigator.clipboard?.writeText(selection.text.quote).then(() => toast({ text: t("common.copied") }));
+              void copyText(selection.text.quote).then((ok) => ok && toast({ text: t("common.copied") }));
               clearSelection();
             }}
             onQuote={() => {

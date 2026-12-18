@@ -1,3 +1,5 @@
+import { randomId } from "../../lib/browser";
+
 const STORE = "surface";
 const DB = "nibloft-surface-sync";
 
@@ -69,7 +71,7 @@ export function pendingPageKey(pageKey: string) {
 export function signalOutbox() {
   window.dispatchEvent(new Event(OUTBOX_EVENT));
   try {
-    localStorage.setItem(OUTBOX_EVENT, crypto.randomUUID());
+    localStorage.setItem(OUTBOX_EVENT, randomId());
   } catch {
     // The local tab still sees the change.
   }
