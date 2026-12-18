@@ -23,7 +23,15 @@ export interface FakeOidc {
   close: () => Promise<void>;
 }
 
-export async function startFakeOidc(): Promise<FakeOidc> {
+type Who = Parameters<FakeOidc["authorize"]>[1];
+
+/**
+ * `signIn`: a browser that opens the provider's `/authorize` page is signed in as this person at once and sent back
+ * to Nibloft, as a real provider does for someone already signed in there (for end-to-end runs in a real browser,
+ * `oidc-fake-runner.ts`). Without it, `/authorize` answers 404 and tests play the page with `authorize()`.
+ * `port`: a fixed port instead of one the system picks.
+ */
+export async function startFakeOidc(options: { signIn?: Who; port?: number } = {}): Promise<FakeOidc> {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const jwk = {
     ...(await exportJWK(publicKey)),
@@ -59,6 +67,15 @@ export async function startFakeOidc(): Promise<FakeOidc> {
       });
     }
     if (url.pathname.endsWith("/keys")) return json(200, { keys: [jwk] });
+    if (url.pathname.endsWith("/authorize") && req.method === "GET" && options.signIn) {
+      try {
+        const query = issue(url.href, options.signIn);
+        res.writeHead(302, { location: `${url.searchParams.get("redirect_uri")}?${query}`, "cache-control": "no-store" });
+        return res.end();
+      } catch {
+        return json(400, { error: "invalid_request" });
+      }
+    }
     if (url.pathname.endsWith("/token") && req.method === "POST") {
       let raw = "";
       req.on("data", (c) => (raw += c));
@@ -101,29 +118,31 @@ export async function startFakeOidc(): Promise<FakeOidc> {
     }
     json(404, { error: "not_found" });
   });
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  await new Promise<void>((r) => server.listen(options.port ?? 0, "127.0.0.1", r));
   issuer = `http://127.0.0.1:${(server.address() as AddressInfo).port}/tenant-1/v2.0`;
+
+  function issue(authorizeUrl: string, who: Who) {
+    const q = new URL(authorizeUrl).searchParams;
+    if (
+      q.get("client_id") !== clientId ||
+      q.get("code_challenge_method") !== "S256"
+    )
+      throw new Error("bad authorize request");
+    const code = randomBytes(12).toString("hex");
+    codes.set(code, {
+      claims: who,
+      nonce: q.get("nonce")!,
+      challenge: q.get("code_challenge")!,
+      redirectUri: q.get("redirect_uri")!,
+    });
+    return `code=${code}&state=${q.get("state")}`;
+  }
 
   return {
     issuer,
     clientId,
     clientSecret,
-    authorize(authorizeUrl, who) {
-      const q = new URL(authorizeUrl).searchParams;
-      if (
-        q.get("client_id") !== clientId ||
-        q.get("code_challenge_method") !== "S256"
-      )
-        throw new Error("bad authorize request");
-      const code = randomBytes(12).toString("hex");
-      codes.set(code, {
-        claims: who,
-        nonce: q.get("nonce")!,
-        challenge: q.get("code_challenge")!,
-        redirectUri: q.get("redirect_uri")!,
-      });
-      return `code=${code}&state=${q.get("state")}`;
-    },
+    authorize: issue,
     close: () => new Promise((r) => server.close(() => r())),
   };
 }

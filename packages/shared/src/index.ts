@@ -60,6 +60,7 @@ export * from "./settings.js";
 export * from "./audit.js";
 export * from "./updates.js";
 export * from "./desktop.js";
+export * from "./desktop-sign-in.js";
 export * from "./onboarding.js";
 export * from "./i18n/index.js";
 import "./i18n/zod.js";

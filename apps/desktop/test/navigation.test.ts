@@ -7,8 +7,11 @@ import {
   decideRedirect,
   EXTERNAL_INTERVAL_MS,
   externalGate,
+  isLoopbackUrl,
   loadFailureCode,
   MAX_CHILD_WINDOWS,
+  RECOVERY_INTERVAL_MS,
+  recoveryGate,
 } from "../src/security/navigation.js";
 
 const server = "https://notes.example.org";
@@ -113,6 +116,85 @@ describe("server redirects", () => {
   });
 });
 
+describe("this computer (loopback)", () => {
+  const loopback = [
+    "http://localhost:53682/callback",
+    "http://LOCALHOST:53682/callback",
+    "http://localhost.:53682/callback",
+    "http://localhost..:53682/callback",
+    "http://app.localhost/",
+    "https://app.localhost./",
+    "http://127.0.0.1:53682/callback?code=x&state=y",
+    "http://127.0.0.2/",
+    "http://127.255.255.254/",
+    "http://127.1:53682/callback",
+    "http://0x7f.1:53682/callback",
+    "http://2130706433:53682/callback",
+    "http://017700000001:53682/callback",
+    "http://127.0.0.1.:53682/callback",
+    "http://127.0.0.1..:53682/callback",
+    "http://0.0.0.0:53682/",
+    "http://0:53682/",
+    "http://[::1]:53682/callback",
+    "http://[0:0:0:0:0:0:0:1]:53682/callback",
+    "http://[::]:53682/",
+    "http://[::ffff:127.0.0.1]:53682/callback",
+    "http://[::ffff:0.0.0.0]:53682/",
+    "http://[::127.0.0.1]:53682/callback",
+    "http://user:pw@127.0.0.1:53682/callback",
+  ];
+  const elsewhere = [
+    "https://localhost.example.org/",
+    "https://127.0.0.1.example.org/",
+    "https://notlocalhost/",
+    "http://10.0.0.5:9000/bucket/file",
+    "http://192.168.1.20/idp/authorize",
+    "http://172.16.0.9/",
+    "http://[fd00::1]/",
+    "http://[::ffff:192.168.1.1]/",
+    "https://login.microsoftonline.com/",
+    "file:///etc/passwd",
+    "nibloft-desktop://launcher/index.html",
+    "not a url",
+  ];
+
+  it.each(loopback)("knows %s is this computer", (url) => expect(isLoopbackUrl(url)).toBe(true));
+  it.each(elsewhere)("knows %s isn't", (url) => expect(isLoopbackUrl(url)).toBe(false));
+
+  it("keeps redirects and sign-in hops away from it while the server is elsewhere", () => {
+    for (const to of loopback) {
+      expect(decideRedirect({ to, server }), to).toEqual({ action: "deny" });
+      expect(decideNavigation({ from: idp, to, server }), to).toEqual({ action: "deny" });
+    }
+  });
+
+  it("still opens a link to it from the server's pages in the browser", () => {
+    const to = "http://localhost:8080/";
+    expect(decideNavigation({ from: `${server}/page/1`, to, server })).toEqual({ action: "external", url: to });
+  });
+
+  it("leaves private networks alone: identity providers and buckets live there", () => {
+    for (const to of ["http://10.0.0.5:9000/bucket/file", "http://192.168.1.20/idp/authorize", "http://[fd00::1]/"]) {
+      expect(decideRedirect({ to, server }), to).toEqual({ action: "allow" });
+      expect(decideNavigation({ from: idp, to, server }), to).toEqual({ action: "allow" });
+    }
+  });
+
+  it("changes nothing for a server on this computer", () => {
+    for (const local of ["http://127.0.0.1:3000", "http://localhost:3000", "http://[::1]:3000", "http://notes.localhost"]) {
+      expect(decideRedirect({ to: "http://localhost:5556/authorize", server: local }), local).toEqual({ action: "allow" });
+      expect(decideNavigation({ from: "http://localhost:5556/login", to: "http://127.0.0.1:9999/x", server: local }), local).toEqual({ action: "allow" });
+    }
+  });
+
+  it("goes back to the server's start page after refusing, and to the picker if that happened moments ago", () => {
+    const next = recoveryGate();
+    expect(next(1000)).toBe("server");
+    expect(next(1000 + RECOVERY_INTERVAL_MS - 1)).toBe("picker");
+    expect(next(1000 + RECOVERY_INTERVAL_MS)).toBe("server");
+  });
+});
+
 describe("new windows", () => {
   const opener = `${server}/page/1`;
 
@@ -153,6 +235,28 @@ describe("new windows", () => {
     }
     expect(decideNewWindow({ opener: LAUNCHER_URL, url: "https://example.org", server: null })).toEqual({ action: "deny" });
     expect(decideNewWindow({ opener: "about:blank", url: "https://example.org", server })).toEqual({ action: "deny" });
+  });
+});
+
+describe("trying single sign-on from the settings", () => {
+  const opener = `${server}/admin`;
+  it.each([
+    `${server}/api/auth/sso/start?next=/admin`,
+    `${server}/api/auth/sso/start`,
+    `${server}/api/auth/sso/start/`,
+    `${server}/api/auth/%73so/start?next=/admin`,
+  ])("goes to the browser: %s", (url) => {
+    expect(decideNewWindow({ opener, url, server })).toEqual({ action: "external", url });
+  });
+
+  it("leaves other pages of the server in app windows", () => {
+    expect(decideNewWindow({ opener, url: `${server}/api/auth/sso/callback`, server })).toEqual({ action: "child" });
+    expect(decideNewWindow({ opener, url: `${server}/api/auth/sso/started`, server })).toEqual({ action: "child" });
+    expect(decideNewWindow({ opener, url: `${server}/admin?x=/api/auth/sso/start`, server })).toEqual({ action: "child" });
+  });
+
+  it("is still refused to embeds", () => {
+    expect(decideNewWindow({ opener, frame: "https://embed.example/", url: `${server}/api/auth/sso/start`, server })).toEqual({ action: "deny" });
   });
 });
 

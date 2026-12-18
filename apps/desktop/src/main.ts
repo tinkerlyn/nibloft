@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { app, BrowserWindow, clipboard, session, shell as electronShell } from "electron";
+import { randomBytes } from "node:crypto";
 
 import { resolveIdentity } from "./app/identity.js";
 import { createLogger } from "./app/log.js";
@@ -20,6 +21,9 @@ import { handleLauncherScheme, registerLauncherScheme } from "./launcher/protoco
 import { installApplicationMenu, setServerItemsEnabled } from "./menu/index.js";
 import { isExternalUrl, originOf, pageKind, windowTitle } from "./origins.js";
 import { decidePermission } from "./security/permissions.js";
+import { BrowserSignIn, SESSION_COOKIE } from "./signin/browserSignIn.js";
+import { deviceName, focusGate, signInStarter, signInTestHooks, UserInput } from "./signin/ipc.js";
+import { signInPage } from "./signin/page.js";
 import { importTauriProfiles, PROFILES_FILE, tauriProfilesFile } from "./servers/profiles.js";
 import { checkForUpdatesFromMenu, configureUpdates, pageChanged } from "./updates/index.js";
 import { RELEASES_REPO } from "./updates/policy.js";
@@ -58,6 +62,79 @@ function run(): void {
     if (isExternalUrl(url)) electronShell.openExternal(url).catch(() => {});
   };
 
+  // Clicks and key presses in the main window: a sign-in started without one waits longer, and the window takes the
+  // focus from another app only once per input in it (`signin/ipc.ts`).
+  const userInput = new UserInput();
+  const mayStealFocus = focusGate(userInput);
+
+  /**
+   * Shows the window and brings it to the front, also when the system is reluctant to (Windows, some Linux desktops),
+   * or, when it brought itself to the front already since the last input in it, only asks for attention (Dock,
+   * taskbar), leaving a minimised window minimised.
+   */
+  const bringToFront = (win: BrowserWindow) => {
+    if (!mayStealFocus(Date.now())) {
+      // Restoring a minimised window activates the app on macOS: it stays in the Dock, which asks for attention.
+      if (!win.isMinimized() && !win.isVisible()) win.showInactive();
+      if (process.platform === "darwin") app.dock?.bounce("informational");
+      else {
+        win.flashFrame(true);
+        win.once("focus", () => win.flashFrame(false));
+      }
+      return;
+    }
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    if (process.platform === "darwin") {
+      app.focus({ steal: true });
+      return;
+    }
+    setTimeout(() => {
+      if (win.isDestroyed() || win.isFocused()) return;
+      win.flashFrame(true);
+      win.once("focus", () => win.flashFrame(false));
+    }, 200);
+  };
+
+  // Signing in through the system browser (`signin/`). The window's session receives the cookie the server sets.
+  const signInHooks = signInTestHooks(app.isPackaged, process.env);
+  const browserSignIn = new BrowserSignIn({
+    openExternal: async (url) => {
+      if (signInHooks.urlFile) return fs.promises.writeFile(signInHooks.urlFile, url + "\n", { mode: 0o600 });
+      if (!/^https?:\/\//.test(url)) throw new Error("Not a web address");
+      await electronShell.openExternal(url);
+    },
+    fetch: (url, init) => session.defaultSession.fetch(url, init),
+    flushCookies: () => session.defaultSession.cookies.flushStore(),
+    discardSession: async (origin) => {
+      await session.defaultSession.cookies.remove(origin, SESSION_COOKIE);
+      await session.defaultSession.cookies.flushStore();
+    },
+    currentOrigin: () => serverOrigin(),
+    signedIn: (url) => {
+      const win = ensureWindow();
+      win.loadURL(url).catch(() => {});
+      bringToFront(win);
+    },
+    page: (kind) => {
+      const lang = pickLanguage(app.getLocale());
+      return signInPage(kind, MAIN_STRINGS[lang], identity.name, lang);
+    },
+    randomBytes,
+    device: { name: deviceName(), platform, appVersion: app.getVersion() },
+    timeoutMs: signInHooks.timeoutMs,
+    log: (message) => console.warn(message),
+  });
+  const startSignIn = signInStarter({
+    origin: serverOrigin,
+    focused: () => mainWindow?.isFocused() ?? false,
+    now: () => Date.now(),
+    start: (origin, next) => browserSignIn.start(origin, next),
+    lastInputAt: () => userInput.lastAt,
+  });
+  app.on("before-quit", () => browserSignIn.cancel());
+
   // A second launch brings the main window to the front instead of starting another app. If it was closed while a
   // window a page opened (an attachment) kept the app running, it starts again as at launch, rather than empty.
   app.on("second-instance", () => {
@@ -87,8 +164,10 @@ function run(): void {
       },
       onLoadFailed: (code) => shell.loadFailed(code),
     });
+    win.webContents.on("input-event", (_event, input) => userInput.note(input.type, Date.now()));
     win.on("closed", () => {
       if (mainWindow !== win) return;
+      browserSignIn.cancel();
       mainWindow = null;
       pageChanged(null);
     });
@@ -127,6 +206,7 @@ function run(): void {
       fetch: (url, init) => probeSession.fetch(url, init),
       window: ensureWindow,
       clearStorage: (origin) => session.defaultSession.clearStorageData({ origin }),
+      onLeaveServer: () => browserSignIn.cancel(),
     });
 
     const windowSession = session.defaultSession;
@@ -186,7 +266,13 @@ function run(): void {
       },
     });
 
-    registerIpc({ shell, mainContents: () => mainWindow?.webContents ?? null, platform, appVersion: version });
+    registerIpc({
+      shell,
+      mainContents: () => mainWindow?.webContents ?? null,
+      platform,
+      appVersion: version,
+      signIn: { start: startSignIn, cancel: () => browserSignIn.cancel() },
+    });
 
     shell.start();
 

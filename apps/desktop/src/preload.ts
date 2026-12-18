@@ -34,6 +34,16 @@ if (info) {
     downloadUpdate: () => ipcRenderer.invoke(IPC.updateDownload),
     installUpdate: () => ipcRenderer.invoke(IPC.updateInstall),
   };
+  if (info.kind === "server") {
+    // Only while the page handles a click or a key press of the person (transient user activation, which a page can't
+    // fake and which this isolated world reads from the frame itself): a page can't open the browser on its own, e.g.
+    // right after a sign-in brought the window to the front.
+    desktop.signInWithBrowser = (opts) =>
+      navigator.userActivation?.isActive
+        ? ipcRenderer.invoke(IPC.signInBrowser, { next: typeof opts?.next === "string" ? opts.next : undefined })
+        : Promise.resolve({ ok: false, code: "busy" });
+    desktop.cancelBrowserSignIn = () => ipcRenderer.send(IPC.signInCancel);
+  }
   contextBridge.exposeInMainWorld("nibloftDesktop", desktop);
 
   if (info.kind === "launcher") {

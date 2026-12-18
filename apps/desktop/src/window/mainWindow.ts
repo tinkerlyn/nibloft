@@ -5,7 +5,7 @@
 import { BrowserWindow, nativeTheme, screen } from "electron";
 
 import { LAUNCHER_URL, pageKind, type PageKind } from "../origins.js";
-import { LOAD_ABORTED, loadFailureCode } from "../security/navigation.js";
+import { LOAD_ABORTED, loadFailureCode, recoveryGate } from "../security/navigation.js";
 import { applyWebPolicies, type WebPolicyDeps } from "./policies.js";
 import { planRecovery } from "./recovery.js";
 import { DEFAULT_SIZE, loadWindowState, MIN_SIZE, restorableState, trackWindowState } from "./state.js";
@@ -60,7 +60,18 @@ export function createMainWindow(deps: MainWindowDeps): BrowserWindow {
   win.once("ready-to-show", reveal);
   setTimeout(reveal, SHOW_AT_THE_LATEST_MS);
 
-  applyWebPolicies(win, deps);
+  const recovery = recoveryGate();
+  applyWebPolicies(win, {
+    ...deps,
+    // Not from within Electron's navigation event: a moment later.
+    onLoopbackRefused: (url) =>
+      setTimeout(() => {
+        if (win.isDestroyed()) return;
+        const server = deps.serverOrigin();
+        if (server && recovery(Date.now()) === "server") win.loadURL(`${server}/`).catch(() => {});
+        else deps.onLoadFailed("unreachable", url);
+      }, 0),
+  });
   const contents = win.webContents;
 
   // The page's <title> would replace the app's: the window says which server it shows instead.

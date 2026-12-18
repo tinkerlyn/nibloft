@@ -10,6 +10,7 @@ web app in its own window. It is built with [Electron](https://www.electronjs.or
 - [Known limits](#known-limits)
 - [Where its data lives](#where-its-data-lives)
 - [How it works](#how-it-works)
+- [Signing in](#signing-in)
 - [Running it from the code](#running-it-from-the-code)
 - [Building the installers](#building-the-installers)
 - [Trying updates locally](#trying-updates-locally)
@@ -21,6 +22,11 @@ web app in its own window. It is built with [Electron](https://www.electronjs.or
 - **The web app in a window.** The interface, sign-in, single sign-on and offline mode are those of the web app in a
   browser: the app adds a window, menus and updates, not another interface. There is no "On this computer" mode and no
   desktop Sync any more, and the server no longer has the code behind them.
+- **Single sign-on in the browser.** With an up-to-date server, "Sign in with …" opens the
+  person's own browser: they sign in there, confirm that the desktop app may sign in, and the app comes to the front
+  signed in. "Sign in with your browser" does the same without single sign-on, for passkeys, password managers and
+  everything else a browser does better. Signing in with a password in the window works as before. See
+  [Signing in](#signing-in).
 - **A server picker.** The first window lists saved servers, each with a name. Adding one checks that the address is a
   Nibloft server by asking `/api/health`: HTTPS first, then HTTP when no scheme was typed and HTTPS failed, with a
   warning for HTTP to a computer other than this one. The last server reopens at start. *Switch Server…* in the menu
@@ -87,10 +93,12 @@ from (a private repository, a release still being uploaded) is one quiet INFO li
 
 ## Known limits
 
-- **Google sign-in.** Google refuses sign-in in embedded browsers, so single sign-on through Google will probably not
-  work in the window. Other providers, and Google in a browser, are not affected.
-- **Passkeys** depend on the system: Windows Hello on Windows, security keys elsewhere. Touch ID is not available in an
-  unsigned macOS build.
+- **Google sign-in with older servers.** Google refuses sign-in in embedded browsers. An up-to-date server sends single
+  sign-on to the system browser, where Google works. An older server keeps it in the window, where Google sign-in will
+  probably fail; other providers are not affected.
+- **Passkeys** in the window depend on the system: Windows Hello on Windows, security keys elsewhere, no Touch ID in an
+  unsigned macOS build. "Sign in with your browser" uses the browser's passkeys instead (iCloud Keychain, a password
+  manager, a phone).
 - **Unsigned builds** are warned about by the system, see [Installing it](#installing-it).
 - **Untested installers.** The Windows and Linux installers have not been run on real machines yet.
 
@@ -162,10 +170,27 @@ bridge is only types, and an older web app that does not use it still works.
 - Navigation, new windows and permissions are decided by pure functions in `src/security/` (and `src/origins.ts`), wired
   to Electron in `src/window/policies.ts`. In short: the connected server's pages may navigate within it; a link from
   the server to another site opens in the browser; a redirect from the server to another http(s) address is followed,
-  which is how single sign-on starts, and the identity provider may move between its pages and send the window back;
-  `mailto:` goes to the mail app; `file:`, `data:`, `javascript:` and other schemes are refused.
+  and the site it leads to may move between its pages and send the window back; `mailto:` goes to the mail app;
+  `file:`, `data:`, `javascript:` and other schemes are refused. Single sign-on now happens in the browser, but these
+  redirects are still needed and were left as they are: for single sign-on in the window with older servers, for plugins that connect an account (their `/api/plugins/<id>/…` routes redirect to the provider and back),
+  for attachments the server sends to its storage bucket (`FILES_S3_REDIRECT`), and for servers behind a proxy that
+  signs people in first. The main window only reaches another site through a redirect during a navigation the
+  server's pages or the app started, so no narrower rule could tell these apart from a sign-in.
+- One kind of address is refused, unless the server is itself on this computer: this computer
+  (`localhost` and its subdomains, `127.0.0.0/8`, `0.0.0.0`, `[::1]`, in any spelling the URL parser accepts, such as
+  `127.1` or `[::ffff:127.0.0.1]`). The rule looks at the address as written, so a name that only resolves to this
+  computer (an `/etc/hosts` entry, a public DNS name pointing at 127.0.0.1, DNS rebinding) is not covered. It covers
+  the window's own page loads and redirects; frames, `fetch` and images inside a page follow Chromium's ordinary
+  rules, not this one. No identity provider, plugin connection or bucket on the internet needs it, and
+  the app's own sign-in listener and other programs' local servers live there. A redirect or a hop of an identity
+  provider's page there is refused; the window then goes back to the server's start page (to the picker if that
+  happened moments ago already, for a server whose start page leads there). A link to such an address from the
+  server's pages still opens in the browser, like any other link. Private network addresses (`10.x`, `192.168.x`, …)
+  are not affected: self-hosters run identity providers and buckets there. A server on this computer (development,
+  or a self-hoster on the same machine) keeps every rule above unchanged.
 - A window opened by a page ("Open in new tab", an attachment) is allowed only for the server's own pages, asked for
-  by the server's own pages: a request from another site, such as an embed in a note, is refused, and so is any request
+  by the server's own pages (except the start of single sign-on, the administrators' "Try signing in", which goes to
+  the browser so that the settings are tried in a real browser without replacing the app's session): a request from another site, such as an embed in a note, is refused, and so is any request
   once 20 such windows are open. These windows have no bridge, and every link in them that leaves the server goes to
   the browser, even from a page that came from another site (a PDF served from a storage bucket, say).
 - A link that a page hands to the browser or the mail app goes out only while the window has focus, and at most one
@@ -184,6 +209,62 @@ bridge is only types, and an older web app that does not use it still works.
 `src/security/`, `src/window/policies.ts` and their tests (`test/navigation.test.ts`, `test/policies.test.ts`) are the
 reference, not this summary.
 
+## Signing in
+
+Identity providers such as Google refuse sign-in inside an app's embedded browser. So, with a server that has it, the
+app signs in through the system browser, as many desktop apps do (OAuth for native apps, RFC 8252: a loopback
+redirect with PKCE):
+
+1. The web app's "Sign in with …" (or "Sign in with your browser") calls `signInWithBrowser({ next })` on the bridge,
+   and shows "Continue in your browser", with "Open the browser again" and "Cancel".
+2. The app listens on `127.0.0.1`, on a port the system picks, for this one sign-in, and opens
+   `<server>/oauth/authorize?client_id=nibloft-desktop&response_type=code&redirect_uri=http://127.0.0.1:<port>/callback&code_challenge=…&code_challenge_method=S256&state=…&device_name=…&platform=…&app_version=…`
+   in the default browser. The address is built only from the server's saved address and values the app makes; the
+   page gives nothing but `next`, which stays in the app.
+3. In the browser, the person signs in as usual (password, two-factor code, passkey, single sign-on), then sees
+   "Sign in to the Nibloft desktop app on this computer?" with their account and the computer's name. The page always
+   asks, even when the browser was signed in already: another program on the computer could start a sign-in of its
+   own and send the person the link, and only their choice tells the two apart. Continue sends the browser to the
+   app's listener with a code; Cancel sends it there with a refusal.
+4. The app checks the answer (the `Host` header must be `127.0.0.1:<port>`; exactly one `state`, `iss` and `code` or
+   `error`; the state, compared in constant time; `iss` must be the server's address). A request without the right
+   state is answered 400 and ignored, so a stray request cannot end a sign-in. It then exchanges the code with its
+   verifier at `POST /api/auth/desktop/token`, from the main process, through the window's own network session: the
+   server's answer sets the session cookie, as any sign-in does, directly in the window's cookie jar. The browser tab
+   says "Signed in to Nibloft. You can close this tab." and the listener closes.
+5. The window shows `next` (a path of the server only) and comes to the front: restored if minimised, focused; on
+   Windows and Linux, where the system may refuse to give the focus, its taskbar entry flashes instead.
+
+A sign-in ends after five minutes, with Cancel, when the window switches or leaves the server, closes, or the app
+quits, and when another one starts. When a sign-in ends early, the app stops the exchange and removes any session
+cookie it set.
+
+Only the connected server's pages may start one (not the picker, not another site in the window, not a child window or
+a frame), only within a few seconds of a click or key press of the person in the page (the preload reads
+`navigator.userActivation`, which a page cannot fake), only while the window has the focus, and at most once every two
+seconds. Starts with no click or key press in the window since the previous one wait twice as long each time, up to
+five minutes, and the window takes the focus from other apps only once per click or key press in it (otherwise it
+only bounces in the Dock or flashes in the taskbar). A server's approval page could complete a sign-in without the
+person; these rules keep that from turning into a loop of browser tabs and focus grabs.
+
+**How long the session lasts.** The app's session ends when the browser session that approved it would have ended,
+and never later: at most 30 days after a password sign-in, and for single sign-on no later than the browser's own
+session (its provider's session length, counted from the sign-in at the provider). It also keeps that browser
+session's sign-in time, so approving another sign-in from the app's own session (or the iPad's from it) gives nothing
+more than approving from the original browser session. The server side is described in
+[API.md](API.md#desktop-app-sign-in).
+
+**What this does not protect against.** The approval click in the browser is the only defence against a sign-in
+someone else started: the computer's name on the approval page is whatever the program that started the sign-in sent.
+On a computer shared by several people, another local user who can read the browser's command line (on Linux, under
+`/proc`) can see the approval address while it opens, and race the app's listener with an answer of their own: they
+could sign the app in to their own account, or end the sign-in. Showing a short confirmation code both in the app and
+on the approval page would close these; it is not built.
+
+**Older servers and older apps.** Nothing needs to be switched on: a server's web app that knows the bridge call comes
+from a server that has the endpoints. With an older server, its web app never calls it, and single sign-on stays in
+the window as before. An older app has no such call, and the web app keeps the in-window sign-in for it.
+
 ## Running it from the code
 
 ```bash
@@ -196,6 +277,19 @@ pnpm --filter @nibloft/desktop test            # tests
 `desktop:dev` bundles the app and starts it as "Nibloft Dev", with a data folder of its own, so it starts with no saved
 servers and never reads an installed app's. In the picker, add `http://localhost:5173`. `pnpm --filter @nibloft/desktop typecheck`
 checks the types.
+
+### Trying the sign-in through the browser
+
+`apps/server/test/oidc-fake-runner.ts` runs a fake identity provider on this computer that signs any browser in at
+once as a test person (`--email`, `--port`): it prints the issuer, client ID and secret to enter in Administration ›
+Single sign-on of a throwaway server (with "New accounts" set to anyone). Never point a real server at it.
+
+Two environment variables help automated tests. A development run reads them; an installed app ignores them:
+
+| Variable | Effect |
+|---|---|
+| `NIBLOFT_DESKTOP_SIGNIN_URL_FILE=<path>` | Writes the sign-in address to that file instead of opening the browser, for a test to open it in a browser of its own. |
+| `NIBLOFT_DESKTOP_SIGNIN_TIMEOUT_MS=<ms>` | Waits that long instead of five minutes. |
 
 ## Building the installers
 

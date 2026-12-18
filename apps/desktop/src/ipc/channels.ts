@@ -14,6 +14,10 @@ export const IPC = {
   /** From the page: how many `onUpdateState` listeners it has now (`updates/prompt.ts`). */
   updateListeners: "desktop:update-listeners",
 
+  // `window.nibloftDesktop`, the server's pages only: the sign-in through the system browser (`signin/`).
+  signInBrowser: "desktop:sign-in-browser",
+  signInCancel: "desktop:sign-in-cancel",
+
   // `window.nibloftLauncher`: the picker only.
   launcherState: "launcher:state",
   launcherCheck: "launcher:check",

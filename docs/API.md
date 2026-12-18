@@ -384,6 +384,36 @@ session. `GET /api/mobile/v1/commands/revisions?id=<page-or-row-id>` returns
 field values and their base revisions. See the [command contract](../apps/server/src/mobile/commands/README.md)
 for command types, receipts, dependency ordering, and reset and replay behavior.
 
+## Desktop app sign-in
+
+These two endpoints are the desktop app's sign-in through the system browser ([DESKTOP.md](DESKTOP.md#signing-in)),
+not an API for scripts: they take no token, and both refuse requests from other sites (a cross-site `Origin`) and
+anything but `Content-Type: application/json` (415). Each allows 30 requests a minute and answers with
+`Cache-Control: no-store`.
+
+- `POST /api/auth/desktop/authorize`: sent by the approval page (`/oauth/authorize?client_id=nibloft-desktop&…`)
+  with the browser's own session cookie; API tokens, apps' OAuth tokens and iPad credentials are refused (401). Body:
+  `clientId: "nibloft-desktop"`, `redirectUri`, `responseType: "code"`, `codeChallengeMethod: "S256"`,
+  `codeChallenge`, `state`, `deviceName`, optional `platform` and `appVersion`, and `decision: "allow" | "deny"`.
+  `redirectUri` must be exactly `http://127.0.0.1:<port>/callback` with a port from 1024 to 65535. The answer is
+  `{ "redirectUrl" }`: the app's address with `code`, `state` and `iss` (the server's `APP_URL` origin), or with
+  `error=access_denied` for a refusal. A code is valid for two minutes, is kept in the server's memory only (a restart
+  forgets it), and the server keeps at most five per account, waiting or used (used ones are remembered for ten
+  minutes to recognise a second use, and an account's oldest used ones make room first). The server also keeps at
+  most 1000 codes in all; when that store is full, even after expired ones are dropped, the answer is
+  `503 busy`. This is temporary: the app can ask again later, as codes expire. A single sign-on session from a provider that
+  was replaced, or older than its SSO session length, gets `409 browser_sign_in_required`: sign in again in the
+  browser first.
+- `POST /api/auth/desktop/token`: sent by the desktop app itself, with `{ code, codeVerifier, redirectUri }`. On
+  success it answers `{ "ok": true }` and sets the session cookie, like any sign-in. The session ends when the
+  approving browser session would have ended, never later (and for single sign-on sooner if the provider's session
+  length was shortened since), and it keeps that session's sign-in time: approving again from it gives nothing more
+  than approving from the original browser session. Errors (400): `invalid_code` (unknown or expired code, wrong verifier
+  or a different `redirectUri`), `code_reused` (used once already: the session that first use
+  made is ended), `session_revoked` (the approving browser session signed out, or the account was disabled
+  meanwhile), `session_expired` (its single sign-on is too old now). The activity log records `auth.login` with
+  `method: "desktop_browser"`.
+
 ## Examples
 
 Add a row to a to-do database, with a note in its page:

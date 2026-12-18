@@ -37,6 +37,8 @@ export interface ShellDeps {
   window(): BrowserWindow;
   /** Deletes what the window's session stored for a server: cookies, offline copies of notes, caches. */
   clearStorage(origin: string): Promise<void>;
+  /** The window leaves its server, for the picker or another server: a sign-in under way for it ends. */
+  onLeaveServer?(): void;
 }
 
 export class Shell {
@@ -61,6 +63,7 @@ export class Shell {
   }
 
   showLauncher(notice: LauncherNotice | null = null): void {
+    this.deps.onLeaveServer?.();
     this.connected = null;
     this.notice = notice;
     loadLauncher(this.deps.window());
@@ -74,6 +77,7 @@ export class Shell {
     const profile = profiles.touch(this.list, id);
     if (!profile) return false;
     this.save();
+    this.deps.onLeaveServer?.();
     this.connected = profile;
     this.notice = null;
     this.deps

@@ -57,6 +57,8 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/api/attachments/:id/thumbnail` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/attachments/:id/thumbnail` | Outside device scope | Legacy route policy | — | Legacy asset or annotation handler. |
 | `HEAD` | `/api/auth/2fa` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
+| `POST` | `/api/auth/desktop/authorize` | Outside device scope | Legacy route policy | — | Desktop app sign-in through the browser: the approving browser session. |
+| `POST` | `/api/auth/desktop/token` | Outside device scope | Legacy route policy | — | Desktop app sign-in through the browser: code and PKCE verifier. |
 | `HEAD` | `/api/auth/me` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/api/auth/passkeys` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/api/auth/reset/:token` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

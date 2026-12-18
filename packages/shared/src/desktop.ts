@@ -34,6 +34,16 @@ export interface DesktopUpdateState {
   checkedAt: number | null;
 }
 
+/**
+ * How a sign-in through the system browser ended (`signInWithBrowser`).
+ * - `cancelled`: the person cancelled it in the window, switched server, or started another one.
+ * - `timeout`: nothing came back from the browser within five minutes.
+ * - `busy`: refused for now: the window didn't have the focus, or another start came just before.
+ * - `denied`: the person chose Cancel on the approval page in the browser.
+ * - `failed`: anything else (the server refused the code, the server can't be reached).
+ */
+export type DesktopBrowserSignInResult = { ok: true } | { ok: false; code: "cancelled" | "timeout" | "busy" | "denied" | "failed" };
+
 export interface NibloftDesktopBridge {
   readonly platform: "darwin" | "win32" | "linux";
   /** The desktop app's version, which may differ from the server's. */
@@ -45,4 +55,13 @@ export interface NibloftDesktopBridge {
   downloadUpdate(): Promise<DesktopUpdateState>;
   /** Quits and installs a downloaded update. */
   installUpdate(): Promise<void>;
+  /**
+   * Signs the window in through the system browser: the browser opens the server's sign-in and approval page, and once
+   * the person approves, the app signs the window in and shows `next` (a path of the server, "/" by default). Only on
+   * the server's pages, in apps that have it (test with `typeof bridge.signInWithBrowser === "function"`); the
+   * promise settles when the sign-in ends, after the window has started loading `next` on success.
+   */
+  signInWithBrowser?(opts: { next?: string }): Promise<DesktopBrowserSignInResult>;
+  /** Stops a sign-in started with `signInWithBrowser`, which then settles with `cancelled`. */
+  cancelBrowserSignIn?(): void;
 }

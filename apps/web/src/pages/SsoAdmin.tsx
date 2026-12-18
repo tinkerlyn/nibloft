@@ -4,6 +4,7 @@ import { Check, Copy } from "lucide-react";
 import { MAX_SSO_DEVICE_SESSION_HOURS, t, type SsoSettings, type SsoSignup } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { copyText } from "../lib/browser";
+import { isDesktopApp } from "../lib/desktop";
 import { Button, Select } from "../components/ui";
 
 const key = ["admin", "sso"];
@@ -345,6 +346,9 @@ export function SsoAdmin() {
           {s && (
             <a
               href="/api/auth/sso/start?next=/admin"
+              // In the desktop app, in the system browser (a new window there goes to the browser): the settings are
+              // tried in a real browser, and the app's own session stays as it is.
+              {...(isDesktopApp() ? { target: "_blank", rel: "noopener noreferrer" } : {})}
               className="rounded-md px-3 py-2 text-sm hover:bg-neutral-100 dark:hover:bg-neutral-800"
               data-sso-try
             >

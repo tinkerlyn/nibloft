@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { appName, DEFAULT_APP_NAME, MOBILE_CLIENT_ID, mobileAuthorizationInput, t } from "@nibloft/shared";
+import { appName, DEFAULT_APP_NAME, DESKTOP_CLIENT_ID, desktopAuthorizationInput, MOBILE_CLIENT_ID, mobileAuthorizationInput, t } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { signOut } from "../lib/session-actions";
 import { useSession } from "../lib/session";
@@ -23,24 +23,109 @@ function sendBack(redirectUri: string, error: string, state: string | null) {
 export function OauthAuthorizePage() {
   const [params] = useSearchParams();
   if (params.getAll("client_id").includes(MOBILE_CLIENT_ID)) return <MobileApproval params={params} />;
+  if (params.getAll("client_id").includes(DESKTOP_CLIENT_ID)) return <DesktopApproval params={params} />;
   return <AppApproval params={params} />;
+}
+
+const APP_SIGN_IN_FIELDS = {
+  clientId: "client_id",
+  redirectUri: "redirect_uri",
+  codeChallenge: "code_challenge",
+  codeChallengeMethod: "code_challenge_method",
+  responseType: "response_type",
+  state: "state",
+  deviceName: "device_name",
+  platform: "platform",
+  appVersion: "app_version",
+};
+
+/**
+ * The desktop app signing in through this browser (docs/DESKTOP.md). Always asks, even when this browser is signed in
+ * already: another program on this computer can start a sign-in of its own and send the person this link, and only
+ * the person's explicit choice tells the two apart. The app's return address is on this computer
+ * (`http://127.0.0.1:<port>/callback`), so it is not shown.
+ */
+function DesktopApproval({ params }: { params: URLSearchParams }) {
+  const { user } = useSession();
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const duplicate = Object.values(APP_SIGN_IN_FIELDS).some((field) => params.getAll(field).length > 1);
+  const parsed = desktopAuthorizationInput.safeParse(
+    Object.fromEntries(Object.entries(APP_SIGN_IN_FIELDS).map(([field, param]) => [field, params.get(param) ?? undefined])),
+  );
+  const input = !duplicate && parsed.success ? parsed.data : null;
+
+  async function decide(decision: "allow" | "deny") {
+    if (!input || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api<{ redirectUrl: string }>("/auth/desktop/authorize", { method: "POST", body: { ...input, decision } });
+      window.location.assign(result.redirectUrl);
+    } catch (err) {
+      setError(err);
+      setBusy(false);
+    }
+  }
+
+  if (!input)
+    return (
+      <AuthCard title={appName()}>
+        <p data-oauth-invalid>{t("oauth.invalid")}</p>
+      </AuthCard>
+    );
+
+  return (
+    <AuthCard title={t("oauth.desktop.title", { name: DEFAULT_APP_NAME })}>
+      <form
+        className="space-y-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void decide("allow");
+        }}
+        data-oauth-desktop-form
+      >
+        <dl className="min-w-0 space-y-2 break-words text-sm">
+          <div>
+            <dt className="font-medium">{t("oauth.desktop.account")}</dt>
+            <dd>
+              <bdi>{user?.email}</bdi>
+            </dd>
+          </div>
+          <div>
+            <dt className="font-medium">{t("oauth.desktop.device")}</dt>
+            <dd>
+              <bdi>{input.deviceName}</bdi>
+            </dd>
+          </div>
+        </dl>
+        <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200" data-oauth-desktop-warning>
+          {t("oauth.desktop.warning")}
+        </p>
+        <ErrorText error={error} />
+        <div className="flex gap-2">
+          <Button type="submit" disabled={busy} className="flex-1" data-oauth-desktop-continue>
+            {t("oauth.desktop.continue")}
+          </Button>
+          <Button type="button" disabled={busy} variant="ghost" onClick={() => void decide("deny")} data-oauth-desktop-cancel>
+            {t("oauth.desktop.cancel")}
+          </Button>
+        </div>
+        <p className="text-center text-sm">
+          <button type="button" className="text-neutral-500 hover:underline" disabled={busy} onClick={() => void signOut()}>
+            {t("oauth.desktop.notYou")}
+          </button>
+        </p>
+      </form>
+    </AuthCard>
+  );
 }
 
 function MobileApproval({ params }: { params: URLSearchParams }) {
   const { user } = useSession();
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-  const fields = {
-    clientId: "client_id",
-    redirectUri: "redirect_uri",
-    codeChallenge: "code_challenge",
-    codeChallengeMethod: "code_challenge_method",
-    responseType: "response_type",
-    state: "state",
-    deviceName: "device_name",
-    platform: "platform",
-    appVersion: "app_version",
-  };
+  const fields = APP_SIGN_IN_FIELDS;
   const duplicate = Object.values(fields).some((field) => params.getAll(field).length > 1);
   const parsed = mobileAuthorizationInput.safeParse(
     Object.fromEntries(Object.entries(fields).map(([field, param]) => [field, params.get(param) ?? undefined])),

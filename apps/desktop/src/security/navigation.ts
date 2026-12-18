@@ -6,6 +6,10 @@
 // (a redirect from `/api/auth/sso/start`), the person signs in there, maybe across several of the provider's pages and
 // domains, and the provider sends the window back to the server. Plugins that connect an account (Google Calendar)
 // make the same round trip.
+//
+// Only one kind of other site is kept out of the window: this computer itself (`isLoopbackUrl`), unless the server is on
+// this computer too. No identity provider, plugin connection or storage bucket on the internet sends the window there;
+// the app's own sign-in listener lives there (`signin/`), and so do other programs' local servers.
 
 import { isExternalUrl, pageKind } from "../origins.js";
 
@@ -48,6 +52,8 @@ export interface NavigationInput {
  *     the server's name (`windowTitle`).
  *   - in a window a page opened: to the browser, always. Those windows show the server's pages and attachments and
  *     never sign in, so a link in an attachment (a PDF served from the bucket) opens like any other link.
+ * - To this computer (localhost, 127.x.x.x, [::1]), when the server is elsewhere: never in the window (`isLoopbackUrl`).
+ *   A link from the server's pages still opens in the browser, like any other link.
  * - mailto: to the mail app.
  * - To the picker: only from the picker itself (reloading it). The main process alone opens it.
  * - Anything else (file:, data:, javascript:, other apps' schemes, a file dropped on the window): nothing.
@@ -61,7 +67,8 @@ export function decideNavigation({ from, to, server, child = false }: Navigation
     case "launcher":
       return source === "launcher" ? allow : deny;
     case "web":
-      return source === "web" && !child ? allow : external(to);
+      if (source === "web" && !child) return loopbackRefused(to, server) ? deny : allow;
+      return external(to);
     case "mail":
       return external(to);
     default:
@@ -73,11 +80,39 @@ export function decideNavigation({ from, to, server, child = false }: Navigation
  * A redirect answered by a server during a main-frame navigation (an HTTP 3xx). Any http(s) address is allowed: the
  * server sending the window to its identity provider is how single sign-on starts, and the app can't know the
  * provider's address in advance (it depends on the server's settings and version). The server is the one the person
- * chose to trust with their notes. Redirects to the picker or to non-web schemes are refused.
+ * chose to trust with their notes. Redirects to the picker, to non-web schemes, and to this computer when the server is
+ * elsewhere (`isLoopbackUrl`) are refused.
  */
 export function decideRedirect({ to, server }: Pick<NavigationInput, "to" | "server">): Decision {
   const target = pageKind(to, server);
-  return target === "server" || target === "web" ? allow : deny;
+  if (target === "server") return allow;
+  return target === "web" && !loopbackRefused(to, server) ? allow : deny;
+}
+
+/**
+ * Whether `url` is an http(s) address of this computer: `localhost` and its subdomains, 127.0.0.0/8, 0.0.0.0, [::1],
+ * [::] and IPv4-mapped or IPv4-compatible 127.x.x.x. The URL parser has already turned the odd spellings into these
+ * (`127.1`, `0x7f.1`, `2130706433`, `[0:0:0:0:0:0:0:1]`, `[::ffff:127.0.0.1]`, trailing dots).
+ */
+export function isLoopbackUrl(url: string): boolean {
+  let host: string;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  } catch {
+    return false;
+  }
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) || host === "0.0.0.0") return true;
+  if (!host.startsWith("[")) return false;
+  const v6 = host.slice(1, -1);
+  return v6 === "::1" || v6 === "::" || v6 === "::ffff:0:0" || /^::(ffff:)?7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(v6);
+}
+
+/** This computer, asked for while the server is elsewhere. A server on this computer (development) keeps it all. */
+function loopbackRefused(to: string, server: string | null): boolean {
+  return isLoopbackUrl(to) && !(server !== null && isLoopbackUrl(server));
 }
 
 /** Windows the pages may have open at once besides the main window: beyond this, a page asking for another gets none. */
@@ -111,6 +146,8 @@ export interface NewWindowInput {
  *     pages open app windows.
  *   - Asked for by another site in the window (an identity provider): to the browser.
  *   - With `MAX_CHILD_WINDOWS` open already: nothing.
+ *   - The start of a single sign-on (`/api/auth/sso/start`): to the browser. That is the administrators' "Try signing
+ *     in", which tests the settings in a real browser and leaves the app's own session as it is.
  * - Anything else is refused: `about:blank` (the Nextcloud plugin then falls back to opening its address, which goes
  *   to the browser), blob:, data:, file:, javascript:, and anything the picker asks for.
  */
@@ -121,10 +158,36 @@ export function decideNewWindow({ opener, frame, url, server, children = 0 }: Ne
   if (target === "server") {
     if (source !== "server") return external(url);
     if (frame && pageKind(frame, server) !== "server") return deny;
+    if (isSsoStart(url)) return external(url);
     return children < MAX_CHILD_WINDOWS ? { action: "child" } : deny;
   }
   if (target === "web" || target === "mail") return isExternalUrl(url) ? external(url) : deny;
   return deny;
+}
+
+function isSsoStart(url: string): boolean {
+  try {
+    return decodeURIComponent(new URL(url).pathname).replace(/\/+$/, "") === "/api/auth/sso/start";
+  } catch {
+    return false;
+  }
+}
+
+/** Within this time of going back to the server's start page, a second refusal sends the window to the picker. */
+export const RECOVERY_INTERVAL_MS = 10_000;
+
+/**
+ * Where the main window goes after refusing to leave for this computer while it isn't on the server's pages (an
+ * identity provider's page that sends it there would otherwise stay up with nowhere to go): the server's start page,
+ * or the picker when that happened moments ago already (a server whose start page sends it there).
+ */
+export function recoveryGate(intervalMs = RECOVERY_INTERVAL_MS): (now: number) => "server" | "picker" {
+  let last = -Infinity;
+  return (now) => {
+    if (now - last < intervalMs) return "picker";
+    last = now;
+    return "server";
+  };
 }
 
 /** The least time between two links a page hands to the system. */

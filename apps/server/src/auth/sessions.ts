@@ -9,10 +9,30 @@ import { hashToken, newToken } from "./tokens.js";
 export const SESSION_COOKIE = "nibloft_session";
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-export function createSession(db: Db, userId: string, ttlMs = SESSION_TTL_MS, authSource = "local"): { token: string; expiresAt: Date } {
+/** What a session made from another one (the desktop app's sign-in through the browser) takes over from it. */
+export interface SessionOrigin {
+  /** When the sign-in behind it happened: stored as the new session's `createdAt`. */
+  authenticatedAt: Date;
+  /** The new session ends then at the latest. */
+  expiresAt: Date;
+}
+
+/**
+ * A new browser session from now for `ttlMs`. The session's `createdAt` is when its sign-in happened, which the approval
+ * policy for the apps reads (`browser-approval.ts`): a session made from another one (`from`) keeps that one's time and
+ * ends no later than `from.expiresAt`, so it never looks fresher nor lasts longer.
+ */
+export function createSession(
+  db: Db,
+  userId: string,
+  ttlMs = SESSION_TTL_MS,
+  authSource: string | null = "local",
+  from?: SessionOrigin,
+): { token: string; expiresAt: Date } {
   const token = newToken();
-  const createdAt = new Date(Date.now());
-  const expiresAt = new Date(createdAt.getTime() + ttlMs);
+  const now = Date.now();
+  const createdAt = new Date(Math.min(from?.authenticatedAt.getTime() ?? now, now));
+  const expiresAt = new Date(Math.min(now + ttlMs, from?.expiresAt.getTime() ?? Infinity));
   db.insert(sessions)
     .values({ tokenHash: hashToken(token), userId, expiresAt, authSource, createdAt })
     .run();
@@ -29,7 +49,7 @@ export function findSessionCredential(db: DbLike, digest: string) {
 
 export function browserSessionCredential(db: DbLike, digest: string) {
   const row = db
-    .select({ user: users, authSource: sessions.authSource, authenticatedAt: sessions.createdAt })
+    .select({ user: users, authSource: sessions.authSource, authenticatedAt: sessions.createdAt, expiresAt: sessions.expiresAt })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
     .where(and(eq(sessions.tokenHash, digest), gt(sessions.expiresAt, new Date())))

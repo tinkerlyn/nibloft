@@ -53,6 +53,10 @@ Then:
   takes effect immediately on existing SSO device sessions. With a longer limit, someone removed at the
   identity provider keeps iPad access until the device session expires unless SCIM or an administrator
   disables their Nibloft account first. See [iPad device sessions](mobile/sessions.md#credentials-and-refresh-recovery).
+- **The desktop app** signs in through the system browser with an up-to-date server: "Sign in with Microsoft" in the
+  app opens the browser, where the provider works as it does for the web app (Google, for one, refuses embedded
+  browsers), and the app is signed in once the person confirms. Its session ends when the browser session that
+  approved it would have ended (the SSO session length, counted from the sign-in at the provider), never later. Nothing needs to be registered at the provider for it. See [DESKTOP.md](DESKTOP.md#signing-in).
 - **Allow passwords too**: turn it off to make SSO the only way in. Administrators can always still sign in with
   their password ("Administrator? Sign in with a password" on the sign-in page), so a broken setup or an expired
   secret doesn't lock everyone out.

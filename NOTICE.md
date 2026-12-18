@@ -94,5 +94,8 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-17: a new Electron desktop app written for Nibloft (`apps/desktop`), structured after the desktop app of
   [T3 Code](https://github.com/pingdotgg/t3code) (MIT) without copying its code, with a server picker ported from the
   removed launcher.
+- 2026-12-18: the desktop app signs in through the system browser (a loopback redirect with PKCE, RFC 8252), with
+  approval endpoints on the server and an approval page in the web app modelled on the iPad's, so that single sign-on
+  works with providers that refuse embedded browsers.
 - 2026-12-18: removed the server and web code that only the removed Tauri desktop app used, inherited from Nootion:
   its local mode (`/api/desktop/*`, `NIBLOFT_DESKTOP_TOKEN`) and the desktop sync between two servers (`/api/sync/*`).

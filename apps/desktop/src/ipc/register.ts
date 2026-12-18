@@ -14,6 +14,8 @@ export interface IpcDeps {
   mainContents(): WebContents | null;
   platform: BridgeInfo["platform"];
   appVersion: string;
+  /** The sign-in through the system browser (`signin/ipc.ts`): start checks its argument, the focus and the pace. */
+  signIn: { start(options: unknown): Promise<unknown>; cancel(): void };
 }
 
 function text(value: unknown, max: number): string {
@@ -21,7 +23,7 @@ function text(value: unknown, max: number): string {
   return value;
 }
 
-export function registerIpc({ shell, mainContents, platform, appVersion }: IpcDeps): void {
+export function registerIpc({ shell, mainContents, platform, appVersion, signIn }: IpcDeps): void {
   const serverOrigin = () => shell.server?.url ?? null;
 
   // Asked synchronously by the preload of every page: the answer decides whether the page gets a bridge at all.
@@ -47,6 +49,13 @@ export function registerIpc({ shell, mainContents, platform, appVersion }: IpcDe
 
   const pages = ["launcher", "server"] as const;
   for (const [channel, handler] of Object.entries(updateIpcHandlers)) handle(channel, pages, handler);
+
+  // Only the connected server's pages sign in: never the picker, an identity provider's page or a child window.
+  const server = ["server"] as const;
+  handle(IPC.signInBrowser, server, (options) => signIn.start(options));
+  ipcMain.on(IPC.signInCancel, (event) => {
+    if (isAllowedSender(event, mainContents(), serverOrigin(), server)) signIn.cancel();
+  });
 
   // Fire and forget, from the page in the main window only: a child window or a frame says nothing about what it shows.
   ipcMain.on(IPC.updateListeners, (event, count: unknown) => {

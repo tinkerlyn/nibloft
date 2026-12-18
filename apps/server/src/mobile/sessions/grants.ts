@@ -4,6 +4,7 @@ import type { FastifyRequest } from "fastify";
 import { MOBILE_CLIENT_ID, mobileAuthorizationInput, mobileIssuerSchema, t } from "@nibloft/shared";
 import { z } from "zod";
 import { audit } from "../../audit.js";
+import { browserApproval, type BrowserCredential } from "../../auth/browser-approval.js";
 import { browserSessionCredential, SESSION_COOKIE } from "../../auth/sessions.js";
 import { hashToken, newToken } from "../../auth/tokens.js";
 import type { DbLike } from "../../db/index.js";
@@ -57,15 +58,11 @@ export function localDeviceApproval(now: number) {
   return { ssoIssuer: null, ssoAuthenticatedAt: null, absoluteExpiresAt: now + ABSOLUTE_MS };
 }
 
-function deviceApproval(req: FastifyRequest, browser: NonNullable<ReturnType<typeof browserSessionCredential>>, now: number) {
-  const { authSource, user, authenticatedAt } = browser;
-  if (authSource === null && user.ssoSubject) return null;
-  if (!authSource || authSource === "local") return localDeviceApproval(now);
-  const sso = req.server.sso.config();
-  if (sso?.issuer !== authSource) return null;
-  const ssoAuthenticatedAt = authenticatedAt.getTime();
-  const absoluteExpiresAt = ssoAuthenticatedAt + (sso.deviceSessionHours ?? sso.sessionHours) * 3600_000;
-  return absoluteExpiresAt > now ? { ssoIssuer: authSource, ssoAuthenticatedAt, absoluteExpiresAt } : null;
+function deviceApproval(req: FastifyRequest, browser: BrowserCredential, now: number) {
+  return browserApproval(req, browser, now, {
+    localExpiresAt: localDeviceApproval(now).absoluteExpiresAt,
+    ssoHours: (sso) => sso.deviceSessionHours ?? sso.sessionHours,
+  });
 }
 
 const approvalInput = mobileAuthorizationInput.extend({ decision: z.enum(["allow", "deny"]) });

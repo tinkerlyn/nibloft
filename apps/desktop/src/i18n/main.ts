@@ -67,6 +67,13 @@ const en = {
   checkFailedTitle: "{app} couldn't check for updates",
   checkingTitle: "{app} is checking for updates",
   checkingDetail: "Try again in a moment.",
+  // The page the browser shows at the end of a sign-in through it (`signin/page.ts`).
+  signInDoneTitle: "Signed in to {app}",
+  signInDoneDetail: "You can close this tab and go back to the app.",
+  signInCancelledTitle: "Sign-in cancelled",
+  signInCancelledDetail: "Nothing was signed in. You can close this tab.",
+  signInFailedTitle: "Sign-in didn't work",
+  signInFailedDetail: "Go back to the app and try again. You can close this tab.",
 };
 
 export type MainStrings = typeof en;
@@ -135,6 +142,12 @@ const fr: MainStrings = {
   checkFailedTitle: "{app} n'a pas pu rechercher de mises à jour",
   checkingTitle: "{app} recherche des mises à jour",
   checkingDetail: "Réessayez dans un instant.",
+  signInDoneTitle: "Connecté à {app}",
+  signInDoneDetail: "Vous pouvez fermer cet onglet et revenir à l'app.",
+  signInCancelledTitle: "Connexion annulée",
+  signInCancelledDetail: "Rien n'a été connecté. Vous pouvez fermer cet onglet.",
+  signInFailedTitle: "La connexion n'a pas abouti",
+  signInFailedDetail: "Revenez à l'app et réessayez. Vous pouvez fermer cet onglet.",
 };
 
 const de: MainStrings = {
@@ -201,6 +214,12 @@ const de: MainStrings = {
   checkFailedTitle: "{app} konnte nicht nach Updates suchen",
   checkingTitle: "{app} sucht nach Updates",
   checkingDetail: "Versuche es gleich noch einmal.",
+  signInDoneTitle: "Bei {app} angemeldet",
+  signInDoneDetail: "Du kannst diesen Tab schließen und zur App zurückkehren.",
+  signInCancelledTitle: "Anmeldung abgebrochen",
+  signInCancelledDetail: "Es wurde nichts angemeldet. Du kannst diesen Tab schließen.",
+  signInFailedTitle: "Die Anmeldung hat nicht geklappt",
+  signInFailedDetail: "Kehre zur App zurück und versuche es erneut. Du kannst diesen Tab schließen.",
 };
 
 const es: MainStrings = {
@@ -267,6 +286,12 @@ const es: MainStrings = {
   checkFailedTitle: "{app} no ha podido buscar actualizaciones",
   checkingTitle: "{app} está buscando actualizaciones",
   checkingDetail: "Vuelve a intentarlo dentro de un momento.",
+  signInDoneTitle: "Has iniciado sesión en {app}",
+  signInDoneDetail: "Puedes cerrar esta pestaña y volver a la app.",
+  signInCancelledTitle: "Inicio de sesión cancelado",
+  signInCancelledDetail: "No se ha iniciado ninguna sesión. Puedes cerrar esta pestaña.",
+  signInFailedTitle: "El inicio de sesión no funcionó",
+  signInFailedDetail: "Vuelve a la app e inténtalo de nuevo. Puedes cerrar esta pestaña.",
 };
 
 const it: MainStrings = {
@@ -333,6 +358,12 @@ const it: MainStrings = {
   checkFailedTitle: "{app} non è riuscito a cercare aggiornamenti",
   checkingTitle: "{app} sta cercando aggiornamenti",
   checkingDetail: "Riprova tra un momento.",
+  signInDoneTitle: "Accesso a {app} eseguito",
+  signInDoneDetail: "Puoi chiudere questa scheda e tornare all'app.",
+  signInCancelledTitle: "Accesso annullato",
+  signInCancelledDetail: "Non è stato effettuato alcun accesso. Puoi chiudere questa scheda.",
+  signInFailedTitle: "L'accesso non è riuscito",
+  signInFailedDetail: "Torna all'app e riprova. Puoi chiudere questa scheda.",
 };
 
 export const MAIN_STRINGS: Record<Language, MainStrings> = { en, fr, de, es, it };

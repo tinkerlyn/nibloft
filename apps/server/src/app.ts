@@ -102,6 +102,7 @@ import { brandingRoutes } from "./routes/branding.js";
 import { getInstanceSettings, loadAppName } from "./settings.js";
 import { brandIndexHtml, brandManifest, getBranding, logoType } from "./branding.js";
 import { agentAction, findTokenUser, recordActivity, tokenRefusal, withTokenScope, type TokenScope } from "./api-tokens.js";
+import { desktopSignInRoutes } from "./routes/desktop-sign-in.js";
 import { filePageRoutes } from "./routes/file-pages.js";
 
 declare module "fastify" {
@@ -577,6 +578,7 @@ export async function buildApp(opts: {
   await app.register(passwordResetRoutes, { prefix: "/api/auth" });
   await app.register(ssoAdminRoutes, { prefix: "/api/admin/sso" });
   await app.register(ssoLoginRoutes, { prefix: "/api/auth/sso" });
+  await app.register(desktopSignInRoutes, { prefix: "/api/auth/desktop" });
   await app.register(scimRoutes, { prefix: SCIM_PATH });
   await app.register(updateRoutes, { prefix: "/api/admin/update" });
   await app.register(whatsNewRoutes, { prefix: "/api/whats-new" });

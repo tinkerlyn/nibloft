@@ -217,8 +217,11 @@ export const mobileDeviceDetailsInput = z.object({
   appVersion: mobileDeviceText(40).optional(),
 });
 
-export const mobileAuthorizationInput = z.object({
-  clientId: z.literal(MOBILE_CLIENT_ID),
+/**
+ * What an app's browser sign-in sends to the approval page and on to the server, besides its client id: the iPad's
+ * (`mobileAuthorizationInput`) and the desktop app's (`desktopAuthorizationInput`, `desktop-sign-in.ts`).
+ */
+export const appAuthorizationInput = z.object({
   redirectUri: z.string().min(1).max(2000),
   responseType: z.literal("code"),
   codeChallengeMethod: z.literal("S256"),
@@ -230,6 +233,8 @@ export const mobileAuthorizationInput = z.object({
     .regex(/^[!-~]+$/),
   ...mobileDeviceDetailsInput.shape,
 });
+
+export const mobileAuthorizationInput = appAuthorizationInput.extend({ clientId: z.literal(MOBILE_CLIENT_ID) });
 
 function mobileDeviceText(max: number) {
   // Reject controls, including bidi overrides, while retaining ordinary names from all locales.

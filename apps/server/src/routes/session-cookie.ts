@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { markStepUpAuthentication } from "../mobile/parity/account-admin/step-up.js";
-import { createSession, SESSION_COOKIE, SESSION_TTL_MS } from "../auth/sessions.js";
+import { createSession, SESSION_COOKIE, SESSION_TTL_MS, type SessionOrigin } from "../auth/sessions.js";
 
 /**
  * "Someone is signed in in this browser", for the landing page next to the app (SESSION_HINT_COOKIE_DOMAIN, e.g.
@@ -9,9 +9,21 @@ import { createSession, SESSION_COOKIE, SESSION_TTL_MS } from "../auth/sessions.
  */
 export const SIGNED_IN_HINT_COOKIE = "nibloft_signed_in";
 
-/** Every sign-in goes through here: password, two-factor code, passkey, SSO, invitation, first administrator. */
-export function startSession(app: FastifyInstance, reply: FastifyReply, userId: string, ttlMs: number = SESSION_TTL_MS, authSource = "local", proofStartedAt?: number): void {
-  const { token, expiresAt } = createSession(app.db, userId, ttlMs, authSource);
+/**
+ * Every sign-in goes through here: password, two-factor code, passkey, SSO, invitation, first administrator, the
+ * desktop app's sign-in through the browser (`desktop-sign-in.ts`). `from`, for a session made from another one, is what
+ * it takes over from that one (`createSession`).
+ */
+export function startSession(
+  app: FastifyInstance,
+  reply: FastifyReply,
+  userId: string,
+  ttlMs: number = SESSION_TTL_MS,
+  authSource: string | null = "local",
+  proofStartedAt?: number,
+  from?: SessionOrigin,
+): { token: string; expiresAt: Date } {
+  const { token, expiresAt } = createSession(app.db, userId, ttlMs, authSource, from);
   reply.setCookie(SESSION_COOKIE, token, {
     path: "/",
     httpOnly: true,
@@ -21,6 +33,7 @@ export function startSession(app: FastifyInstance, reply: FastifyReply, userId: 
   });
   setSignedInHint(app, reply, ttlMs);
   if (proofStartedAt !== undefined) markStepUpAuthentication(reply.request, reply, token, proofStartedAt);
+  return { token, expiresAt };
 }
 
 /** Signs this browser out: the session cookie, and the signed-in hint. */

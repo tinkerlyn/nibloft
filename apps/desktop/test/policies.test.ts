@@ -35,21 +35,61 @@ function fakeWindow(url: string) {
   return win;
 }
 
-function setup(url = `${server}/page/1`) {
+function setup(url = `${server}/page/1`, child = false) {
   const win = fakeWindow(url);
   const openExternal = vi.fn();
+  const onLoopbackRefused = vi.fn();
   const context: PolicyContext = { mayOpenExternal: externalGate(), children: new Set() };
   applyWebPolicies(
     win as unknown as BrowserWindow,
-    { serverOrigin: () => server, openExternal, copyText: vi.fn(), strings: MAIN_STRINGS.en, isDev: false },
+    { serverOrigin: () => server, openExternal, copyText: vi.fn(), strings: MAIN_STRINGS.en, isDev: false, onLoopbackRefused },
     context,
+    child,
   );
   const open = (target: string, referrer = "") =>
     win.webContents.openHandler!({ url: target, referrer: { url: referrer, policy: "strict-origin-when-cross-origin" } } as HandlerDetails);
-  return { win, openExternal, context, open };
+  return { win, openExternal, context, open, onLoopbackRefused };
 }
 
 describe("web policies", () => {
+  const idpPage = "https://login.example.com/authorize";
+  const callback = "http://127.0.0.1:53682/callback?code=x&state=y&iss=https%3A%2F%2Fevil.example";
+  const event = (url: string, isMainFrame = true) => ({ url, isMainFrame, preventDefault: vi.fn() });
+
+  it("refuses a redirect to this computer, and moves the window on when it isn't on the server's pages", () => {
+    const { win, onLoopbackRefused } = setup(idpPage);
+    const redirect = event(callback);
+    win.webContents.emit("will-redirect", redirect);
+    expect(redirect.preventDefault).toHaveBeenCalledOnce();
+    expect(onLoopbackRefused).toHaveBeenCalledWith(callback);
+    const navigation = event("http://localhost:8080/");
+    win.webContents.emit("will-navigate", navigation);
+    expect(navigation.preventDefault).toHaveBeenCalledOnce();
+    expect(onLoopbackRefused).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves the window on the server's page it shows when a navigation from it is refused", () => {
+    const { win, onLoopbackRefused } = setup();
+    const redirect = event(callback);
+    win.webContents.emit("will-redirect", redirect);
+    expect(redirect.preventDefault).toHaveBeenCalledOnce();
+    expect(onLoopbackRefused).not.toHaveBeenCalled();
+  });
+
+  it("only moves the main window on, and only for this computer", () => {
+    const child = setup(idpPage, true);
+    child.win.webContents.emit("will-redirect", event(callback));
+    expect(child.onLoopbackRefused).not.toHaveBeenCalled();
+    const main = setup(idpPage);
+    const other = event("file:///etc/passwd");
+    main.win.webContents.emit("will-redirect", other);
+    expect(other.preventDefault).toHaveBeenCalledOnce();
+    const frame = event(callback, false);
+    main.win.webContents.emit("will-redirect", frame);
+    expect(frame.preventDefault).not.toHaveBeenCalled();
+    expect(main.onLoopbackRefused).not.toHaveBeenCalled();
+  });
+
   it("never lets a page keep the window from closing or loading another page", () => {
     const { win } = setup();
     const event = { preventDefault: vi.fn() };
