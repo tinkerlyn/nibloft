@@ -21,8 +21,7 @@ describe("configuration", () => {
     expect(loadConfig({}).updateCheckUrl).not.toMatch(/btronquo|nootion/i);
   });
 
-  it("only listens on IPv4 loopback in desktop mode", () => {
-    expect(loadConfig({ NIBLOFT_DESKTOP_TOKEN: "desktop-token-0123456789-0123456789", HOST: "0.0.0.0" }).host).toBe("127.0.0.1");
+  it("listens on HOST, every IPv4 address by default", () => {
     expect(loadConfig({ HOST: "::" }).host).toBe("::");
     expect(loadConfig({}).host).toBe("0.0.0.0");
   });

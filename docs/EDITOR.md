@@ -190,7 +190,7 @@ at the bottom ("Photo: Jane Doe · CC BY 2.0 · Openverse"), as each library req
   images* (free keys, created on unsplash.com/developers and pexels.com/api). Searches go through the server: the
   keys never reach browsers.
 - Photos from Openverse and Pexels, and pasted links, are **copied into the page's files**: the cover shows without a
-  connection (desktop app, offline mode). Unsplash photos stay links, because Unsplash's API rules ask to show them
+  connection (offline mode, the iPad app). Unsplash photos stay links, because Unsplash's API rules ask to show them
   from its servers: they need a connection.
 - When a cover is removed or replaced, its file is deleted unless the page's content, its history or another page
   still shows it.
@@ -213,7 +213,7 @@ page's **⋯** menu, turn on **Lock page** (or *Lock database*), or type "lock" 
 - People who have the page open see it switch to read-only (or back) at once.
 
 The server refuses the changes too, not only the interface: the API answers `423 Locked`, and the live editor opens
-the page read-only. The lock travels with the desktop app's sync like the page's other settings.
+the page read-only.
 
 ## Linked views: a database shown in another page
 
@@ -254,8 +254,7 @@ kept up to date everywhere. Editing it in any page changes it in all of them, li
 - Search finds the words of a synced block and leads to the page where it lives; a link inside it counts as a link
   from that page. Exports, public pages and the Markdown of the API write its content in each page that shows it
   (a public page only shows it if whoever made the link can read it). Duplicating a page, or making one from a
-  template, copies the synced blocks made in it as new ones. Synced blocks work offline and with the desktop app like
-  any page.
+  template, copies the synced blocks made in it as new ones. Synced blocks work offline like any page.
 - The import from other tools keeps synced blocks synced: the original and its copies become one synced block. A copy
   whose original was left out of the import becomes the original.
 

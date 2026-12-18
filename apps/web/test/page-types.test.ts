@@ -74,9 +74,8 @@ describe("File creation errors", () => {
     expect(message("invalid_pdf", 422, "")).toBe(t("typedCreate.invalidPdf"));
   });
 
-  it("explains a typed parent, a synced space, a missing original and a busy validator", () => {
+  it("explains a typed parent, a missing original and a busy validator", () => {
     expect(message("page_type_leaf")).toBe(t("error.pageTypeLeaf"));
-    expect(message("page_type_space_synced")).toBe(t("error.pageTypeSpaceSynced"));
     expect(message("file_body_unavailable")).toBe(t("error.fileBodyUnavailable"));
     expect(message("pdf_validation_unavailable", 503)).toBe(t("error.filePageParserUnavailable"));
   });

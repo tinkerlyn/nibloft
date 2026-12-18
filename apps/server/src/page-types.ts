@@ -1,7 +1,7 @@
-import { and, eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { PAGE_TYPES, resolvePageType, t, type KnownPageType, type PageTypeCapabilities } from "@nibloft/shared";
 import type { DbLike } from "./db/index.js";
-import { filePageBodies, pages, syncLinks } from "./db/schema.js";
+import { filePageBodies, type pages } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { getInstanceSettings } from "./settings.js";
 
@@ -29,17 +29,12 @@ export function pageTypeCapabilities(db: DbLike): PageTypeCapabilities {
   return { pageTypes: { supported, creatable: supported.filter((type) => type === "document" || switches[type]) } };
 }
 
-/**
- * `workspaceId` is the space the page would be created in. In the desktop app's local mode, a space linked to a server
- * syncs through a protocol that cannot carry typed pages: one of them would stop that space's sync, so none is created there.
- */
-export function assertPageTypeCreatable(db: DbLike, type: string, workspaceId?: string) {
+/** Refuses a page type this server doesn't implement, or one the administrator switched off. */
+export function assertPageTypeCreatable(db: DbLike, type: string) {
   const { supported, creatable } = pageTypeCapabilities(db).pageTypes;
   if (!supported.some((value) => value === type))
     throw new HttpError(409, "unsupported_page_type", t("error.unsupportedPageType", { type }), { pageType: type });
   if (!creatable.some((value) => value === type)) throw new HttpError(409, "page_type_disabled", t("error.pageTypeDisabled", { type }), { pageType: type });
-  if (type !== "document" && workspaceId && db.select({ id: syncLinks.workspaceId }).from(syncLinks).where(eq(syncLinks.workspaceId, workspaceId)).get())
-    throw new HttpError(409, "page_type_space_synced", t("error.pageTypeSpaceSynced"), { pageType: type });
 }
 
 export function isTypedPage(page: Pick<PageIdentity, "kind" | "pageType">): boolean {
@@ -83,15 +78,3 @@ export function assertDocumentCreation(db: DbLike, body: unknown) {
 export function isFilePageAttachment(db: DbLike, id: string): boolean {
   return !!db.select({ id: filePageBodies.pageId }).from(filePageBodies).where(eq(filePageBodies.attachmentId, id)).get();
 }
-
-/** The legacy peer protocol cannot represent a typed page, even one in the trash. */
-export function assertLegacySyncSpace(db: DbLike, workspaceId: string) {
-  const typed = db
-    .select({ id: pages.id })
-    .from(pages)
-    .where(and(eq(pages.workspaceId, workspaceId), sql`${pages.kind} IN ('page', 'row') AND ${pages.pageType} <> 'document'`))
-    .get();
-  if (typed) throw syncPageTypesUnsupported();
-}
-
-export const syncPageTypesUnsupported = () => new HttpError(409, "sync_page_types_unsupported", t("error.syncPageTypesUnsupported"));

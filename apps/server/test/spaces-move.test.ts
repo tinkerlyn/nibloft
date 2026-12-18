@@ -4,9 +4,8 @@ import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
-import { attachments, pages, syncLinks, workspaceMembers, workspaces } from "../src/db/schema.js";
+import { attachments, pages } from "../src/db/schema.js";
 import { uploadsDir } from "../src/attachments.js";
-import { applyChanges, changesSince, type SyncChange } from "../src/sync.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -121,82 +120,5 @@ describe("moving pages between spaces", () => {
     const d = (await boris.post("/api/databases", { workspaceId: team, parentId: null, title: "Base" })).json().database;
     const row = (await boris.post(`/api/databases/${d.id}/rows`, { values: {} })).json().row;
     expect((await move(boris, row.id, { workspaceId: personal, parentId: null })).statusCode).toBe(400);
-  });
-
-  it("tells the desktop app's sync: gone from the old space, everything in the new one", async () => {
-    const d = (await boris.post("/api/databases", { workspaceId: team, parentId: null, title: "Clients" })).json().database;
-    const row = (await boris.post(`/api/databases/${d.id}/rows`, { values: { [d.properties[0].id]: "ACME" } })).json().row;
-    const before = { team: changesSince(app.db, team, 0, null).seq, personal: changesSince(app.db, personal, 0, null).seq };
-
-    await move(boris, d.id, { workspaceId: personal, parentId: null });
-
-    const gone = changesSince(app.db, team, before.team, null, 1000).changes;
-    expect(gone).toEqual(
-      expect.arrayContaining([
-        { entity: "page", id: d.id, deleted: true, removedFromSpace: true },
-        { entity: "page", id: row.id, deleted: true, removedFromSpace: true },
-      ]),
-    );
-    const came = changesSince(app.db, personal, before.personal, null, 1000).changes;
-    const kinds = (entity: string) => came.filter((c) => c.entity === entity && !c.deleted).map((c) => c.id);
-    expect(kinds("page")).toEqual(expect.arrayContaining([d.id, row.id]));
-    expect(kinds("property")).toEqual(expect.arrayContaining(d.properties.map((p: { id: string }) => p.id)));
-    expect(kinds("view")).toHaveLength(1);
-  });
-
-  it("is refused in the desktop app for synced spaces, which follow the server instead", async () => {
-    const page = await boris.createPage(team, "Synchronisée");
-    app.db
-      .insert(syncLinks)
-      .values({
-        workspaceId: team,
-        serverUrl: "https://nibloft.example.com",
-        clientId: "c",
-        accessToken: "a",
-        refreshToken: "r",
-        accessExpiresAt: new Date(),
-        peerId: "p",
-      })
-      .run();
-    const res = await move(boris, page, { workspaceId: personal, parentId: null });
-    expect(res.statusCode).toBe(409);
-    expect(spaceOf(page)).toBe(team);
-  });
-});
-
-describe("the desktop app follows a move made on the server", () => {
-  it("moves its copy when the new space is pulled before the old one", async () => {
-    const local = await makeApp();
-    const onLocal = await setupAdmin(local);
-    const me = await onLocal.id();
-    const target = (await boris.post("/api/workspaces", { name: "Partagé" })).json().workspace.id;
-    for (const [id, name] of [
-      [team, "Startup"],
-      [target, "Partagé"],
-    ]) {
-      local.db.insert(workspaces).values({ id, name, kind: "shared", createdBy: me }).run();
-      local.db.insert(workspaceMembers).values({ workspaceId: id, userId: me, role: "owner" }).run();
-      local.db
-        .insert(syncLinks)
-        .values({ workspaceId: id, serverUrl: "http://server", clientId: "c", accessToken: "a", refreshToken: "r", accessExpiresAt: new Date(), peerId: "p" })
-        .run();
-    }
-    const pull = async (ws: string, since: number) => {
-      const body = (await boris.get(`/api/sync/${ws}/changes?since=${since}&peer=p`)).json() as { seq: number; changes: SyncChange[] };
-      await applyChanges(local.db, local.collab, ws, "server", body.changes, { followMoves: true });
-      return body.seq;
-    };
-    const page = await boris.createPage(team, "Plan");
-    const child = await boris.createPage(team, "Détail", page);
-    const seqTeam = await pull(team, 0);
-    const seqTarget = await pull(target, 0);
-    const localSpace = (id: string) => local.db.select({ ws: pages.workspaceId }).from(pages).where(eq(pages.id, id)).get()?.ws;
-    expect(localSpace(child)).toBe(team);
-
-    expect((await move(boris, page, { workspaceId: target, parentId: null })).statusCode).toBe(200);
-    await pull(target, seqTarget);
-    await pull(team, seqTeam);
-    expect(localSpace(page)).toBe(target);
-    expect(localSpace(child)).toBe(target);
   });
 });

@@ -109,7 +109,7 @@ export function encodeContent(doc: Y.Doc) {
   return { state: Buffer.from(Y.encodeStateAsUpdate(doc)), json, text: prosemirrorToText(json).trim() };
 }
 
-/** The shared write path for an existing document, including direct edits and desktop sync. */
+/** The shared write path for an existing document, including direct edits made while no editor is connected. */
 export function saveDocumentContent(
   db: DbLike,
   pageId: string,

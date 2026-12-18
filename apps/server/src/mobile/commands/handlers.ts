@@ -89,7 +89,7 @@ const handlers: Handlers = {
     assertAvailable(ctx, payload.id, base, "page");
     if (payload.parentId) revisions.currentPage(tx, payload.parentId, "editor");
     requireNewPageDestination(tx, actor.userId, payload);
-    assertJsonPageType(tx, payload.pageType, undefined, payload.workspaceId);
+    assertJsonPageType(tx, payload.pageType);
     const page = insertPage(tx, payload.id, actor.userId, payload, initialSheet(payload));
     if (page.parentId && payload.linkInParent) {
       enqueueEffect(tx, actor, id, { type: "relocate_link", pageId: page.id, previousParent: null, parentId: page.parentId, closePages: false });
@@ -134,8 +134,8 @@ const handlers: Handlers = {
   "row.create": (ctx, { id, payload, base }) => {
     const { tx, actor, revisions } = ctx;
     assertAvailable(ctx, payload.id, base, "row");
-    const database = revisions.currentPage(tx, payload.databaseId, "editor");
-    assertJsonPageType(tx, payload.pageType, undefined, database.workspaceId);
+    revisions.currentPage(tx, payload.databaseId, "editor");
+    assertJsonPageType(tx, payload.pageType);
     const input = { ...payload, userId: actor.userId };
     const prepared = prepareRow(tx, input);
     const record = trackRelationBases(ctx, prepared, null);

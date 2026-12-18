@@ -13,7 +13,6 @@ const inputs = (role: PageRole = "full"): WorkspaceActions => ({
       { id: "read-only", role: "viewer", name: "Read only" },
     ],
     here: "shared",
-    hasSync: false,
     wide: () => true,
     tabs: () => true,
     locale: () => "en",

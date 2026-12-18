@@ -5,8 +5,6 @@ import { s256 } from "../src/oauth.js";
 import { ADMIN, Client, inviteUser, makeApp } from "./helpers.js";
 import { bearer, PATH, signInDevice, VERIFIER } from "./mobile-session-helpers.js";
 
-const desktopSecret = "desktop-fixture-token".repeat(2);
-
 let app: FastifyInstance;
 afterEach(async () => {
   await app.close();
@@ -40,9 +38,9 @@ async function grantOAuth(anon: Client, owner: Client, workspaceId: string, read
 }
 
 async function credentials() {
-  app = await makeApp(undefined, { NIBLOFT_DESKTOP_TOKEN: desktopSecret });
+  app = await makeApp();
   const browser = new Client(app);
-  const setup = await browser.post("/api/setup", ADMIN, { "x-nibloft-desktop-token": desktopSecret });
+  const setup = await browser.post("/api/setup", ADMIN);
   expect(setup.statusCode, setup.body).toBe(200);
   const anon = new Client(app);
   const space = await browser.personalWorkspace();
@@ -57,7 +55,6 @@ async function credentials() {
     space,
     legacy: {
       browser: { cookie: browser.cookie },
-      desktop: { "x-nibloft-desktop-token": desktopSecret },
       apiRead: await personalToken("Read", true),
       apiWrite: await personalToken("Write", false),
       oauthRead: await grantOAuth(anon, browser, space, true),
@@ -126,14 +123,8 @@ it("preserves response bytes through the legacy page and reader authorization pa
   expect(responses.map(({ statusCode, body }) => [statusCode, body])).toMatchSnapshot();
 });
 
-it("keeps desktop and MCP credentials on their original handlers and denies legacy credentials on device endpoints", async () => {
+it("keeps MCP credentials on their original handlers and denies legacy credentials on device endpoints", async () => {
   const { anon, browser, space, legacy } = await credentials();
-  const ticket = await anon.post("/api/desktop/ticket", {}, legacy.desktop);
-  expect(ticket.statusCode, ticket.body).toBe(200);
-  const desktopBrowser = new Client(app);
-  const exchange = await desktopBrowser.get(`/api/desktop/session?ticket=${ticket.json().ticket}`);
-  expect(exchange.statusCode, exchange.body).toBe(302);
-  expect(await desktopBrowser.id()).toBe(await browser.id());
 
   const page = await browser.createPage(space, "Legacy document");
   expect((await anon.request("GET", `/api/pages/${page}`, undefined, legacy.apiRead)).json().page.role).toBe("viewer");
@@ -149,7 +140,6 @@ it("keeps desktop and MCP credentials on their original handlers and denies lega
   expect((await anon.post("/mcp", rpc, rpcHeaders)).statusCode).toBe(401);
   const device = bearer((await signInDevice(anon, browser)).access_token);
   expect((await anon.post("/mcp", rpc, { ...device, ...rpcHeaders })).json().error).toBe("mobile_route_not_allowed");
-  expect((await anon.post("/api/desktop/ticket", {}, { ...legacy.desktop, ...device })).json().error).toBe("mobile_route_not_allowed");
   for (const headers of [legacy.apiRead, legacy.apiWrite, legacy.oauthRead, legacy.oauthWrite, legacy.mcp]) {
     for (const url of [PATH, PATH + "/current"]) {
       const response = await anon.request("GET", url, undefined, headers);
@@ -157,6 +147,6 @@ it("keeps desktop and MCP credentials on their original handlers and denies lega
       expect(response.json().error).toBe("token_not_allowed");
     }
   }
-  expect((await anon.request("GET", PATH, undefined, legacy.desktop)).statusCode).toBe(401);
-  expect((await desktopBrowser.get(PATH)).statusCode).toBe(200);
+  expect((await anon.request("GET", PATH)).statusCode).toBe(401);
+  expect((await browser.get(PATH)).statusCode).toBe(200);
 });

@@ -30,7 +30,7 @@ const hashingByDatabase = new WeakMap<Db, Map<string, Promise<string | null>>>()
 
 /**
  * The attachment's SHA-256, read from the file and kept the first time it is asked for (uploads have it already; files
- * brought by imports, copies or the desktop sync get it here). Null when the file is missing.
+ * brought by imports or copies get it here). Null when the file is missing.
  */
 export function attachmentSha256(db: Db, dataDir: string, a: Pick<AttachmentRow, "id" | "sha256">, expectedSize?: number): Promise<string | null> {
   if (a.sha256) return Promise.resolve(a.sha256);

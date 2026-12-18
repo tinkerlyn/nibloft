@@ -566,8 +566,7 @@ What each index is for:
 Deleting a page for good cascades to its head, scopes, items, receipts and retired ids. The typed create
 reservation survives so a lost response cannot recreate a purged page. For a server-assigned surface page, retain
 only its ID on permanent deletion. This prevents a caller-chosen UUID from giving a new page the same epoch and
-scope as a purged one, particularly a Whiteboard whose scope ID equals its page ID. The foundation refuses legacy desktop
-sync for spaces containing typed pages; `PRAGMA foreign_keys = ON` is already set in `db/index.ts`. The composite foreign key makes
+scope as a purged one, particularly a Whiteboard whose scope ID equals its page ID. `PRAGMA foreign_keys = ON` is already set in `db/index.ts`. The composite foreign key makes
 it impossible to store an item under another page's sheet, whatever the code above it does.
 
 ### In Drizzle

@@ -10,7 +10,6 @@ import { RemindersPage } from "./pages/RemindersPage";
 import { CapturePage } from "./components/QuickCapture";
 import { AccountPage } from "./pages/AccountPage";
 import { LibraryPage } from "./pages/LibraryPage";
-import { SyncPage } from "./pages/SyncPage";
 import { TasksPage } from "./tasks/TasksPage";
 import { FilePage } from "./pages/FilePage";
 
@@ -44,7 +43,6 @@ export function placeRoutes(user: Pick<PublicUser, "role">) {
       {/* A settings area opens on its first section, each on its own page (components/SettingsLayout.tsx). */}
       <Route path="/account" element={<AccountPage />} />
       <Route path="/account/:section" element={<AccountPage />} />
-      <Route path="/sync" element={<SyncPage />} />
       {user.role === "admin" && <Route path="/admin" element={<AdminPage />} />}
       {user.role === "admin" && <Route path="/admin/:section" element={<AdminPage />} />}
     </>

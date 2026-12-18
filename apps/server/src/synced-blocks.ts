@@ -13,7 +13,7 @@ import { prosemirrorToText, readContent, readStoredContents, writeContent, type 
  * Synced blocks: the same blocks shown in several pages.
  *
  * The content lives in a hidden page of its own (kind "block"), child of the page where the block was made, so that
- * live editing, history, permissions, the trash and the desktop sync work as for any page. Each page that shows it
+ * live editing, history, permissions and the trash work as for any page. Each page that shows it
  * holds a node `syncedBlock { sourceId }`, whose view edits that hidden page. Reading a copy needs access to the page
  * where the content lives: anyone else sees "No access to this content".
  */

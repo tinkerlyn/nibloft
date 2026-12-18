@@ -2,9 +2,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mobileCommandResultsSchema, mobileCommandRevisionSchema, type MobileCommand } from "@nibloft/shared";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { applyChanges, changesSince, mergePage, type SyncPage } from "../src/sync.js";
-import { openDb } from "../src/db/index.js";
-import { workspaces } from "../src/db/schema.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
 
@@ -90,7 +87,7 @@ it("G1: guest editor: create under shared page, rename, move; guests turned off 
   expect(q("SELECT title FROM pages WHERE id = ?", sub)).toBe("Guest sub");
 });
 
-it("K1: a real desktop replica pulls a web edit after a fast iPad clock", async () => {
+it("K1: a web edit after a fast iPad clock gets a later field clock and wins", async () => {
   const id = await admin.createPage(workspaceId, "Start");
   const rev = await revise(id);
   // Device clock 4 minutes fast (inside the accepted skew).
@@ -99,26 +96,12 @@ it("K1: a real desktop replica pulls a web edit after a fast iPad clock", async 
   expect(got[0]).toMatchObject({ outcome: "applied" });
   const mobileClock = JSON.parse(q("SELECT field_clock FROM pages WHERE id = ?", id) as string).title as number;
   expect(mobileClock).toBeLessThan(skewed);
-  const replica = openDb(":memory:");
-  try {
-    replica.insert(workspaces).values({ id: workspaceId, name: "Desktop replica", kind: "shared" }).run();
-    const first = changesSince(app.db, workspaceId, 0, null);
-    await applyChanges(replica, null, workspaceId, "server", first.changes);
-    const readTitle = () => replica.$client.prepare("SELECT title FROM pages WHERE id = ?").pluck().get(id);
-    expect(readTitle()).toBe("iPad");
-    // Make the later web write occur in a different desktop clock millisecond.
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    ok(await admin.patch(`/api/pages/${id}`, { title: "Web" }));
-    const webClock = JSON.parse(q("SELECT field_clock FROM pages WHERE id = ?", id) as string).title as number;
-    const desktop = { title: "iPad", fieldClock: { title: mobileClock } } as unknown as SyncPage;
-    const merged = mergePage(desktop, { title: "Web", fieldClock: { title: webClock } } as unknown as SyncPage);
-    expect(merged?.fields.title).toBe("Web");
-    const second = changesSince(app.db, workspaceId, first.seq, null);
-    await applyChanges(replica, null, workspaceId, "server", second.changes);
-    expect(readTitle()).toBe("Web");
-  } finally {
-    replica.$client.close();
-  }
+  // Make the later web write occur in a different clock millisecond.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  ok(await admin.patch(`/api/pages/${id}`, { title: "Web" }));
+  const webClock = JSON.parse(q("SELECT field_clock FROM pages WHERE id = ?", id) as string).title as number;
+  expect(webClock).toBeGreaterThan(mobileClock);
+  expect(q("SELECT title FROM pages WHERE id = ?", id)).toBe("Web");
 });
 
 it("K2: two devices, same cell, current base vs stale base, and a multi-cell edit where one cell loses", async () => {
@@ -203,7 +186,7 @@ it("stores only the named cell and row revision for a one-cell edit in a 50-colu
   expect((await send([edit])).body).toBe(response.body);
 });
 
-it.each([0, -60_000])("advances the Desktop clock when SQLite wall time changes by %i ms between renames", async (step) => {
+it.each([0, -60_000])("advances the field clock when SQLite wall time changes by %i ms between renames", async (step) => {
   const id = await admin.createPage(workspaceId, "Start");
   const firstTime = Math.ceil(Date.now() / 1000) * 1000 + 1000;
   let wallTime = firstTime;
@@ -215,25 +198,12 @@ it.each([0, -60_000])("advances the Desktop clock when SQLite wall time changes 
     return JSON.parse(q("SELECT field_clock FROM pages WHERE id = ?", id) as string).title as number;
   };
 
-  const replica = openDb(":memory:");
-  try {
-    replica.insert(workspaces).values({ id: workspaceId, name: "Desktop replica", kind: "shared" }).run();
-    const readTitle = () => replica.$client.prepare("SELECT title FROM pages WHERE id = ?").pluck().get(id);
-    const firstClock = await rename("First edit");
-    expect(firstClock).toBe(firstTime);
-    const first = changesSince(app.db, workspaceId, 0, null);
-    await applyChanges(replica, null, workspaceId, "server", first.changes);
-    expect(readTitle()).toBe("First edit");
-
-    wallTime += step;
-    const secondClock = await rename("Second edit");
-    expect(secondClock).toBe(firstClock + 1);
-    const second = changesSince(app.db, workspaceId, first.seq, null);
-    await applyChanges(replica, null, workspaceId, "server", second.changes);
-    expect(readTitle()).toBe("Second edit");
-  } finally {
-    replica.$client.close();
-  }
+  const firstClock = await rename("First edit");
+  expect(firstClock).toBe(firstTime);
+  wallTime += step;
+  const secondClock = await rename("Second edit");
+  expect(secondClock).toBe(firstClock + 1);
+  expect(q("SELECT title FROM pages WHERE id = ?", id)).toBe("Second edit");
 });
 
 it("uses the web field clock after a web rename supersedes a fast iPad's order entry", async () => {
@@ -304,7 +274,7 @@ it("conflicts only stale dependent fields and replays the original applied and c
   expect(await outcomes([a, b])).toEqual(together);
 });
 
-it("lets desktop pull a browser cell edit after an iPad with a fast clock", async () => {
+it("gives a browser cell edit after an iPad with a fast clock a later field clock", async () => {
   const db = ok(await admin.post("/api/databases", { workspaceId, title: "DB" })).database;
   const route = `/api/databases/${db.id}`;
   const field = ok(await admin.post(route + "/properties", { name: "Amount", type: "number" })).property.id as string;
@@ -318,24 +288,11 @@ it("lets desktop pull a browser cell edit after an iPad with a fast clock", asyn
   const ipadClock = readClock();
   expect(ipadClock).toBeLessThan(ahead);
   expect(Date.parse(ok(await admin.get(route + "/rows/" + id)).row.updatedAt)).toBeLessThan(ahead);
-  const desktop = openDb(":memory:");
-  try {
-    desktop.insert(workspaces).values({ id: workspaceId, name: "Desktop replica", kind: "shared" }).run();
-    const first = changesSince(app.db, workspaceId, 0, null);
-    await applyChanges(desktop, null, workspaceId, "server", first.changes);
-    const readCell = () => JSON.parse(desktop.$client.prepare("SELECT props FROM pages WHERE id = ?").pluck().get(id) as string)[field];
-    expect(readCell()).toBe(2);
 
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    ok(await admin.patch(route + "/rows/" + id, { values: { [field]: 3 } }));
-    expect(readClock()).toBeGreaterThan(ipadClock);
-    const after = changesSince(app.db, workspaceId, first.seq, null);
-    await applyChanges(desktop, null, workspaceId, "server", after.changes);
-    expect(readCell()).toBe(3);
-    expect(ok(await admin.get(route + "/rows/" + id)).row.values[field]).toBe(3);
-  } finally {
-    desktop.$client.close();
-  }
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  ok(await admin.patch(route + "/rows/" + id, { values: { [field]: 3 } }));
+  expect(readClock()).toBeGreaterThan(ipadClock);
+  expect(ok(await admin.get(route + "/rows/" + id)).row.values[field]).toBe(3);
 });
 
 it("accepts a dependent no-op but conflicts after the browser changes the cell and puts it back", async () => {

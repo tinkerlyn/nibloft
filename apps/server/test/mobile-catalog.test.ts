@@ -237,7 +237,7 @@ it("resets on a revoked or added share, including a revoke-and-regrant, and filt
   ok(await member.put(`/api/favorites/${first}`, {}));
   ok(await member.put("/api/inbox/target", { target: { pageId: first } }));
   ok(await member.get(`/api/pages/${first}`));
-  // These references are stale once the share is gone, including after a desktop/SQL import.
+  // These references are stale once the share is gone, including after a direct SQL import.
   app.db.update(users).set({ homePageId: first }).where(eq(users.id, userId)).run();
   const headers = await signIn(member);
   const firstSnapshot = await batch(headers, 1);
@@ -305,7 +305,7 @@ it("resets if a move or a deleted ancestor cuts off access to a surviving page",
   expect(JSON.stringify(await batch(headers, 500))).not.toContain(move);
 
   cursor = (await batch(headers, 1)).nextCursor;
-  // Desktop sync can delete a single page before its descendants arrive.
+  // Older databases can hold a page deleted without its descendants (by the retired desktop sync).
   app.db.delete(pages).where(eq(pages.id, branch)).run();
   await assertReset(headers, cursor);
   expect(JSON.stringify(await batch(headers, 500))).not.toContain(orphan);

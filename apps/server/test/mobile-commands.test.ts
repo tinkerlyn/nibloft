@@ -142,7 +142,7 @@ it("keeps the original row, journal, automation run, webhook and live notificati
   const write = vi.fn(() => true);
   const stream = app.liveEvents.connect(await admin.id(), { write, end: vi.fn() } as unknown as ServerResponse);
   const create = make("row.create", { id: randomUUID(), databaseId: database, pageType: "whiteboard", title: "Offline", values: { [left]: "initial" } });
-  // Make this row a catalog destination so the catalog includes its frame. Desktop's row journal is independent.
+  // Make this row a catalog destination so the catalog includes its frame. The sync_changes journal is independent.
   app.db.$client.prepare("UPDATE users SET capture_target = ? WHERE id = ?").run(JSON.stringify({ pageId: create.payload.id }), await admin.id());
   app.liveEvents.flush();
   write.mockClear();
@@ -270,7 +270,7 @@ it("uses canonical JSON for identity and refuses a changed payload under the sam
 
 const titleOf = ({ payload }: { payload: { id: string } }) => title(payload.id);
 
-it("merges disjoint cells and reports the winning same-cell value using the desktop clock rule", async () => {
+it("merges disjoint cells and reports the winning same-cell value using the field clock rule", async () => {
   const { database, left, right } = await data();
   const row = ok(await admin.post(`/api/databases/${database}/rows`, { title: "Shared" })).row.id as string;
   const other = await signInDevice(anon, admin);

@@ -14,7 +14,6 @@ import {
   Monitor,
   Moon,
   Plus,
-  RefreshCw,
   Settings,
   Sparkles,
   Wand2,
@@ -41,7 +40,7 @@ import { startTour } from "../lib/onboarding";
  * The palette's actions of the whole app: create in a space, quick capture, go to a part of the app, theme and
  * language.
  */
-export function useAppActions({ capture, newSpace, hasSync, gallery }: { capture: () => void; newSpace: () => void; hasSync: boolean; gallery: () => void }) {
+export function useAppActions({ capture, newSpace, gallery }: { capture: () => void; newSpace: () => void; gallery: () => void }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const refresh = useRefreshPages();
@@ -62,7 +61,6 @@ export function useAppActions({ capture, newSpace, hasSync, gallery }: { capture
       "go:library": Library,
       "go:graph": Waypoints,
       "go:trash": Trash2,
-      "go:sync": RefreshCw,
       "go:account": User,
       "go:admin": Settings,
       tour: Sparkles,
@@ -85,7 +83,6 @@ export function useAppActions({ capture, newSpace, hasSync, gallery }: { capture
       types: typed.types,
       workspaces,
       role: user?.role,
-      hasSync,
       gallery: workspaces.some(writableSpace),
       wide: () => !!window.matchMedia?.("(min-width: 768px)").matches,
       tabs: () => getTabs().enabled,

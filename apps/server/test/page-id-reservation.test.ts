@@ -3,7 +3,6 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { timeOrderedId } from "../src/audit.js";
 import { readContent } from "../src/collab.js";
-import { changesSince } from "../src/sync.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -222,27 +221,4 @@ it("leaves a trashed page restorable until the actual delete", async () => {
   expect(app.db.$client.prepare("SELECT id FROM surface_retired_pages WHERE id = ?").get(id)).toBeUndefined();
   ok(await owner.post(page(id) + "/restore"));
   expect(ok(await owner.get(page(id))).page.id).toBe(id);
-});
-
-it("silently skips a retired ID in a desktop push, just like a page held by another space", async () => {
-  const ws = ok(await owner.post("/api/workspaces", { name: "Synced space" })).workspace.id as string;
-  const id = await owner.createPage(ws, "Will be deleted");
-  const change = changesSince(app.db, ws, 0, null).changes.find((c) => c.id === id);
-  if (!change || change.entity !== "page" || change.deleted) throw new Error("Missing fixture page");
-  const push = (target: string) =>
-    owner.post(`/api/sync/${ws}/push`, {
-      peer: "test-desktop",
-      changes: [{ ...change, id: target, data: { ...change.data, id: target } }],
-    });
-  // A stale client must never turn a permanent deletion back into an insert.
-  ok(await owner.delete(page(id)));
-  const deletion = { entity: "page", id, deleted: true, removedFromSpace: true };
-  expect(ok(await owner.post(`/api/sync/${ws}/push`, { peer: "test-desktop", changes: [deletion] })).applied).toBe(1);
-  const hidden = await owner.createPage(space, "Private page");
-  const reserved = await push(id);
-  const occupied = await push(hidden);
-  expect(ok(reserved).applied).toBe(0);
-  expectSameResponse(reserved, occupied);
-  expect(ok(await push(randomUUID())).applied).toBe(1);
-  expectReserved([id]);
 });

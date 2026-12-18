@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { workspaceMembers, workspaces } from "../src/db/schema.js";
-import { applyChanges, changesSince, type SyncChange } from "../src/sync.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -55,28 +53,5 @@ describe("database pages", () => {
     await boris.patch(`/api/pages/${d.id}`, { description: "Publique" });
     const token = (await boris.put(`/api/pages/${d.id}/public-link`, {})).json().link.token;
     expect((await app.inject({ method: "GET", url: `/api/public/${token}/pages/${d.id}` })).json().page.description).toBe("Publique");
-  });
-
-  it("carries the description and the lock through the desktop sync, both ways", async () => {
-    const local = await makeApp();
-    const onLocal = await setupAdmin(local);
-    const shared = (await boris.post("/api/workspaces", { name: "Famille" })).json().workspace.id;
-    const me = await onLocal.id();
-    local.db.insert(workspaces).values({ id: shared, name: "Famille", kind: "shared", createdBy: me }).run();
-    local.db.insert(workspaceMembers).values({ workspaceId: shared, userId: me, role: "owner" }).run();
-    const d = await newDatabase(shared, "Courses");
-    await boris.patch(`/api/pages/${d.id}`, { description: "Pour la semaine" });
-
-    const res = await boris.get(`/api/sync/${shared}/changes?since=0&peer=local-peer-0001`);
-    await applyChanges(local.db, local.collab, shared, "server", (res.json() as { changes: SyncChange[] }).changes);
-    expect((await detail(d.id, onLocal)).description).toBe("Pour la semaine");
-
-    // Changed and locked on the computer: the same on the server after the next push.
-    await onLocal.patch(`/api/pages/${d.id}`, { description: "Pour le mois" });
-    await onLocal.patch(`/api/pages/${d.id}`, { locked: true });
-    const mine = changesSince(local.db, shared, 0, "server", 10_000);
-    expect((await boris.post(`/api/sync/${shared}/push`, { peer: "local-peer-0001", changes: mine.changes })).statusCode).toBe(200);
-    expect(await detail(d.id)).toMatchObject({ description: "Pour le mois", locked: true });
-    await local.close();
   });
 });

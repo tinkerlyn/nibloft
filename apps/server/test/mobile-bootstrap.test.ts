@@ -143,13 +143,10 @@ function v7At(ms: number) {
   return `${hex.slice(0, 8)}-${hex.slice(8)}-7${random.slice(15)}`;
 }
 
-it("checks bootstrap validation, freshness, origin and the desktop token on the browser route", async () => {
-  const desktopToken = "fixture-desktop-token".repeat(2);
-  app = await makeApp(undefined, { NIBLOFT_DESKTOP_TOKEN: desktopToken });
+it("checks bootstrap validation, freshness and origin on the browser route", async () => {
+  app = await makeApp();
   const client = new Client(app);
-  const exact = setupHeaders();
-  expect((await client.post(url, nativeInput, exact)).statusCode).toBe(404);
-  const headers = { ...exact, "x-nibloft-desktop-token": desktopToken };
+  const headers = setupHeaders();
   expect((await client.post(url, nativeInput, { ...headers, origin: "https://cross-origin.example" })).json().error).toBe("bad_origin");
   expect((await client.post(url, JSON.stringify(nativeInput), { ...headers, "content-type": "text/plain" })).statusCode).toBe(415);
   expect((await client.post(url, { ...nativeInput, password: "short" }, headers)).json().error).toBe("invalid_input");
@@ -160,7 +157,6 @@ it("checks bootstrap validation, freshness, origin and the desktop token on the 
   }
   expect(count("users")).toBe(0);
   expect((await client.post(url, nativeInput, headers)).statusCode).toBe(200);
-  expect((await client.post(url, nativeInput, exact)).statusCode).toBe(404);
 });
 
 it("shares the browser and device setup IP budget without allocating receipts for refusals", async () => {
@@ -230,22 +226,14 @@ it("rechecks account existence after hashing two browser setup requests", async 
   expect([count("users"), count("sessions")]).toEqual([1, 1]);
 });
 
-it("serializes desktop ticket initialization with device bootstrap", async () => {
-  const token = "fixture-desktop-token".repeat(2);
-  app = await makeApp(undefined, { NIBLOFT_DESKTOP_TOKEN: token });
-  const client = new Client(app);
-  const desktopHeaders = { "x-nibloft-desktop-token": token };
-  const makeTicket = async () => (await client.post("/api/desktop/ticket", {}, desktopHeaders)).json().ticket;
-  const [a, b] = await Promise.all([makeTicket(), makeTicket()]);
-  const responses = await Promise.all([
-    client.get(`/api/desktop/session?ticket=${a}`),
-    client.get(`/api/desktop/session?ticket=${b}`),
-    client.post(url, nativeInput, { ...setupHeaders(), ...desktopHeaders }),
-  ]);
-  expect(responses.slice(0, 2).map(({ statusCode }) => statusCode)).toEqual([302, 302]);
-  expect([200, 409]).toContain(responses[2]!.statusCode);
-  expect([count("users"), count("sessions")]).toEqual([1, 2]);
-  expect((await client.get(url)).json().needsSetup).toBe(false);
+it("serializes browser setup with device bootstrap", async () => {
+  app = await makeApp();
+  const browser = new Client(app);
+  const device = new Client(app);
+  const responses = await Promise.all([browser.post(url, ADMIN), device.post(url, nativeInput, setupHeaders())]);
+  expect(responses.map(({ statusCode }) => statusCode).sort()).toEqual([200, 409]);
+  expect(count("users")).toBe(1);
+  expect((await browser.get(url)).json().needsSetup).toBe(false);
 });
 
 it("does not recover a bootstrap session after the account changes security state", async () => {

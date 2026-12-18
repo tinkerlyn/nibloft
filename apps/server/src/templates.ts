@@ -241,7 +241,7 @@ export async function copyTree(
         const readable = pageReader(tx, target.userId, references);
         for (const id of references) if (!readable(id)) throw notFound();
       }
-      for (const p of typedSources) assertPageTypeCreatable(tx, p.pageType!, target.workspaceId);
+      for (const p of typedSources) assertPageTypeCreatable(tx, p.pageType!);
       for (const p of sources) {
         const id = ids.get(p.id)!;
         const content = !isTypedPage(p) && p.contentJson ? renewBlockIds(remap(p.contentJson as ProseMirrorNode)) : null;

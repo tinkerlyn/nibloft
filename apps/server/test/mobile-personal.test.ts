@@ -23,7 +23,6 @@ import * as projection from "../src/mobile/personal/projection.js";
 import { createPersonalStream } from "../src/mobile/personal/stream.js";
 import * as taskDirectory from "../src/mobile/personal/task-assignees.js";
 import { indexedTaskIdentity } from "../src/mobile/personal/targets.js";
-import { applyChanges, changesSince } from "../src/sync.js";
 import { noteTaskChecked } from "../src/tasks.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
 import { syncMentions } from "../src/mentions.js";
@@ -1161,7 +1160,7 @@ it.each(["untitled page duplicate", "untitled row from default template", "row d
   },
 );
 
-it.each(["empty workspace", "permanent sync deletion"] as const)("retracts permanently deleted tasks after %s", async (operation) => {
+it.each(["empty workspace", "direct storage deletion"] as const)("retracts permanently deleted tasks after %s", async (operation) => {
   const space = json(await admin.post("/api/workspaces", { name: "Team tasks" })).workspace.id;
   const pageId = await admin.createPage(space, "Page with only a task");
   plainTask(pageId);
@@ -1171,8 +1170,8 @@ it.each(["empty workspace", "permanent sync deletion"] as const)("retracts perma
   if (operation === "empty workspace") {
     expect(json(await admin.delete(`/api/workspaces/${space}/content`)).deleted).toBe(1);
   } else {
-    // The local sync consumer can receive a permanent deletion of a page still in use here.
-    expect(await applyChanges(app.db, app.collab, space, "remote", [{ entity: "page", id: pageId, deleted: true }])).toBe(1);
+    // The feed follows the SQLite triggers, whatever code path deletes the row.
+    app.db.delete(pages).where(eq(pages.id, pageId)).run();
   }
   expect(app.db.select().from(pages).where(eq(pages.id, pageId)).get()).toBeUndefined();
   const updated = await follow(device, initial);
@@ -1180,7 +1179,9 @@ it.each(["empty workspace", "permanent sync deletion"] as const)("retracts perma
   await expectWebTasks(updated);
 });
 
-it("rechecks a surviving child when desktop sync permanently deletes its trashed parent", async () => {
+// Older databases can hold a page deleted for good without its children, or a trashed parent added after its child
+// (both by the retired desktop sync). Writing the rows directly reproduces that through the same triggers.
+it("rechecks a surviving child when its trashed parent is deleted for good", async () => {
   const space = json(await admin.post("/api/workspaces", { name: "Synced tasks" })).workspace.id;
   const parent = await admin.createPage(space, "Parent");
   const child = await admin.createPage(space, "Child", parent);
@@ -1189,13 +1190,8 @@ it("rechecks a surviving child when desktop sync permanently deletes its trashed
   const device = await signIn(admin);
   const initial = await snapshot(device);
   expect(initial.frames).toEqual([]);
-  const result = json(
-    await admin.post(`/api/sync/${space}/push`, {
-      peer: "desktop-archive",
-      changes: [{ entity: "page", id: parent, deleted: true }],
-    }),
-  );
-  expect(result.applied).toBe(1);
+  expect(app.db.$client.prepare("DELETE FROM pages WHERE id = ?").run(parent).changes).toBe(1);
+  expect(app.db.$client.prepare("SELECT parent_id FROM pages WHERE id = ?").pluck().get(child)).toBe(parent);
   const updated = await follow(device, initial);
   expect(updated.frames).toContainEqual(expect.objectContaining({ kind: "task", pageId: child }));
   await expectWebTasks(updated);
@@ -1780,7 +1776,7 @@ it("keeps saved comment outcomes tied to their original thread and page", async 
   const change = edit("comment.edit", { id: commentId, body: "Saved body" }, { body: initial.target!.fields.body!.revision });
   expect(await submit(device, generation, [change])).toMatchObject([{ outcome: "applied" }]);
   const sqlite = app.db.$client;
-  // Desktop sync can restore a deleted comment or thread with the same ID in a different location.
+  // A comment or thread whose stored row no longer sits where the command saw it counts as deleted.
   const differentThread = await addThread(firstPage);
   sqlite.prepare("UPDATE comments SET thread_id = ? WHERE id = ?").run(differentThread, commentId);
   expect(await submit(device, generation, [change])).toMatchObject([{ reason: "target_deleted" }]);
@@ -1931,22 +1927,19 @@ it("replicates the immediate task-index update before the editor saves", async (
   await expectWebTasks(updated);
 });
 
-it("retracts a task when desktop sync inserts its missing trashed parent", async () => {
+it("retracts a task when its missing trashed parent is inserted", async () => {
   const space = json(await admin.post("/api/workspaces", { name: "Desktop space" })).workspace.id;
   const parent = randomUUID();
   const child = await admin.createPage(space, "Child with task");
   app.db.update(pages).set({ parentId: parent }).where(eq(pages.id, child)).run();
   plainTask(child);
-  const change = changesSince(app.db, space, 0, null).changes.find((entry) => entry.entity === "page" && entry.id === child);
-  if (!change || change.entity !== "page" || change.deleted) throw new Error("Missing child fixture");
-  const push = `/api/sync/${space}/push`;
 
   const device = await signIn(admin);
   const initial = await snapshot(device);
   expect(frame(initial.frames, "task").pageId).toBe(child);
 
-  const parentData = { ...change.data, id: parent, parentId: null, title: "Trashed parent", deletedAt: Date.now(), content: null };
-  expect(json(await admin.post(push, { peer: "desktop-restore", changes: [{ entity: "page", id: parent, data: parentData }] })).applied).toBe(1);
+  const insert = app.db.$client.prepare("INSERT INTO pages (id, workspace_id, parent_id, title, deleted_at) VALUES (?, ?, NULL, 'Trashed parent', ?)");
+  expect(insert.run(parent, space, Date.now()).changes).toBe(1);
   const updated = await follow(device, initial);
   expect(updated.frames).toEqual([]);
   await expectWebTasks(updated);

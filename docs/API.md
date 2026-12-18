@@ -384,12 +384,6 @@ session. `GET /api/mobile/v1/commands/revisions?id=<page-or-row-id>` returns
 field values and their base revisions. See the [command contract](../apps/server/src/mobile/commands/README.md)
 for command types, receipts, dependency ordering, and reset and replay behavior.
 
-## Desktop sync
-
-The [legacy desktop sync routes](PAGE_TYPES.md#desktop-sync) refuse a space containing File, Notebook or
-Whiteboard pages, including in its trash. Notebook and Whiteboard clients use the
-[surface sync routes](SURFACE_SYNC.md) for body data.
-
 ## Examples
 
 Add a row to a to-do database, with a note in its page:

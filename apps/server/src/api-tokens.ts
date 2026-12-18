@@ -116,10 +116,6 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET", /^\/api\/pages\/[^/]+\/surface(\/scopes\/[^/]+\/items)?$/],
   ["POST", /^\/api\/pages\/[^/]+\/surface\/ops$/],
   ["GET POST", /^\/api\/import\/files\/?$/],
-  // Sync with the desktop app (routes/sync.ts).
-  ["GET", /^\/api\/sync\/[^/]+\/changes$/],
-  ["POST", /^\/api\/sync\/[^/]+\/push$/],
-  ["PUT", /^\/api\/sync\/[^/]+\/attachments\/[^/]+$/],
   ["GET", /^\/api\/users$/],
   ["GET", /^\/api\/workspaces$/],
   ["GET", /^\/api\/workspaces\/[^/]+\/pages$/],

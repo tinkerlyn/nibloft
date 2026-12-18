@@ -12,7 +12,6 @@ import {
   Pin,
   PinOff,
   Plus,
-  RefreshCw,
   Settings,
   SquarePen,
   Trash2,
@@ -179,7 +178,6 @@ export function usePlace(path: string, pages: Map<string, PageSummary>): { title
     "/trash": [t("trash.title"), <Trash2 size={14} key="i" />],
     "/capture": [t("capture.capture"), <SquarePen size={14} key="i" />],
     "/account": [t("account.title"), <User size={14} key="i" />],
-    "/sync": [t("sync.title"), <RefreshCw size={14} key="i" />],
     "/admin": [t("admin.title"), <Settings size={14} key="i" />],
   };
   // A settings area's sections (/admin/sso) are under its name.

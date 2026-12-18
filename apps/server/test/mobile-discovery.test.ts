@@ -28,30 +28,19 @@ async function close(app: FastifyInstance) {
 afterEach(() => vi.unstubAllEnvs());
 
 // Snapshots captured against origin/main (1f4badae), before the mobile route is registered.
-it.each([false, true])("preserves the legacy health response (desktop %s)", async (desktop) => {
+it("preserves the legacy health response", async () => {
   vi.stubEnv("NIBLOFT_VERSION", "0.1.2");
-  const app = await makeApp(undefined, desktop ? { NIBLOFT_DESKTOP_TOKEN: "local-desktop-token".repeat(2) } : {});
+  const app = await makeApp();
   try {
     const health = await app.inject("/api/health");
     expect(health.statusCode).toBe(200);
-    if (desktop) {
-      expect(health.json()).toMatchInlineSnapshot(`
-        {
-          "desktop": true,
-          "ok": true,
-          "sourceCodeUrl": "https://github.com/tinkerlyn/nibloft",
-          "version": "0.1.2",
-        }
-      `);
-    } else {
-      expect(health.json()).toMatchInlineSnapshot(`
-        {
-          "ok": true,
-          "sourceCodeUrl": "https://github.com/tinkerlyn/nibloft",
-          "version": "0.1.2",
-        }
-      `);
-    }
+    expect(health.json()).toMatchInlineSnapshot(`
+      {
+        "ok": true,
+        "sourceCodeUrl": "https://github.com/tinkerlyn/nibloft",
+        "version": "0.1.2",
+      }
+    `);
   } finally {
     await close(app);
   }

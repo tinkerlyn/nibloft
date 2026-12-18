@@ -60,7 +60,7 @@ export function assertFilePageDestination(
     if (kind === "row") throw notFound();
     requireWorkspaceRole(db, userId, workspaceId, CAN_CREATE_ROOT_PAGES);
   }
-  assertPageTypeCreatable(db, "file", workspaceId);
+  assertPageTypeCreatable(db, "file");
 }
 
 export function insertFilePageBody(db: DbLike, pageId: string, userId: string, attachment: StoredPdf) {
@@ -106,7 +106,7 @@ export function checkFileDestination(db: DbLike, { userId, workspaceId, parentId
 export function insertFilePage(tx: DbLike, input: NewFilePage) {
   const { id, parentId, databaseId, userId, attachment, title, icon } = input;
   const workspaceId = checkFileDestination(tx, input);
-  assertPageTypeCreatable(tx, "file", workspaceId);
+  assertPageTypeCreatable(tx, "file");
   const page = databaseId
     ? insertRow(tx, { id, databaseId, userId, title, icon, values: input.props ?? {}, pageType: "file" })
     : tx

@@ -14,7 +14,6 @@ import { spaceAdminInventory } from "./mobile-space-admin-inventory.js";
 
 const routes = vi.hoisted(() => new Map<string, { method: HTTPMethods; url: string }>());
 const probe = "x-test-admission-probe";
-const desktopSecret = "desktop-fixture-token".repeat(2);
 
 vi.mock("fastify", async (importOriginal) => {
   const fastify = await importOriginal<typeof import("fastify")>();
@@ -70,9 +69,9 @@ async function grantOAuth(anon: Client, owner: Client, workspaceId: string, read
 
 it("checks device admission alongside the legacy compatibility table", async () => {
   routes.clear();
-  app = await makeApp(undefined, { NIBLOFT_DESKTOP_TOKEN: desktopSecret });
+  app = await makeApp();
   const browser = new Client(app);
-  expect((await browser.post("/api/setup", ADMIN, { "x-nibloft-desktop-token": desktopSecret })).statusCode).toBe(200);
+  expect((await browser.post("/api/setup", ADMIN)).statusCode).toBe(200);
   const anon = new Client(app);
   const space = await browser.personalWorkspace();
   const personal = async (name: string, readOnly: boolean) =>
@@ -81,7 +80,6 @@ it("checks device admission alongside the legacy compatibility table", async () 
   let deviceCookieToken = bearer((await signInDevice(anon, browser)).access_token);
   const creds: Record<string, Record<string, string>> = {
     browser: { cookie: browser.cookie },
-    desktop: { "x-nibloft-desktop-token": desktopSecret },
     apiRead: await personal("Read", true),
     apiWrite: await personal("Write", false),
     oauthRead: await grantOAuth(anon, browser, space, true),

@@ -28,7 +28,6 @@ export function appPalette(
     here?: string;
     types: readonly TypedCreation[];
     role?: "admin" | "member" | "guest";
-    hasSync: boolean;
     /** Only clients with a gallery host opt in. */
     gallery?: boolean;
     wide: () => boolean;
@@ -36,7 +35,7 @@ export function appPalette(
     locale: () => Locale;
   },
 ) {
-  const { workspaces, here, types, role, hasSync, wide, tabs, locale } = options;
+  const { workspaces, here, types, role, wide, tabs, locale } = options;
   const guest = role === "guest";
   const spaces = workspaces.filter(({ role }) => role === "owner" || role === "editor").sort((a, b) => Number(b.id === here) - Number(a.id === here));
   const actions: PaletteAction[] = [];
@@ -92,7 +91,6 @@ export function appPalette(
     go("library", "/pages", "library.title", () => !guest),
     go("graph", "/graph", "graph.title", () => !guest),
     go("trash", "/trash", "trash.title", () => !guest),
-    go("sync", "/sync", "sync.title", () => hasSync),
     go("account", "/account", "account.title"),
     go("admin", "/admin", "admin.title", () => role === "admin"),
     { id: "tour", title: () => t("tour.paletteAction"), keywords: () => t("tour.paletteKeywords"), section: "go", when: () => !guest },

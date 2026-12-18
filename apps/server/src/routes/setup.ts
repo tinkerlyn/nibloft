@@ -5,7 +5,6 @@ import { invitations, pages, users } from "../db/schema.js";
 import { HttpError, parseBody, requireAdmin, requireUser } from "../http.js";
 import { toPublicUser } from "../users.js";
 import { startSession } from "./session-cookie.js";
-import { requireDesktopToken } from "../auth/desktop-token.js";
 import { passkeySite } from "./passkeys.js";
 import { getInstanceSettings, saveInstanceSettings } from "../settings.js";
 import { fileStore } from "../files.js";
@@ -48,8 +47,6 @@ export const setupRoutes: FastifyPluginAsync = async (app) => {
 
   // Creates the administrator while the account table is empty. The browser also serves an emptied instance.
   app.post("/setup", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req, reply) => {
-    // The local app signs in as the first administrator, so only it can authorize creating that account.
-    if (app.config.desktop) requireDesktopToken(req.headers["x-nibloft-desktop-token"], app.config.desktop.token);
     const isDevice = req.headers["x-nibloft-setup"] === "device";
     if (isDevice) {
       reply.header("cache-control", "no-store");

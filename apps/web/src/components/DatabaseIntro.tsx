@@ -8,7 +8,7 @@ export function DatabaseIntro({ page, canEdit, onSave }: { page: PageDetail; can
   const timer = useRef<number | undefined>(undefined);
   const pending = useRef<string | null>(null);
 
-  // Changed elsewhere (another tab, the desktop sync): shown, unless it is being typed here.
+  // Changed elsewhere (another tab, another person, the iPad): shown, unless it is being typed here.
   useEffect(() => {
     if (pending.current === null) setDescription(page.description);
   }, [page.description]);

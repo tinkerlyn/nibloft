@@ -1,10 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
-import { AlertTriangle, ChevronsUpDown, LogOut, RefreshCw, ShieldCheck, Trash2, User } from "lucide-react";
+import { AlertTriangle, ChevronsUpDown, LogOut, ShieldCheck, Trash2, User } from "lucide-react";
 import { t, type PublicUser } from "@nibloft/shared";
 import { useBranding } from "../lib/branding";
 import { signOut } from "../lib/session-actions";
-import { syncErrorText, type SyncLink } from "../pages/SyncPage";
 import { Avatar } from "./Avatar";
 import { useCloseSidebar } from "./SidebarLayout";
 import { useUpdateStatus } from "./UpdateNotice";
@@ -26,7 +25,7 @@ export function SidebarAccountLabel({ user, warning }: { user: Pick<PublicUser, 
   );
 }
 
-export function SidebarFooter({ user, showTrash, syncLinks }: { user: PublicUser; showTrash: boolean; syncLinks?: SyncLink[] }) {
+export function SidebarFooter({ user, showTrash }: { user: PublicUser; showTrash: boolean }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -38,9 +37,6 @@ export function SidebarFooter({ user, showTrash, syncLinks }: { user: PublicUser
   const admin = user.role === "admin";
   const update = useUpdateStatus(admin).data;
   const updateWarning = admin && update?.available && !update.dismissed && update.latest ? t("update.available", { version: update.latest.version }) : null;
-  const syncError = syncLinks?.find((link) => link.lastError)?.lastError;
-  const syncWarning = syncError && syncErrorText(syncError);
-  const warning = syncWarning || updateWarning;
 
   useEffect(() => {
     if (!open) return;
@@ -82,8 +78,8 @@ export function SidebarFooter({ user, showTrash, syncLinks }: { user: PublicUser
         type="button"
         aria-expanded={open}
         aria-controls={panelId}
-        aria-label={[user.name, t("account.title"), warning].filter(Boolean).join(" · ")}
-        title={[warning, user.name].filter(Boolean).join(" · ")}
+        aria-label={[user.name, t("account.title"), updateWarning].filter(Boolean).join(" · ")}
+        title={[updateWarning, user.name].filter(Boolean).join(" · ")}
         onClick={(event) => {
           // Safari doesn't focus buttons on click. Keep Escape and Tab within reach.
           event.currentTarget.focus({ preventScroll: true });
@@ -91,7 +87,7 @@ export function SidebarFooter({ user, showTrash, syncLinks }: { user: PublicUser
         }}
         className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1 text-left text-sm font-medium hover:bg-neutral-200/50 aria-expanded:bg-neutral-200/70 dark:hover:bg-neutral-800/60 dark:aria-expanded:bg-neutral-800"
       >
-        <SidebarAccountLabel user={user} warning={!!warning} />
+        <SidebarAccountLabel user={user} warning={!!updateWarning} />
       </button>
       <div
         ref={panel}
@@ -107,16 +103,6 @@ export function SidebarFooter({ user, showTrash, syncLinks }: { user: PublicUser
         <NavLink to="/account" onClick={followLink} className={link}>
           <User size={17} /> {t("account.title")}
         </NavLink>
-        {syncLinks && (
-          <NavLink to="/sync" onClick={followLink} className={link}>
-            <RefreshCw size={17} /> {t("sync.title")}
-            {syncWarning && (
-              <span className="ml-auto text-amber-500" title={syncWarning} data-sync-warning>
-                <AlertTriangle size={14} aria-label={syncWarning} />
-              </span>
-            )}
-          </NavLink>
-        )}
         {admin && (
           <NavLink to="/admin" onClick={followLink} className={link}>
             <ShieldCheck size={17} /> {t("admin.title")}

@@ -81,14 +81,14 @@ export function declaredPageType(raw: unknown): KnownPageType | undefined {
   return parsed.data;
 }
 
-export function assertJsonPageType(db: DbLike, type: KnownPageType | undefined, templateId?: unknown, workspaceId?: string) {
+export function assertJsonPageType(db: DbLike, type: KnownPageType | undefined, templateId?: unknown) {
   if (!type || type === "document") return;
   if (templateId != null) throw new HttpError(400, "validation", t("error.typedCreateTemplate"));
   if (type === "file") {
     const code = pageTypeCapabilities(db).pageTypes.creatable.includes("file") ? "unsupported_page_type" : "page_type_disabled";
     throw new HttpError(409, code, t("error.filePageUseUpload"), { pageType: type });
   }
-  assertPageTypeCreatable(db, type, workspaceId);
+  assertPageTypeCreatable(db, type);
 }
 
 export function requireNewPageDestination(tx: DbLike, userId: string, input: Pick<CreatePageInput, "parentId" | "workspaceId">) {

@@ -1238,7 +1238,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         types: OPTIONAL_PAGE_TYPES.filter((type) => types.includes(type)),
         role: templates.role,
         gallery: templates.allowed,
-        hasSync: false,
         wide: () => true,
         tabs: () => navigation.visible,
         locale: () => locale,

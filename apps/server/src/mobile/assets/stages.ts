@@ -47,8 +47,7 @@ const spoolUnavailable = () => new HttpError(409, "asset_stage_unavailable", t("
 function checkTarget(db: DbLike, userId: string, target: Target) {
   if (target.kind === "attachment") return requirePageRole(db, userId, target.pageId, "editor").page;
   assertPageTypeCreatable(db, "file");
-  const workspaceId = checkFileDestination(db, { ...target.destination, userId });
-  assertPageTypeCreatable(db, "file", workspaceId);
+  checkFileDestination(db, { ...target.destination, userId });
 }
 
 export function createAssetStages(app: FastifyInstance) {

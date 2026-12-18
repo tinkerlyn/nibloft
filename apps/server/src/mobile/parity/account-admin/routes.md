@@ -1,6 +1,6 @@
 # Server route inventory
 
-This table supplements the [account and administration inventory](README.md). Every method listed on a row is a separate registered route. The table covers desktop-only routes and browser aliases. The browser build also registers each file in its asset output with Fastify Static. That group changes with the generated file names.
+This table supplements the [account and administration inventory](README.md). Every method listed on a row is a separate registered route. The table covers browser-only routes and browser aliases. The browser build also registers each file in its asset output with Fastify Static. That group changes with the generated file names.
 
 The owning area names the device contract, where one exists. For outside routes, the existing handler determines web or protocol credentials and the device online-only column does not apply.
 
@@ -112,19 +112,6 @@ The owning area names the device contract, where one exists. For outside routes,
 | `POST` | `/api/databases/:id/views` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `DELETE`, `PATCH` | `/api/databases/:id/views/:viewId` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `POST` | `/api/demo` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
-| `POST` | `/api/desktop/quit` | Outside device scope | Legacy route policy | — | Desktop bootstrap or desktop sync. |
-| `GET` | `/api/desktop/ready` | Outside device scope | Legacy route policy | — | Desktop bootstrap or desktop sync. |
-| `HEAD` | `/api/desktop/ready` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
-| `GET` | `/api/desktop/session` | Outside device scope | Legacy route policy | — | Desktop bootstrap or desktop sync. |
-| `HEAD` | `/api/desktop/session` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
-| `GET` | `/api/desktop/sync` | Outside device scope | Legacy route policy | — | Desktop bootstrap or desktop sync. |
-| `HEAD` | `/api/desktop/sync` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
-| `DELETE` | `/api/desktop/sync/:workspaceId` | Outside device scope | Legacy route policy | — | Desktop bootstrap or desktop sync. |
-| `POST` | `/api/desktop/sync/:workspaceId/now` | Outside device scope | Legacy route policy | — | Desktop bootstrap or desktop sync. |
-| `GET` | `/api/desktop/sync/callback` | Outside device scope | Legacy route policy | — | Desktop bootstrap or desktop sync. |
-| `HEAD` | `/api/desktop/sync/callback` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
-| `POST` | `/api/desktop/sync/link` | Outside device scope | Legacy route policy | — | Desktop bootstrap or desktop sync. |
-| `POST` | `/api/desktop/ticket` | Outside device scope | Legacy route policy | — | Desktop bootstrap or desktop sync. |
 | `GET` | `/api/events` | Outside device scope | Legacy route policy | — | Browser live transport. |
 | `HEAD` | `/api/events` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `HEAD` | `/api/favorites` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
@@ -283,10 +270,6 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/api/search/saved` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET`, `POST` | `/api/search/saved` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `DELETE`, `PATCH` | `/api/search/saved/:id` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
-| `PUT` | `/api/sync/:workspaceId/attachments/:id` | Outside device scope | Legacy route policy | — | Desktop replication protocol. |
-| `GET` | `/api/sync/:workspaceId/changes` | Outside device scope | Legacy route policy | — | Desktop replication protocol. |
-| `HEAD` | `/api/sync/:workspaceId/changes` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
-| `POST` | `/api/sync/:workspaceId/push` | Outside device scope | Legacy route policy | — | Desktop replication protocol. |
 | `HEAD` | `/api/synced-blocks` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/synced-blocks` | Outside device scope | Legacy route policy | — | Legacy browser and API handler outside device scope. |
 | `HEAD` | `/api/synced-blocks/:id` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |

@@ -24,11 +24,6 @@ export function useVersion(): string | null {
   return useHealth().data?.version ?? null;
 }
 
-/** Whether this is the desktop app's own Nibloft, on the computer. */
-export function useIsDesktopLocal(): boolean {
-  return useHealth().data?.desktop === true;
-}
-
 /** "Update available" warning at the top of the administration page, which can be hidden for that version. */
 export function UpdateBanner() {
   const status = useUpdateStatus(true).data;

@@ -15,7 +15,9 @@ import { getRowPage, listProperties, toRow } from "../../databases.js";
 import { HttpError, notFound } from "../../http.js";
 import { isTrashed, requirePageRole } from "../../permissions.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
-import { newerSyncClock } from "../../sync.js";
+
+/** Whether an incoming clock beats the stored one. On ties the stored value stays. */
+const newerSyncClock = (incoming: number, current = 0) => incoming > current;
 
 export type Actor = { userId: string; sessionId: string; incarnation: string };
 type Write = Pick<MobileStructuredCommand, "id" | "base"> & { type: string; payload: { id: string; exactBases?: true } };
@@ -78,12 +80,12 @@ export function createRevisions(actor: Actor, secret: string) {
     clockKeys: string[],
     epoch?: string,
   ) {
-    const desktopClock = Math.max(0, ...clockKeys.map((key) => clocks[key] ?? 0));
+    const fieldClock = Math.max(0, ...clockKeys.map((key) => clocks[key] ?? 0));
     const digest = canonicalPayloadHash(value);
     const hash = epoch ? epoch + digest.slice(epoch.length) : digest;
-    const state = canonicalPayloadHash([desktopClock, hash]);
-    // A newer browser or desktop write changes the observed field's value or clock.
-    const clock = order?.state === state ? Math.max(order.clock, desktopClock) : desktopClock;
+    const state = canonicalPayloadHash([fieldClock, hash]);
+    // A newer write from the web app or another device changes the observed field's value or clock.
+    const clock = order?.state === state ? Math.max(order.clock, fieldClock) : fieldClock;
     return { hash, state, clock };
   }
 
@@ -308,7 +310,7 @@ export function createRevisions(actor: Actor, secret: string) {
       const fresh =
         revision === state.fieldState(field).revision ||
         (field === "location" && revision === revisionFor(id, field, state.created, cell.clock, catalogLocationHash(id, cell.hash)));
-      // Desktop clocks omit workspaceId. Use the page clock for a workspace-only change.
+      // A page's field_clock has no workspaceId entry. Use the page clock for a workspace-only change.
       const current =
         field === "location" && !fresh && cell.clock === Number(revision.split(".", 1)[0]) ? Math.max(cell.clock, workspaceMoveClock ?? 0) : cell.clock;
       const incoming = fresh ? Math.max(editedAt, current + 1) : editedAt;

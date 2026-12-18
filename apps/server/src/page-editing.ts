@@ -7,7 +7,7 @@ import { HttpError, notFound } from "./http.js";
 import { assertMayHaveChildren } from "./page-types.js";
 import { getPageMeta, pageMeta, placeAmongSiblings, type PageMeta } from "./pages.js";
 import { CAN_CREATE_ROOT_PAGES, getWorkspaceRole, requirePageRole, requireWorkspaceRole } from "./permissions.js";
-import { isSyncedSpace, moveSubtreeToSpace, subtreeIds } from "./spaces-move.js";
+import { moveSubtreeToSpace, subtreeIds } from "./spaces-move.js";
 import { isAccountSpace } from "./own-space.js";
 import { users } from "./db/schema.js";
 
@@ -51,9 +51,6 @@ export function checkPageMove(db: DbLike, userId: string, page: PageMeta, input:
       throw new HttpError(403, "space_move_source", t("error.moveSpaceSource"));
     }
     requireWorkspaceRole(db, userId, to, CAN_CREATE_ROOT_PAGES);
-    // The desktop app's sync would delete the page from the server's old space before adding it to the new one,
-    // losing its history and shares: synced spaces are reorganised on the server, and the app follows.
-    if (isSyncedSpace(db, from) || isSyncedSpace(db, to)) throw new HttpError(409, "space_move_synced", t("error.moveSpaceSynced"));
   }
   if (input.parentId) {
     const { page: parent, chain } = requirePageRole(db, userId, input.parentId, "editor");
@@ -67,11 +64,11 @@ export function checkPageMove(db: DbLike, userId: string, page: PageMeta, input:
     requireWorkspaceRole(db, userId, page.workspaceId, CAN_CREATE_ROOT_PAGES);
   }
   const ids = crossing ? subtreeIds(db, page.id) : [];
-  return { page, from, to, crossing, ids };
+  return { page, to, crossing, ids };
 }
 
-export function writePageMove(tx: DbLike, { page, from, to, crossing, ids }: ReturnType<typeof checkPageMove>, input: Move) {
-  if (crossing) moveSubtreeToSpace(tx, ids, from, to);
+export function writePageMove(tx: DbLike, { page, to, crossing, ids }: ReturnType<typeof checkPageMove>, input: Move) {
+  if (crossing) moveSubtreeToSpace(tx, ids, to);
   tx.update(pages).set({ parentId: input.parentId }).where(eq(pages.id, page.id)).run();
   const moved = getPageMeta(tx, page.id)!;
   placeAmongSiblings(tx, moved, input.index);

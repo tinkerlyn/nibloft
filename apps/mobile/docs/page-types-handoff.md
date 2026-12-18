@@ -74,7 +74,6 @@ The browser fixture shows full and delta reads by attachment, plus the legacy or
 | Surface transfer | 5 MiB request, 200 ops, 2,000 mutations per op, 5,000 per request. A read page has up to 2,000 records and 4 MiB JSON. Respect 429 and bounded backoff. The default bearer budget is 300 requests per minute, with surface-specific per-account budgets of 600 reads and 240 writes per minute. A too-large HTTP request can be split between operations. An oversized atomic gesture requires a user-visible decision or a different gesture. |
 | Surface drawing | Known item types are `stroke`, `text`, `sticky` and `shape`. There is no v1 image/page-card item, notebook PDF background, viewport-only server read, binary framing, surface thumbnail generation, surface history, live co-drawing, handwriting recognition or character-level co-editing. Unknown item or paper data stays inert and preserved. |
 | Surface interchange | ZIP export embeds v1 `.nibloft-surface.json` with live scopes and items. Surface import, `duplicateScope` and `continueOnFailure` are unavailable. A client can copy a sheet with explicit add/create ops and new IDs, with a possible partial copy across batches. |
-| Desktop | Legacy desktop space sync refuses a space containing typed records, including trashed ones, with `sync_page_types_unsupported`. A locally linked space refuses typed creates with `page_type_space_synced`. |
 
 ## Session boundary for S02, S03 and S10
 

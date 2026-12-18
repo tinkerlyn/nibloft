@@ -189,7 +189,7 @@ describe("creation entry points", () => {
     const fetch = vi.fn();
     vi.stubGlobal("fetch", fetch);
     function Host() {
-      return useAppActions({ capture: vi.fn(), newSpace: vi.fn(), hasSync: false, gallery });
+      return useAppActions({ capture: vi.fn(), newSpace: vi.fn(), gallery });
     }
     render(<Host />);
     const item = palette.actions.find((a) => a.id === "gallery")!;

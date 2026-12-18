@@ -94,3 +94,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-17: a new Electron desktop app written for Nibloft (`apps/desktop`), structured after the desktop app of
   [T3 Code](https://github.com/pingdotgg/t3code) (MIT) without copying its code, with a server picker ported from the
   removed launcher.
+- 2026-12-18: removed the server and web code that only the removed Tauri desktop app used, inherited from Nootion:
+  its local mode (`/api/desktop/*`, `NIBLOFT_DESKTOP_TOKEN`) and the desktop sync between two servers (`/api/sync/*`).

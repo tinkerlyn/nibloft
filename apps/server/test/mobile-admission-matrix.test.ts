@@ -7,7 +7,6 @@ import { bearer, signInDevice, VERIFIER } from "./mobile-session-helpers.js";
 
 const routes = vi.hoisted(() => new Map<string, { method: HTTPMethods; url: string }>());
 const probe = "x-test-admission-probe";
-const desktopSecret = "desktop-fixture-token".repeat(2);
 
 vi.mock("fastify", async (importOriginal) => {
   const fastify = await importOriginal<typeof import("fastify")>();
@@ -74,9 +73,9 @@ const group = (table: Map<string, string[]>, verdict: string, route: string) => 
 
 beforeAll(async () => {
   routes.clear();
-  app = await makeApp(undefined, { NIBLOFT_DESKTOP_TOKEN: desktopSecret });
+  app = await makeApp();
   const browser = new Client(app);
-  expect((await browser.post("/api/setup", ADMIN, { "x-nibloft-desktop-token": desktopSecret })).statusCode).toBe(200);
+  expect((await browser.post("/api/setup", ADMIN)).statusCode).toBe(200);
   const anon = new Client(app);
   const space = await browser.personalWorkspace();
   const personal = async (name: string, readOnly: boolean) => {
@@ -89,7 +88,6 @@ beforeAll(async () => {
   let mixed = await signIn();
   const creds: Record<string, Record<string, string>> = {
     browser: { cookie: browser.cookie },
-    desktop: { "x-nibloft-desktop-token": desktopSecret },
     apiRead: await personal("Read", true),
     apiWrite: await personal("Write", false),
     oauthRead: await grantOAuth(anon, browser, space, true),

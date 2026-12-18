@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { cellHasValue } from "@nibloft/shared";
-import { workspaceMembers, workspaces } from "../src/db/schema.js";
-import { applyChanges, changesSince, type SyncChange } from "../src/sync.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -52,27 +50,6 @@ describe("showing a row's properties", () => {
     await boris.patch(`/api/pages/${row}`, { propertiesView: "filled" });
     const token = (await boris.put(`/api/pages/${row}/public-link`, {})).json().link.token;
     expect((await app.inject({ method: "GET", url: `/api/public/${token}/pages/${row}` })).json().page.propertiesView).toBe("filled");
-  });
-
-  it("goes through the desktop sync, both ways", async () => {
-    const local = await makeApp();
-    const onLocal = await setupAdmin(local);
-    const shared = (await boris.post("/api/workspaces", { name: "Université" })).json().workspace.id;
-    const me = await onLocal.id();
-    local.db.insert(workspaces).values({ id: shared, name: "Université", kind: "shared", createdBy: me }).run();
-    local.db.insert(workspaceMembers).values({ workspaceId: shared, userId: me, role: "owner" }).run();
-    const row = await newRow(shared);
-    await boris.patch(`/api/pages/${row}`, { propertiesView: "filled" });
-
-    const res = await boris.get(`/api/sync/${shared}/changes?since=0&peer=local-peer-0001`);
-    await applyChanges(local.db, local.collab, shared, "server", (res.json() as { changes: SyncChange[] }).changes);
-    expect((await detail(row, onLocal)).propertiesView).toBe("filled");
-
-    await onLocal.patch(`/api/pages/${row}`, { propertiesView: "hidden" });
-    const mine = changesSince(local.db, shared, 0, "server", 10_000);
-    expect((await boris.post(`/api/sync/${shared}/push`, { peer: "local-peer-0001", changes: mine.changes })).statusCode).toBe(200);
-    expect((await detail(row)).propertiesView).toBe("hidden");
-    await local.close();
   });
 });
 

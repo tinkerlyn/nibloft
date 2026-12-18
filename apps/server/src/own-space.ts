@@ -90,7 +90,7 @@ export function keepInAccountSpace(db: DbLike, userId: string, pageId: string) {
     const to = accountSpace(tx, userId);
     if (page.workspaceId === to) return;
     tx.update(pages).set({ parentId: null }).where(eq(pages.id, pageId)).run();
-    moveSubtreeToSpace(tx, subtreeIds(tx, pageId), page.workspaceId, to);
+    moveSubtreeToSpace(tx, subtreeIds(tx, pageId), to);
   });
 }
 

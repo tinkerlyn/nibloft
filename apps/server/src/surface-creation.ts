@@ -96,7 +96,7 @@ export function createOfflineSurfacePage(tx: DbLike, intent: OfflineCreate, inpu
   const previous = checkOfflineCreate(tx, intent);
   if (previous) return { page: previous, replayed: true };
   requireNewPageDestination(tx, intent.actor, input);
-  assertJsonPageType(tx, input.pageType, input.templateId, input.workspaceId);
+  assertJsonPageType(tx, input.pageType, input.templateId);
   const page = insertPage(tx, intent.id, intent.actor, input, intent.initialSheetId);
   recordOfflineCreate(tx, intent);
   return { page, replayed: false };
@@ -115,8 +115,8 @@ export function createOfflineSurfaceRow(
     if (previous.kind !== "row" || previous.parentId !== databaseId || previous.template) throw notFound();
     return { id: previous.id, replayed: true };
   }
-  const { page: database } = requireDatabase(tx, intent.actor, databaseId, "editor");
-  assertJsonPageType(tx, input.pageType, input.templateId, database.workspaceId);
+  requireDatabase(tx, intent.actor, databaseId, "editor");
+  assertJsonPageType(tx, input.pageType, input.templateId);
   const row = insertRow(tx, { ...input, databaseId, userId: intent.actor, id: intent.id });
   initJsonBody(tx, row, intent.initialSheetId);
   recordOfflineCreate(tx, intent);

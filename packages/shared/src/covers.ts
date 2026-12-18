@@ -11,7 +11,7 @@ export const COVER_SOURCE_NAMES: Record<CoverSource, string> = { openverse: "Ope
 
 /**
  * Libraries whose photos are copied into Nibloft's own storage when chosen, so that the cover still shows without a
- * connection (desktop app, offline mode) and doesn't break if the photo disappears. Unsplash asks API users to show
+ * connection (the iPad app, offline mode) and doesn't break if the photo disappears. Unsplash asks API users to show
  * its photos from its own addresses (hotlinking): its covers stay links.
  */
 export const COPIED_COVER_SOURCES: readonly CoverSource[] = ["openverse", "pexels"];

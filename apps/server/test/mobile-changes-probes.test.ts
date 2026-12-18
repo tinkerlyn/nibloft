@@ -230,13 +230,14 @@ it("ignores edits under a trashed grant on baseline probes", async () => {
 });
 
 it.each(["private child", "unrelated to a visited child"] as const)(
-  "keeps rename probes byte-identical after desktop sync deletes a parent: %s",
+  "keeps rename probes byte-identical after a parent row is deleted alone: %s",
   async (scenario) => {
     const f = await catalogFixture(app, admin);
     ok(await admin.put(`/api/pages/${f.shared}/shares`, { userId: await f.editor.id(), role: "viewer" }));
     const callers = [f.guest, f.editor, f.grouped];
     const sqlite = app.db.$client;
-    const parent = await admin.createPage(f.outside, "Parent deleted on desktop", f.hidden);
+    // Older databases can hold such orphans (left by the retired desktop sync).
+    const parent = await admin.createPage(f.outside, "Parent deleted alone", f.hidden);
     const orphan = await admin.createPage(f.outside, "Child of deleted parent", parent);
     if (scenario === "unrelated to a visited child") {
       for (const browser of callers) {
@@ -246,8 +247,7 @@ it.each(["private child", "unrelated to a visited child"] as const)(
       }
     }
     ok(await admin.delete(`/api/pages/${parent}`));
-    const reply = ok(await admin.post(`/api/sync/${f.outside}/push`, { peer: "test-desktop", changes: [{ entity: "page", id: parent, deleted: true }] }));
-    expect(reply.applied).toBe(1);
+    sqlite.prepare("DELETE FROM pages WHERE id = ?").run(parent);
     expect(sqlite.prepare("SELECT parent_id FROM pages WHERE id = ?").pluck().get(orphan)).toBe(parent);
     const states = await Promise.all(
       callers.map(async (caller) => {

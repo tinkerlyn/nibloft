@@ -118,7 +118,7 @@ same local or S3 storage as other attachments and the existing PDF reader.
 A new type needs a shared declaration, a supported-type and creation policy entry, a versioned descriptor, and a
 transactional body initializer or dedicated creation route. Add its copy and export handling and decide what its
 public projection and search index contain. Keep its writes out of Document storage and cover trash, restore,
-purge, backups and legacy sync. Register a web body once it can open the descriptor.
+purge and backups. Register a web body once it can open the descriptor.
 
 `surface_heads` holds each drawing's epoch generation, sequence and counters. `surface_scopes` holds its ordered
 Notebook sheets or single Whiteboard board. `surface_items` holds payloads, packed ink and tombstones.
@@ -142,7 +142,6 @@ Both client and server use it without pulling in each other's code.
 | REST tokens and MCP | The route allowlist and normal page checks apply to private body reads and writes. MCP reads typed metadata and row cells, creates enabled Notebook or Whiteboard frames, and uses the Document guards for Markdown writes. See [API](API.md) and [MCP](MCP.md). |
 | Buttons and automations | Row actions work through the existing cell routes, including on typed rows. Create steps use ordinary page and row creation. A create-page step below a typed leaf fails the page-route guard. New File and surface rows use the normal row-added automation path. |
 | Backups | `backups.ts` includes the SQLite bodies, maps and receipts in its snapshot. The copy carries an incarnation-rotation marker. Local storage backups also include files. S3 objects need their own matching restore point. See [Deployment](DEPLOYMENT.md#restoring-notebook-and-whiteboard-sync). |
-| Desktop sync | `sync.ts` and `desktop-sync.ts` refuse spaces containing typed pages, even in trash. Creation of typed pages is blocked in spaces linked by the legacy protocol. |
 
 ## Annotations of files
 

@@ -30,13 +30,11 @@ import { requestLocale, withLocale } from "./i18n.js";
 import { t } from "@nibloft/shared";
 import type { UserRow } from "./users.js";
 import { setupRoutes } from "./routes/setup.js";
-import { desktopRoutes } from "./routes/desktop.js";
 import { writeBrowserTimerLog } from "./mobile/personal/timer.js";
 import { mobileRoutes } from "./mobile/index.js";
 import { sharingLookupAndInviteLimit } from "./mobile/parity/sharing/write.js";
 import { createMobilePush, type MobilePush } from "./mobile/push/service.js";
 import type { RelayTransport } from "./mobile/push/relay.js";
-import { syncRoutes } from "./routes/sync.js";
 import { authRoutes } from "./routes/auth.js";
 import { groupAdminRoutes, groupRoutes } from "./routes/groups.js";
 import { twoFactorRoutes } from "./routes/two-factor.js";
@@ -252,7 +250,7 @@ export async function buildApp(opts: {
       disableRequestLogging: (req) => {
         const path = decodedPath(req.url);
         const invitationLink = /^\/(?:invite|api\/invitations)\/[^/]+(?:\/accept)?\/?$/.test(path);
-        return path.startsWith("/api/mobile/v1/push/") || invitationLink || stepUpRequestHasFlow(path, req.url) || (!!opts.config.desktop && path === "/api/desktop/session");
+        return path.startsWith("/api/mobile/v1/push/") || invitationLink || stepUpRequestHasFlow(path, req.url);
       },
     }),
     trustProxy: opts.config.trustProxy ?? DEFAULT_TRUST_PROXY,
@@ -547,19 +545,15 @@ export async function buildApp(opts: {
     return payload;
   });
 
-  // `desktop`: the desktop app's own Nibloft, which can keep spaces in sync with a server (routes/desktop.ts).
   app.get("/api/health", async () => ({
     ok: true,
     version: currentVersion(),
     // The AGPL's "Source code" link, shown to everyone (signed in or not).
     sourceCodeUrl: app.config.sourceCodeUrl,
-    ...(app.config.desktop ? { desktop: true } : {}),
   }));
   await app.register(setupRoutes, { prefix: "/api" });
-  await app.register(desktopRoutes, { prefix: "/api/desktop" });
   await app.register(mobileRoutes, { prefix: "/api/mobile" });
   await app.register(operatorConfirmationPage);
-  await app.register(syncRoutes, { prefix: "/api/sync" });
   await app.register(authRoutes, { prefix: "/api/auth" });
   await app.register(twoFactorRoutes, { prefix: "/api/auth" });
   await app.register(passkeyRoutes, { prefix: "/api/auth" });

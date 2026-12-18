@@ -251,7 +251,7 @@ annotations shown or not.
 ## Not done yet
 
 - Replacing a file and placing its annotations again: `fileSha` and the quotes are kept for it, nothing does it yet.
-- The workspace export (zip) and the desktop sync don't carry annotations; backups do (they copy the database).
+- The workspace export (zip) doesn't carry annotations; backups do (they copy the database).
 - Public links don't show annotations, and a quote in a public page doesn't link to its file.
 - The web reader doesn't open password-protected PDFs (it offers to download them) nor fill PDF forms.
 - Ink is drawn by the web, and kept as PencilKit data only when a native app sends it.

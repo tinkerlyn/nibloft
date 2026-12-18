@@ -739,7 +739,7 @@ export async function createPage(req: FastifyRequest, reply: FastifyReply, conte
     : undefined;
   const checkDestination = (tx: DbLike) => {
     requireNewPageDestination(tx, user.id, input);
-    assertJsonPageType(tx, type, input.templateId, input.workspaceId);
+    assertJsonPageType(tx, type, input.templateId);
     if (type && type !== "document" && (content.content !== undefined || content.markdown !== undefined))
       throw new HttpError(400, "validation", t("error.typedCreateContent"));
   };

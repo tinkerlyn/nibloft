@@ -116,11 +116,10 @@ it("accounts for every registered route with a device owner or a legacy reason",
   writeFileSync(path.join(webDir, "index.html"), "<html></html>");
   writeFileSync(path.join(assets, "inventory-fixture.js"), "");
   routes.clear();
-  const app = await makeApp(undefined, { NIBLOFT_DESKTOP_TOKEN: "desktop-fixture-token".repeat(2), WEB_DIR: webDir });
+  const app = await makeApp(undefined, { WEB_DIR: webDir });
   try {
     await app.ready();
     expect(routes.size).toBeGreaterThan(450);
-    for (const key of ["GET /api/desktop/ready", "POST /api/desktop/ticket", "GET /api/desktop/session"]) expect(routes.has(key), key).toBe(true);
     const libraryInventory = ["GET /api/mobile/v1/library/saved-searches", "POST /api/mobile/v1/library/links"].map((key) => ({
       key,
       owner: "Library",

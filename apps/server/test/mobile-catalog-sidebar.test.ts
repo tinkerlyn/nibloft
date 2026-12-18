@@ -331,7 +331,7 @@ it("limits revision reads per account across devices and returns a retry delay",
   expect(Number(refused.headers["retry-after"])).toBeGreaterThan(0);
 });
 
-it("advances the edit marker on an icon change at an unchanged desktop clock", async () => {
+it("advances the edit marker on an icon change at an unchanged field clock", async () => {
   const id = await admin.createPage(workspace, "Icon clock");
   const headers = await device();
   const entry = async () => (await snapshot(headers)).entries.find((page) => page.type === "page" && page.id === id);

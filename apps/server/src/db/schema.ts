@@ -238,8 +238,9 @@ export const pages = sqliteTable(
     cellsText: text("cells_text"),
     // Rows only: cell values by property id.
     props: text("props", { mode: "json" }).$type<Record<string, unknown>>(),
-    // Sync with another Nibloft (desktop app, sync.ts): when the page last changed (ms), and when each of its fields
-    // did, by column name, or "p:<property id>" for a cell.
+    // Stamped by SQLite triggers (migration 0034): when the page last changed (ms), and when each of its fields did, by
+    // column name, or "p:<property id>" for a cell. Read by the iPad's commands (mobile/commands/revisions.ts) and the
+    // database caches (databases.ts).
     syncClock: integer("sync_clock").notNull().default(0),
     fieldClock: text("field_clock", { mode: "json" }).$type<Record<string, number>>(),
     // A page template (offered when starting an empty page), or a row template of its database (hidden from its rows).
@@ -770,7 +771,7 @@ export const commentThreads = sqliteTable(
     resolvedAt: integer("resolved_at", { mode: "timestamp_ms" }),
     resolvedBy: text("resolved_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: createdAt(),
-    // When it last changed, for the sync (sync.ts).
+    // When it last changed (ms), stamped by SQLite triggers (migration 0035).
     syncClock: integer("sync_clock").notNull().default(0),
   },
   (t) => [index("comment_threads_page_idx").on(t.pageId)],
@@ -790,7 +791,7 @@ export const comments = sqliteTable(
     body: text("body").notNull(),
     editedAt: integer("edited_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
-    // When it last changed, for the sync (sync.ts).
+    // When it last changed (ms), stamped by SQLite triggers (migration 0035). The iPad's comment targets use it.
     syncClock: integer("sync_clock").notNull().default(0),
   },
   (t) => [index("comments_thread_idx").on(t.threadId)],
@@ -1000,8 +1001,10 @@ export const instanceSettings = sqliteTable("instance_settings", {
 });
 
 /**
- * What changed, in order, for the desktop app's sync (see sync.ts). Filled by SQLite triggers (migration 0034), so
- * every way of changing data is recorded. `origin` is the peer whose changes were being applied, if any.
+ * A journal of changes to pages, columns, views, attachments, comment threads and comments, in order. Filled by SQLite
+ * triggers (migration 0034 and later), so every way of changing data is recorded. Read today by the iPad's comment
+ * commands (an id deleted once is never reused) and once by mobile migration 0034. `origin` comes from sync_state and
+ * is null for every new row.
  */
 export const syncChanges = sqliteTable(
   "sync_changes",
@@ -1017,13 +1020,20 @@ export const syncChanges = sqliteTable(
   (t) => [index("sync_changes_ws_idx").on(t.workspaceId, t.seq), index("sync_changes_entity_idx").on(t.entityId)],
 );
 
-/** Read by the sync triggers: `applying` holds the peer whose changes are being written, while they are. */
+/**
+ * Read by SQLite triggers: `applying` gives sync_changes rows their `origin` and keeps the clocks as written,
+ * `evicting_page` keeps a deleted page's id from being retired. No code writes these keys, so the triggers see them empty
+ * (migration 0068 clears an `applying` left set by an interrupted push of the old desktop sync).
+ */
 export const syncState = sqliteTable("sync_state", {
   key: text("key").primaryKey(),
   value: text("value"),
 });
 
-/** Desktop app, local mode: a space kept in sync with a space of a Nibloft server. */
+/**
+ * Retired: a space of the old desktop app kept in sync with a Nibloft server. No code reads or writes it any more. It is
+ * kept here so that `db:generate` doesn't drop it by accident; a migration in a later release can drop the table.
+ */
 export const syncLinks = sqliteTable("sync_links", {
   workspaceId: text("workspace_id")
     .primaryKey()

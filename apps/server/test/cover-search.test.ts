@@ -4,7 +4,6 @@ import { eq } from "drizzle-orm";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { startFakeLibraries, type FakeLibraries } from "./photo-libraries-fake.js";
 import { pages } from "../src/db/schema.js";
-import { mergePage, type SyncPage } from "../src/sync.js";
 
 let app: FastifyInstance;
 let libs: FakeLibraries;
@@ -216,42 +215,5 @@ describe("outside of tests", () => {
     } finally {
       await real.close();
     }
-  });
-});
-
-describe("desktop sync", () => {
-  const base: SyncPage = {
-    id: "p",
-    workspaceId: "w",
-    parentId: null,
-    kind: "page",
-    title: "T",
-    icon: null,
-    fullWidth: false,
-    cover: "gradient:ocean",
-    coverPosition: 50,
-    coverCredit: null,
-    position: 0,
-    createdBy: null,
-    createdAt: 0,
-    deletedAt: null,
-    deletedBy: null,
-    props: null,
-    template: false,
-    defaultTemplateId: null,
-    fieldClock: { cover: 1 },
-    content: null,
-  };
-  const credit = { source: "openverse" as const, author: "J", authorUrl: null, url: "https://example.org/p" };
-
-  it("brings the credit with the cover that wins", () => {
-    const merged = mergePage(base, { ...base, cover: "/api/attachments/00000000-0000-0000-0000-000000000001", coverCredit: credit, fieldClock: { cover: 2 } });
-    expect(merged?.coverCredit).toEqual(credit);
-    // An older peer without credits: its new cover has none, the same cover keeps its own.
-    const local = { ...base, coverCredit: credit };
-    expect(mergePage(local, { ...base, cover: "gradient:dusk", coverCredit: undefined, fieldClock: { cover: 2 } })?.coverCredit).toBeNull();
-    expect(mergePage(local, { ...base, coverCredit: undefined, fieldClock: { cover: 2 } })).not.toHaveProperty("coverCredit");
-    // A cover that loses brings nothing.
-    expect(mergePage(local, { ...base, cover: "gradient:dusk", coverCredit: null, fieldClock: { cover: 0, title: 5 } })).not.toHaveProperty("coverCredit");
   });
 });

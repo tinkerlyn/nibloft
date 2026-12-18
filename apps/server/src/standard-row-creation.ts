@@ -20,7 +20,7 @@ type Commit<T> = { value: T; created: boolean };
 
 export function standardRowTemplate(db: DbLike, input: StandardRow) {
   const { page: database } = requireDatabase(db, input.userId, input.databaseId, "editor");
-  assertJsonPageType(db, input.pageType, input.templateId, database.workspaceId);
+  assertJsonPageType(db, input.pageType, input.templateId);
   const templateId = input.templateId === undefined && !input.pageType ? database.defaultTemplateId : input.templateId;
   const template = templateId ? findRowTemplate(db, database.id, templateId) : undefined;
   if (input.templateId && !template) throw notFound();
@@ -28,8 +28,8 @@ export function standardRowTemplate(db: DbLike, input: StandardRow) {
 }
 
 export function writeStandardBlankRow(tx: DbLike, input: StandardRow, id?: string) {
-  const { page: database } = requireDatabase(tx, input.userId, input.databaseId, "editor");
-  assertJsonPageType(tx, input.pageType, input.templateId, database.workspaceId);
+  requireDatabase(tx, input.userId, input.databaseId, "editor");
+  assertJsonPageType(tx, input.pageType, input.templateId);
   const page = insertRow(tx, { ...input, id: id ?? newUnreservedPageId(tx) });
   initJsonBody(tx, page);
   return page.id;

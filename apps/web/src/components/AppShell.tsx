@@ -40,7 +40,6 @@ import { SyncStatus } from "./SyncStatus";
 import { useLiveEvents } from "../lib/live";
 import { PageGlyph, pageIcon } from "../lib/icons";
 import { IconPanel, remember } from "./IconPicker";
-import { useDesktopSync } from "../pages/SyncPage";
 
 export function AppShell() {
   const { user } = useSession();
@@ -81,7 +80,6 @@ export function AppShell() {
   // Reminders due and unread mentions or replies.
   const due = (useReminders().data?.filter((r) => r.due).length ?? 0) + (useCommentNotifications().data?.filter((n) => !n.read).length ?? 0);
 
-  const syncLinks = useDesktopSync().data;
   const [gallery, setGallery] = useState<{ account: string; workspaceId?: string } | null>(null);
   function openGallery() {
     if (!user || !canBrowse(user.role)) return;
@@ -95,7 +93,6 @@ export function AppShell() {
     gallery: openGallery,
     capture: () => setCapturing(true),
     newSpace: () => setCreatingWorkspace(true),
-    hasSync: !!syncLinks,
   });
 
   const shortcuts = (
@@ -123,7 +120,7 @@ export function AppShell() {
       {user && (
         <>
           <DesktopUpdateNotice />
-          <SidebarFooter user={user} showTrash={!guest && shown("trash")} syncLinks={syncLinks} />
+          <SidebarFooter user={user} showTrash={!guest && shown("trash")} />
         </>
       )}
     </>

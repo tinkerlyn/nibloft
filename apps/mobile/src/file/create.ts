@@ -52,7 +52,6 @@ export function fileFailure(error: unknown): FileFailure | undefined {
   if (status === 422) return { message: "typedCreate.invalidPdf" };
   if (status === 503 && serverCode === "pdf_validation_unavailable") return { message: "error.filePageParserUnavailable", retry: true };
   if (serverCode === "page_type_leaf") return { message: "error.pageTypeLeaf" };
-  if (serverCode === "page_type_space_synced") return { message: "error.pageTypeSpaceSynced" };
   if (serverCode === "page_type_disabled") return { message: "typedCreate.disabled", retry: true };
   if (serverCode === "idempotency_key_reused") return { message: "typedCreate.keyReused" };
   if (serverCode === "mobile_route_not_allowed") return { message: "mobileAccount.updateNeeded", retry: true };

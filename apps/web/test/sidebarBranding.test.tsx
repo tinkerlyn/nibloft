@@ -13,8 +13,9 @@ vi.mock("@tanstack/react-query", () => ({
 vi.mock("../src/lib/session", () => ({ useSession: () => ({ user: { id: "a", name: "Amara Osei", avatarUrl: "/avatar" } }) }));
 vi.mock("../src/lib/session-actions", () => ({ signOut: vi.fn() }));
 vi.mock("../src/components/SidebarLayout", () => ({ useCloseSidebar: () => vi.fn() }));
-vi.mock("../src/components/UpdateNotice", () => ({ useUpdateStatus: () => ({}) }));
-vi.mock("../src/pages/SyncPage", () => ({ syncErrorText: () => "Check sync" }));
+const update = { available: true, dismissed: false, latest: { version: "9.9.9" } };
+vi.mock("../src/components/UpdateNotice", () => ({ useUpdateStatus: (admin: boolean) => ({ data: admin ? update : undefined }) }));
+const updateWarning = () => t("update.available", { version: "9.9.9" });
 
 const saved = new Map<string, string>();
 beforeEach(() => {
@@ -31,12 +32,12 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function footer(id: string) {
+async function footer(id: string, role: PublicUser["role"] = "member") {
   const { SidebarFooter } = await import("../src/components/SidebarFooter");
-  const user = { id, name: "Amara Osei", avatarUrl: "/avatar", role: "member" } as PublicUser;
+  const user = { id, name: "Amara Osei", avatarUrl: "/avatar", role } as PublicUser;
   return renderToStaticMarkup(
     <MemoryRouter>
-      <SidebarFooter user={user} showTrash syncLinks={[{ lastError: "offline" } as import("../src/pages/SyncPage").SyncLink]} />
+      <SidebarFooter user={user} showTrash />
     </MemoryRouter>,
   );
 }
@@ -60,7 +61,7 @@ it("puts the logo and the name side by side in a header above the shortcuts, and
   expect(head).toMatch(/<a [^>]*href="\/"[^>]*>.*data-sidebar-brand.*<img [^>]*src="\/favicon.svg"[^>]*size-8.*>Nibloft<\/span>/);
   expect(head).toContain("data-sidebar-brand-header");
   const account = await footer("a");
-  expect(account).toMatch(/<button [^>]*aria-label="Amara Osei · My account · Check sync"[^>]*>.*src="\/avatar".*Amara Osei.*<\/button>/);
+  expect(account).toMatch(/<button [^>]*aria-label="Amara Osei · My account"[^>]*>.*src="\/avatar".*Amara Osei.*<\/button>/);
   expect(account).not.toMatch(/data-sidebar-brand|favicon|Nibloft/);
   expect(account).not.toContain('href="/"');
 });
@@ -80,8 +81,9 @@ it("hides the header per account in this browser, persisted across reloads, and 
   expect(await header("b")).toContain("data-sidebar-brand");
   vi.resetModules();
   expect(await header("a")).toBe("");
-  const off = await footer("a");
-  for (const fragment of ['src="/avatar"', "Amara Osei", "Check sync", 'href="/account"', 'href="/sync"', 'href="/trash"', t("auth.logout")]) {
+  const off = await footer("a", "admin");
+  expect(off).toContain(`aria-label="Amara Osei · My account · ${updateWarning()}"`);
+  for (const fragment of ['src="/avatar"', "Amara Osei", updateWarning(), 'href="/account"', 'href="/admin"', 'href="/trash"', t("auth.logout")]) {
     expect(off).toContain(fragment);
   }
   (await import("../src/lib/sidebarBranding")).setSidebarBranding("a", true);

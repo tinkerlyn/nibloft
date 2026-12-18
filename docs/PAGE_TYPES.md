@@ -219,7 +219,6 @@ curl -i -H "Authorization: Bearer $TOKEN" -H 'Idempotency-Key: lecture_row_01' \
 | `429 too_many_requests` | The bearer exceeded its token request budget (300 per minute by default). |
 | `404 not_found` | The caller lacks the required access, the destination does not exist or is trashed, or the replay's page is unavailable to the caller. |
 | `409 page_type_disabled` | File creation is switched off. |
-| `409 page_type_space_synced` | In the desktop app, the space is linked to a server whose sync cannot carry typed pages yet. |
 | `409 page_type_leaf` | The parent is a typed leaf. |
 | `409 idempotency_key_reused` | This user already used the key with a different creation fingerprint. |
 | `409 file_body_unavailable` | The store did not confirm the expected original size. No new page was committed. |
@@ -404,7 +403,7 @@ if absent; `job.status` is `running`, `done` or `failed`). A failed job gives a 
 | `too_large` | The upload, expanded archive or a declared PDF exceeds its size limit. |
 | `invalid_file_pdf` | An original fails the archive's PDF signature, length or digest checks, or storing it gives the wrong length. |
 | `file_import_storage` | An object could not be stored. |
-| `page_type_disabled`, `page_type_space_synced` | The destination cannot create File pages. |
+| `page_type_disabled` | The destination cannot create File pages. |
 
 The portable transfer carries the PDF original, title and mapped cells. Use a full backup to transfer annotations, comments, permissions,
 shares, reading positions, trash state and history with their existing IDs. A local full backup includes the SQLite snapshot and the original
@@ -477,12 +476,10 @@ template. A copy containing any typed descendant fails before writing when its c
 | `404 not_found` | The page, row or related resource is missing or the caller lacks access. |
 | `409 unsupported_page_type` | The requested type lacks a creation operation, or the existing body does not support the request. |
 | `409 page_type_disabled` | The requested type is implemented and its instance creation switch is off. |
-| `409 page_type_space_synced` | The space is linked to a server by the desktop app's local mode, whose sync cannot carry typed pages yet. Create the page on the server. |
 | `409 page_type_immutable` | The request tries to set the type of an existing page or row. |
 | `409 page_type_leaf` | A new or moved page or database would live under a typed page. |
 | `409 row_database_unavailable` | A trashed row's original database or one of its ancestors is unavailable. |
 | `409 file_body_unavailable` | The File's primary attachment descriptor is unavailable, or a copy, export or restore could not verify the required original. |
-| `409 sync_page_types_unsupported` | Legacy sync cannot safely exchange this space or batch. |
 
 Errors have a translated `message`. Branch on `error` in clients. Existing endpoints retain their ordinary input, visibility and lock errors.
 
@@ -490,22 +487,3 @@ Page and space ZIP exports emit Markdown stubs for typed pages and rows, with th
 properties when available. File originals accompany their stubs in the interchange format above. Notebook and Whiteboard
 assets use the [surface archive format](SURFACE_SYNC.md#derived-data). Database JSON export includes a `pageType` field per row.
 CSV retains the columns of the database or requested view.
-
-## Desktop sync
-
-The legacy protocol sends Document Yjs state and a fixed set of entities. A space containing any typed page, including in the trash, refuses
-`GET /api/sync/:space/changes` and `POST /api/sync/:space/push` with the following `409` error. The file staging route, `PUT /api/sync/:space/attachments/:id`, is also refused.
-
-```json
-{
-  "error": "sync_page_types_unsupported",
-  "message": "This space contains page types that sync doesn't support yet. Update the desktop app and the server before syncing it."
-}
-```
-
-The response does not return a cursor or acknowledge a push. The desktop app retains pending edits and shows the upgrade message. Document-only spaces
-keep the same payload and cursor behavior. An explicit typed page in an incoming batch also yields this error.
-
-For a future protocol, `GET /api/sync/:space/changes?since=17&caps=page-types-v1` reserves a comma-separated capability list, and push reserves the
-optional JSON array `caps`. The pull string is at most 1,300 characters. The push array holds at most 20 strings of 1–64 characters. An example push body is `{"peer":"desktop-peer-id","caps":["page-types-v1"],"changes":[]}`. This server and desktop build
-do not negotiate typed sync. Advertising any capability leaves the refusal in effect.

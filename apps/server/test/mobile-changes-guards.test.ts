@@ -128,7 +128,9 @@ it("V6: API only — move a row's subpage to a place the guest cannot read, then
   expect(ordered(entries)).toEqual(ordered((await snapshot(anon, auth)).entries));
 });
 
-it.each(["delete subpage", "move subpage"])("retracts a row subpage after desktop sync deletes one page at a time: %s", async (mode) => {
+// Older databases can hold pages whose rows were deleted one at a time, without their subpages (by the retired desktop
+// sync). Deleting the rows directly reproduces that.
+it.each(["delete subpage", "move subpage"])("retracts a row subpage after its pages are deleted one row at a time: %s", async (mode) => {
   const f = await catalogFixture(app, admin);
   const auth = await device(f.guest);
   const { database } = ok(await admin.post("/api/databases", { workspaceId: f.outside, parentId: f.shared, title: "Guest data" }));
@@ -136,32 +138,30 @@ it.each(["delete subpage", "move subpage"])("retracts a row subpage after deskto
   const subpage = await admin.createPage(f.outside, "Row note", row);
   const base = await snapshot(anon, auth);
   expect(base.entries.some((entry) => entry.type === "page" && entry.id === subpage)).toBe(true);
-  const removeOnDesktop = async (id: string) => {
+  const removeRow = async (id: string) => {
     ok(await admin.delete(`/api/pages/${id}`));
-    const reply = ok(await admin.post(`/api/sync/${f.outside}/push`, { peer: "test-desktop", changes: [{ entity: "page", id, deleted: true }] }));
-    expect(reply.applied).toBe(1);
+    app.db.$client.prepare("DELETE FROM pages WHERE id = ?").run(id);
     expect(app.db.$client.prepare("SELECT id FROM pages WHERE id = ?").get(id)).toBeUndefined();
   };
   if (mode === "move subpage") {
     ok(await admin.post(`/api/pages/${subpage}/move`, { parentId: f.hidden }));
     ok(await admin.patch(`/api/pages/${subpage}`, { title: "Hidden rename" }));
   } else {
-    await removeOnDesktop(subpage);
+    await removeRow(subpage);
   }
-  await removeOnDesktop(row);
+  await removeRow(row);
   const journal = app.db.$client.prepare("SELECT parent_id FROM mobile_catalog_changes WHERE entity = 'page_delete' AND entity_id = ?");
   expect(journal.get(row)).toEqual({ parent_id: database.id });
   expect(ordered(await sync(auth, base))).toEqual(ordered((await snapshot(anon, auth)).entries));
 });
 
-it("updates a readable child after desktop sync deleted its parent before the watermark", async () => {
+it("updates a readable child after its parent row was deleted alone before the watermark", async () => {
   const f = await catalogFixture(app, admin);
-  const parent = await admin.createPage(f.outside, "Parent deleted on desktop", f.hidden);
+  const parent = await admin.createPage(f.outside, "Parent deleted alone", f.hidden);
   const child = await admin.createPage(f.outside, "Shared child of deleted parent", parent);
   ok(await admin.put(`/api/pages/${child}/shares`, { userId: await f.guest.id(), role: "viewer" }));
   ok(await admin.delete(`/api/pages/${parent}`));
-  const reply = ok(await admin.post(`/api/sync/${f.outside}/push`, { peer: "test-desktop", changes: [{ entity: "page", id: parent, deleted: true }] }));
-  expect(reply.applied).toBe(1);
+  app.db.$client.prepare("DELETE FROM pages WHERE id = ?").run(parent);
   const auth = await device(f.guest);
   const base = await snapshot(anon, auth);
   expect(base.entries.find((entry) => entry.type === "page" && entry.id === child)).toMatchObject({ parentId: null });

@@ -53,7 +53,7 @@ Locks permit pressing buttons and submitting forms on a locked page or row. They
 
 ## Revision writes and batch limits
 
-The collaborative save handler and the stored-content editor in `collab.ts` both use `saveDocumentContent`. This covers live edits, content API writes, imports, history restores and edits made while no editor is connected. Desktop sync uses the collaborative editor when available and `saveDocumentContent` for its direct fallback. Demo page refreshes use the same writer. Home creation, demo seeding and template copies insert new page identities. They have no previous button revision to update. Applying a template to an existing page uses the stored-content editor or the collaborative save handler. A database restore changes the command generation.
+The collaborative save handler and the stored-content editor in `collab.ts` both use `saveDocumentContent`. This covers live edits, content API writes, imports, history restores and edits made while no editor is connected. Demo page refreshes use the same writer. Home creation, demo seeding and template copies insert new page identities. They have no previous button revision to update. Applying a template to an existing page uses the stored-content editor or the collaborative save handler. A database restore changes the command generation.
 
 The writer saves a compact map of button IDs to configuration hashes in the same transaction as the body. The body update clears the previous index through a keyed lookup. A legacy body without an index is read once to initialize the map. Saves without buttons skip both the comparison and index creation. A button removed and later added under the same ID gets a fresh revision.
 

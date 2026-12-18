@@ -95,8 +95,7 @@ describe("page types: attacks", () => {
     ok(await admin.patch(`/api/pages/${id}`, { template: true }));
     const child = ok(await admin.post("/api/pages", { workspaceId: workspace, parentId: id, title: "Child" })).page.id;
     expect(child).toBeTruthy();
-    expect(ok(await admin.get(`/api/sync/${workspace}/changes?since=0`)).changes.length).toBeGreaterThan(0);
-    // Sync may turn a page into a row and back: a stored 'document' must not abort that like a typed page would.
+    // A stored 'document' must not stop a page from becoming a row, like a typed page would.
     const db = ok(await admin.post("/api/databases", { workspaceId: workspace, title: "Lessons" })).database;
     app.db.update(pages).set({ kind: "row", parentId: db.id, template: false }).where(eq(pages.id, child)).run();
     const explicit = insertTyped("document");
@@ -170,8 +169,6 @@ describe("page types: attacks", () => {
     const unsupported = blocks.find((b) => b.error === "unsupported_page_type");
     const answer = (await admin.put(`/api/pages/${id}/content`, { markdown: "x" })).json();
     expect(answer).toEqual({ ...unsupported, body: `/api/pages/${id}/body` });
-    const sync = blocks.find((b) => b.error === "sync_page_types_unsupported");
-    expect((await admin.get(`/api/sync/${workspace}/changes?since=0`)).json()).toEqual(sync);
     expect(Object.keys(ok(await admin.get(`/api/pages/${id}/body`))).sort()).toEqual(
       Object.keys(blocks.find((b) => b.pageType === "file"))
         .filter((k) => k !== "pageCount")

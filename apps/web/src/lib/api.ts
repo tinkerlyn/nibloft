@@ -141,8 +141,6 @@ export function creationError(error: ApiError, maxBytes?: number) {
         return t("typedCreate.noAccess");
       case "page_type_leaf":
         return t("error.pageTypeLeaf");
-      case "page_type_space_synced":
-        return t("error.pageTypeSpaceSynced");
       case "file_body_unavailable":
         return t("error.fileBodyUnavailable");
       case "pdf_validation_unavailable":

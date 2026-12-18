@@ -20,8 +20,7 @@ web app in its own window. It is built with [Electron](https://www.electronjs.or
 
 - **The web app in a window.** The interface, sign-in, single sign-on and offline mode are those of the web app in a
   browser: the app adds a window, menus and updates, not another interface. There is no "On this computer" mode and no
-  desktop Sync any more. The server still contains that code (`apps/server/src/routes/desktop.ts` and
-  `desktop-sync.ts`), unused for now.
+  desktop Sync any more, and the server no longer has the code behind them.
 - **A server picker.** The first window lists saved servers, each with a name. Adding one checks that the address is a
   Nibloft server by asking `/api/health`: HTTPS first, then HTTP when no scheme was typed and HTTPS failed, with a
   warning for HTTP to a computer other than this one. The last server reopens at start. *Switch Server…* in the menu

@@ -78,8 +78,9 @@ it.each(seeds())(
     const guestId = await f.guest.id();
     ok(await admin.put(`/api/workspaces/${f.team}/members`, { userId: viewerId, role: "viewer" }));
     ok(await admin.put(`/api/pages/${f.shared}/shares`, { userId: outsiderId, role: "editor" }));
-    const desktopSpace = await catalogSpace(admin, "Desktop test space");
-    ok(await admin.put(`/api/workspaces/${desktopSpace}/members`, { userId: editorId, role: "editor" }));
+    // Older databases can hold children whose parent row was deleted alone (by the retired desktop sync).
+    const orphanSpace = await catalogSpace(admin, "Orphan test space");
+    ok(await admin.put(`/api/workspaces/${orphanSpace}/members`, { userId: editorId, role: "editor" }));
     const names = ["owner", "editor", "commenter", "viewer", "grouped", "guest", "outsider"];
     const clients = [admin, f.editor, f.commenter, viewer, f.grouped, f.guest, outsider];
     const callerIds = [ownerId, editorId, commenterId, viewerId, groupedId, guestId, outsiderId];
@@ -375,17 +376,14 @@ it.each(seeds())(
         },
       ],
       [
-        "desktop-delete-parent",
+        "delete-parent-row",
         async () => {
           const parent = `rv-${seed}-${serial++}`;
-          run("INSERT INTO pages (id, workspace_id, title) VALUES (?, ?, ?)", parent, desktopSpace, `RV title ${parent}`);
+          run("INSERT INTO pages (id, workspace_id, title) VALUES (?, ?, ?)", parent, orphanSpace, `RV title ${parent}`);
           const child = mkPage(parent);
           if (roll(2)) run("INSERT INTO page_permissions (page_id, user_id, role) VALUES (?, ?, 'viewer')", child, pick(users));
           run("UPDATE pages SET deleted_at = ? WHERE id = ?", now, parent);
-          const reply = ok(
-            await admin.post(`/api/sync/${desktopSpace}/push`, { peer: "property-test", changes: [{ entity: "page", id: parent, deleted: true }] }),
-          );
-          expect(reply.applied).toBe(1);
+          run("DELETE FROM pages WHERE id = ?", parent);
           expect(sqlite.prepare("SELECT parent_id FROM pages WHERE id = ?").pluck().get(child)).toBe(parent);
           parentless.push(child);
           run("UPDATE pages SET title = ? WHERE id = ?", `RV title renamed ${child}`, child);

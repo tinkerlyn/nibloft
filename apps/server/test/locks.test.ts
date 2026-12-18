@@ -4,8 +4,6 @@ import WebSocket from "ws";
 import * as Y from "yjs";
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import type { DatabaseData, TasksResponse } from "@nibloft/shared";
-import { workspaceMembers, workspaces } from "../src/db/schema.js";
-import { applyChanges, changesSince, type SyncChange } from "../src/sync.js";
 import { readContent } from "../src/collab.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
@@ -228,36 +226,5 @@ describe("live editing of a locked page", { timeout: 15000 }, () => {
     write(unlocked.doc, "Article 2");
     await wait(2200);
     expect(stored(page)).toContain("Article 2");
-  });
-});
-
-describe("the desktop sync", () => {
-  it("carries the lock like the other fields of a page", async () => {
-    const local = await makeApp();
-    const onLocal = await setupAdmin(local);
-    const shared = (await boris.post("/api/workspaces", { name: "Famille" })).json().workspace.id;
-    const me = await onLocal.id();
-    local.db.insert(workspaces).values({ id: shared, name: "Famille", kind: "shared", createdBy: me }).run();
-    local.db.insert(workspaceMembers).values({ workspaceId: shared, userId: me, role: "owner" }).run();
-    const page = await boris.createPage(shared, "Règlement");
-    await lock(boris, page);
-
-    const pull = async (since: number) => {
-      const res = await boris.get(`/api/sync/${shared}/changes?since=${since}&peer=local-peer-0001`);
-      const body = res.json() as { seq: number; changes: SyncChange[] };
-      await applyChanges(local.db, local.collab, shared, "server", body.changes);
-      return body.seq;
-    };
-    const seq = await pull(0);
-    expect((await onLocal.get(`/api/pages/${page}`)).json().page.locked).toBe(true);
-    expect((await onLocal.put(`/api/pages/${page}/content`, { markdown: "x" })).statusCode).toBe(423);
-
-    // Unlocked on the computer: unlocked on the server after the next sync.
-    await lock(onLocal, page, false);
-    const mine = changesSince(local.db, shared, 0, "server", 10_000);
-    expect((await boris.post(`/api/sync/${shared}/push`, { peer: "local-peer-0001", changes: mine.changes })).statusCode).toBe(200);
-    expect((await boris.get(`/api/pages/${page}`)).json().page.locked).toBe(false);
-    expect(seq).toBeGreaterThan(0);
-    await local.close();
   });
 });

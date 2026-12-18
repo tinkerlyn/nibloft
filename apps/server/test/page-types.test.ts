@@ -9,10 +9,9 @@ import WebSocket from "ws";
 import * as Y from "yjs";
 import { cleanOrphanFiles } from "../src/attachments.js";
 import { appendContent, editContent, setProsemirrorJSON, writeContent } from "../src/collab.js";
-import { attachments, filePageBodies, pages, syncLinks } from "../src/db/schema.js";
+import { attachments, filePageBodies, pages } from "../src/db/schema.js";
 import { createFilePage } from "../src/file-pages.js";
 import { fileStore } from "../src/files.js";
-import { applyChanges, changesSince } from "../src/sync.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -404,57 +403,5 @@ describe("page types", () => {
     expect(app.db.select().from(filePageBodies).where(eq(filePageBodies.pageId, id)).get()).toBeUndefined();
     expect(app.db.select().from(attachments).where(eq(attachments.id, attachment.id)).get()).toBeUndefined();
     expect(await fileStore(app.config.dataDir).size(attachment.id)).toBeNull();
-  });
-
-  it("blocks both sync directions before acknowledging a cursor and preserves legacy document spaces", async () => {
-    const typed = [insertTyped("notebook"), insertTyped("whiteboard"), (await makeFile()).id];
-    const space = ok(await admin.post("/api/workspaces", { name: "Document space" })).workspace.id;
-    const doc = await admin.createPage(space, "Notes");
-    const typedSync = `/api/sync/${workspace}`;
-    const plainSync = `/api/sync/${space}`;
-    const batch = changesSince(app.db, space, 0, null).changes;
-    const page = batch.find((c) => c.entity === "page" && !c.deleted && c.id === doc);
-    if (!page || page.entity !== "page" || page.deleted) throw new Error("Missing sync fixture");
-    const update = { ...page, data: { ...page.data, title: "Updated", fieldClock: { title: Date.now() + 10_000 } } };
-    expect(ok(await admin.get(`${plainSync}/changes?since=0`)).changes).toContainEqual(expect.objectContaining({ id: doc }));
-    const peer = "old-peer-test";
-    expect(ok(await admin.post(`${plainSync}/push`, { peer, changes: [update] })).applied).toBe(1);
-    expect(ok(await admin.get(pageRoute(doc))).page.title).toBe("Updated");
-    problem(await admin.get(`${typedSync}/changes?since=100&caps=page-types-v1`), "sync_page_types_unsupported");
-    for (const id of typed) {
-      const legacyChange = { ...update, id, data: { ...update.data, id, workspaceId: workspace, kind: "database" as const, content: "AAA=" } };
-      problem(await admin.post(`${typedSync}/push`, { peer, caps: ["page-types-v1"], changes: [legacyChange] }), "sync_page_types_unsupported");
-      await expect(applyChanges(app.db, null, workspace, peer, [legacyChange])).rejects.toMatchObject({ code: "sync_page_types_unsupported" });
-      untouched(id);
-    }
-    problem(
-      await admin.post(`${plainSync}/push`, { peer, changes: [{ ...update, data: { ...update.data, pageType: "future-format" } }] }),
-      "sync_page_types_unsupported",
-    );
-  });
-});
-
-describe("a space linked to a server by the desktop app", () => {
-  it("refuses a new File page, which would stop the space's sync, and creates nothing", async () => {
-    await enableFile();
-    app.db
-      .insert(syncLinks)
-      .values({
-        workspaceId: workspace,
-        serverUrl: "http://server",
-        clientId: "c",
-        accessToken: "a",
-        refreshToken: "r",
-        accessExpiresAt: new Date(),
-        peerId: "p",
-      })
-      .run();
-    const attachment = await stagePdf();
-    const id = randomUUID();
-    await expect(
-      createFilePage(app.db, app.config.dataDir, { id, workspaceId: workspace, parentId: null, kind: "page", title: "Slides", userId, attachment }),
-    ).rejects.toMatchObject({ statusCode: 409, code: "page_type_space_synced" });
-    expect(app.db.select().from(pages).where(eq(pages.id, id)).get()).toBeUndefined();
-    expect(app.db.select().from(filePageBodies).all()).toHaveLength(0);
   });
 });
