@@ -10,5 +10,4 @@ data
 .env.*
 apps/desktop
 apps/mobile
-landing
 THIRD-PARTY-NOTICES.txt

@@ -58,7 +58,8 @@ Newest last. Keep this list up to date with each significant change.
   installers are built by hand only, unsigned.
 - 2026-12-03, 0.1.0: a non-secret `nibloft_signed_in=1` cookie on `SESSION_HINT_COOKIE_DOMAIN` while signed in, for the
   landing page.
-- 2026-12-03: a landing page for nibloft.com in `landing/` (static Cloudflare Worker, outside the app).
+- 2026-12-03: a landing page for nibloft.com in `landing/` (static Cloudflare Worker, outside the app). Removed on
+  2026-12-18: the landing page is kept outside this repository.
 - 2026-12-07: security fixes before the source code was published (see the "Security" section of
   [CHANGELOG.md](CHANGELOG.md)): access checks in sync, imports, relations, public forms and automations; route-based
   guards; live editing sessions ended when access or a session ends; e-mail confirmation and stricter SSO linking;

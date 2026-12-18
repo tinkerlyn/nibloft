@@ -66,8 +66,7 @@ Main settings:
 
 All of them, with HTTPS, backups, S3 storage and security notes: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
-The production deployment (app.nibloft.com behind a Cloudflare tunnel, files in Cloudflare R2) is managed outside
-this repository. The landing page at nibloft.com lives in [`landing/`](landing/).
+The production deployment (app.nibloft.com) and the landing page at nibloft.com are managed outside this repository.
 
 ## Development
 
@@ -96,7 +95,6 @@ apps/push-relay  Relay that delivers the iPad app's push notifications
 packages/shared  Types, validation, formulas, views and translations shared by both
 docker/          Dockerfile
 docs/            Guides (deployment, editor, databases, API, MCP, SSO, plugins, architecture…)
-landing/         Static landing page for nibloft.com (Cloudflare Worker), outside the pnpm workspace
 ```
 
 ## Documentation

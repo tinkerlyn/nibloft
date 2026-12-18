@@ -144,5 +144,6 @@ Until then the warning does not stop the build.
 
 ## Sign-in callback
 
-`nibloft.com` serves the association file and `/ipad/callback` from `landing/public`. Regenerate the association file
-with `callback-site/render-association.mjs` if the team or bundle identifier ever changes.
+`nibloft.com` serves the association file and `/ipad/callback`, as [callback-site/README.md](../callback-site/README.md)
+describes. Its hosting is managed outside this repository. Publish a new association file there if the team or bundle
+identifier ever changes (`callback-site/render-association.mjs` makes one).
