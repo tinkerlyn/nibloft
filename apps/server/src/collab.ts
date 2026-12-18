@@ -196,6 +196,17 @@ export function createCollab(db: Db) {
     if (version) editors.delete(documentName);
   }
 
+  /**
+   * Closes the browser sockets carrying these rooms with 4000 ("revalidate"). Their providers reconnect, are
+   * authorized again, and sync what they kept meanwhile, for every page and synced block on the socket. A per-page
+   * CLOSE would leave the provider detached on an open socket, unsynced, with nothing to tell it to come back.
+   */
+  function resetBrowserSockets(rooms: Iterable<{ getConnections(): { webSocket: WebSocketLike }[] }>) {
+    const carrying = new Set<WebSocketLike>();
+    for (const room of rooms) for (const { webSocket } of room.getConnections()) if (sockets.has(webSocket)) carrying.add(webSocket);
+    for (const socket of carrying) socket.close(4000, "revalidate");
+  }
+
   function requireDocumentRoom(id: string) {
     const page = db.select({ id: pages.id, kind: pages.kind, pageType: pages.pageType }).from(pages).where(eq(pages.id, id)).get();
     if (page) assertDocumentBody(page);
@@ -321,9 +332,7 @@ export function createCollab(db: Db) {
         void hocuspocus.debouncer.executeNow(`onStoreDocument-${pageId}`);
       } finally {
         try {
-          // A per-page CLOSE leaves the provider's WebSocket open. Reset the transport so it attaches again.
-          const roomSockets = new Set(room.getConnections().map((connection) => connection.webSocket));
-          for (const socket of roomSockets) if (sockets.has(socket)) socket.close(4000, "revalidate");
+          resetBrowserSockets([room]);
         } finally {
           room.destroy();
         }
@@ -338,7 +347,8 @@ export function createCollab(db: Db) {
     },
     /**
      * Ends the live editing sessions of these pages and of all their subpages (moved, put in the trash, deleted):
-     * those who can no longer reach them are cut off when they reconnect, and everyone else's other pages stay open.
+     * the sockets carrying them reconnect at once. Those who can still reach a page are synced again with what they
+     * typed meanwhile, those who can't are refused, and sockets carrying none of these pages stay open.
      */
     closePages(pageIds: Iterable<string>) {
       const affected = new Set<string>();
@@ -347,7 +357,7 @@ export function createCollab(db: Db) {
         for (const page of listDescendants(db, id, { includeTrashed: true })) affected.add(page.id);
       }
       mobileAccess.closePages(affected);
-      for (const pageId of affected) if (hocuspocus.documents.has(pageId)) hocuspocus.closeConnections(pageId);
+      resetBrowserSockets([...affected].flatMap((pageId) => hocuspocus.documents.get(pageId) ?? []));
     },
     /**
    * Closes browser sockets whose session ended. Device session writes notify their readers directly.

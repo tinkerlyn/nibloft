@@ -594,7 +594,9 @@ it.each(["out-of-band grant loss", "trash during load"])("ends an admission on %
   }
   if (change === "out-of-band grant loss") expect(await native.close()).toEqual({ code: 4000, reason: "document_unavailable" });
   expect(sawBrowser).toBe(false);
-  expect(web.isOpen()).toBe(true);
+  // The trash also resets the browser sockets carrying the page (collab.closePages); a grant lost out of band doesn't.
+  if (change === "out-of-band grant loss") expect(web.isOpen()).toBe(true);
+  else await vi.waitFor(() => expect(web.isOpen()).toBe(false));
 });
 
 it("closes a device transport when the browser lock route resets the room", async () => {

@@ -38,6 +38,7 @@ import { api } from "../lib/api";
 import { useRegisterActions } from "../lib/actions";
 import { useCapabilities } from "../lib/capabilities";
 import { PageGlyph } from "../lib/icons";
+import { useEditedText } from "../lib/editedText";
 import { pageRoleLabel } from "../lib/labels";
 import { sendOrQueue } from "../lib/offline";
 import { usePageActions } from "../lib/pageActions";
@@ -83,7 +84,8 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const canCopyType = canWrite && !!original && page.pageType === "file" && capabilities.creatable.includes("file");
   const space = useWorkspaces().data?.find((w) => w.id === page.workspaceId);
   const canOrganiseSpace = space?.role === "owner" || space?.role === "editor";
-  const [title, setTitle] = useState(page.title);
+  // Follows the stored title (changed by someone else), except over what is being typed.
+  const { value: title, edit: editTitle, settled: titleSettled } = useEditedText(page.title);
   const [sharing, setSharing] = useState(false);
   const [moving, setMoving] = useState(false);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
@@ -104,7 +106,6 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const openThreads = (threads.data ?? []).filter((th) => !th.resolvedAt).length;
   const typeLabel = pageTypeLabel(page.pageType);
 
-  useEffect(() => setTitle(page.title), [page.title]);
   useEffect(() => {
     if (defaultExpanded) setExpanded(true);
   }, [defaultExpanded]);
@@ -170,12 +171,14 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
     }
   }
 
+  const saveTitle = (value: string) => void save({ title: value }).finally(() => titleSettled(value));
+
   function changeTitle(value: string) {
-    setTitle(value);
+    editTitle(value);
     window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(() => {
       saveTimer.current = undefined;
-      void save({ title: value });
+      saveTitle(value);
     }, 400);
   }
 
@@ -184,7 +187,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
     if (saveTimer.current === undefined) return;
     window.clearTimeout(saveTimer.current);
     saveTimer.current = undefined;
-    void save({ title });
+    saveTitle(title);
   }
 
   function run(action: () => void | Promise<unknown>) {
