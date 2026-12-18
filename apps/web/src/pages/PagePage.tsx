@@ -36,7 +36,7 @@ import {
 } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { sendOrQueue } from "../lib/offline";
-import { keys, PAGE_VIEW, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
+import { keys, PAGE_VIEW, showSavedPage, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
 import { useRegisterActions } from "../lib/actions";
 import { usePageActions } from "../lib/pageActions";
 import { MoveDialog } from "../components/PageMenu";
@@ -187,8 +187,8 @@ function PageView({ page }: { page: PageDetail }) {
   }) {
     // Kept for later when the server can't be reached.
     await sendOrQueue(`/pages/${page.id}`, patch);
-    // On the page as it is now: it may have been refetched (changed by someone else) since this save started.
-    qc.setQueryData<PageDetail>(keys.page(page.id), (current) => current && { ...current, ...patch });
+    // On the page as it is now (it may have been refetched since this save started), and not undone by a stale reload.
+    await showSavedPage(qc, page.id, patch);
     await qc.invalidateQueries({ queryKey: ["pages"] });
     await qc.invalidateQueries({ queryKey: keys.shared });
     if (page.kind === "database") await qc.invalidateQueries({ queryKey: dbKey(page.id) });

@@ -46,6 +46,16 @@ export function cachedPageTitle(qc: QueryClient, id: string) {
   return state?.data ? withQueuedPage(state.data).title : undefined;
 }
 
+/**
+ * Shows a change to a page in its cache once the server has taken it (after the request saving it answered). A reload
+ * of the page still in flight may have read it before that, and would put the old values back when it lands: it is
+ * cancelled first (the page keeps its data; the change's own live event reloads it, with anyone else's later change).
+ */
+export async function showSavedPage(qc: QueryClient, id: string, patch: Partial<PageDetail>) {
+  await qc.cancelQueries({ queryKey: keys.page(id) });
+  qc.setQueryData<PageDetail>(keys.page(id), (current) => current && { ...current, ...patch });
+}
+
 /** Marks the page view's own use of a page (not a link or a tab showing it): live changes reload only those. */
 export const PAGE_VIEW = { pageView: true } as const;
 export const isPageView = (meta: Record<string, unknown> | undefined) => meta?.pageView === true;

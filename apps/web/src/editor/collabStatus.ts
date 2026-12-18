@@ -8,7 +8,8 @@ export interface CollabProvider {
 
 /**
  * The editor's connection, as the person should see it.
- * - `connected`: the socket is open, or opening.
+ * - `connected`: the socket is open. In the starting state, a socket still opening counts too (it isn't lost yet);
+ *   after the first change of status, only an open one does.
  * - `loaded`: the server's copy came in at least once (the page can be shown as it is).
  * - `live`: the server has the page open for this editor, authorized and synced: what is typed is sent and saved.
  * - `denied`: the server refused the page (put in the trash, access taken away): what is typed is not saved.

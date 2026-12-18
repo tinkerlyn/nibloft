@@ -44,7 +44,7 @@ import { sendOrQueue } from "../lib/offline";
 import { usePageActions } from "../lib/pageActions";
 import { hasSplitRoom, openInSidePane, usePane } from "../lib/panes";
 import { openOriginalForPrint } from "../lib/print";
-import { keys, usePage, useRefreshPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
+import { showSavedPage, usePage, useRefreshPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { leavesFocus, useSurfaceFocus } from "./focus";
 import { PageTypeIcon, pageTypeLabel } from "./PageTypeIcon";
@@ -162,7 +162,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
     try {
       setError(null);
       await sendOrQueue(`/pages/${page.id}`, patch);
-      qc.setQueryData<PageDetail>(keys.page(page.id), (current) => current && { ...current, ...patch });
+      await showSavedPage(qc, page.id, patch);
       await refresh();
       if (page.kind === "row" && page.parentId) {
         await Promise.all([qc.invalidateQueries({ queryKey: dbKey(page.parentId) }), qc.invalidateQueries({ queryKey: ["database-row", page.id] })]);
