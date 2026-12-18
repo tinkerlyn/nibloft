@@ -214,8 +214,12 @@ tools; the rest goes in the menu.
 strike, comment, copy and "Quote". With the Highlight tool, a selection is highlighted at once. A click on a mark opens
 its popover: colour, comment (saved when the field is left, or with Enter), quote, copy, delete (one's own, or anyone's
 with the editor role), who made it and when. The Area tool frames a part of a page; a double click (or a long press) in
-an empty place pins a note. Changes show at once with an id made by the browser, are sent in order, and come back if
-the server refuses them (with a short message); other people's arrive live.
+an empty place pins a note. Changes show at once with an id made by the browser, are sent in order, and other people's
+arrive live. If someone else changed or deleted the annotation meanwhile, theirs shows, with a message. Any other refusal
+(a limit, a lost right, a server error, no connection) leaves the person's work on screen, outlined in amber and listed in
+a bar above the pages with the reason, a "Save again" and a "Discard": a new annotation is saved again (under a new id when
+the server refused the id), a change of an existing one on the rev it was made on. Later edits of an unsaved annotation
+wait for that try. What isn't saved exists on that screen only: reloading or leaving the file loses it.
 
 **Pen.** Pointer events with pressure: a pen, a highlighter and an eraser (a stroke at a time), five colours, three
 widths, undo and redo (Ctrl/⌘+Z, Ctrl/⌘+Shift+Z). Strokes are smoothed and simplified, and each page's strokes of a

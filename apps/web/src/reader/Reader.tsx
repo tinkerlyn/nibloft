@@ -13,7 +13,7 @@ import { useRegisterActions } from "../lib/actions";
 import { isMac } from "../components/QuickCapture";
 import { usePdfDocument, usePdfPageMetrics, type LoadedPdf } from "./usePdfDocument";
 import { useOnline } from "../lib/api";
-import { annotationStore, useAnnotations } from "./annotations";
+import { annotationStore, useAnnotations, useUnsaved } from "./annotations";
 import { ReaderContext, type ReaderContextValue, type Tool } from "./context";
 import { PdfPage } from "./PdfPage";
 import { clampScale, computeLayout, fitScale, leftOf, locate, PAGE_MARGIN, visibleRange, yOf, zoomStep, type PageSize } from "./layout";
@@ -25,6 +25,7 @@ import { useZoomGestures } from "./gestures";
 import { useInteractions } from "./interactions";
 import { annotationOffset } from "./selection";
 import { ReaderSkeleton } from "./ReaderSkeleton";
+import { UnsavedBar } from "./UnsavedBar";
 
 const DEFAULT_SETTINGS: ReaderSettings = {
   colorLabels: { yellow: "", green: "", blue: "", pink: "", purple: "", orange: "", red: "", gray: "" },
@@ -74,6 +75,8 @@ function ReaderView({ info, loaded, embedded }: { info: FileInfo; loaded: Loaded
   const qc = useQueryClient();
   const store = useMemo(() => annotationStore(qc, attachmentId, me), [qc, attachmentId, me]);
   const annotationSet = useAnnotations(attachmentId).data;
+  const unsavedItems = useUnsaved(attachmentId);
+  const unsaved = useMemo(() => new Set(unsavedItems.map((u) => u.id)), [unsavedItems]);
   const narrowPane = usePaneNarrow();
 
   // Pages and their text, kept once asked for.
@@ -334,6 +337,7 @@ function ReaderView({ info, loaded, embedded }: { info: FileInfo; loaded: Loaded
       settings,
       store,
       byPage,
+      unsaved,
       tool,
       flashId,
       activeId: interactions.activeId,
@@ -355,6 +359,7 @@ function ReaderView({ info, loaded, embedded }: { info: FileInfo; loaded: Loaded
       settings,
       store,
       byPage,
+      unsaved,
       tool,
       flashId,
       interactions.activeId,
@@ -462,6 +467,7 @@ function ReaderView({ info, loaded, embedded }: { info: FileInfo; loaded: Loaded
           onPanel={() => setPanel((p) => (p ? null : "annotations"))}
           onFind={() => (setFindOpen(true), find.focus())}
         />
+        <UnsavedBar items={unsavedItems} store={store} />
         {findOpen && <FindBar find={find} onClose={() => (setFindOpen(false), scroller.current?.focus({ preventScroll: true }))} />}
         <div className="relative flex min-h-0 flex-1">
           <div

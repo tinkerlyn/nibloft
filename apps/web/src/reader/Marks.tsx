@@ -4,6 +4,11 @@ import { ANNOTATION_HEX } from "../lib/reader";
 import { rectToShown, toShown, type Rect, type Rotation } from "./geometry";
 import { inkColor, shownStrokePath } from "./ink";
 
+/** An unsaved text mark is outlined, as a dashed line, in amber. */
+const UNSAVED_OUTLINE = { stroke: "#d97706", strokeWidth: 1.5, strokeDasharray: "4 3", vectorEffect: "non-scaling-stroke" } as const;
+
+const cls = (...names: (string | false)[]) => names.filter(Boolean).join(" ") || undefined;
+
 /** The rectangles an annotation has on a page, as shown. */
 export function shownRects(a: FileAnnotation, page: number, rotation: Rotation): Rect[] {
   if (a.kind === "note" || a.kind === "ink") return [];
@@ -33,12 +38,14 @@ export const TextMarks = memo(function TextMarks({
   rotation,
   flashId,
   activeId,
+  unsaved,
 }: {
   annotations: FileAnnotation[];
   page: number;
   rotation: Rotation;
   flashId: string | null;
   activeId: string | null;
+  unsaved: ReadonlySet<string>;
 }) {
   return (
     <svg className="nt-reader-marks" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden>
@@ -48,10 +55,25 @@ export const TextMarks = memo(function TextMarks({
         const color = ANNOTATION_HEX[a.color];
         const on = a.id === activeId || a.id === flashId;
         return (
-          <g key={a.id} data-annotation={a.id} className={a.id === flashId ? "nt-reader-flash" : undefined}>
+          <g
+            key={a.id}
+            data-annotation={a.id}
+            data-unsaved={unsaved.has(a.id) || undefined}
+            className={cls(a.id === flashId && "nt-reader-flash", unsaved.has(a.id) && "nt-reader-unsaved")}
+          >
             {rects.map((r, i) =>
               a.kind === "highlight" ? (
-                <rect key={i} x={r[0]} y={r[1]} width={r[2]} height={r[3]} fill={color} fillOpacity={on ? 0.6 : 0.42} className="nt-reader-highlight" />
+                <rect
+                  key={i}
+                  x={r[0]}
+                  y={r[1]}
+                  width={r[2]}
+                  height={r[3]}
+                  fill={color}
+                  fillOpacity={on ? 0.6 : 0.42}
+                  className="nt-reader-highlight"
+                  {...(unsaved.has(a.id) ? UNSAVED_OUTLINE : {})}
+                />
               ) : a.kind === "region" ? (
                 <rect
                   key={i}
@@ -90,6 +112,7 @@ export const InkAndNotes = memo(function InkAndNotes({
   size,
   flashId,
   activeId,
+  unsaved,
 }: {
   annotations: FileAnnotation[];
   page: number;
@@ -97,6 +120,7 @@ export const InkAndNotes = memo(function InkAndNotes({
   size: { width: number; height: number };
   flashId: string | null;
   activeId: string | null;
+  unsaved: ReadonlySet<string>;
 }) {
   const ink = annotations.filter((a) => a.kind === "ink" && (a.anchor as InkAnchor).pages[0]?.page === page);
   const notes = annotations.filter((a) => a.kind === "note" && (a.anchor as NoteAnchor).pages[0]?.page === page);
@@ -105,7 +129,13 @@ export const InkAndNotes = memo(function InkAndNotes({
       {ink.length > 0 && (
         <svg className="nt-reader-ink" viewBox={`0 0 ${size.width} ${size.height}`} preserveAspectRatio="none" aria-hidden>
           {ink.map((a) => (
-            <g key={a.id} data-annotation={a.id} className={a.id === flashId ? "nt-reader-flash" : undefined} opacity={a.id === activeId ? 0.75 : 1}>
+            <g
+              key={a.id}
+              data-annotation={a.id}
+              data-unsaved={unsaved.has(a.id) || undefined}
+              className={cls(a.id === flashId && "nt-reader-flash", unsaved.has(a.id) && "nt-reader-unsaved")}
+              opacity={a.id === activeId ? 0.75 : 1}
+            >
               {(a.anchor as InkAnchor).strokes.map((s, i) => (
                 <InkStrokePath key={i} stroke={s} size={size} rotation={rotation} />
               ))}
@@ -121,7 +151,8 @@ export const InkAndNotes = memo(function InkAndNotes({
             key={a.id}
             data-annotation={a.id}
             data-note
-            className={`nt-reader-note ${a.id === flashId ? "nt-reader-flash" : ""} ${a.id === activeId ? "is-active" : ""}`}
+            data-unsaved={unsaved.has(a.id) || undefined}
+            className={`nt-reader-note ${a.id === flashId ? "nt-reader-flash" : ""} ${a.id === activeId ? "is-active" : ""} ${unsaved.has(a.id) ? "nt-reader-unsaved" : ""}`}
             style={{ left: `${x * 100}%`, top: `${y * 100}%`, ["--note" as string]: ANNOTATION_HEX[a.color] }}
             title={a.comment ?? undefined}
           >

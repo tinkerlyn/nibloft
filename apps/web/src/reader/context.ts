@@ -25,6 +25,8 @@ export interface ReaderContextValue {
   store: AnnotationStore;
   /** The annotations shown, by page (every page an annotation is on). */
   byPage: Map<number, FileAnnotation[]>;
+  /** The annotations that aren't saved (drawn marked as such). */
+  unsaved: ReadonlySet<string>;
   tool: Tool;
   /** The annotation shown for a moment (a link to it, a click in the list). */
   flashId: string | null;
