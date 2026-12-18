@@ -12,8 +12,36 @@ import { getPageMeta, listDescendants, pageMeta, placeAmongSiblings, sortPages, 
 import { CAN_CREATE_ROOT_PAGES, isTrashed, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 import { copyTree, type CopyTarget } from "./templates.js";
 
+/**
+ * A synced block's content lives in a hidden page (kind "block", synced-blocks.ts) that comes and goes with the page
+ * holding it. It has no sidebar life of its own: it can't be starred, trashed, restored, deleted, moved, used as a
+ * parent or copied by its id, from the browser or a device. It answers as if it didn't exist.
+ */
+export function assertNoBlocks(db: DbLike, ids: string[]) {
+  if (
+    ids.length &&
+    db
+      .select({ id: pages.id })
+      .from(pages)
+      .where(and(eq(pages.kind, "block"), inArray(pages.id, ids)))
+      .get()
+  )
+    throw notFound();
+}
+
+export function assertNotBlock(page: Pick<PageMeta, "kind">) {
+  if (page.kind === "block") throw notFound();
+}
+
+/** A page whose place in the sidebar the user may change (trash, restore, delete), the trash included. */
+export function requireLifecyclePage(db: DbLike, userId: string, id: string) {
+  const target = requirePageRole(db, userId, id, "full", { includeTrashed: true });
+  assertNotBlock(target.page);
+  return target;
+}
+
 export function addFavorite(db: DbLike, userId: string, pageId: string) {
-  requirePageRole(db, userId, pageId, "viewer");
+  assertNotBlock(requirePageRole(db, userId, pageId, "viewer").page);
   const last =
     db
       .select({ n: max(favorites.position) })
@@ -27,12 +55,14 @@ export function addFavorite(db: DbLike, userId: string, pageId: string) {
 }
 
 export function removeFavorite(db: DbLike, userId: string, pageId: string) {
+  assertNoBlocks(db, [pageId]);
   db.delete(favorites)
     .where(and(eq(favorites.userId, userId), eq(favorites.pageId, pageId)))
     .run();
 }
 
 export function reorderFavorites(db: DbLike, userId: string, pageIds: string[]) {
+  assertNoBlocks(db, pageIds);
   pageIds.forEach((pageId, position) =>
     db
       .update(favorites)
@@ -51,6 +81,7 @@ export function reorderSpaces(db: DbLike, userId: string, workspaceIds: string[]
 
 export function requireTrashablePage(db: DbLike, userId: string, id: string) {
   const { page } = requirePageRole(db, userId, id, "full");
+  assertNotBlock(page);
   assertTrashablePage(db, userId, id);
   return page;
 }
@@ -71,7 +102,7 @@ export function deleteTrashedPage(db: DbLike, page: PageMeta) {
 }
 
 export function requireRestorablePage(db: DbLike, userId: string, id: string) {
-  return restorablePage(requirePageRole(db, userId, id, "full", { includeTrashed: true }));
+  return restorablePage(requireLifecyclePage(db, userId, id));
 }
 
 export function restorablePage({ page, chain }: ReturnType<typeof requirePageRole>) {
@@ -108,6 +139,7 @@ function writeLifecycle(db: DbLike, id: string, changes: Pick<typeof pages.$infe
 
 export function requireDuplicateSource(db: DbLike, userId: string, id: string, body?: unknown) {
   const { page } = requirePageRole(db, userId, id, "viewer");
+  assertNotBlock(page);
   assertPageTypeUnspecified(body);
   assertDuplicateKind(db, userId, page);
   if (page.parentId) requirePageRole(db, userId, page.parentId, "editor");
@@ -116,6 +148,7 @@ export function requireDuplicateSource(db: DbLike, userId: string, id: string, b
 }
 
 function assertDuplicateKind(db: DbLike, userId: string, page: PageMeta) {
+  assertNotBlock(page);
   if (page.kind === "row" || page.id === homePageOf(db, userId)) throw new HttpError(400, "not_a_page", t("error.notAPage"));
 }
 

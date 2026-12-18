@@ -9,6 +9,7 @@ import { getPageMeta, pageMeta, placeAmongSiblings, type PageMeta } from "./page
 import { CAN_CREATE_ROOT_PAGES, getWorkspaceRole, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 import { moveSubtreeToSpace, subtreeIds } from "./spaces-move.js";
 import { isAccountSpace } from "./own-space.js";
+import { assertNotBlock } from "./sidebar-actions.js";
 import { users } from "./db/schema.js";
 
 /** The user's home page: it stays in the account space. */
@@ -36,6 +37,7 @@ export function assertPageCover(db: DbLike, pageId: string, cover: string | null
 }
 
 export function checkPageMove(db: DbLike, userId: string, page: PageMeta, input: Move) {
+  assertNotBlock(page);
   if (page.kind === "row") throw new HttpError(400, "row_move", t("error.rowMove"));
   const from = page.workspaceId;
   const to = input.workspaceId ?? from;
@@ -54,6 +56,7 @@ export function checkPageMove(db: DbLike, userId: string, page: PageMeta, input:
   }
   if (input.parentId) {
     const { page: parent, chain } = requirePageRole(db, userId, input.parentId, "editor");
+    assertNotBlock(parent);
     if (parent.workspaceId !== to) throw notFound();
     assertMayHaveChildren(parent);
     if (parent.kind === "database") throw new HttpError(400, "database_parent", t("error.moveIntoDatabase"));

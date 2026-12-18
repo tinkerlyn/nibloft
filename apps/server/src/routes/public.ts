@@ -145,49 +145,79 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   }
 
   /**
-   * Makes stored content safe to publish: links to pages outside the link's scope lose their title,
-   * and files are served through the public link instead of the private API.
+   * Makes stored content safe to publish: links to pages outside the link's scope lose their title, and files are
+   * served through the public link instead of the private API. A file the link doesn't serve (one of a page outside
+   * its scope, or the PDF of a File page, which has its own route) leaves no trace: no id, address, name or size.
    */
-  const sanitize = (link: typeof publicLinks.$inferSelect, node: ProseMirrorNode): ProseMirrorNode => {
-    if (node.type === "fileQuote" && typeof node.attrs?.attachmentId === "string" && fileAttachment(node.attrs.attachmentId)) return { type: "paragraph" };
-    const out: ProseMirrorNode = { ...node };
-    const attrs = node.attrs ? { ...node.attrs } : undefined;
-    if (attrs && node.type === "databaseBlock" && (typeof attrs.pageId !== "string" || !inScope(link, attrs.pageId))) attrs.pageId = null;
-    // Calendars only show the databases the link already publishes.
-    if (attrs && node.type === "calendarBlock") attrs.sources = calendarSources(attrs.sources).filter((s) => inScope(link, s.databaseId));
-    if (attrs && (node.type === "pageLink" || node.type === "pageMention")) {
-      const pageId = typeof attrs.pageId === "string" ? attrs.pageId : null;
-      if (!pageId || !inScope(link, pageId)) {
-        attrs.pageId = null;
-        attrs.title = t("page.private");
+  const sanitize = (link: typeof publicLinks.$inferSelect, root: ProseMirrorNode): ProseMirrorNode => {
+    const known = new Map<string, boolean>();
+    // The same rule as the public attachment route below.
+    const covered = (id: string) => {
+      let served = known.get(id);
+      if (served === undefined) {
+        const a = db.select({ pageId: attachments.pageId }).from(attachments).where(eq(attachments.id, id)).get();
+        served = !!a && inScope(link, a.pageId) && !fileAttachment(id);
+        known.set(id, served);
       }
-    }
-    // What buttons do (databases, webhooks) is not published: they show without it, and do nothing.
-    if (attrs && node.type === "buttonBlock") attrs.config = { label: (attrs.config as { label?: string } | undefined)?.label ?? "", steps: [], form: null };
-    // Who set a reminder, and when, is nobody else's business.
-    if (attrs && node.type === "dateMention") Object.assign(attrs, { reminder: null, remindAt: null, remindUser: null });
-    // A carousel's images are served through the link too; database widgets show nothing.
-    if (attrs && node.type === "imageCarousel" && Array.isArray(attrs.images))
-      attrs.images = attrs.images.map((src) =>
-        typeof src === "string" ? src.replace(/^\/api\/attachments\/([0-9a-f-]{36})/, `/api/public/${link.token}/attachments/$1`) : src,
-      );
-    // Link cards' images, uploaded to the page, are served through the link too.
-    if (attrs && node.type === "linkCards")
-      attrs.cards = linkCards(attrs.cards).map((c) => ({
-        ...c,
-        image: c.image ? c.image.replace(/^\/api\/attachments\/([0-9a-f-]{36})/, `/api/public/${link.token}/attachments/$1`) : c.image,
-      }));
-    if (attrs && "databaseId" in attrs) Object.assign(attrs, { databaseId: null, viewId: null });
-    if (attrs) {
-      for (const key of ["src", "url"]) {
-        const value = attrs[key];
-        const m = typeof value === "string" ? /^\/api\/attachments\/([0-9a-f-]{36})/.exec(value) : null;
-        if (m) attrs[key] = fileAttachment(m[1]!) ? null : `/api/public/${link.token}/attachments/${m[1]}`;
+      return served;
+    };
+    const FILE = /^\/api\/attachments\/([0-9a-f-]{36})/;
+    const isFile = (value: unknown): value is string => typeof value === "string" && FILE.test(value);
+    /** The public address of a file of this server, or null when the link doesn't serve it; anything else as it is. */
+    const publicFile = <T>(value: T): T | string | null => {
+      if (!isFile(value)) return value;
+      const id = FILE.exec(value)![1]!;
+      return covered(id) ? value.replace(FILE, `/api/public/${link.token}/attachments/${id}`) : null;
+    };
+
+    const walk = (node: ProseMirrorNode): ProseMirrorNode => {
+      if (node.type === "fileQuote" && typeof node.attrs?.attachmentId === "string" && !covered(node.attrs.attachmentId)) return { type: "paragraph" };
+      // A file block of a file the link doesn't serve would still give its name and size.
+      if (node.type === "fileAttachment" && isFile(node.attrs?.url) && publicFile(node.attrs.url) === null) return { type: "paragraph" };
+      const out: ProseMirrorNode = { ...node };
+      const attrs = node.attrs ? { ...node.attrs } : undefined;
+      if (attrs && node.type === "databaseBlock" && (typeof attrs.pageId !== "string" || !inScope(link, attrs.pageId))) attrs.pageId = null;
+      // Calendars only show the databases the link already publishes.
+      if (attrs && node.type === "calendarBlock") attrs.sources = calendarSources(attrs.sources).filter((s) => inScope(link, s.databaseId));
+      if (attrs && (node.type === "pageLink" || node.type === "pageMention")) {
+        const pageId = typeof attrs.pageId === "string" ? attrs.pageId : null;
+        if (!pageId || !inScope(link, pageId)) {
+          attrs.pageId = null;
+          attrs.title = t("page.private");
+        }
       }
-      out.attrs = attrs;
-    }
-    if (node.content) out.content = node.content.map((c) => sanitize(link, c));
-    return out;
+      // What buttons do (databases, webhooks) is not published: they show without it, and do nothing.
+      if (attrs && node.type === "buttonBlock") attrs.config = { label: (attrs.config as { label?: string } | undefined)?.label ?? "", steps: [], form: null };
+      // Who set a reminder, and when, is nobody else's business.
+      if (attrs && node.type === "dateMention") Object.assign(attrs, { reminder: null, remindAt: null, remindUser: null });
+      // A carousel's images are served through the link too; database widgets show nothing.
+      if (attrs && node.type === "imageCarousel" && Array.isArray(attrs.images)) attrs.images = attrs.images.map(publicFile).filter((src) => src !== null);
+      // Link cards' images, uploaded to the page, are served through the link too; a card for a file it doesn't serve goes.
+      if (attrs && node.type === "linkCards")
+        attrs.cards = linkCards(attrs.cards)
+          .filter((c) => publicFile(c.href) !== null)
+          .map((c) => ({ ...c, href: publicFile(c.href)!, image: publicFile(c.image) }));
+      if (attrs && "databaseId" in attrs) Object.assign(attrs, { databaseId: null, viewId: null });
+      if (attrs) {
+        for (const key of ["src", "url"]) if (key in attrs) attrs[key] = publicFile(attrs[key]);
+        // A link chip keeps its name, not where it led.
+        if (node.type === "linkChip") attrs.href = publicFile(attrs.href) ?? "";
+        out.attrs = attrs;
+      }
+      // A text link to a file the link doesn't serve keeps its text.
+      if (node.marks?.some((m) => m.type === "link" && isFile(m.attrs?.href))) {
+        const marks = node.marks.flatMap((m) => {
+          if (m.type !== "link" || !isFile(m.attrs?.href)) return [m];
+          const href = publicFile(m.attrs.href);
+          return href === null ? [] : [{ ...m, attrs: { ...m.attrs, href } }];
+        });
+        if (marks.length) out.marks = marks;
+        else delete out.marks;
+      }
+      if (node.content) out.content = node.content.map(walk);
+      return out;
+    };
+    return walk(root);
   };
 
   /**

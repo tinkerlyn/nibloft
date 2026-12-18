@@ -26,6 +26,7 @@ import { BUTTON_STYLES } from "./ButtonAction";
 import { copyText, randomId } from "../lib/browser";
 import { pageIcon } from "../lib/icons";
 import { LinkProtection } from "../components/LinkProtection";
+import { useSession } from "../lib/session";
 
 const inputClass =
   "w-full rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900";
@@ -667,8 +668,13 @@ interface PublicFormLink {
   canRepublish: boolean;
 }
 
-/** The public link of a button's form: made, copied, protected and removed here. */
-function PublicLink({ source, config, saved }: { source: { pageId: string; blockId: string }; config: ButtonConfig; saved: boolean }) {
+/** The public link of a button's form: made, copied, protected and removed here, never by a guest (the server refuses). */
+function PublicLink(props: { source: { pageId: string; blockId: string }; config: ButtonConfig; saved: boolean }) {
+  const { user } = useSession();
+  return user?.role === "guest" ? null : <PublicLinkPanel {...props} />;
+}
+
+function PublicLinkPanel({ source, config, saved }: { source: { pageId: string; blockId: string }; config: ButtonConfig; saved: boolean }) {
   const key = ["button-public-link", source.pageId, source.blockId];
   const qc = useQueryClient();
   const link = useQuery({

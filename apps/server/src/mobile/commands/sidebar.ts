@@ -12,18 +12,20 @@ import type { FastifyRequest } from "fastify";
 import { audit } from "../../audit.js";
 import type { DbLike } from "../../db/index.js";
 import { effectiveWorkspaceMembers, pages, users } from "../../db/schema.js";
-import { HttpError, notFound } from "../../http.js";
+import { HttpError } from "../../http.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
-import { isTrashed, requirePageRole } from "../../permissions.js";
+import { isTrashed } from "../../permissions.js";
 import { duplicateRow } from "../../row-duplication.js";
 import {
   addFavorite,
+  assertNoBlocks,
   assertTrashablePage,
   duplicatePage,
   removeFavorite,
   reorderFavorites,
   reorderSpaces,
   requireDuplicateSource,
+  requireLifecyclePage,
   restorablePage,
   restorePage,
   trashPage,
@@ -54,23 +56,6 @@ export function assertCopyId(tx: DbLike, copyId: string) {
   if (tx.select({ id: pages.id }).from(pages).where(eq(pages.id, copyId)).get() || reservedPageId(tx, copyId)) {
     throw invalidCommand(t("error.surfacePageIdUnavailable"));
   }
-}
-
-function assertNoBlocks(tx: DbLike, ids: string[]) {
-  if (
-    tx
-      .select({ id: pages.id })
-      .from(pages)
-      .where(and(eq(pages.kind, "block"), inArray(pages.id, ids)))
-      .get()
-  )
-    throw notFound();
-}
-
-export function requireLifecyclePage(tx: DbLike, userId: string, id: string) {
-  const target = requirePageRole(tx, userId, id, "full", { includeTrashed: true });
-  if (target.page.kind === "block") throw notFound();
-  return target;
 }
 
 export function excessSidebarReorders(commands: MobileDeviceCommand[]) {
@@ -109,10 +94,8 @@ export async function prepareSidebarCommand(
       });
     } else {
       const page = requireDuplicateSource(db, actor.userId, id);
-      if (page.kind === "block") throw notFound();
       await duplicatePage(db, collab, config.dataDir, page, actor.userId, {
         rootId: command.payload.copyId,
-        beforeCommit: (tx) => assertNoBlocks(tx, [id]),
         commitCopy: (write, effects) => finish({ type: "page.duplicate", write, parentId: page.parentId, ...effects }),
       });
     }
@@ -209,8 +192,7 @@ export const sidebarHandlers: SidebarHandlers = {
     const { id, copyId } = command.payload;
     requireEmptyBase(command.base);
     if (!preparation || preparation.type === "failed") {
-      const source = requireDuplicateSource(tx, actor.userId, id);
-      if (source.kind === "block") throw notFound();
+      requireDuplicateSource(tx, actor.userId, id);
       assertCopyId(tx, copyId);
       if (preparation) throw preparation.error;
       throw new PrepareSidebarCommand(command, actor);

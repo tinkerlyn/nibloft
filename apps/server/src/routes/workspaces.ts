@@ -323,14 +323,15 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
     };
   });
 
-  // Pages put in the trash in this workspace that the user is allowed to restore or delete.
+  // Pages put in the trash in this workspace that the user is allowed to restore or delete. A synced block's hidden
+  // page goes to the trash only with the page holding it, never on its own (sidebar-actions.ts).
   app.get<{ Params: { id: string } }>("/:id/trash", async (req) => {
     const user = requireUser(req);
     if (!getWorkspace(db, req.params.id)) throw notFound();
     const rows = db
       .select()
       .from(pages)
-      .where(and(eq(pages.workspaceId, req.params.id), isNotNull(pages.deletedAt)))
+      .where(and(eq(pages.workspaceId, req.params.id), isNotNull(pages.deletedAt), ne(pages.kind, "block")))
       .orderBy(desc(pages.deletedAt))
       .all();
     const pagesOut: TrashedPage[] = rows

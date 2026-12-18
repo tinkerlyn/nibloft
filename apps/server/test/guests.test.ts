@@ -181,6 +181,37 @@ describe("what a guest sees", () => {
     expect(added.statusCode).toBe(400);
     expect(added.json().error).toBe("guest_not_member");
   });
+  it("may not publish, protect or remove a button's public form, but still sees whether it has one", async () => {
+    const { ws, page } = await team();
+    const database = (await boris.post("/api/databases", { workspaceId: ws, parentId: null, title: "Demandes" })).json().database;
+    const title = database.properties.find((p: { type: string }) => p.type === "title").id as string;
+    const { gina } = await inviteGuest(page, "editor");
+    await boris.put(`/api/pages/${database.id}/shares`, { userId: await gina.id(), role: "editor" });
+    const config = {
+      label: "Envoyer",
+      form: { title: "Demande", fields: [{ id: "f1", label: "Quoi", type: "text", required: true }] },
+      steps: [{ type: "add_row", databaseId: database.id, values: { [title]: "{{form.Quoi}}" } }],
+    };
+    const content = { type: "doc", content: [{ type: "buttonBlock", attrs: { id: "btn-1", config } }] };
+    expect((await gina.put(`/api/pages/${page}/content`, { content })).statusCode).toBe(200);
+    const source = { pageId: page, blockId: "btn-1" };
+    const read = () => gina.get(`/api/buttons/public-link?pageId=${page}&blockId=btn-1`);
+
+    const refused = async (res: Awaited<ReturnType<typeof read>>) => {
+      expect(res.statusCode, res.body).toBe(403);
+      expect(res.json().error).toBe("guest_forbidden");
+    };
+    await refused(await gina.put("/api/buttons/public-link", { ...source, publish: config }));
+    expect((await read()).json().link).toBeNull();
+
+    // A member publishes it: the guest sees it, but can't change or remove it.
+    const published = await boris.put("/api/buttons/public-link", { ...source, publish: config });
+    expect(published.statusCode, published.body).toBe(200);
+    expect((await read()).json().link.token).toBe(published.json().link.token);
+    await refused(await gina.put("/api/buttons/public-link", { ...source, password: "guest-pass-1" }));
+    await refused(await gina.request("DELETE", "/api/buttons/public-link", source));
+    expect((await read()).json().link).toMatchObject({ token: published.json().link.token, hasPassword: false });
+  });
 });
 
 describe("administrators and guests", () => {

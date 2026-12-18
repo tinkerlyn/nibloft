@@ -27,7 +27,8 @@ The registry admits the exact method and checks the signed-in account and guest 
 | GET | `/api/pages/:id/public-link` | Yes | Full | Yes | Reads the page link and protection state. |
 | PUT, DELETE | `/api/pages/:id/public-link` | Yes | Full, member or administrator | Yes | Publishes, updates or removes the page link. |
 | HEAD | `/api/pages/:id/public-link` | No | Full | — | Browser HEAD alias. |
-| GET, PUT, DELETE | `/api/buttons/public-link` | Yes | Editor | Yes | Manages a form link. Only its author can republish the form. |
+| GET | `/api/buttons/public-link` | Yes | Editor | Yes | Reads a form link and its protection state. |
+| PUT, DELETE | `/api/buttons/public-link` | Yes | Editor, member or administrator | Yes | Publishes, protects or removes a form link. Only its author can republish the form. |
 | HEAD | `/api/buttons/public-link` | No | Editor | — | Browser HEAD alias. |
 | GET, HEAD | `/api/pages/shared` | No | Account | — | Devices use the catalog for shared content. |
 | GET | `/api/admin/guests` | Yes | Administrator | Yes | Account administration lists guest summaries and their grants. |
