@@ -2,7 +2,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { PageDetail } from "@nibloft/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { refreshTree } from "../src/lib/live";
-import { keys } from "../src/lib/queries";
+import { keys, PAGE_VIEW } from "../src/lib/queries";
 
 vi.mock("../src/plugins/registry", () => ({ dispatchPluginLive: () => {} }));
 
@@ -11,11 +11,11 @@ afterEach(() => {
   for (const qc of clients.splice(0)) qc.clear();
 });
 
-/** A page open in the app: its query has an observer, as when the page frame shows it. */
-function openPage(qc: QueryClient, id: string, workspaceId: string, fetchTitle: () => Promise<string>) {
+/** A page shown in the app: by the page view (PagePage, marked), or by a link or a tab in it. */
+function openPage(qc: QueryClient, id: string, workspaceId: string, fetchTitle: () => Promise<string>, view = true) {
   const fetched = vi.fn(async () => ({ id, workspaceId, title: await fetchTitle() }) as PageDetail);
   qc.setQueryData(keys.page(id), { id, workspaceId, title: "Ancien titre" } as PageDetail);
-  const observer = new QueryObserver(qc, { queryKey: keys.page(id), queryFn: fetched, staleTime: Infinity });
+  const observer = new QueryObserver(qc, { queryKey: keys.page(id), queryFn: fetched, staleTime: Infinity, meta: view ? PAGE_VIEW : undefined });
   const unsubscribe = observer.subscribe(() => {});
   return { fetched, unsubscribe };
 }
@@ -54,4 +54,17 @@ it("fetches again an open page that no longer loads (in the trash), so it comes 
   expect(qc.getQueryState(keys.page("p1"))?.status).toBe("success");
   expect(qc.getQueryData<PageDetail>(keys.page("p1"))?.title).toBe("Restaurée");
   page.unsubscribe();
+});
+
+it("does not reload the pages an open page links to: one request per change, for the open page", async () => {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(qc);
+  const open = openPage(qc, "hub", "w1", async () => "Sommaire");
+  const links = Array.from({ length: 30 }, (_, i) => openPage(qc, `link${i}`, "w1", async () => `Lien ${i}`, false));
+
+  await refreshTree(qc, "w1");
+  await refreshTree(qc);
+  expect(open.fetched).toHaveBeenCalledTimes(2);
+  expect(links.reduce((n, link) => n + link.fetched.mock.calls.length, 0)).toBe(0);
+  for (const page of [open, ...links]) page.unsubscribe();
 });

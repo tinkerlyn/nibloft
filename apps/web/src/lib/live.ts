@@ -3,7 +3,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { PageDetail } from "@nibloft/shared";
 import { instanceSettingsSaved } from "./api";
 import { capabilitiesKey } from "./capabilities";
-import { keys } from "./queries";
+import { isPageView, keys } from "./queries";
 import { readerKeys } from "./reader";
 import { dispatchPluginLive } from "../plugins/registry";
 
@@ -26,14 +26,17 @@ type LiveEvent =
 /**
  * What a change to a space's page tree (or to every space's, after a lost connection) may have changed: the sidebar
  * and lists, and the pages open in that space, which may have been renamed, moved, put in the trash or restored by
- * someone else (a page in the trash no longer loads, and shows as such).
+ * someone else (a page in the trash no longer loads, and shows as such). Only the page views reload: links and tabs
+ * showing a page keep what they have (each reload is a request, and counts as a visit of that page).
  */
 export const refreshTree = (qc: QueryClient, workspaceId?: string) =>
   Promise.all([
     qc.invalidateQueries({ queryKey: workspaceId ? keys.pages(workspaceId) : ["pages"] }),
     qc.invalidateQueries({
       queryKey: ["page"],
-      predicate: (query) => !workspaceId || (query.state.data as PageDetail | undefined)?.workspaceId === workspaceId,
+      predicate: (query) =>
+        query.observers.some((observer) => isPageView(observer.options.meta)) &&
+        (!workspaceId || (query.state.data as PageDetail | undefined)?.workspaceId === workspaceId),
     }),
     qc.invalidateQueries({ queryKey: keys.shared }),
     qc.invalidateQueries({ queryKey: ["gallery"] }),

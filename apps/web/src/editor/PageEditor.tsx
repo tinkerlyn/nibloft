@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import Collaboration from "@tiptap/extension-collaboration";
@@ -45,7 +45,7 @@ import { SkeletonLines } from "../components/Skeleton";
 import { blankDocument } from "../lib/gallery";
 import { registerEditor } from "../lib/editors";
 import { usePane } from "../lib/panes";
-import { watchCollab, type CollabState } from "./collabStatus";
+import { watchCollab, type CollabWatch } from "./collabStatus";
 
 /** What the editor needs to show comments: the threads, the open one, and what to do on a click or a new comment. */
 export interface EditorComments {
@@ -101,19 +101,26 @@ export function PageEditor({
   onEmpty?: (empty: boolean, blank: boolean) => void;
   comments?: EditorComments;
 }) {
-  const [collab, setCollab] = useState<{ doc: Y.Doc; provider: HocuspocusProvider; local: IndexeddbPersistence } | null>(null);
+  const [collab, setCollab] = useState<{ doc: Y.Doc; provider: HocuspocusProvider; local: IndexeddbPersistence; connection: CollabWatch } | null>(null);
   const plugins = usePlugins();
+  const qc = useQueryClient();
   useEffect(() => {
     const doc = new Y.Doc();
     const local = new IndexeddbPersistence(PAGE_DB_PREFIX + page.id, doc);
     const provider = new HocuspocusProvider({ url: collabUrl(), name: page.id, document: doc, token: "session" });
-    setCollab({ doc, provider, local });
+    // Followed from the start, before the editor shows (it waits for the plugins): nothing it goes through is missed.
+    const connection = watchCollab(provider, () => {
+      // Refused by the server: the page frame finds out why (in the trash, or no longer shared) and shows it.
+      void qc.invalidateQueries({ queryKey: keys.page(page.id) });
+    });
+    setCollab({ doc, provider, local, connection });
     return () => {
+      connection.stop();
       provider.destroy();
       void local.destroy();
       doc.destroy();
     };
-  }, [page.id]);
+  }, [page.id, qc]);
   // The editor's schema needs the plugins' blocks: without them, their blocks would be dropped from the page.
   if (plugins.isError) return <p className="text-sm text-red-600">{t("editor.pluginsFailed")}</p>;
   if (!collab || !plugins.data) return null;
@@ -127,6 +134,7 @@ export function PageEditor({
       doc={collab.doc}
       provider={collab.provider}
       local={collab.local}
+      connection={collab.connection}
       plugins={plugins.data}
     />
   );
@@ -140,6 +148,7 @@ function CollabEditor({
   doc,
   provider,
   local,
+  connection,
   plugins,
 }: {
   page: PageDetail;
@@ -149,6 +158,7 @@ function CollabEditor({
   doc: Y.Doc;
   provider: HocuspocusProvider;
   local: IndexeddbPersistence;
+  connection: CollabWatch;
   plugins: ClientPluginInfo[];
 }) {
   const { user } = useSession();
@@ -160,9 +170,8 @@ function CollabEditor({
   useUserDirectory();
   useGroups(!!user && user.role !== "guest");
   const refreshPages = useRefreshPages();
-  // Whether the server's copy came in once (the page is loaded), and the connection as it is now (collabStatus.ts).
-  const [synced, setSynced] = useState(provider.isSynced);
-  const [{ connected, live, denied }, setCollabState] = useState<CollabState>({ connected: true, live: provider.isSynced, denied: false });
+  // The connection as it is now (collabStatus.ts); `synced`: the server's copy came in once (the page is loaded).
+  const { connected, loaded: synced, live, denied } = useSyncExternalStore(connection.subscribe, connection.get);
   const [unsynced, setUnsynced] = useState(0);
   // "Saving…" only when it takes a while (a slow connection): a save is usually too quick to read.
   const [slowSave, setSlowSave] = useState(false);
@@ -195,24 +204,13 @@ function CollabEditor({
   const commentsRef = useRef(comments);
   commentsRef.current = comments;
 
-  useEffect(
-    () =>
-      watchCollab(provider, setCollabState, () => {
-        // Refused by the server: the page frame finds out why (in the trash, or no longer shared) and shows it.
-        void qc.invalidateQueries({ queryKey: keys.page(page.id) });
-      }),
-    [provider, qc, page.id],
-  );
   useEffect(() => {
-    const onSynced = () => setSynced(true);
     const onAwareness = ({ states }: { states: { clientId: number; user?: { name: string; color: string } }[] }) =>
       setPeers(states.filter((s) => s.clientId !== doc.clientID && s.user).map((s) => ({ clientId: s.clientId, name: s.user!.name, color: s.user!.color })));
     const onUnsynced = ({ number }: { number: number }) => setUnsynced(number);
-    provider.on("synced", onSynced);
     provider.on("unsyncedChanges", onUnsynced);
     provider.on("awarenessChange", onAwareness);
     return () => {
-      provider.off("synced", onSynced);
       provider.off("unsyncedChanges", onUnsynced);
       provider.off("awarenessChange", onAwareness);
     };

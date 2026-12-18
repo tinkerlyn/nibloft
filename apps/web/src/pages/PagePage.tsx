@@ -36,7 +36,7 @@ import {
 } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { sendOrQueue } from "../lib/offline";
-import { keys, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
+import { keys, PAGE_VIEW, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
 import { useRegisterActions } from "../lib/actions";
 import { usePageActions } from "../lib/pageActions";
 import { MoveDialog } from "../components/PageMenu";
@@ -78,7 +78,7 @@ import { useEditedText } from "../lib/editedText";
 export function PagePage({ id: given }: { id?: string }) {
   const { id: param = "" } = useParams();
   const id = given ?? param;
-  const page = usePage(id);
+  const page = usePage(id, true, PAGE_VIEW);
   if (page.isLoading) return <PageSkeleton />;
   // An open page put in the trash or no longer shared stops loading, and shows as one that can't be opened. One already
   // shown stays when only a refetch failed (the network).
@@ -198,7 +198,17 @@ function PageView({ page }: { page: PageDetail }) {
   function onTitleChange(value: string) {
     editTitle(value);
     window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => void save({ title: value }).finally(() => titleSettled(value)), 400);
+    saveTimer.current = window.setTimeout(
+      () =>
+        void save({ title: value }).then(
+          () => titleSettled(value, true),
+          (err: unknown) => {
+            titleSettled(value, false);
+            throw err;
+          },
+        ),
+      400,
+    );
   }
 
   async function trash() {

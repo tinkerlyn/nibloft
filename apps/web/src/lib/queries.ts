@@ -46,7 +46,11 @@ export function cachedPageTitle(qc: QueryClient, id: string) {
   return state?.data ? withQueuedPage(state.data).title : undefined;
 }
 
-export function usePage(id: string, enabled = true) {
+/** Marks the page view's own use of a page (not a link or a tab showing it): live changes reload only those. */
+export const PAGE_VIEW = { pageView: true } as const;
+export const isPageView = (meta: Record<string, unknown> | undefined) => meta?.pageView === true;
+
+export function usePage(id: string, enabled = true, meta?: typeof PAGE_VIEW) {
   const { pending } = useOfflineQueue();
   return useQuery({
     queryKey: keys.page(id),
@@ -54,6 +58,7 @@ export function usePage(id: string, enabled = true) {
     // Title or icon changed offline shows until the server has it.
     select: pending ? withQueuedPage : undefined,
     enabled: !!id && enabled,
+    meta,
   });
 }
 

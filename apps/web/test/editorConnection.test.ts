@@ -1,5 +1,8 @@
+import { HocuspocusProvider } from "@hocuspocus/provider";
+import { createServer } from "node:net";
+import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { retryDelay, watchCollab, type CollabState } from "../src/editor/collabStatus";
+import { retryDelay, watchCollab, type CollabState, type CollabWatch } from "../src/editor/collabStatus";
 
 /** A provider with its own socket, emitting what HocuspocusProvider emits, in the same order. */
 class FakeProvider {
@@ -41,16 +44,25 @@ class FakeProvider {
 }
 
 let provider: FakeProvider;
+let watch: CollabWatch;
 let state: CollabState | undefined;
 let denied: ReturnType<typeof vi.fn<() => void>>;
 let stop: () => void;
+
+/** Watches a provider the way PageEditor reads it (useSyncExternalStore): the latest state after each change. */
+function follow(p: FakeProvider, onDenied?: () => void) {
+  const w = watchCollab(p, onDenied);
+  w.subscribe(() => (state = w.get()));
+  return w;
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
   provider = new FakeProvider();
   state = undefined;
   denied = vi.fn<() => void>();
-  stop = watchCollab(provider, (s) => (state = s), denied);
+  watch = follow(provider, denied);
+  stop = () => watch.stop();
   provider.socket("connected");
   provider.synced();
 });
@@ -60,27 +72,61 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("the editor's connection, from the start", () => {
+  it("reads the provider and its socket as they are when the editor starts following them", () => {
+    const opening = new FakeProvider();
+    expect(watchCollab(opening).get()).toEqual({ connected: true, loaded: false, live: false, denied: false });
+    const failed = new FakeProvider();
+    failed.socket("disconnected");
+    expect(watchCollab(failed).get()).toEqual({ connected: false, loaded: false, live: false, denied: false });
+    const ready = new FakeProvider();
+    ready.socket("connected");
+    ready.synced();
+    expect(watchCollab(ready).get()).toEqual({ connected: true, loaded: true, live: true, denied: false });
+  });
+
+  it("shows offline a page opened while the server can't be reached, even if its socket failed before", async () => {
+    vi.useRealTimers();
+    // A port nothing listens on: the first attempt fails at once, like a browser without network.
+    const port = await new Promise<number>((resolve) => {
+      const server = createServer().listen(0, "127.0.0.1", () => {
+        const { port } = server.address() as { port: number };
+        server.close(() => resolve(port));
+      });
+    });
+    const real = new HocuspocusProvider({ url: `ws://127.0.0.1:${port}/collab`, name: "page", document: new Y.Doc(), token: "session" });
+    try {
+      await vi.waitFor(() => expect(real.configuration.websocketProvider.status).toBe("disconnected"), { timeout: 3000 });
+      const late = watchCollab(real);
+      expect(late.get()).toMatchObject({ connected: false, loaded: false });
+      late.stop();
+    } finally {
+      real.destroy();
+    }
+  });
+});
+
 describe("the editor's connection", () => {
   it("is live once the server's copy is in", () => {
-    expect(state).toEqual({ connected: true, live: true, denied: false });
+    expect(state).toEqual({ connected: true, loaded: true, live: true, denied: false });
   });
 
   it("is not live when the server closes the page on a socket that stays open, and resets the socket to come back", () => {
     provider.closed();
-    expect(state).toEqual({ connected: true, live: false, denied: false });
+    expect(state).toEqual({ connected: true, loaded: true, live: false, denied: false });
     vi.runAllTimers();
     expect(provider.close).toHaveBeenCalledTimes(1);
     // The provider reconnects, is authorized again and synced: live again.
     provider.socket("disconnected");
-    expect(state).toEqual({ connected: false, live: false, denied: false });
+    expect(state).toEqual({ connected: false, loaded: true, live: false, denied: false });
     provider.socket("connected");
     provider.synced();
-    expect(state).toEqual({ connected: true, live: true, denied: false });
+    expect(state).toEqual({ connected: true, loaded: true, live: true, denied: false });
   });
 
   it("leaves a closed socket to reconnect by itself", () => {
     provider.socket("disconnected");
-    expect(state).toEqual({ connected: false, live: false, denied: false });
+    expect(state).toEqual({ connected: false, loaded: true, live: false, denied: false });
     vi.runAllTimers();
     expect(provider.close).not.toHaveBeenCalled();
   });
@@ -97,7 +143,7 @@ describe("the editor's connection", () => {
     provider.socket("disconnected");
     provider.socket("connected");
     provider.refused();
-    expect(state).toEqual({ connected: true, live: false, denied: true });
+    expect(state).toEqual({ connected: true, loaded: true, live: false, denied: true });
     expect(denied).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(retryDelay(1));
     expect(provider.close).toHaveBeenCalledTimes(1);
@@ -112,13 +158,14 @@ describe("the editor's connection", () => {
     provider.socket("disconnected");
     provider.socket("connected");
     provider.synced();
-    expect(state).toEqual({ connected: true, live: true, denied: false });
+    expect(state).toEqual({ connected: true, loaded: true, live: true, denied: false });
   });
 
   it("waits at most 30 seconds between checks, and stops listening when the editor closes", () => {
     expect([0, 1, 2, 3, 4, 5, 6, 20].map(retryDelay)).toEqual([0, 1000, 2000, 4000, 8000, 16000, 30000, 30000]);
     provider.closed();
     stop();
+    stop = () => {};
     vi.runAllTimers();
     expect(provider.close).not.toHaveBeenCalled();
     expect(provider.listening).toBe(0);

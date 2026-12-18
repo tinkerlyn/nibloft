@@ -157,7 +157,8 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
     return () => window.removeEventListener("keydown", escape);
   }, [focus, changeFocus]);
 
-  async function save(patch: { title?: string; icon?: string | null; locked?: boolean }) {
+  /** Whether the change was saved (or kept to be sent later, offline). */
+  async function save(patch: { title?: string; icon?: string | null; locked?: boolean }): Promise<boolean> {
     try {
       setError(null);
       await sendOrQueue(`/pages/${page.id}`, patch);
@@ -166,12 +167,14 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
       if (page.kind === "row" && page.parentId) {
         await Promise.all([qc.invalidateQueries({ queryKey: dbKey(page.parentId) }), qc.invalidateQueries({ queryKey: ["database-row", page.id] })]);
       }
+      return true;
     } catch (e) {
       setError(e);
+      return false;
     }
   }
 
-  const saveTitle = (value: string) => void save({ title: value }).finally(() => titleSettled(value));
+  const saveTitle = (value: string) => void save({ title: value }).then((saved) => titleSettled(value, saved));
 
   function changeTitle(value: string) {
     editTitle(value);

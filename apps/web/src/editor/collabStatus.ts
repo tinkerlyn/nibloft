@@ -8,21 +8,32 @@ export interface CollabProvider {
 
 /**
  * The editor's connection, as the person should see it.
- * - `connected`: the socket is open.
+ * - `connected`: the socket is open, or opening.
+ * - `loaded`: the server's copy came in at least once (the page can be shown as it is).
  * - `live`: the server has the page open for this editor, authorized and synced: what is typed is sent and saved.
  * - `denied`: the server refused the page (put in the trash, access taken away): what is typed is not saved.
  */
 export interface CollabState {
   connected: boolean;
+  loaded: boolean;
   live: boolean;
   denied: boolean;
+}
+
+/** The connection of one provider, for `useSyncExternalStore`: `get` always returns the current state. */
+export interface CollabWatch {
+  get(): CollabState;
+  subscribe(listener: () => void): () => void;
+  stop(): void;
 }
 
 /** Waits before resetting the socket again, after a reset that didn't bring the page back: 1 s, 2 s, 4 s… up to 30 s. */
 export const retryDelay = (attempt: number) => (attempt === 0 ? 0 : Math.min(30_000, 1_000 * 2 ** (attempt - 1)));
 
 /**
- * Follows a provider's connection and brings it back by itself where it can.
+ * Follows a provider's connection and brings it back by itself where it can. Start it as soon as the provider is made:
+ * a refusal is only known from its event. The starting state is read from the provider and its socket, so a socket that
+ * already failed (opened offline) shows as such.
  *
  * The server can close one page on a socket that stays open (older servers do so when a page is moved or put in the
  * trash, and when it is locked): the provider then stops syncing that page without asking for it again, while the
@@ -30,16 +41,22 @@ export const retryDelay = (attempt: number) => (attempt === 0 ? 0 : Math.min(30_
  * what was typed meanwhile, or is refused. A refusal is checked again later, with a growing delay (a page restored
  * from the trash, a share given back).
  */
-export function watchCollab(provider: CollabProvider, onChange: (state: CollabState) => void, onDenied?: () => void): () => void {
+export function watchCollab(provider: CollabProvider, onDenied?: () => void): CollabWatch {
   const socket = provider.configuration.websocketProvider;
-  let state: CollabState = { connected: socket.status !== "disconnected", live: provider.isSynced, denied: false };
+  let state: CollabState = {
+    connected: socket.status !== "disconnected",
+    loaded: provider.isSynced,
+    live: provider.isSynced,
+    denied: false,
+  };
+  const listeners = new Set<() => void>();
   let attempts = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const set = (change: Partial<CollabState>) => {
     const next = { ...state, ...change };
-    if (next.connected === state.connected && next.live === state.live && next.denied === state.denied) return;
+    if (next.connected === state.connected && next.loaded === state.loaded && next.live === state.live && next.denied === state.denied) return;
     state = next;
-    onChange(state);
+    for (const listener of listeners) listener();
   };
   const reset = () => {
     clearTimeout(timer);
@@ -52,7 +69,7 @@ export function watchCollab(provider: CollabProvider, onChange: (state: CollabSt
   const onSynced = () => {
     attempts = 0;
     clearTimeout(timer);
-    set({ live: true, denied: false });
+    set({ loaded: true, live: true, denied: false });
   };
   const onClose = () => {
     set({ live: false });
@@ -69,11 +86,19 @@ export function watchCollab(provider: CollabProvider, onChange: (state: CollabSt
   provider.on("synced", onSynced);
   provider.on("close", onClose);
   provider.on("authenticationFailed", onFailed);
-  return () => {
-    clearTimeout(timer);
-    provider.off("status", onStatus);
-    provider.off("synced", onSynced);
-    provider.off("close", onClose);
-    provider.off("authenticationFailed", onFailed);
+  return {
+    get: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    stop() {
+      clearTimeout(timer);
+      listeners.clear();
+      provider.off("status", onStatus);
+      provider.off("synced", onSynced);
+      provider.off("close", onClose);
+      provider.off("authenticationFailed", onFailed);
+    },
   };
 }
