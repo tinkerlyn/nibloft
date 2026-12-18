@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, NavLink, Outlet, useMatch, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, Settings, Share2, Users, Download, Search, Star, X, FileUp } from "lucide-react";
 import { createPortal } from "react-dom";
 import { FileImportDialog } from "./FileImport";
 import { Toasts } from "./Toasts";
+import { ChunkErrorBoundary } from "./ChunkErrorBoundary";
 import { useReminderNotifications, useReminders } from "../lib/reminders";
 import { useCommentNotifications } from "../comments/queries";
 import { t, type PageSummary, type SidebarItem, type WorkspaceSummary } from "@nibloft/shared";
@@ -43,6 +44,7 @@ import { IconPanel, remember } from "./IconPicker";
 
 export function AppShell() {
   const { user } = useSession();
+  const location = useLocation();
   // A guest only has the pages shared with them: no spaces, tasks, library or graph.
   const guest = user?.role === "guest";
   // Items the person hid from their sidebar (My account › Appearance); their shortcuts and pages still work.
@@ -142,7 +144,9 @@ export function AppShell() {
               </button>
             </MobileBar>
           )}
-          <Outlet />
+          <ChunkErrorBoundary resetOn={location.key}>
+            <Outlet />
+          </ChunkErrorBoundary>
         </SplitView>
         {creatingWorkspace && <CreateWorkspaceDialog onClose={() => setCreatingWorkspace(false)} />}
         {searching && <SearchDialog onClose={() => setSearching(false)} />}

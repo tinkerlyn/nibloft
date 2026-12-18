@@ -666,8 +666,11 @@ export async function buildApp(opts: {
       return reply.header("content-type", "application/manifest+json").header("cache-control", "no-cache").send(JSON.stringify(manifest));
     });
     // Single-page app: unknown non-API GET routes serve index.html, with the instance's name and logo in it.
+    // Not for the built files (/assets/): a tab still running the version before a redeploy asks for files that are gone,
+    // and the app's page is no answer to that (it would be taken for a script and kept by caches).
     app.setNotFoundHandler((req, reply) => {
-      if (req.method === "GET" && !decodedPath(req.url).startsWith("/api/")) {
+      const path = decodedPath(req.url);
+      if (req.method === "GET" && !path.startsWith("/api/") && !path.startsWith("/assets/")) {
         const html = brandIndexHtml(fs.readFileSync(indexFile, "utf8"), getBranding(app.db), logoType(getInstanceSettings(app.db).logo));
         return reply.header("content-type", "text/html; charset=utf-8").header("cache-control", "no-cache").send(html);
       }

@@ -50,6 +50,8 @@ beforeEach(async () => {
     }),
   );
   fs.writeFileSync(path.join(webDir, "favicon.svg"), SVG);
+  fs.mkdirSync(path.join(webDir, "assets"));
+  fs.writeFileSync(path.join(webDir, "assets", "index-abc.js"), "export {}");
   fs.writeFileSync(path.join(webDir, "LICENSE.txt"), "Nibloft licence");
   fs.writeFileSync(path.join(webDir, "THIRD-PARTY-NOTICES.txt"), "Licence notices for Nibloft’s dependencies");
   app = await makeApp(undefined, { WEB_DIR: webDir }, { mailSender: async (m) => void mails.push(m) });
@@ -74,6 +76,20 @@ describe("branding", () => {
       expect(response.headers["content-type"]).toMatch(/^text\/plain/);
       expect(response.body).toBe(text);
     }
+  });
+
+  it("answers a built file that no longer exists with not found, not with the app's page", async () => {
+    const visitor = new Client(app);
+    expect((await visitor.get("/assets/index-abc.js")).statusCode).toBe(200);
+    for (const missing of ["/assets/GraphPage-old.js", "/assets/old.css", "/assets/"]) {
+      const response = await visitor.get(missing);
+      expect(response.statusCode, missing).toBe(404);
+      expect(response.headers["content-type"], missing).not.toMatch(/html/);
+    }
+    // Routes of the app still get the page.
+    const route = await visitor.get("/page/some-page");
+    expect(route.statusCode).toBe(200);
+    expect(route.headers["content-type"]).toMatch(/^text\/html/);
   });
 
   it("is Nibloft until administrators change it", async () => {

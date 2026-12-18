@@ -2061,6 +2061,8 @@ export const fr: Messages = {
   "offline.help": "Les pages déjà ouvertes sur cet appareil restent lisibles et modifiables. Les modifications partent au retour de la connexion.",
   "offline.label": "Hors ligne",
   "offline.pending": { one: "Hors ligne, {count} modification en attente", other: "Hors ligne, {count} modifications en attente" },
+  "offline.reload": "Recharger",
+  "offline.screenFailed": "Cet écran n'a pas pu être chargé. Vérifiez votre connexion, puis rechargez.",
   "offline.sessionExpired": "Votre session a pris fin. Reconnectez-vous avec le même compte pour synchroniser les modifications faites hors ligne.",
   "offline.signOutPending": "Vous êtes déconnecté de cet appareil. Rétablissez la connexion au serveur pour terminer la déconnexion avant de vous reconnecter.",
   "offline.syncing": "Synchronisation…",

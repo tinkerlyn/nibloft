@@ -10,6 +10,81 @@ const PENDING_SIGN_OUT = "/.nibloft/sign-out-pending";
 const ME = "/api/auth/me";
 // Downloads, answers that depend on what is typed, and the live event stream are never kept.
 const NOT_KEPT = /^\/api\/(health|events|search|covers\/search|auth\/(?!me$)|admin\/backup|import\/)|\/export(\/|$|\?)/;
+const SHELL = "/index.html";
+// What a request is for: the "destination" of the browser's request, or the file's extension for a request read back
+// from the cache, which no longer knows it.
+const SCRIPTS = ["script", "worker", "sharedworker", "serviceworker"];
+const FILES = [...SCRIPTS, "style", "font", "image", "manifest", "audio", "video", "track"];
+
+const isHtml = (res) => /^\s*(text\/html|application\/xhtml\+xml)\b/i.test(res.headers.get("content-type") || "");
+
+function kindOf(req, pathname) {
+  if (req.destination) return req.destination;
+  if (/\.m?js$/.test(pathname)) return "script";
+  if (/\.css$/.test(pathname)) return "style";
+  return "";
+}
+
+/**
+ * Whether a response is a proper answer to a request and may be kept and served again. After a redeploy a tab may ask
+ * for a built file that is gone, and the server (or a proxy) can answer with the app's page instead: that page must
+ * never be kept under the address of a script. Only the shell, asked for by a navigation, is a page.
+ */
+function fits(req, res) {
+  if (!res || !res.ok || res.status === 206 || res.redirected || ["opaque", "opaqueredirect", "error"].includes(res.type)) return false;
+  const pathname = new URL(req.url).pathname;
+  if (req.mode === "navigate" || pathname === SHELL) return isHtml(res);
+  if (isHtml(res)) return false;
+  const type = res.headers.get("content-type") || "";
+  const kind = kindOf(req, pathname);
+  if (SCRIPTS.includes(kind)) return /(java|ecma)script/i.test(type);
+  if (kind === "style") return /^\s*text\/css\b/i.test(type);
+  if (kind === "image") return /^\s*image\//i.test(type);
+  return true;
+}
+
+/** What the page gets for a file it asked for: the answer, unless that is the app's page, which is no file. */
+function answerFor(req, res) {
+  if (res.ok && isHtml(res) && req.mode !== "navigate" && FILES.includes(kindOf(req, new URL(req.url).pathname))) {
+    return new Response(null, { status: 404, statusText: "Not Found" });
+  }
+  return res;
+}
+
+// Keeps a copy of a built or static file, if it is the file that was asked for.
+function keep(event, req, res) {
+  if (fits(req, res)) {
+    const copy = res.clone();
+    event.waitUntil(
+      caches
+        .open(CACHE)
+        .then((c) => c.put(req, copy))
+        .catch(() => {}),
+    );
+  }
+}
+
+// A copy made by an earlier version of this worker may be of the wrong kind: not used, and removed.
+async function usable(req) {
+  const hit = await caches.match(req, { cacheName: CACHE });
+  if (!hit) return undefined;
+  if (fits(req, hit)) return hit;
+  await caches
+    .open(CACHE)
+    .then((c) => c.delete(req))
+    .catch(() => {});
+  return undefined;
+}
+
+// Removes the wrong copies a tab that missed a redeploy has left in the cache, without losing the good ones.
+async function dropMisfits() {
+  if (!(await caches.has(CACHE))) return;
+  const cache = await caches.open(CACHE);
+  for (const req of await cache.keys()) {
+    const res = await cache.match(req);
+    if (!fits(req, res)) await cache.delete(req);
+  }
+}
 
 self.addEventListener("install", () => self.skipWaiting());
 
@@ -20,6 +95,7 @@ self.addEventListener("activate", (event) => {
       .then((names) =>
         Promise.all(names.filter((n) => n.startsWith("nibloft-") && ![CACHE, API_CACHE, SESSION_CACHE].includes(n)).map((n) => caches.delete(n))),
       )
+      .then(() => dropMisfits().catch(() => {}))
       .then(() => self.clients.claim()),
   );
 });
@@ -117,13 +193,19 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          if (res.ok) {
+          // Only a page is the shell: not a file opened in the tab, not an error.
+          if (fits(req, res)) {
             const copy = res.clone();
-            caches.open(CACHE).then((c) => c.put("/index.html", copy));
+            event.waitUntil(
+              caches
+                .open(CACHE)
+                .then((c) => c.put(SHELL, copy))
+                .catch(() => {}),
+            );
           }
           return res;
         })
-        .catch(() => caches.match("/index.html").then((r) => r || Response.error())),
+        .catch(() => caches.match(SHELL, { cacheName: CACHE }).then((r) => r || Response.error())),
     );
     return;
   }
@@ -131,15 +213,12 @@ self.addEventListener("fetch", (event) => {
   // Built files have a hash in their name and never change: the cached copy is enough.
   if (url.pathname.startsWith("/assets/")) {
     event.respondWith(
-      caches.match(req).then(
+      usable(req).then(
         (hit) =>
           hit ||
           fetch(req).then((res) => {
-            if (res.ok) {
-              const copy = res.clone();
-              caches.open(CACHE).then((c) => c.put(req, copy));
-            }
-            return res;
+            keep(event, req, res);
+            return answerFor(req, res);
           }),
       ),
     );
@@ -150,13 +229,10 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     fetch(req)
       .then((res) => {
-        if (res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy));
-        }
-        return res;
+        keep(event, req, res);
+        return answerFor(req, res);
       })
-      .catch(() => caches.match(req).then((r) => r || Response.error())),
+      .catch(() => usable(req).then((r) => r || Response.error())),
   );
 });
 

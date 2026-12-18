@@ -2057,6 +2057,8 @@ export const es: Catalogue = {
   "offline.help": "Las páginas ya abiertas en este dispositivo se pueden leer y editar. Los cambios se envían cuando vuelve la conexión.",
   "offline.label": "Sin conexión",
   "offline.pending": { one: "Sin conexión, {count} cambio en espera", other: "Sin conexión, {count} cambios en espera" },
+  "offline.reload": "Recargar",
+  "offline.screenFailed": "No se pudo cargar esta pantalla. Comprueba tu conexión y vuelve a cargar.",
   "offline.sessionExpired": "Tu sesión ha terminado. Inicia sesión con la misma cuenta para sincronizar los cambios que hiciste sin conexión.",
   "offline.signOutPending":
     "Has cerrado sesión en este dispositivo. Vuelve a conectarte al servidor para completar el cierre de sesión antes de iniciar sesión de nuevo.",
