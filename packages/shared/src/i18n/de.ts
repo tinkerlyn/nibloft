@@ -2062,6 +2062,8 @@ export const de: Catalogue = {
     "Bereits auf diesem Gerät geöffnete Seiten können gelesen und bearbeitet werden. Änderungen werden gesendet, sobald die Verbindung wieder da ist.",
   "offline.label": "Offline",
   "offline.pending": { one: "Offline, {count} Änderung wartet", other: "Offline, {count} Änderungen warten" },
+  "offline.reload": "Neu laden",
+  "offline.screenFailed": "Dieser Bildschirm konnte nicht geladen werden. Prüfe deine Verbindung und lade neu.",
   "offline.sessionExpired": "Deine Sitzung ist beendet. Melde dich mit demselben Konto an, um deine Offline-Änderungen zu synchronisieren.",
   "offline.signOutPending":
     "Auf diesem Gerät abgemeldet. Stelle die Verbindung zum Server wieder her, um die Abmeldung abzuschließen, bevor du dich erneut anmeldest.",

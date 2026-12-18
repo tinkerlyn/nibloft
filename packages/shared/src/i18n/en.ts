@@ -2039,6 +2039,8 @@ export const en = {
   "offline.help": "Pages already opened on this device can be read and edited. Changes are sent when the connection comes back.",
   "offline.label": "Offline",
   "offline.pending": { one: "Offline, {count} change waiting", other: "Offline, {count} changes waiting" },
+  "offline.reload": "Reload",
+  "offline.screenFailed": "This screen couldn't be loaded. Check your connection and reload.",
   "offline.sessionExpired": "Your session ended. Sign back in with the same account to sync any offline changes.",
   "offline.signOutPending": "Signed out on this device. Reconnect to the server to finish signing out before signing in again.",
   "offline.syncing": "Syncing…",
