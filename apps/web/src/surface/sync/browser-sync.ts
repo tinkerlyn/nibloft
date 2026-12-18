@@ -1,4 +1,5 @@
 import { canUseOfflineOwner } from "../../lib/offline";
+import { randomId } from "../../lib/browser";
 import { hasPendingSignOut } from "../../lib/session-actions";
 import { sessionChanging, sessionStamp, stableSession } from "../../lib/session-change";
 import { browserStorage } from "./storage";
@@ -52,7 +53,7 @@ export function browserSyncOptions(accountId: string, pageId: string, background
       if (channel) channel.postMessage(null);
       else {
         try {
-          localStorage.setItem(surfacePeerKey(key), crypto.randomUUID());
+          localStorage.setItem(surfacePeerKey(key), randomId());
         } catch {
           // Polling still catches up.
         }

@@ -1,6 +1,7 @@
 import { journalTransaction, pendingPageKey, requestResult, signalOutbox } from "./journal-db";
 import { emptyPage, outstanding, type Gesture, type PageState } from "./model";
 import { hasForegroundLease } from "./page-presence";
+import { randomId } from "../../lib/browser";
 
 type Change = (state: PageState) => PageState;
 export type Guard = () => Promise<void>;
@@ -18,7 +19,7 @@ const memoryPages = new Map<string, PageState>();
 
 export function memoryStorage(key?: string, initial?: PageState): SurfaceStorage {
   let local = initial ?? emptyPage();
-  const lockKey = key ?? crypto.randomUUID();
+  const lockKey = key ?? randomId();
   if (key && initial) memoryPages.set(key, initial);
   return {
     durable: false,
@@ -56,7 +57,7 @@ export function browserStorage(key: string, background = false): SurfaceStorage 
   let revision: number | undefined;
   const localLock = memoryStorage(key);
   const localKey = [key, "lease"];
-  const lockOwner = crypto.randomUUID();
+  const lockOwner = randomId();
   const pendingKey = pendingPageKey(key);
 
   const lease = (mode: "take" | "renew" | "release") =>
@@ -164,7 +165,7 @@ export function browserStorage(key: string, background = false): SurfaceStorage 
             return changed;
           };
           const { reads, journal, ...fields } = next;
-          const nextVersion = crypto.randomUUID();
+          const nextVersion = randomId();
           const nextRevision = (meta?.revision ?? 0) + 1;
           const read = save("read", base.reads, reads);
           const gesture = save("gesture", base.journal, journal);

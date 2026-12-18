@@ -1,4 +1,5 @@
 import { journalTransaction, requestResult, signalOutbox } from "./journal-db";
+import { randomId } from "../../lib/browser";
 
 const HEARTBEAT = 10_000;
 const openHere = new Map<string, number>();
@@ -24,7 +25,7 @@ export function keepSurfaceOpen(key: string) {
       release();
     };
   } else {
-    const lease = [...presenceKey(key), crypto.randomUUID()];
+    const lease = [...presenceKey(key), randomId()];
     const renew = () => {
       void journalTransaction(async (store) => {
         store.put(Date.now() + 3 * HEARTBEAT, lease);

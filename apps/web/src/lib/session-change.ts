@@ -1,3 +1,5 @@
+import { randomId } from "./browser";
+
 const KEY = "nibloft-session-change";
 let local = "";
 
@@ -38,12 +40,12 @@ function signalChange(stamp: string) {
 /** Keep an app-initiated cookie change outside authenticated Surface requests. */
 export function changingSession<T>(work: () => Promise<T>) {
   const change = async () => {
-    const stamp = crypto.randomUUID();
+    const stamp = randomId();
     signalChange(`${stamp}:${Date.now() + 120_000}`);
     try {
       return await work();
     } finally {
-      signalChange(crypto.randomUUID());
+      signalChange(randomId());
     }
   };
   return navigator.locks ? navigator.locks.request(KEY, change) : change();

@@ -19,6 +19,7 @@ import {
   type TwoFactorStatus,
 } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
+import { copyText } from "../lib/browser";
 import { useSession } from "../lib/session";
 import { getTheme, setTheme, type ThemeChoice } from "../lib/theme";
 import { setSidebarBranding, useSidebarBranding } from "../lib/sidebarBranding";
@@ -525,7 +526,7 @@ function TwoFactorSection() {
           <Button
             variant="ghost"
             onClick={() => {
-              void navigator.clipboard?.writeText(codes.join("\n")).then(() => setCopied(true));
+              void copyText(codes.join("\n")).then(setCopied);
             }}
           >
             {copied ? t("common.copied") : t("common.copy")}

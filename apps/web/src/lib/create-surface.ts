@@ -1,6 +1,7 @@
 import { t } from "@nibloft/shared";
 import { canonicalJson, type OfflineSurfaceIdentity, type SurfaceCapabilities, type SurfacePageType } from "@nibloft/surface";
 import { api, ApiError, apiWithSource, creationError, type CreatedRow } from "./api";
+import { randomId } from "./browser";
 import type { PageSummary } from "@nibloft/shared";
 
 type Attempt = { key: string; incarnation: string; body: Record<string, unknown> & OfflineSurfaceIdentity };
@@ -53,9 +54,9 @@ export async function createSurface(
       const sync = data.surfaceSync;
       if (sync?.schemaVersion !== 1 || !/^[0-9a-f]{32}$/.test(sync.incarnation))
         throw new ApiError(409, "surface_create_unavailable", t("surfaceSync.creationUnavailable"));
-      const id = crypto.randomUUID();
-      const identity: OfflineSurfaceIdentity = type === "notebook" ? { pageType: type, id, initialSheetId: crypto.randomUUID() } : { pageType: type, id };
-      attempt = { key: crypto.randomUUID(), incarnation: sync.incarnation, body: { ...body, ...identity } };
+      const id = randomId();
+      const identity: OfflineSurfaceIdentity = type === "notebook" ? { pageType: type, id, initialSheetId: randomId() } : { pageType: type, id };
+      attempt = { key: randomId(), incarnation: sync.incarnation, body: { ...body, ...identity } };
     }
     if (!isActive()) throw new ApiError(401, "unauthorized", t("error.unauthorized"));
     keepAttempt(localKey, attempt);

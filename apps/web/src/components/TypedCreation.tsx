@@ -10,6 +10,7 @@ import { useSession } from "../lib/session";
 import { useCapabilities } from "../lib/capabilities";
 import { canBrowse, writableSpace } from "../lib/gallery";
 import { keys, useRefreshPages, useWorkspaces } from "../lib/queries";
+import { randomId } from "../lib/browser";
 import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
 import { ActionMenu, actionItem } from "./ActionMenu";
 import { TemplateGallery } from "./TemplateGallery";
@@ -314,7 +315,7 @@ function FileUploadDialog({
     setProgress(0);
     try {
       if (!online) throw new Error(t("typedCreate.offline"));
-      const current = attempt.current ?? { key: crypto.randomUUID(), destination: await uploadDestination(destination, controller.signal) };
+      const current = attempt.current ?? { key: randomId(), destination: await uploadDestination(destination, controller.signal) };
       if (controller.signal.aborted) return;
       attempt.current = current;
       const { page } = await createFilePage({

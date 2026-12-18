@@ -4,6 +4,7 @@ import { intlLocale, t, type AnnotationColor, type FileAnnotation, type ReaderSe
 import { ColorDot, ColorDots, colorLabel } from "../components/AnnotationColors";
 import { Avatar } from "../components/Avatar";
 import { toast } from "../components/Toasts";
+import { copyText } from "../lib/browser";
 import { useUserDirectory } from "../lib/queries";
 import type { Author } from "./annotations";
 
@@ -126,7 +127,7 @@ export function AnnotationPopover({
           <button
             type="button"
             className={btn}
-            onClick={() => void navigator.clipboard?.writeText(quote).then(() => toast({ text: t("common.copied") }))}
+            onClick={() => void copyText(quote).then((ok) => ok && toast({ text: t("common.copied") }))}
             title={t("common.copy")}
             aria-label={t("common.copy")}
           >

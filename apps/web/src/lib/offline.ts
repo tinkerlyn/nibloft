@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { t, type CellValue, type DatabaseData, type DatabaseRow, type PageDetail } from "@nibloft/shared";
 import { api, ApiError, isOfflineError, isOnline } from "./api";
+import { randomId } from "./browser";
 
 /**
  * Changes made while the server can't be reached: database cells and page settings (title, icon, width).
@@ -344,7 +345,7 @@ async function clearSurfaceCaches(keep?: string) {
         else if (kind === "meta") {
           const { manifest: _manifest, etag: _etag, ...meta } = at.value as Record<string, unknown>;
           // A new version makes an open store read the page again.
-          at.update({ ...meta, version: crypto.randomUUID() });
+          at.update({ ...meta, version: randomId() });
         }
       }
       at.continue();
