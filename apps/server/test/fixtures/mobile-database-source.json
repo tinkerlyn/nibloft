@@ -56,7 +56,7 @@
       "private-links": null,
       "secret-sum": null,
       "private-labels": null,
-      "dep-depth": { "kind": "number", "value": 1 }
+      "dep-depth": { "kind": "number", "value": 0 }
     },
     "rowOnly": {
       "links": null,

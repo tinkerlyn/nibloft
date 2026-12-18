@@ -315,6 +315,7 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
   const parts: unknown[] = [role, currentLocale()];
   const seen = new Set<string>();
   let clock = false;
+  let formulas = false;
   const visit = (databaseId: string, depth: number) => {
     if (seen.has(databaseId)) return;
     seen.add(databaseId);
@@ -327,6 +328,7 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
     );
     const props = listProperties(db, databaseId);
     parts.push(props);
+    formulas ||= props.some((p) => p.type === "formula");
     for (const p of props) {
       if (p.type === "formula" && READS_CLOCK.test(p.config.expression ?? "")) clock = true;
       // Relations read the rows (and formulas) of another database, one level deep.
@@ -334,6 +336,18 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
         const readable = canRead(p.config.databaseId);
         parts.push(p.config.databaseId, readable);
         if (readable) visit(p.config.databaseId, depth + 1);
+      }
+      // Formulas read the relations of related rows too, cut down to the rows the reader can read: which, and whether they can.
+      if (p.type === "relation" && p.config.databaseId && depth === 1 && formulas) {
+        const readable = canRead(p.config.databaseId);
+        parts.push(
+          p.config.databaseId,
+          readable,
+          readable &&
+            db.get(
+              sql`select (select deleted_at from pages where id = ${p.config.databaseId}), count(*), total(sync_clock), max(sync_clock) from pages where parent_id = ${p.config.databaseId}`,
+            ),
+        );
       }
     }
   };
@@ -425,6 +439,8 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
         return { properties, rows: listRowPages(db, databaseId).map((r) => toRow(r, properties)) };
       })();
       if (project) for (const row of targetRows) project(row, props);
+      // Formulas of either database may read these rows' relations.
+      if (properties.some((p) => p.type === "formula") || props.some((p) => p.type === "formula")) keepReadableRelations(db, props, targetRows, canRead);
       evaluateServerRelatedFormulas({ ...evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName), properties: props, rows: targetRows });
       const byId = new Map<string, TargetRow>(targetRows.map((row) => [row.id, { row }]));
       result = {
@@ -508,6 +524,52 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
     return copied;
   });
   return { related, rollupTargets: targets };
+}
+
+/**
+ * The relation cells of related rows, cut down to the live rows of databases the reader can read, as the reader's own
+ * relation cells are: the formulas computed on them count no other row. One query per relation column, on the rows
+ * it names.
+ */
+function keepReadableRelations(db: DbLike, properties: DatabaseProperty[], rows: DatabaseRow[], canRead: CanRead) {
+  const readable = new Map<string, boolean>();
+  const isReadable = (databaseId: string) => {
+    let allowed = readable.get(databaseId);
+    if (allowed === undefined) {
+      allowed =
+        canRead(databaseId) &&
+        !!db
+          .select({ id: pages.id })
+          .from(pages)
+          .where(and(eq(pages.id, databaseId), eq(pages.kind, "database"), isNull(pages.deletedAt)))
+          .get();
+      readable.set(databaseId, allowed);
+    }
+    return allowed;
+  };
+  for (const prop of properties) {
+    if (prop.type !== "relation") continue;
+    const named = new Set<string>();
+    for (const row of rows) for (const id of (row.values[prop.id] as string[] | null) ?? []) named.add(id);
+    if (!named.size) continue;
+    const databaseId = prop.config.databaseId;
+    const live = new Set(
+      databaseId && isReadable(databaseId)
+        ? db
+            .select({ id: pages.id })
+            .from(pages)
+            .where(and(sql`${pages.id} IN (SELECT value FROM json_each(${JSON.stringify([...named])}))`, liveRowOf(databaseId)))
+            .all()
+            .map((r) => r.id)
+        : [],
+    );
+    for (const row of rows) {
+      const ids = row.values[prop.id] as string[] | null;
+      if (!ids?.length) continue;
+      const kept = ids.filter((id) => live.has(id));
+      if (kept.length !== ids.length) row.values[prop.id] = kept.length ? kept : null;
+    }
+  }
 }
 
 function evaluationEnvironment(db: DbLike, timeZone: string, now = Date.now, personName?: ServerEvaluationEnvironment["personName"]): ServerEvaluationEnvironment {
