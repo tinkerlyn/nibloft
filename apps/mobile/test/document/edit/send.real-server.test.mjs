@@ -1,0 +1,774 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { applyUpdate, Doc, encodeStateAsUpdate, XmlElement, XmlText } from "yjs";
+import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
+import { startMobileGeneration } from "../../../../server/src/mobile/changes/generation.ts";
+import { Client, inviteUser } from "../../../../server/test/helpers.ts";
+import { ConnectionClient } from "../../../src/connection/client";
+import { ConnectionError } from "../../../src/connection/errors";
+import { DocumentDrafts } from "../../../src/document/drafts";
+import { documentUpdateWire } from "../../../src/document/edit/send";
+import { SidebarEdits } from "../../../src/sidebar/edits";
+import { ReplicaManager } from "../../../src/storage/manager";
+import { replicaMigrations } from "../../../src/storage/migrations";
+import { SyncEngine } from "../../../src/sync";
+import { base64url, readCatalogState } from "../../../src/sync/catalog";
+import { uuid7 } from "../../../src/sync/outbox";
+import { connectionTransport } from "../../../src/sync/wire";
+import { startConnectionServers } from "../../connection/real-server.mjs";
+import { nodeFiles, nodeSql } from "../../storage/node-driver";
+
+const DAY = 86_400_000;
+const cleanup = [];
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const stop of cleanup.splice(0).reverse()) await stop();
+});
+
+function ok(response) {
+  expect(response.statusCode, response.body).toBe(200);
+  return response.json();
+}
+
+/**
+ * One server, an owner in the browser and a member signed in on the iPad as an editor of a shared space. Every
+ * Document update request passes through `hook` and is recorded in `sent`. `advance` moves the clock of the client and
+ * of the in-process server together.
+ */
+async function fixture() {
+  const local = await startConnectionServers();
+  cleanup.push(local.close);
+  const instance = local.instances[0];
+  const browser = new Client(instance.app);
+  browser.cookie = instance.cookie;
+  const sqlite = instance.app.db.$client;
+  const root = makeTestTempDir("nibloft-document-journal-");
+  cleanup.push(() => removeTestTempDir(root));
+  const wall = Date.now.bind(Date);
+  let offset = 0;
+  vi.spyOn(Date, "now").mockImplementation(() => wall() + offset);
+  const member = await inviteUser(instance.app, browser, { name: "Writer", email: "writer@example.test", password: "writer-password" });
+  const memberId = await member.id();
+  const workspaceId = ok(await browser.post("/api/workspaces", { name: "Notes" })).workspace.id;
+  ok(await browser.put(`/api/workspaces/${workspaceId}/members`, { userId: memberId, role: "editor" }));
+
+  const sent = [];
+  const snapshots = [];
+  let hook;
+  let catalog = { profiles: [], accounts: [] };
+  const tokens = new Map();
+  const client = new ConnectionClient({
+    vault: {
+      loadCatalog: async () => structuredClone(catalog),
+      saveCatalog: async (value) => {
+        catalog = structuredClone(value);
+      },
+      loadRevocations: async () => [],
+      saveRevocations: async () => {},
+      read: async (key) => structuredClone(tokens.get(key) ?? null),
+      write: async (key, value) => {
+        tokens.set(key, structuredClone(value));
+      },
+      remove: async (key) => {
+        tokens.delete(key);
+      },
+    },
+    transport: async (request) => {
+      const path = new URL(request.url).pathname;
+      if (path.endsWith("/documents/snapshot")) snapshots.push(new URL(request.url).searchParams.get("id"));
+      if (!path.endsWith("/documents/updates")) return local.transport(request);
+      const body = JSON.parse(request.body);
+      const entry = { pageId: body.id, updates: body.updates, status: "not sent" };
+      sent.push(entry);
+      const forward = async () => {
+        const response = await local.transport(request);
+        entry.status = response.status;
+        entry.code = response.status === 200 ? undefined : JSON.parse(response.body).error;
+        return response;
+      };
+      return hook ? hook(body, forward, entry) : forward();
+    },
+    crypto: {
+      randomToken: () => randomBytes(32).toString("base64url"),
+      pkceChallenge: async (value) => createHash("sha256").update(value).digest("base64url"),
+    },
+    clock: () => ({ elapsedMs: performance.now() + offset, wallMs: Date.now(), bootId: "document-journal" }),
+  });
+  const profile = await client.connectServer(instance.issuer);
+  const { handle, authorizeUrl } = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
+  const identity = await client.completeAuthorization(handle, await instance.approve(authorizeUrl, member.cookie));
+  const wire = documentUpdateWire(client, identity);
+  let idSkew = 0;
+  const newId = () => uuid7(randomBytes(16), Date.now() + idSkew);
+
+  /** Opens the iPad's replica from `directory`. `kill` abandons it without closing, as a killed process would. */
+  async function device(directory = join(root, "ipad"), migrations) {
+    const files = nodeFiles(directory);
+    const replica = await new ReplicaManager(nodeSql, files, migrations).open({
+      canonicalOrigin: identity.issuer,
+      accountId: identity.userId,
+      instanceId: identity.instanceId,
+    });
+    cleanup.push(() => replica.close().catch(() => undefined));
+    let alive = true;
+    const engine = SyncEngine.open(replica, {
+      transport: connectionTransport(client, identity),
+      randomBytes,
+      now: () => Date.now(),
+      digest: async (value) => createHash("sha256").update(value).digest(),
+      jitter: () => 0.5,
+    });
+    // The iPad's clock makes its IDs and paces its sender.
+    const drafts = new DocumentDrafts(replica, () => alive, newId, () => true, () => Date.now() + idSkew);
+    const context = {
+      wire: {
+        send: (...args) => {
+          if (!alive) throw new ConnectionError("cancelled");
+          return wire.send(...args);
+        },
+        snapshot: wire.snapshot,
+      },
+      online: () => alive,
+      refresh: async () => {
+        if (alive) await engine.sync();
+      },
+    };
+    const catalogState = () => replica.readSnapshot(readCatalogState);
+    return {
+      replica,
+      engine,
+      drafts,
+      flush: () => drafts.sender.flush(context),
+      kill() {
+        alive = false;
+        files.invalidate();
+      },
+      close: async () => {
+        alive = false;
+        await replica.close();
+      },
+      catalogState,
+      /** Local rows of a page in sequence order. */
+      rows: (pageId) =>
+        replica.read(
+          `SELECT u.operation_id AS id, hex(u.bytes) AS bytes, u.acknowledged, e.dispatched, e.operation_id IS NOT NULL AS edit
+           FROM document_updates u LEFT JOIN document_edits e USING (operation_id)
+           WHERE u.page_id = ? AND u.origin = 'local' ORDER BY u.sequence`,
+          [pageId],
+        ),
+      head: async (pageId) => (await replica.read("SELECT blocked FROM document_heads WHERE page_id = ?", [pageId]))[0]?.blocked ?? null,
+      /** An editing document started from the server's body, as the session would hold it. */
+      async editor(pageId) {
+        const state = await catalogState();
+        const generation = state.watermark.incarnation;
+        const doc = new Doc();
+        cleanup.push(() => doc.destroy());
+        applyUpdate(doc, (await wire.snapshot(pageId, generation)).update, "server");
+        const updates = [];
+        doc.on("update", (update, origin) => {
+          if (origin !== "server") updates.push(update);
+        });
+        const blocks = doc.getXmlFragment("default");
+        return {
+          doc,
+          /** Appends a paragraph and returns the one update it made. */
+          edit(text) {
+            const paragraph = new XmlElement("paragraph");
+            paragraph.insert(0, [new XmlText(text)]);
+            blocks.push([paragraph]);
+            expect(updates).toHaveLength(1);
+            return updates.pop();
+          },
+          queue(update, typed = "") {
+            return drafts.journal.queue({ pageId, session: state.session, generation, update, typed });
+          },
+          type(text) {
+            return this.queue(this.edit(text), text);
+          },
+          text: () => blocks.toString(),
+          generation,
+        };
+      },
+    };
+  }
+
+  /** The server's stored body as XML, read without the API so that reads never count against the rate limit. */
+  function serverText(pageId) {
+    const { state } = sqlite.prepare("SELECT content_state AS state FROM pages WHERE id = ?").get(pageId);
+    const doc = new Doc();
+    try {
+      if (state?.length) applyUpdate(doc, state);
+      return doc.getXmlFragment("default").toString();
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  return {
+    browser,
+    sqlite,
+    instance,
+    identity,
+    workspaceId,
+    memberId,
+    root,
+    wire,
+    sent,
+    snapshots,
+    device,
+    serverText,
+    setHook: (value) => {
+      hook = value;
+    },
+    advance: (ms) => {
+      offset += ms;
+    },
+    skewIds: (ms) => {
+      idSkew = ms;
+    },
+    receipts: () =>
+      sqlite
+        .prepare("SELECT substr(command_id, 10) AS id, payload_hash AS hash, outcome FROM mobile_command_receipts WHERE command_id LIKE 'document:%' ORDER BY issued_at, command_id")
+        .all(),
+    body: (pageId) => sqlite.prepare("SELECT hex(content_state) AS state, updated_at FROM pages WHERE id = ?").get(pageId),
+    versions: (pageId) => sqlite.prepare("SELECT count(*) AS n FROM page_snapshots WHERE page_id = ?").get(pageId).n,
+    /** A Document the member may edit, with text the server wrote, known to the iPad's catalog. */
+    async page(ipad, title = "Journal") {
+      const id = await browser.createPage(workspaceId, title);
+      const content = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Written on the web" }] }] };
+      ok(await browser.put(`/api/pages/${id}/content`, { content }));
+      expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+      return id;
+    },
+    rotate: () => {
+      sqlite.prepare("UPDATE sync_instance SET rotate_on_start = 1").run();
+      startMobileGeneration(sqlite, join(instance.dataDir, "nibloft.db"));
+    },
+  };
+}
+
+const lost = () => new ConnectionError("timeout", { delivery: "unknown" });
+const ids = (entry) => entry.updates.map(({ id }) => id);
+
+it("merges undispatched editor rows into one row with a new ID before the first request, then acknowledges it", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  const queued = [];
+  for (const text of ["One", "Two", "Three"]) queued.push(await editor.type(text));
+  expect(await ipad.rows(id)).toMatchObject(queued.map((operation) => ({ id: operation, dispatched: 0, acknowledged: 0 })));
+  expect(queued.every((operation) => /^[0-9a-f-]{36}$/.test(operation) && operation[14] === "7")).toBe(true);
+  await ipad.flush();
+  expect(f.sent).toHaveLength(1);
+  const [merged] = ids(f.sent[0]);
+  expect(ids(f.sent[0])).toHaveLength(1);
+  expect(queued).not.toContain(merged);
+  expect(f.sent[0].status).toBe(200);
+  expect(f.serverText(id)).toBe(editor.text());
+  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ id: merged, acknowledged: 1, dispatched: null })]);
+  expect(await ipad.replica.read("SELECT * FROM document_edits")).toEqual([]);
+  expect(f.receipts().map(({ id }) => id)).toEqual([merged]);
+}, 60_000);
+
+it("resends the same IDs and bytes after a lost reply, and the replay changes neither the body nor the receipts", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  const dropReply = () =>
+    f.setHook(async (_body, forward) => {
+      f.setHook(undefined);
+      await forward();
+      throw lost();
+    });
+  await editor.type("Sent while the reply was lost");
+  dropReply();
+  await ipad.flush();
+  const [first] = f.sent;
+  expect(first.status).toBe(200);
+  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ id: first.updates[0].id, dispatched: 1, acknowledged: 0 })]);
+  const body = f.body(id);
+  const receipts = f.receipts();
+  const versions = f.versions(id);
+  expect(receipts.map(({ id }) => id)).toEqual([first.updates[0].id]);
+  await ipad.flush();
+  expect(f.sent.map(({ status }) => status)).toEqual([200, 200]);
+  expect(f.sent[1].updates).toEqual(first.updates);
+  expect(f.body(id)).toEqual(body);
+  expect(f.receipts()).toEqual(receipts);
+  expect(f.versions(id)).toBe(versions);
+  expect(f.serverText(id)).toBe(editor.text());
+  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ acknowledged: 1 })]);
+
+  // Rows typed after a lost reply merge among themselves and go after the dispatched row, which stays unchanged.
+  await editor.type("Lost again");
+  dropReply();
+  await ipad.flush();
+  const dispatched = f.sent[2].updates[0];
+  await editor.type("Typed after the second loss");
+  await editor.type("And more");
+  await ipad.flush();
+  expect(f.sent[3].updates).toHaveLength(2);
+  expect(f.sent[3].updates[0]).toEqual(dispatched);
+  expect(f.serverText(id)).toBe(editor.text());
+  expect(f.receipts()).toHaveLength(3);
+}, 60_000);
+
+/**
+ * Each kill point abandons the replica without closing it, reopens it from the same files and sends again. Every
+ * point must end with the same server state: the text typed, under exactly one receipt with the first request's ID.
+ */
+it.each(["written", "dispatched", "sent", "replied", "acknowledged"])(
+  "ends in the same server state after a kill once the row is %s",
+  async (point) => {
+    const f = await fixture();
+    let ipad = await f.device();
+    const id = await f.page(ipad);
+    const editor = await ipad.editor(id);
+    await editor.type("First");
+    await editor.type("Second");
+    const before = await ipad.rows(id);
+    const victim = ipad;
+    if (point === "dispatched") {
+      f.setHook(async () => {
+        f.setHook(undefined);
+        victim.kill();
+        throw lost();
+      });
+    } else if (point === "sent") {
+      f.setHook(async (_body, forward) => {
+        f.setHook(undefined);
+        await forward();
+        victim.kill();
+        throw lost();
+      });
+    } else if (point === "replied") {
+      f.setHook(async (_body, forward) => {
+        f.setHook(undefined);
+        const response = await forward();
+        victim.kill();
+        return response;
+      });
+    }
+    if (point !== "written") await ipad.flush();
+    if (point === "acknowledged") {
+      expect((await ipad.rows(id)).map(({ acknowledged }) => acknowledged)).toEqual([1]);
+      ipad.kill();
+    }
+    if (point === "written") ipad.kill();
+
+    ipad = await f.device();
+    const reopened = await ipad.rows(id);
+    if (point === "written") expect(reopened).toEqual(before);
+    else {
+      // From the moment of dispatch, the merged row keeps the ID and bytes of the first request.
+      expect(reopened).toEqual([expect.objectContaining({ id: f.sent[0].updates[0].id })]);
+      expect(Buffer.from(reopened[0].bytes, "hex").toString("base64url")).toBe(f.sent[0].updates[0].update);
+      expect(reopened[0]).toMatchObject(
+        point === "acknowledged" ? { acknowledged: 1, dispatched: null, edit: 0 } : { acknowledged: 0, dispatched: 1, edit: 1 },
+      );
+    }
+    await ipad.flush();
+    expect(f.sent.length).toBe({ written: 1, dispatched: 2, sent: 2, replied: 2, acknowledged: 1 }[point]);
+    for (const entry of f.sent) expect(entry.updates).toEqual(f.sent[0].updates);
+    expect(f.serverText(id)).toBe(editor.text());
+    expect(f.receipts().map(({ id }) => id)).toEqual([f.sent[0].updates[0].id]);
+    expect(await ipad.rows(id)).toEqual([expect.objectContaining({ acknowledged: 1 })]);
+    expect(await ipad.replica.read("SELECT * FROM document_edits")).toEqual([]);
+  },
+  60_000,
+);
+
+it("blocks a page as locked on 423, keeps its rows, and sends the same IDs once the catalog shows it unlocked", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  await editor.type("Typed before the lock reached the iPad");
+  ok(await f.browser.patch(`/api/pages/${id}`, { locked: true }));
+  await ipad.flush();
+  expect(f.sent.map(({ status }) => status)).toEqual([423]);
+  expect(await ipad.head(id)).toBe("locked");
+  const blocked = await ipad.rows(id);
+  expect(blocked).toEqual([expect.objectContaining({ id: f.sent[0].updates[0].id, dispatched: 1, acknowledged: 0 })]);
+  await ipad.flush();
+  expect(f.sent).toHaveLength(1);
+  // The catalog learns of the lock, then of the unlock. Only then is the block cleared.
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  await ipad.flush();
+  expect(f.sent).toHaveLength(1);
+  expect(await ipad.head(id)).toBe("locked");
+  ok(await f.browser.patch(`/api/pages/${id}`, { locked: false }));
+  f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  await ipad.flush();
+  expect(f.sent.map(({ status }) => status)).toEqual([423, 200]);
+  expect(f.sent[1].updates).toEqual(f.sent[0].updates);
+  expect(await ipad.head(id)).toBeNull();
+  expect(f.serverText(id)).toBe(editor.text());
+}, 60_000);
+
+it("blocks a page as gone on 404, keeps its rows, and sends the same IDs once the catalog changes", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  await editor.type("Typed before the page went away for a moment");
+  f.setHook(async () => {
+    f.setHook(undefined);
+    return { status: 404, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "not_found" }) };
+  });
+  await ipad.flush();
+  expect(f.sent.map(({ status }) => status)).toEqual(["not sent"]);
+  expect(await ipad.head(id)).toBe("gone");
+  const kept = await ipad.rows(id);
+  expect(kept).toEqual([expect.objectContaining({ id: f.sent[0].updates[0].id, dispatched: 1, acknowledged: 0 })]);
+  await ipad.flush();
+  expect(f.sent).toHaveLength(1);
+  ok(await f.browser.patch(`/api/pages/${id}`, { title: "Renamed on the web" }));
+  f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  await ipad.flush();
+  expect(f.sent.map(({ status }) => status)).toEqual(["not sent", 200]);
+  expect(f.sent[1].updates).toEqual(f.sent[0].updates);
+  expect(await ipad.head(id)).toBeNull();
+  expect(f.serverText(id)).toBe(editor.text());
+}, 60_000);
+
+it("on 404 for a page in the trash, stops; the catalog's purge moves the rows to recovery and the journal forgets them", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  const operation = await editor.type("Typed before the page went to the trash");
+  ok(await f.browser.delete(`/api/pages/${id}`));
+  await ipad.flush();
+  expect(f.sent.map(({ status }) => status)).toEqual([404]);
+  expect(await ipad.head(id)).toBe("gone");
+  // The 404 asked for a catalog refresh. Its purge keeps the unsent row for the recovery list, as for drafts.
+  expect(await ipad.rows(id)).toEqual([]);
+  expect(await ipad.replica.read("SELECT operation_id AS id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([{ id: operation }]);
+  await ipad.flush();
+  expect(await ipad.replica.read("SELECT * FROM document_edits")).toEqual([]);
+  expect(f.sent).toHaveLength(1);
+  expect(f.receipts()).toEqual([]);
+}, 60_000);
+
+it("stops on loss of edit rights without touching the rows, and sends them unchanged once the right returns", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  await editor.type("Typed while the role changed");
+  ok(await f.browser.put(`/api/workspaces/${f.workspaceId}/members`, { userId: f.memberId, role: "viewer" }));
+  await ipad.flush();
+  // The server answers a missing edit right as it answers a missing page.
+  expect(f.sent.map(({ status }) => status)).toEqual([404]);
+  expect(await ipad.head(id)).toBe("gone");
+  const kept = await ipad.rows(id);
+  expect(kept).toEqual([expect.objectContaining({ id: f.sent[0].updates[0].id, dispatched: 1, acknowledged: 0 })]);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  await ipad.flush();
+  expect(f.sent).toHaveLength(1);
+  expect(await ipad.rows(id)).toEqual(kept);
+  ok(await f.browser.put(`/api/workspaces/${f.workspaceId}/members`, { userId: f.memberId, role: "editor" }));
+  f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  await ipad.flush();
+  expect(f.sent.map(({ status }) => status)).toEqual([404, 200]);
+  expect(f.sent[1].updates).toEqual(f.sent[0].updates);
+  expect(f.serverText(id)).toBe(editor.text());
+}, 60_000);
+
+it("keeps every row untouched and stops sending on 409 mobile_generation_changed", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  await editor.type("Typed before the restore");
+  await editor.type("And after it");
+  f.rotate();
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code)).toEqual(["mobile_generation_changed"]);
+  const kept = await ipad.rows(id);
+  expect(kept).toEqual([expect.objectContaining({ id: f.sent[0].updates[0].id, dispatched: 1, acknowledged: 0 })]);
+  expect(await ipad.head(id)).toBeNull();
+  await ipad.flush();
+  f.advance(120_000);
+  await ipad.flush();
+  // The catalog now holds the new generation, so the old rows wait for reconciliation.
+  expect(f.sent).toHaveLength(1);
+  expect(await ipad.rows(id)).toEqual(kept);
+  expect(f.receipts()).toEqual([]);
+}, 60_000);
+
+it("on 409 document_dependencies_missing fetches nothing without a repair, blocks after three attempts, and sends a repair first", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  // The session holds a change the journal lost. The next row depends on it.
+  const missing = editor.edit("Lost before it was journaled");
+  await editor.type("Depends on the lost change");
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code)).toEqual(["document_dependencies_missing"]);
+  await ipad.flush();
+  expect(f.sent).toHaveLength(1);
+  f.advance(5_000);
+  await ipad.flush();
+  f.advance(10_000);
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code)).toEqual(Array(3).fill("document_dependencies_missing"));
+  expect(f.snapshots.filter((page) => page === id)).toHaveLength(1);
+  expect(await ipad.head(id)).toBe("dependencies");
+  const kept = await ipad.rows(id);
+  expect(kept).toEqual([expect.objectContaining({ id: f.sent[0].updates[0].id, dispatched: 1, acknowledged: 0 })]);
+  for (const entry of f.sent) expect(entry.updates).toEqual(f.sent[0].updates);
+  f.advance(60_000);
+  await ipad.flush();
+  expect(f.sent).toHaveLength(3);
+
+  ipad.drafts.sender.setRepair(id, () => missing);
+  await ipad.drafts.sender.retry(id);
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code).slice(3)).toEqual(["document_dependencies_missing", undefined]);
+  expect(f.snapshots.filter((page) => page === id)).toHaveLength(2);
+  const [repair, row] = f.sent[4].updates;
+  expect(row).toEqual(f.sent[0].updates[0]);
+  expect(Buffer.from(repair.update, "base64url")).toEqual(Buffer.from(missing));
+  expect(f.serverText(id)).toBe(editor.text());
+  expect((await ipad.rows(id)).map(({ acknowledged }) => acknowledged)).toEqual([1, 1]);
+}, 60_000);
+
+it("on 409 document_update_id_reused gives the head row a new ID once and sends it", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  const other = new Doc();
+  applyUpdate(other, encodeStateAsUpdate(editor.doc));
+  const operation = await editor.type("Mine");
+  // Another update reached the server under the same ID.
+  const updates = [];
+  other.on("update", (update) => updates.push(update));
+  const paragraph = new XmlElement("paragraph");
+  paragraph.insert(0, [new XmlText("Someone else's")]);
+  other.getXmlFragment("default").push([paragraph]);
+  other.destroy();
+  await f.wire.send(id, editor.generation, [{ id: operation, update: base64url(updates[0]) }], () => undefined);
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code)).toEqual([undefined, "document_update_id_reused", undefined]);
+  const renumbered = f.sent[2].updates[0];
+  expect(renumbered.id).not.toBe(operation);
+  expect(renumbered.update).toBe(f.sent[1].updates[0].update);
+  expect(f.serverText(id)).toContain("Mine");
+  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ id: renumbered.id, acknowledged: 1 })]);
+}, 60_000);
+
+it("on 409 document_update_expired acknowledges a row the server holds and renumbers a row it lacks", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  // The server holds this change under another ID; the iPad's row for it is more than 30 days old.
+  const held = editor.edit("Already on the server");
+  await f.wire.send(id, editor.generation, [{ id: uuid7(randomBytes(16), Date.now()), update: base64url(held) }], () => undefined);
+  f.skewIds(-31 * DAY);
+  const old = await editor.queue(held, "Already on the server");
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code)).toEqual([undefined, "document_update_expired"]);
+  expect(f.sent[1].updates.map(({ id }) => id)).toEqual([old]);
+  expect(f.snapshots.filter((page) => page === id)).toHaveLength(2);
+  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ id: old, acknowledged: 1 })]);
+
+  const stale = await editor.type("Not on the server");
+  f.setHook(async (_body, forward) => {
+    // The renumbered row gets a current ID.
+    f.skewIds(0);
+    f.setHook(undefined);
+    return forward();
+  });
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code).slice(2)).toEqual(["document_update_expired", undefined]);
+  expect(ids(f.sent[2])).toEqual([stale]);
+  const fresh = f.sent[3].updates[0];
+  expect(fresh.id).not.toBe(stale);
+  expect(fresh.update).toBe(f.sent[2].updates[0].update);
+  expect(f.serverText(id)).toBe(editor.text());
+  expect((await ipad.rows(id)).map(({ id, acknowledged }) => [id, acknowledged])).toEqual([
+    [old, 1],
+    [fresh.id, 1],
+  ]);
+  expect(f.receipts().map(({ id }) => id)).not.toContain(old);
+}, 60_000);
+
+it("on 409 document_clock_skew keeps the row and sends it under a new ID once the iPad's clock is corrected", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  // The iPad's clock runs ten minutes fast.
+  f.skewIds(10 * 60_000);
+  const ahead = await editor.type("Typed with a fast clock");
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code)).toEqual(["document_clock_skew"]);
+  expect(await ipad.head(id)).toBe("clock");
+  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ id: ahead, dispatched: 1, acknowledged: 0 })]);
+  f.advance(60_000);
+  await ipad.flush();
+  expect(f.sent).toHaveLength(1);
+  f.skewIds(0);
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code)).toEqual(["document_clock_skew", undefined]);
+  const fresh = f.sent[1].updates[0];
+  expect(fresh.id).not.toBe(ahead);
+  expect(fresh.update).toBe(f.sent[0].updates[0].update);
+  expect(await ipad.head(id)).toBeNull();
+  expect(f.serverText(id)).toBe(editor.text());
+}, 60_000);
+
+it("on 413 halves the batch down to one row, sends the rows before an oversized row and blocks at it", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  await editor.type("Small before");
+  await editor.type(randomBytes(105_000).toString("base64url"));
+  await editor.type("Small after");
+  const queued = await ipad.rows(id);
+  await ipad.flush();
+  expect(f.sent.map(({ updates, status }) => [updates.length, status])).toEqual([
+    [3, 413],
+    [1, 200],
+    [1, 413],
+  ]);
+  expect(ids(f.sent[0])).toEqual(queued.map(({ id }) => id));
+  expect(await ipad.head(id)).toBe("too-large");
+  expect((await ipad.rows(id)).map(({ acknowledged }) => acknowledged)).toEqual([1, 0, 0]);
+  expect(f.serverText(id)).toContain("Small before");
+  expect(f.serverText(id)).not.toContain("Small after");
+}, 60_000);
+
+it("waits for Retry-After on 429 and then sends the same IDs and bytes", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  await editor.type("Sent after the limit");
+  // Spend the session's request allowance on reads.
+  for (let used = f.snapshots.length; used < 30; used++) await f.wire.snapshot(id, editor.generation);
+  await ipad.flush();
+  expect(f.sent.map(({ status }) => status)).toEqual([429]);
+  f.advance(20_000);
+  await ipad.flush();
+  expect(f.sent).toHaveLength(1);
+  f.advance(45_000);
+  await ipad.flush();
+  expect(f.sent.map(({ status }) => status)).toEqual([429, 200]);
+  expect(f.sent[1].updates).toEqual(f.sent[0].updates);
+  expect(f.serverText(id)).toBe(editor.text());
+}, 60_000);
+
+it("waits five seconds after 503 catalog_checkpoint_unavailable and recovers the receipts with the same IDs", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  await editor.type("Committed before the checkpoint failed");
+  // The server commits the batch, then cannot publish its catalog checkpoint.
+  f.setHook(async (_body, forward) => {
+    f.setHook(undefined);
+    await forward();
+    return { status: 503, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "catalog_checkpoint_unavailable" }) };
+  });
+  await ipad.flush();
+  const receipts = f.receipts();
+  const body = f.body(id);
+  expect(receipts).toHaveLength(1);
+  f.advance(4_000);
+  await ipad.flush();
+  expect(f.sent).toHaveLength(1);
+  f.advance(1_500);
+  await ipad.flush();
+  expect(f.sent).toHaveLength(2);
+  expect(f.sent[1].updates).toEqual(f.sent[0].updates);
+  expect(f.receipts()).toEqual(receipts);
+  expect(f.body(id)).toEqual(body);
+  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ acknowledged: 1 })]);
+
+  // Any other 5xx is a lost reply: an explicit send tries again with the same IDs.
+  await editor.type("Sent through a failing proxy");
+  f.setHook(async () => {
+    f.setHook(undefined);
+    return { status: 502, headers: {}, body: "" };
+  });
+  await ipad.flush();
+  await ipad.flush();
+  expect(f.sent.slice(2).map(({ status }) => status)).toEqual(["not sent", 200]);
+  expect(f.sent[3].updates).toEqual(f.sent[2].updates);
+  expect(f.serverText(id)).toBe(editor.text());
+}, 60_000);
+
+it("sends a draft's rows before later editor rows, in sequence order", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  const id = randomUUID();
+  await new SidebarEdits(ipad.engine).create({ id, workspaceId: f.workspaceId, parentId: null, title: "Made on the iPad", linkInParent: false });
+  const base = await ipad.drafts.save(id, "Draft line one");
+  await ipad.drafts.save(id, "Draft line one\nDraft line two", base);
+  const draftRows = await ipad.rows(id);
+  expect(draftRows.map(({ edit }) => edit)).toEqual([0, 0]);
+  // The editor opens the draft from its rows and types after it.
+  const doc = new Doc();
+  cleanup.push(() => doc.destroy());
+  for (const { bytes } of draftRows) applyUpdate(doc, Buffer.from(bytes, "hex"), "server");
+  const updates = [];
+  doc.on("update", (update, origin) => origin !== "server" && updates.push(update));
+  const state = await ipad.catalogState();
+  for (const text of ["Editor line one", "Editor line two"]) {
+    const paragraph = new XmlElement("paragraph");
+    paragraph.insert(0, [new XmlText(text)]);
+    doc.getXmlFragment("default").push([paragraph]);
+    await ipad.drafts.journal.queue({ pageId: id, session: state.session, generation: state.watermark.incarnation, update: updates.pop(), typed: text });
+  }
+  expect((await ipad.rows(id)).map(({ edit }) => edit)).toEqual([0, 0, 1, 1]);
+  // Nothing is sent before the server has created the page.
+  await ipad.flush();
+  expect(f.sent).toEqual([]);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  await ipad.flush();
+  expect(f.sent).toHaveLength(1);
+  const sentIds = ids(f.sent[0]);
+  expect(sentIds.slice(0, 2)).toEqual(draftRows.map(({ id }) => id));
+  expect(sentIds).toHaveLength(3);
+  expect(f.serverText(id)).toBe(doc.getXmlFragment("default").toString());
+  expect(f.serverText(id).indexOf("Draft line two")).toBeLessThan(f.serverText(id).indexOf("Editor line one"));
+}, 60_000);
+
+it("opens a replica written at the previous schema and sends its unsent draft rows", async () => {
+  const f = await fixture();
+  const position = replicaMigrations.findIndex(({ id }) => id === 602);
+  expect(position).toBe(replicaMigrations.length - 1);
+  const directory = join(f.root, "upgraded");
+  const old = await f.device(directory, replicaMigrations.slice(0, position));
+  expect(await old.engine.sync()).toEqual({ phase: "idle" });
+  const id = randomUUID();
+  await new SidebarEdits(old.engine).create({ id, workspaceId: f.workspaceId, parentId: null, title: "Written before the update", linkInParent: false });
+  await old.drafts.save(id, "Unsent line one\nUnsent line two");
+  expect(await old.engine.sync()).toEqual({ phase: "idle" });
+  const unsent = await old.replica.read("SELECT operation_id AS id, acknowledged FROM document_updates WHERE page_id = ? AND origin = 'local'", [id]);
+  expect(unsent).toEqual([expect.objectContaining({ acknowledged: 0 })]);
+  await old.close();
+
+  const ipad = await f.device(directory);
+  expect(await ipad.replica.read("SELECT * FROM document_edits")).toEqual([]);
+  expect(await ipad.replica.read("SELECT * FROM document_heads")).toEqual([]);
+  expect(await ipad.drafts.read(id)).toMatchObject({ text: "Unsent line one\nUnsent line two", issue: undefined });
+  await ipad.flush();
+  expect(f.sent.map((entry) => [ids(entry), entry.status])).toEqual([[unsent.map(({ id }) => id), 200]]);
+  expect(f.serverText(id)).toContain("Unsent line two");
+  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ acknowledged: 1 })]);
+}, 60_000);

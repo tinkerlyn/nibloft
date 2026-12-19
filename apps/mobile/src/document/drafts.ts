@@ -1,14 +1,15 @@
 import { ConnectionError } from "../connection/errors";
-import type { RequestOptions } from "../connection/client";
 import { applyUpdate, ContentString, decodeUpdate, Doc, encodeStateAsUpdate, encodeStateVector, Item } from "yjs";
 import { readableDocument, readableRows } from "../downloads/store";
 import { canCreatePage } from "../sidebar/creationAccess";
-import { acknowledgeDocumentUpdate, appendDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
+import { appendDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
 import { guardCommit, storageTransaction } from "../storage/transaction";
-import { base64url, readCatalogState } from "../sync/catalog";
+import { readCatalogState } from "../sync/catalog";
 import { recoveryLocked } from "../sync/outbox";
 import type { CommandContext } from "../sync/types";
 import { draftParagraphs, draftText, editDraft } from "./draftText";
+import { DocumentJournal, type Block } from "./edit/journal";
+import { DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
 export function* seedDocument(tx: WriteTransaction, pageId: string, command: string, databaseId?: string): Task<void> {
   const catalog = yield* readCatalogState(tx);
@@ -20,7 +21,8 @@ export function* seedDocument(tx: WriteTransaction, pageId: string, command: str
 type Refusal = "locked" | "forbidden" | "gone" | "generation" | "dependencies" | "rejected";
 type Draft = CommandContext & {
   create_id: string; database_id: string | null; blocked: number; retired: number;
-  refusal: Refusal | null; refused_catalog: string | null; recovery_text: string | null;
+  // The shared sender also stores "too-large" and "clock", which the draft reader shows as "rejected".
+  refusal: Refusal | Block | null; refused_catalog: string | null; recovery_text: string | null;
 };
 type DraftRead = {
   text: string; base?: Uint8Array;
@@ -28,6 +30,7 @@ type DraftRead = {
 };
 const authority = new Set(["document_drafts", "sync_catalog", "sync_outbox", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const watched = new Set([...authority, "document_updates", "sync_detached_updates", "download_pages"]);
+const shown = (refusal: Refusal | Block): Refusal => (refusal === "too-large" || refusal === "clock" ? "rejected" : refusal);
 
 function* context(tx: ReadTransaction, id: string) {
   const catalog = yield* readCatalogState(tx);
@@ -117,7 +120,7 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
   if (!current || current.draft.retired) return;
   const { draft, catalog } = current;
   const access = yield* draftAccess(tx, id);
-  const refusal = draft.blocked ? draft.refusal ?? "forbidden" : undefined;
+  const refusal = draft.blocked ? shown(draft.refusal ?? "forbidden") : undefined;
   if (!access) {
     const text = yield* recoverText(tx, id);
     if (text === undefined && draft.recovery_text === null) return;
@@ -138,35 +141,43 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
   }
 }
 
-function* setRefusal(tx: WriteTransaction, id: string, draft: Draft, refusal: Refusal | null, stamp: string | null) {
+function* setRefusal(tx: WriteTransaction, id: string, draft: Pick<Draft, "session" | "generation">, refusal: Refusal | Block | null, stamp: string | null) {
   yield* tx.run({ table: "document_drafts", key: id },
     "UPDATE document_drafts SET blocked = ?, refusal = ?, refused_catalog = ? WHERE page_id = ? AND session = ? AND generation = ? AND retired = 0",
     [refusal ? 1 : 0, refusal, stamp, id, draft.session, draft.generation]);
 }
 
-const errorRefusal = (error: ConnectionError): Refusal | undefined => {
-  const { status, serverCode } = error.details;
-  if (status === 404 || error.code === "gone") return "gone";
-  if (error.code === "forbidden" || error.code === "locked") return error.code;
-  if (status === 400 || status === 409 || status === 413) {
-    if (serverCode === "mobile_generation_changed" || serverCode === "document_dependencies_missing") return;
-    return "rejected";
-  }
+// The shared sender keeps a draft page's refusal here, where the reader, Retry and the sidebar's recovery list find it.
+const draftPolicy: DraftPolicy = {
+  *read(tx, id) {
+    const [draft] = yield* tx.all<Draft>("SELECT * FROM document_drafts WHERE page_id = ? AND retired = 0", [id]);
+    if (!draft) return;
+    const access = yield* draftAccess(tx, id);
+    return {
+      session: draft.session, generation: draft.generation, writable: !!access?.confirmed,
+      blocked: draft.blocked ? (draft.refusal ?? "forbidden") as Block : null, blockedCatalog: draft.refused_catalog,
+    };
+  },
+  *block(tx, id, draft, block, stamp) {
+    yield* setRefusal(tx, id, draft, block, stamp);
+  },
 };
 
-export type DocumentSend = (
-  id: string, generation: string, updates: readonly { id: string; update: string }[], beforeSend: NonNullable<RequestOptions["beforeSend"]>,
-) => Promise<void>;
+export type DocumentSend = SendUpdates;
 
 export class DocumentDrafts {
-  private sending?: Promise<void>;
-  private sendAgain = false;
   private mounted = new Map<string, number>();
-  private retries = new Map<string, { at: number; attempts: number }>();
+  /** The one loop that sends every page's local rows: drafts and editor rows. */
+  readonly sender: DocumentSender;
+  /** Where the editing session queues its local updates. */
+  readonly journal: DocumentJournal;
   constructor(
     private replica: Replica, private available: () => boolean, private newId: () => string,
-    private supported = () => true,
-  ) {}
+    private supported = () => true, now?: () => number,
+  ) {
+    this.sender = new DocumentSender(replica, { available, supported, newId, now, policy: draftPolicy });
+    this.journal = new DocumentJournal(replica, { newId, available, written: (pages) => this.sender.edited(pages) });
+  }
 
   async authored(id: string) {
     if (!this.available()) return false;
@@ -263,15 +274,10 @@ export class DocumentDrafts {
   }
 
   async retry(id: string) {
-    const { available } = this;
-    if (!available()) return;
-    await this.replica.write(function* (tx) {
-      const current = yield* context(tx, id);
-      if (!current || current.draft.retired) return;
-      guardCommit(tx, () => { if (!available()) throw new ConnectionError("cancelled"); });
-      yield* setRefusal(tx, id, current.draft, null, null);
-    });
-    this.retries.delete(id);
+    if (!this.available()) return;
+    const current = await this.replica.readSnapshot((tx) => context(tx, id));
+    if (!current || current.draft.retired) return;
+    await this.sender.retry(id);
   }
 
   async discard(id: string) {
@@ -283,115 +289,22 @@ export class DocumentDrafts {
       guardCommit(tx, () => { if (!available()) throw new ConnectionError("cancelled"); });
       yield* storageTransaction(tx).runInternal({ table: "document_updates", key: id },
         "DELETE FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0", [id]);
+      yield* tx.run({ table: "document_edits", key: id }, "DELETE FROM document_edits WHERE page_id = ?", [id]);
       yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ?", [id]);
       yield* tx.run({ table: "document_drafts", key: id },
         "UPDATE document_drafts SET retired = 1, blocked = 0, refusal = NULL, refused_catalog = NULL, recovery_text = NULL WHERE page_id = ?", [id]);
     });
-    this.retries.delete(id);
+    this.sender.reset(id);
   }
 
-  flush(send: DocumentSend, online: () => boolean, refresh: () => Promise<unknown> = async () => undefined) {
-    this.sendAgain = true;
-    this.sending ??= (async () => {
-      while (this.sendAgain) {
-        this.sendAgain = false;
-        await this.send(send, online, refresh);
-      }
-    })().finally(() => { this.sending = undefined; });
-    return this.sending;
+  /** Waits for queued editor updates, then sends at once, as the app moves to the background. */
+  async background() {
+    await this.journal.settled();
+    await this.sender.background();
   }
 
-  private async send(send: DocumentSend, online: () => boolean, refresh: () => Promise<unknown>) {
-    if (!this.supported() || !online() || !this.available()) return;
-    const { replica, available } = this;
-    const allowed = (): undefined => {
-      if (!online() || !available()) throw new Error("Document sync was interrupted.");
-    };
-    const pending = await replica.read<{ page_id: string; operation_id: string; bytes: Uint8Array }>(
-      `SELECT u.page_id, u.operation_id, u.bytes FROM document_updates u JOIN document_drafts d USING (page_id)
-       WHERE u.origin = 'local' AND u.acknowledged = 0 AND d.retired = 0 ORDER BY u.sequence`,
-    );
-    const byPage = new Map<string, typeof pending>();
-    for (const row of pending) {
-      const group = byPage.get(row.page_id) ?? [];
-      group.push(row);
-      byPage.set(row.page_id, group);
-    }
-    for (const [id, rows] of byPage) {
-      if (!online() || !available()) return;
-      if ((this.retries.get(id)?.at ?? 0) > Date.now()) continue;
-      const access = await replica.readSnapshot((tx) => draftAccess(tx, id));
-      if (!access?.confirmed) continue;
-      const { generation, session, blocked } = access.draft;
-      if (blocked) {
-        const ready = await replica.write(function* (tx) {
-          const current = yield* context(tx, id);
-          const fresh = yield* draftAccess(tx, id);
-          if (!current || !fresh?.confirmed || fresh.draft.session !== session || fresh.draft.generation !== generation) return false;
-          const { draft, catalog } = current;
-          if (!draft.blocked) return true;
-          if (draft.refusal && draft.refusal !== "locked" && draft.refusal !== "forbidden") return false;
-          if (JSON.stringify(catalog.watermark) === draft.refused_catalog) return false;
-          guardCommit(tx, allowed);
-          yield* setRefusal(tx, id, draft, null, null);
-          return true;
-        });
-        if (!ready) continue;
-      }
-      const check = function* (tx: ReadTransaction): Task<() => undefined> {
-        allowed();
-        const current = yield* draftAccess(tx, id);
-        if (!current?.confirmed || current.draft.blocked || current.draft.generation !== generation || current.draft.session !== session) {
-          throw new Error("The document sync context changed.");
-        }
-        return allowed;
-      };
-      for (let cursor = 0; cursor < rows.length;) {
-        const updates: { id: string; update: string }[] = [];
-        let size = 0;
-        while (cursor < rows.length && updates.length < 16) {
-          const { operation_id, bytes } = rows[cursor]!;
-          if (updates.length && size + bytes.length > 256 * 1024) break;
-          updates.push({ id: operation_id, update: base64url(bytes) });
-          size += bytes.length;
-          cursor++;
-        }
-        try {
-          await send(id, generation, updates, () => replica.prepareDispatch(check, authority));
-          await replica.write(function* (tx) {
-            guardCommit(tx, yield* check(tx));
-            for (const { id: operation } of updates) yield* acknowledgeDocumentUpdate(tx, id, operation);
-          });
-          this.retries.delete(id);
-        } catch (error) {
-          if (error instanceof ConnectionError) {
-            const refusal = errorRefusal(error);
-            const { serverCode } = error.details;
-            if (refusal) {
-              await replica.write(function* (tx) {
-                if (!online() || !available()) return;
-                const current = yield* context(tx, id);
-                if (current?.draft.session !== session || current.draft.generation !== generation || current.draft.retired) return;
-                guardCommit(tx, allowed);
-                yield* setRefusal(tx, id, current.draft, refusal, JSON.stringify(current.catalog.watermark));
-              });
-            } else if (serverCode === "mobile_generation_changed" || serverCode === "document_dependencies_missing") {
-              const attempts = (this.retries.get(id)?.attempts ?? 0) + 1;
-              if (attempts >= 3 && serverCode === "document_dependencies_missing") {
-                await replica.write(function* (tx) {
-                  guardCommit(tx, allowed);
-                  yield* setRefusal(tx, id, access.draft, "dependencies", null);
-                });
-              } else {
-                this.retries.set(id, { attempts, at: Date.now() + Math.min(60_000, 5_000 * 2 ** (attempts - 1)) });
-                await refresh().catch(() => undefined);
-              }
-            }
-          }
-          // The operation ID and bytes stay unchanged until a confirmed receipt.
-          break;
-        }
-      }
-    }
+  flush(send: SendUpdates | DocumentUpdateWire, online: () => boolean, refresh: () => Promise<unknown> = async () => undefined) {
+    const context: SendContext = { wire: typeof send === "function" ? { send } : send, online, refresh };
+    return this.sender.flush(context);
   }
 }

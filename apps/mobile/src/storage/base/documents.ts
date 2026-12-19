@@ -64,3 +64,66 @@ export function* compactDocument(tx: WriteTransaction, pageId: string): Task<voi
     [pageId, throughSequence],
   );
 }
+
+type LocalRow = { sequence: number; operation_id: string; bytes: Uint8Array };
+
+function* pendingLocalRows(tx: WriteTransaction, pageId: string): Task<LocalRow[]> {
+  return yield* tx.all<LocalRow>(
+    "SELECT sequence, operation_id, bytes FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0 ORDER BY sequence",
+    [pageId],
+  );
+}
+
+/** Replaces adjacent unacknowledged local rows of a page with one row at the first row's sequence. */
+export function* replaceLocalDocumentUpdates(
+  tx: WriteTransaction,
+  pageId: string,
+  operationIds: readonly string[],
+  replacement: { operationId: string; bytes: Uint8Array },
+): Task<void> {
+  const [first] = operationIds;
+  if (first === undefined) throw new Error("Expected document operations to replace.");
+  // The rows must be the page's next rows of any origin, so no other update moves across them.
+  const rows = yield* tx.all<{ sequence: number; operation_id: string; origin: string; acknowledged: number }>(
+    `SELECT sequence, operation_id, origin, acknowledged FROM document_updates
+     WHERE page_id = ? AND sequence >= (SELECT sequence FROM document_updates WHERE page_id = ? AND operation_id = ?)
+     ORDER BY sequence LIMIT ?`,
+    [pageId, pageId, first, operationIds.length],
+  );
+  if (rows.length !== operationIds.length || rows.some((row, i) => row.operation_id !== operationIds[i] || row.origin !== "local" || row.acknowledged)) {
+    throw new Error("The document operations are no longer adjacent pending rows.");
+  }
+  const writer = storageTransaction(tx);
+  const change = { table: "document_updates", key: pageId };
+  for (const id of operationIds) {
+    yield* writer.runInternal(change, "DELETE FROM document_updates WHERE page_id = ? AND operation_id = ?", [pageId, id]);
+  }
+  yield* writer.runInternal(
+    change,
+    "INSERT INTO document_updates(sequence, page_id, operation_id, bytes, origin, acknowledged) VALUES (?, ?, ?, ?, 'local', 0)",
+    [rows[0]!.sequence, pageId, replacement.operationId, replacement.bytes],
+  );
+}
+
+/** Gives a pending local row a new operation ID. Its bytes and sequence stay. */
+export function* renumberLocalDocumentUpdate(tx: WriteTransaction, pageId: string, from: string, to: string): Task<void> {
+  const result = yield* storageTransaction(tx).runInternal(
+    { table: "document_updates", key: pageId },
+    "UPDATE document_updates SET operation_id = ? WHERE page_id = ? AND operation_id = ? AND origin = 'local' AND acknowledged = 0",
+    [to, pageId, from],
+  );
+  if (!result.changes) throw new Error("The document operation is no longer pending.");
+}
+
+/** Puts a new local row ahead of the page's pending local rows, which keep their IDs, bytes and order. */
+export function* prependLocalDocumentUpdate(tx: WriteTransaction, pageId: string, update: { operationId: string; bytes: Uint8Array }): Task<void> {
+  const rows = yield* pendingLocalRows(tx, pageId);
+  const writer = storageTransaction(tx);
+  const change = { table: "document_updates", key: pageId };
+  for (const { operation_id } of rows) {
+    yield* writer.runInternal(change, "DELETE FROM document_updates WHERE page_id = ? AND operation_id = ?", [pageId, operation_id]);
+  }
+  const insert = "INSERT INTO document_updates(page_id, operation_id, bytes, origin, acknowledged) VALUES (?, ?, ?, 'local', 0)";
+  yield* writer.runInternal(change, insert, [pageId, update.operationId, update.bytes]);
+  for (const { operation_id, bytes } of rows) yield* writer.runInternal(change, insert, [pageId, operation_id, bytes]);
+}

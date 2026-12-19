@@ -278,6 +278,37 @@ A refused batch changes nothing on the server, and Yjs ignores items it already 
 refusal cannot duplicate content. Discard deletes the page's unacknowledged rows and rebuilds the editing document
 from the body.
 
+#### As built
+
+The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the plan above in these points:
+
+- **API.** `DocumentDrafts.journal.queue(entry)` writes one row per call and resolves with its ID once committed;
+  `journal.settled()` waits for pending writes. `DocumentDrafts.sender` is the account's one sender:
+  `flush()` sends at once, `edited(pageIds)` schedules, `retry(pageId)` clears a block, `setRepair(pageId, repair)`
+  supplies the difference for `document_dependencies_missing` and `settled()` waits for a running pass.
+- **Pace.** Instead of a send interval that grows with the Document's size, the sender charges each request the
+  server's write units (one per started 512 KiB of body and rows) and waits when 24 units were spent in the last
+  minute. The 2 and 10 second edit delays and the backoff after transient failures apply to scheduled sends. A send at
+  once (pane close, background, connection return, Retry) skips that backoff but waits for `Retry-After`, the
+  checkpoint delay, the unit budget and the backoff after `mobile_generation_changed` or missing dependencies.
+- **Blocks.** A page created on the iPad keeps its block in `document_drafts`, where the reader, Retry and the
+  sidebar's recovery list read it. Other pages use `document_heads`; a head written only for a block has sequence `0`
+  and an empty revision. `gone`, `locked` and `forbidden` clear once the catalog watermark has changed since the
+  refusal and grants edit rights again; the server answers a missing edit right with `404`, so it blocks as `gone`.
+  `clock` clears once the iPad's clock reads earlier than the head row's ID, and the rows from the head on get new
+  IDs. `unsupported_page_type` blocks as `gone` until [access ends](#access-ends) is built.
+- **Refusals of a batch.** `invalid_document_update`, `document_clock_skew` and `document_update_id_reused` on a
+  batch of several rows resend its rows one at a time from the head, so the refusal names one row. A halved row limit
+  after `413` stays for the page until Retry, Discard or the page has nothing left to send.
+- **Missing dependencies.** Without a repair from the session, the sender fetches nothing, backs off 5 then 10
+  seconds while the catalog refreshes, and blocks as `dependencies` at the third refusal. With a repair, it fetches a
+  snapshot, journals the repair's update ahead of the pending rows and sends again.
+- **Merging** joins the typed text of the merged rows. Journal rows whose update another feature deleted are removed
+  at the next pass.
+- **Access ends is not built yet.** Today, when the catalog removes a page, including a move to the trash, its purge
+  copies the unacknowledged rows' bytes to `sync_detached_updates`, as for drafts, and the journal forgets them.
+  Keeping a trashed page's rows blocked as `gone`, and recovering only typed text, remain to be done.
+
 ### Restore generation
 
 A new restore generation, seen in the catalog or as `mobile_generation_changed`, closes the editing document; the
