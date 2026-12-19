@@ -421,7 +421,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         ? t("offline.pending", { count })
         : t("offline.label")
       : count
-        ? t(sendRefused ? "sync.refused" : "sync.pending", { count })
+        ? sendRefused
+          ? t("sync.refused")
+          : t("sync.pending", { count })
         : captures.length
           ? t("mobileSidebar.changesNotSent")
           : undefined;

@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import { mobileApiPrefix } from "../../src/connection/client";
+import { ConnectionError } from "../../src/connection/errors";
 import { uuid7 } from "../../src/sync/outbox";
 import { fixture, ok } from "./cell-edit-fixture.mjs";
 
@@ -50,7 +51,7 @@ it("keeps sending work on other routes while the server refuses the command rout
     refused++;
     return { status: 403, headers: {}, body: JSON.stringify({ error: "mobile_route_not_allowed", message: "Not allowed" }) };
   });
-  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "forbidden" });
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "commands_refused" });
   expect(refused).toBe(1);
   // The saved search goes to its own route and is not held back by the refused one.
   expect((await replica.read("SELECT id, state FROM sync_outbox ORDER BY sequence")).map(({ id, state }) => [id, state])).toEqual([[renamed, "queued"]]);
@@ -66,28 +67,81 @@ it("keeps sending work on other routes while the server refuses the command rout
   expect(await engine.readNotSent()).toEqual([]);
 }, 40_000);
 
-it("isolates a command the server answers with an unknown 400 and sends the rest", async () => {
+it("keeps the whole queue when something in front of the server answers 400 for a while, and delivers it once that ends", async () => {
   const f = await fixture(cleanup);
   const workspace = await f.browser.personalWorkspace();
-  const page = await f.browser.createPage(workspace, "Before");
-  const { engine } = await account(f);
-  const bad = await rename(engine, page, "Rejected");
-  const good = create(workspace, "Independent");
-  const goodId = await engine.enqueue(good);
-  let rejections = 0;
-  f.intercept((path, body) => {
-    if (path !== commandsPath || !JSON.parse(body).commands.some(({ id }) => id === bad)) return;
-    rejections++;
-    return { status: 400, headers: {}, body: JSON.stringify({ error: "request_error", message: "Bad request" }) };
+  const { engine, replica } = await account(f);
+  const pages = [];
+  for (let i = 0; i < 6; i++) {
+    const page = create(workspace, "Offline page " + i);
+    pages.push({ page, id: await engine.enqueue(page) });
+  }
+  const child = create(workspace, "Child", { parentId: pages[0].page.payload.id });
+  await engine.enqueue({ ...child, dependsOn: [pages[0].id] });
+  const search = await engine.savedSearches.queue({ type: "create", name: "Field notes", query: "notes", filters: {} });
+  let posts = 0;
+  // For example a reverse proxy, firewall or captive portal answering with its own error page.
+  f.intercept((path) => {
+    if (path !== commandsPath) return;
+    posts++;
+    return { status: 400, headers: { "content-type": "text/html" }, body: "<html><body><h1>400 Bad Request</h1></body></html>" };
   });
-  await engine.sync();
-  expect(title(f, good.payload.id)).toBe("Independent");
-  expect(title(f, page)).toBe("Before");
-  expect((await engine.readNotSent()).map(({ command, reason }) => [command.id, reason])).toEqual([[bad, "request_refused"]]);
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "commands_refused" });
+  // One request: no command is blamed, nothing is split or listed under Not sent.
+  expect(posts).toBe(1);
+  expect(await engine.readNotSent()).toEqual([]);
+  expect((await replica.read("SELECT state FROM sync_outbox ORDER BY sequence")).map(({ state }) => state)).toEqual(Array(7).fill("queued"));
+  // Work on another route still went out.
+  expect(f.instance.app.db.$client.prepare("SELECT name FROM saved_searches").all()).toEqual([{ name: "Field notes" }]);
+  expect(search).toBeTruthy();
+  // The same for Fastify's request-level error, which is the Nibloft envelope but not about any command.
+  f.intercept((path) => {
+    if (path !== commandsPath) return;
+    posts++;
+    return { status: 400, headers: {}, body: JSON.stringify({ error: "request_error", message: "Bad Request" }) };
+  });
+  f.skew(61_000);
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "commands_refused" });
+  expect(posts).toBe(2);
+  expect(await engine.readNotSent()).toEqual([]);
+  f.intercept(undefined);
+  f.skew(122_000);
   expect(await engine.sync()).toEqual({ phase: "idle" });
-  expect(rejections).toBe(2);
-  expect(goodId).toBeTruthy();
-}, 40_000);
+  expect(pages.map(({ page }) => title(f, page.payload.id))).toEqual(pages.map((_, i) => "Offline page " + i));
+  expect(f.instance.app.db.$client.prepare("SELECT parent_id FROM pages WHERE id = ?").get(child.payload.id)).toEqual({ parent_id: pages[0].page.payload.id });
+  expect(await engine.readNotSent()).toEqual([]);
+  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+}, 60_000);
+
+it("recognises an applied create through its receipt when its retry first meets an unrelated 400", async () => {
+  const f = await fixture(cleanup);
+  const workspace = await f.browser.personalWorkspace();
+  const { engine, replica } = await account(f);
+  const page = create(workspace, "Made offline");
+  const id = await engine.enqueue(page);
+  // The server applies the batch but the reply is lost on the way back.
+  f.onReply(() => {
+    throw new ConnectionError("timeout", { delivery: "unknown" });
+  });
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  expect(title(f, page.payload.id)).toBe("Made offline");
+  expect(await replica.read("SELECT state, wire_command IS NOT NULL AS wired FROM sync_outbox")).toEqual([{ state: "sent", wired: 1 }]);
+  f.intercept((path) => (path === commandsPath ? { status: 400, headers: {}, body: "Bad Request" } : undefined));
+  f.skew(120_000);
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "commands_refused" });
+  expect(await engine.readNotSent()).toEqual([]);
+  expect(await replica.read("SELECT state, wire_command IS NOT NULL AS wired FROM sync_outbox")).toEqual([{ state: "sent", wired: 1 }]);
+  f.intercept(undefined);
+  f.skew(240_000);
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  // The retry sent the original bytes and the server answered from its receipt.
+  const sent = f.calls.filter(({ request }) => request.commands.some((command) => command.payload.id === page.payload.id));
+  expect(sent.map(({ request }) => request.commands.map((command) => command.id))).toEqual([[id], [id]]);
+  expect(sent[1].response.outcomes).toMatchObject([{ id, outcome: "applied" }]);
+  expect(f.instance.app.db.$client.prepare("SELECT count(*) AS count FROM pages WHERE title = ?").get("Made offline")).toEqual({ count: 1 });
+  expect(await engine.readNotSent()).toEqual([]);
+  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+}, 60_000);
 
 it("asks for review instead of failing an edit whose confirmed creation was pruned before a restore", async () => {
   const f = await fixture(cleanup);
@@ -130,6 +184,8 @@ it("keeps a resubmitted child page waiting for its parent that is still on this 
     [childId, "dependency_failed"],
   ]);
   f.intercept(undefined);
+  // Retrying the child first would fail as access_changed, so it waits for its parent.
+  await expect(engine.resubmitNotSent(childId)).rejects.toThrow("Retry the page this one goes in first.");
   // Both are retried before the next sync, so the parent is still only on this iPad.
   const newParent = await engine.resubmitNotSent(parentId);
   const newChild = await engine.resubmitNotSent(childId);

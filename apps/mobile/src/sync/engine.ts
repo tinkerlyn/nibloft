@@ -120,9 +120,29 @@ function contentFailure(error: ConnectionError): string | undefined {
   const { status, serverCode } = error.details;
   if (status === 413) return "content_too_large";
   if (status === 422) return "invalid_content";
-  // A 400 makes no edit. Isolate the command that causes an unknown one
-  // instead of retrying the same bytes, and the rest of the queue, forever.
-  if (status === 400 && error.code === "api_error") return serverCode === "invalid_input" || serverCode === "validation" ? serverCode : "request_refused";
+  if (status === 400 && (serverCode === "invalid_input" || serverCode === "validation")) return serverCode;
+}
+
+/**
+ * A refusal of the whole request rather than of one command: a 403 on the route (for example
+ * mobile_route_not_allowed), or a 400 without a code the Nibloft server sends for bad content.
+ * The Nibloft server reports bad content as invalid_input or validation and never sends any
+ * other 400 for a command, so an unknown 400 comes from the request itself (Fastify's
+ * request_error) or from a proxy, firewall or captive portal. No command is at fault and
+ * nothing was applied, so every command stays queued and is retried.
+ */
+function refusesRoute(error: ConnectionError) {
+  return error.code === "forbidden" || (error.details.status === 400 && error.code === "api_error" && !contentFailure(error));
+}
+
+/** Ends a pass in which a command route was refused, after the other routes had their turn. */
+class CommandsRefused extends Error {
+  constructor(
+    readonly refusal: ConnectionError,
+    readonly receiptDeferred: boolean,
+  ) {
+    super(refusal.message);
+  }
 }
 
 type CommandRoute = "gallery" | "timer" | "personal" | "commands";
@@ -653,6 +673,18 @@ export class SyncEngine {
               candidate.command.payload.id === parentId,
           )
         : undefined;
+    // A parent that is itself waiting in Not sent must be retried first, or this one would fail as access_changed.
+    if (
+      parentId &&
+      !parent &&
+      entries.some(
+        (candidate) =>
+          candidate.state === "not_sent" &&
+          (candidate.command.type === "page.create" || candidate.command.type === "row.create") &&
+          candidate.command.payload.id === parentId,
+      )
+    )
+      throw new Error("Retry the page this one goes in first.");
     const dependsOn = parent ? [parent.id] : [];
     return enqueue(this.replica, this.services, { ...draft, base, dependsOn }, effect, observation ?? discussionContext, id, undefined, replaceCells);
   }
@@ -1637,7 +1669,7 @@ export class SyncEngine {
       let taskPullFailure: { error: unknown } | undefined;
       // A route the server refuses as a whole keeps its commands queued for the next pass.
       const refusedRoutes = new Set<CommandRoute>();
-      let routeFailure: { error: ConnectionError } | undefined;
+      let routeFailure: ConnectionError | undefined;
       for (; batches < (singles ? MOBILE_COMMAND_BATCH_MAX + 4 : 4) && !this.frozen; batches++) {
         const state = await this.replica.readSnapshot(readCatalogState);
         const context = { session, generation: state!.watermark.incarnation };
@@ -1775,14 +1807,14 @@ export class SyncEngine {
             continue;
           }
           const changedGeneration = ["commands_reset", "mobile_generation_changed"].includes(error.details.serverCode ?? "");
-          if (changedGeneration || stopping.has(error.code) || ["unauthorized", "forbidden", "upgrade_required"].includes(error.code)) {
+          const routeRefused = !changedGeneration && refusesRoute(error);
+          if (changedGeneration || routeRefused || stopping.has(error.code) || ["unauthorized", "forbidden", "upgrade_required"].includes(error.code)) {
             await restoreRejectedDispatch(this.replica, batch, error.details.delivery === "unsent");
           }
-          if (error.code === "forbidden" && !changedGeneration) {
-            // A refused route (for example mobile_route_not_allowed) made no edit.
+          if (routeRefused) {
             // Send the other routes now and report the refusal when the pass ends.
             refusedRoutes.add(commandRoute(batch[0]!.command));
-            routeFailure ??= { error };
+            routeFailure ??= error;
             continue;
           }
           if (!changedGeneration) throw error;
@@ -1822,8 +1854,9 @@ export class SyncEngine {
           () => undefined,
         );
       }
+      // Queued edits that cannot leave matter more than a Tasks read that failed.
+      if (routeFailure) throw new CommandsRefused(routeFailure, deferred.size > 0);
       if (taskPullFailure) throw taskPullFailure.error;
-      if (routeFailure) throw routeFailure.error;
       this.attempts = 0;
       const coverRetry = await nextCoverRetry(this.replica, this.now());
       if (delay) this.publish({ phase: "retry", reason: "snapshot_only", retryAt: this.now() + delay });
@@ -1836,12 +1869,16 @@ export class SyncEngine {
       else if (error instanceof ConnectionError && error.details.serverCode === "personal_reset" && error.details.reason === "generation_changed") {
         await this.reset("generation_changed");
       }
-      const reason = error instanceof ConnectionError ? error.code : "sync_failed";
+      const refused = error instanceof CommandsRefused;
+      const cause = refused ? error.refusal : error;
+      const reason = refused ? "commands_refused" : cause instanceof ConnectionError ? cause.code : "sync_failed";
       if (stopping.has(reason)) {
         this.publish({ phase: "paused", reason });
       } else {
-        const requested = error instanceof ConnectionError ? (error.details.retryAfterMs ?? 0) : 0;
-        const wait = Math.max(requested, Math.min(60_000, 500 * 2 ** Math.min(this.attempts++, 8)) * (0.5 + this.jitter()));
+        const requested = cause instanceof ConnectionError ? (cause.details.retryAfterMs ?? 0) : 0;
+        let wait = Math.max(requested, Math.min(60_000, 500 * 2 ** Math.min(this.attempts++, 8)) * (0.5 + this.jitter()));
+        // A deferred gallery receipt keeps its usual 30 second check.
+        if (refused && error.receiptDeferred) wait = Math.min(wait, Math.max(requested, 30_000));
         this.publish({ phase: "retry", reason, retryAt: this.now() + wait });
       }
     }

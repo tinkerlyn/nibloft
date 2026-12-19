@@ -757,7 +757,8 @@ describe("sync journal", () => {
     f.failCommand(() => {
       throw error;
     });
-    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: error.code });
+    // A refused command route keeps its commands queued and says so in the sync status.
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: code === "mobile_route_not_allowed" ? "commands_refused" : error.code });
     expect(await replica.read("SELECT id, state FROM sync_outbox")).toEqual([{ id, state: "queued" }]);
     f.failCommand();
     f.advance(1000);
