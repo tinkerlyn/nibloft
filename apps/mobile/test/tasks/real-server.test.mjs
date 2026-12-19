@@ -694,14 +694,15 @@ it.each([false, true])("applies changed deltas and resumes from the cursor after
   const f = await setup();
   const first = await f.open();
   let order = ["b:z-first", "b:a-repeat"];
-  if (hasOrder)
-    f.decoratePersonal((response) => {
-      for (const change of response.changes) {
-        if (change.op === "upsert" && change.frame.kind === "task") {
-          change.frame.order = { updatedAt: 1234, position: order.indexOf(change.frame.value.key) };
-        }
+  // The real server always sends the browser's order. Without the key, model a server from before it existed.
+  f.decoratePersonal((response) => {
+    for (const change of response.changes) {
+      if (change.op === "upsert" && change.frame.kind === "task") {
+        if (hasOrder) change.frame.order = { updatedAt: 1234, position: order.indexOf(change.frame.value.key) };
+        else delete change.frame.order;
       }
-    });
+    }
+  });
   await idle(first.engine);
   expect((await first.engine.readTasks()).rows.map(({ value }) => value.key)).toEqual(order);
   f.personalPulls.length = 0;
