@@ -32,9 +32,11 @@ export function inkTransports(connection: ConnectionClient, identity: AccountIde
       pin = undefined;
       throw error;
     }));
+  const raw = async <T>(path: string, options: RequestOptions = {}) =>
+    (await account()).request<T>(mobileApiPrefix + path, { maxResponseBytes: 8 * 1024 * 1024, ...options });
   async function request<T>(path: string, options: RequestOptions = {}) {
     try {
-      return await (await account()).request<T>(mobileApiPrefix + path, { maxResponseBytes: 8 * 1024 * 1024, ...options });
+      return await raw<T>(path, options);
     } catch (error) {
       surfaceError(error);
     }
@@ -79,7 +81,17 @@ export function inkTransports(connection: ConnectionClient, identity: AccountIde
       const params = new URLSearchParams({ pageId, incarnation: current });
       if (query.next) params.set("next", query.next);
       else if (query.since) params.set("since", query.since);
-      const response = await request<AnnotationReadPage>(`/annotations?${params}`, { beforeSend });
+      else if (query.annotationId) params.set("annotationId", query.annotationId);
+      let response;
+      try {
+        response = await raw<AnnotationReadPage>(`/annotations?${params}`, { beforeSend });
+      } catch (error) {
+        // Read checkpoints are signed for the device session (the server's README), so after signing in again the
+        // stored one is refused with 400 invalid_cursor. Start over with a full read, as after a pruned checkpoint.
+        if ((query.since || query.next) && error instanceof ConnectionError && error.details.status === 400 && error.details.serverCode === "invalid_cursor")
+          return { status: "reset", incarnation: current, reason: "invalid_cursor" };
+        surfaceError(error);
+      }
       if (response.notModified || !response.data) throw new ConnectionError("malformed");
       return response.data;
     },

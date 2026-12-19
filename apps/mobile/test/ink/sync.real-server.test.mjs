@@ -475,8 +475,10 @@ async function syncAll(readers) {
 const rows = (replica) => Promise.all(["surface_ink_ops", "file_ink_commands"].map((t) => replica.read("SELECT * FROM " + t + " ORDER BY sequence")));
 const stats = (readers) => readers.map((r) => [r.view().length, r.getSnapshot().pending, r.getSnapshot().failed]);
 
-// Build 6 ended at version 30. Populate its unmodified tables with real
-// journal rows and read responses, including the original frozen bytes.
+// Build 6 ended at version 30. Populate its tables with real journal rows and
+// read responses, including the original frozen bytes. Copy only the columns
+// build 6 had: later columns, such as a PDF command's base revision, are what
+// the update itself has to fill in.
 async function build6Replica(f, c) {
   const root = await mkdtemp(join(tmpdir(), "nibloft-ink-upgrade-"));
   cleanup.push(() => removeTestTempDir(root));
@@ -486,11 +488,15 @@ async function build6Replica(f, c) {
     await c.refresh(old);
     for (const table of ["surface_ink_heads", "surface_ink_cursors", "surface_ink_ops", "file_ink_reads", "file_ink_commands"]) {
       const data = await f.replica.read("SELECT * FROM " + table);
+      const columns = (await old.read("SELECT name FROM pragma_table_info(?)", [table])).map((column) => column.name);
       await old.write(function* (tx) {
         for (const row of data) {
-          const values = Object.values(row);
-          const placeholders = values.map(() => "?").join(",");
-          yield* tx.run({ table }, `INSERT INTO ${table} VALUES (${placeholders})`, values);
+          const placeholders = columns.map(() => "?").join(",");
+          yield* tx.run(
+            { table },
+            `INSERT INTO ${table} (${columns.join(",")}) VALUES (${placeholders})`,
+            columns.map((column) => row[column]),
+          );
         }
       });
     }
@@ -719,7 +725,9 @@ it("removes downloaded ink after real share loss and excludes it from recovery a
   expect(
     await recovery.exportBeforeDeletion(async (text) => {
       for (const id of [...downloaded, c.fileId]) expect(text).not.toContain(id);
-      expect(JSON.parse(text.split("\n\n")[1])).toMatchObject({ surfaceInkOps: before[0], fileInkCommands: before[1] });
+      // The export keeps its column allowlist, which salvage also reads from older replicas.
+      const exported = before[1].map((row) => Object.fromEntries(pendingFileInk.salvage[0].columns.map((column) => [column, row[column]])));
+      expect(JSON.parse(text.split("\n\n")[1])).toMatchObject({ surfaceInkOps: before[0], fileInkCommands: exported });
       return true;
     }, String),
   ).toBe(true);
