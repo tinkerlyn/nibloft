@@ -11,12 +11,8 @@ import { App } from "./App";
 import "./index.css";
 
 import { initTheme } from "./lib/theme";
-import { watchForStaleChunks } from "./lib/staleChunk";
 
 initTheme();
-
-// A screen that fails to load because a new version was deployed reloads the tab, once (lib/staleChunk.ts).
-if (import.meta.env.PROD) watchForStaleChunks();
 
 // Makes the app installable on phones and computers (production builds only: in development, Vite serves the code).
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
