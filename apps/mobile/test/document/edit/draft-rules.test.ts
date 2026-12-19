@@ -141,6 +141,39 @@ describe("drafts", () => {
     expect((await store.read(id!))?.issue).toBeUndefined();
   });
 
+  it("shows a clock wait only while the draft can be sent, offers Copy and Discard once it cannot, and never lists it as unsaved", async () => {
+    const { f, ids, store, advance } = await drafts(["Note"]);
+    const [id] = ids;
+    const recovery = async () => (await engineFor(f.replica).readSidebarSnapshot()).tree.documentRecovery;
+    const send = vi.fn().mockRejectedValueOnce(apiError(409, { error: "document_clock_skew" })).mockResolvedValue(undefined);
+    await store.flush(send, () => true);
+    expect(await store.read(id!)).toMatchObject({ issue: "clock", text: "Typed in Note", base: expect.any(Uint8Array) });
+    // Still being sent: the sidebar's "couldn't be saved" list leaves it out.
+    expect(await recovery()).toBeUndefined();
+    // The page's owner makes this account a viewer, so the rows cannot be sent.
+    await catalog(f.replica, [space(), { ...page(id!), role: "viewer" }], "3");
+    for (let i = 0; i < 3; i++) {
+      advance(10 * 60_000);
+      store.sender.resume();
+      await store.flush(send, () => true);
+    }
+    expect(send).toHaveBeenCalledTimes(1);
+    // The reader shows the access state, whose Copy and Discard LocalDocument offers, instead of a wait that cannot end.
+    const lost = await store.read(id!);
+    expect(lost).toMatchObject({ issue: "forbidden", text: "Typed in Note" });
+    expect(lost?.base).toBeUndefined();
+    expect(await recovery()).toBeUndefined();
+    // Edit rights return: the wait shows again and the same ID is sent.
+    await catalog(f.replica, [space(), page(id!)], "4");
+    expect(await store.read(id!)).toMatchObject({ issue: "clock" });
+    store.sender.resume();
+    await store.flush(send, () => true);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]![2]).toEqual(send.mock.calls[0]![2]);
+    expect((await store.read(id!))?.issue).toBeUndefined();
+    expect(await recovery()).toBeUndefined();
+  });
+
   it("sends a draft an earlier launch left as soon as the sender is attached, and later saves 2 seconds after each", async () => {
     const { ids, open, advance } = await drafts(["Note"]);
     const store = open();

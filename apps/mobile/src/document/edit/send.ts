@@ -90,9 +90,10 @@ export type DraftPolicy = {
 };
 
 /**
- * The 30 requests a minute that the Document snapshot, updates and changes routes share per device session. Every
- * caller of those routes for the account records its requests here. A caller passes the share of the minute it may
- * fill and waits while that many requests were made in the last minute.
+ * The 30 requests a minute that the Document snapshot, updates and changes routes share per device session, recorded
+ * as each request leaves. The sender records its updates and snapshots and waits for its share of the minute. The
+ * download wire records its snapshots and change probes and waits only for the server's 429. The editing session, not
+ * built yet, must record its requests here too and wait while its share is full.
  */
 export class DocumentRequestBudget {
   private made: number[] = [];
@@ -577,10 +578,8 @@ export class DocumentSender {
       let outcome: Outcome;
       try {
         outcome = await this.sendPage(id, state, context);
-      } catch {
-        // A replica or snapshot failure leaves every row as it was.
-        this.backoff(state);
-        outcome = "failed";
+      } catch (error) {
+        outcome = this.thrown(state, error);
       }
       if (outcome === "stop") return;
       // A failure that belongs to one page lets the pass go on. Two pages in a row that fail in transport show that
@@ -588,6 +587,32 @@ export class DocumentSender {
       failures = outcome === "failed" ? failures + 1 : 0;
       if (failures >= 2) return;
     }
+  }
+
+  /**
+   * An error from outside the update request: the page's rows or context changed while a refusal was handled, the
+   * snapshot route failed, or the replica did.
+   */
+  private thrown(state: PageState, error: unknown): Outcome {
+    // A Discard or a catalog change under the refusal: the next pass reads the page again. Nothing failed.
+    if (error instanceof ContextChanged) return "done";
+    if (error instanceof ConnectionError) {
+      const action = classifyRefusal(error);
+      if (action === "stop") return "stop";
+      if (action === "throttled") {
+        // The snapshot route shares the session's request limit with the update route: every page waits.
+        this.waitUntil = this.mono() + (error.details.retryAfterMs ?? MINUTE);
+        state.due = this.waitUntil;
+        return "stop";
+      }
+      if (action === "unreachable") {
+        this.backoff(state);
+        return "stop";
+      }
+    }
+    // Any other snapshot or replica failure leaves every row as it was.
+    this.backoff(state);
+    return "failed";
   }
 
   private backoff(state: PageState) {

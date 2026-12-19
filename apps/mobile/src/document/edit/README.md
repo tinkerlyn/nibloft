@@ -296,17 +296,20 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   `413 document_too_large` and `413 payload_too_large` of one row. Every other failure retries the same IDs and bytes
   with backoff and offers no Discard: a timeout, a lost reply, `408`, `410`, `5xx`, a `404` without the server's code,
   any status the table lacks, and a listed status with a code the table lacks; a `413` without the server's code first
-  halves the rows per request. Two cases keep the drafts' earlier rule: the connection layer's `forbidden` (HTTP
-  `403`, which this route never sends) and `locked` without the server's code block like `423 locked` until a newer
-  catalog grants edit rights, or Retry. `401` and the connection layer's terminal errors end the pass and leave the
-  rows.
+  halves the rows per request. Two cases keep the drafts' earlier rule: the connection layer's `forbidden` and
+  `locked` without the server's code block like `423 locked` until a newer catalog grants edit rights, or Retry. The
+  update route itself never answers `403`, but the mobile access layer in front of it can, before the route runs:
+  `mobile_route_not_allowed`, `step_up_required`, `guest_forbidden` and `bad_origin`, which the connection layer
+  reports as `forbidden`. `401` and the connection layer's terminal errors end the pass and leave the rows.
 - **Pace.** Instead of a send interval that grows with the Document's size, the sender charges each request the
   server's write units (one per started 512 KiB of body and rows) and waits when 24 units were spent in the last
-  minute. The snapshot, updates and changes routes also share 30 requests a minute per device session: every caller
-  records its requests in the account's `DocumentRequestBudget` as they leave, and the sender sends only while fewer
-  than 20 were made in the last minute, by anyone. The editing session therefore keeps 10 a minute for its change
-  probes (one every 10 seconds) and the snapshots they call for. The sender's own snapshots, after
-  `document_update_expired` and missing dependencies, count as requests. Waits, schedules and both budgets run on a
+  minute. The snapshot, updates and changes routes also share 30 requests a minute per device session, recorded in
+  the account's `DocumentRequestBudget` as they leave, after their last check: the sender's updates and its own
+  snapshots (after `document_update_expired` and missing dependencies), and the downloads' snapshots and change
+  probes (`downloadWire`, retries included). Downloads only record; they wait for the server's `429`. The sender
+  sends only while fewer than 20 were made in the last minute, by anyone, which keeps 10 a minute for the editing
+  session's change probes (one every 10 seconds) and the snapshots they call for. The editing session is not built
+  yet; it must record its requests in the same budget and wait while it is full. Waits, schedules and both budgets run on a
   monotonic clock (`performance.now()`), so moving the iPad's clock neither stretches nor shortens them; the wall
   clock is used only for new IDs and the clock check below.
 - **Scheduling.** Drafts are scheduled like editor rows, 2 seconds after the last save or 10 seconds after the oldest
@@ -319,7 +322,10 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   belongs to one page (its own `5xx`, timeout, lost reply or refusal) backs that page off, sending again at once and
   then after 2, 4 … 60 seconds, and the pass goes on with the other pages. Only failures that hold for every page end
   a pass: two pages in a row that fail in transport, `429`, the checkpoint `503`, an offline connection and a new
-  restore generation.
+  restore generation. Errors while a refusal is handled follow the same rules: a Discard or catalog change under it
+  ends work on that page for the pass without counting as a failure, a `429` from the snapshot route makes every page
+  wait for its `Retry-After`, and any other snapshot or replica failure backs the page off and counts as a failure in
+  transport.
 - **Timeouts.** A timeout can mean the request is too large for the link, so the page's next request carries half the
   rows (16, 8, 4, 2, 1) and half the bytes, down to 16 KiB, after the backoff; rows merged from then on stay under
   the byte cap. The caps stay until the page has nothing left to send, Retry or Discard, so a slow link does not time
@@ -331,15 +337,22 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   under that ID. If the iPad's clock now reads earlier than the time in the row's ID, the clock was moved back since
   the ID was made: the row, and the rows after it that were never dispatched and whose IDs are ahead of the clock, get
   new IDs and are sent at once. Otherwise the row keeps its ID and is sent again after 30 seconds, doubling up to five
-  minutes, and at once when the iPad's clock changes, the connection returns or the app returns to the foreground. The
-  reader shows `documentReader.draft.clock` with Retry; the text stays editable and neither Copy nor Discard is
-  offered. A request that goes through clears the wait.
+  minutes, and at once when the iPad's clock changes, the connection returns or the app returns to the foreground. A
+  page created on the iPad stores the wait with `blocked = 0`, so the sidebar never lists it as unsaved work. While
+  the rows can be sent, the reader shows `documentReader.draft.clock` with Retry; the text stays editable and neither
+  Copy nor Discard is offered. Once they cannot (edit rights lost, page gone), the reader shows that state with Copy
+  and Discard, and the wait shows again if a newer catalog grants edit rights. A request that goes through clears the
+  wait.
 - **New IDs.** A row that was ever dispatched keeps its ID until acknowledged unless the server refused that row in a
   way that proves it holds no receipt for it: `document_update_id_reused` of that row alone (the receipt binds other
   bytes or another page), `document_clock_skew` of that row alone (receipts are checked first), or
   `document_update_expired` when a snapshot lacks the row's items or deletions (a receipt exists only for bytes the
   body holds, and Yjs never forgets an item it integrated). Retry and Discard never give new IDs. Undispatched rows
   get new IDs when they merge, and repair rows are new rows. The restore step, not built yet, is the only other place.
+  Known limitation: a clock refusal proves that the server holds no receipt at the moment it refuses. If an earlier
+  request carrying the row timed out on the iPad and the server processes it later, after its clock has moved on, the
+  row exists under both IDs. Yjs ignores items it already holds, so no content is duplicated. `id_reused` and
+  `expired` have no such case: the server can never accept the row under the old ID later.
 - **Blocks.** A page created on the iPad keeps its block in `document_drafts`, where the reader, Retry and the
   sidebar's recovery list read it. Other pages use `document_heads`; a head written only for a block has sequence `0`
   and an empty revision. `locked` and `forbidden` clear once the catalog watermark has changed since the refusal and

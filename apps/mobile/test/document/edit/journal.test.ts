@@ -9,6 +9,7 @@ import {
   acknowledgeDocumentEdits,
   appendDocumentEdit,
   deleteOrphanedEdits,
+  discardDocumentEdits,
   markDispatched,
   mergeUndispatched,
   prependDocumentEdit,
@@ -632,6 +633,59 @@ describe("sender", () => {
       s.advance(1);
       await s.flush();
       expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p", "q", "p"]);
+    });
+
+    it("ends work on a page quietly when its rows change while a refusal is handled, and goes on with the next pages", async () => {
+      const s = await sender({ pages: ["p", "q", "r"] });
+      for (const pageId of ["p", "q", "r"]) await s.journal.queue(entry(editor().edit(pageId), "", { pageId }));
+      s.reply((_updates, pageId) => {
+        if (pageId === "p") {
+          // A Discard of p lands before the sender renumbers the refused row.
+          void s.replica.write((tx) => discardDocumentEdits(tx, "p"));
+          throw apiError(409, { error: "document_update_id_reused" });
+        }
+        if (pageId === "q") throw apiError(500, { error: "internal" });
+      });
+      await s.flush();
+      // The changed page is not a transport failure: q's failure alone does not end the pass, so r is sent.
+      expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p", "q", "r"]);
+      expect(await rows(s.replica, "p")).toEqual([]);
+      expect(await rows(s.replica, "r")).toEqual([]);
+      expect(await s.head()).toBeNull();
+    });
+
+    it("makes every page wait for the Retry-After of a throttled snapshot", async () => {
+      const s = await sender({ pages: ["p", "q"] });
+      const server = new FakeServer(() => s.real());
+      cleanup.push(async () => server.destroy());
+      s.serve(server);
+      const [expired] = await dispatched(s, 1);
+      s.advance(31 * 86_400_000);
+      await s.journal.queue(entry(editor().edit("q"), "", { pageId: "q" }));
+      const snapshot = s.context.wire.snapshot!;
+      let throttled = false;
+      s.context.wire.snapshot = async (pageId, generation) => {
+        if (!throttled) {
+          throttled = true;
+          throw apiError(429, { error: "too_many_requests" }, 30_000);
+        }
+        return snapshot(pageId, generation);
+      };
+      await s.flush();
+      // The snapshot route shares the update route's limit: q waits too.
+      expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p"]);
+      s.advance(29_999);
+      await s.flush();
+      expect(s.requests).toHaveLength(1);
+      s.advance(1);
+      await s.flush();
+      expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p", "q", "p", "p"]);
+      // The expired row was compared with the snapshot and sent again under a new ID.
+      expect(s.requests.at(-1)!.ids).not.toContain(expired);
+      expect(server.accepted.map((row) => row.id)).not.toContain(expired);
+      expect(await rows(s.replica)).toEqual([]);
+      expect(await rows(s.replica, "q")).toEqual([]);
+      expect(await s.head()).toBeNull();
     });
   });
 

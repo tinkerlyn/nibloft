@@ -21,8 +21,9 @@ export function* seedDocument(tx: WriteTransaction, pageId: string, command: str
 type Refusal = "locked" | "forbidden" | "gone" | "generation" | "dependencies" | "rejected" | "clock";
 type Draft = CommandContext & {
   create_id: string; database_id: string | null; blocked: number; retired: number;
-  // The shared sender also stores "too-large", which the draft reader shows as "rejected". "clock" is a wait: the
-  // sender keeps sending, and the reader shows it without offering Discard.
+  // The shared sender also stores "too-large", which the draft reader shows as "rejected". "clock" is a wait, stored
+  // with `blocked = 0`: the sender keeps sending, the sidebar does not list it as unsaved work, and the reader shows
+  // it only while the rows can still be sent.
   refusal: Refusal | Block | null; refused_catalog: string | null; recovery_text: string | null;
 };
 type DraftRead = {
@@ -121,7 +122,9 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
   if (!current || current.draft.retired) return;
   const { draft, catalog } = current;
   const access = yield* draftAccess(tx, id);
-  const refusal = draft.blocked ? shown(draft.refusal ?? "forbidden") : undefined;
+  const clock = draft.refusal === "clock";
+  const refusal = draft.blocked && !clock ? shown(draft.refusal ?? "forbidden") : undefined;
+  // Without access the rows cannot be sent, so a clock wait reads as the access state, with Copy and Discard.
   if (!access) {
     const text = yield* recoverText(tx, id);
     if (text === undefined && draft.recovery_text === null) return;
@@ -135,7 +138,7 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
     return {
       text: draft.recovery_text ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id)) ?? ""),
       base: paragraphs && encodeStateAsUpdate(doc),
-      issue: refusal ?? (draft.recovery_text !== null || !paragraphs ? "rich" : !supported ? "upgrade" : undefined),
+      issue: refusal ?? (draft.recovery_text !== null || !paragraphs ? "rich" : !supported ? "upgrade" : clock && pending ? "clock" : undefined),
     } satisfies DraftRead;
   } finally {
     doc.destroy();
@@ -145,7 +148,7 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
 function* setRefusal(tx: WriteTransaction, id: string, draft: Pick<Draft, "session" | "generation">, refusal: Refusal | Block | null, stamp: string | null) {
   yield* tx.run({ table: "document_drafts", key: id },
     "UPDATE document_drafts SET blocked = ?, refusal = ?, refused_catalog = ? WHERE page_id = ? AND session = ? AND generation = ? AND retired = 0",
-    [refusal ? 1 : 0, refusal, stamp, id, draft.session, draft.generation]);
+    [refusal && refusal !== "clock" ? 1 : 0, refusal, stamp, id, draft.session, draft.generation]);
 }
 
 // The shared sender keeps a draft page's refusal here, where the reader, Retry and the sidebar's recovery list find it.
@@ -156,7 +159,8 @@ const draftPolicy: DraftPolicy = {
     const access = yield* draftAccess(tx, id);
     return {
       session: draft.session, generation: draft.generation, writable: !!access?.confirmed,
-      blocked: draft.blocked ? (draft.refusal ?? "forbidden") as Block : null, blockedCatalog: draft.refused_catalog,
+      blocked: draft.refusal === "clock" ? "clock" : draft.blocked ? (draft.refusal ?? "forbidden") as Block : null,
+      blockedCatalog: draft.refused_catalog,
     };
   },
   *block(tx, id, draft, block, stamp) {
@@ -172,7 +176,7 @@ export class DocumentDrafts {
   readonly sender: DocumentSender;
   /** Where the editing session queues its local updates. */
   readonly journal: DocumentJournal;
-  /** The account's requests to the Document routes, which the sender and the editing session share. */
+  /** The account's requests to the Document routes, which the sender, downloads and the editing session share. */
   readonly requests: DocumentRequestBudget;
   constructor(
     private replica: Replica, private available: () => boolean, private newId: () => string,
