@@ -43,6 +43,8 @@ export type PopoverConfiguration = {
           clear: string;
           today: string;
         };
+        /** Only a day to pick (moving a calendar entry): no time, end or clear; picking a day closes the popover. */
+        dayOnly?: boolean;
       };
     }
   | {

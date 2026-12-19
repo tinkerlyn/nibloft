@@ -7,6 +7,7 @@ final class DatePopoverController: PopoverContentController {
   private var labels: DateLabels
   private let language: String
   private let mondayFirst: Bool
+  private let dayOnly: Bool
   private var editingEnd = false
 
   private let utc = TimeZone(secondsFromGMT: 0)!
@@ -34,6 +35,7 @@ final class DatePopoverController: PopoverContentController {
     labels = date.labels
     language = date.language
     mondayFirst = date.mondayFirst
+    dayOnly = date.dayOnly == true
     super.init(nibName: nil, bundle: nil)
     for formatter in [dayFormatter, timeFormatter] {
       formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -106,7 +108,8 @@ final class DatePopoverController: PopoverContentController {
     stack.isLayoutMarginsRelativeArrangement = true
     stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 8, trailing: 16)
     stack.translatesAutoresizingMaskIntoConstraints = false
-    for item in [segments, calendarPicker, timeRow, separator(), endRow, includeRow, separator(), buttons] as [UIView] {
+    let items: [UIView] = dayOnly ? [calendarPicker] : [segments, calendarPicker, timeRow, separator(), endRow, includeRow, separator(), buttons]
+    for item in items {
       stack.addArrangedSubview(item)
     }
     view.addSubview(stack)
@@ -236,6 +239,7 @@ final class DatePopoverController: PopoverContentController {
       if draft.hasEnd && draft.end.isEmpty { draft.end = day }
     }
     emit()
+    if dayOnly { finish?() }
   }
 
   @objc private func pickedTime() {

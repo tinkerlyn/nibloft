@@ -16,13 +16,14 @@ import {
 } from "../../reuse/database";
 import { equalValue } from "../../sync/editValues";
 import { boardGroupProperty, boardSubGroupProperty } from "../model/board";
+import { calendarProperty, calendarPropertyTypes } from "../model/calendar";
 import type { ViewEditorOptions, ViewInfo } from "../model/types";
 import { isNativeView, nativeViewTypes, viewField, type NativeViewType, type ViewPatch } from "./command";
 import { Action, ChoiceField, Field, Heading, InputDraft, InputValidity, SettingsGroup, SettingsRow, styles, type Choice, type OpenPicker } from "./controls";
 import { editorToday, Filters } from "./Filters";
 import type { ViewAction } from "./writes";
 
-type Mode = "layout" | "menu" | "rename" | "create" | "filter" | "sort" | "group" | "columns" | "calculations";
+type Mode = "layout" | "menu" | "rename" | "create" | "filter" | "sort" | "group" | "date" | "columns" | "calculations";
 type Picker = { label: string; value: string; options: readonly Choice[]; change: (value: string) => void };
 type Props = {
   info: ViewInfo;
@@ -92,6 +93,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
     filter: "view.filter",
     sort: "view.sort",
     group: "view.groupBy",
+    date: "view.dateProperty",
     columns: "view.columns",
     calculations: "table.calculations",
   } as const;
@@ -182,7 +184,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
   const separator = { borderColor: colors.separator[scheme] };
   const propertyName = (id: string | null | undefined) => props.find((prop) => prop.id === id)?.name;
   /** The current value shown on each settings row, as in Settings. */
-  function sectionValue(section: "filter" | "sort" | "group" | "columns" | "calculations") {
+  function sectionValue(section: "filter" | "sort" | "group" | "date" | "columns" | "calculations") {
     const none = t("calc.none");
     switch (section) {
       case "filter": {
@@ -202,6 +204,8 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
           return [boardGroupProperty(props, initialConfig)?.name ?? none, sub].filter(Boolean).join(", ");
         }
         return propertyName(initialConfig.groupBy) ?? none;
+      case "date":
+        return calendarProperty(props, initialConfig)?.name ?? none;
       case "columns": {
         const all = orderedColumns(props, initialConfig.columns);
         return all.filter(({ col }) => !col.hidden).length + " / " + all.length;
@@ -269,7 +273,9 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                       )}
                       {(base.type === "board"
                         ? (["filter", "sort", "group", "columns"] as const)
-                        : (["filter", "sort", "group", "columns", "calculations"] as const)
+                        : base.type === "calendar"
+                          ? (["filter", "sort", "date"] as const)
+                          : (["filter", "sort", "group", "columns", "calculations"] as const)
                       ).map((section, index, all) => (
                         <SettingsRow
                           key={section}
@@ -458,6 +464,15 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                     <Action label={t("view.resetGroupOrder")} press={() => update({ groupOrder: [], subGroupOrder: [] })} />
                   )}
                 </>
+              )}
+              {mode === "date" && (
+                <ChoiceField
+                  label={t("view.calendarBy")}
+                  value={calendarProperty(props, config)?.id ?? ""}
+                  open={openPicker}
+                  options={props.filter(({ type }) => calendarPropertyTypes.includes(type)).map(({ id, name }) => ({ id, label: name }))}
+                  change={(id) => update({ dateProperty: id })}
+                />
               )}
               {mode === "group" && base?.type !== "board" && (
                 <>

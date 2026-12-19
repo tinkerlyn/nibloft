@@ -31,3 +31,5 @@ The graph also checks for one React, React Native and Yjs package root, one Yjs 
 The import CSV preview adapts the parser, column matching and type inference from `apps/server/src/import.ts` and `apps/server/src/databases.ts`. The real-server fixtures compare that preview with the browser importer.
 
 The board's default column property in `src/database/model/board.ts` adapts `boardGroupProp` from `apps/web/src/database/BoardView.tsx`. Its card moves, column order and new-card values use the shared `moveToGroup`, `moveGroup` and `newRowValues`.
+
+The calendar view in `src/database/model/calendar.ts` and `src/database/calendar/` adapts `useDays`, `timeOf`, `placeRow` and `moveDate` from `apps/web/src/database/Calendar.tsx`. It places rows and moves them with the shared `calendarDateProp`, `rowDays`, `shiftDate` and `daysBetween`.

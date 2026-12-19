@@ -1861,7 +1861,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       return (
         <View style={{ flex: 1 }}>
           {replica.engine && operations?.catalog?.coverRevisions && (
-            <CoverPreview key={id} engine={replica.engine} pageId={id} online={!replica.offline} scheme={scheme} t={t} />
+            <CoverPreview key={"cover:" + id} engine={replica.engine} pageId={id} online={!replica.offline} scheme={scheme} t={t} />
           )}
           <DatabasePage
             key={id}

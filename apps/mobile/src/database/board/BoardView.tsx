@@ -29,7 +29,8 @@ import type { RowActions } from "../rowActions";
 import type { WindowRow } from "../table/window";
 import { BoardCard, CardFace, CardPlaceholder, cardStyles, type CardMove } from "./BoardCard";
 import { boardColumnWidth, columnAt, columnGap, columnRange, edgeScroll, laneAt, laneBatch, neighbour } from "./layout";
-import { ALL_CARDS, type BoardSnapshot, type BoardWindows } from "./windows";
+import { useDrag } from "../drag/useDrag";
+import { ALL_ROWS, type KeyedSnapshot, type KeyedWindows } from "../windows/keyed";
 
 export type CardWrite = ReturnType<typeof cardMoveWrites>[number];
 
@@ -37,12 +38,14 @@ export type BoardProps = {
   info: ViewInfo;
   rowActions: RowActions;
   scale: number;
-  windows?: BoardWindows;
-  snapshot: BoardSnapshot;
+  windows?: KeyedWindows;
+  snapshot: KeyedSnapshot;
   /** Writes a card's move through the database's write path (the account's offline queue). */
   move: (rowId: string, writes: readonly CardWrite[]) => Promise<void>;
   /** Saves view settings (column order, folded rows of columns); absent when this person can't change the view. */
   configure?: (patch: ViewConfig) => Promise<void>;
+  /** The page's side gutter: the board scrolls from edge to edge of the pane and starts and ends this far in. */
+  inset?: number;
 };
 
 type Spot = { column: string; lane?: string };
@@ -64,7 +67,17 @@ export function BoardView(props: BoardProps) {
   );
 }
 
-function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, configure, size }: BoardProps & { size: { width: number; height: number } }) {
+function Board({
+  info: pageInfo,
+  rowActions,
+  scale,
+  windows,
+  snapshot,
+  move,
+  configure,
+  inset = 0,
+  size,
+}: BoardProps & { size: { width: number; height: number } }) {
   const { scheme, t, locale, dateOrder } = useAccountPresentation();
   const { account } = useAccountPreferences();
   const info = snapshot.info ?? pageInfo;
@@ -73,9 +86,9 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
   const group = boardGroupProperty(properties, config);
   const flat = info.ordering === "disabled";
   const sub = !flat && info.subGroups.length ? boardSubGroupProperty(properties, config) : undefined;
-  const width = boardColumnWidth(size.width, scale);
+  const width = boardColumnWidth(size.width - 2 * inset, scale);
   const columns = useMemo<ViewGroup[]>(
-    () => (flat ? [{ key: ALL_CARDS, label: info.view?.name ?? "", count: info.count }] : info.groups),
+    () => (flat ? [{ key: ALL_ROWS, label: info.view?.name ?? "", count: info.count }] : info.groups),
     [flat, info.groups, info.count, info.view?.name],
   );
   const [localFolds, setLocalFolds] = useState<readonly string[]>();
@@ -90,30 +103,22 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
   const creatable = !!rowActions.create && (flat || canMoveCards(group));
   const orderable = !!configure && !flat;
 
-  const [drag, setDrag] = useState<Drag>();
-  const [over, setOver] = useState<Spot>();
-  const dragRef = useRef<Drag | undefined>(undefined);
-  const overRef = useRef<Spot | undefined>(undefined);
-  const responder = useRef(false);
-  const origin = useRef({ x: 0, y: 0 });
-  const grab = useRef({ x: 0, y: 0 });
-  const point = useRef({ x: 0, y: 0 });
-  const ghost = useRef(new Animated.ValueXY()).current;
-  const root = useRef<ComponentRef<typeof View>>(null);
   const columnList = useRef<FlatList<ViewGroup>>(null);
   const laneScroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const scrollX = useRef(0);
   const scrollY = useRef(0);
   const headerHeight = useRef(0);
   const laneTops = useRef(new Map<number, number>());
-  const frame = useRef<number | undefined>(undefined);
-  const contentWidth = columns.length * (width + columnGap);
+  const contentWidth = columns.length * (width + columnGap) + 2 * inset;
 
   const nameOf = useCallback(
     (prop: DatabaseProperty | undefined, entry: ViewGroup) =>
       prop?.config.options?.find(({ id }) => id === entry.key)?.name ?? (entry.label || t("common.untitled")),
     [t],
   );
+  /** A row of columns named by its property and value ("Team: iPad"); the empty one already says it ("No team"). */
+  const laneName = (entry: ViewGroup) =>
+    entry.key === "" || !sub ? nameOf(sub, entry) : t("mobileBoard.laneName", { property: sub.name, value: nameOf(sub, entry) });
   const announce = (text: string) => AccessibilityInfo.announceForAccessibility(text);
   const failed = () => Alert.alert(t("mobileSidebar.editFailed"));
 
@@ -157,7 +162,7 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
     if (!writes.length) return;
     const column = columns.find(({ key }) => key === to.column);
     const lane = lanes?.find(({ key }) => key === to.lane);
-    const name = [column && nameOf(group, column), to.lane !== from.lane && lane && nameOf(sub, lane)].filter(Boolean).join(", ");
+    const name = [column && nameOf(group, column), to.lane !== from.lane && lane && laneName(lane)].filter(Boolean).join(", ");
     void move(item.row.row.id, writes).then(() => announce(t("mobileBoard.moved", { name })), failed);
   }
   function chooseMove(item: WindowRow, from: Spot) {
@@ -165,9 +170,7 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
     const targets = [
       ...columns.filter(({ key }) => key !== from.column).map((entry) => ({ label: nameOf(group, entry), to: { ...from, column: entry.key } })),
       ...(laneMovable && lanes && from.lane !== undefined
-        ? lanes
-            .filter(({ key }) => key !== from.lane)
-            .map((entry) => ({ label: t("table.group", { name: nameOf(sub, entry) }), to: { ...from, lane: entry.key } }))
+        ? lanes.filter(({ key }) => key !== from.lane).map((entry) => ({ label: laneName(entry), to: { ...from, lane: entry.key } }))
         : []),
     ];
     if (!targets.length) return;
@@ -186,9 +189,8 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
   }
 
   // Dragging: touch and hold a card (or a column's title), then move. The board takes the touch over from the card.
-  const measure = () => root.current?.measureInWindow((x, y) => (origin.current = { x, y }));
   function spotAt(x: number, y: number): Spot | undefined {
-    const index = columnAt(x, scrollX.current, width, columns.length);
+    const index = columnAt(x - inset, scrollX.current, width, columns.length);
     const column = columns[index];
     if (!column) return;
     if (!lanes) return { column: column.key };
@@ -196,51 +198,17 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
     const lane = lanes[laneAt(y - headerHeight.current + scrollY.current, tops)];
     return { column: column.key, lane: lane?.key };
   }
-  function track(x: number, y: number) {
-    point.current = { x, y };
-    ghost.setValue({ x: x - grab.current.x, y: y - grab.current.y });
-    const spot = spotAt(x, y);
-    const current = overRef.current;
-    if (spot?.column !== current?.column || spot?.lane !== current?.lane) {
-      overRef.current = spot;
-      setOver(spot);
-    }
-  }
-  function scrollStep() {
-    frame.current = undefined;
-    if (!dragRef.current) return;
-    const step = edgeScroll(point.current.x, size.width);
+  function edge(x: number) {
+    const step = edgeScroll(x, size.width);
     const max = Math.max(0, contentWidth - size.width);
     const next = Math.max(0, Math.min(max, scrollX.current + step));
-    if (step && next !== scrollX.current) {
-      scrollX.current = next;
-      if (lanes) laneScroll.current?.scrollTo({ x: next, animated: false });
-      else columnList.current?.scrollToOffset({ offset: next, animated: false });
-      track(point.current.x, point.current.y);
-    }
-    frame.current = requestAnimationFrame(scrollStep);
+    if (!step || next === scrollX.current) return false;
+    scrollX.current = next;
+    if (lanes) laneScroll.current?.scrollTo({ x: next, animated: false });
+    else columnList.current?.scrollToOffset({ offset: next, animated: false });
+    return true;
   }
-  function lift(next: Drag, event: GestureResponderEvent, cardWidth: number) {
-    const { pageX, pageY, locationX, locationY } = event.nativeEvent;
-    measure();
-    grab.current = { x: Math.min(locationX, cardWidth), y: locationY };
-    dragRef.current = next;
-    responder.current = false;
-    setDrag(next);
-    track(pageX - origin.current.x, pageY - origin.current.y);
-    frame.current ??= requestAnimationFrame(scrollStep);
-  }
-  function finish(drop: boolean) {
-    const current = dragRef.current;
-    const spot = overRef.current;
-    dragRef.current = undefined;
-    overRef.current = undefined;
-    responder.current = false;
-    if (frame.current !== undefined) cancelAnimationFrame(frame.current);
-    frame.current = undefined;
-    setDrag(undefined);
-    setOver(undefined);
-    if (!drop || !current || !spot) return;
+  function drop(current: Drag, spot: Spot) {
     if (current.kind === "card") moveCard(current.item, current.from, { column: spot.column, lane: current.from.lane === undefined ? undefined : spot.lane });
     else if (current.key !== spot.column) {
       const from = columns.findIndex(({ key }) => key === current.key);
@@ -248,14 +216,12 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
       moveColumn(current.key, spot.column, to > from);
     }
   }
-  // A touch and hold that ends without moving leaves the card as the responder: end the drag there.
-  const release = () => requestAnimationFrame(() => dragRef.current && !responder.current && finish(false));
-  useEffect(
-    () => () => {
-      if (frame.current !== undefined) cancelAnimationFrame(frame.current);
-    },
-    [],
-  );
+  const { drag, over, lift, release, ghost, handlers } = useDrag<Drag, Spot>({
+    spotAt,
+    sameSpot: (a, b) => a?.column === b?.column && a?.lane === b?.lane,
+    drop,
+    frame: edge,
+  });
 
   function cardMove(item: WindowRow, spot: Spot): CardMove {
     const disabled = moveReason(item);
@@ -273,7 +239,7 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
   }
 
   if (!group) {
-    return <Text style={[styles.note, { color: colors.labelSecondary[scheme] }]}>{t("mobileBoard.noGroup")}</Text>;
+    return <Text style={[styles.note, { paddingHorizontal: inset, color: colors.labelSecondary[scheme] }]}>{t("mobileBoard.noGroup")}</Text>;
   }
 
   const renderCard = (item: WindowRow, spot: Spot) => (
@@ -282,7 +248,7 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
       item={item}
       properties={cardProperties}
       rowActions={rowActions}
-      group={spot.column === ALL_CARDS ? undefined : spot.column}
+      group={spot.column === ALL_ROWS ? undefined : spot.column}
       move={cardMove(item, spot)}
       lifted={drag?.kind === "card" && drag.item.row.row.id === item.row.row.id && drag.from.column === spot.column && drag.from.lane === spot.lane}
       scale={scale}
@@ -339,19 +305,8 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
     })();
 
   return (
-    <View
-      ref={root}
-      style={styles.pane}
-      onLayout={measure}
-      onStartShouldSetResponderCapture={() => !!dragRef.current}
-      onMoveShouldSetResponderCapture={() => !!dragRef.current}
-      onResponderGrant={() => (responder.current = true)}
-      onResponderMove={({ nativeEvent }) => track(nativeEvent.pageX - origin.current.x, nativeEvent.pageY - origin.current.y)}
-      onResponderRelease={() => finish(true)}
-      onResponderTerminate={() => finish(false)}
-      onResponderTerminationRequest={() => false}
-    >
-      {flat && <Text style={[styles.note, { color: colors.labelSecondary[scheme] }]}>{t("mobileBoard.flat")}</Text>}
+    <View style={styles.pane} {...handlers}>
+      {flat && <Text style={[styles.note, { paddingHorizontal: inset, color: colors.labelSecondary[scheme] }]}>{t("mobileBoard.flat")}</Text>}
       {lanes ? (
         <ScrollView
           ref={laneScroll}
@@ -359,7 +314,7 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
           scrollEnabled={!drag}
           scrollEventThrottle={16}
           onScroll={({ nativeEvent }) => (scrollX.current = nativeEvent.contentOffset.x)}
-          contentContainerStyle={{ width: Math.max(size.width, contentWidth) }}
+          contentContainerStyle={{ width: Math.max(size.width, contentWidth), paddingHorizontal: inset }}
         >
           <View style={styles.pane}>
             <View style={styles.headers} onLayout={({ nativeEvent }) => (headerHeight.current = nativeEvent.layout.height)}>
@@ -386,6 +341,7 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
                     lane={lane}
                     prop={sub!}
                     name={nameOf(sub, lane)}
+                    label={laneName(lane)}
                     open={!folds.has(lane.key)}
                     toggle={() => foldLane(lane.key)}
                     up={orderable && index > 0 ? () => moveLane(lane.key, -1) : undefined}
@@ -400,7 +356,7 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
                           count={info.cells?.[boardCellKey(lane.key, column.key)] ?? 0}
                           width={width}
                           windows={windows}
-                          cards={snapshot.cards.get(boardCellKey(lane.key, column.key))}
+                          cards={snapshot.rows.get(boardCellKey(lane.key, column.key))}
                           highlighted={highlight({ column: column.key, lane: lane.key })}
                           estimate={estimate}
                           render={(item) => renderCard(item, { column: column.key, lane: lane.key })}
@@ -423,7 +379,8 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
           scrollEnabled={!drag}
           scrollEventThrottle={16}
           onScroll={({ nativeEvent }) => (scrollX.current = nativeEvent.contentOffset.x)}
-          getItemLayout={(_, index) => ({ length: width + columnGap, offset: (width + columnGap) * index, index })}
+          contentContainerStyle={{ paddingHorizontal: inset }}
+          getItemLayout={(_, index) => ({ length: width + columnGap, offset: inset + (width + columnGap) * index, index })}
           initialNumToRender={Math.ceil(size.width / (width + columnGap)) + 1}
           windowSize={5}
           extraData={[snapshot, drag, over, scheme, width]}
@@ -432,7 +389,7 @@ function Board({ info: pageInfo, rowActions, scale, windows, snapshot, move, con
               column={column}
               width={width}
               windows={windows}
-              cards={snapshot.cards.get(column.key)}
+              cards={snapshot.rows.get(column.key)}
               scrollEnabled={!drag}
               highlighted={highlight({ column: column.key }) || columnDrop(column.key)}
               estimate={estimate}
@@ -535,6 +492,7 @@ function LaneHeader({
   lane,
   prop,
   name,
+  label,
   open,
   toggle,
   up,
@@ -543,6 +501,8 @@ function LaneHeader({
   lane: ViewGroup;
   prop: DatabaseProperty;
   name: string;
+  /** The property and value, for VoiceOver and the actions menu. */
+  label: string;
   open: boolean;
   toggle: () => void;
   up?: () => void;
@@ -559,7 +519,7 @@ function LaneHeader({
       <Pressable
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
-        accessibilityLabel={t("mobileBoard.lane", { name, count: lane.count })}
+        accessibilityLabel={t("mobileBoard.lane", { name: label, count: lane.count })}
         accessibilityHint={t(open ? "table.collapseGroup" : "table.expandGroup")}
         accessibilityActions={actions.map(({ title }, index) => ({ name: String(index), label: title }))}
         onAccessibilityAction={({ nativeEvent }) => actions[Number(nativeEvent.actionName)]?.run?.()}
@@ -567,13 +527,18 @@ function LaneHeader({
         style={styles.headerTitle}
       >
         <NativeShellSymbol name={open ? "chevron.down" : "chevron.right"} color={colors.labelSecondary[scheme]} style={styles.chevron} />
+        {lane.key !== "" && (
+          <Text numberOfLines={1} style={[styles.laneProperty, { color: colors.labelSecondary[scheme] }]}>
+            {prop.name}
+          </Text>
+        )}
         <ColumnChip prop={prop} column={lane} name={name} />
         <Text style={[styles.count, { color: colors.labelSecondary[scheme] }]}>{lane.count}</Text>
       </Pressable>
       {!!items.length && (
         <PageMenu
           scheme={scheme}
-          label={t("mobileBoard.groupActions") + ", " + name}
+          label={t("mobileBoard.groupActions") + ", " + label}
           symbol="ellipsis"
           menu={JSON.stringify(items.map(({ run: _run, ...item }) => item))}
           onPick={(id) => items.find((item) => item.id === id && !item.disabled)?.run?.()}
@@ -601,7 +566,7 @@ function BoardColumn({
 }: {
   column: ViewGroup;
   width: number;
-  windows?: BoardWindows;
+  windows?: KeyedWindows;
   cards?: ReadonlyMap<number, WindowRow>;
   scrollEnabled: boolean;
   highlighted: boolean;
@@ -664,7 +629,7 @@ function LaneCell({
   cellKey: string;
   count: number;
   width: number;
-  windows?: BoardWindows;
+  windows?: KeyedWindows;
   cards?: ReadonlyMap<number, WindowRow>;
   highlighted: boolean;
   estimate: number;
@@ -712,6 +677,7 @@ const styles = StyleSheet.create({
   columnName: { fontSize: typography.cardBody.size, fontWeight: "600", flexShrink: 1 },
   chip: { paddingHorizontal: space[1.5], borderRadius: radius.chip, overflow: "hidden", fontSize: typography.chip.size, fontWeight: typography.chip.weight },
   count: { fontSize: typography.cardMeta.size },
+  laneProperty: { fontSize: typography.cardMeta.size, flexShrink: 1 },
   chevron: { width: 12, height: 14 },
   new: { flexDirection: "row", alignItems: "center", gap: space[1], minHeight: hitTarget.min, paddingHorizontal: space[2], borderRadius: radius.control },
   newLabel: { fontSize: typography.cardBody.size, flexShrink: 1 },

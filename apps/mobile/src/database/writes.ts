@@ -48,12 +48,33 @@ export async function createDatabaseRow(
   accountId: string,
   weekStartsOn: 0 | 1,
   makeId: () => string,
-  { after, group, lane, plugins, pageType }: { after?: string; group?: string; lane?: string; plugins?: PluginCatalog; pageType?: RowCreate["pageType"] } = {},
+  {
+    after,
+    group,
+    lane,
+    plugins,
+    pageType,
+    values,
+  }: {
+    after?: string;
+    group?: string;
+    lane?: string;
+    plugins?: PluginCatalog;
+    pageType?: RowCreate["pageType"];
+    /** Values over the view's defaults: a calendar's new row takes the day it was added on, as on the web. */
+    values?: Record<string, CellValue>;
+  } = {},
 ) {
   if (createReason(info)) return;
   const id = makeId();
   const defaults = rowDefaults(info, accountId, weekStartsOn, group, plugins, lane);
-  await model.createRow(selection, { id, ...defaults, after, pageType: pageType ?? defaults.pageType });
+  await model.createRow(selection, {
+    id,
+    ...defaults,
+    ...(values && { values: { ...defaults.values, ...values } }),
+    after,
+    pageType: pageType ?? defaults.pageType,
+  });
   return id;
 }
 

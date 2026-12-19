@@ -5,7 +5,7 @@ import { isNativeView, viewField } from "./view-config/command";
 import { ViewControls } from "./view-config/ViewControls";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActionSheetIOS, Alert, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import type { DatabaseRow, DatabaseViewInfo, ViewConfig } from "../reuse/database";
+import type { CellValue, DatabaseRow, DatabaseViewInfo, ViewConfig } from "../reuse/database";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
@@ -17,7 +17,8 @@ import { AdvancedCellContext } from "./cells/advanced/context";
 import { createReason } from "./cells/core/value";
 import { commitDatabaseCell, createDatabaseRow, optionCreator } from "./writes";
 import { BoardView, type CardWrite } from "./board/BoardView";
-import { useBoardWindows } from "./board/useBoard";
+import { CalendarView, type CalendarWrite } from "./calendar/CalendarView";
+import { useKeyedWindows } from "./windows/useKeyedWindows";
 import { GalleryView } from "./gallery/GalleryView";
 import { ListView } from "./list/ListView";
 import type { DatabaseModel, DatabaseSelection } from "./model";
@@ -94,11 +95,14 @@ function DatabaseView({
   const { viewport, snapshot, editorOptions } = useViewport(model, selection, options);
   const { info, layout, rows, range, anchor, ready } = snapshot;
   const isBoard = info?.view?.type === "board";
-  // A board reads its own windows, one per column; the page's viewport then only follows the view's state.
-  const board = useBoardWindows(isBoard ? viewport : undefined);
+  const isCalendar = info?.view?.type === "calendar";
+  const keyed = isBoard || isCalendar;
+  // A board reads its own windows, one per column, and a calendar one per day on screen; the page's viewport then
+  // only follows the view's state.
+  const board = useKeyedWindows(keyed ? viewport : undefined);
   useEffect(() => {
-    if (isBoard) viewport?.setRange({ start: 0, end: 0 });
-  }, [isBoard, viewport]);
+    if (keyed) viewport?.setRange({ start: 0, end: 0 });
+  }, [keyed, viewport]);
   const foreground = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
   const [panel, setPanel] = useState<Panel>();
@@ -130,22 +134,23 @@ function DatabaseView({
 
   const createDisabled = createReason(info);
   const rowChoices = newRowChoices(t, rowTypes, !!createFile);
-  const createRow = async (choice: string, after?: string, group?: string, lane?: string) => {
+  const createRow = async (choice: string, after?: string, group?: string, lane?: string, values?: Record<string, CellValue>) => {
     if (!model) return;
     const pageType = rowChoices.find(({ id }) => id === choice)?.id;
     if (!pageType) return;
-    if (pageType === "file") return createFile?.(JSON.stringify(rowDefaults(info, identity.userId, weekStartsOn, group, plugins, lane).values));
-    const id = await createDatabaseRow(model, selection, info, identity.userId, weekStartsOn, nativePageId, { after, group, lane, plugins, pageType });
+    if (pageType === "file") return createFile?.(JSON.stringify({ ...rowDefaults(info, identity.userId, weekStartsOn, group, plugins, lane).values, ...values }));
+    const id = await createDatabaseRow(model, selection, info, identity.userId, weekStartsOn, nativePageId, { after, group, lane, plugins, pageType, values });
     if (!id) return;
     send();
     if (pageType !== "document" || info.view?.type === "gallery") openRow(id);
-    else if (info.view?.type === "list" || info.view?.type === "board") inspectRow(id);
+    else if (info.view?.type === "list" || info.view?.type === "board" || info.view?.type === "calendar") inspectRow(id);
   };
-  const insert = (choice: string, after?: string, group?: string, lane?: string) =>
-    void createRow(choice, after, group, lane).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
-  function chooseRow(after?: string, group?: string, lane?: string) {
+  const insert = (choice: string, after?: string, group?: string, lane?: string, values?: Record<string, CellValue>) =>
+    void createRow(choice, after, group, lane, values).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+  /** `values`: a calendar's new row takes the day it was added on. */
+  function chooseRow(after?: string, group?: string, lane?: string, values?: Record<string, CellValue>) {
     const choices = after ? newRowChoices(t, rowTypes) : rowChoices;
-    if (choices.length === 1) return insert("document", after, group, lane);
+    if (choices.length === 1) return insert("document", after, group, lane, values);
     ActionSheetIOS.showActionSheetWithOptions(
       {
         title: t(after ? "table.addRowBelow" : "table.newRow"),
@@ -155,7 +160,7 @@ function DatabaseView({
       },
       (index) => {
         const choice = choices[index];
-        if (choice) insert(choice.id, after, group, lane);
+        if (choice) insert(choice.id, after, group, lane, values);
       },
     );
   }
@@ -177,7 +182,7 @@ function DatabaseView({
   };
   const available = !info.view || isNativeView(info.view.type);
   const Renderer = info.view?.type === "gallery" ? GalleryView : info.view?.type === "list" ? ListView : TableView;
-  async function moveCard(rowId: string, writes: readonly CardWrite[]) {
+  async function moveCard(rowId: string, writes: readonly (CardWrite | CalendarWrite)[]) {
     if (!model) return;
     // The same cell writes as a cell edit, one per property, through the account's offline queue.
     for (const { prop, value, previous } of writes) {
@@ -285,8 +290,20 @@ function DatabaseView({
       {!info.count && !pendingCopies?.length && <Text style={[styles.note, sideInset, secondary]}>{t("view.noRows")}</Text>}
       <ProjectionAction key="projection" {...{ model, selection, online }} silent />
       <AdvancedCellContext.Provider value={{ model, selection, weekStartsOn, online }}>
-        <View style={[styles.views, sideInset]}>
-        {isBoard ? (
+        <View style={[styles.views, !isBoard && sideInset]}>
+        {isCalendar ? (
+          <CalendarView
+            info={info}
+            rowActions={actions}
+            scale={fontScale}
+            weekStartsOn={weekStartsOn}
+            windows={board.windows}
+            snapshot={board.snapshot}
+            move={moveCard}
+            configure={configureView}
+            createWith={createDisabled ? undefined : (values) => chooseRow(undefined, undefined, undefined, values)}
+          />
+        ) : isBoard ? (
           <BoardView
             info={info}
             rowActions={actions}
@@ -295,6 +312,7 @@ function DatabaseView({
             snapshot={board.snapshot}
             move={moveCard}
             configure={configureView}
+            inset={inset}
           />
         ) : (
           <Renderer

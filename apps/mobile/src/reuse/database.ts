@@ -90,6 +90,7 @@ export {
   type RelatedRow,
   applyView,
   calendarDateProp,
+  daysBetween,
   calendarSources,
   rowDays,
   shiftDate,
