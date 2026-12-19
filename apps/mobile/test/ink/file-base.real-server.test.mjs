@@ -522,12 +522,162 @@ it("a create and a change queued together, whose reply was lost, both settle on 
   expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
 });
 
+// A sync keeps sending while commands are ready, and a chain cut by going offline resumes where it stopped.
+it("a create and three erases queued offline all settle in one sync, one link of the chain per request", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  f.setOffline(true);
+  const drawn = item([A, B, C, D]);
+  await p.engine.commit([{ items: [drawn] }]);
+  for (const left of [[B, C, D], [C, D], [D]]) await p.engine.commit([{ replace: drawn.id, base: p.shown(drawn.id), items: [erased(drawn, left)] }]);
+  f.setOffline(false);
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id: drawn.id, color: "blue", strokes: [0.4] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+  expect(p.control.log.map(({ sent }) => sent)).toEqual([[["create", null]], [["change", 1]], [["change", 2]], [["change", 3]]]);
+});
+
+it("a chain cut by going offline after its first link resumes after a relaunch", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  f.setOffline(true);
+  const drawn = item([A, B, C]);
+  await p.engine.commit([{ items: [drawn] }]);
+  for (const left of [[B, C], [C]]) await p.engine.commit([{ replace: drawn.id, base: p.shown(drawn.id), items: [erased(drawn, left)] }]);
+  f.setOffline(false);
+  // The create is acknowledged; the connection drops before the first erase goes out.
+  p.control.before = () => {
+    p.control.before = () => f.setOffline(true);
+  };
+  await expect(p.engine.sync()).rejects.toThrow();
+  await p.relaunch();
+  const journal = await f.replica.read("SELECT sequence, type, base_rev, after FROM file_ink_commands ORDER BY sequence");
+  expect(journal.map(({ type, base_rev, after }) => [type, base_rev, after === null ? null : "first"])).toEqual([
+    ["change", 1, null],
+    ["change", null, "first"],
+  ]);
+  expect(journal[1].after).toBe(journal[0].sequence);
+  f.setOffline(false);
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id: drawn.id, color: "blue", strokes: [0.3] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+});
+
+// Pull request 15's rebased erase (two panes erasing different strokes of one drawing) in both of its forms.
+it("an erase rebased onto another pane's queued erase waits for it, and both apply", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const id = randomUUID();
+  await p.put(id, [A, B, C, D]);
+  await p.engine.sync();
+  f.setOffline(true);
+  const x0 = p.shown(id);
+  await p.engine.commit([{ replace: id, base: x0, items: [erased(x0, [B, C, D])] }]);
+  // The second pane still shows x0.
+  await p.engine.commit([{ replace: id, base: x0, items: [erased(x0, [A, C, D])] }]);
+  const journal = await f.replica.read("SELECT sequence, base_rev, after FROM file_ink_commands ORDER BY sequence");
+  expect(journal).toEqual([
+    { sequence: journal[0].sequence, base_rev: 1, after: null },
+    { sequence: journal[1].sequence, base_rev: null, after: journal[0].sequence },
+  ]);
+  f.setOffline(false);
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id, color: "blue", strokes: [0.3, 0.4] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+  expect(p.control.log.map(({ sent }) => sent)).toEqual([[["change", 1]], [["change", 2]]]);
+});
+
+it("an erase rebased onto another pane's confirmed erase is sent against the confirmed revision", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const id = randomUUID();
+  await p.put(id, [A, B, C, D]);
+  await p.engine.sync();
+  const x0 = p.shown(id);
+  await p.engine.commit([{ replace: id, base: x0, items: [erased(x0, [B, C, D])] }]);
+  await p.engine.sync();
+  f.setOffline(true);
+  // The second pane still shows x0, from before the first pane's erase was confirmed.
+  await p.engine.commit([{ replace: id, base: x0, items: [erased(x0, [A, C, D])] }]);
+  expect(await f.replica.read("SELECT base_rev, after FROM file_ink_commands")).toEqual([{ base_rev: 2, after: null }]);
+  f.setOffline(false);
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id, color: "blue", strokes: [0.3, 0.4] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+});
+
+// A refusal says what the server holds now. When this iPad's confirmed copy is older (left by an older build, or by
+// anything else that let it fall behind its read checkpoint), the refusal corrects it, so the iPad stops showing
+// something the server no longer has. The divergence is made by editing the confirmed row by hand.
+for (const server of ["recoloured", "deleted"])
+  it(`a refusal corrects a confirmed copy older than the server's annotation (${server} on the web)`, async () => {
+    const f = await fixture();
+    const p = await pdf(f);
+    const id = randomUUID();
+    await p.put(id, [A, B]);
+    await p.engine.sync();
+    const [stale] = await f.replica.read("SELECT page_id, id, revision, value FROM file_ink_annotations");
+    if (server === "recoloured") await p.recolour(id, "red");
+    else await p.remove(id);
+    await p.engine.sync();
+    await f.replica.write(function* (tx) {
+      yield* tx.run(
+        { table: "file_ink_annotations", key: id },
+        "INSERT OR REPLACE INTO file_ink_annotations(page_id, id, revision, value) VALUES (?, ?, ?, ?)",
+        [stale.page_id, stale.id, stale.revision, stale.value],
+      );
+    });
+    await p.relaunch();
+    const base = p.shown(id);
+    expect(base.color).toBe("blue");
+    await p.engine.commit([{ replace: id, base, items: [erased(base, [B])] }]);
+    const settled = await settle(p.engine.sync());
+    const shown = server === "recoloured" ? [{ id, color: "red", strokes: [0.1, 0.2] }] : [];
+    expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 1 });
+  });
+
 // Archive issue 382's update path. TestFlight builds up to 11 journalled `file_ink_commands` without any base. Each case
-// builds the replica such a build leaves (its migrations, its read checkpoint and confirmed rows, and its queued rows
-// with its columns only) after the build sent the queue, the server applied it and the reply was lost, with no pull
-// since. The updated app must answer the queue as a replay. Build 11's last replica migration is assumed to be
-// today's last one; on this checkout the update therefore adds no migration.
+// builds the replica such a build leaves: its migrations, its read checkpoint and confirmed rows, and its queued rows
+// with its columns only. The update runs replica migration 1401, which gives those rows a base and a chain.
 const build11 = replicaMigrations.slice(0, replicaMigrations.indexOf(documentDraftLifecycleMigration) + 1);
+
+/**
+ * A build 11 replica holding this iPad's read checkpoint and confirmed annotations as they are now, and `commands`
+ * (`{annotationId, type, value}`) queued in that order with build 11's columns. `update()` updates it to today's build.
+ */
+async function build11Replica(f, p, commands) {
+  const { old, update } = await f.older(build11);
+  await f.grant(old, p.pageId);
+  const columns = {
+    file_ink_reads: ["page_id", "incarnation", "cursor", "file_id", "file_sha256"],
+    file_ink_annotations: ["page_id", "id", "revision", "value"],
+  };
+  for (const [table, names] of Object.entries(columns)) {
+    const data = await f.replica.read(`SELECT ${names.join(", ")} FROM ${table}`);
+    await old.write(function* (tx) {
+      for (const row of data)
+        yield* tx.run(
+          { table },
+          `INSERT INTO ${table}(${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`,
+          names.map((name) => row[name]),
+        );
+    });
+  }
+  const now = Date.now();
+  const rows = commands.map((command, index) => ({ ...command, id: newUuid(now + index) }));
+  await old.write(function* (tx) {
+    for (const row of rows)
+      yield* tx.run(
+        { table: "file_ink_commands", key: row.id },
+        "INSERT INTO file_ink_commands(id, page_id, annotation_id, type, value, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        [row.id, p.pageId, row.annotationId, row.type, row.value ? JSON.stringify(row.value) : null, now],
+      );
+  });
+  return { rows, update };
+}
+
+const ink = (strokes, color = "blue") => ({ kind: "ink", color, anchor: anchor(strokes) });
+
 for (const queued of [["change"], ["create", "change"]])
   it(`commands queued by build 11 (${queued.join(", ")}), applied with the reply lost, settle after the update`, async () => {
     const f = await fixture();
@@ -537,34 +687,12 @@ for (const queued of [["change"], ["create", "change"]])
       await p.put(id, [A, B]);
       await p.engine.sync();
     }
-    const { old, update } = await f.older(build11);
-    await f.grant(old, p.pageId);
-    const columns = {
-      file_ink_reads: ["page_id", "incarnation", "cursor", "file_id", "file_sha256"],
-      file_ink_annotations: ["page_id", "id", "revision", "value"],
-    };
-    for (const [table, names] of Object.entries(columns)) {
-      const data = await f.replica.read(`SELECT ${names.join(", ")} FROM ${table}`);
-      await old.write(function* (tx) {
-        for (const row of data)
-          yield* tx.run(
-            { table },
-            `INSERT INTO ${table}(${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`,
-            names.map((name) => row[name]),
-          );
-      });
-    }
-    const now = Date.now();
-    const values = { create: { kind: "ink", color: "blue", anchor: anchor([A, B]) }, change: { kind: "ink", color: "blue", anchor: anchor([B]) } };
-    const rows = queued.map((type, index) => ({ id: newUuid(now + index), type, value: values[type] }));
-    await old.write(function* (tx) {
-      for (const row of rows)
-        yield* tx.run(
-          { table: "file_ink_commands", key: row.id },
-          "INSERT INTO file_ink_commands(id, page_id, annotation_id, type, value, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-          [row.id, p.pageId, id, row.type, JSON.stringify(row.value), now],
-        );
-    });
+    const values = { create: ink([A, B]), change: ink([B]) };
+    const { rows, update } = await build11Replica(
+      f,
+      p,
+      queued.map((type) => ({ annotationId: id, type, value: values[type] })),
+    );
     // What the old build sent: a change against its confirmed revision 1, or against revision 1 of the create sent
     // before it in the same request.
     const incarnation = await f.transports.annotations.incarnation();
@@ -578,4 +706,56 @@ for (const queued of [["change"], ["create", "change"]])
     const settled = await settle(p.engine.sync());
     const shown = [{ id, color: "blue", strokes: [0.2] }];
     expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+  });
+
+it("a build 11 queue never sent (a create, its erases, and a delete) drains in order after the update", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const confirmed = randomUUID();
+  await p.put(confirmed, [D]);
+  await p.engine.sync();
+  const drawn = randomUUID();
+  const { update } = await build11Replica(f, p, [
+    { annotationId: drawn, type: "create", value: ink([A, B, C]) },
+    { annotationId: drawn, type: "change", value: ink([B, C]) },
+    { annotationId: confirmed, type: "delete", value: null },
+    { annotationId: drawn, type: "change", value: ink([C]) },
+  ]);
+  await p.relaunch(await update());
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id: drawn, color: "blue", strokes: [0.3] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+  expect(p.control.log.map(({ sent }) => sent)).toEqual([
+    [
+      ["create", null],
+      ["delete", 1],
+    ],
+    [["change", 1]],
+    [["change", 2]],
+  ]);
+});
+
+// The two cases of a build 11 erase queued at revision 1 while the web recoloured the annotation to revision 2. When
+// the old build never pulled revision 2, the update bases the erase on revision 1: it is refused and goes to recovery,
+// and the web's colour stays. When the old build did pull revision 2 while the erase stayed queued, nothing on the
+// replica says the erase was made at revision 1: it is based on revision 2 and applies over the recolour, as those
+// builds sent it. That window of archive issue 382 is left as it is.
+for (const pulled of [false, true])
+  it(`a build 11 erase queued before a web recolour, ${pulled ? "with" : "without"} that recolour pulled before the update`, async () => {
+    const f = await fixture();
+    const p = await pdf(f);
+    const id = randomUUID();
+    await p.put(id, [A, B]);
+    await p.engine.sync();
+    if (pulled) {
+      await p.recolour(id, "red");
+      await p.engine.sync();
+    }
+    const { update } = await build11Replica(f, p, [{ annotationId: id, type: "change", value: ink([B]) }]);
+    if (!pulled) await p.recolour(id, "red");
+    await p.relaunch(await update());
+    const settled = await settle(p.engine.sync());
+    const shown = pulled ? [{ id, color: "blue", strokes: [0.2] }] : [{ id, color: "red", strokes: [0.1, 0.2] }];
+    expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: pulled ? 0 : 1 });
+    expect(p.control.log[0].sent).toEqual([["change", pulled ? 2 : 1]]);
   });
