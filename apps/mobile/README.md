@@ -29,7 +29,7 @@ Component and native integration coverage runs on the simulator. The Linux Vites
 
 Expo prebuild owns the native project. `app.config.ts` controls iPad-only device targeting, the deployment target and access to all orientations and iPad multitasking. The local config plugin enables multiple UIKit scenes using Expo's scene delegate and selects the embedded bundle when it is present in Debug. CocoaPods autolinks Swift modules and configures FTS5 through the Expo SQLite plugin. These inputs regenerate the native workspace, so `ios/` is ignored. For a fresh regeneration run `pnpm exec expo prebuild --clean --platform ios --no-install` followed by `pnpm ios:prebuild`.
 
-`NIBLOFT_IOS_BUNDLE_ID` overrides the simulator default of `dev.nibloft.ipad`. Set `NIBLOFT_APPLE_TEAM_ID` when you have a team for device signing. The simulator build scripts disable signing. Keep personal signing values and material outside the checkout. [Expo SDK 58](https://expo.dev/changelog/sdk-58) · [Expo build properties](https://docs.expo.dev/versions/v58.0.0/sdk/build-properties/)
+`NIBLOFT_IOS_BUNDLE_ID` overrides the simulator default of `dev.nibloft.ipad`. Set `NIBLOFT_APPLE_TEAM_ID` when you have a team for device signing. The simulator build scripts disable signing. Keep personal signing values and material outside the checkout. `NIBLOFT_IOS_DOCUMENT_INPUT_PROTOTYPE=true` makes a Release build for measuring text input on an iPad; see [the document input bridge](src/document/input/README.md#physical-ipad). [Expo SDK 58](https://expo.dev/changelog/sdk-58) · [Expo build properties](https://docs.expo.dev/versions/v58.0.0/sdk/build-properties/)
 
 ## Release evidence
 

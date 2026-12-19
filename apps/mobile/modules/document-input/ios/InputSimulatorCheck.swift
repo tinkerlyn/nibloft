@@ -1,4 +1,4 @@
-#if DEBUG
+#if DEBUG || NIBLOFT_DOCUMENT_INPUT_PROTOTYPE
 import UIKit
 
 private struct CheckCommand: Decodable {

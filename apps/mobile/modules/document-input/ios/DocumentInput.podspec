@@ -11,4 +11,8 @@ Pod::Spec.new do |s|
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
   s.source_files   = '*.swift'
+  # Compiles the scripted input check into Release for measuring on an iPad. Set the same variable for app.config.ts.
+  if ENV['NIBLOFT_IOS_DOCUMENT_INPUT_PROTOTYPE'] == 'true'
+    s.pod_target_xcconfig = { 'SWIFT_ACTIVE_COMPILATION_CONDITIONS' => '$(inherited) NIBLOFT_DOCUMENT_INPUT_PROTOTYPE' }
+  end
 end

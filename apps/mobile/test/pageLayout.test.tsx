@@ -34,6 +34,7 @@ vi.mock("../src/shell/GutterFrame", () => ({
   usePageInsetStyle: () => (frame.inset ? { paddingHorizontal: frame.inset } : undefined),
 }));
 vi.mock("../modules/document-input", () => ({}));
+vi.mock("expo-constants", () => ({ default: { expoConfig: {} } }));
 vi.mock("../modules/shell", () => ({ NativeShellSymbol: "Symbol" }));
 vi.mock("../modules/popover", () => ({ NativeSegmented: "Segmented", NativeMenuButton: "Menu" }));
 vi.mock("../src/account/preferences/AccountProvider", () => ({ useAccountPresentation: () => ({ t: (key: string) => key, scheme: "light", locale: "en" }) }));
