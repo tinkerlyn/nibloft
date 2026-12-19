@@ -1501,6 +1501,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     </Pressable>
   );
 
+  const paneTitleOf = (id: "main" | "side") => t(id === "side" ? "split.sidePane" : "mobileCommands.mainPane");
   const paneButton = (label: string, symbol: string, press: () => void, state?: { selected: boolean; hint: string }) => (
     <NativeTabControl
       style={styles.paneButton}
@@ -2073,10 +2074,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                   ]}
                 >
                   <Text dynamicTypeRamp={typography.stateTitle.textStyle} style={[styles.title, styles.paneTitle, foreground]}>
-                    {t(id === "side" ? "split.sidePane" : "mobileCommands.mainPane")}
+                    {paneTitleOf(id)}
                   </Text>
                   {!showingBoth && paneButton(t("split.focusOther"), "rectangle.split.2x1", shell.panes.focusOther)}
-                  {showingBoth && paneButton(t("split.pin"), pinned === id ? "pin.fill" : "pin", () => handlers.current.pin(id), {
+                  {showingBoth && paneButton(`${t("split.pin")}, ${paneTitleOf(id)}`, pinned === id ? "pin.fill" : "pin", () => handlers.current.pin(id), {
                     selected: pinned === id,
                     hint: t(pinned === id ? "split.unpinHint" : "split.pinHint"),
                   })}
