@@ -8,7 +8,7 @@ import type { FileInkItem, InkEdit } from "../store";
 import { InkAccess, localPdf } from "./access";
 import { activeFileInk } from "./cache";
 import { InkRefresh } from "./refresh";
-import { nextRequest } from "./requests";
+import { canonicalJson, nextRequest } from "./requests";
 import { SurfaceUnavailable } from "./surface";
 import { newUuid } from "./uuid";
 
@@ -155,8 +155,30 @@ function rebaseErase(edit: InkEdit, current: FileInkItem): InkEdit | undefined {
   return { replace, base: current, items: [{ id: replace, color: current.color, anchor }] };
 }
 
+type Drawing = { color: unknown; anchor: unknown };
+
+/** An annotation's colour and anchor, compared whatever order their keys are in. */
+function drawing({ color, anchor }: Drawing) {
+  return canonicalJson({ color, anchor });
+}
+
+function apply(drawings: Map<string, Drawing>, command: Command) {
+  if (command.type === "delete") drawings.delete(command.annotationId);
+  else drawings.set(command.annotationId, command.value!);
+}
+
+/** Whether `command` creates an annotation with a drawing in `removed`. */
+function restores(command: Command, removed: ReadonlySet<string>) {
+  return command.type === "create" && removed.size > 0 && removed.has(drawing(command.value!));
+}
+
 export class FileInkSync {
   private confirmed = new Map<string, StoredAnnotation>();
+  /**
+   * The version this iPad showed of an annotation a queued command changes or deletes, kept when a pull replaces it.
+   * An undo made offline copies that version, so a refused erase can still be told from its undo (`dependents`).
+   */
+  private seen = new Map<string, StoredAnnotation>();
   private commands: Command[] = [];
   private failed = 0;
   private file: FileIdentity | null = null;
@@ -548,6 +570,10 @@ export class FileInkSync {
       await this.load();
       return;
     }
+    const targeted = new Set(this.commands.map((command) => command.annotationId));
+    if (!targeted.size) this.seen.clear();
+    for (const [id, shown] of this.confirmed)
+      if (targeted.has(id) && next.get(id)?.rev !== shown.rev && !this.seen.has(id)) this.seen.set(id, shown);
     this.confirmed = next;
     this.cursor = last.cursor;
     this.readIncarnation = incarnation;
@@ -566,11 +592,11 @@ export class FileInkSync {
     const incarnation = await this.transport.incarnation();
     this.access.check();
     if (incarnation !== this.readIncarnation || incarnation !== this.access.generation) return;
-    // Lowered when a proxy in front of the server refuses a request as a whole (413).
+    // Lowered when the server or a proxy in front of it refuses a request as a whole (400 or 413).
     let cap = MOBILE_ANNOTATION_BATCH_MAX;
     for (let pass = 0; pass < 24 && this.commands.length && this.file && incarnation; pass++) {
       const file = this.file;
-      const queue = this.commands;
+      const queue = this.commands.slice(0, this.untilUndo());
       // At most 16 commands and 4 MiB of JSON (the server's README); the server does not advertise these limits.
       const wire = nextRequest(queue, { pageId: this.pageId, incarnation, file, commands: [] }, { entries: cap, bytes: MOBILE_ANNOTATION_BODY_LIMIT }, (command, index) => {
         const baseRev = this.baseRev(command.annotationId, queue.slice(0, index));
@@ -588,27 +614,29 @@ export class FileInkSync {
       try {
         outcomes = await this.transport.write(this.pageId, incarnation, file, wire, this.access.beforeSend(batch.map((command) => command.id), file));
       } catch (error) {
-        if (!(error instanceof SurfaceUnavailable && error.reason === "too_large")) throw error;
-        // Refused as a whole, so nothing was applied. Split until only the command that causes it fails.
+        if (!(error instanceof SurfaceUnavailable && (error.reason === "too_large" || error.reason === "rejected" || error.reason === "proxy"))) throw error;
+        // Refused as a whole, so nothing was applied. Split, to get under a lower limit or to find the command the
+        // server refuses. Only the server's own refusal of a single command fails it; any other keeps the queue as
+        // it is and ends this pass, shown as not synced and tried again on the next sync.
         if (batch.length > 1) cap = Math.floor(batch.length / 2);
+        else if (error.reason === "proxy") throw error;
         else {
-          await this.fail(batch[0]!, "too_large");
+          await this.fail(batch[0]!, error.reason);
           cap = MOBILE_ANNOTATION_BATCH_MAX;
         }
         continue;
       }
       this.access.check();
-      let stale = false;
+      // The server runs every command of a batch, so record what it applied before failing what relies on a refusal.
+      const refused: [Command, string][] = [];
       for (const command of batch) {
         const outcome = outcomes.find((entry) => entry.id === command.id);
         if (!outcome) continue;
         if (outcome.outcome === "applied") await this.acknowledge(command, outcome.revision, outcome.deleted);
-        else {
-          await this.fail(command, outcome.outcome === "refused" ? outcome.reason : "stale_base");
-          stale = true;
-        }
+        else refused.push([command, outcome.outcome === "refused" ? outcome.reason : "stale_base"]);
       }
-      if (stale) await this.pull();
+      for (const [command, reason] of refused) if (this.commands.includes(command)) await this.fail(command, reason);
+      if (refused.length) await this.pull();
     }
   }
 
@@ -650,18 +678,71 @@ export class FileInkSync {
     this.publish();
   }
 
+  /** Move `command` to recovery, with the later queued commands that rely on it (`dependents`). */
   private async fail(command: Command, reason: string) {
+    const dependents = this.dependents(command);
+    const all = [command, ...dependents];
     await this.access.write(
       function* (tx) {
-        yield* tx.run({ table: "file_ink_commands", key: command.id }, "UPDATE file_ink_commands SET state = 'failed', error = ? WHERE id = ?", [
-          reason,
-          command.id,
-        ]);
+        for (const entry of all)
+          yield* tx.run({ table: "file_ink_commands", key: entry.id }, "UPDATE file_ink_commands SET state = 'failed', error = ? WHERE id = ?", [
+            entry === command ? reason : "dependency_failed",
+            entry.id,
+          ]);
       },
-      [command.id],
+      all.map((entry) => entry.id),
     );
-    this.commands = this.commands.filter((entry) => entry !== command);
-    this.failed += 1;
+    const failed = new Set(all);
+    this.commands = this.commands.filter((entry) => !failed.has(entry));
+    this.failed += all.length;
     this.publish();
+  }
+
+  /**
+   * Queued commands that only make sense after `failed`, which is not sent: any later command for the same annotation
+   * (a change or delete of an annotation whose create failed would be refused with a base revision of 0, and a later
+   * edit was made on top of the refused one), and a create that brings back the exact drawing a refused change or
+   * delete removed (undoing an erase brings it back under a new ID), with what relies on those in turn.
+   */
+  private dependents(failed: Command): Command[] {
+    const values = this.drawings();
+    const annotations = new Set<string>();
+    const removed = new Set<string>();
+    const result: Command[] = [];
+    for (const command of this.commands) {
+      const dependent = command !== failed && (annotations.has(command.annotationId) || restores(command, removed));
+      if (command !== failed && !dependent) {
+        apply(values, command);
+        continue;
+      }
+      if (dependent) result.push(command);
+      annotations.add(command.annotationId);
+      if (command.type === "create") continue;
+      for (const before of [values.get(command.annotationId), this.seen.get(command.annotationId)]) if (before) removed.add(drawing(before));
+    }
+    return result;
+  }
+
+  /**
+   * How many leading queued commands can share a request: up to a create that brings back the exact drawing an earlier
+   * command of the request changes or deletes (an undo of an erase). The server runs every command of a batch, so the
+   * undo would be applied even when the erase it takes back is refused, and the drawing would be there twice.
+   */
+  private untilUndo() {
+    const values = this.drawings();
+    const removed = new Set<string>();
+    const commands = this.commands.slice(0, MOBILE_ANNOTATION_BATCH_MAX);
+    for (const [index, command] of commands.entries()) {
+      if (restores(command, removed)) return index;
+      if (command.type !== "create")
+        for (const before of [values.get(command.annotationId), this.seen.get(command.annotationId)]) if (before) removed.add(drawing(before));
+      apply(values, command);
+    }
+    return commands.length;
+  }
+
+  /** Each confirmed annotation's drawing, for comparing with queued ones. */
+  private drawings() {
+    return new Map<string, Drawing>(this.confirmed);
   }
 }

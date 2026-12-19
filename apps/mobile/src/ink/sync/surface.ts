@@ -22,7 +22,7 @@ import { InkAccess } from "./access";
 import { activeSurfaceInk } from "./cache";
 import { InkRefresh } from "./refresh";
 import { confirmedItem, sameEpoch } from "./snapshot";
-import { advertised, nextRequest } from "./requests";
+import { advertised, canonicalJson, nextRequest } from "./requests";
 import { newUuid } from "./uuid";
 
 /**
@@ -48,8 +48,11 @@ export class ResyncRequired extends Error {
 }
 export class SurfaceUnavailable extends Error {
   constructor(
-    /** `rejected` and `too_large`: the server, or a proxy in front of it, refused a request as a whole (400, 413). */
-    readonly reason: "read_only" | "offline" | "rejected" | "throttled" | "too_large",
+    /**
+     * `rejected` and `too_large`: the server refused a request as a whole (400 `invalid_input`, 413
+     * `payload_too_large`). `proxy`: a 400 or 413 not in the server's words, so no verdict on the ink sent.
+     */
+    readonly reason: "read_only" | "offline" | "rejected" | "throttled" | "too_large" | "proxy",
     readonly retryAfterMs?: number,
   ) {
     super(`Surface unavailable: ${reason}`);
@@ -167,6 +170,11 @@ function localSheet(sheet: NewSheet, rev = 0): SurfaceScope {
 
 export class SurfaceInkSync {
   private confirmed = new Map<string, LocalItem>();
+  /**
+   * The version this iPad showed of an item a queued operation changes or removes, kept when a pull replaces it. An
+   * undo made offline copies that version, so a refused erase can still be told from its undo (`dependents`).
+   */
+  private seen = new Map<string, LocalItem>();
   private ops: PendingOp[] = [];
   private failed = 0;
   private manifest: LocalHead | null = null;
@@ -557,6 +565,7 @@ export class SurfaceInkSync {
           yield* tx.run({ table: "surface_ink_items", key: item.id }, "DELETE FROM surface_ink_items WHERE page_id = ? AND id = ?", [pageId, item.id]);
       });
       guard.checkProjection();
+      this.remember(stale.map((item) => item.id));
       for (const item of stale) this.confirmed.delete(item.id);
       this.publish();
     }
@@ -645,6 +654,7 @@ export class SurfaceInkSync {
       );
     });
     guard.checkProjection();
+    this.remember([...write.map((item) => item.id), ...deletes]);
     for (const item of write) confirmed.set(item.id, item);
     for (const id of deletes) confirmed.delete(id);
     this.cursors.set(scopeId, { cursor, epoch });
@@ -702,9 +712,12 @@ export class SurfaceInkSync {
           this.publish();
           return;
         }
-        if (error instanceof SurfaceUnavailable && (error.reason === "rejected" || error.reason === "too_large")) {
-          // Refused as a whole, so nothing was applied. Split until only the operation that causes it fails.
+        if (error instanceof SurfaceUnavailable && (error.reason === "rejected" || error.reason === "too_large" || error.reason === "proxy")) {
+          // Refused as a whole, so nothing was applied. Split, to get under a lower limit or to find the operation
+          // the server refuses. Only the server's own refusal of a single operation fails it; any other keeps the
+          // queue as it is and ends this pass, shown as not synced and tried again on the next sync.
           if (batch.length > 1) cap = Math.floor(batch.length / 2);
+          else if (error.reason === "proxy") throw error;
           else {
             await this.fail(batch, error.reason);
             cap = 50;
@@ -808,21 +821,68 @@ export class SurfaceInkSync {
     this.publish();
   }
 
+  /** Keep the shown version of each of `ids` that a pull is about to replace, while a queued operation targets it. */
+  private remember(ids: readonly string[]) {
+    if (!this.ops.length) {
+      this.seen.clear();
+      return;
+    }
+    const targeted = new Set(this.ops.flatMap((op) => op.mutations.flatMap((mutation) => (mutation.op === "update" || mutation.op === "delete" ? [mutation.id] : []))));
+    for (const id of ids) {
+      const shown = this.confirmed.get(id);
+      if (shown && targeted.has(id) && !this.seen.has(id)) this.seen.set(id, shown);
+    }
+  }
+
+  /** Move `ops` to recovery, with the later queued operations that rely on them (`dependents`). */
   private async fail(ops: PendingOp[], reason: string) {
+    const dependents = this.dependents(ops);
+    const all = [...ops, ...dependents];
     await this.access.write(
       function* (tx) {
-        for (const op of ops)
+        for (const op of all)
           yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET state = 'failed', error = ? WHERE op_id = ?", [
-            reason,
+            dependents.includes(op) ? "dependency_failed" : reason,
             op.opId,
           ]);
       },
-      ops.map((op) => op.opId),
+      all.map((op) => op.opId),
     );
-    const failed = new Set(ops);
+    const failed = new Set(all);
     this.ops = this.ops.filter((op) => !failed.has(op));
-    this.failed += ops.length;
+    this.failed += all.length;
     this.publish();
+  }
+
+  /**
+   * Queued operations that only make sense after one of `failed`, which is not sent: they target an item or sheet
+   * that it, or another such operation, created, changed or removed, or they bring back the exact content one of
+   * them removed or changed (undoing an erase brings a stroke back under a new ID). Sent alone they would duplicate
+   * a stroke or leave the page in a state nobody drew.
+   */
+  private dependents(failed: readonly PendingOp[]): PendingOp[] {
+    const skipped = new Set(failed);
+    const targets = new Set<string>();
+    const removed = new Set<string>();
+    const items = new Map(this.confirmed);
+    const result: PendingOp[] = [];
+    for (const op of this.ops) {
+      const dependent = !skipped.has(op) && op.mutations.some((mutation) => relies(mutation, targets, removed));
+      if (!skipped.has(op) && !dependent) {
+        applyMutations(items, op.mutations);
+        continue;
+      }
+      if (dependent) {
+        skipped.add(op);
+        result.push(op);
+      }
+      for (const mutation of op.mutations) {
+        for (const id of mutationTargets(mutation)) targets.add(id);
+        if (mutation.op !== "update" && mutation.op !== "delete") continue;
+        for (const before of [items.get(mutation.id), this.seen.get(mutation.id)]) if (before) removed.add(canonicalJson(before.payload));
+      }
+    }
+    return result;
   }
 
   /**
@@ -879,6 +939,25 @@ export class SurfaceInkSync {
     this.failed += drop.length;
     this.publish();
   }
+}
+
+/** Items and sheets a mutation creates, changes or removes. */
+function mutationTargets(mutation: SurfaceMutation): string[] {
+  switch (mutation.op) {
+    case "create":
+      return [mutation.item.id];
+    case "addScope":
+      return [mutation.scope.id];
+    case "duplicateScope":
+      return [mutation.id, mutation.sourceId];
+    default:
+      return [mutation.id];
+  }
+}
+
+function relies(mutation: SurfaceMutation, targets: ReadonlySet<string>, removed: ReadonlySet<string>) {
+  if (mutationTargets(mutation).some((id) => targets.has(id))) return true;
+  return mutation.op === "create" && (targets.has(mutation.item.scopeId) || (removed.size > 0 && removed.has(canonicalJson(mutation.item.payload))));
 }
 
 function rowItem(row: ItemRow): LocalItem {

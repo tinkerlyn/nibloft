@@ -13,7 +13,7 @@ import { ConnectionClient } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
 import { FileInkSync } from "../../src/ink/sync/annotations";
 import { pendingFileInk, pendingSurfaceInk } from "../../src/ink/sync/migration";
-import { SurfaceInkSync } from "../../src/ink/sync/surface";
+import { SurfaceInkSync, SurfaceUnavailable } from "../../src/ink/sync/surface";
 import { inkTransports } from "../../src/ink/sync/transport";
 import { bytesToBase64, encodeStroke, SURFACE_LIMITS, validateStrokeBytes } from "../../src/reuse/surface";
 import { replaceCatalog } from "../../src/sync/catalog";
@@ -252,7 +252,7 @@ it("drains a backlog whose request would exceed the server's byte limit", async 
 });
 
 for (const kind of ["bytes", "mutations"])
-  it(`fails only one operation that alone is over the ${kind} limit; the operations around it arrive in order`, async () => {
+  it(`fails one operation that alone is over the ${kind} limit, and what relies on it; the others arrive in order`, async () => {
     const f = await fixture();
     const { sync, board, web } = await whiteboard(f);
     f.setOffline(true);
@@ -261,21 +261,99 @@ for (const kind of ["bytes", "mutations"])
     // Over 5 MiB of stroke data in one gesture, or over 5,000 mutations in one gesture.
     const oversized =
       kind === "bytes" ? Array.from({ length: 23 }, bigStroke) : Array.from({ length: SURFACE_LIMITS.mutationsPerRequest + 1 }, (_, i) => stroke(i));
-    await sync.commit(board.id, [{ items: oversized }]);
+    const big = await sync.commit(board.id, [{ items: oversized }]);
     // Depends on the first operation: it erases part of that stroke, so it only applies after it.
     const piece = stroke(5);
     await sync.commit(board.id, [{ replace: first.id, items: [piece] }]);
+    // Depends on the oversized operation: it erases part of one of its strokes.
+    const fragment = stroke(7);
+    const erase = await sync.commit(board.id, [{ replace: oversized[0].id, items: [fragment] }]);
     const after = stroke(9);
     await sync.commit(board.id, [{ items: [after] }]);
-    expect(sync.getSnapshot().pending).toBe(4);
+    expect(sync.getSnapshot().pending).toBe(5);
 
     f.setOffline(false);
+    const requests = recordOps(f);
     await sync.sync();
-    expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 1 });
+    expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 2 });
     expect((await web()).map(({ id }) => id)).toEqual([piece.id, after.id]);
-    const failed = await f.replica.read("SELECT state, error, mutations FROM surface_ink_ops WHERE state = 'failed'");
-    expect(failed).toHaveLength(1);
-    expect(JSON.parse(failed[0].mutations)).toHaveLength(oversized.length);
+    const failed = await f.replica.read("SELECT op_id, error FROM surface_ink_ops WHERE state = 'failed' ORDER BY sequence");
+    expect(failed).toEqual([
+      { op_id: big, error: "too_large" },
+      { op_id: erase, error: "dependency_failed" },
+    ]);
+    // The server refuses it whatever else is sent, so it is never sent.
+    expect(requests.flatMap(({ operations }) => operations).map((op) => op.opId)).not.toContain(big);
+  });
+
+it("fails only the operation the server refuses as a whole request (400 invalid_input), and what relies on it", async () => {
+  const f = await fixture();
+  const { pageId, sync, board, web } = await whiteboard(f);
+  f.setOffline(true);
+  const drawn = Array.from({ length: 4 }, (_, i) => stroke(i));
+  for (const item of drawn.slice(0, 2)) await sync.commit(board.id, [{ items: [item] }]);
+  // A journalled operation the server cannot accept: its ID is not a canonical UUID. The server refuses any request
+  // that carries it with 400 invalid_input, before applying anything.
+  const bad = stroke(50);
+  const badId = await sync.commit(board.id, [{ items: [bad] }]);
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "surface_ink_ops" }, "UPDATE surface_ink_ops SET op_id = 'not-a-uuid' WHERE op_id = ?", [badId]);
+  });
+  const reopened = new SurfaceInkSync(await f.relaunch(), pageId, f.transports.surfaces);
+  await reopened.load();
+  // Erases part of the refused operation's stroke: it relies on it.
+  await reopened.commit(board.id, [{ replace: bad.id, items: [stroke(51)] }]);
+  for (const item of drawn.slice(2)) await reopened.commit(board.id, [{ items: [item] }]);
+  f.setOffline(false);
+  const requests = recordOps(f);
+  await reopened.sync();
+  expect(reopened.getSnapshot()).toMatchObject({ pending: 0, failed: 2 });
+  expect((await web()).map(({ id }) => id)).toEqual(drawn.map(({ id }) => id));
+  expect(requests.some(({ error }) => error instanceof SurfaceUnavailable && error.reason === "rejected")).toBe(true);
+  const failed = await f.replica.read("SELECT op_id, error FROM surface_ink_ops WHERE state = 'failed' ORDER BY sequence");
+  expect(failed.map(({ error }) => error)).toEqual(["rejected", "dependency_failed"]);
+  expect(failed[0].op_id).toBe("not-a-uuid");
+});
+
+for (const web of ["moves", "erases"])
+  it(`does not send the undo of an erase the server refused because the web ${web} the stroke`, async () => {
+    const f = await fixture();
+    const { pageId, sync, board, web: read } = await whiteboard(f);
+    const original = stroke();
+    await sync.commit(board.id, [{ items: [original] }]);
+    const other = stroke(20);
+    await sync.commit(board.id, [{ items: [other] }]);
+    await sync.sync();
+    f.setOffline(true);
+    // Offline: erase the stroke, then undo. The native undo of a whole-stroke erase draws it again under a new ID.
+    await sync.commit(board.id, [{ replace: original.id, items: [] }]);
+    const undo = { ...original, id: randomUUID() };
+    await sync.commit(board.id, [{ items: [undo] }]);
+    // And an unrelated change made after it, which still goes.
+    const later = stroke(30);
+    await sync.commit(board.id, [{ items: [later] }]);
+    // Meanwhile the web moves or erases the stroke, so the server refuses the iPad's erase. The iPad reads the web's
+    // change before sending; the undo still copies the stroke as the iPad showed it.
+    const manifest = f.ok(await f.browser.get(`/api/pages/${pageId}/surface`));
+    const change =
+      web === "moves"
+        ? { op: "update", id: original.id, baseRev: 1, payload: { transform: [1, 0, 0, 1, 300, 300] } }
+        : { op: "delete", id: original.id, baseRev: 1 };
+    f.ok(
+      await f.browser.post(`/api/pages/${pageId}/surface/ops`, {
+        operations: [{ opId: randomUUID(), ...manifest.epoch, baseSeq: manifest.seq, mutations: [change] }],
+      }),
+    );
+    f.setOffline(false);
+    await sync.sync();
+    expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 2 });
+    const remote = await read();
+    if (web === "moves") {
+      expect(remote.map(({ id }) => id).sort()).toEqual([original.id, other.id, later.id].sort());
+      expect(remote.find(({ id }) => id === original.id).payload.transform).toEqual([1, 0, 0, 1, 300, 300]);
+    } else expect(remote.map(({ id }) => id).sort()).toEqual([other.id, later.id].sort());
+    const failed = await f.replica.read("SELECT error FROM surface_ink_ops WHERE state = 'failed' ORDER BY sequence");
+    expect(failed.map(({ error }) => error)).toEqual([web === "moves" ? "rev_mismatch" : "item_deleted", "dependency_failed"]);
   });
 
 it("re-sends a split batch whose reply was lost without applying anything twice", async () => {
@@ -496,6 +574,133 @@ it("re-sends a split PDF batch whose reply was lost without applying anything tw
   expect(ids.sort()).toEqual(drawn.map(({ id }) => id).sort());
 });
 
+it("fails an oversized PDF annotation with its later erase; independent commands are not held back", async () => {
+  const f = await fixture();
+  const { sync, web } = await pdfPage(f);
+  f.setOffline(true);
+  // Over 4 MiB on its own, then partly erased: the change has nothing to apply to once the create fails.
+  const large = fileInk(20, 5000);
+  const erased = { ...large, anchor: { ...large.anchor, strokes: large.anchor.strokes.slice(0, 1) } };
+  const independent = fileInk();
+  await sync.commit([{ items: [large] }]);
+  await sync.commit([{ replace: large.id, base: large, items: [erased] }]);
+  await sync.commit([{ items: [independent] }]);
+  f.setOffline(false);
+  const requests = recordWrites(f);
+  await sync.sync();
+  expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 2 });
+  expect(await web()).toEqual([independent.id]);
+  const journal = await f.replica.read("SELECT type, state, error FROM file_ink_commands ORDER BY sequence");
+  expect(journal).toEqual([
+    { type: "create", state: "failed", error: "too_large" },
+    { type: "change", state: "failed", error: "dependency_failed" },
+  ]);
+  expect(requests.flatMap(({ commands }) => commands).map(({ annotationId }) => annotationId)).toEqual([independent.id]);
+});
+
+it("fails only the PDF command the server refuses as a whole request (400 invalid_input), and what relies on it", async () => {
+  const f = await fixture();
+  const { pageId, sync, web } = await pdfPage(f);
+  f.setOffline(true);
+  const before = fileInk();
+  await sync.commit([{ items: [before] }]);
+  const bad = fileInk();
+  await sync.commit([{ items: [bad] }]);
+  // A journalled command the server cannot accept: its annotation ID is not a UUID, so any request that carries it
+  // gets 400 invalid_input before anything is applied.
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "file_ink_commands" }, "UPDATE file_ink_commands SET annotation_id = 'not-a-uuid' WHERE annotation_id = ?", [bad.id]);
+  });
+  const reopened = new FileInkSync(await f.relaunch(), pageId, f.transports.annotations);
+  await reopened.load();
+  const after = fileInk();
+  await reopened.commit([{ items: [after] }]);
+  f.setOffline(false);
+  await reopened.sync();
+  expect(reopened.getSnapshot()).toMatchObject({ pending: 0, failed: 1 });
+  expect((await web()).sort()).toEqual([before.id, after.id].sort());
+  const failed = await f.replica.read("SELECT annotation_id, error FROM file_ink_commands WHERE state = 'failed'");
+  expect(failed).toEqual([{ annotation_id: "not-a-uuid", error: "rejected" }]);
+});
+
+it("does not send the undo of a PDF erase the server refused: the drawing is not duplicated", async () => {
+  const f = await fixture();
+  const { fileId, sync } = await pdfPage(f);
+  const drawn = fileInk();
+  await sync.commit([{ items: [drawn] }]);
+  await sync.sync();
+  f.setOffline(true);
+  // Offline: erase the whole annotation, then undo. The undo draws it again under a new ID.
+  const base = sync.getSnapshot().items.find(({ id }) => id === drawn.id);
+  await sync.commit([{ replace: drawn.id, base, items: [] }]);
+  const undo = { ...base, id: randomUUID() };
+  await sync.commit([{ items: [undo], restore: drawn.id }]);
+  const later = fileInk();
+  await sync.commit([{ items: [later] }]);
+  f.setOffline(false);
+  // Meanwhile the web recolours it, after the iPad's last read, so the server refuses the erase as stale. (A web edit
+  // before that read is taken into the erase's base revision today; the next change to PDF sync handles that case.)
+  const requests = [];
+  const real = f.transports.annotations.write;
+  vi.spyOn(f.transports.annotations, "write").mockImplementation(async (...args) => {
+    if (!requests.length) f.ok(await f.browser.patch(`/api/attachments/${fileId}/annotations/${drawn.id}`, { baseRev: 1, color: "green" }));
+    requests.push({ commands: args[3] });
+    return real(...args);
+  });
+  await sync.sync();
+  expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 2 });
+  const remote = f.ok(await f.browser.get(`/api/attachments/${fileId}/annotations`)).annotations;
+  expect(remote.map(({ id, color }) => [id, color]).sort()).toEqual(
+    [
+      [drawn.id, "green"],
+      [later.id, "blue"],
+    ].sort(),
+  );
+  // The undo never went to the server, not even in the erase's own request.
+  expect(requests.flatMap(({ commands }) => commands).map(({ annotationId }) => annotationId)).not.toContain(undo.id);
+  const failed = await f.replica.read("SELECT type, error FROM file_ink_commands WHERE state = 'failed' ORDER BY sequence");
+  expect(failed).toEqual([
+    { type: "delete", error: "stale_base" },
+    { type: "create", error: "dependency_failed" },
+  ]);
+});
+
+it("sends a PDF backlog the server accepts in one request in one request, so a web edit is not overwritten", async () => {
+  const f = await fixture();
+  const { sync, fileId } = await pdfPage(f);
+  const first = fileInk();
+  await sync.commit([{ items: [first] }]);
+  await sync.sync();
+  f.setOffline(true);
+  // Native data over the anchor's field limit: the server refuses this command on its own. Together with the next
+  // two, the body is within the server's 4 MiB, inside its last 64 KiB.
+  const padded = (length) => {
+    const item = fileInk();
+    return { ...item, anchor: { ...item.anchor, native: { format: "pencilkit", data: "A".repeat(length) } } };
+  };
+  await sync.commit([{ items: [padded(3_900_000)] }]);
+  await sync.commit([{ items: [padded(260_000)] }]);
+  await sync.commit([{ replace: first.id, base: first, items: [{ ...first, color: "red" }] }]);
+  f.setOffline(false);
+  // The web edits the annotation after the iPad's last read. Had the backlog been split, the refusal in the first
+  // request would make the iPad read again and send its edit on top of the web's.
+  const requests = [];
+  const real = f.transports.annotations.write;
+  vi.spyOn(f.transports.annotations, "write").mockImplementation(async (pageId, incarnation, file, commands, beforeSend) => {
+    if (!requests.length) f.ok(await f.browser.patch(`/api/attachments/${fileId}/annotations/${first.id}`, { baseRev: 1, color: "green" }));
+    requests.push({ bytes: Buffer.byteLength(JSON.stringify({ pageId, incarnation, file, commands })) });
+    return real(pageId, incarnation, file, commands, beforeSend);
+  });
+  await sync.sync();
+  expect(requests).toHaveLength(1);
+  expect(requests[0].bytes).toBeGreaterThan(4 * 1024 * 1024 - 64 * 1024);
+  const { color, rev } = f.ok(await f.browser.get(`/api/attachments/${fileId}/annotations`)).annotations.find(({ id }) => id === first.id);
+  expect({ color, rev }).toEqual({ color: "green", rev: 2 });
+});
+
+const htmlError = (status) => ({ status, headers: { "content-type": "text/html" }, body: "<html><body><h1>" + status + " Proxy error</h1></body></html>" });
+const inkWrite = (request) => request.method === "POST" && /\/(ops|annotations\/batch)$/.test(request.url);
+
 it("splits requests a proxy in front of the server refuses with 413 and a body that is not the server's JSON", async () => {
   const f = await fixture();
   const surface = await whiteboard(f);
@@ -522,4 +727,63 @@ it("splits requests a proxy in front of the server refuses with 413 and a body t
   expect((await surface.web()).map(({ id }) => id).sort()).toEqual(drawn.map(({ id }) => id).sort());
   expect((await pdf.web()).sort()).toEqual(inked.map(({ id }) => id).sort());
   expect(sizes.filter((count) => count > 2).length).toBeGreaterThan(0);
+});
+
+for (const status of [413, 400])
+  it(`keeps Whiteboard and PDF ink queued through a proxy's ${status} page, shows it as not synced, and sends it once the proxy lets it through`, async () => {
+    const f = await fixture();
+    const board = await whiteboard(f);
+    const pdf = await pdfPage(f);
+    f.setOffline(true);
+    const drawn = Array.from({ length: 10 }, (_, i) => stroke(i));
+    for (const item of drawn) await board.sync.commit(board.board.id, [{ items: [item] }]);
+    const inked = Array.from({ length: 6 }, () => fileInk());
+    for (const item of inked) await pdf.sync.commit([{ items: [item] }]);
+    // A maintenance page or a proxy fault: every ink write gets the proxy's own page, not the server's JSON.
+    f.setProxy((request) => (inkWrite(request) ? htmlError(status) : undefined));
+    f.setOffline(false);
+    const settled = await Promise.allSettled([board.sync.sync(), pdf.sync.sync()]);
+    // The sync fails with an error that is not "offline" or "throttled": the page shows "Not synced: kept on this
+    // iPad" and the next sync tries again. Nothing is moved to recovery.
+    for (const result of settled) {
+      expect(result.status).toBe("rejected");
+      expect(result.reason).toBeInstanceOf(SurfaceUnavailable);
+      // Not "offline" or "throttled", which isTransient (ink/sync/runtime.ts) keeps off screen.
+      expect(result.reason.reason).toBe("proxy");
+    }
+    expect(board.sync.getSnapshot()).toMatchObject({ pending: 10, failed: 0 });
+    expect(pdf.sync.getSnapshot()).toMatchObject({ pending: 6, failed: 0 });
+    f.setProxy(null);
+    await board.sync.sync();
+    await pdf.sync.sync();
+    expect(board.sync.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+    expect(pdf.sync.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+    expect((await board.web()).map(({ id }) => id).sort()).toEqual(drawn.map(({ id }) => id).sort());
+    expect((await pdf.web()).sort()).toEqual(inked.map(({ id }) => id).sort());
+  });
+
+it("waits behind a proxy limit lower than the server's: what fits goes, the rest stays queued until the limit is raised", async () => {
+  const f = await fixture();
+  const { sync, board, web } = await whiteboard(f);
+  f.setOffline(true);
+  const small = stroke();
+  await sync.commit(board.id, [{ items: [small] }]);
+  const big = [bigStroke(), bigStroke(), bigStroke(), bigStroke(), bigStroke()];
+  await sync.commit(board.id, [{ items: big }]);
+  const after = stroke(9);
+  await sync.commit(board.id, [{ items: [after] }]);
+  // Like nginx's default: bodies over 1 MiB get the proxy's 413 page.
+  let limit = 1024 * 1024;
+  f.setProxy((request) => (inkWrite(request) && Buffer.byteLength(request.body) > limit ? htmlError(413) : undefined));
+  f.setOffline(false);
+  await expect(sync.sync()).rejects.toMatchObject({ reason: "proxy" });
+  expect(sync.getSnapshot()).toMatchObject({ pending: 2, failed: 0 });
+  expect((await web()).map(({ id }) => id)).toEqual([small.id]);
+  // Tried again on the next sync, still waiting.
+  await expect(sync.sync()).rejects.toMatchObject({ reason: "proxy" });
+  expect(sync.getSnapshot()).toMatchObject({ pending: 2, failed: 0 });
+  limit = 64 * 1024 * 1024;
+  await sync.sync();
+  expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+  expect((await web()).map(({ id }) => id).sort()).toEqual([small, ...big, after].map(({ id }) => id).sort());
 });

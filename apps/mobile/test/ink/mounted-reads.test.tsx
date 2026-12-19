@@ -515,7 +515,8 @@ it("keeps both panes' gestures in journal order and retains the original for a f
   const f = await loadUnpinnedPdf(2);
   const [first, second] = [...native.canvases.values()];
   const base = f.engine.view()[0]!;
-  const added = { ...base, id: randomUUID() };
+  // A new drawing, not a copy of the erased one: an exact copy reads as the erase's undo and is sent after it.
+  const added = { ...base, id: randomUUID(), color: base.color === "red" ? ("blue" as const) : ("red" as const) };
   const stroke: InkCommit = { id: randomUUID(), kind: "stroke", endedAtMs: 1, scripted: false, edits: [{ items: [added] }] };
   const erase: InkCommit = { ...stroke, id: randomUUID(), kind: "erase", edits: [{ replace: base.id, base, items: [] }] };
   await f.render("second only");
