@@ -4,7 +4,7 @@ import { connectionKeychain } from "../../modules/connection-keychain";
 import { connection } from "../connection/runtime";
 import { accountKey, type AccountIdentity } from "../connection/types";
 import { expoReplicaFiles, replicaStorage } from "../storage/expo";
-import { getRecoverySnapshot, openAccountDatabaseModel, subscribeRecovery } from "../sync/native";
+import { getRecoverySnapshot, openAccountDatabaseModel, openDocumentDrafts, subscribeRecovery } from "../sync/native";
 import { pdfDownloader, supportsPdf } from "./pdf";
 import { DownloadQueue } from "./queue";
 import { surfaceDownloaders } from "./surfaces";
@@ -60,6 +60,8 @@ export function observeAccountDownloads(identity: AccountIdentity, update: (queu
       void openAccountDatabaseModel(identity)
         .then(async (model) => {
           const replica = await replicaStorage.open({ canonicalOrigin: identity.issuer, instanceId: identity.instanceId, accountId: identity.userId });
+          // The Document sender and the editing session share this record of the account's Document requests.
+          const { requests } = await openDocumentDrafts(identity);
           if (stopped || !allowed()) return;
           const adapters = [model.downloadAdapter(), ...surfaceDownloaders(replica, connection, identity)];
           const pdf = pdfDownloader(replica, connection, identity);
@@ -68,7 +70,7 @@ export function observeAccountDownloads(identity: AccountIdentity, update: (queu
             Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, new Uint8Array(bytes))), (byte) => byte.toString(16).padStart(2, "0")).join(
               "",
             );
-          const wire = downloadWire(connection, identity, [...adapters, ...fileBodies()], undefined, digestBytes);
+          const wire = downloadWire(connection, identity, [...adapters, ...fileBodies()], undefined, digestBytes, requests);
           const queue = new DownloadQueue(replica, {
             wire,
             now: Date.now,

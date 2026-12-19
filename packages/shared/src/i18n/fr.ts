@@ -3824,6 +3824,7 @@ export const fr: Messages = {
   "documentReader.draft.gone": "Cette page a été supprimée ou n’est plus disponible.",
   "documentReader.draft.generation": "Le serveur a été restauré. Copiez votre texte non envoyé avant de continuer sur le Web.",
   "documentReader.draft.dependencies": "Ces modifications dépendent d’un contenu absent du serveur.",
+  "documentReader.draft.clock": "La date et l’heure de cet iPad ne correspondent pas à celles du serveur. Ces modifications seront envoyées dès qu’elles correspondront.",
   "documentReader.draft.rejected": "Le serveur n’a pas pu accepter ces modifications.",
   "documentReader.draft.rich": "La mise en forme de cette page nécessite une modification sur le Web.",
   "documentReader.draft.upgrade": "Mettez le serveur à jour pour synchroniser ce brouillon.",

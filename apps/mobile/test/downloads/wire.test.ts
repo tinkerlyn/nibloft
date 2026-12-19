@@ -1,6 +1,7 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { downloadWire } from "../../src/downloads/wire";
 import { DownloadFailure } from "../../src/downloads/wire";
+import type { RequestOptions } from "../../src/connection/client";
 
 const size = 3 * 1024 * 1024 + 7;
 const file = Buffer.alloc(size, 5);
@@ -98,4 +99,57 @@ it.each([
 ])("rejects a change set that leaves the requested ID set", async (result) => {
   const wire = jsonWire({ ...result, incarnation: request.generation });
   await expect(wire.changes(request.generation, [{ id: request.pageId, sequence: "1" }], request.signal)).rejects.toBeInstanceOf(DownloadFailure);
+});
+
+it("records each Document snapshot and change request in the account's budget as it leaves, retries included", async () => {
+  const doc = new Doc();
+  doc.getXmlFragment("default");
+  const bytes = encodeStateAsUpdate(doc);
+  const snapshot = {
+    id: request.pageId,
+    incarnation: request.generation,
+    sequence: "1",
+    revision: hash(bytes),
+    update: Buffer.from(bytes).toString("base64url"),
+    stateVector: Buffer.from(encodeStateVector(doc)).toString("base64url"),
+  };
+  doc.destroy();
+  const changes = { incarnation: request.generation, changed: [], unavailable: [request.pageId] };
+  const manifest = { incarnation: request.generation, pages: [{ pageId: request.pageId, assets: [], nextAfter: null }] };
+  const steps: string[] = [];
+  let exchanges = 1;
+  const account = {
+    async request(url: string, options: RequestOptions) {
+      // As the connection client does: the async check, then the last check right before each exchange.
+      await options.beforeSend?.();
+      for (let i = 0; i < exchanges; i++) {
+        options.beforeSend?.checkAtDispatch?.();
+        steps.push(url.split("?")[0]!.split("/").slice(-2).join("/"));
+      }
+      return { status: 200, data: url.includes("/documents/snapshot") ? snapshot : url.includes("/documents/changes") ? changes : manifest };
+    },
+  };
+  const requests = { take: vi.fn(() => steps.push("take")) };
+  const wire = downloadWire({ pinAccount: async () => account } as never, identity, [], undefined, async (value) => hash(value), requests);
+  const beforeSend = Object.assign(async () => {}, { checkAtDispatch: () => steps.push("check") });
+  const documents = [{ id: request.pageId, sequence: "1" }];
+  await wire.bodies.get("document")!.fetch({ ...request, beforeSend });
+  await wire.manifest({ ...request, beforeSend });
+  await wire.changes(request.generation, documents, request.signal, beforeSend);
+  // Recorded after the caller's last check; the asset manifest is not a Document route.
+  expect(steps).toEqual(["check", "take", "documents/snapshot", "check", "assets/manifest", "check", "take", "documents/changes"]);
+  // A retry is another request to the route.
+  exchanges = 2;
+  await wire.changes(request.generation, documents, request.signal);
+  expect(requests.take).toHaveBeenCalledTimes(4);
+  // A request whose last check fails never leaves and is not recorded.
+  exchanges = 1;
+  const stale = Object.assign(async () => {}, {
+    checkAtDispatch: () => {
+      throw new Error("selection changed");
+    },
+  });
+  await expect(wire.changes(request.generation, documents, request.signal, stale)).rejects.toThrow("selection changed");
+  await expect(wire.bodies.get("document")!.fetch({ ...request, beforeSend: stale })).rejects.toThrow("selection changed");
+  expect(requests.take).toHaveBeenCalledTimes(4);
 });

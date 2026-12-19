@@ -3822,6 +3822,7 @@ export const es: Catalogue = {
   "documentReader.draft.gone": "Esta página se ha eliminado o ya no está disponible.",
   "documentReader.draft.generation": "Se ha restaurado el servidor. Copia el texto sin enviar antes de continuar en la web.",
   "documentReader.draft.dependencies": "Estos cambios dependen de contenido que falta en el servidor.",
+  "documentReader.draft.clock": "La fecha y la hora de este iPad no coinciden con las del servidor. Estos cambios se enviarán cuando coincidan.",
   "documentReader.draft.rejected": "El servidor no pudo aceptar estos cambios.",
   "documentReader.draft.rich": "El formato de esta página requiere editarla en la web.",
   "documentReader.draft.upgrade": "Actualiza el servidor para sincronizar este borrador.",

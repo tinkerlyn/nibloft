@@ -1,6 +1,6 @@
 import { DocumentDrafts } from "../document/drafts";
+import { documentUpdateWire } from "../document/edit/send";
 import { newUuid } from "../ink/sync/uuid";
-import { mobileDocumentUpdatesResultSchema } from "../reuse/contracts";
 import { pendingFileInk, pendingSurfaceInk } from "../ink/sync/migration";
 import { pendingFileWork } from "../file/queue";
 import { pendingCaptureWork } from "../capture/queue";
@@ -10,7 +10,7 @@ import { AccountRecovery, type RecoveryIntent } from "../account/recovery/flow";
 import { fileJournal } from "../account/recovery/native";
 import { DatabaseModel } from "../database/model";
 import { databaseTransport } from "../database/model/wire";
-import { mobileApiPrefix, type AccountRecoveryReason } from "../connection/client";
+import type { AccountRecoveryReason } from "../connection/client";
 import { connection, onConnectionPathChanged, partitionId } from "../connection/runtime";
 import { nativeCellDrafts } from "../database/nativeDrafts";
 import { accountKey, isReauthentication, profileKey, type AccountIdentity, type ConnectionState, type DeletedAccountRecoveryReason } from "../connection/types";
@@ -134,6 +134,12 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
     slot.documents = new DocumentDrafts(replica, () => canRead() && !replica.restoredFromBackup, newUuid, () =>
       connection.getSnapshot().profiles.some(({ profile }) => profileKey(profile) === profileKey(identity) &&
         profile.descriptor.operations.documents?.updates === true));
+    slot.documents.sender.attach({
+      wire: documentUpdateWire(connection, identity),
+      online: documentsOnline(identity, slot),
+      backgroundOnline: documentsOnline(identity, slot, true),
+      refresh: async () => slot.engine?.syncTaskChanges(),
+    });
     slot.database = new DatabaseModel(replica, {
       accountId: identity.userId,
       sync: engine,
@@ -164,21 +170,17 @@ export async function openDocumentDrafts(identity: AccountIdentity) {
   return slotFor(identity).documents!;
 }
 
-export function flushDocumentDrafts(identity: AccountIdentity) {
-  const slot = slotFor(identity);
-  const online = () => foreground && available && !slot.ending && connection.getSnapshot().accounts.some(
+function documentsOnline(identity: AccountIdentity, slot: Slot, background = false) {
+  return () => (background || foreground) && available && !slot.ending && connection.getSnapshot().accounts.some(
     (entry) => accountKey(entry.identity) === accountKey(identity) && entry.state === "online" && !entry.recoveryPending && !entry.deletionIntent,
   );
-  if (!online()) return;
-  return slot.documents?.flush(async (id, incarnation, updates, beforeSend) => {
-    const account = await connection.pinAccount(identity);
-    const response = await account.request(`${mobileApiPrefix}/documents/updates`, {
-      method: "POST", body: { id, incarnation, updates }, beforeSend,
-    });
-    const data = mobileDocumentUpdatesResultSchema.parse(response.notModified ? null : response.data);
-    if (data.incarnation !== incarnation || data.outcomes.length !== updates.length ||
-      data.outcomes.some(({ id }, index) => id !== updates[index]?.id)) throw new Error("Invalid Document receipt.");
-  }, online, async () => slot.engine?.syncTaskChanges());
+}
+
+/** Sends every page's local Document rows now, through the account's one sender. */
+export function flushDocumentDrafts(identity: AccountIdentity) {
+  const slot = slotFor(identity);
+  if (!documentsOnline(identity, slot)()) return;
+  return slot.documents?.sender.flush();
 }
 
 async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryReason) {
@@ -382,13 +384,22 @@ export function startAccountSync() {
     if (!foreground) for (const slot of slots.values()) slot.engine?.libraryLinks?.stop();
     if (foreground) {
       void replicaStorage.initialize().catch(() => undefined);
+      // Document sends that were backing off, or waiting for the clocks to agree, are tried again at once.
+      for (const slot of slots.values()) slot.documents?.sender.resume();
       check(false);
-    } else for (const slot of slots.values()) slot.engine?.suspendCoverPreparation();
+    } else
+      for (const slot of slots.values()) {
+        slot.engine?.suspendCoverPreparation();
+        // Commit queued editor updates and send them while the app still runs.
+        void slot.documents?.background().catch(() => undefined);
+      }
   });
   const network = onConnectionPathChanged((connected) => {
     available = connected;
-    if (connected) check(false);
-    else for (const slot of slots.values()) {
+    if (connected) {
+      for (const slot of slots.values()) slot.documents?.sender.resume();
+      check(false);
+    } else for (const slot of slots.values()) {
       slot.engine?.suspendCoverPreparation();
       slot.engine?.libraryLinks?.stop();
     }

@@ -1,0 +1,1068 @@
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement, XmlText } from "yjs";
+import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
+import { apiError, ConnectionError } from "../../../src/connection/errors";
+import { DocumentDrafts } from "../../../src/document/drafts";
+import {
+  acknowledgeDocumentEdits,
+  appendDocumentEdit,
+  deleteOrphanedEdits,
+  discardDocumentEdits,
+  markDispatched,
+  mergeUndispatched,
+  prependDocumentEdit,
+  readPendingRows,
+  renumberDocumentEdit,
+} from "../../../src/document/edit/journal";
+import { DocumentJournal } from "../../../src/document/edit/journal";
+import { DocumentSender, UPDATE_REFUSALS, type DraftPolicy, type DraftState, type SendContext } from "../../../src/document/edit/send";
+import { appendDocumentUpdate, replaceLocalDocumentUpdates, type Replica, type Task } from "../../../src/storage";
+import { ReplicaManager } from "../../../src/storage/manager";
+import { uuid7 } from "../../../src/sync/outbox";
+import { catalog, generation, identity, page, space } from "../../downloads/fixtures";
+import { nodeFiles, nodeSql } from "../../storage/node-driver";
+import { FakeServer } from "./fake-server";
+
+vi.mock("expo-crypto", () => ({
+  getRandomValues: (bytes: Uint8Array) => {
+    bytes.set(randomBytes(bytes.length));
+    return bytes;
+  },
+}));
+
+const cleanup: (() => Promise<unknown>)[] = [];
+/** Editor pages only: no page here was created on the iPad. */
+const noDrafts: DraftPolicy = {
+  *read(tx, pageId): Task<DraftState | undefined> {
+    // No row matches: the page has no draft.
+    yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND 0", [pageId]);
+    return undefined;
+  },
+  *block() {},
+};
+afterEach(async () => {
+  for (const stop of cleanup.splice(0).reverse()) await stop();
+});
+
+const clock = 1_800_000_000_000;
+const newId = () => uuid7(randomBytes(16), clock);
+
+async function setup(pages = ["p", "q"]) {
+  const root = makeTestTempDir("nibloft-journal-");
+  cleanup.push(() => removeTestTempDir(root));
+  const replica = await new ReplicaManager(nodeSql, nodeFiles(root)).open(identity);
+  cleanup.push(() => replica.close());
+  await catalog(replica, [space(), ...pages.map((id) => page(id))]);
+  return replica;
+}
+
+/** An editing document that hands out the update of each paragraph it appends. */
+function editor() {
+  const doc = new Doc();
+  cleanup.push(async () => doc.destroy());
+  const updates: Uint8Array[] = [];
+  doc.on("update", (update: Uint8Array) => updates.push(update));
+  return {
+    doc,
+    edit(text: string) {
+      const paragraph = new XmlElement("paragraph");
+      paragraph.insert(0, [new XmlText(text)]);
+      doc.getXmlFragment("default").push([paragraph]);
+      return updates.pop()!;
+    },
+    /** The update of the last change made to `doc` directly. */
+    take() {
+      return updates.pop()!;
+    },
+  };
+}
+
+const entry = (update: Uint8Array, typed = "", other: Partial<{ pageId: string; session: string; generation: string }> = {}) => ({
+  pageId: "p",
+  session: "session",
+  generation,
+  update,
+  typed,
+  ...other,
+});
+
+const rows = (replica: Replica, pageId = "p") => replica.readSnapshot((tx) => readPendingRows(tx, pageId));
+
+async function append(replica: Replica, ...entries: ReturnType<typeof entry>[]) {
+  const ids = entries.map(() => newId());
+  await replica.write(function* (tx) {
+    for (const [i, value] of entries.entries()) yield* appendDocumentEdit(tx, { ...value, operationId: ids[i]! });
+  });
+  return ids;
+}
+
+const text = (...updates: Uint8Array[]) => {
+  const doc = new Doc();
+  for (const update of updates) applyUpdate(doc, update);
+  const result = doc.getXmlFragment("default").toString();
+  doc.destroy();
+  return result;
+};
+
+describe("journal queue", () => {
+  it("makes a lowercase UUIDv7 at queue time, commits in call order and joins later calls into the next write", async () => {
+    const replica = await setup();
+    const drafts = new DocumentDrafts(replica, () => true, newId);
+    const commits: string[][] = [];
+    replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => table === "document_edits")) commits.push(changes.map(({ table }) => table));
+    });
+    const e = editor();
+    const queued = ["a", "b", "c"].map((name) => drafts.journal.queue(entry(e.edit(name), name)));
+    const ids = await Promise.all(queued);
+    expect(ids.every((id) => /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id))).toBe(true);
+    expect(commits).toHaveLength(2);
+    expect((await rows(replica)).map(({ operationId, typed, dispatched, edit }) => [operationId, typed, dispatched, edit])).toEqual([
+      [ids[0], "a", false, true],
+      [ids[1], "b", false, true],
+      [ids[2], "c", false, true],
+    ]);
+    await drafts.journal.settled();
+  });
+
+  it("rejects a failed write and every entry queued behind it, and settles", async () => {
+    const replica = await setup();
+    let available = true;
+    const drafts = new DocumentDrafts(replica, () => available, newId);
+    const e = editor();
+    const first = drafts.journal.queue(entry(e.edit("kept")));
+    available = false;
+    const second = drafts.journal.queue(entry(e.edit("lost")));
+    const third = drafts.journal.queue(entry(e.edit("lost too")));
+    await expect(first).rejects.toBeInstanceOf(ConnectionError);
+    await expect(second).rejects.toBeInstanceOf(ConnectionError);
+    await expect(third).rejects.toBeInstanceOf(ConnectionError);
+    await drafts.journal.settled();
+    expect(await rows(replica)).toEqual([]);
+  });
+
+  it("sends 2 seconds after the last edit, and at most 10 seconds after the oldest unsent edit", async () => {
+    const replica = await setup();
+    let now = 0;
+    const journal = new DocumentJournal(replica, { newId, written: (pages) => sender.edited(pages) });
+    const sender = new DocumentSender(replica, { available: () => true, supported: () => true, newId, policy: noDrafts, now: () => now, monotonic: () => now });
+    const sent: number[] = [];
+    const context: SendContext = {
+      wire: {
+        send: async (_id, _generation, _updates, beforeSend) => {
+          const guard = await beforeSend();
+          const start = async () => void sent.push(now);
+          await (guard ? guard(start) : start());
+        },
+      },
+      online: () => true,
+    };
+    const timers = new Set<{ run: () => void; at: number }>();
+    sender.attach(context, {
+      setTimeout: (run, ms) => {
+        const timer = { run, at: now + ms };
+        timers.add(timer);
+        return timer;
+      },
+      clearTimeout: (handle) => timers.delete(handle as never),
+    });
+    const advance = async (to: number) => {
+      for (;;) {
+        const [next] = [...timers].filter(({ at }) => at <= to).sort((a, b) => a.at - b.at);
+        if (!next) break;
+        timers.delete(next);
+        now = Math.max(now, next.at);
+        next.run();
+        await sender.settled();
+      }
+      now = to;
+    };
+    const e = editor();
+    for (let at = 0; at <= 9_500; at += 1_900) {
+      await advance(at);
+      await journal.queue(entry(e.edit(`at ${at}`)));
+    }
+    await advance(9_999);
+    expect(sent).toEqual([]);
+    await advance(10_000);
+    expect(sent).toEqual([10_000]);
+    await advance(12_000);
+    await journal.queue(entry(e.edit("later")));
+    await advance(13_999);
+    expect(sent).toEqual([10_000]);
+    await advance(14_000);
+    expect(sent).toEqual([10_000, 14_000]);
+    expect(await rows(replica)).toEqual([]);
+  });
+});
+
+describe("merging", () => {
+  it("merges the undispatched rows after the last dispatched row into one row at the first row's sequence", async () => {
+    const replica = await setup();
+    const e = editor();
+    const [dispatched, ...later] = await append(replica, entry(e.edit("sent"), "s"), entry(e.edit("one"), "1"), entry(e.edit("two"), "2"));
+    await replica.write((tx) => markDispatched(tx, "p", [dispatched!]));
+    const before = await rows(replica);
+    const id = newId();
+    expect(await replica.write((tx) => mergeUndispatched(tx, "p", () => id))).toBe(1);
+    const after = await rows(replica);
+    expect(after.map(({ operationId, sequence, typed, dispatched }) => [operationId, sequence, typed, dispatched])).toEqual([
+      [dispatched, before[0]!.sequence, "s", true],
+      [id, before[1]!.sequence, "12", false],
+    ]);
+    expect(after[0]!.bytes).toEqual(before[0]!.bytes);
+    expect(text(...after.map(({ bytes }) => bytes))).toBe(text(...before.map(({ bytes }) => bytes)));
+    expect(await replica.read("SELECT operation_id FROM document_edits WHERE operation_id IN (?, ?)", later)).toEqual([]);
+  });
+
+  it("never merges a dispatched row, a draft row, a row before the last dispatched row, or rows of another session", async () => {
+    const replica = await setup();
+    const e = editor();
+    const [early, sent] = await append(replica, entry(e.edit("repair")), entry(e.edit("sent")));
+    await replica.write((tx) => markDispatched(tx, "p", [sent!]));
+    // A draft row between editor rows ends a run.
+    const [a] = await append(replica, entry(e.edit("a")));
+    const draft = newId();
+    await replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: draft, bytes: e.edit("draft"), origin: "local" }));
+    const [b] = await append(replica, entry(e.edit("b")), entry(e.edit("old session"), "", { session: "previous" }));
+    const before = (await rows(replica)).map(({ operationId }) => operationId);
+    expect(await replica.write((tx) => mergeUndispatched(tx, "p", newId))).toBe(0);
+    expect((await rows(replica)).map(({ operationId }) => operationId)).toEqual(before);
+    expect(before.slice(0, 4)).toEqual([early, sent, a, draft]);
+    expect(before[4]).toBe(b);
+  });
+
+  it("keeps each merged row within the limit", async () => {
+    const replica = await setup();
+    const e = editor();
+    const big = (name: string) => e.edit(name + randomBytes(30_000).toString("hex"));
+    await append(replica, entry(big("a")), entry(big("b")), entry(big("c")), entry(big("d")), entry(big("e")));
+    expect(await replica.write((tx) => mergeUndispatched(tx, "p", newId, 128 * 1024))).toBe(2);
+    const merged = await rows(replica);
+    expect(merged).toHaveLength(3);
+    expect(merged.every(({ bytes }) => bytes.length <= 128 * 1024)).toBe(true);
+    expect(text(...merged.map(({ bytes }) => bytes))).toBe(e.doc.getXmlFragment("default").toString());
+  });
+
+  it("refuses to replace rows that are no longer adjacent pending rows", async () => {
+    const replica = await setup();
+    const e = editor();
+    const [a, b, c] = await append(replica, entry(e.edit("a")), entry(e.edit("b")), entry(e.edit("c")));
+    const replace = (ids: string[]) =>
+      replica.write((tx) => replaceLocalDocumentUpdates(tx, "p", ids, { operationId: newId(), bytes: Uint8Array.of(0, 0) }));
+    await expect(replace([a!, c!])).rejects.toThrow("no longer adjacent");
+    await replica.write((tx) => acknowledgeDocumentEdits(tx, "p", [a!]));
+    await expect(replace([a!, b!])).rejects.toThrow("no longer adjacent");
+    expect((await rows(replica)).map(({ operationId }) => operationId)).toEqual([b, c]);
+  });
+});
+
+describe("journal rows", () => {
+  it("renumbers a pending row in both tables and refuses once it is acknowledged", async () => {
+    const replica = await setup();
+    const e = editor();
+    const [id] = await append(replica, entry(e.edit("a"), "typed"));
+    await replica.write((tx) => markDispatched(tx, "p", [id!]));
+    const [before] = await rows(replica);
+    const next = newId();
+    await replica.write((tx) => renumberDocumentEdit(tx, "p", id!, next));
+    expect(await rows(replica)).toEqual([{ ...before, operationId: next }]);
+    await replica.write((tx) => acknowledgeDocumentEdits(tx, "p", [next]));
+    await expect(replica.write((tx) => renumberDocumentEdit(tx, "p", next, newId()))).rejects.toThrow("no longer pending");
+    expect(await replica.read("SELECT acknowledged FROM document_updates WHERE operation_id = ?", [next])).toEqual([{ acknowledged: 1 }]);
+    expect(await replica.read("SELECT * FROM document_edits")).toEqual([]);
+  });
+
+  it("puts a repair row ahead of the pending rows, which keep their IDs, bytes and order", async () => {
+    const replica = await setup();
+    const e = editor();
+    const repair = e.edit("repair");
+    await append(replica, entry(e.edit("a")), entry(e.edit("b")));
+    await replica.write((tx) => markDispatched(tx, "p", [newId()]));
+    const before = await rows(replica);
+    const id = newId();
+    await replica.write((tx) => prependDocumentEdit(tx, { ...entry(repair, ""), operationId: id }));
+    const after = await rows(replica);
+    expect(after.map(({ operationId }) => operationId)).toEqual([id, ...before.map(({ operationId }) => operationId)]);
+    expect(after.slice(1).map(({ bytes }) => bytes)).toEqual(before.map(({ bytes }) => bytes));
+  });
+
+  it("deletes journal rows whose update another feature removed, with their typed text", async () => {
+    const replica = await setup();
+    const e = editor();
+    await append(replica, entry(e.edit("a"), "secret"), entry(e.edit("b"), "kept", { pageId: "q" }));
+    const { storageTransaction } = await import("../../../src/storage/transaction");
+    await replica.write((tx) => storageTransaction(tx).runInternal({ table: "document_updates", key: "p" }, "DELETE FROM document_updates WHERE page_id = 'p'"));
+    await replica.write((tx) => deleteOrphanedEdits(tx));
+    expect(await replica.read("SELECT page_id, typed FROM document_edits")).toEqual([{ page_id: "q", typed: "kept" }]);
+  });
+});
+
+
+it("merges rows with deletions, deletions of server items, two client IDs and formatting into one equivalent row", async () => {
+  const replica = await setup(["p"]);
+  // The server body: two paragraphs.
+  const server = new Doc();
+  for (const value of ["Alpha server text", "Beta server text"]) {
+    const paragraph = new XmlElement("paragraph");
+    paragraph.insert(0, [new XmlText(value)]);
+    server.getXmlFragment("default").push([paragraph]);
+  }
+  const base = encodeStateAsUpdate(server);
+  server.destroy();
+  const updates: Uint8Array[] = [];
+  const session = (doc: Doc) => doc.on("update", (update: Uint8Array, origin: unknown) => origin !== "load" && updates.push(update));
+  const one = new Doc();
+  applyUpdate(one, base, "load");
+  session(one);
+  const first = one.getXmlFragment("default");
+  const fresh = new XmlElement("paragraph");
+  fresh.insert(0, [new XmlText("inserted then partly deleted")]);
+  first.push([fresh]);
+  // Deletes items of the row before.
+  (fresh.get(0) as XmlText).delete(0, 9);
+  // Deletes server items.
+  ((first.get(0) as XmlElement).get(0) as XmlText).delete(0, 6);
+  // Formatting: on a paragraph the second session deletes, and on one that stays.
+  ((first.get(1) as XmlElement).get(0) as XmlText).format(0, 4, { bold: true });
+  ((first.get(0) as XmlElement).get(0) as XmlText).format(0, 6, { italic: true });
+  // A relaunch: a second editing document with a new client ID, rebuilt from the body and the rows.
+  const two = new Doc();
+  applyUpdate(two, base, "load");
+  for (const update of updates) applyUpdate(two, update, "load");
+  session(two);
+  const second = two.getXmlFragment("default");
+  // Deletes a whole server paragraph, then types into the first session's paragraph.
+  second.delete(1, 1);
+  ((second.get(1) as XmlElement).get(0) as XmlText).insert(0, "again ");
+  one.destroy();
+  two.destroy();
+  expect(updates).toHaveLength(7);
+  await append(replica, ...updates.map((update, i) => entry(update, `r${i}`)));
+  expect(await replica.write((tx) => mergeUndispatched(tx, "p", newId))).toBe(1);
+  const merged = await rows(replica);
+  expect(merged).toHaveLength(1);
+  expect(merged[0]!.typed).toBe("r0r1r2r3r4r5r6");
+  const state = (list: Uint8Array[]) => {
+    const doc = new Doc();
+    applyUpdate(doc, base);
+    for (const update of list) applyUpdate(doc, update);
+    const result = { xml: doc.getXmlFragment("default").toString(), vector: encodeStateVector(doc), pending: !!(doc.store.pendingStructs || doc.store.pendingDs) };
+    doc.destroy();
+    return result;
+  };
+  const expected = state(updates);
+  expect(state(merged.map(({ bytes }) => bytes))).toEqual(expected);
+  expect(expected.pending).toBe(false);
+  expect(expected.xml).toContain("<italic>");
+  expect(expected.xml).not.toContain("Beta");
+});
+
+describe("sender", () => {
+  const MINUTE = 60_000;
+  type Reply = (updates: readonly { id: string; update: string }[], pageId: string) => void;
+
+  /**
+   * A sender with a wall clock (`real` plus this iPad's skew) and a monotonic clock. `advance` lets time pass on both;
+   * `skew` changes only the wall clock, as a clock correction does.
+   */
+  async function sender(options: { unitsPerMinute?: number; pages?: string[]; supported?: () => boolean } = {}) {
+    const replica = await setup(options.pages);
+    let real = clock;
+    let offset = 0;
+    let mono = 1_000;
+    const wall = () => real + offset;
+    const ids = () => uuid7(randomBytes(16), wall());
+    const sender = new DocumentSender(replica, {
+      available: () => true,
+      supported: options.supported ?? (() => true),
+      newId: ids,
+      policy: noDrafts,
+      now: wall,
+      monotonic: () => mono,
+      unitsPerMinute: options.unitsPerMinute,
+    });
+    const journal = new DocumentJournal(replica, { newId: ids });
+    const requests: { pageId: string; ids: string[] }[] = [];
+    let reply: Reply = () => {};
+    const context: SendContext = {
+      wire: {
+        send: async (pageId, _generation, updates, beforeSend) => {
+          const guard = await beforeSend();
+          const start = async () => {
+            requests.push({ pageId, ids: updates.map(({ id }) => id) });
+            reply(updates, pageId);
+          };
+          await (guard ? guard(start) : start());
+        },
+      },
+      online: () => true,
+    };
+    const timers = new Set<{ run: () => void; at: number }>();
+    const advance = (ms: number) => {
+      real += ms;
+      mono += ms;
+    };
+    return {
+      replica,
+      journal,
+      sender,
+      requests,
+      context,
+      newId: ids,
+      flush: (mode?: "now" | "scheduled") => sender.flush(context, mode),
+      reply: (value: Reply) => {
+        reply = value;
+      },
+      /** Answers through a fake update route whose clock is the real time plus `serverSkew()`. */
+      serve(server: FakeServer) {
+        reply = (updates, pageId) => server.handle(pageId, generation, updates);
+        context.wire.snapshot = async (pageId) => server.snapshot(pageId);
+      },
+      advance,
+      skew: (ms: number) => {
+        offset = ms;
+      },
+      real: () => real,
+      wall,
+      sent: (pageId = "p") => requests.filter((request) => request.pageId === pageId).length,
+      head: async (pageId = "p") =>
+        (await replica.read<{ blocked: string | null }>("SELECT blocked FROM document_heads WHERE page_id = ?", [pageId]))[0]?.blocked ?? null,
+      /** Attaches the sender with timers on the monotonic clock. */
+      attach: () =>
+        sender.attach(context, {
+          setTimeout: (run, ms) => {
+            const timer = { run, at: mono + ms };
+            timers.add(timer);
+            return timer;
+          },
+          clearTimeout: (handle) => timers.delete(handle as never),
+        }),
+      /** Lets `ms` pass, running each timer when it is due. */
+      async run(ms: number) {
+        const end = mono + ms;
+        for (;;) {
+          const [next] = [...timers].filter(({ at }) => at <= end).sort((a, b) => a.at - b.at);
+          if (!next) break;
+          timers.delete(next);
+          advance(Math.max(0, next.at - mono));
+          next.run();
+          await sender.settled();
+        }
+        advance(end - mono);
+      },
+    };
+  }
+
+  async function dispatched(s: Awaited<ReturnType<typeof sender>>, count: number, size = 0, pageId = "p") {
+    const e = editor();
+    const ids: string[] = [];
+    await s.replica.write(function* (tx) {
+      for (let i = 0; i < count; i++) {
+        const operationId = s.newId();
+        ids.push(operationId);
+        yield* appendDocumentEdit(tx, { ...entry(e.edit(`row ${i} ${randomBytes(size).toString("hex")}`), "", { pageId }), operationId });
+      }
+    });
+    // Dispatched rows are never merged.
+    await s.replica.write((tx) => markDispatched(tx, pageId, ids));
+    return ids;
+  }
+
+  it("sends pages in order of their oldest row and leaves rows of another restore generation waiting", async () => {
+    const s = await sender();
+    const e = editor();
+    const f = editor();
+    await s.journal.queue(entry(f.edit("q first"), "", { pageId: "q" }));
+    await s.journal.queue(entry(e.edit("p second")));
+    await s.journal.queue(entry(e.edit("old generation"), "", { generation: "c".repeat(32) }));
+    await s.flush();
+    expect(s.requests.map(({ pageId, ids }) => [pageId, ids.length])).toEqual([
+      ["q", 1],
+      ["p", 1],
+    ]);
+    expect((await rows(s.replica)).map(({ generation: value }) => value)).toEqual(["c".repeat(32)]);
+  });
+
+  it("splits a backlog into requests of at most 16 rows", async () => {
+    const s = await sender();
+    const ids = await dispatched(s, 20);
+    await s.flush();
+    expect(s.requests.map(({ ids }) => ids.length)).toEqual([16, 4]);
+    expect(s.requests.flatMap(({ ids }) => ids)).toEqual(ids);
+  });
+
+  it("splits a backlog into requests of at most 256 KiB of updates", async () => {
+    const s = await sender();
+    const ids = await dispatched(s, 6, 30_000);
+    await s.flush();
+    expect(s.requests.map(({ ids }) => ids.length)).toEqual([4, 2]);
+    expect(s.requests.flatMap(({ ids }) => ids)).toEqual(ids);
+  });
+
+  it("isolates rows after invalid_document_update and blocks from the refused row on", async () => {
+    const s = await sender();
+    const ids = await dispatched(s, 3);
+    s.reply((updates) => {
+      if (updates.some(({ id }) => id === ids[1])) throw apiError(400, { error: "invalid_document_update" });
+    });
+    await s.flush();
+    expect(s.requests.map(({ ids }) => ids.length)).toEqual([3, 1, 1]);
+    expect(await s.head()).toBe("rejected");
+    expect((await rows(s.replica)).map(({ operationId }) => operationId)).toEqual(ids.slice(1));
+  });
+
+  it("stops without touching the rows when the session ends", async () => {
+    const s = await sender();
+    await s.journal.queue(entry(editor().edit("kept")));
+    s.reply(() => {
+      throw apiError(401, { error: "session_revoked" });
+    });
+    await s.flush();
+    const [row] = await rows(s.replica);
+    expect(row).toMatchObject({ dispatched: true });
+    expect(await s.head()).toBeNull();
+  });
+
+  it("waits when the write budget is spent and honours it in explicit sends", async () => {
+    const s = await sender({ unitsPerMinute: 2 });
+    const e = editor();
+    for (const name of ["a", "b", "c"]) {
+      await s.journal.queue(entry(e.edit(name)));
+      await s.flush();
+    }
+    expect(s.requests).toHaveLength(2);
+    s.advance(60_001);
+    await s.flush();
+    expect(s.requests).toHaveLength(3);
+  });
+
+  it("retries a transient failure at once, then after 2, 4 … 60 seconds, in explicit and scheduled sends alike", async () => {
+    const s = await sender();
+    const [id] = await dispatched(s, 1);
+    s.reply(() => {
+      throw apiError(500, { error: "internal" });
+    });
+    await s.flush();
+    await s.flush("scheduled");
+    expect(s.sent()).toBe(2);
+    for (const wait of [2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000]) {
+      const before = s.sent();
+      s.advance(wait - 1);
+      await s.flush();
+      await s.flush("scheduled");
+      expect(s.sent()).toBe(before);
+      s.advance(1);
+      await s.flush("scheduled");
+      expect(s.sent()).toBe(before + 1);
+    }
+    s.reply(() => {});
+    s.advance(60_000);
+    await s.flush();
+    expect(new Set(s.requests.flatMap(({ ids }) => ids))).toEqual(new Set([id]));
+    expect(await rows(s.replica)).toEqual([]);
+  });
+
+  describe("a page that keeps failing", () => {
+    it.each([
+      ["500", () => apiError(500, { error: "internal" })],
+      ["502 without the server's code", () => apiError(502, "<html>Bad Gateway</html>")],
+      ["a timeout", () => new ConnectionError("timeout", { delivery: "unknown" })],
+      ["a lost reply", () => new Error("Invalid Document receipt.")],
+      ["408 from a proxy", () => apiError(408, "<html>Request Timeout</html>")],
+    ])("never holds back the next page when it fails with %s, after a relaunch and in scheduled sends", async (_name, failure) => {
+      const s = await sender();
+      const e = editor();
+      const f = editor();
+      // Written in an earlier launch: p's row is older than q's, and this sender has scheduled nothing.
+      const failing = await s.journal.queue(entry(e.edit("p, failing"), "", { pageId: "p" }));
+      await s.journal.queue(entry(f.edit("q, healthy"), "", { pageId: "q" }));
+      s.reply((_updates, pageId) => {
+        if (pageId === "p") throw failure();
+      });
+      await s.flush("scheduled");
+      expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p", "q"]);
+      expect(await rows(s.replica, "q")).toEqual([]);
+      for (let round = 0; round < 6; round++) {
+        await s.journal.queue(entry(f.edit(`q ${round}`), "", { pageId: "q" }));
+        s.sender.edited(["q"]);
+        s.advance(61_000);
+        await s.flush(round % 2 ? "now" : "scheduled");
+        expect(await rows(s.replica, "q")).toEqual([]);
+      }
+      expect(s.sent("q")).toBe(7);
+      expect(s.sent("p")).toBeGreaterThanOrEqual(6);
+      // The failing page keeps its row, its ID and no block.
+      expect((await rows(s.replica)).map(({ operationId }) => operationId)).toEqual([failing]);
+      expect(new Set(s.requests.filter(({ pageId }) => pageId === "p").flatMap(({ ids }) => ids))).toEqual(new Set([failing]));
+      expect(await s.head()).toBeNull();
+    });
+
+    it("ends a pass after two pages in a row fail in transport, and starts the next pass after them", async () => {
+      const s = await sender({ pages: ["p", "q", "r"] });
+      for (const pageId of ["p", "q", "r"]) await s.journal.queue(entry(editor().edit(pageId), "", { pageId }));
+      s.reply((_updates, pageId) => {
+        if (pageId !== "r") throw apiError(500, { error: "internal" });
+      });
+      await s.flush();
+      // Two failures in a row suggest the server is down for every page: r waits for the next pass.
+      expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p", "q"]);
+      await s.flush();
+      expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p", "q", "r", "p", "q"]);
+      expect(await rows(s.replica, "r")).toEqual([]);
+    });
+
+    it("starts the next pass after the page whose refusal ended a pass for every page", async () => {
+      const s = await sender();
+      await s.journal.queue(entry(editor().edit("p"), "", { pageId: "p" }));
+      await s.journal.queue(entry(editor().edit("q"), "", { pageId: "q" }));
+      let throttled = false;
+      s.reply((_updates, pageId) => {
+        if (pageId === "p" && !throttled) {
+          throttled = true;
+          throw apiError(429, { error: "too_many_requests" }, 5_000);
+        }
+      });
+      await s.flush();
+      expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p"]);
+      s.advance(4_999);
+      await s.flush();
+      expect(s.requests).toHaveLength(1);
+      s.advance(1);
+      await s.flush();
+      expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p", "q", "p"]);
+    });
+
+    it("ends work on a page quietly when its rows change while a refusal is handled, and goes on with the next pages", async () => {
+      const s = await sender({ pages: ["p", "q", "r"] });
+      for (const pageId of ["p", "q", "r"]) await s.journal.queue(entry(editor().edit(pageId), "", { pageId }));
+      s.reply((_updates, pageId) => {
+        if (pageId === "p") {
+          // A Discard of p lands before the sender renumbers the refused row.
+          void s.replica.write((tx) => discardDocumentEdits(tx, "p"));
+          throw apiError(409, { error: "document_update_id_reused" });
+        }
+        if (pageId === "q") throw apiError(500, { error: "internal" });
+      });
+      await s.flush();
+      // The changed page is not a transport failure: q's failure alone does not end the pass, so r is sent.
+      expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p", "q", "r"]);
+      expect(await rows(s.replica, "p")).toEqual([]);
+      expect(await rows(s.replica, "r")).toEqual([]);
+      expect(await s.head()).toBeNull();
+    });
+
+    it("makes every page wait for the Retry-After of a throttled snapshot", async () => {
+      const s = await sender({ pages: ["p", "q"] });
+      const server = new FakeServer(() => s.real());
+      cleanup.push(async () => server.destroy());
+      s.serve(server);
+      const [expired] = await dispatched(s, 1);
+      s.advance(31 * 86_400_000);
+      await s.journal.queue(entry(editor().edit("q"), "", { pageId: "q" }));
+      const snapshot = s.context.wire.snapshot!;
+      let throttled = false;
+      s.context.wire.snapshot = async (pageId, generation) => {
+        if (!throttled) {
+          throttled = true;
+          throw apiError(429, { error: "too_many_requests" }, 30_000);
+        }
+        return snapshot(pageId, generation);
+      };
+      await s.flush();
+      // The snapshot route shares the update route's limit: q waits too.
+      expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p"]);
+      s.advance(29_999);
+      await s.flush();
+      expect(s.requests).toHaveLength(1);
+      s.advance(1);
+      await s.flush();
+      expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p", "q", "p", "p"]);
+      // The expired row was compared with the snapshot and sent again under a new ID.
+      expect(s.requests.at(-1)!.ids).not.toContain(expired);
+      expect(server.accepted.map((row) => row.id)).not.toContain(expired);
+      expect(await rows(s.replica)).toEqual([]);
+      expect(await rows(s.replica, "q")).toEqual([]);
+      expect(await s.head()).toBeNull();
+    });
+  });
+
+  it("looks for rows an earlier launch left as soon as it is attached, and sends a scheduled edit without a flush", async () => {
+    const s = await sender();
+    await s.journal.queue(entry(editor().edit("left"), "", { pageId: "p" }));
+    s.attach();
+    await s.run(0);
+    expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p"]);
+    await s.journal.queue(entry(editor().edit("typed"), "", { pageId: "q" }));
+    s.sender.edited(["q"]);
+    await s.run(1_999);
+    expect(s.requests).toHaveLength(1);
+    await s.run(1);
+    expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p", "q"]);
+  });
+
+  it("never throws from attach, the journal or resume while the capability check fails, and sends once it passes", async () => {
+    // Before the account's discovery arrives, as with a profile that has no descriptor yet.
+    let discovery: { updates: boolean } | undefined = undefined;
+    const s = await sender({ supported: () => discovery!.updates });
+    const journal = new DocumentJournal(s.replica, { newId: s.newId, written: (pages) => s.sender.edited(pages) });
+    expect(() => s.attach()).not.toThrow();
+    await expect(journal.queue(entry(editor().edit("typed"), "", { pageId: "p" }))).resolves.toBeTypeOf("string");
+    // The journal still writes: a check that threw inside its write callback would have stopped it.
+    await expect(journal.queue(entry(editor().edit("more"), "", { pageId: "p" }))).resolves.toBeTypeOf("string");
+    expect(() => s.sender.resume()).not.toThrow();
+    await s.run(10_000);
+    await expect(s.flush()).resolves.toBeUndefined();
+    expect(s.requests).toEqual([]);
+    discovery = { updates: true };
+    s.sender.edited(["p"]);
+    await s.run(2_000);
+    // Both rows were never dispatched, so they went as one merged row.
+    expect(s.requests.map(({ pageId, ids }) => [pageId, ids.length])).toEqual([["p", 1]]);
+    expect(await rows(s.replica)).toEqual([]);
+  });
+
+  describe("timeouts", () => {
+    const timeout = () => new ConnectionError("timeout", { delivery: "unknown" });
+
+    it("halves the rows of a page's requests after each timeout until one goes through, and keeps them small", async () => {
+      const s = await sender();
+      const ids = await dispatched(s, 20);
+      // The link carries at most three rows in time.
+      s.reply((updates) => {
+        if (updates.length > 3) throw timeout();
+      });
+      for (let round = 0; round < 6; round++) {
+        await s.flush();
+        s.advance(61_000);
+      }
+      expect(s.requests.map(({ ids }) => ids.length)).toEqual([16, 8, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+      expect(s.requests.slice(3).flatMap(({ ids }) => ids)).toEqual(ids);
+      expect(await rows(s.replica)).toEqual([]);
+    });
+
+    it("halves the bytes too, down to one row, and merges later rows only up to the smaller size", async () => {
+      const s = await sender();
+      await dispatched(s, 6, 20_000);
+      // About 40 KB a row; the link carries at most 60 KB in time.
+      const bytes = (updates: readonly { update: string }[]) => updates.reduce((sum, { update }) => sum + Buffer.from(update, "base64url").length, 0);
+      s.reply((updates) => {
+        if (bytes(updates) > 60_000) throw timeout();
+      });
+      await s.flush();
+      s.advance(61_000);
+      await s.flush();
+      s.advance(61_000);
+      await s.flush();
+      expect(s.requests.map(({ ids }) => ids.length)).toEqual([6, 3, 1, 1, 1, 1, 1, 1]);
+      // Typing after the timeouts: twelve small undispatched rows merge into rows of at most 60 KB.
+      const e = editor();
+      for (let i = 0; i < 12; i++) await s.journal.queue(entry(e.edit(randomBytes(5_000).toString("hex"))));
+      const before = s.requests.length;
+      await s.flush();
+      const later = s.requests.slice(before);
+      expect(later.length).toBeGreaterThan(1);
+      expect(await rows(s.replica)).toEqual([]);
+    });
+
+    it("sends a single row that keeps timing out again as it is, with backoff, and never blocks it", async () => {
+      const s = await sender();
+      const [id] = await dispatched(s, 1);
+      s.reply(() => {
+        throw timeout();
+      });
+      for (let round = 0; round < 6; round++) {
+        await s.flush();
+        s.advance(61_000);
+      }
+      expect(s.requests.map(({ ids }) => ids)).toEqual(Array.from({ length: 6 }, () => [id]));
+      expect(await s.head()).toBeNull();
+      expect((await rows(s.replica)).map(({ operationId }) => operationId)).toEqual([id]);
+    });
+  });
+
+  describe("clock skew", () => {
+    it.each([
+      ["this iPad's clock ran 10 minutes fast and was corrected 15 minutes later", 10 * MINUTE, 0],
+      ["the server's clock ran 10 minutes slow and was fixed 15 minutes later", 0, -10 * MINUTE],
+    ])("waits when %s, and the server accepts the row under its first ID", async (_name, deviceSkew, serverSkew) => {
+      const s = await sender({ pages: ["p"] });
+      let serverOffset = serverSkew;
+      const server = new FakeServer(() => s.real() + serverOffset);
+      cleanup.push(async () => server.destroy());
+      s.serve(server);
+      s.skew(deviceSkew);
+      const id = await s.journal.queue(entry(editor().edit("typed"), "typed"));
+      await s.flush();
+      expect(await s.head()).toBe("clock");
+      // A wait, not a block: explicit sends leave the row until 30 seconds have passed.
+      s.advance(29_999);
+      await s.flush();
+      expect(s.requests).toHaveLength(1);
+      s.advance(1);
+      await s.flush();
+      expect(s.requests).toHaveLength(2);
+      // Fifteen minutes after the first refusal the clocks agree again.
+      s.advance(15 * MINUTE - 30_000);
+      s.skew(0);
+      serverOffset = 0;
+      await s.flush();
+      expect(server.accepted.map((row) => row.id)).toEqual([id]);
+      expect(s.requests.every(({ ids }) => ids.length === 1 && ids[0] === id)).toBe(true);
+      expect(await rows(s.replica)).toEqual([]);
+      expect(await s.head()).toBeNull();
+    });
+
+    it("ends a clock wait early when the wall clock changes or the app resumes, and doubles it otherwise", async () => {
+      const s = await sender({ pages: ["p"] });
+      const server = new FakeServer(() => s.real() - 10 * MINUTE);
+      cleanup.push(async () => server.destroy());
+      s.serve(server);
+      await s.journal.queue(entry(editor().edit("typed"), "typed"));
+      await s.flush();
+      expect(s.requests).toHaveLength(1);
+      s.sender.resume();
+      await s.flush();
+      expect(s.requests).toHaveLength(2);
+      // Refused again: the wait is now a minute, and a wall clock that moves by a second is no change.
+      s.skew(1_000);
+      s.advance(59_000);
+      await s.flush();
+      expect(s.requests).toHaveLength(2);
+      s.skew(4_000);
+      await s.flush();
+      expect(s.requests).toHaveLength(3);
+      expect(await s.head()).toBe("clock");
+      expect(new Set(s.requests.flatMap(({ ids }) => ids)).size).toBe(1);
+    });
+
+    it("gives a refused row a new ID once this iPad's clock reads earlier than its ID, and only rows that prove it", async () => {
+      const s = await sender({ pages: ["p"] });
+      const server = new FakeServer(() => s.real());
+      cleanup.push(async () => server.destroy());
+      s.serve(server);
+      // This iPad runs a day fast. Two rows were dispatched earlier; a third was typed and never sent.
+      s.skew(86_400_000);
+      const [first, second] = await dispatched(s, 2);
+      await s.flush();
+      expect(await s.head()).toBe("clock");
+      const third = await s.journal.queue(entry(editor().edit("typed later"), "typed later"));
+      // The clock is corrected.
+      s.skew(0);
+      await s.flush();
+      const sent = s.requests.map(({ ids }) => ids);
+      // Each dispatched row got a new ID only after the server refused it alone; the undispatched row was renumbered
+      // with the first and never sent under its ID.
+      expect(sent.slice(0, 3)).toEqual([[first, second], [first], [first]]);
+      expect(sent.flat()).not.toContain(third);
+      expect(sent[3]).toHaveLength(1);
+      expect(sent[3]![0]).not.toBe(first);
+      expect(sent[4]).toEqual([second]);
+      expect(sent[5]).toHaveLength(1);
+      expect(sent[5]![0]).not.toBe(second);
+      expect(server.accepted).toHaveLength(3);
+      expect(await rows(s.replica)).toEqual([]);
+      expect(await s.head()).toBeNull();
+    });
+
+    it("never sends a row the server may hold under a second ID, when a repair row ahead of it is refused for clock skew", async () => {
+      const s = await sender({ pages: ["p"] });
+      const server = new FakeServer(() => s.real());
+      cleanup.push(async () => server.destroy());
+      s.serve(server);
+      const handle = (updates: readonly { id: string; update: string }[], pageId: string) => server.handle(pageId, generation, updates);
+      const e = editor();
+      const r1 = e.edit("r1 independent");
+      // A paragraph the journal never got, lost between display and commit, and typing inside it that depends on it.
+      const paragraph = new XmlElement("paragraph");
+      paragraph.insert(0, [new XmlText("lost")]);
+      e.doc.getXmlFragment("default").push([paragraph]);
+      const lost = e.take();
+      (paragraph.get(0) as XmlText).insert(4, " r2");
+      const r2 = e.take();
+      const id1 = await s.journal.queue(entry(r1, "r1"));
+      // r1 is applied, but its reply is lost.
+      s.reply((updates, pageId) => {
+        handle(updates, pageId);
+        throw new Error("Invalid Document receipt.");
+      });
+      await s.flush();
+      expect(server.receipt("p", id1)).toBeDefined();
+      s.reply(handle);
+      await s.journal.queue(entry(r2, "r2"));
+      // The session supplies the paragraph the server lacks. This iPad's clock runs ten minutes fast when the repair
+      // row gets its ID, so the server refuses [repair, r1, r2] and then the repair row alone.
+      s.sender.setRepair("p", () => lost);
+      s.skew(10 * MINUTE);
+      await s.flush();
+      expect(await s.head()).toBe("clock");
+      expect((await rows(s.replica)).map(({ operationId }) => operationId)).toContain(id1);
+      // The clock is corrected: only the repair row, which the server refused alone, gets a new ID.
+      s.skew(0);
+      await s.flush();
+      expect(server.acceptedTimes(r1)).toBe(1);
+      expect(server.accepted.find(({ update }) => update === Buffer.from(r1).toString("base64url"))?.id).toBe(id1);
+      expect(server.text("p")).toBe(e.doc.getXmlFragment("default").toString());
+      expect(await rows(s.replica)).toEqual([]);
+      expect(await s.head()).toBeNull();
+    });
+  });
+
+  describe("refusals", () => {
+    it("can block a page only for the responses in the server's table, in its order", () => {
+      const readme = readFileSync(new URL("../../../../server/src/mobile/documents/README.md", import.meta.url), "utf8");
+      const table = readme.slice(readme.indexOf("## Refusals and limits"), readme.indexOf("## Shared save effects"));
+      const listed = [...table.matchAll(/^\| `(\d{3} [a-z_]+)` \|/gm)].map(([, key]) => key);
+      expect(listed).toHaveLength(15);
+      expect(Object.keys(UPDATE_REFUSALS)).toEqual(listed);
+    });
+
+    it.each([
+      ["404 not_found", () => apiError(404, { error: "not_found" }), "gone"],
+      ["423 locked", () => apiError(423, { error: "locked" }), "locked"],
+      ["403 from the connection layer", () => apiError(403, { error: "forbidden" }), "forbidden"],
+      ["409 unsupported_page_type", () => apiError(409, { error: "unsupported_page_type" }), "rejected"],
+      ["400 invalid_input", () => apiError(400, { error: "invalid_input" }), "rejected"],
+      ["400 invalid_document_update", () => apiError(400, { error: "invalid_document_update" }), "rejected"],
+      ["413 document_too_large", () => apiError(413, { error: "document_too_large" }), "too-large"],
+      ["413 payload_too_large on one row", () => apiError(413, { error: "payload_too_large" }), "too-large"],
+    ])("blocks a page on %s", async (_name, failure, block) => {
+      const s = await sender();
+      await dispatched(s, 1);
+      s.reply(() => {
+        throw failure();
+      });
+      await s.flush();
+      expect(await s.head()).toBe(block);
+      s.advance(61_000);
+      await s.flush();
+      expect(s.requests).toHaveLength(1);
+    });
+
+    it.each([
+      ["408 from a proxy", () => apiError(408, "<html>Request Timeout</html>")],
+      ["418", () => apiError(418, { error: "teapot" })],
+      ["400 with a code the table does not list", () => apiError(400, { error: "something_new" })],
+      ["409 with a code the table does not list", () => apiError(409, { error: "something_new" })],
+      ["404 without the server's code", () => apiError(404, "<html>Not Found</html>")],
+      ["410", () => apiError(410, { error: "gone" })],
+      ["413 without the server's code, on one row", () => apiError(413, "<html>Too Large</html>")],
+      ["503 without the server's code", () => apiError(503, "<html>Service Unavailable</html>")],
+      ["500", () => apiError(500, { error: "internal" })],
+    ])("retries %s with the same ID and never blocks", async (_name, failure) => {
+      const s = await sender();
+      const [id] = await dispatched(s, 1);
+      s.reply(() => {
+        throw failure();
+      });
+      await s.flush();
+      expect(await s.head()).toBeNull();
+      s.reply(() => {});
+      await s.flush();
+      expect(s.requests.map(({ ids }) => ids)).toEqual([[id], [id]]);
+      expect(await rows(s.replica)).toEqual([]);
+    });
+
+    it("sends an editor page again once when a newer catalog keeps it writable after a 404; a second 404 waits for Retry", async () => {
+      const s = await sender();
+      const [id] = await dispatched(s, 1);
+      s.reply(() => {
+        throw apiError(404, { error: "not_found" });
+      });
+      await s.flush();
+      expect(await s.head()).toBe("gone");
+      await s.flush();
+      expect(s.requests).toHaveLength(1);
+      await catalog(s.replica, [space(), page("p"), page("q")], "2");
+      await s.flush();
+      expect(s.requests).toHaveLength(2);
+      expect(await s.head()).toBe("gone");
+      await catalog(s.replica, [space(), page("p"), page("q")], "3");
+      await s.flush();
+      expect(s.requests).toHaveLength(2);
+      s.reply(() => {});
+      await s.sender.retry("p");
+      await s.flush();
+      expect(s.requests.map(({ ids }) => ids)).toEqual([[id], [id], [id]]);
+      expect(await rows(s.replica)).toEqual([]);
+    });
+
+    it("keeps unsupported_page_type blocked through catalog changes until Retry", async () => {
+      const s = await sender();
+      await dispatched(s, 1);
+      s.reply(() => {
+        throw apiError(409, { error: "unsupported_page_type" });
+      });
+      await s.flush();
+      await catalog(s.replica, [space(), page("p"), page("q")], "2");
+      await s.flush();
+      expect(s.requests).toHaveLength(1);
+      expect(await s.head()).toBe("rejected");
+    });
+  });
+
+  it("measures waits on a clock that never moves back, so correcting the wall clock does not stretch them", async () => {
+    const s = await sender();
+    await dispatched(s, 1);
+    let failures = [apiError(429, { error: "too_many_requests" }, 30_000), apiError(500, { error: "internal" }), apiError(500, { error: "internal" })];
+    s.reply(() => {
+      const failure = failures.shift();
+      if (failure) throw failure;
+    });
+    await s.flush();
+    // The wall clock moves back an hour during the Retry-After wait.
+    s.skew(-3_600_000);
+    s.advance(29_999);
+    await s.flush();
+    expect(s.requests).toHaveLength(1);
+    s.advance(1);
+    await s.flush();
+    await s.flush();
+    expect(s.requests).toHaveLength(3);
+    // Now a 2-second backoff; the wall clock moves back another hour.
+    s.skew(-7_200_000);
+    s.advance(2_000);
+    await s.flush();
+    expect(s.requests).toHaveLength(4);
+    expect(await rows(s.replica)).toEqual([]);
+    failures = [];
+  });
+
+  it("sends only while fewer than 20 of the account's Document requests were made in the last minute", async () => {
+    const s = await sender({ pages: ["p", "q", "r"] });
+    for (const pageId of ["p", "q", "r"]) await s.journal.queue(entry(editor().edit(pageId), "", { pageId }));
+    const take = vi.spyOn(s.sender.requests, "take");
+    // The editing session made 18 requests in this minute.
+    for (let i = 0; i < 18; i++) s.sender.requests.take();
+    await s.flush();
+    expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p", "q"]);
+    // The session keeps 10 of the 30: its requests still fit.
+    for (let i = 0; i < 10; i++) {
+      expect(s.sender.requests.next()).toBe(0);
+      s.sender.requests.take();
+    }
+    expect(s.sender.requests.next()).toBeGreaterThan(0);
+    s.advance(60_000);
+    await s.flush();
+    expect(s.requests.map(({ pageId }) => pageId)).toEqual(["p", "q", "r"]);
+    expect(take).toHaveBeenCalledTimes(18 + 2 + 10 + 1);
+  });
+
+  it("counts the snapshot it takes for an expired row as a request", async () => {
+    const s = await sender({ pages: ["p"] });
+    const server = new FakeServer(() => s.real());
+    cleanup.push(async () => server.destroy());
+    s.serve(server);
+    const [id] = await dispatched(s, 1);
+    s.advance(31 * 86_400_000);
+    const take = vi.spyOn(s.sender.requests, "take");
+    await s.flush();
+    // The expired request, the snapshot, and the row again under a new ID.
+    expect(take).toHaveBeenCalledTimes(3);
+    expect(s.requests).toHaveLength(2);
+    expect(server.accepted.map((row) => row.id)).not.toContain(id);
+    expect(await rows(s.replica)).toEqual([]);
+  });
+});

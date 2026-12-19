@@ -1,0 +1,297 @@
+import { mergeUpdates } from "yjs";
+import { ConnectionError } from "../../connection/errors";
+import {
+  acknowledgeDocumentUpdate,
+  appendDocumentUpdate,
+  prependLocalDocumentUpdate,
+  renumberLocalDocumentUpdate,
+  replaceLocalDocumentUpdates,
+  type ReadTransaction,
+  type Replica,
+  type Task,
+  type WriteTransaction,
+} from "../../storage";
+import { guardCommit, storageTransaction } from "../../storage/transaction";
+import { recoveryLocked } from "../../sync/outbox";
+
+/** The server's limit for one decoded update. A merged row never grows past it. */
+export const UPDATE_LIMIT = 128 * 1024;
+
+/** A refusal that stops sending a page until its condition clears. */
+export type Block = "gone" | "locked" | "forbidden" | "rejected" | "dependencies" | "too-large" | "clock";
+
+/** One local editor update, with the catalog session and restore generation the session edited under. */
+export type JournalEntry = { pageId: string; session: string; generation: string; update: Uint8Array; typed: string };
+
+/** An unacknowledged local row. Rows without a journal row are drafts written by `DocumentDrafts`. */
+export type PendingRow = {
+  sequence: number;
+  operationId: string;
+  bytes: Uint8Array;
+  edit: boolean;
+  session: string | null;
+  generation: string | null;
+  dispatched: boolean;
+  typed: string;
+};
+
+type RowRecord = {
+  sequence: number;
+  operation_id: string;
+  bytes: Uint8Array;
+  origin: string;
+  acknowledged: number;
+  edit: number;
+  session: string | null;
+  generation: string | null;
+  dispatched: number | null;
+  typed: string | null;
+};
+
+const ids = (operationIds: readonly string[]) => JSON.stringify(operationIds);
+
+function row(record: RowRecord): PendingRow {
+  return {
+    sequence: record.sequence,
+    operationId: record.operation_id,
+    bytes: record.bytes,
+    edit: !!record.edit,
+    session: record.session,
+    generation: record.generation,
+    dispatched: !!record.dispatched,
+    typed: record.typed ?? "",
+  };
+}
+
+const rowsQuery = `SELECT u.sequence, u.operation_id, u.bytes, u.origin, u.acknowledged, e.operation_id IS NOT NULL AS edit,
+    e.session, e.generation, e.dispatched, e.typed
+  FROM document_updates u LEFT JOIN document_edits e ON e.operation_id = u.operation_id AND e.page_id = u.page_id
+  WHERE u.page_id = ?`;
+
+/** Every unacknowledged local row of a page in sequence order. */
+export function* readPendingRows(tx: ReadTransaction, pageId: string): Task<PendingRow[]> {
+  const records = yield* tx.all<RowRecord>(`${rowsQuery} AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`, [pageId]);
+  return records.map(row);
+}
+
+/** Writes a local editor update together with its journal row. */
+export function* appendDocumentEdit(tx: WriteTransaction, entry: JournalEntry & { operationId: string }): Task<void> {
+  yield* appendDocumentUpdate(tx, { pageId: entry.pageId, operationId: entry.operationId, bytes: entry.update, origin: "local" });
+  yield* tx.run(
+    { table: "document_edits", key: entry.pageId },
+    "INSERT INTO document_edits(operation_id, page_id, session, generation, typed) VALUES (?, ?, ?, ?, ?)",
+    [entry.operationId, entry.pageId, entry.session, entry.generation, entry.typed],
+  );
+}
+
+/** Puts a new editor row ahead of the page's pending rows so it is sent first. */
+export function* prependDocumentEdit(tx: WriteTransaction, entry: JournalEntry & { operationId: string }): Task<void> {
+  yield* prependLocalDocumentUpdate(tx, entry.pageId, { operationId: entry.operationId, bytes: entry.update });
+  yield* tx.run(
+    { table: "document_edits", key: entry.pageId },
+    "INSERT INTO document_edits(operation_id, page_id, session, generation, typed) VALUES (?, ?, ?, ?, ?)",
+    [entry.operationId, entry.pageId, entry.session, entry.generation, entry.typed],
+  );
+}
+
+/** Must commit before the first request that carries these rows. */
+export function* markDispatched(tx: WriteTransaction, pageId: string, operationIds: readonly string[]): Task<void> {
+  if (!operationIds.length) return;
+  yield* tx.run(
+    { table: "document_edits", key: pageId },
+    "UPDATE document_edits SET dispatched = 1 WHERE page_id = ? AND dispatched = 0 AND operation_id IN (SELECT value FROM json_each(?))",
+    [pageId, ids(operationIds)],
+  );
+}
+
+/** Marks rows acknowledged and removes their journal rows in the same write. */
+export function* acknowledgeDocumentEdits(tx: WriteTransaction, pageId: string, operationIds: readonly string[]): Task<void> {
+  for (const id of operationIds) yield* acknowledgeDocumentUpdate(tx, pageId, id);
+  yield* tx.run(
+    { table: "document_edits", key: pageId },
+    "DELETE FROM document_edits WHERE page_id = ? AND operation_id IN (SELECT value FROM json_each(?))",
+    [pageId, ids(operationIds)],
+  );
+}
+
+/**
+ * Gives a row a new ID; its bytes, sequence and dispatch state stay. A row that was ever dispatched may get one only
+ * after the server refused that row in a way that proves it holds no receipt for it (see `DocumentSender`).
+ */
+export function* renumberDocumentEdit(tx: WriteTransaction, pageId: string, from: string, to: string): Task<void> {
+  yield* renumberLocalDocumentUpdate(tx, pageId, from, to);
+  yield* tx.run({ table: "document_edits", key: pageId }, "UPDATE document_edits SET operation_id = ? WHERE page_id = ? AND operation_id = ?", [
+    to,
+    pageId,
+    from,
+  ]);
+}
+
+/** Deletes every unacknowledged local row of a page and its journal rows. */
+export function* discardDocumentEdits(tx: WriteTransaction, pageId: string): Task<void> {
+  yield* storageTransaction(tx).runInternal(
+    { table: "document_updates", key: pageId },
+    "DELETE FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0",
+    [pageId],
+  );
+  yield* tx.run({ table: "document_edits", key: pageId }, "DELETE FROM document_edits WHERE page_id = ?", [pageId]);
+}
+
+/** Rows whose journal row lost its update, when another feature deleted the page's local rows. */
+export const orphanedEdits = `SELECT 1 FROM document_edits e WHERE NOT EXISTS (
+  SELECT 1 FROM document_updates u WHERE u.page_id = e.page_id AND u.operation_id = e.operation_id AND u.origin = 'local' AND u.acknowledged = 0
+)`;
+
+/** Deletes journal rows whose update is gone, together with the text typed into them. */
+export function* deleteOrphanedEdits(tx: WriteTransaction): Task<void> {
+  yield* tx.run(
+    { table: "document_edits" },
+    `DELETE FROM document_edits WHERE NOT EXISTS (
+      SELECT 1 FROM document_updates u WHERE u.page_id = document_edits.page_id AND u.operation_id = document_edits.operation_id
+        AND u.origin = 'local' AND u.acknowledged = 0
+    )`,
+  );
+}
+
+/**
+ * Merges each run of adjacent undispatched editor rows after the last dispatched row into one row with a new ID,
+ * kept at the run's first sequence, while the merged update stays within `limit`. The server has never seen these
+ * rows. Draft rows, remote rows and rows of another session or generation end a run. Returns the number of merges.
+ */
+export function* mergeUndispatched(tx: WriteTransaction, pageId: string, newId: () => string, limit = UPDATE_LIMIT): Task<number> {
+  const records = (yield* tx.all<RowRecord>(`${rowsQuery} ORDER BY u.sequence`, [pageId])).map((record) => ({
+    ...row(record),
+    pending: record.origin === "local" && !record.acknowledged,
+  }));
+  let start = 0;
+  records.forEach((record, index) => {
+    if (record.pending && record.edit && record.dispatched) start = index + 1;
+  });
+  const runs: PendingRow[][] = [];
+  let run: PendingRow[] = [];
+  for (const record of records.slice(start)) {
+    const mergeable = record.pending && record.edit && !record.dispatched;
+    if (mergeable && run.length && run[0]!.session === record.session && run[0]!.generation === record.generation) run.push(record);
+    else {
+      if (run.length > 1) runs.push(run);
+      run = mergeable ? [record] : [];
+    }
+  }
+  if (run.length > 1) runs.push(run);
+  let merges = 0;
+  for (const candidates of runs) {
+    let chunk: PendingRow[] = [];
+    let merged: Uint8Array | undefined;
+    const finish = function* () {
+      if (chunk.length > 1 && merged) {
+        yield* replaceDocumentEdits(tx, pageId, chunk, newId(), merged);
+        merges++;
+      }
+    };
+    for (const candidate of candidates) {
+      const next = merged ? mergeUpdates([merged, candidate.bytes]) : candidate.bytes;
+      if (!merged || next.length <= limit) {
+        chunk.push(candidate);
+        merged = next;
+        continue;
+      }
+      yield* finish();
+      chunk = [candidate];
+      merged = candidate.bytes;
+    }
+    yield* finish();
+  }
+  return merges;
+}
+
+function* replaceDocumentEdits(tx: WriteTransaction, pageId: string, rows: PendingRow[], operationId: string, bytes: Uint8Array): Task<void> {
+  const operationIds = rows.map(({ operationId }) => operationId);
+  yield* replaceLocalDocumentUpdates(tx, pageId, operationIds, { operationId, bytes });
+  yield* tx.run(
+    { table: "document_edits", key: pageId },
+    "DELETE FROM document_edits WHERE page_id = ? AND operation_id IN (SELECT value FROM json_each(?))",
+    [pageId, ids(operationIds)],
+  );
+  const { session, generation } = rows[0]!;
+  yield* tx.run(
+    { table: "document_edits", key: pageId },
+    "INSERT INTO document_edits(operation_id, page_id, session, generation, typed) VALUES (?, ?, ?, ?, ?)",
+    [operationId, pageId, session, generation, rows.map(({ typed }) => typed).join("")],
+  );
+}
+
+export function* readHeadBlock(tx: ReadTransaction, pageId: string): Task<{ blocked: Block | null; blockedCatalog: string | null }> {
+  const [head] = yield* tx.all<{ blocked: Block | null; blocked_catalog: string | null }>(
+    "SELECT blocked, blocked_catalog FROM document_heads WHERE page_id = ?",
+    [pageId],
+  );
+  return { blocked: head?.blocked ?? null, blockedCatalog: head?.blocked_catalog ?? null };
+}
+
+/** A head written only to hold a block has sequence 0 and no revision until the editor applies server state. */
+export function* setHeadBlock(tx: WriteTransaction, pageId: string, generation: string, blocked: Block | null, catalog: string | null): Task<void> {
+  const change = { table: "document_heads", key: pageId };
+  if (!blocked) {
+    yield* tx.run(change, "UPDATE document_heads SET blocked = NULL, blocked_catalog = NULL WHERE page_id = ?", [pageId]);
+    return;
+  }
+  yield* tx.run(
+    change,
+    `INSERT INTO document_heads(page_id, generation, sequence, revision, blocked, blocked_catalog) VALUES (?, ?, '0', '', ?, ?)
+     ON CONFLICT(page_id) DO UPDATE SET blocked = excluded.blocked, blocked_catalog = excluded.blocked_catalog`,
+    [pageId, generation, blocked, catalog],
+  );
+}
+
+type Waiter = { entry: JournalEntry & { operationId: string }; resolve: () => void; reject: (error: unknown) => void };
+
+/**
+ * Queues the session's local updates. Each call issues its write in the same turn, so rows commit in call order.
+ * Calls made while a write is in flight join the next write. A failed write rejects its entries and every entry
+ * queued behind it, because later updates can depend on the lost ones; the session then rebuilds from the replica.
+ */
+export class DocumentJournal {
+  private queued: Waiter[] = [];
+  private writing?: Promise<void>;
+
+  constructor(
+    private replica: Replica,
+    private options: { newId: () => string; available?: () => boolean; written?: (pageIds: string[]) => void },
+  ) {}
+
+  /** Resolves with the row's operation ID once it has committed. */
+  queue(entry: JournalEntry): Promise<string> {
+    const operationId = this.options.newId();
+    return new Promise<string>((resolve, reject) => {
+      this.queued.push({ entry: { ...entry, operationId }, resolve: () => resolve(operationId), reject });
+      this.writing ??= this.drain();
+    });
+  }
+
+  /** Waits until every queued update has committed or failed, for example before the app moves to the background. */
+  async settled(): Promise<void> {
+    while (this.writing) await this.writing;
+  }
+
+  private async drain() {
+    const available = this.options.available ?? (() => true);
+    while (this.queued.length) {
+      const batch = this.queued.splice(0);
+      try {
+        await this.replica.write(function* (tx) {
+          if (!available() || (yield* recoveryLocked(tx))) throw new ConnectionError("cancelled");
+          for (const { entry } of batch) yield* appendDocumentEdit(tx, entry);
+          guardCommit(tx, () => {
+            if (!available()) throw new ConnectionError("cancelled");
+          });
+        });
+      } catch (error) {
+        for (const waiter of [...batch, ...this.queued.splice(0)]) waiter.reject(error);
+        continue;
+      }
+      for (const waiter of batch) waiter.resolve();
+      this.options.written?.([...new Set(batch.map(({ entry }) => entry.pageId))]);
+    }
+    this.writing = undefined;
+  }
+}

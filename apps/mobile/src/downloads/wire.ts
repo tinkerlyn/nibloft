@@ -137,12 +137,28 @@ function references(document: Doc, issuer: string) {
   return { refs, quotes };
 }
 
+/** The account's record of requests to the Document snapshot, updates and changes routes, which share one limit. */
+export type DocumentRequests = { take(): void };
+
+/** Records each request in `requests` as it leaves, after its last check, retries included. */
+function recorded(beforeSend: BodyRequest["beforeSend"], requests?: DocumentRequests): BodyRequest["beforeSend"] {
+  if (!requests) return beforeSend;
+  return Object.assign(async () => beforeSend?.(), {
+    checkAtDispatch: () => {
+      beforeSend?.checkAtDispatch?.();
+      requests.take();
+    },
+  });
+}
+
 export function downloadWire(
   connection: Pick<ConnectionClient, "pinAccount">,
   identity: Parameters<ConnectionClient["pinAccount"]>[0],
   extensions: readonly BodyDownloader[] = [],
   quoteSource?: QuoteSource,
   digest?: (bytes: Uint8Array) => Promise<string>,
+  /** Snapshot and change requests are recorded here; downloads wait only for the server's own 429. */
+  requests?: DocumentRequests,
 ): DownloadWire {
   const document: BodyDownloader = {
     kind: "document",
@@ -160,7 +176,7 @@ export function downloadWire(
             query.set("stateVector", base64url(vector));
           }
           await beforeSend?.();
-          const response = await account.request(`${mobileApiPrefix}/documents/snapshot?${query}`, { signal, beforeSend });
+          const response = await account.request(`${mobileApiPrefix}/documents/snapshot?${query}`, { signal, beforeSend: recorded(beforeSend, requests) });
           const snapshot = mobileDocumentSnapshotSchema.parse(response.notModified ? null : response.data);
           if (snapshot.id !== pageId || snapshot.incarnation !== generation) throw new DownloadFailure("integrity");
           applyUpdate(doc, decode(snapshot.update));
@@ -227,7 +243,12 @@ export function downloadWire(
     async changes(incarnation, documents, signal, beforeSend) {
       const account = await connection.pinAccount(identity);
       await beforeSend?.();
-      const response = await account.request(`${mobileApiPrefix}/documents/changes`, { method: "POST", body: { incarnation, documents }, signal, beforeSend });
+      const response = await account.request(`${mobileApiPrefix}/documents/changes`, {
+        method: "POST",
+        body: { incarnation, documents },
+        signal,
+        beforeSend: recorded(beforeSend, requests),
+      });
       const changes = mobileDocumentChangesSchema.parse(response.notModified ? null : response.data);
       const ids = new Set(documents.map(({ id }) => id));
       if (changes.incarnation !== incarnation || ![...changes.changed.map(({ id }) => id), ...changes.unavailable].every((id) => ids.delete(id))) {
