@@ -77,6 +77,9 @@ const assetRoutes = new Set([
   "GET /api/mobile/v1/covers/search",
   "POST /api/mobile/v1/covers/photo",
   "POST /api/mobile/v1/covers/upload",
+  "GET /api/mobile/v1/icons",
+  "GET /api/mobile/v1/icons/image",
+  "HEAD /api/mobile/v1/icons/image",
 ]);
 
 function expectedBrowserRole(row: (typeof inventory)[number]) {

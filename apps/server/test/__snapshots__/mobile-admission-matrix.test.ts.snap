@@ -14,6 +14,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/scim/v2/Users",
     "GET /api/scim/v2/Users/:id",
     "HEAD /api/mobile/v1/assets/download",
+    "HEAD /api/mobile/v1/icons/image",
     "HEAD /api/scim/v2/Groups",
     "HEAD /api/scim/v2/Groups/:id",
     "HEAD /api/scim/v2/ServiceProviderConfig",
@@ -50,6 +51,8 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/database/changes",
     "GET /api/mobile/v1/database/projection",
     "GET /api/mobile/v1/documents/snapshot",
+    "GET /api/mobile/v1/icons",
+    "GET /api/mobile/v1/icons/image",
     "GET /api/mobile/v1/library/saved-searches",
     "GET /api/mobile/v1/personal/comments/page",
     "GET /api/mobile/v1/personal/tasks/assignees",
@@ -1731,6 +1734,32 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "viewer",
     "target": "self",
   },
+  "GET /api/mobile/v1/icons": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/icons",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/icons/image": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/icons/:id/image",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
   "GET /api/mobile/v1/library/saved-searches": {
     "credentials": "device",
     "guests": {
@@ -2246,6 +2275,19 @@ exports[`snapshots device admission and every registered declaration > declared 
     "guests": {
       "method": "HEAD",
       "route": "/api/attachments/:id",
+    },
+    "kind": "account",
+    "methods": [
+      "HEAD",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "HEAD /api/mobile/v1/icons/image": {
+    "credentials": "device",
+    "guests": {
+      "method": "HEAD",
+      "route": "/api/icons/:id/image",
     },
     "kind": "account",
     "methods": [
@@ -4197,6 +4239,8 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/database/changes",
     "GET /api/mobile/v1/database/projection",
     "GET /api/mobile/v1/documents/snapshot",
+    "GET /api/mobile/v1/icons",
+    "GET /api/mobile/v1/icons/image",
     "GET /api/mobile/v1/library/saved-searches",
     "GET /api/mobile/v1/personal/comments/page",
     "GET /api/mobile/v1/personal/tasks/assignees",
@@ -4225,6 +4269,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/workspaces/:id/member-lookup",
     "GET /api/workspaces/:id/members",
     "HEAD /api/mobile/v1/assets/download",
+    "HEAD /api/mobile/v1/icons/image",
     "PATCH /api/auth/me",
     "PATCH /api/mobile/v1/assets/uploads",
     "PATCH /api/mobile/v1/push/registration",

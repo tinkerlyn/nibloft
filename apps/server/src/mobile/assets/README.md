@@ -129,6 +129,26 @@ When `operations.assets.coverGallery` is true, read `GET /api/mobile/v1/covers/s
 
 For an attached cover, use its ID from `/api/attachments/<id>` with `GET /api/mobile/v1/assets/download?id=<id>&incarnation=<generation>`. The asset manifest for the page also lists the cover when attached. Save it alongside the authorized page for offline display and remove it when the page or grant is removed. Download requires current read access to the attachment's page. A gradient renders locally. A linked photo uses the library URL and depends on the client or library cache for offline display.
 
+## Custom icons
+
+When `operations.assets.customIcons` is true, `GET /api/mobile/v1/icons` lists the server's custom page icons: the
+same library the browser's icon picker shows, newest first. Each entry is `{ id, name, mediaType, size, sha256 }`
+(`mobileCustomIconList` in the shared package). A page uses one through `page.setIcon` with the value `icon:<id>`.
+Read the bytes with `GET` or `HEAD /api/mobile/v1/icons/image?id=<id>`. The answer carries the image's media type,
+`X-Content-Type-Options: nosniff` and the ETag `"sha256-<hash>"`. An unknown ID, an icon deleted in the browser
+and a row whose file is missing all return `404`; a malformed ID returns `400 invalid_input`. Both routes are rate
+limited per device session: 30 lists and 300 images a minute.
+
+The rule is the browser's. Every signed-in account sees every icon, page-only guests included, so the device routes
+declare an account scope with the browser's guest policy (`GET /api/icons` and `/api/icons/:id/image`). They need a
+current device session: a revoked device, a disabled account and a guest after guests are turned off get
+`401 session_revoked`; browser cookies and personal API tokens are not device credentials. Unlike the browser's image
+route, which public pages use, the device image route needs a session. Uploading and deleting icons stay in the
+browser, where only the uploader or an administrator can delete one.
+
+Keep the list and the images for offline use. Compare `sha256` to decide whether a cached image is still current,
+and drop cached images whose IDs leave the list.
+
 The expiry pass scans cover URLs, document bodies, database cell values and history in batches of at most 64 rows. It yields between reads and checks a 3 ms budget after each row. The existing attachment index serves file search, and the orphan sweep checks for missing attachment records. Scanning the existing fields in batches avoids the write and backfill costs of a reference index.
 
 Temporary SQLite triggers record inserted and edited page and history rows during the pass on the server connection. The pass rechecks those rows and each draft's deadline with the write lock held, in transactions of at most four drafts. The recheck accepts up to 256 distinct changed rows and 4 MiB of reference fields in total. A changed row above 4 MiB, a set of changes above either limit, a commit on another connection, or a schema change defers the remaining drafts to the next pass.
