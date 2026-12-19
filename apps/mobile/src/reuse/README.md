@@ -33,3 +33,5 @@ The import CSV preview adapts the parser, column matching and type inference fro
 The board's default column property in `src/database/model/board.ts` adapts `boardGroupProp` from `apps/web/src/database/BoardView.tsx`. Its card moves, column order and new-card values use the shared `moveToGroup`, `moveGroup` and `newRowValues`.
 
 The calendar view in `src/database/model/calendar.ts` and `src/database/calendar/` adapts `useDays`, `timeOf`, `placeRow` and `moveDate` from `apps/web/src/database/Calendar.tsx`. It places rows and moves them with the shared `calendarDateProp`, `rowDays`, `shiftDate` and `daysBetween`.
+
+The timeline view in `src/database/timeline/` adapts `TimelineView` and `useDependencyArrows` from `apps/web/src/database/TimelineView.tsx`. Its rules (scales, stepping, the date a moved bar saves, the bar drawn while dragging, the labelled days and the dependency arrows) moved into the shared `packages/shared/src/timeline.ts`, which the web timeline now uses too. Sub-items and dependencies come from the shared `subItemProps`, `subItemsOf` and `dependencyProps`.

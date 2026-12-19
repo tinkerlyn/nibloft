@@ -1,4 +1,4 @@
-import type { CellValue, DatabaseProperty, DatabaseRow } from "../reuse/database";
+import { subItemProps, type CellValue, type DatabaseProperty, type DatabaseRow } from "../reuse/database";
 import type { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { pageTypeGlyph } from "../design/tokens";
 import type { NativeMenuItem } from "../../modules/popover";
@@ -12,6 +12,8 @@ export type RowActions = {
   /** `lane`: a board's row of columns (sub-group) the new row is added to. */
   create?: (group?: string, lane?: string) => void;
   createBelow(after: string, group?: string): void;
+  /** Creates a sub-item of a row, as "Add a sub-item" on the web; absent when rows can't be created. */
+  addSubItem?: (row: DatabaseRow) => void;
   commit(rowId: string, prop: DatabaseProperty, value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[]): Promise<void>;
   canEdit(rowId: string): boolean;
   duplicate?: (row: DatabaseRow) => (() => void) | undefined;
@@ -67,6 +69,9 @@ export function rowMenu(
       subtitle: createDisabled && t(createDisabled),
       run: () => actions.createBelow(id, group),
     },
+    ...(actions.addSubItem && subItemProps(info.schema.properties) && actions.canEdit(id)
+      ? [{ id: "subItem", title: t("subItems.add"), symbol: "arrow.turn.down.right", group: "edit", run: () => actions.addSubItem!(row.row) }]
+      : []),
     {
       id: "reorder",
       title: t("mobileDatabase.reorder"),

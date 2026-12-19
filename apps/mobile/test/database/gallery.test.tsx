@@ -68,6 +68,7 @@ vi.mock("../../src/database/view-config/ViewControls", () => ({
 vi.mock("../../src/database/table/TableView", () => ({ TableView: ui.table }));
 vi.mock("../../src/database/list/ListView", () => ({ ListView: () => null }));
 vi.mock("../../src/database/calendar/CalendarView", () => ({ CalendarView: () => null }));
+vi.mock("../../src/database/timeline/TimelineView", () => ({ TimelineView: () => null }));
 vi.mock("../../modules/shell", () => ({ NativeShellSymbol: () => null }));
 vi.mock("../../modules/popover", () => ({
   NativeMenuButton: (props: { symbol: string; label: string }) => {

@@ -204,7 +204,8 @@ export class ViewLayout {
     const subGroup = !this.disabled && board && boardSubGroupProperty(ctx.properties, config);
     const calendar = !this.disabled && this.view?.type === "calendar" ? calendarProperty(ctx.properties, config) : undefined;
     const parent = subItemProps(ctx.properties)?.parent;
-    const nest = !group && parent && (!this.view || this.view.type === "table" || this.view.type === "list" || this.view.type === "timeline");
+    // A timeline shows its rows flat, as on the web: sub-items nest in tables and lists.
+    const nest = !group && parent && (!this.view || this.view.type === "table" || this.view.type === "list");
     if (!group && !subGroup && !nest && !calendar && !Object.keys(config.calculations ?? {}).length) {
       this.current = { entries: null, count: this.order.length, groups: [], subGroups: [], groupRows: new Map(), summaries: {} };
       return this.current;
