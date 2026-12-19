@@ -1,5 +1,6 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import { getTabs, sideOf, subscribeToTabs, updateTabs, useTabs, withSide, type TabsState } from "./tabs";
+import { navigationPane, swapPanePin, togglePanePin, type PaneId, type PanePin } from "@nibloft/shared";
+import { getTabs, pinOf, sideOf, subscribeToTabs, updateTabs, useTabs, withPin, withSide, type TabsState } from "./tabs";
 
 /**
  * Split view: two places of the app side by side. The main pane is the one the address bar drives; the side pane, on
@@ -8,6 +9,14 @@ import { getTabs, sideOf, subscribeToTabs, updateTabs, useTabs, withSide, type T
  *
  * The side pane is drawn by components/SplitView.tsx inside a router of its own, so that pages use `useParams`,
  * `useNavigate`, `<Link>`… as usual: inside it, they read and move the side pane, not the address bar.
+ *
+ * One of the two panes can be pinned (the rule is in packages/shared/src/panes.ts, the same as on the iPad): what
+ * would have changed it, by a link, the sidebar, search, back and forward…, changes the other pane. The pin is kept
+ * with the side pane (lib/tabs.ts), so each tab has its own, and it acts only while two panes are shown. For the main
+ * pane, which the address bar drives, `deflectMainNavigation` (called by components/PaneNavigation.tsx, around the
+ * router's navigator) sends a link to the side pane before the address changes, and `takeDeflectedMain` brings the
+ * main pane back when the browser's back and forward buttons moved it. A drop onto a pane and "Open to the side" are
+ * the person's own choice of pane: they replace its content, which stays pinned.
  *
  * For other features:
  *
@@ -20,7 +29,7 @@ import { getTabs, sideOf, subscribeToTabs, updateTabs, useTabs, withSide, type T
  *   usePane()               just the caller's pane.
  */
 
-export type PaneId = "main" | "side";
+export type { PaneId };
 
 /** The pane a component is drawn in (null: outside both). */
 export const PaneContext = createContext<PaneId | null>(null);
@@ -36,6 +45,11 @@ export const usePaneOverlay = () => useContext(PaneOverlayContext);
 /** The pane is narrower than a phone's landscape width while split: pages take their compact margins. */
 export const PaneNarrowContext = createContext(false);
 export const usePaneNarrow = () => useContext(PaneNarrowContext);
+
+/** The places a pane can show: what the side pane's routes accept (components/SplitView.tsx). */
+const PANE_PATH = /^\/(page\/[^/]+|file\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account(\/[^/]+)?|admin(\/[^/]+)?)?\/?$/;
+const pathnameOf = (path: string) => path.split(/[?#]/)[0]!;
+const isPanePath = (path: string) => PANE_PATH.test(pathnameOf(path));
 
 /** Each pane is at least this wide; with less room, there is only one. */
 export const MIN_PANE_WIDTH = 320;
@@ -58,6 +72,12 @@ const changed = () => {
   listeners.forEach((l) => l());
 };
 
+/**
+ * The place the main pane is pinned on (with its tab: "" while the bar is off). Normally the one it shows; kept apart
+ * so that a move of the address bar that was not stopped (back, forward) can be undone.
+ */
+let held = { slot: "", path: "" };
+
 /** Where the side pane was before (its back button), by tab: "" while the tab bar is off. */
 const backStacks = new Map<string, string[]>();
 /** The state given with the last move of the side pane (`navigate(to, { state })`), and its key, as a router keeps. */
@@ -72,9 +92,60 @@ const stackOf = (s: TabsState) => {
   return stack;
 };
 
+/** The pane that is pinned while two panes are shown (null: none; with one pane the pin waits). */
+export const getPinnedPane = (): PanePin => (room && getSidePath() ? pinOf(getTabs()) : null);
+
+const pinnedMainPath = () => (held.slot === slotOf(getTabs()) ? held.path : mainPath);
+
+/** Tells that the main pane is going to `path` on purpose (a tab chosen, the panes swapped), whatever its pin. */
+export function expectMain(path: string) {
+  held = { slot: slotOf(getTabs()), path };
+}
+
+/** The pane a navigation to `path` changes, `wanted` being the one it would change without a pin. */
+function paneFor(wanted: PaneId, path: string): PaneId {
+  const pin = getPinnedPane();
+  if (!pin || !isPanePath(path)) return wanted;
+  const here = wanted === "main" ? pinnedMainPath() : getSidePath();
+  return navigationPane(pin, wanted, !!here && pathnameOf(here) === pathnameOf(path));
+}
+
+/** Whether the main pane, pinned, would leave its place for `path`. */
+export const leavesPinnedMain = (path: string) => paneFor("main", path) === "side";
+
+/**
+ * A navigation of the address bar (a link, the sidebar, search…) to `path` while the main pane is pinned: it goes to the
+ * side pane instead. Returns true when it did, and the address bar stays where it is.
+ */
+export function deflectMainNavigation(path: string, state?: unknown): boolean {
+  if (!leavesPinnedMain(path)) return false;
+  sidePaneNavigate(path, { state });
+  return true;
+}
+
+/**
+ * The address bar moved to another place by itself (the browser's back and forward buttons) while the main pane is
+ * pinned: the new place goes to the side pane, and the pinned one is returned, to put the main pane back on.
+ */
+export function takeDeflectedMain(): string | null {
+  if (!leavesPinnedMain(mainPath)) return null;
+  const back = pinnedMainPath();
+  sidePaneNavigate(mainPath);
+  return back;
+}
+
+/** Pins `pane` (releasing the other), or releases it if it was the pinned one. */
+export function togglePinnedPane(pane: PaneId) {
+  const next = togglePanePin(getPinnedPane(), pane);
+  if (next === "main") expectMain(mainPath);
+  updateTabs((s) => withPin(s, next));
+  changed();
+}
+
 /** The main pane's place and how to move it: kept here by the split view, which is drawn in its router. */
 export function setMainPane(path: string, navigate: (path: string) => void) {
   mainNavigate = navigate;
+  if (!leavesPinnedMain(path)) expectMain(path);
   if (path === mainPath) return;
   mainPath = path;
   changed();
@@ -106,7 +177,7 @@ export function sideEntry(path: string) {
   return entry;
 }
 
-/** Moves the side pane to `path`: from a link inside it, or from elsewhere ("Open to the side"). */
+/** Moves the side pane to `path`, whatever its pin: "Open to the side", a drop, or what a pinned main pane let through. */
 export function sidePaneNavigate(path: string, opts: { replace?: boolean; state?: unknown } = {}) {
   const s = getTabs();
   const current = sideOf(s);
@@ -116,16 +187,23 @@ export function sidePaneNavigate(path: string, opts: { replace?: boolean; state?
   updateTabs((st) => withSide(st, path));
 }
 
-/** Moves the pane the person is working in. */
+/** A link followed inside the side pane: it moves the side pane, unless that is the pinned one. */
+export function sidePaneLink(path: string, opts: { replace?: boolean; state?: unknown } = {}) {
+  if (!opts.replace && paneFor("side", path) === "main") mainNavigate?.(path);
+  else sidePaneNavigate(path, opts);
+}
+
+/** Moves the pane the person is working in (the other one, if it is the pinned one). */
 export function navigateFocusedPane(path: string) {
-  if (getFocusedPane() === "side") sidePaneNavigate(path);
+  if (getFocusedPane() === "side") sidePaneLink(path);
   else mainNavigate?.(path);
 }
 
-/** Whether the side pane has somewhere to go back to. */
-export const canGoBack = () => stackOf(getTabs()).length > 0;
+/** Whether the side pane has somewhere to go back to (not while it is pinned: its place does not change). */
+export const canGoBack = () => getPinnedPane() !== "side" && stackOf(getTabs()).length > 0;
 
 export function sidePaneBack() {
+  if (getPinnedPane() === "side") return;
   const previous = stackOf(getTabs()).pop();
   if (previous) sidePaneNavigate(previous, { replace: true });
 }
@@ -138,11 +216,13 @@ export function openInSidePane(path: string) {
 
 /**
  * Opens `path` beside the pane `from`, keeping what it shows in view (a quote of a file opens the file next to its
- * page): in the other pane, or, with no room for two, in the only one.
+ * page): in the other pane, or, with no room for two, in the only one. A pinned pane is not changed: if the other one
+ * is it, the file opens in `from` itself.
  */
 export function openBeside(path: string, from: PaneId | null) {
-  if (from === "side" && room) return mainNavigate?.(path);
-  openInSidePane(path);
+  if (!room) return mainNavigate?.(path);
+  if (paneFor(from === "side" ? "main" : "side", path) === "main") mainNavigate?.(path);
+  else sidePaneNavigate(path);
 }
 
 export function closeSidePane() {
@@ -166,7 +246,9 @@ export function swapPanes() {
   if (!side) return;
   const main = mainPath;
   backStacks.delete(slotOf(getTabs()));
-  updateTabs((s) => withSide(s, main));
+  // The pin goes with the content it was set on.
+  updateTabs((s) => withPin(withSide(s, main), swapPanePin(pinOf(s))));
+  expectMain(side);
   mainNavigate?.(side);
 }
 
@@ -200,6 +282,8 @@ export interface SidePane {
   isSidePane: boolean;
   /** The pane being worked in. */
   focused: PaneId;
+  /** The pinned pane while there are two (null: none). */
+  pinned: PaneId | null;
   /** What the other pane shows, while there are two. */
   otherPath: string | null;
   /** The page open in the other pane, if it shows one. */
@@ -220,6 +304,7 @@ export function useSidePane(): SidePane {
     pane,
     isSidePane: pane === "side",
     focused: shown ? focused : "main",
+    pinned: shown ? pinOf(getTabs()) : null,
     otherPath,
     otherPageId: pageIdOf(otherPath),
     open: openInSidePane,

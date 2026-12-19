@@ -8,9 +8,11 @@ import {
   move,
   open,
   othersOf,
+  pinOf,
   rightOf,
   sideOf,
   togglePin,
+  withPin,
   withSide,
   withTabs,
   type TabsState,
@@ -157,5 +159,43 @@ describe("the side pane of the split view", () => {
   it("is taken by the first tab, opened while it was showing", () => {
     const s = follow({ ...withSide(EMPTY, "/page/x"), enabled: true }, "/page/a");
     expect(sideOf(s)).toBe("/page/x");
+  });
+});
+
+describe("the pinned pane of the split view", () => {
+  it("needs a side pane, and is released when it closes", () => {
+    expect(pinOf(withPin(EMPTY, "main"))).toBeNull();
+    let s = withPin(withSide(EMPTY, "/page/x"), "side");
+    expect(pinOf(s)).toBe("side");
+    s = withSide(s, null);
+    expect(pinOf(s)).toBeNull();
+    expect(withPin(withSide(s, "/page/y"), null)).toEqual(withSide(s, "/page/y"));
+  });
+
+  it("changes sides, or is released, with the pin button", () => {
+    let s = withSide(EMPTY, "/page/x");
+    s = withPin(s, "main");
+    expect(pinOf(s)).toBe("main");
+    expect(pinOf(withPin(s, "side"))).toBe("side");
+    expect(pinOf(withPin(s, null))).toBeNull();
+  });
+
+  it("belongs to each tab while the bar is on, as the side pane does", () => {
+    let s = withPin(withSide(three(), "/tasks"), "main");
+    expect(s.tabs.find((t) => t.path === "/page/b")!.pin).toBe("main");
+    s = activate(s, idOf(s, "/page/c"));
+    expect(pinOf(s)).toBeNull();
+    s = withPin(withSide(s, "/page/x"), "side");
+    s = activate(s, idOf(s, "/page/b"));
+    expect(pinOf(s)).toBe("main");
+    s = follow(s, "/page/d");
+    expect(pinOf(s)).toBe("main");
+  });
+
+  it("is not copied to new tabs, and goes with the side pane when the bar is turned on", () => {
+    expect(pinOf(open(withPin(withSide(three(), "/page/x"), "main"), "/page/z"))).toBeNull();
+    const s = withPin(withSide({ ...three(), enabled: false }, "/page/x"), "side");
+    expect(pinOf(withTabs(s, true))).toBe("side");
+    expect(pinOf(follow({ ...s, enabled: true, tabs: [], active: null }, "/page/a"))).toBe("side");
   });
 });

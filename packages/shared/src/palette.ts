@@ -238,6 +238,7 @@ export function splitPalette(
     { id: "split:open", title: () => t("split.openCurrent"), keywords, section: "go", shortcut: shown ? undefined : closeKey, when: () => canOpen },
     { id: "split:close", title: () => t("split.close"), keywords, section: "go", shortcut: closeKey, when: () => shown },
     { id: "split:focus", title: () => t("split.focusOther"), keywords, section: "go", shortcut: switchKey, when: () => shown },
+    { id: "split:pin", title: () => t("split.pinCurrent"), keywords, section: "go", when: () => shown },
   ];
 }
 

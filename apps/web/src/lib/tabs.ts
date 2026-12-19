@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { parsePanePin, type PanePin } from "@nibloft/shared";
 
 /**
  * Tabs of open pages, as in a web browser (optional, see "Account › Appearance"). Each tab holds a place in the app;
@@ -14,6 +15,8 @@ export interface Tab {
   pinned: boolean;
   /** What its side pane shows, when the tab is split in two (see lib/panes.ts). */
   side?: string;
+  /** The pane that is pinned while the tab is split in two (see lib/panes.ts): navigation changes the other one. */
+  pin?: "main" | "side";
 }
 
 export interface TabsState {
@@ -25,6 +28,8 @@ export interface TabsState {
   insertAt?: number;
   /** The side pane while the tab bar is off (each tab has its own when it is on). */
   side?: string;
+  /** The pinned pane while the tab bar is off (each tab has its own when it is on). */
+  pin?: "main" | "side";
 }
 
 export const EMPTY: TabsState = { enabled: false, tabs: [], active: null };
@@ -50,7 +55,7 @@ export function follow(state: TabsState, path: string): TabsState {
     const existing = state.tabs.find((t) => t.path === path);
     if (existing) return { ...state, active: existing.id, insertAt: undefined };
     // The first tab keeps the side pane open before it.
-    const tab = { id: newId(), path, pinned: false, ...(state.side ? { side: state.side } : {}) };
+    const tab = { id: newId(), path, pinned: false, ...(state.side ? { side: state.side, ...(state.pin ? { pin: state.pin } : {}) } : {}) };
     return { ...state, tabs: [...state.tabs, tab], active: tab.id, insertAt: undefined };
   }
   if (active.pinned) {
@@ -155,13 +160,33 @@ export function sideOf(state: TabsState): string | null {
   return (tab ? tab.side : state.side) ?? null;
 }
 
-/** Shows `path` in the side pane, or closes it (null). */
+/** Shows `path` in the side pane, or closes it (null: with one pane, nothing is pinned). */
 export function withSide(state: TabsState, path: string | null): TabsState {
   if (sideOf(state) === path) return state;
   const tab = sideTab(state);
   const side = path ?? undefined;
-  if (tab) return { ...state, tabs: state.tabs.map((t) => (t === tab ? { ...t, side } : t)) };
-  return { ...state, side };
+  if (tab) return { ...state, tabs: state.tabs.map((t) => (t === tab ? withoutPin({ ...t, side }, path === null) : t)) };
+  return withoutPin({ ...state, side }, path === null);
+}
+
+function withoutPin<T extends { pin?: "main" | "side" }>(holder: T, clear: boolean): T {
+  if (!clear || !holder.pin) return holder;
+  const { pin: _pin, ...rest } = holder;
+  return rest as T;
+}
+
+/** The pinned pane of the split view (null: none, or only one pane). */
+export function pinOf(state: TabsState): PanePin {
+  const tab = sideTab(state);
+  return parsePanePin(tab ? tab.pin : state.pin);
+}
+
+/** Pins a pane, or releases the pin (null). It needs a side pane: with one pane, nothing is pinned. */
+export function withPin(state: TabsState, pin: PanePin): TabsState {
+  if (pinOf(state) === pin || (pin && !sideOf(state))) return state;
+  const tab = sideTab(state);
+  if (tab) return { ...state, tabs: state.tabs.map((t) => (t === tab ? (pin ? { ...t, pin } : withoutPin(t, true)) : t)) };
+  return pin ? { ...state, pin } : withoutPin(state, true);
 }
 
 /* The store, shared by the tab bar, the account page and the menus. */
@@ -181,11 +206,16 @@ function read(userId: string): TabsState {
     const tabs = Array.isArray(saved?.tabs)
       ? saved.tabs
           .filter((t): t is Tab => !!t && typeof t.id === "string" && typeof t.path === "string" && !retiredDestination(t.path))
-          .map((t) => ({ id: t.id, path: t.path, pinned: !!t.pinned, ...(typeof t.side === "string" && !retiredDestination(t.side) ? { side: t.side } : {}) }))
+          .map((t) => {
+            const side = typeof t.side === "string" && !retiredDestination(t.side) ? t.side : undefined;
+            const pin = side ? parsePanePin(t.pin) : null;
+            return { id: t.id, path: t.path, pinned: !!t.pinned, ...(side ? { side } : {}), ...(pin ? { pin } : {}) };
+          })
       : [];
     const active = tabs.some((t) => t.id === saved?.active) ? saved!.active! : null;
     const side = typeof saved?.side === "string" && !retiredDestination(saved.side) ? saved.side : undefined;
-    return { enabled, tabs: ordered(tabs), active, ...(side ? { side } : {}) };
+    const pin = side ? parsePanePin(saved?.pin) : null;
+    return { enabled, tabs: ordered(tabs), active, ...(side ? { side } : {}), ...(pin ? { pin } : {}) };
   } catch {
     return EMPTY;
   }
@@ -195,7 +225,7 @@ function save() {
   if (!user) return;
   try {
     localStorage.setItem(ENABLED_KEY + user, state.enabled ? "1" : "0");
-    if (state.tabs.length || state.side) localStorage.setItem(TABS_KEY + user, JSON.stringify({ tabs: state.tabs, active: state.active, side: state.side }));
+    if (state.tabs.length || state.side) localStorage.setItem(TABS_KEY + user, JSON.stringify({ tabs: state.tabs, active: state.active, side: state.side, pin: state.pin }));
     else localStorage.removeItem(TABS_KEY + user);
   } catch {
     // Private browsing: kept for this visit only.
@@ -232,7 +262,9 @@ export function withTabs(state: TabsState, enabled: boolean): TabsState {
   const next = { ...state, enabled };
   if (!enabled || !state.side) return next;
   const tab = next.tabs.find((t) => t.id === next.active);
-  return tab && !tab.side ? { ...next, tabs: next.tabs.map((t) => (t === tab ? { ...t, side: state.side } : t)) } : next;
+  return tab && !tab.side
+    ? { ...next, tabs: next.tabs.map((t) => (t === tab ? { ...t, side: state.side, ...(state.pin ? { pin: state.pin } : {}) } : t)) }
+    : next;
 }
 
 export function subscribeToTabs(listener: () => void) {
