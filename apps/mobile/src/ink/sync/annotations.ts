@@ -8,7 +8,7 @@ import type { FileInkItem, InkEdit } from "../store";
 import { InkAccess, localPdf } from "./access";
 import { activeFileInk } from "./cache";
 import { InkRefresh } from "./refresh";
-import { nextRequest } from "./requests";
+import { canonicalJson, nextRequest } from "./requests";
 import { SurfaceUnavailable } from "./surface";
 import { newUuid } from "./uuid";
 
@@ -50,7 +50,9 @@ export type AnnotationReadPage =
       cursor: string | null;
       next: string | null;
     }
-  | { status: "reset"; incarnation: string; reason: string };
+  | { status: "reset"; incarnation: string; reason: string }
+  /** The targeted read of one annotation (`annotationId`): null when it is missing or deleted. */
+  | { status: "annotation"; incarnation: string; file: FileIdentity; annotation: StoredAnnotation | null };
 
 export type AnnotationOutcome =
   | { id: string; outcome: "applied"; annotationId: string; revision: number; deleted: boolean }
@@ -59,7 +61,12 @@ export type AnnotationOutcome =
 
 export interface AnnotationTransport {
   incarnation(): Promise<string | undefined>;
-  read(pageId: string, incarnation: string, query: { since?: string; next?: string }, beforeSend?: InkReadGuard["beforeSend"]): Promise<AnnotationReadPage>;
+  read(
+    pageId: string,
+    incarnation: string,
+    query: { since?: string; next?: string; annotationId?: string },
+    beforeSend?: InkReadGuard["beforeSend"],
+  ): Promise<AnnotationReadPage>;
   write(
     pageId: string,
     incarnation: string,
@@ -81,8 +88,31 @@ type CommandRow = {
   base_rev: number | null;
   after: number | null;
 };
-/** What a refusal says about the annotation now: its live value, or that it is deleted. */
+/** What a refusal or a read says about the annotation now: its live value, or that it is deleted. */
 type Live = StoredAnnotation | { id: string; rev: number; deleted: true };
+
+/** What the confirmed copy `known` takes from `live`: only something newer. A deletion is newer than anything shown. */
+function newer(known: StoredAnnotation | undefined, live: Live | undefined) {
+  if (!live) return undefined;
+  if ("deleted" in live) return known ? live : undefined;
+  return known && known.rev >= live.rev ? undefined : live;
+}
+
+/**
+ * Refusals after which the server will not say what became of the command (its README: read current state before
+ * deciding). It holds a receipt for another payload (`id_reused`: a row an older build sent against another base), or
+ * for another session (`session_mismatch`: signed in again after a lost reply), or the command is past its 30 days
+ * (`expired`). The command may well have been applied.
+ */
+const UNANSWERED = new Set(["id_reused", "session_mismatch", "expired"]);
+
+/** Whether the annotation as the server holds it now is what `command` would have made it. */
+function applied(command: Command, current: StoredAnnotation | null) {
+  if (command.type === "create") return current !== null;
+  if (command.type === "delete") return current === null;
+  const value = command.value!;
+  return current !== null && canonicalJson({ color: current.color, anchor: current.anchor }) === canonicalJson({ color: value.color, anchor: value.anchor });
+}
 
 /** The request form of a queued command: a function of its stored row only, so a re-sent command is identical. */
 function wire({ id, annotationId, type, value, baseRev }: Command) {
@@ -543,6 +573,7 @@ export class FileInkSync {
         guard?.current();
         this.access.check();
       }
+      if (page.status === "annotation") throw new Error("Unexpected PDF annotation read.");
       if (page.status === "reset") {
         if (page.reason === "file_changed") return this.access.replaced();
         if (since === undefined) return;
@@ -687,8 +718,9 @@ export class FileInkSync {
         continue;
       }
       const ready = this.commands.filter((command) => command.after === null);
-      // Never sent against a recomputed base: a change or delete without one has nothing to be checked against.
-      const unbased = ready.find((command) => command.type !== "create" && command.baseRev === null);
+      // Never sent against a recomputed base: a change or delete without one has nothing to be checked against, and one
+      // the server refuses as invalid (not a positive integer) would fail the whole request.
+      const unbased = ready.find((command) => command.type !== "create" && !(Number.isSafeInteger(command.baseRev) && command.baseRev! >= 1));
       if (unbased) {
         await this.fail(unbased, "no_base");
         continue;
@@ -731,16 +763,32 @@ export class FileInkSync {
       // The server runs every command of a batch, so record what it applied before failing what relies on a refusal.
       let settled = 0;
       const refused: [Command, string, Live | undefined][] = [];
+      const unanswered: [Command, string][] = [];
       for (const command of batch) {
         const outcome = outcomes.find((entry) => entry.id === command.id);
         if (!outcome) continue;
         settled++;
         if (outcome.outcome === "applied") await this.acknowledge(command, outcome.revision, outcome.deleted);
         else if (outcome.outcome === "stale_base") refused.push([command, "stale_base", outcome.current]);
+        else if (UNANSWERED.has(outcome.reason)) unanswered.push([command, outcome.reason]);
         else {
           const gone = outcome.reason === "target_deleted" ? (outcome.current ?? { id: command.annotationId, rev: 0 }) : undefined;
           refused.push([command, outcome.reason, gone && { id: command.annotationId, rev: gone.rev, deleted: true }]);
         }
+      }
+      // Read the annotation for each command the server would not answer for. If it is what the command would have
+      // made it, the command was applied (or the same edit was made otherwise): it is settled at that revision, and what
+      // waits for it is sent. If not, it goes to recovery with what waits for it, as for any refusal.
+      for (const [command, reason] of unanswered) {
+        this.access.checkRequest();
+        const read = await this.transport.read(this.pageId, incarnation, { annotationId: command.annotationId });
+        this.access.check();
+        if (read.status !== "annotation" || read.incarnation !== incarnation || read.file.id !== file.id || read.file.sha256 !== file.sha256)
+          throw new Error("The PDF changed while its ink was being sent.");
+        const current = read.annotation;
+        const live: Live = current ?? { id: command.annotationId, rev: 0, deleted: true };
+        if (applied(command, current)) await this.acknowledge(command, command.type === "create" ? 1 : (current?.rev ?? 0), false, live);
+        else refused.push([command, reason, live]);
       }
       for (const [command, reason, live] of refused) if (this.commands.includes(command)) await this.fail(command, reason, live);
       if (!settled) throw new Error("The server answered none of the PDF ink commands sent.");
@@ -758,14 +806,25 @@ export class FileInkSync {
     }
   }
 
-  private acknowledge(command: Command, revision: number, deleted: boolean) {
+  /**
+   * `command` was applied at `revision`, which what waits for it is sent against. The confirmed copy takes the
+   * command's value at that revision, or `live` when the server's current annotation is known, whichever is newer.
+   */
+  private acknowledge(command: Command, revision: number, deleted: boolean, live?: Live) {
     return this.serial(async () => {
       const pageId = this.pageId;
       // The confirmed annotation never moves backwards. A reply replayed from a receipt names the revision first
       // applied, and the pull before it may already hold a later edit or the deletion of the annotation.
       const known = this.confirmed.get(command.annotationId);
       let annotation: StoredAnnotation | null | undefined;
-      if (known && known.rev >= revision) annotation = undefined;
+      if (live) {
+        const learned = newer(known, live);
+        annotation = !learned
+          ? undefined
+          : "deleted" in learned
+            ? null
+            : { id: learned.id, kind: learned.kind, color: learned.color, anchor: learned.anchor, rev: learned.rev, page: learned.page };
+      } else if (known && known.rev >= revision) annotation = undefined;
       else if (deleted) annotation = known ? null : undefined;
       else if (!known && command.type !== "create") annotation = undefined;
       else
@@ -783,7 +842,7 @@ export class FileInkSync {
             yield* tx.run(
               { table: "file_ink_annotations", key: annotation.id },
               "INSERT OR REPLACE INTO file_ink_annotations(page_id, id, revision, value) VALUES (?, ?, ?, ?)",
-              [pageId, annotation.id, revision, JSON.stringify(annotation)],
+              [pageId, annotation.id, annotation.rev, JSON.stringify(annotation)],
             );
           else if (annotation === null)
             yield* tx.run({ table: "file_ink_annotations", key: command.annotationId }, "DELETE FROM file_ink_annotations WHERE page_id = ? AND id = ?", [
@@ -817,9 +876,7 @@ export class FileInkSync {
           failed.add(entry.sequence);
           all.push(entry);
         }
-      // A deletion can only be newer than an annotation still shown; a live value only if its revision is higher.
-      const known = live && this.confirmed.get(live.id);
-      const learned = !live || ("deleted" in live ? !known : known && known.rev >= live.rev) ? undefined : live;
+      const learned = newer(live && this.confirmed.get(live.id), live);
       const pageId = this.pageId;
       await this.access.write(
         function* (tx) {
