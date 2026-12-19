@@ -22,7 +22,7 @@ import { sidebarRevisionMigration } from "../sidebar/migration";
 import { syncMigration, syncRecoveryMigration, syncReauthorizationMigration, syncRowReceiptMigration } from "../sync/migrations";
 import { abandonedUploadsMigration, baseMigration } from "./base/migrations";
 import { inkCacheMigration } from "../ink/sync/cache";
-import { fileInkMigration, legacyAuthoredSheetsMigration, surfaceInkMigration } from "../ink/sync/migration";
+import { fileInkBaseMigration, fileInkMigration, legacyAuthoredSheetsMigration, surfaceInkMigration } from "../ink/sync/migration";
 import type { ReplicaFiles, Row, SqlConnection } from "./driver";
 import { classify, ReplicaError } from "./errors";
 
@@ -95,6 +95,7 @@ export const replicaMigrations: readonly Migration[] = [
   downloadNetworkMigration,
   documentDraftMigration,
   documentDraftLifecycleMigration,
+  fileInkBaseMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {
