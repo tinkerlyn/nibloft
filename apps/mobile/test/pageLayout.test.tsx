@@ -49,6 +49,8 @@ vi.mock("../src/forms/admin/FormControls", () => ({}));
 vi.mock("../src/database/table/TableView", () => ({ TableView: "Table" }));
 vi.mock("../src/database/list/ListView", () => ({ ListView: "List" }));
 vi.mock("../src/database/gallery/GalleryView", () => ({ GalleryView: "Gallery" }));
+vi.mock("../src/database/board/BoardView", () => ({ BoardView: "Board" }));
+vi.mock("../src/database/board/useBoard", () => ({ useBoardWindows: () => ({ snapshot: {} }) }));
 const rowData = vi.hoisted(() => ({ pageType: "document", title: "Row" }));
 vi.mock("../src/database/useDatabase", () => {
   const info = { schema: { properties: [] }, views: [], count: 1 };

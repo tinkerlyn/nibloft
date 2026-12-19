@@ -2,7 +2,7 @@ import type { MobileDatabaseCommand } from "../../reuse/contracts";
 import type { DatabaseViewInfo, ViewConfig } from "../../reuse/database";
 import type { FieldValue, FieldValues } from "../../sync/editValues";
 
-export const nativeViewTypes = ["table", "list", "gallery"] as const;
+export const nativeViewTypes = ["table", "board", "list", "gallery"] as const;
 export type NativeViewType = (typeof nativeViewTypes)[number];
 export const isNativeView = (type: string): type is NativeViewType => nativeViewTypes.some((item) => item === type);
 

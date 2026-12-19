@@ -4,14 +4,14 @@ import { NativeMenuButton, NativePopoverAnchor } from "../../../modules/popover"
 import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPreferences, useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, optionChip, radius, space, typography } from "../../design/tokens";
-import { plainPluginValue } from "../../plugins/registry";
 import { canMoveBetweenGroups, formatCalc, type DatabaseProperty } from "../../reuse/database";
-import { cellFormat, cellValue, formatCell, markLabel } from "../cells/core/value";
+import { cardLabel, cardValues } from "../cards/values";
+import { cellFormat } from "../cells/core/value";
 import { rowMenu } from "../rowActions";
 import type { RendererProps } from "../table/TableView";
 import type { WindowRow } from "../table/window";
 import { GalleryIcon, GalleryPreview } from "./GalleryPreview";
-import { galleryGap, galleryGrid, galleryInset, galleryLines, galleryProperties, galleryRange, showValue, type GalleryLine } from "./layout";
+import { galleryGap, galleryGrid, galleryInset, galleryLines, galleryProperties, galleryRange, type GalleryLine } from "./layout";
 
 export function GalleryView(props: RendererProps) {
   const [width, setWidth] = useState(0);
@@ -220,17 +220,8 @@ function GalleryCard({
   const title = row.title || t("common.untitled");
   const menu = rowMenu(t, info, item.row, rowActions, group);
   const format = cellFormat(locale, dateOrder, { people: item.people, related: item.related, rollupTargets: info.rollupTargets });
-  const values = properties
-    .filter((prop) => showValue(item.row, prop))
-    .map((prop) => {
-      const value = cellValue(item.row, prop);
-      const mark = item.row.marks[prop.id];
-      const text = prop.type === "plugin" ? plainPluginValue(value) : formatCell(prop, value, format, account);
-      const option = (prop.type === "select" || prop.type === "status") && prop.config.options?.find(({ id }) => id === value);
-      const chip = option && optionChip[option.color ?? "gray"];
-      return { prop, text, chip, mark: mark && t(markLabel(mark)) };
-    });
-  const label = [t("table.openRow", { title }), ...values.map(({ prop, text, mark }) => [prop.name, text, mark].filter(Boolean).join(", "))].join(", ");
+  const values = cardValues(item, properties, format, account, t);
+  const label = cardLabel(t("table.openRow", { title }), values);
   return (
     <NativePopoverAnchor
       open={false}

@@ -711,6 +711,7 @@ export class DatabaseView {
         count: layout.count,
         groups: layout.groups,
         subGroups: layout.subGroups,
+        cells: layout.cells,
         summaries: layout.summaries,
         groupSummaries: layout.groupSummaries,
         rollupTargets: { ...ctx.rollupTargets },

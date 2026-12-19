@@ -1,6 +1,5 @@
 import {
   calcFunctionsFor,
-  canGroupBy,
   computeCalc,
   filterKind,
   formulaCalcInput,
@@ -18,6 +17,7 @@ import {
   type FilterKind,
   type ViewContext,
 } from "../../reuse/database";
+import { boardCellKey, boardSubGroupProperty, viewGroupProperty } from "./board";
 import { sameCell } from "./overlay";
 import type { ViewGroup, ViewSummary } from "./types";
 
@@ -29,10 +29,20 @@ export type Layout = {
   count: number;
   groups: ViewGroup[];
   subGroups: ViewGroup[];
+  /** Rows by group key and, on a board with rows of columns, by `boardCellKey`. */
   groupRows: Map<string, Slot[]>;
+  /** Board with rows of columns: how many cards each cell (`boardCellKey`) holds. */
+  cells?: Record<string, number>;
   summaries: Record<string, ViewSummary>;
   groupSummaries?: Record<string, Record<string, ViewSummary>>;
 };
+
+/** The properties that split a view's rows into groups. A board without a chosen one uses its default property. */
+export function groupingColumns(view: DatabaseViewInfo | null, properties: readonly DatabaseProperty[]): string[] {
+  const config = view?.config ?? {};
+  const board = view?.type === "board" ? viewGroupProperty(view.type, properties, config)?.id : undefined;
+  return [config.groupBy, board, config.subGroupBy].flatMap((key) => (key ? [key] : []));
+}
 
 export function viewColumns(view: DatabaseViewInfo | null, properties: DatabaseProperty[]): Set<string> {
   const config = view?.config ?? {};
@@ -42,7 +52,8 @@ export function viewColumns(view: DatabaseViewInfo | null, properties: DatabaseP
     ...(config.filters ?? []).map((f) => f.propertyId),
     ...(config.sorts ?? []).map((s) => s.propertyId),
     ...Object.keys(config.calculations ?? {}),
-    ...[config.groupBy, config.subGroupBy, sub?.parent.id].flatMap((key) => (key ? [key] : [])),
+    ...groupingColumns(view, properties),
+    ...(sub ? [sub.parent.id] : []),
   ]);
 }
 
@@ -101,7 +112,7 @@ export class ViewLayout {
       ...(config.simpleFilters ?? []).map((f) => f.propertyId),
       ...(config.filters ?? []).map((f) => f.propertyId),
       ...(config.sorts ?? []).map((s) => s.propertyId),
-      ...[config.groupBy, config.subGroupBy].flatMap((p) => (p ? [p] : [])),
+      ...groupingColumns(this.view, ctx.properties),
     ]);
     const wasDisabled = this.disabled;
     if (invalidate) this.blocked.clear();
@@ -185,8 +196,9 @@ export class ViewLayout {
   materialize(ctx: ViewContext, facts: ReadonlyMap<string, Fact>, folded: ReadonlySet<string>): Layout {
     if (this.current) return this.current;
     const config = this.view?.config ?? {};
-    const group = !this.disabled && ctx.properties.find((p) => p.id === config.groupBy && canGroupBy(p.type));
-    const subGroup = !this.disabled && this.view?.type === "board" && ctx.properties.find((p) => p.id === config.subGroupBy && canGroupBy(p.type));
+    const board = this.view?.type === "board";
+    const group = !this.disabled && viewGroupProperty(this.view?.type, ctx.properties, config);
+    const subGroup = !this.disabled && board && boardSubGroupProperty(ctx.properties, config);
     const parent = subItemProps(ctx.properties)?.parent;
     const nest = !group && parent && (!this.view || this.view.type === "table" || this.view.type === "list" || this.view.type === "timeline");
     if (!group && !subGroup && !nest && !Object.keys(config.calculations ?? {}).length) {
@@ -195,8 +207,16 @@ export class ViewLayout {
     }
     const ordered = this.order.map((id) => facts.get(id)!.row);
     const groups = group ? groupRows(group, ordered, ctx, config.groupOrder) : [];
-    const presentedGroups = this.view?.type === "board" ? groups : groups.filter(({ rows }) => rows.length > 0);
+    // Boards show their empty columns, so that cards can be dropped in them.
+    const presentedGroups = board ? groups : groups.filter(({ rows }) => rows.length > 0);
     const subGroups = subGroup ? groupRows(subGroup, ordered, ctx, config.subGroupOrder) : [];
+    const cellRows = new Map<string, Slot[]>();
+    if (board && subGroups.length) {
+      for (const lane of subGroups) {
+        const ids = new Set(lane.rows.map(({ id }) => id));
+        for (const column of presentedGroups) cellRows.set(boardCellKey(lane.key, column.key), column.rows.filter(({ id }) => ids.has(id)).map(flat));
+      }
+    }
     const nested = nest
       ? nestRows(ordered, ctx.rows, parent.id, folded).map(({ row, depth, context, childCount }) => ({ id: row.id, depth, context, childCount }))
       : undefined;
@@ -219,7 +239,8 @@ export class ViewLayout {
       count: nested?.length ?? ordered.length,
       groups: presentedGroups.map(describe),
       subGroups: subGroups.map(describe),
-      groupRows: new Map(presentedGroups.map(({ key, rows }) => [key, rows.map(flat)])),
+      groupRows: new Map([...presentedGroups.map(({ key, rows }) => [key, rows.map(flat)] as const), ...cellRows]),
+      cells: cellRows.size ? Object.fromEntries([...cellRows].map(([key, slots]) => [key, slots.length])) : undefined,
       summaries: summarize(ordered),
       groupSummaries: this.view?.type === "table" && presentedGroups.length && calculations.length
         ? Object.fromEntries(presentedGroups.map(({ key, rows }) => [key, summarize(rows)]))

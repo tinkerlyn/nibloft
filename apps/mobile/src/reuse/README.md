@@ -29,3 +29,5 @@ The ESLint config checks direct imports, re-exports, literal dynamic imports, `r
 The graph also checks for one React, React Native and Yjs package root, one Yjs runtime entry and the native lib0 shim. The production entry excludes the portable runtime test graph. [Runtime compatibility and corpus registration](../../docs/runtime-compatibility.md)
 
 The import CSV preview adapts the parser, column matching and type inference from `apps/server/src/import.ts` and `apps/server/src/databases.ts`. The real-server fixtures compare that preview with the browser importer.
+
+The board's default column property in `src/database/model/board.ts` adapts `boardGroupProp` from `apps/web/src/database/BoardView.tsx`. Its card moves, column order and new-card values use the shared `moveToGroup`, `moveGroup` and `newRowValues`.

@@ -2,6 +2,7 @@ import { COMPUTED_TYPES, dateFromString, dayIn, newRowValues, valueSchema, type 
 import type { RowCreate, ViewInfo } from "./model";
 import type { PluginCatalog } from "../plugins/fallback/catalog";
 import { canWritePluginCell } from "../plugins/registry";
+import { boardSubGroupProperty, canMoveCards, viewGroupProperty } from "./model/board";
 
 /** The limits of `rowInput.links` in `@nibloft/shared`. */
 const MAX_LINKS = 20;
@@ -13,11 +14,13 @@ export function rowDefaults(
   weekStartsOn: 0 | 1,
   group?: string,
   plugins?: PluginCatalog,
+  /** Board: the row of columns (sub-group) the new card is added to. */
+  lane?: string,
 ): Pick<RowCreate, "values" | "links" | "pageType"> {
   if (info.ordering === "disabled" || !info.view) return {};
-  const { config } = info.view;
+  const { config, type } = info.view;
   const properties = info.schema.properties;
-  const prop = properties.find(({ id }) => id === config.groupBy);
+  const prop = type === "board" ? viewGroupProperty(type, properties, config) : properties.find(({ id }) => id === config.groupBy);
   const at = new Date(info.evaluatedAt);
   const now = info.timeZone ? dateFromString(dayIn(at, info.timeZone)) : at;
   const prefill = newRowValues(
@@ -26,6 +29,11 @@ export function rowDefaults(
     prop && group !== undefined ? { prop, key: group } : undefined,
     now,
   );
+  // As on the web, a card added to a row of columns takes its value when cards can move between those rows.
+  const sub = type === "board" && lane !== undefined && canMoveCards(prop) ? boardSubGroupProperty(properties, config) : undefined;
+  if (sub && canMoveCards(sub)) {
+    Object.assign(prefill.values, newRowValues({ properties, rows: [], me: accountId, weekStartsOn, timeZone: info.timeZone }, {}, { prop: sub, key: lane! }, now).values);
+  }
   const values: Record<string, CellValue> = {};
   for (const [id, value] of Object.entries(prefill.values)) {
     const property = properties.find((item) => item.id === id);
