@@ -116,6 +116,7 @@ import { useImports } from "../import/useImports";
 import { canEditPageTitle, canMovePage, hasDocumentBody, iconSchema, PAGE_TYPES } from "../reuse/sidebar";
 import type { PageFrame } from "../sync/types";
 import { nativePageId, openAccountDatabaseModel } from "../sync/native";
+import { RetryParentFirst } from "../sync/engine";
 import { createSidebarRow } from "../database/writes";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { DatabasePage } from "../database/DatabasePage";
@@ -769,8 +770,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     setOpened((previous) => new Set(previous).add(id));
   }
 
-  function editError() {
-    Alert.alert(t("mobileSidebar.editFailed"));
+  function editError(error?: unknown) {
+    Alert.alert(t(error instanceof RetryParentFirst ? error.key : "mobileSidebar.editFailed"));
   }
 
   function rename(source: PageFrame, title: string) {

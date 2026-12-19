@@ -1952,6 +1952,30 @@ describe("gallery.create", () => {
     expect(f.writes.size).toBe(0);
   });
 
+  it("keeps checking a deferred gallery receipt every 30 seconds while the server refuses the command route", async () => {
+    const f = await ready();
+    const id = await f.queue();
+    const other = await f.engine.enqueue(create());
+    f.failCommand(([command]) => {
+      if (command?.type === "gallery.create") throw apiError(500, { error: "internal" });
+      throw apiError(403, { error: "mobile_route_not_allowed", message: "Not allowed" });
+    });
+    // The backoff for the refused route grows past 30 seconds after a few passes.
+    const waits: number[] = [];
+    for (let pass = 0; pass < 9; pass++) {
+      const state = await f.engine.sync();
+      expect(state).toMatchObject({ phase: "retry", reason: "commands_refused" });
+      if (state.phase !== "retry") throw new Error("expected a retry");
+      waits.push(state.retryAt - f.now());
+      f.advance(state.retryAt - f.now());
+    }
+    expect(Math.max(...waits)).toBe(30_000);
+    expect(f.writes.size).toBe(0);
+    f.failCommand();
+    expect(await f.engine.sync()).toEqual({ phase: "idle" });
+    expect([...f.writes.keys()].sort()).toEqual([id, other].sort());
+  });
+
   it.each(["preflight", "pull"] as const)("stops dispatch if the gallery %s fails globally", async (stage) => {
     const f = await ready();
     await f.queue();

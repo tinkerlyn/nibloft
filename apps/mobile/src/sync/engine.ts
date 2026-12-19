@@ -135,6 +135,14 @@ function refusesRoute(error: ConnectionError) {
   return error.code === "forbidden" || (error.details.status === 400 && error.code === "api_error" && !contentFailure(error));
 }
 
+/** Refuses retrying a page, row or move before the page or database it goes in. */
+export class RetryParentFirst extends Error {
+  readonly key = "mobileSidebar.retryParentFirst";
+  constructor() {
+    super("Retry the page or database this one goes in first.");
+  }
+}
+
 /** Ends a pass in which a command route was refused, after the other routes had their turn. */
 class CommandsRefused extends Error {
   constructor(
@@ -674,9 +682,11 @@ export class SyncEngine {
           )
         : undefined;
     // A parent that is itself waiting in Not sent must be retried first, or this one would fail as access_changed.
+    // A parent the catalog lists exists on the server, even if its own create is listed under Not sent.
     if (
       parentId &&
       !parent &&
+      !frames.some((frame) => frame.type === "page" && frame.id === parentId) &&
       entries.some(
         (candidate) =>
           candidate.state === "not_sent" &&
@@ -684,7 +694,7 @@ export class SyncEngine {
           candidate.command.payload.id === parentId,
       )
     )
-      throw new Error("Retry the page this one goes in first.");
+      throw new RetryParentFirst();
     const dependsOn = parent ? [parent.id] : [];
     return enqueue(this.replica, this.services, { ...draft, base, dependsOn }, effect, observation ?? discussionContext, id, undefined, replaceCells);
   }
@@ -1854,8 +1864,10 @@ export class SyncEngine {
           () => undefined,
         );
       }
-      // Queued edits that cannot leave matter more than a Tasks read that failed.
-      if (routeFailure) throw new CommandsRefused(routeFailure, deferred.size > 0);
+      // Queued edits that cannot leave matter more than a Tasks read that failed, unless
+      // that read says syncing must pause (for example because the session expired).
+      const taskPullStops = taskPullFailure?.error instanceof ConnectionError && stopping.has(taskPullFailure.error.code);
+      if (routeFailure && !taskPullStops) throw new CommandsRefused(routeFailure, deferred.size > 0);
       if (taskPullFailure) throw taskPullFailure.error;
       this.attempts = 0;
       const coverRetry = await nextCoverRetry(this.replica, this.now());

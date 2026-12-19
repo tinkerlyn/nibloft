@@ -3717,6 +3717,7 @@ export const en = {
   "mobileSidebar.forward": "Forward",
   "mobileSidebar.changesNotSent": "Changes not sent",
   "mobileSidebar.editFailed": "The change could not be queued.",
+  "mobileSidebar.retryParentFirst": "Retry the page or database this one goes in first.",
   "mobileSidebar.reviewEditBase": "The value may have changed on the server. Check it before replacing it.",
   "mobileSidebar.expanded": "Expanded",
   "mobileSidebar.collapsed": "Collapsed",

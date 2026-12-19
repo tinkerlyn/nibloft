@@ -79,6 +79,7 @@ async function setup({ role = "editor", guest = false, regularCommands = false }
   let decoratePersonal;
   const personalPulls = [];
   let failPersonal = false;
+  let refuseCommands = false;
   const manager = new ReplicaManager(nodeSql, files);
   manager.registerUnsentWork(pendingSyncWork);
   const services = { now: () => syncNow, randomBytes };
@@ -89,7 +90,7 @@ async function setup({ role = "editor", guest = false, regularCommands = false }
     const isPull = route === "/personal/snapshot" || route === "/personal/changes";
     if (isPull) {
       personalPulls.push(route);
-      if (failPersonal) throw new ConnectionError("throttled", { retryAfterMs: 1000 });
+      if (failPersonal) throw failPersonal === true ? new ConnectionError("throttled", { retryAfterMs: 1000 }) : failPersonal;
     }
     if (route === "/personal/commands" && beforeWrite) await beforeWrite(options.body);
     const result = await app.inject({
@@ -117,6 +118,7 @@ async function setup({ role = "editor", guest = false, regularCommands = false }
     snapshot: (cursor, session) => request(session, "/catalog/snapshot" + (cursor ? "?cursor=" + cursor : "")),
     changes: (body, session) => request(session, "/catalog/changes", { method: "POST", body }),
     commands: (body, session) => {
+      if (refuseCommands) throw apiError(403, { error: "mobile_route_not_allowed", message: "Not allowed" });
       if (regularCommands) return request(session, "/commands", { method: "POST", body });
       throw new Error("Tasks must use the personal route.");
     },
@@ -158,8 +160,12 @@ async function setup({ role = "editor", guest = false, regularCommands = false }
     decoratePersonal(fn) {
       decoratePersonal = fn;
     },
+    /** Fail the next Tasks reads, with a throttle for true or with the given error. */
     failPersonal(value) {
       failPersonal = value;
+    },
+    refuseCommands(value) {
+      refuseCommands = value;
     },
     online(value) {
       offline = !value;
@@ -811,6 +817,29 @@ it("sends a page edit while the personal stream rejects task preflight", async (
   f.advance();
   await idle(engine);
   expect(f.writes).toHaveLength(1);
+});
+
+it("pauses at once when the Tasks read needs a new sign-in in a pass whose command route is refused", async () => {
+  const f = await setup({ role: "member", regularCommands: true });
+  const { engine } = await f.open();
+  await idle(engine);
+  await engine.queueTask(await one(engine), true);
+  const observation = await engine.revisions(f.pageId);
+  await engine.enqueue(
+    { type: "page.rename", payload: { id: f.pageId, title: "Renamed later" }, base: { title: observation.target.fields.title.revision }, dependsOn: [] },
+    {},
+    observation,
+  );
+  f.refuseCommands(true);
+  // A Tasks read that only failed for now does not hide the refusal.
+  f.failPersonal(true);
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "commands_refused" });
+  f.advance();
+  // A Tasks read that needs a new sign-in pauses syncing in the same pass.
+  f.failPersonal(new ConnectionError("session_expired"));
+  expect(await engine.sync()).toEqual({ phase: "paused", reason: "session_expired" });
+  expect(json(await f.owner.get(`/api/pages/${f.pageId}`)).page.title).toBe("Project notes");
+  expect(f.writes).toEqual([]);
 });
 
 it.each(["fields.checked.revision", "value.text"])("requires the task's observed %s before queueing", async (property) => {
