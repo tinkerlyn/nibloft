@@ -22,13 +22,13 @@ import { reservedPageId } from "../../page-ids.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../../permissions.js";
 import { requireRow } from "../../row-creation.js";
 import { requireRowDuplicate } from "../../row-duplication.js";
-import { deleteTrashedPage } from "../../sidebar-actions.js";
+import { deleteTrashedPage, requireLifecyclePage } from "../../sidebar-actions.js";
 import { definitionEdited } from "../parity/actions/definitions.js";
 import { enqueueEffect, enqueueRowEffect } from "./effects.js";
 import { recordDatabaseReceipt } from "./database-receipts.js";
 import type { CommandContext } from "./handlers.js";
 import { createRevisions, type Actor } from "./revisions.js";
-import { assertCopyId, PrepareSidebarCommand, requireEmptyBase, requireLifecyclePage, sidebarTarget } from "./sidebar.js";
+import { assertCopyId, PrepareSidebarCommand, requireEmptyBase, sidebarTarget } from "./sidebar.js";
 
 type PageCommand = MobilePageCommand | MobileGalleryCommand;
 type PageHandlers = {

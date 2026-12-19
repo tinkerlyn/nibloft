@@ -12,6 +12,7 @@ import { verifyPassword } from "../auth/password.js";
 import { isExpired, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
 import { getChain, getPageRole, isTrashed } from "../permissions.js";
 import { inlineSyncedBlocks } from "../synced-blocks.js";
+import { attachmentAddresses, type AttachmentAddress } from "../attachment-addresses.js";
 import { secretKey } from "../secrets.js";
 import { sendSurfaceManifest, surfaceItemsPage, surfaceManifest, surfaceRateLimit } from "../surface-reads.js";
 import { surfaceHead } from "../surface-store.js";
@@ -145,49 +146,179 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   }
 
   /**
-   * Makes stored content safe to publish: links to pages outside the link's scope lose their title,
-   * and files are served through the public link instead of the private API.
+   * The files of this server named `ids` (in any letter case), by their exact id, and whether this link serves each:
+   * one uploaded to a page the link publishes, not a File page's PDF, which is reached through its page
+   * (`/pages/:pageId/file`). The public file route and published content both follow this. Looked up together.
    */
-  const sanitize = (link: typeof publicLinks.$inferSelect, node: ProseMirrorNode): ProseMirrorNode => {
-    if (node.type === "fileQuote" && typeof node.attrs?.attachmentId === "string" && fileAttachment(node.attrs.attachmentId)) return { type: "paragraph" };
-    const out: ProseMirrorNode = { ...node };
-    const attrs = node.attrs ? { ...node.attrs } : undefined;
-    if (attrs && node.type === "databaseBlock" && (typeof attrs.pageId !== "string" || !inScope(link, attrs.pageId))) attrs.pageId = null;
-    // Calendars only show the databases the link already publishes.
-    if (attrs && node.type === "calendarBlock") attrs.sources = calendarSources(attrs.sources).filter((s) => inScope(link, s.databaseId));
-    if (attrs && (node.type === "pageLink" || node.type === "pageMention")) {
-      const pageId = typeof attrs.pageId === "string" ? attrs.pageId : null;
-      if (!pageId || !inScope(link, pageId)) {
-        attrs.pageId = null;
-        attrs.title = t("page.private");
+  const servedFiles = (link: typeof publicLinks.$inferSelect, ids: Iterable<string>) => {
+    const wanted = [...new Set([...ids].flatMap((id) => [id, id.toLowerCase()]))];
+    const files = new Map<string, boolean>();
+    const published = new Map<string, boolean>();
+    for (let i = 0; i < wanted.length; i += 500) {
+      const rows = db
+        .select({ id: attachments.id, pageId: attachments.pageId, kind: pages.kind, pageType: pages.pageType })
+        .from(attachments)
+        .innerJoin(pages, eq(attachments.pageId, pages.id))
+        .where(inArray(attachments.id, wanted.slice(i, i + 500)))
+        .all();
+      for (const row of rows) {
+        let inside = published.get(row.pageId);
+        if (inside === undefined) published.set(row.pageId, (inside = inScope(link, row.pageId)));
+        files.set(row.id, inside && resolvePageType(row.kind, row.pageType) !== "file");
       }
     }
-    // What buttons do (databases, webhooks) is not published: they show without it, and do nothing.
-    if (attrs && node.type === "buttonBlock") attrs.config = { label: (attrs.config as { label?: string } | undefined)?.label ?? "", steps: [], form: null };
-    // Who set a reminder, and when, is nobody else's business.
-    if (attrs && node.type === "dateMention") Object.assign(attrs, { reminder: null, remindAt: null, remindUser: null });
-    // A carousel's images are served through the link too; database widgets show nothing.
-    if (attrs && node.type === "imageCarousel" && Array.isArray(attrs.images))
-      attrs.images = attrs.images.map((src) =>
-        typeof src === "string" ? src.replace(/^\/api\/attachments\/([0-9a-f-]{36})/, `/api/public/${link.token}/attachments/$1`) : src,
-      );
-    // Link cards' images, uploaded to the page, are served through the link too.
-    if (attrs && node.type === "linkCards")
-      attrs.cards = linkCards(attrs.cards).map((c) => ({
-        ...c,
-        image: c.image ? c.image.replace(/^\/api\/attachments\/([0-9a-f-]{36})/, `/api/public/${link.token}/attachments/$1`) : c.image,
-      }));
-    if (attrs && "databaseId" in attrs) Object.assign(attrs, { databaseId: null, viewId: null });
-    if (attrs) {
-      for (const key of ["src", "url"]) {
-        const value = attrs[key];
-        const m = typeof value === "string" ? /^\/api\/attachments\/([0-9a-f-]{36})/.exec(value) : null;
-        if (m) attrs[key] = fileAttachment(m[1]!) ? null : `/api/public/${link.token}/attachments/${m[1]}`;
+    return files;
+  };
+  /** The file the public route gives out: only under its exact id. */
+  const servedAttachment = (link: typeof publicLinks.$inferSelect, id: string) =>
+    servedFiles(link, [id]).get(id) === true ? db.select().from(attachments).where(eq(attachments.id, id)).get() : undefined;
+
+  /**
+   * Makes stored content safe to publish: links to pages outside the link's scope lose their title, and files are
+   * served through the public link instead of the private API. A file the link doesn't serve (one of a page outside
+   * its scope, or the PDF of a File page, which has its own route) leaves no trace: no id, address, name or size,
+   * wherever its address sits in a block's or a mark's settings and whatever host it names (attachment-addresses.ts).
+   */
+  const sanitize = (link: typeof publicLinks.$inferSelect, root: ProseMirrorNode): ProseMirrorNode => {
+    const addresses = new Map<string, AttachmentAddress[]>();
+    const addressOf = (value: string) => {
+      let found = addresses.get(value);
+      if (found === undefined) addresses.set(value, (found = attachmentAddresses(value, app.config.appUrl)));
+      return found;
+    };
+    // First every file the page names, so that they are looked up in one go.
+    const named = new Set<string>();
+    const gather = (value: unknown): void => {
+      if (typeof value === "string") {
+        for (const address of addressOf(value)) named.add(address.id);
+      } else if (Array.isArray(value)) {
+        for (const entry of value) if (entry && (typeof entry === "string" || typeof entry === "object")) gather(entry);
+      } else if (value && typeof value === "object") {
+        for (const key in value) gather((value as Record<string, unknown>)[key]);
       }
-      out.attrs = attrs;
-    }
-    if (node.content) out.content = node.content.map((c) => sanitize(link, c));
-    return out;
+    };
+    const visit = (node: ProseMirrorNode) => {
+      if (node.type === "fileQuote" && typeof node.attrs?.attachmentId === "string") named.add(node.attrs.attachmentId);
+      if (node.attrs) gather(node.attrs);
+      for (const mark of node.marks ?? []) if (mark.attrs) gather(mark.attrs);
+      for (const child of node.content ?? []) visit(child);
+    };
+    visit(root);
+    // By lower-case id: served only if every file of that name in any letter case is (ids are lower case anyway).
+    const found = new Map<string, { id: string; served: boolean }>();
+    const learn = (files: Map<string, boolean>) => {
+      for (const [id, served] of files) {
+        const known = found.get(id.toLowerCase());
+        if (!known || (known.served && !served)) found.set(id.toLowerCase(), { id, served });
+      }
+    };
+    learn(servedFiles(link, named));
+    const lookup = (written: string) => {
+      // Anything not gathered above (none is expected) is looked up on its own.
+      if (!named.has(written)) {
+        named.add(written);
+        learn(servedFiles(link, [written]));
+      }
+      return found.get(written.toLowerCase()) ?? null;
+    };
+    /**
+     * What a value becomes in the published page. Decided by the file's id, whatever host the address names: an id of
+     * no file of this server leaves the value as it is (ordinary text, another site's address); a file the link serves
+     * gets its public address; any other file of this server is left out (null). So a foreign site's address with the
+     * same path shape and the id of a real, unserved file of this server is left out too: ids are random, so such an
+     * address is in fact a reference to this server.
+     */
+    const seen = new Map<string, string | null>();
+    const publicFile = (value: string): string | null => {
+      let result = seen.get(value);
+      if (result === undefined) {
+        // Any file of this server it names that the link doesn't serve: left out. Otherwise, the first one it serves.
+        const files = addressOf(value).flatMap((address) => {
+          const file = lookup(address.id);
+          return file ? [{ ...file, address }] : [];
+        });
+        const served = files.every((file) => file.served) ? files[0] : undefined;
+        result = !files.length ? value : served ? `/api/public/${link.token}/attachments/${served.id}${served.address.search}${served.address.hash}` : null;
+        seen.set(value, result);
+      }
+      return result;
+    };
+    const unserved = (value: unknown) => typeof value === "string" && publicFile(value) === null;
+    /**
+     * Every string of a block's or a mark's settings, at any depth: addresses of files rewritten, or dropped (from a
+     * list) and null (elsewhere). Only what changes is copied; numbers, such as a drawing's points, are skipped.
+     */
+    const scrub = (value: unknown): unknown => {
+      if (typeof value === "string") return publicFile(value);
+      if (!value || typeof value !== "object") return value;
+      if (Array.isArray(value)) {
+        let copy: unknown[] | undefined;
+        for (let i = 0; i < value.length; i++) {
+          const entry: unknown = value[i];
+          const next = entry && (typeof entry === "string" || typeof entry === "object") ? scrub(entry) : entry;
+          if (next !== entry) copy ??= value.slice(0, i);
+          if (copy && next !== null) copy.push(next);
+          else if (copy && entry === null) copy.push(entry);
+        }
+        return copy ?? value;
+      }
+      let copy: Record<string, unknown> | undefined;
+      for (const key in value) {
+        const entry = (value as Record<string, unknown>)[key];
+        if (!entry || (typeof entry !== "string" && typeof entry !== "object")) continue;
+        const next = scrub(entry);
+        if (next !== entry) (copy ??= { ...value })[key] = next;
+      }
+      return copy ?? value;
+    };
+
+    const walk = (node: ProseMirrorNode): ProseMirrorNode => {
+      if (node.type === "fileQuote" && typeof node.attrs?.attachmentId === "string" && lookup(node.attrs.attachmentId)?.served === false)
+        return { type: "paragraph" };
+      // A file block of a file the link doesn't serve would still give its name and size.
+      if (node.type === "fileAttachment" && unserved(node.attrs?.url)) return { type: "paragraph" };
+      const out: ProseMirrorNode = { ...node };
+      let attrs = node.attrs ? { ...node.attrs } : undefined;
+      if (attrs && node.type === "databaseBlock" && (typeof attrs.pageId !== "string" || !inScope(link, attrs.pageId))) attrs.pageId = null;
+      // Calendars only show the databases the link already publishes.
+      if (attrs && node.type === "calendarBlock") attrs.sources = calendarSources(attrs.sources).filter((s) => inScope(link, s.databaseId));
+      if (attrs && (node.type === "pageLink" || node.type === "pageMention")) {
+        const pageId = typeof attrs.pageId === "string" ? attrs.pageId : null;
+        if (!pageId || !inScope(link, pageId)) {
+          attrs.pageId = null;
+          attrs.title = t("page.private");
+        }
+      }
+      // What buttons do (databases, webhooks) is not published: they show without it, and do nothing.
+      if (attrs && node.type === "buttonBlock") attrs.config = { label: (attrs.config as { label?: string } | undefined)?.label ?? "", steps: [], form: null };
+      // Who set a reminder, and when, is nobody else's business.
+      if (attrs && node.type === "dateMention") Object.assign(attrs, { reminder: null, remindAt: null, remindUser: null });
+      // A card for a file the link doesn't serve goes; the other cards' files are served through the link.
+      if (attrs && node.type === "linkCards") attrs.cards = linkCards(attrs.cards).filter((c) => !unserved(c.href));
+      if (attrs && "databaseId" in attrs) Object.assign(attrs, { databaseId: null, viewId: null });
+      if (attrs) {
+        // Images, videos, carousels, cards, chips…: files are served through the link, or left out.
+        attrs = scrub(attrs) as Record<string, unknown>;
+        // A link chip keeps its name, not where it led.
+        if (node.type === "linkChip" && attrs.href === null && node.attrs?.href !== null) attrs.href = "";
+        out.attrs = attrs;
+      }
+      // A text link to a file the link doesn't serve keeps its text.
+      if (node.marks) {
+        let changed = false;
+        const marks = node.marks.flatMap((m) => {
+          const markAttrs = m.attrs && (scrub(m.attrs) as Record<string, unknown>);
+          if (markAttrs === m.attrs) return [m];
+          changed = true;
+          return m.type === "link" && markAttrs!.href === null ? [] : [{ ...m, attrs: markAttrs }];
+        });
+        if (changed && marks.length) out.marks = marks;
+        else if (changed) delete out.marks;
+      }
+      if (node.content) out.content = node.content.map(walk);
+      return out;
+    };
+    return walk(root);
   };
 
   /**
@@ -293,8 +424,8 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { token: string; id: string }; Querystring: { w?: string } }>("/:token/attachments/:id", async (req, reply) => {
     const link = resolve(req, reply);
-    const a = db.select().from(attachments).where(eq(attachments.id, req.params.id)).get();
-    if (!a || !inScope(link, a.pageId) || fileAttachment(a.id)) throw notFound();
+    const a = servedAttachment(link, req.params.id);
+    if (!a) throw notFound();
     const width = imageWidth(req.query.w);
     if (width) {
       const sent = await sendImageVariant(reply, app.config.dataDir, a, width);

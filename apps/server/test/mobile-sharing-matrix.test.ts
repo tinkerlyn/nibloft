@@ -44,8 +44,8 @@ const expectedBrowserStatus: Record<string, readonly [number, number, number, nu
   "PUT /api/pages/:id/public-link": [200, 404, 200, 403, 403, 404, 404, 404, 200],
   "DELETE /api/pages/:id/public-link": [200, 404, 200, 403, 403, 404, 404, 404, 200],
   "GET /api/buttons/public-link": [200, 404, 200, 200, 200, 404, 404, 200, 200],
-  "PUT /api/buttons/public-link": [200, 404, 200, 200, 200, 404, 404, 200, 200],
-  "DELETE /api/buttons/public-link": [200, 404, 200, 200, 200, 404, 404, 200, 200],
+  "PUT /api/buttons/public-link": [200, 404, 200, 403, 403, 404, 404, 200, 200],
+  "DELETE /api/buttons/public-link": [200, 404, 200, 403, 403, 404, 404, 200, 200],
   "GET /api/admin/guests": [403, 200, 403, 403, 403, 403, 403, 403, 403],
   "GET /api/admin/invitations": [403, 200, 403, 403, 403, 403, 403, 403, 403],
   "POST /api/admin/invitations": [403, 200, 403, 403, 403, 403, 403, 403, 403],
@@ -114,7 +114,7 @@ it("accounts for every registered sharing method and its exact admission", () =>
 
 it("declares the page role each sharing handler checks", () => {
   for (const row of admittedSharing.filter(({ url }) => url.startsWith("/api/pages/") || url.startsWith("/api/buttons/"))) {
-    const minimum = row.role.startsWith("Full") ? "full" : row.role === "Editor" ? "editor" : "viewer";
+    const minimum = row.role.startsWith("Full") ? "full" : row.role.startsWith("Editor") ? "editor" : "viewer";
     expect(devicePolicy(app.mobileScopes.get(row.key)), row.key).toMatchObject({ kind: "account", target: "self", minimum });
   }
 });

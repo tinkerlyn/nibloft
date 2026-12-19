@@ -70,6 +70,7 @@ import {
   deleteTrashedPage,
   linkDuplicate,
   requireDuplicateSource,
+  requireLifecyclePage,
   requireRestorablePage,
   requireTrashablePage,
   restorePage,
@@ -354,7 +355,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
 
   app.delete<{ Params: { id: string } }>("/:id/permanent", async (req) => {
     const user = requireUser(req);
-    const { page } = requirePageRole(db, user.id, req.params.id, "full", { includeTrashed: true });
+    const { page } = requireLifecyclePage(db, user.id, req.params.id);
     assertPageTypeUnspecified(req.body);
     const ids = deleteTrashedPage(db, page);
     for (const id of ids) if (app.collab.documents.has(id)) app.collab.closeConnections(id);

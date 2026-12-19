@@ -12,6 +12,7 @@ export const favoriteRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
 
   // Pages in the trash, or no longer readable (unshared), are left out but stay starred: they come back with the page.
+  // A synced block's hidden page is never listed (sidebar-actions.ts), even if it was starred before that was refused.
   app.get("/", async (req) => {
     const user = requireUser(req);
     const rows = db
@@ -24,7 +25,7 @@ export const favoriteRoutes: FastifyPluginAsync = async (app) => {
     for (const f of rows) {
       if (!getPageRole(db, user.id, f.pageId)) continue;
       const page = getPageMeta(db, f.pageId);
-      if (page) result.push(toSummary(page));
+      if (page && page.kind !== "block") result.push(toSummary(page));
     }
     return { pages: result };
   });

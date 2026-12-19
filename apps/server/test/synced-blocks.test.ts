@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import type { SyncedBlockInfo, SyncedBlockSummary } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
-import { pagePermissions, pages } from "../src/db/schema.js";
+import { favorites, pagePermissions, pages } from "../src/db/schema.js";
 import { writeContent, type ProseMirrorNode } from "../src/collab.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
@@ -211,5 +211,133 @@ describe("synced blocks", () => {
     expect((await boris.get(`/api/pages/${kitchen}/content`)).json().markdown).toContain("Pas d'accès à ce contenu");
     await boris.post(`/api/pages/${office}/restore`, {});
     expect((await info(boris, id))!.pages.map((p) => p.title).sort()).toEqual(["Bureau", "Cuisine"]);
+  });
+});
+
+describe("the hidden page of a synced block", () => {
+  /** A synced block in "Bureau", and another page beside it. */
+  async function setup() {
+    const office = await boris.createPage(ws, "Bureau");
+    const id = await makeSynced(boris, office, para("Planning"));
+    const other = await boris.createPage(ws, "Cuisine");
+    return { office, id, other };
+  }
+  const row = (id: string) => app.db.select().from(pages).where(eq(pages.id, id)).get();
+  const refused = (res: Awaited<ReturnType<Client["get"]>>) => {
+    expect(res.statusCode, res.body).toBe(404);
+    expect(res.json().error).toBe("not_found");
+  };
+  const trash = (id: string) => app.db.update(pages).set({ deletedAt: new Date(), deletedBy: null }).where(eq(pages.id, id)).run();
+
+  it("can't be starred", async () => {
+    const { id, other } = await setup();
+    refused(await boris.put(`/api/favorites/${id}`, {}));
+    expect((await boris.put(`/api/favorites/${other}`, {})).statusCode).toBe(200);
+    expect((await boris.get("/api/favorites")).json().pages.map((p: { id: string }) => p.id)).toEqual([other]);
+  });
+
+  /** A star kept from before starring it was refused. */
+  const starred = async (id: string) =>
+    app.db
+      .insert(favorites)
+      .values({ userId: await boris.id(), pageId: id, position: 5 })
+      .run();
+
+  it("is left out of the favourites, even starred before", async () => {
+    const { id, other } = await setup();
+    expect((await boris.put(`/api/favorites/${other}`, {})).statusCode).toBe(200);
+    await starred(id);
+    expect((await boris.get("/api/favorites")).json().pages.map((p: { id: string }) => p.id)).toEqual([other]);
+  });
+
+  it("can't be unstarred", async () => {
+    const { id } = await setup();
+    await starred(id);
+    refused(await boris.delete(`/api/favorites/${id}`));
+  });
+
+  it("can't be reordered among favourites", async () => {
+    const { id, other } = await setup();
+    expect((await boris.put(`/api/favorites/${other}`, {})).statusCode).toBe(200);
+    await starred(id);
+    refused(await boris.post("/api/favorites/order", { pageIds: [id, other] }));
+  });
+
+  it("doesn't go to the trash on its own", async () => {
+    const { id } = await setup();
+    refused(await boris.delete(`/api/pages/${id}`));
+    expect(row(id)!.deletedAt).toBeNull();
+  });
+
+  it("isn't listed in the trash on its own", async () => {
+    const { id } = await setup();
+    trash(id);
+    expect((await boris.get(`/api/workspaces/${ws}/trash`)).json().pages).toEqual([]);
+  });
+
+  it("can't be restored on its own", async () => {
+    const { id } = await setup();
+    trash(id);
+    refused(await boris.post(`/api/pages/${id}/restore`, {}));
+    expect(row(id)!.deletedAt).not.toBeNull();
+  });
+
+  it("can't be deleted for good on its own", async () => {
+    const { id } = await setup();
+    trash(id);
+    refused(await boris.delete(`/api/pages/${id}/permanent`));
+    expect(row(id)).toBeDefined();
+  });
+
+  it("can't be moved, in its space or to another", async () => {
+    const { office, id, other } = await setup();
+    const elsewhere = (await boris.post("/api/workspaces", { name: "Ailleurs" })).json().workspace.id as string;
+    refused(await boris.post(`/api/pages/${id}/move`, { parentId: null }));
+    refused(await boris.post(`/api/pages/${id}/move`, { parentId: other }));
+    refused(await boris.post(`/api/pages/${id}/move`, { parentId: office, index: 0 }));
+    refused(await boris.post(`/api/pages/${id}/move`, { workspaceId: elsewhere, parentId: null }));
+    expect(row(id)).toMatchObject({ parentId: office, workspaceId: ws });
+  });
+
+  it("doesn't take pages in", async () => {
+    const { id, other } = await setup();
+    refused(await boris.post(`/api/pages/${other}/move`, { parentId: id }));
+    expect(row(other)).toMatchObject({ parentId: null });
+  });
+
+  it("isn't copied on its own", async () => {
+    const { id } = await setup();
+    const before = app.db.select().from(pages).all().length;
+    refused(await boris.post(`/api/pages/${id}/duplicate`, {}));
+    expect(app.db.select().from(pages).all().length).toBe(before);
+  });
+
+  it("is copied, moved and restored with the page holding it", async () => {
+    const { office, id, other } = await setup();
+    const copy = await boris.post(`/api/pages/${office}/duplicate`, {});
+    expect(copy.statusCode, copy.body).toBe(200);
+    const copied = app.db.select().from(pages).where(eq(pages.parentId, copy.json().page.id)).all();
+    expect(copied.map((p) => p.kind)).toEqual(["block"]);
+
+    expect((await boris.post(`/api/pages/${office}/move`, { parentId: other })).statusCode).toBe(200);
+    expect(row(id)).toMatchObject({ parentId: office, workspaceId: ws });
+    const elsewhere = (await boris.post("/api/workspaces", { name: "Ailleurs" })).json().workspace.id as string;
+    const moved = await boris.post(`/api/pages/${office}/move`, { workspaceId: elsewhere, parentId: null });
+    expect(moved.statusCode, moved.body).toBe(200);
+    expect(row(id)).toMatchObject({ parentId: office, workspaceId: elsewhere });
+
+    expect((await boris.delete(`/api/pages/${office}`)).statusCode).toBe(200);
+    expect((await boris.post(`/api/pages/${office}/restore`, {})).statusCode).toBe(200);
+    expect(row(office)!.deletedAt).toBeNull();
+    expect(row(id)!.deletedAt).toBeNull();
+    expect(JSON.stringify((await info(boris, id))!.content)).toContain("Planning");
+  });
+
+  it("still goes with the page holding it, deleted for good included", async () => {
+    const { office, id } = await setup();
+    expect((await boris.delete(`/api/pages/${office}`)).statusCode).toBe(200);
+    expect((await boris.get(`/api/workspaces/${ws}/trash`)).json().pages.map((p: { id: string }) => p.id)).toEqual([office]);
+    expect((await boris.delete(`/api/pages/${office}/permanent`)).statusCode).toBe(200);
+    expect(row(id)).toBeUndefined();
   });
 });

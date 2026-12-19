@@ -845,11 +845,14 @@ it("requires a single lifecycle base and reserves both explicit revision reads f
   expect(pageState(id)).toMatchObject({ trashed: 0 });
 });
 
-it("refuses direct device operations on a hidden synced block while the browser can still add a favourite", async () => {
+it("refuses device and browser sidebar operations on a hidden synced block alike", async () => {
   const parent = await admin.createPage(space, "Host");
   const id = randomUUID();
   app.db.$client.prepare("INSERT INTO pages (id, workspace_id, parent_id, title, kind) VALUES (?, ?, ?, 'Hidden content', 'block')").run(id, space, parent);
-  ok(await admin.put(star(id), {}));
+  ok(await admin.put(star(id), {}), 404);
+  // A star kept from before the browser refused it too.
+  app.db.$client.prepare("INSERT INTO favorites (user_id, page_id, position) VALUES (?, ?, 0)").run(userId, id);
+  expect(await favorites()).toEqual([]);
   for (const field of ["lifecycle", "location"]) {
     const response = await anon.request("GET", `${path}/revisions?id=${id}&field=${field}`, undefined, auth);
     ok(response, 404);

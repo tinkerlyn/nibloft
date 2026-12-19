@@ -33,6 +33,8 @@ const GUEST_DENIED: { methods: string[] | "*"; path: RegExp }[] = [
   { methods: "*", path: /^\/api\/workspaces\/[^/]+\/member-lookup\/?$/ },
   { methods: "*", path: /^\/api\/groups(\/|$)/ },
   { methods: ["PUT", "DELETE"], path: /^\/api\/pages\/[^/]+\/(shares|group-shares|public-link)(\/|$)/ },
+  // A button's public form runs as its author for anyone with the link: publishing one is publishing.
+  { methods: ["PUT", "DELETE"], path: /^\/api\/buttons\/public-link\/?$/ },
   { methods: "*", path: /^\/api\/pages\/[^/]+\/guests(\/|$)/ },
   { methods: "*", path: /^\/api\/import\// },
 ];

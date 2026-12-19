@@ -17,7 +17,8 @@ import { databaseCommandRevision } from "./database.js";
 import { commandEffects } from "./effects.js";
 import { mobileGeneration } from "./generation.js";
 import { createRevisions } from "./revisions.js";
-import { excessSidebarReorders, prepareSidebarCommand, requireLifecyclePage, type SidebarPreparation } from "./sidebar.js";
+import { excessSidebarReorders, prepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
+import { requireLifecyclePage } from "../../sidebar-actions.js";
 import { createCommandStore } from "./store.js";
 
 export const mobileArea: MobileArea = {
