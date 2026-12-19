@@ -342,10 +342,7 @@ export class FileInkSync {
          WHERE page_id = ? AND state = 'queued' AND ${activeFileInk} ORDER BY sequence`,
         [pageId],
       );
-      const [failed] = yield* tx.all<{ n: number }>(
-        `SELECT count(*) AS n FROM file_ink_commands WHERE page_id = ? AND (state = 'failed' OR NOT (${activeFileInk}))`,
-        [pageId],
-      );
+      const [failed] = yield* tx.all<{ n: number }>(`SELECT count(*) AS n FROM file_ink_commands WHERE page_id = ? AND (state = 'failed' OR NOT (${activeFileInk}))`, [pageId]);
       return { annotations, read, commands, failed: failed?.n ?? 0 };
     });
     if (revision !== this.cacheRevision) return;
@@ -383,7 +380,9 @@ export class FileInkSync {
   async localPath(file: FileIdentity, read: () => Promise<string | null>) {
     if (!this.access.available || file !== this.file) return null;
     const authored = await this.replica.readSnapshot((tx) => localPdf(tx, this.pageId));
-    const path = authored?.hash === file.sha256 ? ((await this.replica.authoredUploadSource(file.sha256))?.path ?? null) : await read();
+    const path = authored?.hash === file.sha256
+      ? (await this.replica.authoredUploadSource(file.sha256))?.path ?? null
+      : await read();
     if (!path || !this.access.available || file !== this.file) return null;
     const expected = await this.replica.originalPath(file.sha256);
     return this.access.available && this.file === file && path === expected ? path : null;
@@ -645,10 +644,7 @@ export class FileInkSync {
             throw new Error("PDF annotation revision regressed");
         }
       }
-      if (
-        (!read || read.incarnation !== incarnation) &&
-        (yield* tx.all(`SELECT 1 FROM file_ink_commands WHERE page_id = ? AND ${activeFileInk} LIMIT 1`, [pageId])).length
-      )
+      if ((!read || read.incarnation !== incarnation) && (yield* tx.all(`SELECT 1 FROM file_ink_commands WHERE page_id = ? AND ${activeFileInk} LIMIT 1`, [pageId])).length)
         throw new Error("Missing original PDF identity");
       // Reusing an unchanged checkpoint keeps the verified PDF available
       // while mounted panes poll for annotation changes.
@@ -736,16 +732,7 @@ export class FileInkSync {
       this.access.checkRequest();
       let outcomes: AnnotationOutcome[];
       try {
-        outcomes = await this.transport.write(
-          this.pageId,
-          incarnation,
-          file,
-          request,
-          this.access.beforeSend(
-            batch.map((command) => command.id),
-            file,
-          ),
-        );
+        outcomes = await this.transport.write(this.pageId, incarnation, file, request, this.access.beforeSend(batch.map((command) => command.id), file));
       } catch (error) {
         if (!(error instanceof SurfaceUnavailable && (error.reason === "too_large" || error.reason === "rejected" || error.reason === "proxy"))) throw error;
         // Refused as a whole, so nothing was applied. Split, to get under a lower limit or to find the command the

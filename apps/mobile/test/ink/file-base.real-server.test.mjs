@@ -436,6 +436,11 @@ for (const type of ["change", "delete"])
       const settled = await settle(p.engine.sync());
       const shown = type === "change" ? [{ id, color: "blue", strokes: [0.2] }] : [];
       expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+      // The resend is the same request, answered from the server's receipt.
+      expect(p.control.log.map(({ sent, outcomes }) => [sent, outcomes])).toEqual([
+        [[[type, 1]], ["applied"]],
+        [[[type, 1]], ["applied"]],
+      ]);
     });
 
 for (const then of ["recolours", "deletes"])
@@ -719,6 +724,8 @@ for (const queued of [["change"], ["create", "change"]])
     const settled = await settle(p.engine.sync());
     const shown = [{ id, color: "blue", strokes: [0.2] }];
     expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+    // Sent as the old build sent them, so each is answered from the server's receipt.
+    expect(p.control.log.map(({ outcomes }) => outcomes)).toEqual(queued.map(() => ["applied"]));
   });
 
 it("a build 11 queue never sent (a create, its erases, and a delete) drains in order after the update", async () => {
