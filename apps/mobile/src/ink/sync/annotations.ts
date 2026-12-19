@@ -390,14 +390,18 @@ export class FileInkSync {
    * Creates journalled before replica migration 1401 are marked with `baseRev` 0: those builds journalled the undo of
    * an erase as a plain create of the erased drawing under a new ID. Link each to the latest queued change or delete
    * before it that removed that very drawing, as a restore journalled today is linked, so it is not sent if that erase
-   * is refused. Drawings are compared as parsed JSON, since the iPad and the server order keys differently. This runs
-   * on the first load, before any pull can replace the confirmed drawings the erases removed, and clears the marks in
-   * the same commit; a load cut short leaves them for the next one.
+   * is refused. Drawings are compared as parsed JSON, since the iPad and the server order keys differently, and without
+   * the optional native drawing data, which is never part of a base (`matchesBase`). This runs on the first load,
+   * before any pull can replace the confirmed drawings the erases removed, and clears the marks in the same commit; a
+   * load cut short leaves them for the next one.
    */
   private async linkLegacyRestores(commands: Command[]) {
     const legacy = commands.filter((command) => command.type === "create" && command.baseRev === 0);
     if (!legacy.length) return;
-    const drawing = (value: { color: unknown; anchor: unknown }) => canonicalJson({ color: value.color, anchor: value.anchor });
+    const drawing = (value: { color: unknown; anchor: unknown }) => {
+      const { v, pages, strokes } = value.anchor as InkAnchor;
+      return canonicalJson({ color: value.color, v, pages, strokes });
+    };
     const shown = new Map([...this.confirmed].map(([id, annotation]) => [id, drawing(annotation)]));
     const removed = new Map<string, number>();
     const links = new Map<Command, number | null>();

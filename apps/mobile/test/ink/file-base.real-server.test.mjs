@@ -1086,9 +1086,12 @@ for (const interrupted of [false, true])
     await p.put(id, [A, B]);
     await p.engine.sync();
     const restoredId = randomUUID();
+    // The undo as the iPad encoded it: keys in another order, and its own drawing data, which the web's copy lacks.
+    const undo = ink([A, B]);
+    undo.anchor.native = { format: "pencilkit", data: "AAAA" };
     const { update } = await build11Replica(f, p, [
       { annotationId: id, type: "delete", value: null },
-      { annotationId: restoredId, type: "create", value: reordered(ink([A, B])) },
+      { annotationId: restoredId, type: "create", value: reordered(undo) },
     ]);
     await p.recolour(id, "red");
     let replica = await update();
