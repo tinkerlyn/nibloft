@@ -82,7 +82,7 @@ startup succeeds. Leaving it set rotates the incarnation on every boot.
 | `SESSION_HINT_COOKIE_DOMAIN` | no | A domain (e.g. `nibloft.com`, for an app at `app.nibloft.com`): while someone is signed in, a cookie `nibloft_signed_in=1` is set on that domain (Path=/, Secure, SameSite=Lax, readable by scripts, as long as the session), so that a landing page on the same domain can offer "Open workspace" instead of "Log in". It holds nothing but `1`. Cleared on sign-out, account deletion, and whenever a request comes with a session that no longer exists. Must be the host of `APP_URL` or a parent domain of it. Off by default. |
 | `SOURCE_CODE_URL` | no | The "Source code" link shown on the sign-in page, in My account and in Administration (default `https://github.com/tinkerlyn/nibloft`). Nibloft is under the AGPL: if you run a modified version, point this at its source code. |
 | `OCR_LANGS` | no | Languages read in images and scanned PDFs, joined by `+` (default `fra+eng`). The image ships French and English; other languages need their `tesseract-ocr-<lang>` package. |
-| `TRUST_PROXY` | no | Which reverse proxies are believed about the visitor's address (`X-Forwarded-For`, `X-Forwarded-Proto`). Default: proxies on the server itself or its private network (10.x, 172.16–31.x, 192.168.x, fc00::/7). `true` trusts any, `false` none, or give a list of addresses and ranges (`203.0.113.4, 198.51.100.0/24`). See [Securing your instance](#securing-your-instance). |
+| `TRUST_PROXY` | no | Which reverse proxies are believed about the visitor's address (`X-Forwarded-For`, `X-Forwarded-Proto`). Default: anything on the server itself or its private network (10.x, 172.16–31.x, 192.168.x, fc00::/7). `true` trusts any, `false` none, or give a list of addresses and ranges (`203.0.113.4, 198.51.100.0/24`). Behind a proxy, the safest value is the proxy's exact address, with the app reachable only through the proxy: see [Securing your instance](#securing-your-instance). |
 | `CONTENT_SECURITY_POLICY` | no | Unsafe. Set to `off` only for temporary debugging. The server logs a warning at startup. |
 | `NIBLOFT_ROTATE_SYNC_INCARNATION` | no | Set to `1` for the first startup after restoring a raw database or filesystem snapshot. |
 | `API_RATE_LIMIT` | no | Requests a personal API token can make per minute (default `300`). See [API.md](API.md). |
@@ -212,12 +212,74 @@ server {
 }
 ```
 
-**The visitor's address.** Password sign-in allows 10 requests a minute from an address across all accounts,
-and 20 wrong passwords in 15 minutes for one address and account.
-Behind a proxy, the address comes from the `X-Forwarded-For` header, which Nibloft only
-believes from a proxy on the same machine or private network. If your proxy has a public address (another
-server, a CDN), give it in `TRUST_PROXY`; if Nibloft is reached directly, with no proxy, set `TRUST_PROXY=false`.
-Have the proxy *replace* `X-Forwarded-For` (as above) rather than add to what the visitor sent.
+**The visitor's address.** Several limits count by the visitor's address: password sign-in (10 requests a minute from an address across all
+accounts, and 20 wrong passwords in 15 minutes for one address and account), the second factor, the connections of
+devices, and requests to public pages. They only protect you if Nibloft knows the visitor's real address.
+
+Behind a proxy, the address comes from the `X-Forwarded-For` header. By default, Nibloft believes that header from
+anything on the server's own machine or private network (loopback, link-local and private ranges), which suits a
+proxy next to the app. The consequence: **anything that can reach Nibloft directly from such a network can state
+whatever address it likes**, and the limits then see a new visitor every time. So:
+
+- **The app must be reachable only through the proxy**, never directly from a private network you do not fully
+  trust (other containers, other machines on the home or office network, a shared hosting network).
+- **Set `TRUST_PROXY` to the proxy's exact address**, or to the smallest range that holds only the proxy. Then only
+  the proxy is believed, whatever else can reach the app. Several addresses and ranges go in one list:
+  `TRUST_PROXY=172.30.0.2` or `TRUST_PROXY=198.51.100.4, 198.51.100.0/29`. Both IPv4 and IPv6 forms work, and an
+  IPv4 address seen as `::ffff:172.30.0.2` still matches `172.30.0.2`.
+- If the proxy has a public address (another server, a CDN), it has to be in `TRUST_PROXY` anyway.
+  If Nibloft is reached directly, with no proxy, set `TRUST_PROXY=false`.
+- Have the proxy *replace* `X-Forwarded-For` with the address it saw (as in the Nginx example above) rather than
+  pass on what the visitor sent. Nibloft keeps the first address, counting from the right, that is not a trusted
+  proxy, so an appended header also works, but a replaced one leaves nothing to doubt. Caddy replaces what visitors
+  send unless the request comes from an address listed in its `trusted_proxies` (the global `servers > trusted_proxies`
+  option); give it that list only when Caddy itself sits behind a CDN or load balancer.
+
+**With Docker Compose**, [`docker-compose.yml`](../docker-compose.yml) publishes the app's port (`3000:3000`, on every
+interface of the host) so that a first start works without a proxy. Behind a proxy, take that line out
+of your copy, or bind it to the host's own address (`"127.0.0.1:3000:3000"`) if the proxy runs on the host, not in a container.
+In that layout the app does **not** see the proxy as `127.0.0.1`: a connection from the host through a published port
+reaches the container from the Docker network's gateway, the `.1` address of its subnet (`172.30.0.1` with the
+subnet declared below; `172.17.0.1` on the default bridge; Docker Desktop on macOS and Windows may differ, so check).
+Give `TRUST_PROXY` the address the app really sees. To find it, set `TRUST_PROXY=false`, sign in once through the proxy,
+and read the address on that entry in **Administration › Activity log** (with the default setting the log would show
+the visitor's address instead). `false` is only for finding the address: while it is set, all visitors share one
+address for the limits, so put the address you found in its place straight away. Declaring the subnet, as in the example below,
+keeps that gateway address the same after a restart.
+Put the app and the proxy on a network of their own, and give the proxy a fixed address so that `TRUST_PROXY` keeps
+matching after a restart (Docker otherwise hands out addresses in any order). Every container on that network is
+believed by the default setting, so keep it to the proxy and the app. In `docker-compose.yml`, next to `nibloft`:
+
+```yaml
+services:
+  nibloft:
+    networks: [web]
+    environment:
+      TRUST_PROXY: "172.30.0.2"
+  caddy:
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    networks:
+      web:
+        ipv4_address: 172.30.0.2
+networks:
+  web:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+```
+
+(`172.30.0.0/24` is only an example: pick a range that your host does not use elsewhere.) If the proxy runs in its own
+container on that network, the app's port does not need to be published at all.
+
+**With a proxy on another machine**, let only that machine reach the app's port, for instance with the firewall
+of the server: allow `198.51.100.4` (the proxy) to port 3000, deny the rest, and set `TRUST_PROXY=198.51.100.4`.
+
+**Notice when it stops matching.** If `TRUST_PROXY` no longer matches the proxy (the proxy moved, or its address changed),
+Nibloft sees every visitor at the proxy's address: they all share one sign-in limit, so people start being refused
+after a few sign-ins in a minute, and **Administration › Activity log** shows the proxy's address on every entry
+instead of the visitors'. `X-Forwarded-Proto` is then ignored as well. After setting it up, and after any change
+to the proxy, sign in once and check that the log shows your own address.
 
 **Remembered sign-in devices.** After a successful password sign-in, including a second factor when it is
 required, Nibloft remembers that browser for 90 days. An account accepts up to 20 wrong passwords from

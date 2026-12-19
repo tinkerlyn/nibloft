@@ -159,7 +159,7 @@ of body. A row directly shared with the caller can be read through the single-ro
 | `POST /api/databases/:id/rows/delete` | Moves rows to the trash: `{ "ids": [ … ] }`. |
 | `POST /api/databases/:id/templates` | Creates a Document row template. A non-Document type declaration is refused. |
 | `PUT /api/databases/:id/default-template` | Chooses a Document row template. Explicit typed row creation bypasses it. |
-| `GET /api/databases/:id/export` | Exports database values. JSON includes each row's `pageType`; CSV uses the ordinary property columns. Export the page or workspace ZIP to get a typed body. |
+| `GET /api/databases/:id/export` | Exports database values. JSON includes each row's `pageType`; CSV uses the ordinary property columns. Export the page or workspace ZIP to get a typed body. Query: `format` (`json`, otherwise CSV), `sep=semicolon` (CSV only) and `viewId`, to export a view's filters, sorts and columns. A `viewId` that is neither one of the database's own views nor a linked view on a page you can read answers `404`. |
 | `POST /api/databases/:id/import` | Imports CSV into ordinary rows. Use the File interchange ZIP to import File rows. |
 | `POST /api/databases/:id/properties` | Adds a column: `{ "name", "type", "config" }`. `PATCH`/`DELETE …/properties/:propId` change or remove one. |
 
@@ -201,7 +201,7 @@ Send this body to `POST /api/databases/:id/query`.
 }
 ```
 
-All fields are optional. `viewId` uses a view's filters and sorts instead. Columns are named by id or name.
+All fields are optional. `viewId` uses a view's filters and sorts instead (`404` when it is neither one of the database's own views nor a linked view on a page the caller can read). Columns are named by id or name.
 The answer is `{ "rows", "total", "nextCursor", "properties", "people", "related" }`: pass `nextCursor` as `cursor`
 for the next rows, until it is `null`. `limit` goes up to 1000. A read-only token can query.
 
