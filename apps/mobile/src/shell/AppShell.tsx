@@ -114,6 +114,7 @@ import { countUnfinishedImports } from "../import/native";
 import { importActions } from "../import/entries";
 import { useImports } from "../import/useImports";
 import { canEditPageTitle, canMovePage, hasDocumentBody, iconSchema, PAGE_TYPES } from "../reuse/sidebar";
+import { IconPickerAnchor } from "../icons/IconPicker";
 import type { PageFrame } from "../sync/types";
 import { nativePageId, openAccountDatabaseModel } from "../sync/native";
 import { RetryParentFirst } from "../sync/engine";
@@ -218,6 +219,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const [overlay, setOverlay] = useState(false);
   const [inspector, setInspector] = useState(false);
   const [coverPageId, setCoverPageId] = useState<string>();
+  const [iconPageId, setIconPageId] = useState<string>();
   const [rowInspector, setRowInspector] = useState<{ databaseId: string; rowId: string }>();
   const [databaseViews, setDatabaseViews] = useSavedViews(account.identity);
   const [databaseFailures, setDatabaseFailures] = useState<ReadonlyMap<string, DatabaseFailure>>(() => new Map());
@@ -374,6 +376,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     [account.identity, operations?.assets?.coverGallery],
   );
   const coverPage = coverPageId && catalog.pages.get(coverPageId);
+  const iconPage = iconPageId ? catalog.pages.get(iconPageId) : undefined;
   const loadTrash = useCallback(
     async (cursor: Parameters<NonNullable<typeof replica.engine>["loadTrash"]>[0]) => replica.engine?.loadTrash(cursor),
     [replica.engine],
@@ -799,11 +802,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           .catch(editError);
         return;
       case "page.setIcon":
-        Alert.prompt(t("icon.change"), t("mobilePageActions.enterIcon"), [
-          { text: t("common.cancel"), style: "cancel" },
-          { text: t("icon.remove"), style: "destructive", onPress: () => changeIcon(source, null) },
-          { text: t("common.save"), onPress: (value) => { if (value?.trim()) changeIcon(source, value.trim()); } },
-        ], "plain-text", source.icon && !source.icon.startsWith("/") ? source.icon : "");
+        setIconPageId(source.id);
         return;
       case "page.setCover":
         setCoverPageId(source.id);
@@ -2024,6 +2023,19 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           collapsable={false}
           style={[styles.slot, { width: size.pageWidth, height: size.pageHeight, flexDirection: paneLayout === "sideBySide" ? "row" : "column" }]}
         >
+          {/* The page icon is drawn in the navigation bar title; its picker points there. */}
+          <IconPickerAnchor
+            style={styles.iconAnchor}
+            anchor="title"
+            open={!!iconPage}
+            account={sceneKey}
+            icon={iconPage?.icon}
+            onPick={(icon) => {
+              setIconPageId(undefined);
+              if (iconPage && icon !== (iconPage.icon ?? null)) changeIcon(iconPage, icon);
+            }}
+            onClose={() => setIconPageId(undefined)}
+          />
           {visiblePanes.map((id) => (
             <View
               key={id}
@@ -2230,6 +2242,7 @@ const styles = StyleSheet.create({
   paneTitle: { flex: 1 },
   notice: { padding: space[2], fontSize: typography.stateMessage.size },
   slot: { position: "absolute", top: 0, left: 0 },
+  iconAnchor: { position: "absolute", top: 0, left: 0, width: 1, height: 1 },
   pageTitle: { fontSize: typography.pageTitle.size, fontWeight: typography.pageTitle.weight },
   inkTitle: { paddingTop: 12, paddingBottom: 8 },
   title: { fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight, flexShrink: 1 },

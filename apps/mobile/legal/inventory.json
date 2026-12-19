@@ -14,6 +14,18 @@
       "noticeFiles": ["notices/Unicode-CLDR-49-LICENSE.txt"]
     },
     {
+      "kind": "copied-code",
+      "name": "Unicode CLDR emoji annotations",
+      "version": "46",
+      "licence": "Unicode-3.0",
+      "source": "https://github.com/unicode-org/cldr/tree/release-46/common/annotations",
+      "origin": "CLDR 46 emoji names and keywords for English, French, German, Spanish and Italian, carried in emojibase-data 16.0.3 (en, fr, de, es and it compact.json) for the icon picker.",
+      "copyright": "Copyright © 2004-2024 Unicode, Inc.",
+      "modified": false,
+      "modifiedDate": null,
+      "noticeFiles": ["notices/Unicode-CLDR-46-LICENSE.txt"]
+    },
+    {
       "kind": "npm",
       "name": "@react-native/asset-utils",
       "version": "0.88.2",

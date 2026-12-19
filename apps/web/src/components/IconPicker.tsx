@@ -1,24 +1,29 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ImagePlus, Shuffle, SmilePlus, X } from "lucide-react";
-import { CUSTOM_ICON_PREFIX, currentLocale, ICON_MAX_BYTES, t, type CustomIcon, type Locale } from "@nibloft/shared";
+import {
+  CUSTOM_ICON_PREFIX,
+  currentLocale,
+  emojiGroups,
+  emojiList,
+  ICON_MAX_BYTES,
+  parseRecentIcons,
+  randomEmoji,
+  rememberIcon,
+  searchEmojis,
+  t,
+  type CustomIcon,
+  type EmojiEntry,
+  type Locale,
+} from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { pageIcon } from "../lib/icons";
 import { Popover } from "../database/Popover";
 
-interface Emoji {
-  unicode: string;
-  label: string;
-  group?: number;
-  tags?: string[];
-}
-
-// Unicode's groups, in their order; 2 (skin tones and hair) is not offered on its own.
-const GROUPS = [0, 1, 3, 4, 5, 6, 7, 8, 9] as const;
 const RECENT_KEY = "nibloft-recent-icons";
 
 /** Names and keywords of emojis in each language (loaded on demand, one file per language). */
-const EMOJI_DATA: Record<Locale, () => Promise<{ default: Emoji[] }>> = {
+const EMOJI_DATA: Record<Locale, () => Promise<{ default: EmojiEntry[] }>> = {
   en: () => import("emojibase-data/en/compact.json"),
   fr: () => import("emojibase-data/fr/compact.json"),
   de: () => import("emojibase-data/de/compact.json"),
@@ -31,23 +36,14 @@ function useEmojis() {
   const locale = currentLocale();
   return useQuery({
     queryKey: ["emojis", locale],
-    queryFn: async () => {
-      const data: Emoji[] = (await EMOJI_DATA[locale]()).default;
-      return data.filter((e) => e.group !== undefined && e.group !== 2).map(({ unicode, label, group, tags }) => ({ unicode, label, group, tags }));
-    },
+    queryFn: async () => emojiList((await EMOJI_DATA[locale]()).default),
     staleTime: Infinity,
   });
 }
 
-const fold = (s: string) =>
-  s
-    .normalize("NFD")
-    .replace(/\p{Diacritic}/gu, "")
-    .toLocaleLowerCase();
-
 function readRecent(): string[] {
   try {
-    return JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]");
+    return parseRecentIcons(JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]"));
   } catch {
     return [];
   }
@@ -55,7 +51,7 @@ function readRecent(): string[] {
 
 export function remember(icon: string) {
   try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify([icon, ...readRecent().filter((i) => i !== icon)].slice(0, 16)));
+    localStorage.setItem(RECENT_KEY, JSON.stringify(rememberIcon(readRecent(), icon)));
   } catch {
     // Private browsing: nothing kept.
   }
@@ -168,11 +164,7 @@ function EmojiTab({ onPick }: { onPick: (icon: string) => void }) {
   const box = useRef<HTMLInputElement>(null);
   useEffect(() => box.current?.focus(), []);
   const recent = useMemo(() => readRecent(), []);
-  const found = useMemo(() => {
-    const q = fold(query.trim());
-    if (!q || !emojis.data) return null;
-    return emojis.data.filter((e) => fold(e.label).includes(q) || e.tags?.some((tag) => fold(tag).startsWith(q)));
-  }, [query, emojis.data]);
+  const found = useMemo(() => (emojis.data ? searchEmojis(emojis.data, query) : null), [query, emojis.data]);
   const grid = (list: { unicode: string; label: string }[]) => (
     <div className="grid grid-cols-10 gap-0.5">
       {list.map((e) => (
@@ -201,7 +193,10 @@ function EmojiTab({ onPick }: { onPick: (icon: string) => void }) {
           aria-label={t("icon.random")}
           disabled={!emojis.data}
           className="rounded-md border border-neutral-300 px-2 text-neutral-500 hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
-          onClick={() => emojis.data && onPick(emojis.data[Math.floor(Math.random() * emojis.data.length)]!.unicode)}
+          onClick={() => {
+            const emoji = emojis.data && randomEmoji(emojis.data);
+            if (emoji) onPick(emoji.unicode);
+          }}
         >
           <Shuffle size={14} />
         </button>
@@ -211,7 +206,7 @@ function EmojiTab({ onPick }: { onPick: (icon: string) => void }) {
           <p className="p-2 text-sm text-neutral-500">{t("common.loading")}</p>
         ) : found ? (
           found.length ? (
-            grid(found.slice(0, 300))
+            grid(found)
           ) : (
             <p className="p-2 text-sm text-neutral-500">{t("icon.noEmoji")}</p>
           )
@@ -229,10 +224,10 @@ function EmojiTab({ onPick }: { onPick: (icon: string) => void }) {
                 </div>
               </>
             )}
-            {GROUPS.map((g) => (
-              <div key={g}>
-                {heading(t(`icon.group.${g}`))}
-                {grid(emojis.data.filter((e) => e.group === g))}
+            {emojiGroups(emojis.data).map(({ group, emojis: list }) => (
+              <div key={group}>
+                {heading(t(`icon.group.${group}`))}
+                {grid(list)}
               </div>
             ))}
           </>

@@ -1,12 +1,14 @@
 import CryptoKit
 import Foundation
 
-/// Scene activities disappear with their window. Keep opaque space IDs and sidebar appearance choices here,
-/// keyed by the same server, instance and user tuple as the account replica.
+/// Scene activities disappear with their window. Keep opaque space IDs, sidebar appearance choices and the
+/// recently used icons here, keyed by the same server, instance and user tuple as the account replica.
+/// They go when the account leaves the device.
 struct SidebarPreferences {
   private static let prefix = "nibloft.collapsedSpaces."
   private static let hiddenBrand = "nibloft.sidebarBrandHidden."
   private static let fullWidth = "nibloft.sidebarShortcutsFullWidth."
+  private static let recentIcons = "nibloft.recentIcons."
   private static let lock = NSLock()
   private let defaults: UserDefaults
 
@@ -36,6 +38,16 @@ struct SidebarPreferences {
     else { defaults.removeObject(forKey: key) }
   }
 
+  func recentIcons(_ account: String) -> [String] {
+    defaults.stringArray(forKey: key(account, prefix: Self.recentIcons)) ?? []
+  }
+
+  func setRecentIcons(_ icons: [String], account: String) {
+    let key = key(account, prefix: Self.recentIcons)
+    if icons.isEmpty { defaults.removeObject(forKey: key) }
+    else { defaults.set(icons, forKey: key) }
+  }
+
   func collapsed(_ account: String) -> [String] {
     defaults.stringArray(forKey: key(account)) ?? []
   }
@@ -52,7 +64,7 @@ struct SidebarPreferences {
   }
 
   func retain(_ accounts: [String]) {
-    let prefixes = [Self.prefix, Self.hiddenBrand, Self.fullWidth]
+    let prefixes = [Self.prefix, Self.hiddenBrand, Self.fullWidth, Self.recentIcons]
     let keep = Set(accounts.flatMap { account in prefixes.map { key(account, prefix: $0) } })
     Self.lock.withLock {
       for key in defaults.dictionaryRepresentation().keys where !keep.contains(key) && prefixes.contains(where: key.hasPrefix) {

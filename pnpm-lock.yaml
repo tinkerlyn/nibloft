@@ -98,6 +98,9 @@ importers:
       diff:
         specifier: ^8.0.4
         version: 8.0.4
+      emojibase-data:
+        specifier: 16.0.3
+        version: 16.0.3(emojibase@18.0.0)
       expo:
         specifier: ~58.1.2
         version: 58.1.2(@babel/core@7.29.7)(react-dom@19.3.1(react@19.3.0))(react-native@0.88.2(@babel/core@7.29.7)(@types/react@19.3.3)(react@19.3.0))(react@19.3.0)(typescript@6.0.3)

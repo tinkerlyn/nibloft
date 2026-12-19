@@ -19,11 +19,20 @@ export type PopoverListItem = {
   hint?: string;
 };
 
+export type PopoverIconItem = {
+  /** The value picked: an emoji. */
+  id: string;
+  /** Read by VoiceOver and shown as a tooltip, in the interface language. */
+  label: string;
+};
+
 export type PopoverConfiguration = {
   scheme: "light" | "dark";
   /** Title and Done label used when a compact width turns the popover into a sheet. */
   title: string;
   done: string;
+  /** `title` points the popover at the navigation bar title of the anchor's screen, where the page icon is drawn. */
+  anchor?: "title";
 } & (
   | {
       kind: "date";
@@ -64,6 +73,20 @@ export type PopoverConfiguration = {
         previous?: string;
       };
     }
+  | {
+      kind: "icons";
+      icons: {
+        searchPrompt: string;
+        random: string;
+        /** Shown only while there is an icon to remove. */
+        remove?: string;
+        /** Loading or no result, shown instead of the grid. */
+        message?: string;
+        loading?: boolean;
+        /** Sections without a title (search results) have no heading. */
+        sections: { title?: string; items: PopoverIconItem[] }[];
+      };
+    }
 );
 
 export type PopoverEvent =
@@ -72,7 +95,9 @@ export type PopoverEvent =
   | { type: "query"; text: string }
   | { type: "create"; text: string }
   | { type: "more" }
-  | { type: "previous" };
+  | { type: "previous" }
+  | { type: "random" }
+  | { type: "remove" };
 
 export type NativeMenuItem = {
   id: string;

@@ -61,6 +61,14 @@ public final class NibloftShellModule: Module {
       SidebarPreferences().setCollapsed(collapsed, space: space, account: account)
     }
 
+    Function("recentIcons") { (account: String) -> [String] in
+      SidebarPreferences().recentIcons(account)
+    }
+
+    Function("setRecentIcons") { (account: String, icons: [String]) in
+      SidebarPreferences().setRecentIcons(icons, account: account)
+    }
+
     AsyncFunction("retainSceneAccounts") { (accounts: [String]) in
       MainActor.assumeIsolated { WorkspaceSceneState.retain(accounts) }
     }.runOnQueue(.main)

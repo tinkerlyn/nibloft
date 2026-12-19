@@ -55,6 +55,8 @@ const shell = requireNativeModule<{
   collapsedSpaces(account: string): string[];
   setSpaceCollapsed(account: string, space: string, collapsed: boolean): void;
   retainSceneAccounts(accounts: string[]): Promise<void>;
+  recentIcons(account: string): string[];
+  setRecentIcons(account: string, icons: string[]): void;
   copyLink(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
   smokeWidth(): number;
@@ -69,6 +71,8 @@ export const setFullWidthSidebarShortcuts = shell.setFullWidthSidebarShortcuts;
 export const collapsedSpaces = shell.collapsedSpaces;
 export const setSpaceCollapsed = shell.setSpaceCollapsed;
 export const retainSceneAccounts = shell.retainSceneAccounts;
+export const recentIcons = shell.recentIcons;
+export const setRecentIcons = shell.setRecentIcons;
 export const copyShellLink = shell.copyLink;
 export const copyShellText = shell.copyText;
 export const shellTextScales = shell.textScales;

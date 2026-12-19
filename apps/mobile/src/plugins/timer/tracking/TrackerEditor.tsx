@@ -1,7 +1,9 @@
 import { trackerColumnsValid, trackerInputSchema, trackerModes, trackerPickerTypes, trackerPresetExclusions, type TimerTracker } from "../../../reuse/timer";
 import { useMemo, useState } from "react";
 import { Switch, View } from "react-native";
-import { useAccountPresentation } from "../../../account/preferences/AccountProvider";
+import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
+import { accountKey } from "../../../connection";
+import { IconPickerAnchor } from "../../../icons/IconPicker";
 import type { MessageKey } from "../../../reuse/i18n";
 import { modeKey } from "../core/labels";
 import type { TrackerList } from "./cache";
@@ -20,7 +22,9 @@ export function TrackerEditor({
   close: () => void;
 }) {
   const { t } = useAccountPresentation();
+  const { account } = useAccountPreferences();
   const [draft, setDraft] = useState(tracker);
+  const [choosingIcon, setChoosingIcon] = useState(false);
   const [numbers, setNumbers] = useState({ minMinutes: String(tracker.minMinutes), maxHours: String(tracker.maxHours) });
   const [presetId, setPresetId] = useState("");
   const [revision, setRevision] = useState(0);
@@ -62,7 +66,30 @@ export function TrackerEditor({
     <View style={controlStyles.section}>
       <TrackerText heading>{t(tracker.name ? "mobileTracker.edit" : "mobileTracker.newTracker")}</TrackerText>
       <TrackerInput label={t("mobileTracker.name")} value={draft.name} onChangeText={(name) => set("name", name)} maxLength={100} />
-      <TrackerInput label={t("mobileTracker.icon")} value={draft.icon} onChangeText={(icon) => set("icon", icon)} maxLength={24} />
+      <View style={controlStyles.stack}>
+        <TrackerText>{t("mobileTracker.icon")}</TrackerText>
+        <View style={controlStyles.row}>
+          <IconPickerAnchor
+            open={choosingIcon && !!account}
+            account={account ? accountKey(account.identity) : ""}
+            icon={draft.icon}
+            removable={false}
+            onPick={(icon) => {
+              setChoosingIcon(false);
+              if (icon) set("icon", icon);
+            }}
+            onClose={() => setChoosingIcon(false)}
+          >
+            <TrackerButton
+              title={draft.icon || t("icon.add")}
+              accessibilityLabel={draft.icon ? t("mobileTracker.icon") + ", " + draft.icon : t("icon.add")}
+              accessibilityHint={t("icon.change")}
+              disabled={!account}
+              onPress={() => setChoosingIcon(true)}
+            />
+          </IconPickerAnchor>
+        </View>
+      </View>
       <TrackerChoice
         label={t("mobileTracker.database")}
         value={draft.databaseId}

@@ -30,6 +30,7 @@ vi.mock("react-native", () => ({
   View: container,
 }));
 vi.mock("../../modules/shell", () => ({ NativeShellSymbol: () => null }));
+vi.mock("../../modules/popover", () => ({ NativePopoverAnchor: container }));
 vi.mock("../../src/design/Sheet", () => ({ Sheet: Control }));
 vi.mock("../../src/design/SettingsList", () => ({ SettingsList: container, SettingsCell: container, SettingsRow: Control, SettingsSection: container }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({

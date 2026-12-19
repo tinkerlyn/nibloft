@@ -49,6 +49,7 @@ vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: () => null }));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("../../modules/shell", () => ({ NativeShell: native.shell, NativeTabControl: () => null, smokeShellWidth: () => 0, collapsedSpaces: () => [] }));
 vi.mock("../../modules/controls", () => ({ SearchField: () => null }));
+vi.mock("../../modules/popover", () => ({ NativePopoverAnchor: ({ children }: { children?: ReactNode }) => children ?? null }));
 function Container({ children }: { children: ReactNode }) {
   return children;
 }
