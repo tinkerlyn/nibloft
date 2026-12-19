@@ -2687,6 +2687,7 @@ export const fr: Messages = {
   "subItems.section": "Organiser les lignes",
   "subItems.title": "Sous-éléments",
   "sync.pending": { one: "{count} modification à envoyer", other: "{count} modifications à envoyer" },
+  "sync.refused": "Le serveur refuse certaines modifications pour l'instant. Elles seront envoyées plus tard.",
   "synced.choose": "Bloc synchronisé : un nouveau, ou un bloc déjà affiché ailleurs",
   "synced.copied": "Copié : collez-le dans une autre page",
   "synced.copy": "Copier le bloc synchronisé",

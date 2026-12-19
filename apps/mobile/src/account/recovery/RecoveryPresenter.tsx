@@ -9,6 +9,7 @@ import { currentLocale, t } from "../../reuse/i18n";
 import { getRecoverySnapshot, recoveryAction, startAccountSync, subscribeRecovery } from "../../sync/native";
 import { isDeletionSheetPresented, presentRecoveredDeletion, startDeletionRecovery, subscribeDeletionSheet } from "../deletion/native";
 import type { AccountRecovery } from "./flow";
+import { recoveryAccountLabel } from "./label";
 import { recoveryMessages } from "./messages";
 import { shareWork } from "./native";
 
@@ -23,6 +24,7 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
   const [failed, setFailed] = useState(false);
   const copy = recoveryMessages[currentLocale()];
   const scheme = useColorScheme() === "dark" ? "dark" : "light";
+  const { accounts, profiles } = useSyncExternalStore(connection.subscribe, connection.getSnapshot);
 
   function run(action: (flow: AccountRecovery) => Promise<unknown>) {
     if (!notice || busy) return;
@@ -86,9 +88,7 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
               <Text style={{ color: colors.labelSecondary[scheme], fontSize: typography.contentBody.size }}>
                 {notice.phase === "confirm" ? copy.warning : copy.body}
               </Text>
-              <Text style={{ color: colors.labelSecondary[scheme] }}>
-                {notice.identity.issuer} · {notice.identity.userId}
-              </Text>
+              <Text style={{ color: colors.labelSecondary[scheme] }}>{recoveryAccountLabel(notice.identity, accounts, profiles)}</Text>
               {!!notice.unfinishedImports && (
                 <Text style={{ color: colors.labelSecondary[scheme] }}>{t("mobileImport.discardOnAccountEnd", { count: notice.unfinishedImports })}</Text>
               )}

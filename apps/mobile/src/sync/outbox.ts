@@ -559,10 +559,11 @@ async function canReplay(
     case "page.create": {
       const { parentId, workspaceId } = command.payload;
       const parent = parentId && page(parentId);
-      return parentId ? editor(parentId) && (!parent || parent.workspaceId === workspaceId) : workspace(workspaceId);
+      // A database row is not a catalog frame. Probe it like a cell edit and let the server check the grant.
+      return parentId ? (await row(parentId)) && (!parent || parent.workspaceId === workspaceId) : workspace(workspaceId);
     }
     case "page.rename":
-      return editor(command.payload.id);
+      return row(command.payload.id);
     case "page.move": {
       const { id, parentId, workspaceId } = command.payload;
       const source = page(id);
@@ -572,7 +573,7 @@ async function canReplay(
       const destination = workspaceId ?? sourceSpace;
       if (destination !== sourceSpace && (!workspace(sourceSpace) || !workspace(destination))) return false;
       const parent = parentId && page(parentId);
-      return parentId ? editor(parentId) && (!parent || parent.workspaceId === destination) : workspace(destination);
+      return parentId ? (await row(parentId)) && (!parent || parent.workspaceId === destination) : workspace(destination);
     }
     case "property.create":
     case "property.update": {
@@ -640,6 +641,25 @@ export function rowAccessProbe(transport: SyncTransport, context: CommandContext
 }
 
 export const commandTime = (id: string) => Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
+
+/**
+ * Replica migration 101 gave the proofs of commands confirmed before it 30 days from the
+ * upgrade. The server keeps a receipt for 30 days from the command time, so a dependent
+ * edit could wait on a receipt the server no longer has. Proofs written since then
+ * already expire at that time, and adopted proofs keep their own expiry.
+ */
+export function* limitProofExpiry(tx: WriteTransaction): Task<void> {
+  const proofs = yield* tx.all<{ id: string; wire_id: string; expires_at: number }>(
+    "SELECT id, wire_id, expires_at FROM sync_command_proofs WHERE adopted_bases IS NULL",
+  );
+  for (const proof of proofs) {
+    const limit = commandTime(proof.wire_id) + MOBILE_COMMAND_RETENTION_MS;
+    if (Number.isSafeInteger(limit) && limit < proof.expires_at) {
+      yield* tx.run({ table: "sync_command_proofs" }, "UPDATE sync_command_proofs SET expires_at = ? WHERE id = ?", [limit, proof.id]);
+    }
+  }
+}
+
 const revisionBody = (token: string) => token.slice(0, token.lastIndexOf("."));
 
 function sameContext(proof: CommandContext, context: CommandContext) {
@@ -864,11 +884,14 @@ export async function planBatch(
   readyTasks?: ReadonlySet<string>,
   replans = 0,
   scheduleCover?: (request: CoverPreparation) => void,
+  skipRoute?: (command: JournalCommand) => boolean,
 ): Promise<Dispatch[]> {
   const now = (services.now ?? Date.now)();
-  const { entries, frames, generationProofs } = await replica.readSnapshot(function* (tx) {
+  const { entries, frames, generationProofs, earlierProofs } = await replica.readSnapshot(function* (tx) {
     yield* assertEditable(tx);
     return {
+      // Prerequisites the server confirmed before a restore started this generation.
+      earlierProofs: new Set((yield* tx.all<{ id: string }>("SELECT id FROM sync_command_proofs WHERE generation <> ?", [context.generation])).map(({ id }) => id)),
       entries: yield* readOutbox(tx),
       frames: new Map((yield* readFrames(tx)).map((frame) => [frameKey(frame), frame])),
       generationProofs: new Map(
@@ -972,7 +995,7 @@ export async function planBatch(
         ancestor = page.parentId;
       }
     }
-    if (deferred.has(id)) continue;
+    if (deferred.has(id) || skipRoute?.(command)) continue;
     const span = spans.get(id);
     if (span && batch.length && (preparesFiles || (span <= limit && batch.length + span > limit))) break;
     // A later tap waits while its earlier wire envelope is still in flight.
@@ -1142,7 +1165,19 @@ export async function planBatch(
           const reason = rejected.get(dependency) ?? prerequisite?.reason;
           return prerequisite?.generation === context.generation && (reason === "expired" || reason === "delivery_unconfirmed_after_expiry");
         });
-      rejected.set(id, expiredTimerDependency ? "expired" : "dependency_failed");
+      // A prerequisite confirmed before a restore may still exist. Let the person compare
+      // the edit with the live value instead of reporting that its prerequisite failed.
+      const confirmedBeforeReset = dependencies.some((dependency) => !proofs.has(dependency) && !byId.has(dependency) && earlierProofs.has(dependency));
+      rejected.set(
+        id,
+        expiredTimerDependency
+          ? "expired"
+          : confirmedBeforeReset && !timer
+            ? knownUnapplied
+              ? "edit_base_requires_review"
+              : "delivery_unconfirmed_after_reset"
+            : "dependency_failed",
+      );
       continue;
     }
     if (dependencies.some((dependency) => !proofs.has(dependency) && !selected.has(dependency))) continue;
@@ -1681,7 +1716,7 @@ export async function planBatch(
   });
   if (!planned) {
     if (replans === 3) throw new Error("A queued action changed while preparing commands.");
-    return planBatch(replica, context, probeRow, deferred, services, observeTarget, limit, personalSupport, readyTasks, replans + 1, scheduleCover);
+    return planBatch(replica, context, probeRow, deferred, services, observeTarget, limit, personalSupport, readyTasks, replans + 1, scheduleCover, skipRoute);
   }
   if (coverToPrepare) scheduleCover?.(coverToPrepare);
   return batch.filter(({ entry }) => !cancelled.has(entry.id));

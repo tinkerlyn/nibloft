@@ -148,6 +148,7 @@ import {
 import { shortcutGrants } from "../sidebar/readAccess";
 import { sidebarUpdate } from "../sidebar/updates";
 import { describeNotSent } from "../sidebar/notSent";
+import { useSendRefused } from "../sync/useSendRefused";
 import { isCommentWrite } from "../sync/personal/commands";
 import { useShortcutLayout } from "../account/preferences/sidebarShortcutLayout";
 import { DEFAULT_APP_NAME } from "../reuse/i18n";
@@ -410,6 +411,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   const count = replica.pending.length;
+  const sendRefused = useSendRefused(replica.engine);
   const failed = replica.held.length + documentRecovery.size;
   const statusStyle = failed ? syncStatus.failed : replica.offline ? syncStatus.offline : syncStatus.syncing;
   const status = failed
@@ -419,7 +421,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         ? t("offline.pending", { count })
         : t("offline.label")
       : count
-        ? t("sync.pending", { count })
+        ? sendRefused
+          ? t("sync.refused")
+          : t("sync.pending", { count })
         : captures.length
           ? t("mobileSidebar.changesNotSent")
           : undefined;
