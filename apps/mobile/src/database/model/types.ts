@@ -69,6 +69,8 @@ export type ViewInfo = {
   count: number;
   groups: ViewGroup[];
   subGroups: ViewGroup[];
+  /** Board with rows of columns: the number of cards in each cell, by `boardCellKey(lane, column)`. */
+  cells?: Record<string, number>;
   summaries: Record<string, ViewSummary>;
   groupSummaries?: Record<string, Record<string, ViewSummary>>;
   rollupTargets: Record<string, DatabaseProperty | null>;

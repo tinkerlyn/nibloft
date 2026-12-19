@@ -120,6 +120,11 @@ export class Viewport {
     };
   };
 
+  /** The open view this viewport reads, for a renderer that reads its own windows (the board's columns). */
+  reader(): ViewReader {
+    return this.view;
+  }
+
   replace(view: ViewReader) {
     this.stop();
     this.view = view;

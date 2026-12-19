@@ -16,6 +16,8 @@ export {
   type PropertyConfig,
   canGroupBy,
   canMoveBetweenGroups,
+  moveGroup,
+  moveToGroup,
   canSortBy,
   FILTER_OPERATORS_BY_KIND,
   PAGE_TYPE_FILTER_ID,

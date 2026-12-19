@@ -15,6 +15,9 @@ const labels: Record<string, Parameters<Translate>[0]> = {
   "config:groupBy": "view.group",
   "config:groupOrder": "view.group",
   "config:collapsedGroups": "view.group",
+  "config:subGroupBy": "view.group",
+  "config:subGroupOrder": "view.group",
+  "config:collapsedSubGroups": "view.group",
 };
 
 export function describeViewFailure({ reason, values, outcome }: NotSent, command: ViewCommand, title: string | undefined, t: Translate) {

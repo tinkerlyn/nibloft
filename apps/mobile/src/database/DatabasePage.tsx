@@ -1,11 +1,11 @@
 import { rowDefaults } from "./defaults";
 import { FormControls } from "../forms/admin/FormControls";
 import { canConfigureForms } from "../forms/admin/projection";
-import { isNativeView } from "./view-config/command";
+import { isNativeView, viewField } from "./view-config/command";
 import { ViewControls } from "./view-config/ViewControls";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActionSheetIOS, Alert, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import type { DatabaseRow, DatabaseViewInfo } from "../reuse/database";
+import type { DatabaseRow, DatabaseViewInfo, ViewConfig } from "../reuse/database";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
@@ -16,6 +16,8 @@ import { nativePageId } from "../sync/native";
 import { AdvancedCellContext } from "./cells/advanced/context";
 import { createReason } from "./cells/core/value";
 import { commitDatabaseCell, createDatabaseRow, optionCreator } from "./writes";
+import { BoardView, type CardWrite } from "./board/BoardView";
+import { useBoardWindows } from "./board/useBoard";
 import { GalleryView } from "./gallery/GalleryView";
 import { ListView } from "./list/ListView";
 import type { DatabaseModel, DatabaseSelection } from "./model";
@@ -91,6 +93,12 @@ function DatabaseView({
   const options = useMemo(() => ({ viewId, folded: subFolds, weekStartsOn }), [viewId, subFolds, weekStartsOn]);
   const { viewport, snapshot, editorOptions } = useViewport(model, selection, options);
   const { info, layout, rows, range, anchor, ready } = snapshot;
+  const isBoard = info?.view?.type === "board";
+  // A board reads its own windows, one per column; the page's viewport then only follows the view's state.
+  const board = useBoardWindows(isBoard ? viewport : undefined);
+  useEffect(() => {
+    if (isBoard) viewport?.setRange({ start: 0, end: 0 });
+  }, [isBoard, viewport]);
   const foreground = { color: colors.labelPrimary[scheme] };
   const secondary = { color: colors.labelSecondary[scheme] };
   const [panel, setPanel] = useState<Panel>();
@@ -122,22 +130,22 @@ function DatabaseView({
 
   const createDisabled = createReason(info);
   const rowChoices = newRowChoices(t, rowTypes, !!createFile);
-  const createRow = async (choice: string, after?: string, group?: string) => {
+  const createRow = async (choice: string, after?: string, group?: string, lane?: string) => {
     if (!model) return;
     const pageType = rowChoices.find(({ id }) => id === choice)?.id;
     if (!pageType) return;
-    if (pageType === "file") return createFile?.(JSON.stringify(rowDefaults(info, identity.userId, weekStartsOn, group, plugins).values));
-    const id = await createDatabaseRow(model, selection, info, identity.userId, weekStartsOn, nativePageId, { after, group, plugins, pageType });
+    if (pageType === "file") return createFile?.(JSON.stringify(rowDefaults(info, identity.userId, weekStartsOn, group, plugins, lane).values));
+    const id = await createDatabaseRow(model, selection, info, identity.userId, weekStartsOn, nativePageId, { after, group, lane, plugins, pageType });
     if (!id) return;
     send();
     if (pageType !== "document" || info.view?.type === "gallery") openRow(id);
-    else if (info.view?.type === "list") inspectRow(id);
+    else if (info.view?.type === "list" || info.view?.type === "board") inspectRow(id);
   };
-  const insert = (choice: string, after?: string, group?: string) =>
-    void createRow(choice, after, group).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
-  function chooseRow(after?: string, group?: string) {
+  const insert = (choice: string, after?: string, group?: string, lane?: string) =>
+    void createRow(choice, after, group, lane).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
+  function chooseRow(after?: string, group?: string, lane?: string) {
     const choices = after ? newRowChoices(t, rowTypes) : rowChoices;
-    if (choices.length === 1) return insert("document", after, group);
+    if (choices.length === 1) return insert("document", after, group, lane);
     ActionSheetIOS.showActionSheetWithOptions(
       {
         title: t(after ? "table.addRowBelow" : "table.newRow"),
@@ -147,7 +155,7 @@ function DatabaseView({
       },
       (index) => {
         const choice = choices[index];
-        if (choice) insert(choice.id, after, group);
+        if (choice) insert(choice.id, after, group, lane);
       },
     );
   }
@@ -159,7 +167,7 @@ function DatabaseView({
     retainDraft,
     draft: (rowId, propertyId) => model?.cellDraft(selection, rowId, propertyId),
     createOption: optionCreator(model, selection, info, () => latestInfo.current, nativePageId, send),
-    create: createDisabled ? undefined : (group) => chooseRow(undefined, group),
+    create: createDisabled ? undefined : (group, lane) => chooseRow(undefined, group, lane),
     createBelow: chooseRow,
     async commit(rowId, prop, value, expected, relatedRows) {
       if (!model) return;
@@ -169,6 +177,14 @@ function DatabaseView({
   };
   const available = !info.view || isNativeView(info.view.type);
   const Renderer = info.view?.type === "gallery" ? GalleryView : info.view?.type === "list" ? ListView : TableView;
+  async function moveCard(rowId: string, writes: readonly CardWrite[]) {
+    if (!model) return;
+    // The same cell writes as a cell edit, one per property, through the account's offline queue.
+    for (const { prop, value, previous } of writes) {
+      await commitDatabaseCell(model, selection, info!, canEditRow(rowId), rowId, prop, value, previous, prop.type === "plugin" ? previous : undefined);
+    }
+    send();
+  }
 
   function groupFold(key: string, folded: boolean) {
     const next = new Map(groupFolds).set(key, folded);
@@ -187,6 +203,17 @@ function DatabaseView({
   }
 
   const canChangeViews = !!(viewCommands && info.canConfigureViews && model);
+  const configureView =
+    canChangeViews && info.view
+      ? async (config: ViewConfig) => {
+          const view = info.view!;
+          const expected = Object.fromEntries(Object.keys(config).map((key) => ["config:" + key, viewField(view, "config:" + key)]));
+          const placementId = info.schema.linked?.inherited ? nativePageId() : undefined;
+          const selected = await model!.changeView(selection, { kind: "update", id: view.id, patch: { config }, expected, placementId });
+          if (selected !== view.id) selectView(selected);
+          send();
+        }
+      : undefined;
   const canEditForms = !!(model?.supportsPropertyCommands() && canConfigureForms(selection, info.schema));
   const moreMenu = JSON.stringify(
     [
@@ -259,19 +286,31 @@ function DatabaseView({
       <ProjectionAction key="projection" {...{ model, selection, online }} silent />
       <AdvancedCellContext.Provider value={{ model, selection, weekStartsOn, online }}>
         <View style={[styles.views, sideInset]}>
-        <Renderer
-          info={info}
-          source={layout}
-          rows={rows}
-          range={range}
-          anchor={anchor}
-          onRange={changeRange}
-          groupFold={groupFold}
-          subItemFold={subItemFold}
-          subItemFolded={subFolds}
-          rowActions={actions}
-          scale={fontScale}
-        />
+        {isBoard ? (
+          <BoardView
+            info={info}
+            rowActions={actions}
+            scale={fontScale}
+            windows={board.windows}
+            snapshot={board.snapshot}
+            move={moveCard}
+            configure={configureView}
+          />
+        ) : (
+          <Renderer
+            info={info}
+            source={layout}
+            rows={rows}
+            range={range}
+            anchor={anchor}
+            onRange={changeRange}
+            groupFold={groupFold}
+            subItemFold={subItemFold}
+            subItemFolded={subFolds}
+            rowActions={actions}
+            scale={fontScale}
+          />
+        )}
         </View>
       </AdvancedCellContext.Provider>
     </View>

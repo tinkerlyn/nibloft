@@ -15,6 +15,7 @@ import {
   type ViewSort,
 } from "../../reuse/database";
 import { equalValue } from "../../sync/editValues";
+import { boardGroupProperty, boardSubGroupProperty } from "../model/board";
 import type { ViewEditorOptions, ViewInfo } from "../model/types";
 import { isNativeView, nativeViewTypes, viewField, type NativeViewType, type ViewPatch } from "./command";
 import { Action, ChoiceField, Field, Heading, InputDraft, InputValidity, SettingsGroup, SettingsRow, styles, type Choice, type OpenPicker } from "./controls";
@@ -196,6 +197,10 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
             .join(", ") || none
         );
       case "group":
+        if (base?.type === "board") {
+          const sub = boardSubGroupProperty(props, initialConfig)?.name;
+          return [boardGroupProperty(props, initialConfig)?.name ?? none, sub].filter(Boolean).join(", ");
+        }
         return propertyName(initialConfig.groupBy) ?? none;
       case "columns": {
         const all = orderedColumns(props, initialConfig.columns);
@@ -262,7 +267,10 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                       {base.type === "gallery" && (
                         <SettingsRow label={t("view.layout")} value={t("view.gallery")} press={() => changeMode("layout")} disabled={busy} />
                       )}
-                      {(["filter", "sort", "group", "columns", "calculations"] as const).map((section, index, all) => (
+                      {(base.type === "board"
+                        ? (["filter", "sort", "group", "columns"] as const)
+                        : (["filter", "sort", "group", "columns", "calculations"] as const)
+                      ).map((section, index, all) => (
                         <SettingsRow
                           key={section}
                           label={t(labels[section])}
@@ -417,7 +425,41 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                   />
                 </>
               )}
-              {mode === "group" && (
+              {mode === "group" && base?.type === "board" && (
+                <>
+                  <ChoiceField
+                    label={t("view.columnPerValue")}
+                    value={boardGroupProperty(props, config)?.id ?? ""}
+                    open={openPicker}
+                    options={props.filter(({ type }) => canGroupBy(type)).map(({ id, name }) => ({ id, label: name }))}
+                    change={(id) =>
+                      update({
+                        groupBy: id,
+                        collapsedGroups: [],
+                        groupOrder: [],
+                        // The cards can't be grouped by their columns' property.
+                        ...(config.subGroupBy === id ? { subGroupBy: null, collapsedSubGroups: [], subGroupOrder: [] } : {}),
+                      })
+                    }
+                  />
+                  <ChoiceField
+                    label={t("view.groupBy")}
+                    value={boardSubGroupProperty(props, config)?.id ?? ""}
+                    open={openPicker}
+                    options={[
+                      none,
+                      ...props
+                        .filter(({ id, type }) => canGroupBy(type) && id !== boardGroupProperty(props, config)?.id)
+                        .map(({ id, name }) => ({ id, label: name })),
+                    ]}
+                    change={(id) => update({ subGroupBy: id || null, collapsedSubGroups: [], subGroupOrder: [] })}
+                  />
+                  {!!(config.groupOrder?.length || config.subGroupOrder?.length) && (
+                    <Action label={t("view.resetGroupOrder")} press={() => update({ groupOrder: [], subGroupOrder: [] })} />
+                  )}
+                </>
+              )}
+              {mode === "group" && base?.type !== "board" && (
                 <>
                   <ChoiceField
                     label={t("view.groupBy")}
@@ -433,7 +475,7 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                 orderedColumns(props, config.columns).map(({ col, prop }, index) => (
                   <View key={prop.id} style={[styles.block, separator]}>
                     <Heading>{prop.name}</Heading>
-                    {base?.type !== "gallery" && (
+                    {base?.type !== "gallery" && base?.type !== "board" && (
                       <InputDraft
                         label={t("mobileView.columnWidth")}
                         initial={col.width?.toString() ?? ""}

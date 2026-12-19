@@ -9,7 +9,8 @@ import type { CellDraftSlot } from "./cells/core/drafts";
 export type RowActions = {
   open(rowId: string): void;
   inspect(rowId: string): void;
-  create?: (group?: string) => void;
+  /** `lane`: a board's row of columns (sub-group) the new row is added to. */
+  create?: (group?: string, lane?: string) => void;
   createBelow(after: string, group?: string): void;
   commit(rowId: string, prop: DatabaseProperty, value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[]): Promise<void>;
   canEdit(rowId: string): boolean;
@@ -31,7 +32,8 @@ export function newRowChoices(t: ReturnType<typeof useAccountPresentation>["t"],
 }
 
 type MenuAction = { label: string; run: () => void };
-type Item = NativeMenuItem & { run?: () => void };
+export type RowMenuItem = NativeMenuItem & { run?: () => void };
+type Item = RowMenuItem;
 
 /**
  * The row's actions as a native UIMenu: anchored to the row's "⋯" button and shown as its context menu.
@@ -44,6 +46,8 @@ export function rowMenu(
   actions: RowActions,
   group?: string,
   editTitle?: MenuAction,
+  /** A view's own items (a board's "Move to…"), and the standard ones it leaves out. */
+  { omit = [], extra = [] }: { omit?: readonly string[]; extra?: readonly RowMenuItem[] } = {},
 ) {
   const { id } = row.row;
   const duplicate = actions.duplicate?.(row.row);
@@ -71,7 +75,8 @@ export function rowMenu(
       disabled: !!reorderDisabled,
       subtitle: reorderDisabled && t(reorderDisabled),
     },
-  ];
+  ].filter((item) => !omit.includes(item.id));
+  items.push(...extra);
   const enabled = items.filter((item) => item.run && !item.disabled);
   return {
     /** Accessibility custom actions. */

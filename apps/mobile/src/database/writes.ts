@@ -48,11 +48,11 @@ export async function createDatabaseRow(
   accountId: string,
   weekStartsOn: 0 | 1,
   makeId: () => string,
-  { after, group, plugins, pageType }: { after?: string; group?: string; plugins?: PluginCatalog; pageType?: RowCreate["pageType"] } = {},
+  { after, group, lane, plugins, pageType }: { after?: string; group?: string; lane?: string; plugins?: PluginCatalog; pageType?: RowCreate["pageType"] } = {},
 ) {
   if (createReason(info)) return;
   const id = makeId();
-  const defaults = rowDefaults(info, accountId, weekStartsOn, group, plugins);
+  const defaults = rowDefaults(info, accountId, weekStartsOn, group, plugins, lane);
   await model.createRow(selection, { id, ...defaults, after, pageType: pageType ?? defaults.pageType });
   return id;
 }
