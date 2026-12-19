@@ -818,10 +818,10 @@ it("still sends a later edit of a PDF annotation whose earlier command was appli
   await sync.commit([{ replace: drawn.id, base: shown2, items: [{ ...shown2, anchor: { ...shown2.anchor, strokes: shown2.anchor.strokes.slice(0, 1) } }] }]);
   f.setOffline(false);
   await sync.sync();
-  // The re-sent first erase is answered id_reused (its base revision is worked out again after the read; the next
-  // change to PDF sync keeps it). It was applied, so the second erase is not failed with it, and it arrives.
+  // The re-sent first erase carries the base it was journalled with, so the server answers it from its receipt as
+  // applied (it was answered id_reused while the base was worked out again after the read). The second erase arrives.
   const journal = await f.replica.read("SELECT type, state, error FROM file_ink_commands ORDER BY sequence");
-  expect(journal).toEqual([{ type: "change", state: "failed", error: "id_reused" }]);
+  expect(journal).toEqual([]);
   const remote = f.ok(await f.browser.get(`/api/attachments/${fileId}/annotations`)).annotations;
   expect(remote).toHaveLength(16);
   expect(remote.find(({ id }) => id === drawn.id).anchor.strokes).toHaveLength(1);
@@ -847,14 +847,12 @@ it("still sends a later edit of a PDF annotation whose create was applied but is
   await sync.commit([{ replace: drawn.id, base: shown, items: [{ ...shown, anchor: { ...shown.anchor, strokes: shown.anchor.strokes.slice(0, 1) } }] }]);
   f.setOffline(false);
   const transports = await f.signInAgain();
-  // The read cursor belongs to the old session (the server answers 400 invalid_cursor); start the read over.
-  await f.replica.write(function* (tx) {
-    yield* tx.run({ table: "file_ink_reads" }, "UPDATE file_ink_reads SET cursor = '' WHERE page_id = ?", [pageId]);
-  });
+  // The read checkpoint belongs to the old session (the server answers 400 invalid_cursor), so the read starts over.
   const reopened = new FileInkSync(await f.relaunch(), pageId, transports.annotations);
   await reopened.sync();
+  // The re-sent create is answered session_mismatch; a read of the annotation shows it was applied, so it is settled.
   const journal = await f.replica.read("SELECT type, state, error FROM file_ink_commands ORDER BY sequence");
-  expect(journal).toEqual([{ type: "create", state: "failed", error: "session_mismatch" }]);
+  expect(journal).toEqual([]);
   const remote = f.ok(await f.browser.get(`/api/attachments/${fileId}/annotations`)).annotations;
   expect(remote).toHaveLength(17);
   expect(remote.find(({ id }) => id === drawn.id).anchor.strokes).toHaveLength(1);
