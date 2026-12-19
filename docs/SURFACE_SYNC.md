@@ -1473,8 +1473,11 @@ writes are in flight.
    dependents that relied on its predicted effects to recovery, or rebuild them with new ids and checked revisions.
    A skipped operation that has no failed dependency remains eligible for the next request. Do not drop user's
    material on a terminal error such as a capacity cap or bad payload. Show which gesture needs a decision; later
-   independent edits and other pages can continue. On `413 payload_too_large` split between operations; if one
-   operation cannot fit, keep it in recovery. On 429 or 503 honor `Retry-After` when present. On 500, ambiguous
+   independent edits and other pages can continue. Size each request by `opsPerRequest`, `mutationsPerRequest` and
+   the encoded bytes against `requestBytes` before sending: the server can refuse an oversized body by closing the
+   connection while it is still being sent, which looks like a network failure. On `413 payload_too_large` (also
+   from a proxy) or a whole-request `400` split between operations; if one operation cannot fit, keep it in recovery.
+   A frozen operation keeps its id and frozen fields in whichever request carries it, so its receipt still matches. On 429 or 503 honor `Retry-After` when present. On 500, ambiguous
    timeout or network failure retry frozen sent entries with bounded exponential backoff. Permission, epoch and
    lock errors follow the lifecycle table.
 6. **Apply a pull.** On a hint, poll, launch, successful send or reconnect fetch the manifest, check the epoch

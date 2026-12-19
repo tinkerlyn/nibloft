@@ -19,6 +19,8 @@ export {
   type MobilePageCommand,
   type MobileCatalogTrashedPage,
   type MobileCatalogTrashPage,
+  MOBILE_ANNOTATION_BATCH_MAX,
+  MOBILE_ANNOTATION_BODY_LIMIT,
   MOBILE_ANNOTATION_PAGE_MAX,
   type MobileAnnotationRead,
   mobileAssetIdentitySchema,

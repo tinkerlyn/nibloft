@@ -14,6 +14,8 @@ function surfaceError(error: unknown): never {
     if (error.code === "throttled") throw new SurfaceUnavailable("throttled", error.details.retryAfterMs);
     if (canRetry(error)) throw new SurfaceUnavailable("offline", error.details.retryAfterMs);
     if (error.details.status === 400) throw new SurfaceUnavailable("rejected");
+    // The server's payload_too_large, or a proxy's own page: the body is too large whatever it says.
+    if (error.details.status === 413) throw new SurfaceUnavailable("too_large");
   }
   throw error;
 }

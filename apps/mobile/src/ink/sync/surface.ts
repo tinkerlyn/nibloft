@@ -15,12 +15,14 @@ import {
   type SurfaceOperation,
   type SurfaceScope,
   type StrokePayload,
+  SURFACE_LIMITS,
 } from "../../reuse/surface";
 import type { InkEdit, SurfaceInkItem } from "../store";
 import { InkAccess } from "./access";
 import { activeSurfaceInk } from "./cache";
 import { InkRefresh } from "./refresh";
 import { confirmedItem, sameEpoch } from "./snapshot";
+import { advertised, nextRequest } from "./requests";
 import { newUuid } from "./uuid";
 
 /**
@@ -46,7 +48,8 @@ export class ResyncRequired extends Error {
 }
 export class SurfaceUnavailable extends Error {
   constructor(
-    readonly reason: "read_only" | "offline" | "rejected" | "throttled",
+    /** `rejected` and `too_large`: the server, or a proxy in front of it, refused a request as a whole (400, 413). */
+    readonly reason: "read_only" | "offline" | "rejected" | "throttled" | "too_large",
     readonly retryAfterMs?: number,
   ) {
     super(`Surface unavailable: ${reason}`);
@@ -649,16 +652,37 @@ export class SurfaceInkSync {
     this.publish();
   }
 
-  /** Send queued operations in journal order, freezing each one's epoch and base before its first send. */
+  /**
+   * Send queued operations in journal order, freezing each one's epoch and base before its first send. A request stays
+   * within the operations, mutations and bytes the manifest advertises. A frozen operation keeps its ID and frozen
+   * fields whichever request carries it, so the server recognises a resend by its receipt.
+   */
   private async send() {
+    // Lowered when the server or a proxy in front of it refuses a request as a whole (400 or 413).
+    let cap = 50;
     for (let pass = 0; pass < 24 && this.ops.length && this.manifest && !this.readOnly; pass++) {
       const manifest = this.manifest;
-      const limit = Math.min(manifest.limits.opsPerRequest, 50);
-      const batch = this.ops.slice(0, limit);
+      const { limits } = manifest;
+      const frozen: Frozen = { incarnation: manifest.epoch.incarnation, generation: manifest.epoch.generation, baseSeq: this.baseSeq() };
+      const operations = nextRequest(
+        this.ops,
+        { operations: [] },
+        {
+          entries: Math.min(advertised(limits.opsPerRequest, SURFACE_LIMITS.opsPerRequest), cap),
+          units: advertised(limits.mutationsPerRequest, SURFACE_LIMITS.mutationsPerRequest),
+          bytes: advertised(limits.requestBytes, SURFACE_LIMITS.requestBytes),
+        },
+        (op): SurfaceOperation => ({ opId: op.opId, ...(op.frozen ?? frozen), mutations: op.mutations }),
+        (op) => op.mutations.length,
+      );
+      if (operations === "too_large") {
+        await this.fail([this.ops[0]!], "too_large");
+        continue;
+      }
+      const batch = this.ops.slice(0, operations.length);
       const ids = batch.map((op) => op.opId);
       const freeze = batch.filter((op) => !op.frozen);
       if (freeze.length) {
-        const frozen: Frozen = { incarnation: manifest.epoch.incarnation, generation: manifest.epoch.generation, baseSeq: this.baseSeq() };
         await this.access.write(function* (tx) {
           for (const op of freeze)
             yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET frozen = ? WHERE op_id = ?", [
@@ -671,19 +695,20 @@ export class SurfaceInkSync {
       let results: SurfaceOpResult[];
       try {
         this.access.checkRequest();
-        results = await this.transport.ops(
-          this.pageId,
-          batch.map((op) => ({ opId: op.opId, ...op.frozen!, mutations: op.mutations })),
-          this.access.beforeSend(ids),
-        );
+        results = await this.transport.ops(this.pageId, operations, this.access.beforeSend(ids));
       } catch (error) {
         if (error instanceof SurfaceUnavailable && error.reason === "read_only") {
           this.readOnly = true;
           this.publish();
           return;
         }
-        if (error instanceof SurfaceUnavailable && error.reason === "rejected") {
-          await this.fail(batch, "rejected");
+        if (error instanceof SurfaceUnavailable && (error.reason === "rejected" || error.reason === "too_large")) {
+          // Refused as a whole, so nothing was applied. Split until only the operation that causes it fails.
+          if (batch.length > 1) cap = Math.floor(batch.length / 2);
+          else {
+            await this.fail(batch, error.reason);
+            cap = 50;
+          }
           continue;
         }
         throw error;

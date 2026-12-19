@@ -3,10 +3,13 @@ import type { Replica } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
 import { canDisplayPdf, fileCheckpoint, fileRead, forgetPdf, pdfCanvases } from "./fileCheckpoint";
 import type { AnnotationColor, InkAnchor } from "../../reuse/content";
+import { MOBILE_ANNOTATION_BATCH_MAX, MOBILE_ANNOTATION_BODY_LIMIT } from "../../reuse/contracts";
 import type { FileInkItem, InkEdit } from "../store";
 import { InkAccess, localPdf } from "./access";
 import { activeFileInk } from "./cache";
 import { InkRefresh } from "./refresh";
+import { nextRequest } from "./requests";
+import { SurfaceUnavailable } from "./surface";
 import { newUuid } from "./uuid";
 
 /**
@@ -563,17 +566,37 @@ export class FileInkSync {
     const incarnation = await this.transport.incarnation();
     this.access.check();
     if (incarnation !== this.readIncarnation || incarnation !== this.access.generation) return;
+    // Lowered when a proxy in front of the server refuses a request as a whole (413).
+    let cap = MOBILE_ANNOTATION_BATCH_MAX;
     for (let pass = 0; pass < 24 && this.commands.length && this.file && incarnation; pass++) {
-      const batch = this.commands.slice(0, 16);
-      const wire = batch.map((command, index) => {
-        const baseRev = this.baseRev(command.annotationId, batch.slice(0, index));
+      const file = this.file;
+      const queue = this.commands;
+      // At most 16 commands and 4 MiB of JSON (the server's README); the server does not advertise these limits.
+      const wire = nextRequest(queue, { pageId: this.pageId, incarnation, file, commands: [] }, { entries: cap, bytes: MOBILE_ANNOTATION_BODY_LIMIT }, (command, index) => {
+        const baseRev = this.baseRev(command.annotationId, queue.slice(0, index));
         if (command.type === "create") return { id: command.id, annotationId: command.annotationId, type: command.type, value: command.value! };
         if (command.type === "change") return { id: command.id, annotationId: command.annotationId, type: command.type, baseRev, value: command.value! };
         return { id: command.id, annotationId: command.annotationId, type: command.type, baseRev };
       });
+      if (wire === "too_large") {
+        await this.fail(queue[0]!, "too_large");
+        continue;
+      }
+      const batch = queue.slice(0, wire.length);
       this.access.checkRequest();
-      const file = this.file;
-      const outcomes = await this.transport.write(this.pageId, incarnation, file, wire, this.access.beforeSend(batch.map((command) => command.id), file));
+      let outcomes: AnnotationOutcome[];
+      try {
+        outcomes = await this.transport.write(this.pageId, incarnation, file, wire, this.access.beforeSend(batch.map((command) => command.id), file));
+      } catch (error) {
+        if (!(error instanceof SurfaceUnavailable && error.reason === "too_large")) throw error;
+        // Refused as a whole, so nothing was applied. Split until only the command that causes it fails.
+        if (batch.length > 1) cap = Math.floor(batch.length / 2);
+        else {
+          await this.fail(batch[0]!, "too_large");
+          cap = MOBILE_ANNOTATION_BATCH_MAX;
+        }
+        continue;
+      }
       this.access.check();
       let stale = false;
       for (const command of batch) {
