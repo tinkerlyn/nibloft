@@ -170,7 +170,7 @@ export const PdfPage = memo(function PdfPage({
     >
       {!drawn && <div className="nt-reader-placeholder" />}
       <PdfCanvas index={index} renderScale={renderScale} getPage={getPage} queue={queue} onDrawn={onDrawn} />
-      <TextMarks annotations={annotations} page={index} rotation={rotation} flashId={r.flashId} activeId={r.activeId} />
+      <TextMarks annotations={annotations} page={index} rotation={rotation} flashId={r.flashId} activeId={r.activeId} unsaved={r.unsaved} />
       {matchRects.length > 0 && (
         <div className="nt-reader-finds" aria-hidden>
           {matchRects.flatMap((rs, i) =>
@@ -204,7 +204,7 @@ export const PdfPage = memo(function PdfPage({
           ))}
         </div>
       )}
-      <InkAndNotes annotations={annotations} page={index} rotation={rotation} size={size} flashId={r.flashId} activeId={r.activeId} />
+      <InkAndNotes annotations={annotations} page={index} rotation={rotation} size={size} flashId={r.flashId} activeId={r.activeId} unsaved={r.unsaved} />
       {/* The stroke being drawn (pen tool), drawn here by the reader. */}
       <svg className="nt-reader-live" viewBox={`0 0 ${size.width} ${size.height}`} preserveAspectRatio="none" aria-hidden data-live-ink />
     </div>
