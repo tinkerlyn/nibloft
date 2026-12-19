@@ -74,7 +74,10 @@ extension DocumentInputView {
       input.replace(textRange, withText: text)
     case "type":
       guard let text = step.text else { throw CheckError(message: "Missing input") }
-      for character in text { input.insertText(String(character)) }
+      // U+0008 stands for a backspace typed between the other keys.
+      for character in text {
+        if character == "\u{8}" { input.deleteBackward() } else { input.insertText(String(character)) }
+      }
     case "backspace": input.deleteBackward()
     case "move":
       guard let start = input.selectedTextRange?.end,

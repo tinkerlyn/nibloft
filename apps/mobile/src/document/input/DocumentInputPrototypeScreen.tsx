@@ -35,8 +35,13 @@ export function DocumentInputPrototypeScreen() {
   const log = useCallback((line: string) => setLines((prior) => [line, ...prior].slice(0, 40)), []);
   const deliver = useCallback(
     async (message: Delivery) => {
-      const patch = message.type === "remote" ? message.patch : message.type === "ack" && message.ack.status === "applied" ? message.ack.patch : undefined;
-      if (patch) log(`${message.type} · r${patch.base} → r${patch.revision} · ${patch.operations.map((op) => op.type).join(", ")}`);
+      const patches =
+        message.type === "remote"
+          ? [message.patch]
+          : message.type === "acks"
+            ? message.acks.flatMap((ack) => (ack.status === "applied" && ack.patch ? [ack.patch] : []))
+            : [];
+      for (const patch of patches) log(`${message.type} · r${patch.base} → r${patch.revision} · ${patch.operations.map((op) => op.type).join(", ")}`);
       await input.current?.deliver(message);
     },
     [log],
@@ -46,16 +51,18 @@ export function DocumentInputPrototypeScreen() {
     (event: InputEvent) => {
       if (documentInputCheckRequested()) allEvents.current.push(event);
       switch (event.type) {
-        case "edit": {
-          const { type } = event.intent.edit;
-          const { sequence, revision } = event.intent;
-          log(`#${sequence} · r${revision} · ${type}`);
-          const patch = nextRemote.current?.();
+        case "edits": {
+          const { revision, edits } = event;
+          log(
+            `#${edits[0]?.sequence}${edits.length > 1 ? `–${edits.at(-1)?.sequence}` : ""} · r${revision} · ${edits.map(({ edit }) => edit.type).join(", ")}`,
+          );
+          const next = nextRemote.current;
           nextRemote.current = null;
+          const patch = next?.();
           if (patch) void deliver({ type: "remote", patch });
-          const ack = model.apply(event.intent);
-          if (ack.status === "refused") log(`#${ack.sequence} · ${ack.reason}`);
-          void deliver({ type: "ack", ack });
+          const acks = model.applyBatch(event);
+          for (const ack of acks) if (ack.status === "refused") log(`#${ack.sequence} · ${ack.reason}`);
+          void deliver({ type: "acks", acks });
           break;
         }
         case "selection":

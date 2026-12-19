@@ -10,8 +10,10 @@ import {
   rebaseRange,
   scalarBoundary,
   validText,
+  type Acknowledgment,
   type Block,
   type Edit,
+  type Patch,
   type Selection,
   type Snapshot,
 } from "../../src/document/input/protocol";
@@ -149,5 +151,114 @@ describe("fixture document", () => {
     expect(blockText(model.project().blocks[0])).toBe("R test!");
     expect(scriptedRemote(model, point("a", 7), "after")?.operations).toMatchObject([{ block: "b" }]);
     expect(edit({ type: "insert", at: point("a", 0), text: "\ud800" })).toMatchObject({ reason: "invalid-text" });
+  });
+});
+
+describe("batches", () => {
+  const insert = (block: string, offset: number, text: string): Edit => ({ type: "insert", at: point(block, offset), text });
+  const remove = (block: string, from: number, to: number): Edit => ({ type: "delete", range: select(block, from, to) });
+  const batch = (revision: number, ...edits: Edit[]) => ({ revision, edits: edits.map((edit, index) => ({ sequence: index + 1, edit })) });
+  const patches = (acks: readonly Acknowledgment[]) => acks.flatMap((ack): Patch[] => (ack.status === "applied" && ack.patch ? [ack.patch] : []));
+  const replay = (display: Snapshot, acks: readonly Acknowledgment[]) => patches(acks).reduce(applyPatch, display);
+  const text = (model: FixtureDocument, index = 0) => blockText(model.project().blocks[index]);
+
+  it("coalesces keys typed at the landing point into one model edit acknowledged on the last member", () => {
+    const model = new FixtureDocument([paragraph("a", "ab"), paragraph("b", "")]);
+    const display = model.project();
+    const acks = model.applyBatch(batch(0, insert("a", 2, "c"), insert("a", 3, "d"), insert("a", 4, hardBreak), insert("a", 5, "e")));
+    expect(acks).toEqual([
+      { sequence: 1, status: "applied" },
+      { sequence: 2, status: "applied" },
+      { sequence: 3, status: "applied" },
+      expect.objectContaining({ sequence: 4, status: "applied", selection: at(point("a", 6)) }),
+    ]);
+    expect(patches(acks)).toHaveLength(1);
+    expect(patches(acks)[0]).toMatchObject({ base: 0, revision: 1, operations: [{ type: "replaceRuns", range: { from: 2, to: 2 } }] });
+    expect(text(model)).toBe(`abcd${hardBreak}e`);
+    expect(replay(display, acks)).toEqual(model.project());
+  });
+
+  it("coalesces consecutive backward deletions and keeps other members as separate edits", () => {
+    const model = new FixtureDocument([paragraph("a", "a👩🏽‍🚀e\u0301雨xyz"), paragraph("b", "")]);
+    const display = model.project();
+    // Three backspaces from the end of 雨, then a key at the landing point, then a split.
+    const acks = model.applyBatch(
+      batch(0, remove("a", 10, 11), remove("a", 8, 10), remove("a", 1, 8), insert("a", 1, "b"), { type: "split", at: point("a", 2) }),
+    );
+    expect(acks.map((ack) => ack.status)).toEqual(["applied", "applied", "applied", "applied", "applied"]);
+    expect(acks.map((ack) => (ack.status === "applied" ? ack.patch?.revision : undefined))).toEqual([undefined, undefined, 1, 2, 3]);
+    expect(patches(acks)[0].operations).toMatchObject([{ type: "replaceRuns", range: { from: 1, to: 11 }, runs: [] }]);
+    expect(model.project().blocks.slice(0, 2).map(blockText)).toEqual(["ab", "xyz"]);
+    expect(acks.at(-1)).toMatchObject({ selection: at(point("fixture-1", 0)) });
+    expect(replay(display, acks)).toEqual(model.project());
+  });
+
+  it("refuses the member that fails inside a coalesced group and the rest of the batch as stale", () => {
+    const model = new FixtureDocument([{ ...paragraph("a", "abcdef"), protected: [{ from: 1, to: 3 }] }, paragraph("b", "")]);
+    const display = model.project();
+    const acks = model.applyBatch(
+      batch(0, remove("a", 5, 6), remove("a", 4, 5), remove("a", 3, 4), remove("a", 2, 3), insert("a", 2, "z"), { type: "split", at: point("a", 3) }),
+    );
+    expect(acks).toEqual([
+      expect.objectContaining({ sequence: 1, status: "applied", selection: at(point("a", 5)) }),
+      expect.objectContaining({ sequence: 2, status: "applied", selection: at(point("a", 4)) }),
+      expect.objectContaining({ sequence: 3, status: "applied", selection: at(point("a", 3)) }),
+      { sequence: 4, status: "refused", reason: "protected" },
+      { sequence: 5, status: "refused", reason: "stale" },
+      { sequence: 6, status: "refused", reason: "stale" },
+    ]);
+    expect(text(model)).toBe("abc");
+    expect(replay(display, acks)).toEqual(model.project());
+  });
+
+  it("leaves a member computed from a refused member to native as stale instead of applying it", () => {
+    const model = new FixtureDocument([paragraph("a", "ab"), paragraph("b", "")]);
+    // The backspace was computed against the scratch copy that held the refused key.
+    const acks = model.applyBatch(batch(0, insert("a", 2, "\ud800"), remove("a", 2, 3), insert("a", 2, "c")));
+    expect(acks).toEqual([
+      { sequence: 1, status: "refused", reason: "invalid-text" },
+      { sequence: 2, status: "refused", reason: "stale" },
+      { sequence: 3, status: "refused", reason: "stale" },
+    ]);
+    expect(model.project().revision).toBe(0);
+    expect(text(model)).toBe("ab");
+  });
+
+  it("refuses a batch shaped against the protocol and a batch at an old revision", () => {
+    const model = new FixtureDocument([paragraph("a", "ab"), paragraph("b", "cd")]);
+    expect(model.applyBatch(batch(0, { type: "split", at: point("a", 1) }, insert("a", 1, "x")))).toEqual([
+      { sequence: 1, status: "refused", reason: "unsupported" },
+      { sequence: 2, status: "refused", reason: "stale" },
+    ]);
+    expect(model.applyBatch(batch(0, insert("a", 2, "x"), insert("b", 0, "y")))).toMatchObject([
+      { sequence: 1, status: "applied" },
+      { sequence: 2, status: "refused", reason: "unsupported" },
+    ]);
+    expect(model.applyBatch(batch(0, insert("a", 0, "!"), insert("a", 1, "?")))).toEqual([
+      { sequence: 1, status: "refused", reason: "stale" },
+      { sequence: 2, status: "refused", reason: "stale" },
+    ]);
+    expect(model.project().blocks.map(blockText)).toEqual(["abx", "cd"]);
+  });
+
+  it("refuses a batch after a remote patch as stale and applies it again with its rebased ranges", () => {
+    const model = new FixtureDocument([paragraph("a", "test"), paragraph("b", "")]);
+    let display = model.project();
+    const first = model.applyBatch(batch(0, insert("a", 4, "!")));
+    display = replay(display, first);
+    // A remote patch lands between batches, before the next batch reaches the model.
+    const remote = model.remoteText("a", { from: 0, to: 0 }, "R ")!;
+    const queued = [insert("a", 5, "?"), insert("a", 6, "?"), remove("a", 6, 7)];
+    const stale = model.applyBatch(batch(display.revision, ...queued));
+    expect(stale.every((ack) => ack.status === "refused" && ack.reason === "stale")).toBe(true);
+    display = applyPatch(display, remote);
+    // Native rebases the first member's target through the remote patch and recomputes the rest against its scratch copy.
+    const moved = rebaseRange({ from: 5, to: 5 }, { from: 0, to: 0 }, 2)!.from;
+    const retried = model.applyBatch(batch(display.revision, insert("a", moved, "?"), insert("a", moved + 1, "?"), remove("a", moved + 1, moved + 2)));
+    expect(retried.map((ack) => ack.status)).toEqual(["applied", "applied", "applied"]);
+    expect(patches(retried)).toHaveLength(2);
+    expect(retried.at(-1)).toMatchObject({ selection: at(point("a", 8)) });
+    expect(replay(display, retried)).toEqual(model.project());
+    expect(text(model)).toBe("R test!?");
   });
 });

@@ -71,6 +71,20 @@ export interface EditIntent {
   readonly edit: Edit;
 }
 
+export interface BatchMember {
+  readonly sequence: number;
+  readonly edit: Edit;
+}
+
+/**
+ * Every request queued while the previous batch was in flight. Members target the state left by the earlier members,
+ * starting from `revision`. Text edits inside one block come first, followed by at most one other edit.
+ */
+export interface EditBatch {
+  readonly revision: number;
+  readonly edits: readonly BatchMember[];
+}
+
 export interface SelectionIntent {
   readonly revision: number;
   readonly selection: Selection;
@@ -91,11 +105,11 @@ export type Acknowledgment =
 
 export type Delivery =
   | { readonly type: "remote"; readonly patch: Patch }
-  | { readonly type: "ack"; readonly ack: Acknowledgment }
+  | { readonly type: "acks"; readonly acks: readonly Acknowledgment[] }
   | { readonly type: "snapshot"; readonly snapshot: Snapshot };
 
 export type InputEvent =
-  | { readonly type: "edit"; readonly intent: EditIntent }
+  | ({ readonly type: "edits" } & EditBatch)
   | { readonly type: "selection"; readonly selectionIntent: SelectionIntent }
   | { readonly type: "composition"; readonly event: CompositionEvent }
   | { readonly type: "refused"; readonly reason: Refusal }
@@ -108,6 +122,13 @@ export const characters = (runs: readonly Run[]) => runs.map((run) => run.text).
 export const blockText = (block: Block) => (isAtom(block) ? atom : characters(block.runs));
 export const isAtom = (block: Block) => block.kind === "opaque" || block.kind === "divider";
 export const at = (point: Point): Selection => ({ from: point, to: point });
+
+/** Text edits inside one block: the members a batch may hold before its last one. */
+export function textEditBlock(edit: Edit): BlockRef | undefined {
+  if (edit.type === "insert") return edit.at.block;
+  if (edit.type !== "delete" && edit.type !== "replace") return;
+  return edit.range.from.block === edit.range.to.block ? edit.range.from.block : undefined;
+}
 
 export function scalarBoundary(text: string, offset: number): boolean {
   if (!Number.isInteger(offset) || offset < 0 || offset > text.length) return false;

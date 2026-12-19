@@ -1,6 +1,6 @@
 import type { DocumentInputHandle } from "./DocumentInput";
 import type { FixtureDocument } from "./fixtureModel";
-import { at, blockText, type InputEvent, type Patch, type Selection } from "./protocol";
+import { at, blockText, type BatchMember, type InputEvent, type Patch, type Selection } from "./protocol";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const selection = (block: string, from: number, to = from): Selection => ({ from: { block, offset: from }, to: { block, offset: to } });
@@ -8,6 +8,9 @@ const selection = (block: string, from: number, to = from): Selection => ({ from
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
+
+const batches = (events: readonly InputEvent[]) => events.flatMap((event) => (event.type === "edits" ? [event.edits] : []));
+const members = (events: readonly InputEvent[]): BatchMember[] => batches(events).flat();
 
 export async function runPrototypeCheck(
   input: DocumentInputHandle,
@@ -57,12 +60,11 @@ export async function runPrototypeCheck(
       else await remote("intro", 4, 6, "R");
       const composing = await inspect({ candidate });
       check(composing.marked && composing.candidateVisible && composing.revision < model.project().revision, "Remote edit interrupted composition");
-      check(!events.slice(since).some((event) => event.type === "edit"), "Provisional text escaped to the fixture");
+      check(!members(events.slice(since)).length, "Provisional text escaped to the fixture");
       await step("commit");
       const result = where === "before" ? `R aa ${candidate} zz` : where === "after" ? `aa ${candidate} zz R` : `aa ${candidate}IRUT zz`;
       await drain((display) => !display.marked && intro() === result);
-      const edits = events.slice(since).filter((event) => event.type === "edit");
-      check(edits.length === 1, "The candidate committed more than once");
+      check(members(events.slice(since)).length === 1, "The candidate committed more than once");
       cases.push(`${candidate === "日本語" ? "CJK" : "Emoji"} marked-text commit with a remote patch ${where}`);
     }
   }
@@ -71,8 +73,7 @@ export async function runPrototypeCheck(
   await step("select", { selection: selection("intro", 3) });
   await step("replace", { selection: selection("intro", 0, 3), text: "the" });
   await drain(() => intro() === "the path");
-  const correction = events.findLast((event) => event.type === "edit");
-  check(correction?.type === "edit" && correction.intent.edit.type === "replace", "Autocorrect did not send a replace intent");
+  check(members(events).at(-1)?.edit.type === "replace", "Autocorrect did not send a replace intent");
   cases.push("Autocorrect-style UITextInput replacement");
 
   const quote = model.project().blocks.find((block) => block.ref === "quote")!;
@@ -114,8 +115,30 @@ export async function runPrototypeCheck(
       display.selection.from.offset === `R start ${typed}`.length &&
       events.slice(typingEvents).filter((event) => event.type === "timing").length >= typed.length,
   );
-  const burst = timingStats(events.slice(typingEvents));
+  const burstBatches = batches(events.slice(typingEvents)).map((batch) => batch.length);
+  const burst = { ...timingStats(events.slice(typingEvents)), batches: burstBatches };
   cases.push("Rapid typing with an in-flight stale revision, final text and caret match");
+  check(burstBatches.length <= 3 && Math.max(...burstBatches) >= typed.length - 1, `The burst was not batched: ${JSON.stringify(burstBatches)}`);
+  cases.push("Keys typed while a batch is in flight are sent together in the next batch");
+
+  // The first key is refused twice as stale, so the backspace that would have removed it must not remove the space.
+  await remote("intro", 0, intro().length, "start ");
+  await step("select", { selection: selection("intro", 6) });
+  const dependentEvents = events.length;
+  const rearm = (times: number) =>
+    onNextEdit(() => {
+      if (times > 1) rearm(times - 1);
+      return model.remoteText("intro", { from: 0, to: 0 }, "R ");
+    });
+  rearm(2);
+  await step("type", { text: "x\u0008" });
+  await drain(
+    () =>
+      intro() === "R R start " &&
+      events.slice(dependentEvents).some((event) => event.type === "refused" && event.reason === "conflict") &&
+      events.slice(dependentEvents).some((event) => event.type === "refused" && event.reason === "stale"),
+  );
+  cases.push("A backspace computed from a refused key is refused as a conflict");
 
   const pacedEvents = events.length;
   for (const letter of " paced input") {
@@ -129,8 +152,9 @@ export async function runPrototypeCheck(
 }
 
 function timingStats(events: readonly InputEvent[]) {
-  const samplesMs = events.flatMap((event) => (event.type === "timing" ? [event.milliseconds] : [])).sort((a, b) => a - b);
+  const inOrderMs = events.flatMap((event) => (event.type === "timing" ? [event.milliseconds] : []));
+  const samplesMs = [...inOrderMs].sort((a, b) => a - b);
   const count = samplesMs.length;
   check(count > 0 && samplesMs.every((ms) => Number.isFinite(ms) && ms > 0), "Invalid display timing sample");
-  return { count, p50Ms: samplesMs[Math.ceil(count / 2) - 1], p95Ms: samplesMs[Math.ceil(count * 0.95) - 1], samplesMs };
+  return { count, p50Ms: samplesMs[Math.ceil(count / 2) - 1], p95Ms: samplesMs[Math.ceil(count * 0.95) - 1], samplesMs, inOrderMs };
 }
