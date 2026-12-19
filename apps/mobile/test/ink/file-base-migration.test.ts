@@ -127,12 +127,15 @@ it("chains the queued commands of one annotation, so each is sent after the one 
   ]);
 });
 
-it("keeps failed and detached commands as they are, and moves an edit made on a refused one, or a change with no confirmed annotation, to recovery", async () => {
+it("keeps failed and detached commands as they are, marks the first change after a refused edit for the engine, and moves a delete after a refused edit, or a change with no confirmed annotation, to recovery", async () => {
   const files = await legacyReplica(
-    [["page", "refused", 3]],
     [
-      // Refused by the server under the old build. The later erase was made on top of it: sent against revision 3, it
-      // would apply over whatever change the server refused the first one for.
+      ["page", "refused", 3],
+      ["page", "removed", 4],
+    ],
+    [
+      // Refused by the server under the old build. The later erase was made on top of it, or on the drawing the old build
+      // pulled since: the engine tells which on its first load (file-base.real-server.test.mjs). What follows it waits for it.
       { sequence: 1, annotation: "refused", type: "change", state: "failed", error: "stale_base" },
       { sequence: 2, annotation: "refused", type: "change" },
       // No confirmed row and no queued create: nothing says what this was made against.
@@ -140,15 +143,22 @@ it("keeps failed and detached commands as they are, and moves an edit made on a 
       { sequence: 4, annotation: "unknown", type: "delete" },
       // Detached from its page (kept for recovery in ink_recovery): never sent, left untouched.
       { sequence: 5, annotation: "refused", type: "change" },
+      { sequence: 6, annotation: "refused", type: "change" },
+      // A delete after a refused edit: sent against revision 4, it would delete over the change it was refused for.
+      { sequence: 7, annotation: "removed", type: "change", state: "failed", error: "stale_base" },
+      { sequence: 8, annotation: "removed", type: "delete" },
     ],
     [5],
   );
   expect(await journal(await update(files))).toEqual([
     { sequence: 1, annotation: "refused", type: "change", state: "failed", error: "stale_base", baseRev: null, after: null },
-    { sequence: 2, annotation: "refused", type: "change", state: "failed", error: "dependency_failed", baseRev: null, after: null },
+    { sequence: 2, annotation: "refused", type: "change", state: "queued", error: null, baseRev: 0, after: null },
     { sequence: 3, annotation: "unknown", type: "change", state: "failed", error: "no_base", baseRev: null, after: null },
     { sequence: 4, annotation: "unknown", type: "delete", state: "failed", error: "dependency_failed", baseRev: null, after: 3 },
     { sequence: 5, annotation: "refused", type: "change", state: "queued", error: null, baseRev: null, after: null },
+    { sequence: 6, annotation: "refused", type: "change", state: "queued", error: null, baseRev: null, after: 2 },
+    { sequence: 7, annotation: "removed", type: "change", state: "failed", error: "stale_base", baseRev: null, after: null },
+    { sequence: 8, annotation: "removed", type: "delete", state: "failed", error: "dependency_failed", baseRev: null, after: null },
   ]);
 });
 

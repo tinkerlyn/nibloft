@@ -689,11 +689,45 @@ it("an undo of an erase whose annotation the web deleted first goes to recovery 
   expect(p.control.log).toEqual([{ sent: [["delete", 1]], outcomes: ["target_deleted"] }]);
 });
 
+// After signing in again, a resent delete is answered `session_mismatch`: the server no longer says how it went, and the
+// annotation is gone either way. The undo waiting for it is sent, unless the server shows that someone else deleted the
+// drawing: its deleted annotation's revision is not the one this delete would have left. A web delete made at the same
+// revision leaves no such trace, and the undo brings the drawing back (a known limit).
+for (const web of ["nothing", "deletes the drawing", "recolours and deletes the drawing"])
+  it(`an undo of an erase whose delete reply was lost, then signing in again, when the web ${web}`, async () => {
+    const f = await fixture();
+    const p = await pdf(f);
+    const id = randomUUID();
+    await p.put(id, [A, B]);
+    await p.engine.sync();
+    f.setOffline(true);
+    const original = p.shown(id);
+    await p.engine.commit([{ replace: id, base: original, items: [] }]);
+    const restored = { ...original, id: randomUUID() };
+    await p.engine.commit([{ items: [restored], restore: id }]);
+    if (web.startsWith("recolours")) await p.recolour(id, "red");
+    if (web !== "nothing") await p.remove(id);
+    f.setOffline(false);
+    p.control.lose = 1;
+    await expect(p.engine.sync()).rejects.toBeInstanceOf(SurfaceUnavailable);
+    f.signedInAgain();
+    const settled = await settle(p.engine.sync());
+    const theirs = web.startsWith("recolours");
+    const shown = theirs ? [] : [{ id: restored.id, color: "blue", strokes: [0.1, 0.2] }];
+    expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: theirs ? 1 : 0 });
+    // The delete again, then the same delete under a new ID, which reports the deleted annotation's revision.
+    expect(p.control.log.slice(1, 3)).toEqual([
+      { sent: [["delete", 1]], outcomes: ["session_mismatch"] },
+      { sent: [["delete", 1]], outcomes: ["target_deleted"] },
+    ]);
+  });
+
 /** The server purged its deletion records up to its head, so any older checkpoint is answered `cursor_pruned`. */
 const prune = (f, p) => f.db.$client.prepare("UPDATE mobile_annotation_heads SET floor = head WHERE attachment_id = ?").run(p.fileId);
 
 // A read that starts over (the checkpoint pruned, or from an earlier sign-in) lists only live annotations, so it cannot
-// say that an annotation created by a lost reply was deleted since. The resend is answered from the receipt.
+// say that an annotation created by a lost reply was deleted since. The create is sent again under a new ID, which the
+// server answers `target_deleted` for an annotation it had.
 for (const lost of [true, false])
   it(`a queued create missing from a read that starts over ${lost ? "is not brought back when the web deleted it after a lost reply" : "is kept when it was never sent"}`, async () => {
     const f = await fixture();
@@ -731,6 +765,38 @@ for (const lost of [true, false])
         .items.map(({ id }) => id)
         .sort(),
     ).toEqual(shown.map(({ id }) => id).sort());
+  });
+
+// The same after signing in again, with what was queued after the create: the resend is not answered from the receipt,
+// which belongs to the earlier session, and the read lists live annotations only. The create gets a new ID with that
+// read and is settled by the server's `target_deleted`. An erase queued after it goes to recovery (the drawing it
+// changed is deleted), an erase of the whole drawing settles, and its undo goes to recovery: it would bring back what
+// the web deleted.
+for (const queued of [[], ["an erase"], ["a whole erase", "its undo"]])
+  it(`a create applied with its reply lost and deleted on the web, then a read that starts over after signing in again${queued.length ? `, with ${queued.join(" and ")} queued after it` : ""}`, async () => {
+    const f = await fixture();
+    const p = await pdf(f);
+    const drawn = item([A, B]);
+    await p.engine.commit([{ items: [drawn] }]);
+    p.control.lose = 1;
+    await expect(p.engine.sync()).rejects.toBeInstanceOf(SurfaceUnavailable);
+    f.setOffline(true);
+    const x0 = p.shown(drawn.id);
+    if (queued[0] === "an erase") await p.engine.commit([{ replace: drawn.id, base: x0, items: [erased(x0, [A])] }]);
+    if (queued[0] === "a whole erase") {
+      await p.engine.commit([{ replace: drawn.id, base: x0, items: [] }]);
+      await p.engine.commit([{ items: [{ ...x0, id: randomUUID() }], restore: drawn.id }]);
+    }
+    f.setOffline(false);
+    await p.remove(drawn.id);
+    const other = randomUUID();
+    await p.put(other, [C]);
+    prune(f, p);
+    f.signedInAgain();
+    const settled = await settle(p.engine.sync());
+    const shown = [{ id: other, color: "blue", strokes: [0.3] }];
+    expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: queued.length ? 1 : 0 });
+    expect(p.control.log[1], log(p)).toEqual({ sent: [["create", null]], outcomes: ["target_deleted"] });
   });
 
 // A pull that settles a create (applied with its reply lost, deleted on the web since) while a download commit reloads
@@ -816,6 +882,49 @@ it("ink journalled while the iPad's clock ran ahead is sent in the first sync af
   const shown = [{ id: drawn.id, color: "blue", strokes: [0.1, 0.2] }];
   expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
   expect(p.control.log.map(({ outcomes }) => outcomes)).toEqual([["clock_skew"], ["applied"]]);
+});
+
+// Each link of a chain journalled while the clock ran ahead meets the server once with its old ID: the first sync after
+// the clock is set right sends every link again under a new one, and none of them is reported as the clock being ahead.
+it("a chain journalled while the iPad's clock ran ahead drains in the first sync after the clock is set right", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  let skew = 10 * 60_000;
+  p.engine = new FileInkSync(f.replica, p.pageId, p.transport, () => Date.now() + skew);
+  await p.engine.sync();
+  const id = randomUUID();
+  await p.put(id, [A, B, C, D]);
+  await p.engine.sync();
+  f.setOffline(true);
+  const x0 = p.shown(id);
+  for (const rest of [[B, C, D], [C, D], [D]]) await p.engine.commit([{ replace: id, base: p.shown(id), items: [erased(x0, rest)] }]);
+  f.setOffline(false);
+  skew = 0;
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id, color: "blue", strokes: [0.4] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+  expect(p.control.log.map(({ outcomes }) => outcomes)).toEqual([["clock_skew"], ["applied"], ["clock_skew"], ["applied"], ["clock_skew"], ["applied"]]);
+});
+
+// The server keeps receipts for 30 days and answers an older command ID `expired`, without saying whether it was
+// applied. Read, an annotation the server does not have (for a create) or still at the command's base was not changed
+// by it: the command is sent again under a new ID.
+it("ink first sent more than 30 days after it was journalled is sent again under a new ID", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  let age = 31 * 24 * 60 * 60_000;
+  p.engine = new FileInkSync(f.replica, p.pageId, p.transport, () => Date.now() - age);
+  await p.engine.sync();
+  f.setOffline(true);
+  const drawn = item([A, B]);
+  await p.engine.commit([{ items: [drawn] }]);
+  await p.engine.commit([{ replace: drawn.id, base: p.shown(drawn.id), items: [erased(p.shown(drawn.id), [A])] }]);
+  f.setOffline(false);
+  age = 0;
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id: drawn.id, color: "blue", strokes: [0.1] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+  expect(p.control.log.map(({ outcomes }) => outcomes)).toEqual([["expired"], ["applied"], ["expired"], ["applied"]]);
 });
 
 // One link of a chain per request: a long chain meets the server's limit of 60 writes a minute per session. The pass
@@ -1037,32 +1146,63 @@ for (const first of ["applied", "refused"])
     );
   });
 
+// A create resent from a new session after its reply was lost is read: the annotation is there, so the create was
+// applied. What was queued after it is sent against the revision read while the drawing is the one created, also when
+// changed and changed back since; otherwise against revision 1, so the server refuses it instead of applying it over
+// the web's change.
+for (const web of ["recolours it and back", "recolours it"])
+  it(`a create applied with its reply lost, then the web ${web}, then signing in again: the erase queued after it ${web === "recolours it" ? "goes to recovery" : "applies"}`, async () => {
+    const f = await fixture();
+    const p = await pdf(f);
+    const drawn = item([A, B]);
+    await p.engine.commit([{ items: [drawn] }]);
+    p.control.lose = 1;
+    await expect(p.engine.sync()).rejects.toBeInstanceOf(SurfaceUnavailable);
+    f.setOffline(true);
+    const x0 = p.shown(drawn.id);
+    await p.engine.commit([{ replace: drawn.id, base: x0, items: [erased(x0, [A])] }]);
+    f.setOffline(false);
+    await p.recolour(drawn.id, "red");
+    if (web === "recolours it and back") await p.recolour(drawn.id, "blue");
+    f.signedInAgain();
+    const settled = await settle(p.engine.sync());
+    const changed = web === "recolours it";
+    const shown = changed ? [{ id: drawn.id, color: "red", strokes: [0.1, 0.2] }] : [{ id: drawn.id, color: "blue", strokes: [0.1] }];
+    expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: changed ? 1 : 0 });
+    expect(p.control.log.slice(1), log(p)).toEqual([
+      { sent: [["create", null]], outcomes: ["session_mismatch"] },
+      { sent: [["change", changed ? 1 : 3]], outcomes: [changed ? "stale_base" : "applied"] },
+    ]);
+  });
+
 // Pull request 19's review: a base the server would refuse as invalid fails the whole request with 400. Such a row (not
 // one this build writes) is failed here, and the rest of the queue is sent without it.
-it("a queued change whose stored base is not a positive revision goes to recovery unsent, and the queue drains", async () => {
-  const f = await fixture();
-  const p = await pdf(f);
-  const id = randomUUID();
-  await p.put(id, [A, B]);
-  await p.engine.sync();
-  f.setOffline(true);
-  const base = p.shown(id);
-  await p.engine.commit([{ replace: id, base, items: [erased(base, [B])] }]);
-  const other = item([C]);
-  await p.engine.commit([{ items: [other] }]);
-  await f.replica.write(function* (tx) {
-    yield* tx.run({ table: "file_ink_commands" }, "UPDATE file_ink_commands SET base_rev = 0 WHERE type = 'change'");
+// 0 is also the mark replica migration 1401 leaves on a change after a refused edit; with no refused edit, it is no mark.
+for (const stored of [0, -1])
+  it(`a queued change whose stored base is not a positive revision (${stored}) goes to recovery unsent, and the queue drains`, async () => {
+    const f = await fixture();
+    const p = await pdf(f);
+    const id = randomUUID();
+    await p.put(id, [A, B]);
+    await p.engine.sync();
+    f.setOffline(true);
+    const base = p.shown(id);
+    await p.engine.commit([{ replace: id, base, items: [erased(base, [B])] }]);
+    const other = item([C]);
+    await p.engine.commit([{ items: [other] }]);
+    await f.replica.write(function* (tx) {
+      yield* tx.run({ table: "file_ink_commands" }, "UPDATE file_ink_commands SET base_rev = ? WHERE type = 'change'", [stored]);
+    });
+    await p.relaunch();
+    f.setOffline(false);
+    const settled = await settle(p.engine.sync());
+    const shown = [
+      { id, color: "blue", strokes: [0.1, 0.2] },
+      { id: other.id, color: "blue", strokes: [0.3] },
+    ];
+    expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 1 });
+    expect(p.control.log.map(({ sent }) => sent)).toEqual([[["create", null]]]);
   });
-  await p.relaunch();
-  f.setOffline(false);
-  const settled = await settle(p.engine.sync());
-  const shown = [
-    { id, color: "blue", strokes: [0.1, 0.2] },
-    { id: other.id, color: "blue", strokes: [0.3] },
-  ];
-  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 1 });
-  expect(p.control.log.map(({ sent }) => sent)).toEqual([[["create", null]]]);
-});
 
 /** `value` with the keys of every object in reverse order, as Swift may encode it. */
 const reordered = (value) =>
@@ -1077,7 +1217,7 @@ const reordered = (value) =>
       : value;
 
 // Build 11 journalled the undo of an erase as a plain create of the erased drawing under a new ID. The update links it
-// to the erase it undoes once, on the engine's first load, so it is not sent when the erase is refused.
+// to the erase it undoes once, on the engine's first load, so it is not sent when the erase is refused, now or before.
 for (const interrupted of [false, true])
   it(`a build 11 erase and its undo, refused for a web recolour, leave the web's annotation and no duplicate${interrupted ? ", with the app killed before the first load" : ""}`, async () => {
     const f = await fixture();
@@ -1204,3 +1344,124 @@ it("a build 11 erase made on top of a refused one goes to recovery instead of ap
   expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 2 });
   expect(p.control.log).toEqual([]);
 });
+
+// Migration 1401 marks the first erase after a refused one for the engine's first load, which keeps it when it is
+// plainly an erase of the drawing pulled since (whole strokes removed, colour and page kept) and could not be the same
+// kind of erase of the refused one. What follows it waits for it.
+it("a build 11 erase made after an older refusal, on the drawing pulled since, is sent with the erase after it", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const id = randomUUID();
+  await p.put(id, [A, B, C]);
+  await p.engine.sync();
+  // An erase of A was refused (the web recoloured the drawing) and the recolour pulled. Later the person, offline,
+  // erases C, then B, from the red drawing they now see.
+  await p.recolour(id, "red");
+  await p.engine.sync();
+  const { update } = await build11Replica(f, p, [
+    { annotationId: id, type: "change", value: ink([B, C]), state: "failed", error: "stale_base" },
+    { annotationId: id, type: "change", value: reordered(ink([A, B], "red")) },
+    { annotationId: id, type: "change", value: ink([A], "red") },
+  ]);
+  await p.relaunch(await update());
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id, color: "red", strokes: [0.1] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 1 });
+  expect(p.control.log.map(({ sent }) => sent)).toEqual([[["change", 2]], [["change", 3]]]);
+});
+
+// When in doubt, recovery: an erase that could also be one of the refused drawing, or a change that is no erase of the
+// drawing pulled since, goes to recovery with what follows it, and so does a delete made after the refusal.
+for (const [made, value] of [
+  ["that fits both drawings", ink([A])],
+  ["that is no erase (a recolour)", ink([A, B, C, D], "green")],
+  ["that is a delete", null],
+])
+  it(`a build 11 edit after an older refusal goes to recovery with what follows it, for an edit ${made}`, async () => {
+    const f = await fixture();
+    const p = await pdf(f);
+    const id = randomUUID();
+    await p.put(id, [A, B, C]);
+    await p.engine.sync();
+    // An erase of C was refused (the web added D) and the web's drawing pulled.
+    await p.put(id, [A, B, C, D]);
+    await p.engine.sync();
+    const { update } = await build11Replica(f, p, [
+      { annotationId: id, type: "change", value: ink([A, B]), state: "failed", error: "stale_base" },
+      value ? { annotationId: id, type: "change", value } : { annotationId: id, type: "delete", value: null },
+      ...(value ? [{ annotationId: id, type: "delete", value: null }] : []),
+    ]);
+    await p.relaunch(await update());
+    const settled = await settle(p.engine.sync());
+    const shown = [{ id, color: "blue", strokes: [0.1, 0.2, 0.3, 0.4] }];
+    expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: value ? 3 : 2 });
+    expect(p.control.log).toEqual([]);
+  });
+
+// An erase the migration or the old build failed, with its build 11 undo still queued: the undo is linked to the failed
+// erase by the strokes they share and fails with it, instead of drawing a second copy next to the web's annotation.
+for (const [refused, undone] of [
+  ["failed by the migration", "the erase it was made on"],
+  ["failed by the migration", "the drawing pulled since"],
+  ["refused under build 11", "the drawing before the web's change"],
+])
+  it(`an erase ${refused}, and its build 11 undo restoring ${undone}, leave one drawing`, async () => {
+    const f = await fixture();
+    const p = await pdf(f);
+    const id = randomUUID();
+    await p.put(id, [A, B, C]);
+    await p.engine.sync();
+    await p.recolour(id, "red");
+    await p.engine.sync();
+    const n = randomUUID();
+    const restored = undone === "the drawing pulled since" ? ink([A, B, C], "red") : undone === "the erase it was made on" ? ink([B, C]) : ink([A, B, C]);
+    const migrated = refused === "failed by the migration";
+    const { update } = await build11Replica(f, p, [
+      ...(migrated ? [{ annotationId: id, type: "change", value: ink([B, C]), state: "failed", error: "stale_base" }] : []),
+      // The person erases the whole drawing, then undoes that: build 11 journals the undo as a create of it.
+      { annotationId: id, type: "delete", value: null, ...(!migrated && { state: "failed", error: "stale_base" }) },
+      { annotationId: n, type: "create", value: reordered(restored) },
+    ]);
+    await p.relaunch(await update());
+    const settled = await settle(p.engine.sync());
+    const shown = [{ id, color: "red", strokes: [0.1, 0.2, 0.3] }];
+    expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: migrated ? 3 : 2 });
+    expect(p.control.log).toEqual([]);
+  });
+
+// An undo follows what the first load decides for the erase it undoes: sent after it when that is kept, failed with it
+// when that goes to recovery.
+for (const decided of ["kept", "failed"])
+  it(`a build 11 undo of a whole erase made after an older refusal, when the erase before it is ${decided}`, async () => {
+    const f = await fixture();
+    const p = await pdf(f);
+    const id = randomUUID();
+    const n = randomUUID();
+    await p.put(id, [A, B, C]);
+    await p.engine.sync();
+    let commands;
+    if (decided === "kept") {
+      await p.recolour(id, "red");
+      await p.engine.sync();
+      commands = [
+        { annotationId: id, type: "change", value: ink([B, C]), state: "failed", error: "stale_base" },
+        { annotationId: id, type: "change", value: ink([A, B], "red") },
+        { annotationId: id, type: "delete", value: null },
+        { annotationId: n, type: "create", value: reordered(ink([A, B], "red")) },
+      ];
+    } else {
+      await p.put(id, [A, B, C, D]);
+      await p.engine.sync();
+      commands = [
+        { annotationId: id, type: "change", value: ink([A, B]), state: "failed", error: "stale_base" },
+        { annotationId: id, type: "change", value: ink([A]) },
+        { annotationId: id, type: "delete", value: null },
+        { annotationId: n, type: "create", value: reordered(ink([A])) },
+      ];
+    }
+    const { update } = await build11Replica(f, p, commands);
+    await p.relaunch(await update());
+    const settled = await settle(p.engine.sync());
+    const shown = decided === "kept" ? [{ id: n, color: "red", strokes: [0.1, 0.2] }] : [{ id, color: "blue", strokes: [0.1, 0.2, 0.3, 0.4] }];
+    expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: decided === "kept" ? 1 : 4 });
+  });
