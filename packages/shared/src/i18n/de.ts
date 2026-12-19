@@ -3753,6 +3753,7 @@ export const de: Catalogue = {
   "mobileSidebar.forward": "Vorwärts",
   "mobileSidebar.changesNotSent": "Nicht gesendete Änderungen",
   "mobileSidebar.editFailed": "Die Änderung konnte nicht vorgemerkt werden.",
+  "mobileSidebar.retryParentFirst": "Versuche zuerst die Seite oder Datenbank erneut, in die diese gehört.",
   "mobileSidebar.reviewEditBase": "Der Wert wurde möglicherweise auf dem Server geändert. Prüfe ihn, bevor du ihn ersetzt.",
   "mobileSidebar.expanded": "Ausgeklappt",
   "mobileSidebar.collapsed": "Eingeklappt",

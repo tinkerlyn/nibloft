@@ -3745,6 +3745,7 @@ export const it: Catalogue = {
   "mobileSidebar.forward": "Avanti",
   "mobileSidebar.changesNotSent": "Modifiche non inviate",
   "mobileSidebar.editFailed": "Impossibile mettere la modifica in coda.",
+  "mobileSidebar.retryParentFirst": "Riprova prima la pagina o il database in cui va questa.",
   "mobileSidebar.reviewEditBase": "Il valore potrebbe essere cambiato sul server. Controllalo prima di sostituirlo.",
   "mobileSidebar.expanded": "Espanso",
   "mobileSidebar.collapsed": "Compresso",

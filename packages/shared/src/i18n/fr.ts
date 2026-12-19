@@ -3750,6 +3750,7 @@ export const fr: Messages = {
   "mobileSidebar.forward": "Avancer",
   "mobileSidebar.changesNotSent": "Modifications non envoyées",
   "mobileSidebar.editFailed": "La modification n’a pas pu être mise en attente.",
+  "mobileSidebar.retryParentFirst": "Réessayez d’abord la page ou la base de données qui contient celle-ci.",
   "mobileSidebar.reviewEditBase": "La valeur a peut-être changé sur le serveur. Vérifiez-la avant de la remplacer.",
   "mobileSidebar.expanded": "Déplié",
   "mobileSidebar.collapsed": "Replié",

@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import { mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
+import { RetryParentFirst } from "../../src/sync/engine";
 import { uuid7 } from "../../src/sync/outbox";
 import { fixture, ok } from "./cell-edit-fixture.mjs";
 
@@ -185,7 +186,7 @@ it("keeps a resubmitted child page waiting for its parent that is still on this 
   ]);
   f.intercept(undefined);
   // Retrying the child first would fail as access_changed, so it waits for its parent.
-  await expect(engine.resubmitNotSent(childId)).rejects.toThrow("Retry the page this one goes in first.");
+  await expect(engine.resubmitNotSent(childId)).rejects.toThrow(RetryParentFirst);
   // Both are retried before the next sync, so the parent is still only on this iPad.
   const newParent = await engine.resubmitNotSent(parentId);
   const newChild = await engine.resubmitNotSent(childId);
@@ -197,6 +198,35 @@ it("keeps a resubmitted child page waiting for its parent that is still on this 
     title: "Child",
     parent_id: parent.payload.id,
   });
+}, 40_000);
+
+it("retries a child page whose parent is listed under Not sent but already exists on the server", async () => {
+  const f = await fixture(cleanup);
+  const workspace = await f.browser.personalWorkspace();
+  const { engine, replica } = await account(f);
+  const parent = create(workspace, "Parent");
+  const parentId = await engine.enqueue(parent);
+  // The server creates the parent but the reply is lost, and the iPad stays away for longer than receipts are kept.
+  f.dropReply();
+  expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+  f.skew(31 * DAY);
+  const child = create(workspace, "Child", { parentId: parent.payload.id });
+  const childId = await engine.enqueue({ ...child, dependsOn: [parentId] });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect((await engine.readNotSent()).map(({ command, reason }) => [command.id, reason])).toEqual([
+    [parentId, "delivery_unconfirmed_after_expiry"],
+    [childId, "dependency_failed"],
+  ]);
+  // The catalog lists the parent, so the child can go without it. (The clock comes back so that the server accepts the retry.)
+  expect(await replica.read("SELECT key FROM sync_frames WHERE key = ?", ["page:" + parent.payload.id])).toHaveLength(1);
+  f.skew(0);
+  expect(await engine.resubmitNotSent(childId)).toBeTruthy();
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(f.instance.app.db.$client.prepare("SELECT title, parent_id FROM pages WHERE id = ?").get(child.payload.id)).toEqual({
+    title: "Child",
+    parent_id: parent.payload.id,
+  });
+  expect((await engine.readNotSent()).map(({ command }) => command.id)).toEqual([parentId]);
 }, 40_000);
 
 it("sends renames, moves and new pages aimed at a database row the catalog does not list", async () => {
