@@ -1,0 +1,97 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "quote": 1,
+    "runs": [
+      {
+        "text": "Outer"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "paragraph",
+    "quote": 2,
+    "runs": [
+      {
+        "text": "Inner"
+      }
+    ]
+  },
+  {
+    "ref": "#2",
+    "kind": "paragraph",
+    "quote": 3,
+    "runs": [
+      {
+        "text": "Innermost"
+      }
+    ]
+  },
+  {
+    "ref": "#3",
+    "kind": "paragraph",
+    "quote": 1,
+    "runs": [
+      {
+        "text": "Outer again"
+      }
+    ]
+  },
+  {
+    "ref": "#4",
+    "kind": "bullet",
+    "depth": 0,
+    "quote": 1,
+    "marker": "•",
+    "color": "blue",
+    "runs": [
+      {
+        "text": "Quoted item"
+      }
+    ]
+  },
+  {
+    "ref": "#5",
+    "kind": "paragraph",
+    "depth": 0,
+    "quote": 1,
+    "continuation": true,
+    "color": "blue",
+    "runs": [
+      {
+        "text": "Quoted continuation"
+      }
+    ]
+  },
+  {
+    "ref": "#6",
+    "kind": "divider",
+    "quote": 1,
+    "runs": []
+  },
+  {
+    "ref": "#7",
+    "kind": "bullet",
+    "depth": 0,
+    "marker": "•",
+    "runs": [
+      {
+        "text": "Item with a quote"
+      }
+    ]
+  },
+  {
+    "ref": "#8",
+    "kind": "paragraph",
+    "depth": 0,
+    "quote": 1,
+    "continuation": true,
+    "runs": [
+      {
+        "text": "Quote inside an item"
+      }
+    ]
+  }
+]

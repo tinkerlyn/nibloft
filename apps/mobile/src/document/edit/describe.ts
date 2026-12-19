@@ -1,0 +1,269 @@
+import * as Y from "yjs";
+import type { ProseMirrorNode } from "../../reuse/discovery";
+import type { Block as ModelBlock } from "../../reuse/document";
+import { displayHref } from "../../reuse/content";
+import { t as translate, type MessageKey } from "../../reuse/i18n";
+import { base64ToBytes } from "../../reuse/surface";
+import { formatMentionDate } from "../../reuse/tasks";
+import { proseText, readBlocks, type ReadBlock } from "../read/model";
+import type { CardDescription, Describe } from "./adapter";
+
+/** The most lines of text a card shows, and the most characters of each. */
+const previewLines = 3;
+const lineLength = 120;
+
+export interface DescribeOptions {
+  t?: (key: MessageKey) => string;
+  locale?: Parameters<typeof formatMentionDate>[2];
+  dateOrder?: Parameters<typeof formatMentionDate>[3];
+  now?: () => Date;
+  /** A page's current title in the account catalog: the Document can predate a rename. */
+  pageTitle?: (pageId: string) => string | undefined;
+  /** The installed plugin's name for a plugin block's wire name. */
+  pluginName?: (name: string) => string | undefined;
+}
+
+/**
+ * The read view's names for what the input cannot edit. Cards are located by their ref in the editing document and
+ * read with the read view's own JSON reading and `readBlocks`, never through a converter that could write.
+ */
+export function documentDescriber(doc: Y.Doc, options: DescribeOptions = {}): Describe {
+  const t = options.t ?? translate;
+  return {
+    atom(inline) {
+      const attrs = inline.attrs;
+      const text = (value: unknown) => (typeof value === "string" ? value : "");
+      switch (inline.name) {
+        case "userMention":
+          return "@" + text(attrs.name);
+        case "dateMention": {
+          const date = text(attrs.date);
+          let label = date;
+          try {
+            if (date) label = formatMentionDate(date, options.now?.() ?? new Date(), options.locale, options.dateOrder);
+          } catch {
+            label = date;
+          }
+          return typeof attrs.reminder === "number" ? label : "@" + label;
+        }
+        case "pageLink": {
+          const pageId = typeof attrs.pageId === "string" ? attrs.pageId : null;
+          return (pageId && options.pageTitle?.(pageId)?.trim()) || text(attrs.title).trim() || t("common.untitled");
+        }
+        case "linkChip": {
+          const href = text(attrs.href);
+          return text(attrs.title) || (href ? displayHref(href) : "");
+        }
+        case "mathInline":
+          return text(attrs.latex);
+      }
+    },
+    // The read view shows an unknown inline node's text, else its plugin's name, else its wire name.
+    opaque: (inline, block) => {
+      const node = inlineNode(doc, block.ref, inline.from);
+      const text = node ? nodeJSON(node).map(plainText).join("").trim() : "";
+      return text || options.pluginName?.(inline.name) || inline.name;
+    },
+    card: (block: ModelBlock) => describeCard(doc, block, t, options.pluginName),
+  };
+}
+
+/** The Yjs value a projected block's ref names, read without a transaction. */
+export function valueForRef(doc: Y.Doc, ref: string): unknown {
+  const bytes = base64ToBytes(ref);
+  if (!bytes) return;
+  let position: Y.AbsolutePosition | null;
+  try {
+    const relative = Y.decodeRelativePosition(bytes);
+    // A block's ref names the element itself; other refs name an item inside its parent.
+    if (!relative.type || relative.item) return;
+    position = Y.createAbsolutePositionFromRelativePosition(relative, doc);
+  } catch {
+    return;
+  }
+  return position?.type;
+}
+
+/** TipTap JSON of a Yjs element: the read view's reading (`library/document.ts`), for one block. */
+/** The inline element at an offset of a text block: text counts its UTF-16 units, every element one. */
+function inlineNode(doc: Y.Doc, ref: string, offset: number): Y.XmlElement | undefined {
+  const block = valueForRef(doc, ref);
+  if (!(block instanceof Y.XmlElement)) return;
+  let at = 0;
+  for (const child of block.toArray()) {
+    if (child instanceof Y.XmlText) at += child.length;
+    else if (at === offset) return child instanceof Y.XmlElement ? child : undefined;
+    else if (at > offset) return;
+    else at++;
+  }
+}
+
+function plainText(node: ProseMirrorNode): string {
+  if (node.type === "text") return node.text ?? "";
+  return (node.content ?? []).map(plainText).join("");
+}
+
+function nodeJSON(node: Y.XmlElement | Y.XmlText): ProseMirrorNode[] {
+  if (node instanceof Y.XmlText) {
+    return (node.toDelta() as { insert: unknown; attributes?: Record<string, Record<string, unknown> | null> }[]).flatMap(({ insert, attributes }) =>
+      typeof insert === "string" && insert
+        ? [
+            {
+              type: "text",
+              text: insert,
+              marks: Object.entries(attributes ?? {}).map(([name, attrs]) => ({ type: name.split("--")[0]!, attrs: attrs ?? undefined })),
+            },
+          ]
+        : [],
+    );
+  }
+  const content = node.toArray().flatMap((child) => (child instanceof Y.XmlElement || child instanceof Y.XmlText ? nodeJSON(child) : []));
+  return [{ type: node.nodeName, attrs: node.getAttributes(), content }];
+}
+
+const icons: Record<string, string> = {
+  paragraph: "text.alignleft",
+  heading: "textformat.size",
+  list: "list.bullet",
+  quote: "text.quote",
+  divider: "minus",
+  callout: "lightbulb",
+  code: "chevron.left.forwardslash.chevron.right",
+  image: "photo",
+  table: "tablecells",
+  toggle: "chevron.right.square",
+  columns: "rectangle.split.2x1",
+  tabs: "rectangle.stack",
+  fileQuote: "doc.text",
+  math: "function",
+  contents: "list.bullet.indent",
+  linkCards: "link",
+  database: "tablecells",
+  linkedDatabase: "tablecells",
+  calendar: "calendar",
+  synced: "arrow.triangle.2.circlepath",
+  button: "hand.tap",
+  video: "play.rectangle",
+  drawing: "scribble",
+  widget: "square.grid.2x2",
+  file: "doc",
+  plugin: "puzzlepiece",
+  unknown: "questionmark.square.dashed",
+};
+
+function describeCard(doc: Y.Doc, block: ModelBlock, t: (key: MessageKey) => string, pluginName?: (name: string) => string | undefined): CardDescription {
+  const value = valueForRef(doc, block.ref);
+  let content = value instanceof Y.XmlElement ? nodeJSON(value) : [];
+  // A list item the model protects is read inside a list of its own kind, as the read view shows it.
+  const parent = value instanceof Y.XmlElement ? value.parent : null;
+  if ((block.name === "listItem" || block.name === "taskItem") && parent instanceof Y.XmlElement) {
+    content = [{ type: parent.nodeName, attrs: parent.getAttributes(), content }];
+  }
+  const read = content.length ? readBlocks({ type: "doc", content })[0] : undefined;
+  if (!read) return { label: t("mobileDocumentInput.unsupportedBlock"), icon: icons.unknown };
+  const preview = lines(read).slice(0, previewLines).join("\n");
+  const card = (label: string, icon: string): CardDescription => ({ label, icon, ...(preview ? { preview } : {}) });
+  switch (read.kind) {
+    case "paragraph":
+      return card(t("mobileDocumentInput.paragraph"), icons.paragraph);
+    case "heading":
+      return card(t(`mobileDocumentInput.heading${read.level}`), icons.heading);
+    case "list":
+      return card(t(`mobileDocumentInput.${read.style}`), icons.list);
+    case "quote":
+      return card(t("mobileDocumentInput.quote"), icons.quote);
+    case "divider":
+      return card(t("mobileDocumentInput.divider"), icons.divider);
+    case "callout":
+      return card(t("command.callout"), icons.callout);
+    case "code":
+      return card(t("command.code"), icons.code);
+    case "image":
+      return card(t("image.quote"), icons.image);
+    case "table":
+      return card(t("view.table"), icons.table);
+    case "toggle":
+      return card(t("command.toggle"), icons.toggle);
+    case "columns":
+      return card(t("tour.art.columns"), icons.columns);
+    case "tabs":
+      return card(t("tabsBlock.label"), icons.tabs);
+    case "fileQuote":
+      return card(t("mobileDocumentInput.quote"), icons.fileQuote);
+    case "math":
+      return card(t("command.equation"), icons.math);
+    case "contents":
+      return card(t("toc.title"), icons.contents);
+    case "linkCards":
+      return card(t("command.linkCards"), icons.linkCards);
+    case "fallback": {
+      // The read view's names for the blocks it does not draw (`fallbackName` in read/blocks.tsx).
+      const names: Record<typeof read.type, () => string> = {
+        database: () => t("common.database"),
+        linkedDatabase: () => t("documentReader.linkedDatabase"),
+        calendar: () => t("view.calendar"),
+        synced: () => t("synced.name"),
+        button: () => t("command.button"),
+        video: () => t("video.title"),
+        drawing: () => t("drawing.title"),
+        widget: () => t("documentReader.widget"),
+        file: () => t("documentReader.file"),
+        plugin: () => pluginName?.(read.name) ?? read.name,
+        unknown: () => t("documentReader.unknownBlock"),
+      };
+      return card(names[read.type](), icons[read.type] ?? icons.unknown);
+    }
+  }
+}
+
+const clip = (line: string) => (line.length > lineLength ? line.slice(0, lineLength - 1) + "…" : line);
+
+/** The visible text of a read block, line by line, without empty lines. */
+function lines(block: ReadBlock): string[] {
+  const split = (text: string) =>
+    text
+      .split("\n")
+      .map((line) => clip(line.trim()))
+      .filter(Boolean);
+  const all = (children: readonly ReadBlock[]) => children.flatMap(lines);
+  switch (block.kind) {
+    case "paragraph":
+    case "heading":
+      return split(proseText(block.prose));
+    case "list":
+      return block.items.flatMap((item) => all(item.children));
+    case "quote":
+    case "callout":
+      return all(block.children);
+    case "toggle":
+      return [...split(proseText(block.summary)), ...all(block.children)];
+    case "code":
+      return split(block.text);
+    case "image":
+      return split(block.alt || block.caption);
+    case "table":
+      return block.rows.flatMap((row) => {
+        const line = row.cells
+          .map((cell) => all(cell.children).join(" "))
+          .filter(Boolean)
+          .join(" · ");
+        return line ? [clip(line)] : [];
+      });
+    case "columns":
+      return block.columns.flatMap((column) => all(column.children));
+    case "tabs":
+      return block.tabs.flatMap((tab) => [...split(tab.title), ...all(tab.children)]);
+    case "fileQuote":
+      return split(block.quote);
+    case "math":
+      return split(block.latex);
+    case "contents":
+      return block.headings.flatMap((heading) => split(heading.text));
+    case "linkCards":
+      return block.cards.flatMap((card) => split(card.title || card.href));
+    case "divider":
+      return [];
+    case "fallback":
+      return split(block.title);
+  }
+}

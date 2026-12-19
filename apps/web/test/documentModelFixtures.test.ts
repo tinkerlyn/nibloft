@@ -243,3 +243,167 @@ test("in-place native text, mark and attribute changes produce the web editor's 
   expect(wire(native.getXmlFragment("default"))).toEqual(wire(y));
   expect(initProseMirrorDoc(native.getXmlFragment("default"), schema).doc.toJSON()).toEqual(changed.toJSON());
 });
+
+/** The iPad editor's display fixtures, one web Yjs update per family of content the input shows or protects. */
+function editorFixture(name: string, value: unknown) {
+  const file = new URL("../../mobile/test/document/fixtures/" + name + ".json", import.meta.url);
+  const bytes = JSON.stringify(value, null, 2) + "\n";
+  if (env.UPDATE_DOCUMENT_FIXTURES === "1") writeFileSync(file, bytes);
+  else expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(value);
+}
+
+test("the iPad editor's display fixtures match actual web Yjs updates", () => {
+  const futureNode = Node.create({ name: "futureBlock", group: "block", content: "block+" });
+  const futureInline = Node.create({ name: "futureInline", group: "inline", inline: true, atom: true, addAttributes: () => ({ payload: { default: null } }) });
+  const futureMark = Mark.create({ name: "futureMark", addAttributes: () => ({ tint: { default: "sepia" } }) });
+  const futureAttr = Extension.create({
+    name: "futureAttrs",
+    addGlobalAttributes: () => [{ types: ["paragraph", "listItem"], attributes: { futureData: { default: null } } }],
+  });
+  const wide = getSchema([...extensions, futureNode, futureInline, futureMark, futureAttr]);
+  type Json = Record<string, unknown>;
+  const text = (value: string, ...marks: (string | Json)[]): Json => ({
+    type: "text",
+    text: value,
+    ...(marks.length ? { marks: marks.map((mark) => (typeof mark === "string" ? { type: mark } : mark)) } : {}),
+  });
+  const para = (content: (Json | string)[], attrs?: Json): Json => ({
+    type: "paragraph",
+    ...(attrs ? { attrs } : {}),
+    content: content.map((part) => (typeof part === "string" ? text(part) : part)),
+  });
+  const el = (type: string, content?: Json[], attrs?: Json): Json => ({ type, ...(attrs ? { attrs } : {}), ...(content ? { content } : {}) });
+  const heading = (level: number, value: string) => el("heading", [text(value)], { level });
+  const item = (...content: Json[]) => el("listItem", content);
+  const task = (checked: boolean, ...content: Json[]) => el("taskItem", content, { checked });
+  const br = el("hardBreak");
+  const families: Record<string, Json[]> = {
+    prose: [
+      heading(1, "Heading one"),
+      heading(2, "Heading two"),
+      heading(3, "Heading three"),
+      para(["Plain paragraph with é, 😀 and 雨."]),
+      para([]),
+      para(["Centered"], { textAlign: "center" }),
+      para(["Right"], { textAlign: "right" }),
+      para(["Justified"], { textAlign: "justify" }),
+      para(["Left is the default"], { textAlign: "left" }),
+      para(["Green text"], { color: "green" }),
+      para(["A background colour the input does not draw"], { color: "red-bg" }),
+      para(["line one", br, "line two", br, br, "after an empty line", br]),
+      el("horizontalRule"),
+      para(["after the divider"]),
+    ],
+    marks: [
+      para([
+        text("bold", "bold"),
+        " ",
+        text("italic", "italic"),
+        " ",
+        text("underline", "underline"),
+        " ",
+        text("strike", "strike"),
+        " ",
+        text("code", "code"),
+        " ",
+        text("all four", "bold", "italic", "underline", "strike"),
+      ]),
+      para([
+        text("link", { type: "link", attrs: { href: "https://example.com/path" } }),
+        " ",
+        text("mail", { type: "link", attrs: { href: "mailto:someone@example.com" } }),
+        " ",
+        text("unsafe", { type: "link", attrs: { href: "javascript:alert(1)" } }),
+        " ",
+        text("bold link", "bold", { type: "link", attrs: { href: "https://example.com" } }),
+      ]),
+      para([
+        text("red", { type: "textColor", attrs: { color: "red" } }),
+        " ",
+        text("highlight", "highlight"),
+        " ",
+        text("green highlight", { type: "highlight", attrs: { color: "green" } }),
+        " ",
+        text("purple on yellow", { type: "textColor", attrs: { color: "purple" } }, { type: "highlight", attrs: { color: "yellow" } }),
+      ]),
+      para([text("😀 bold emoji", "bold"), text(" then é", "italic")]),
+    ],
+    lists: [
+      el("bulletList", [
+        item(
+          para(["One"]),
+          para(["One, continued"]),
+          el("bulletList", [item(para(["One.a"]), el("orderedList", [item(para(["Deep"]))], { start: 3 })), item(para(["One.b"]))]),
+        ),
+        item(para(["Two"]), heading(3, "A heading inside two")),
+        el("listItem", [para(["Three in red"])], { color: "red" }),
+      ]),
+      el("orderedList", [item(para(["alpha"])), item(para(["beta"])), item(para(["gamma"]))], { start: 1, type: "a" }),
+      el("orderedList", [item(para(["four"])), item(para(["five"]))], { start: 4, type: "I" }),
+      el("orderedList", [item(para(["twenty-six"])), item(para(["twenty-seven"]))], { start: 26, type: "A" }),
+      el("taskList", [
+        task(true, para(["Done"]), el("taskList", [task(false, para(["Nested to-do"]))])),
+        task(false, para(["Open"]), para(["Open, continued"])),
+      ]),
+      el("bulletList", [item(para(["A bullet"]), el("taskList", [task(true, para(["A to-do inside a bullet"]))]))]),
+    ],
+    quotes: [
+      el("blockquote", [para(["Outer"]), el("blockquote", [para(["Inner"]), el("blockquote", [para(["Innermost"])])]), para(["Outer again"])]),
+      el("blockquote", [el("bulletList", [item(para(["Quoted item"]), para(["Quoted continuation"]))]), el("horizontalRule")], { color: "blue" }),
+      el("bulletList", [item(para(["Item with a quote"]), el("blockquote", [para(["Quote inside an item"])]))]),
+    ],
+    atoms: [
+      para([
+        "a",
+        el("linkChip", undefined, { href: "https://example.com/page", title: "Chip", icon: "book" }),
+        "b",
+        el("linkChip", undefined, { href: "https://example.com/untitled", title: "" }),
+        "c",
+        el("mathInline", undefined, { latex: "x^2" }),
+        "d",
+        el("pageLink", undefined, { pageId: "page-id", title: "Page" }),
+        "e",
+        el("pageLink", undefined, { pageId: "page-untitled", title: "" }),
+        "f",
+        el("dateMention", undefined, { id: "date-id", date: "2026-03-08" }),
+        "g",
+        el("dateMention", undefined, { id: "reminder-id", date: "2026-03-09", reminder: 15, remindAt: "2026-03-08T23:45:00Z", remindUser: "reader" }),
+        "h",
+        el("userMention", undefined, { id: "mention", userId: "reader", name: "Reader", by: "writer" }),
+      ]),
+      para([el("userMention", undefined, { id: "first", userId: "reader", name: "Reader" }), br, el("mathInline", undefined, { latex: "y" })]),
+      para(["😀", el("pageLink", undefined, { pageId: "page-id", title: "Page" }), "😀"]),
+    ],
+    protected: [
+      para(["left ", el("futureInline", undefined, { payload: "preserve" }), " right"]),
+      para([text("marked", { type: "futureMark" }), " plain ", text("marked bold", "bold", { type: "futureMark", attrs: { tint: "blue" } })]),
+      para(["unknown attribute"], { futureData: "kept" }),
+      el("bulletList", [el("listItem", [para(["item with an unknown attribute"])], { futureData: "kept" }), item(para(["clean item"]))]),
+      el("futureBlock", [para(["future payload"])]),
+    ],
+    opaque: [
+      para(["before"]),
+      el("table", [
+        el("tableRow", [el("tableHeader", [para(["Bird"])]), el("tableHeader", [para(["Count"])])]),
+        el("tableRow", [el("tableCell", [para(["Heron"])]), el("tableCell", [para(["3"])])]),
+        el("tableRow", [el("tableCell", [para(["Kingfisher"])]), el("tableCell", [para(["1"])])]),
+        el("tableRow", [el("tableCell", [para(["Otter"])]), el("tableCell", [para(["2"])])]),
+      ]),
+      el("image", undefined, { src: "https://example.com/heron.jpg", alt: "A heron on one leg", title: "Heron" }),
+      el("callout", [para(["Remember the boots."]), para(["And the map."])], { emoji: "🥾" }),
+      el("details", [el("detailsSummary", [text("More readings")]), el("detailsContent", [para(["Hidden line"])])]),
+      el("codeBlock", [text("let a = 1;\nlet b = 2;\n\nlet c = 3;\nlet d = 4;")], { language: "ts" }),
+      el("mathBlock", undefined, { latex: "E = mc^2" }),
+      el("columns", [el("column", [para(["Left column"])], { width: 0.5 }), el("column", [para(["Right column"])], { width: 0.5 })]),
+      el("tabsBlock", [el("tabsPanel", [para(["Panel text"])], { title: "First tab", id: "tab-1" })]),
+      el("databaseBlock", undefined, { pageId: "db-id" }),
+      el("tableOfContents"),
+      el("futureBlock", [para(["future payload"])]),
+      para(["after"]),
+    ],
+  };
+  const updates = Object.fromEntries(
+    Object.entries(families).map(([name, content], index) => [name, b64(Y.encodeStateAsUpdate(extra(wide, 30 + index, content)))]),
+  );
+  editorFixture("editor-families", updates);
+});

@@ -1,0 +1,84 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "left "
+      },
+      {
+        "text": "￼",
+        "atom": {
+          "kind": "opaque",
+          "label": "futureInline"
+        }
+      },
+      {
+        "text": " right"
+      }
+    ],
+    "protected": [
+      {
+        "from": 5,
+        "to": 6
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "marked plain "
+      },
+      {
+        "text": "marked bold",
+        "marks": [
+          {
+            "type": "bold"
+          }
+        ]
+      }
+    ],
+    "protected": [
+      {
+        "from": 0,
+        "to": 24
+      }
+    ]
+  },
+  {
+    "ref": "#2",
+    "kind": "card",
+    "label": "Text",
+    "icon": "text.alignleft",
+    "preview": "unknown attribute",
+    "runs": []
+  },
+  {
+    "ref": "#3",
+    "kind": "card",
+    "label": "Bulleted list",
+    "icon": "list.bullet",
+    "preview": "item with an unknown attribute",
+    "runs": []
+  },
+  {
+    "ref": "#4",
+    "kind": "bullet",
+    "depth": 0,
+    "marker": "•",
+    "runs": [
+      {
+        "text": "clean item"
+      }
+    ]
+  },
+  {
+    "ref": "#5",
+    "kind": "card",
+    "label": "Block not shown on iPad",
+    "icon": "questionmark.square.dashed",
+    "runs": []
+  }
+]

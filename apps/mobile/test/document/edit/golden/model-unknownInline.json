@@ -1,0 +1,27 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "left"
+      },
+      {
+        "text": "￼",
+        "atom": {
+          "kind": "opaque",
+          "label": "futureInline"
+        }
+      },
+      {
+        "text": "right"
+      }
+    ],
+    "protected": [
+      {
+        "from": 4,
+        "to": 5
+      }
+    ]
+  }
+]

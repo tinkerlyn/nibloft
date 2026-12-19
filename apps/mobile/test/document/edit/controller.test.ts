@@ -1,0 +1,476 @@
+import * as Y from "yjs";
+import { afterEach, describe, expect, test } from "vitest";
+import { bindDocument, DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { content } from "../../../src/document/input/prototypeDocument";
+import type { ContentNode } from "../../../src/document/input/prototypeDocument";
+import type { Acknowledgment, Edit, Refusal } from "../../../src/document/input/protocol";
+import { contentDocument, editing, point, range } from "./helpers";
+
+const { text, paragraph, heading, node } = content;
+const item = (...children: ContentNode[]) => node("listItem", {}, ...children);
+const task = (checked: boolean, ...children: ContentNode[]) => node("taskItem", { checked }, ...children);
+const p = (value: string, ...rest: (ContentNode | string)[]) => paragraph(null, value, ...rest);
+
+let sessions: ReturnType<typeof editing>[] = [];
+afterEach(() => {
+  for (const session of sessions) session.destroy();
+  sessions = [];
+});
+
+function open(body: readonly ContentNode[], options: { trailingParagraph?: boolean } = {}) {
+  const session = editing(contentDocument(body), options);
+  sessions.push(session);
+  return session;
+}
+
+const state = (doc: Y.Doc) => Y.encodeStateAsUpdate(doc);
+
+/** Applies one edit; a refusal must leave the Document's bytes as they were. */
+function apply(session: ReturnType<typeof open>, edit: Edit): Acknowledgment {
+  const before = state(session.doc);
+  const ack = session.edit(edit);
+  if (ack.status === "refused") expect(state(session.doc)).toEqual(before);
+  session.verify();
+  return ack;
+}
+
+function refuses(session: ReturnType<typeof open>, edit: Edit, reason: Refusal) {
+  const ack = apply(session, edit);
+  expect(ack).toMatchObject({ status: "refused", reason });
+}
+
+function applies(session: ReturnType<typeof open>, edit: Edit) {
+  const ack = apply(session, edit);
+  expect(ack.status).toBe("applied");
+  return ack as Extract<Acknowledgment, { status: "applied" }>;
+}
+
+const mention = node("userMention", { id: "m", userId: "u", name: "Ada" });
+const br = node("hardBreak");
+
+describe("text edits", () => {
+  test("typing inserts at the offset the person saw, beside atoms, hard breaks and surrogate pairs", () => {
+    const session = open([p("a", mention, "b", br, "😀c")]);
+    const ref = session.ref(0);
+    expect(session.text(0)).toBe("a\uFFFCb\u2028😀c");
+    applies(session, { type: "insert", at: point(ref, 1), text: "X" });
+    expect(session.text(0)).toBe("aX\uFFFCb\u2028😀c");
+    applies(session, { type: "insert", at: point(ref, 3), text: "Y" });
+    expect(session.text(0)).toBe("aX\uFFFCYb\u2028😀c");
+    applies(session, { type: "insert", at: point(ref, 5), text: "Z" });
+    expect(session.text(0)).toBe("aX\uFFFCYbZ\u2028😀c");
+    applies(session, { type: "insert", at: point(ref, 7), text: "W" });
+    expect(session.text(0)).toBe("aX\uFFFCYbZ\u2028W😀c");
+    applies(session, { type: "insert", at: point(ref, 10), text: "V" });
+    expect(session.text(0)).toBe("aX\uFFFCYbZ\u2028W😀Vc");
+    // Inside the surrogate pair is not an offset.
+    refuses(session, { type: "insert", at: point(ref, 9), text: "!" }, "invalid-range");
+    refuses(session, { type: "insert", at: point(ref, 99), text: "!" }, "invalid-range");
+  });
+
+  test("the acknowledgment carries the caret after the text, and later batches target the new revision", () => {
+    const session = open([p("hello")]);
+    const ref = session.ref(0);
+    const ack = applies(session, { type: "insert", at: point(ref, 5), text: " world" });
+    expect(ack.selection).toEqual(range(ref, 11));
+    expect(ack.patch?.revision).toBe(session.controller.revision);
+  });
+
+  test("deleting removes text, an inline atom and a hard break as one unit each", () => {
+    const session = open([p("a", mention, "b", br, "c")]);
+    const ref = session.ref(0);
+    applies(session, { type: "delete", range: range(ref, 1, 2) });
+    expect(session.text(0)).toBe("ab\u2028c");
+    applies(session, { type: "delete", range: range(ref, 2, 3) });
+    expect(session.text(0)).toBe("abc");
+    applies(session, { type: "delete", range: range(ref, 0, 2) });
+    expect(session.text(0)).toBe("c");
+  });
+
+  test("a replacement with line breaks inserts hard breaks", () => {
+    const session = open([p("teh path")]);
+    const ref = session.ref(0);
+    applies(session, { type: "replace", range: range(ref, 0, 3), text: "the" });
+    expect(session.text(0)).toBe("the path");
+    applies(session, { type: "replace", range: range(ref, 3, 4), text: "\u2028" });
+    expect(session.text(0)).toBe("the\u2028path");
+    applies(session, { type: "insert", at: point(ref, 8), text: "a\u2028\u2028b" });
+    expect(session.text(0)).toBe("the\u2028patha\u2028\u2028b");
+    expect(session.doc.getXmlFragment(DOCUMENT_FIELD).toJSON()).toContain("<hardbreak></hardbreak><hardbreak></hardbreak>");
+  });
+
+  test("text that is not valid is refused", () => {
+    const session = open([p("abc")]);
+    const ref = session.ref(0);
+    refuses(session, { type: "insert", at: point(ref, 1), text: "\uFFFC" }, "invalid-text");
+    refuses(session, { type: "insert", at: point(ref, 1), text: "\uD800" }, "invalid-text");
+    refuses(session, { type: "insert", at: point(ref, 1), text: "a\nb" }, "invalid-text");
+  });
+
+  test("an insertion over the size cap is refused as too large", () => {
+    const session = open([p("abc")]);
+    const ref = session.ref(0);
+    refuses(session, { type: "insert", at: point(ref, 1), text: "x".repeat(24_001) }, "too-large");
+    applies(session, { type: "insert", at: point(ref, 1), text: "x".repeat(24_000) });
+  });
+
+  test("protected content refuses edits that touch it", () => {
+    const session = open([p("left ", node("futureInline", { payload: "kept" }), " right")]);
+    const ref = session.ref(0);
+    expect(session.replica.blocks[0].protected).toEqual([{ from: 5, to: 6 }]);
+    refuses(session, { type: "delete", range: range(ref, 5, 6) }, "protected");
+    refuses(session, { type: "delete", range: range(ref, 4, 7) }, "protected");
+    refuses(session, { type: "insert", at: point(ref, 2), text: "\u2028" }, "protected");
+    applies(session, { type: "insert", at: point(ref, 2), text: "x" });
+    expect(session.text(0)).toBe("lexft \uFFFC right");
+  });
+
+  test("an empty Document's placeholder takes the first text as a new paragraph", () => {
+    const session = open([]);
+    expect(session.replica.blocks).toEqual([{ ref: "nibloft:empty", kind: "paragraph", runs: [] }]);
+    const ack = applies(session, { type: "insert", at: point("nibloft:empty", 0), text: "First" });
+    expect(session.texts()).toEqual(["First"]);
+    expect(ack.selection?.from.offset).toBe(5);
+    refuses(session, { type: "split", at: point("nibloft:empty", 0) }, "invalid-range");
+  });
+});
+
+describe("paste", () => {
+  test("lines become blocks as if Enter were pressed between them, in one undo step", () => {
+    const session = open([p("start end")]);
+    const ref = session.ref(0);
+    const ack = applies(session, { type: "paste", range: range(ref, 6, 6), text: "one\ntwo\r\nthree " });
+    expect(session.texts()).toEqual(["start one", "two", "three end"]);
+    expect(ack.selection).toEqual(range(session.ref(2), 6));
+    applies(session, { type: "undo" });
+    expect(session.texts()).toEqual(["start end"]);
+  });
+
+  test("paste in a list item adds items", () => {
+    const session = open([node("bulletList", {}, item(p("first")))]);
+    applies(session, { type: "paste", range: range(session.ref(0), 5, 5), text: "\nsecond\nthird" });
+    expect(session.texts()).toEqual(["first", "second", "third"]);
+    expect(session.replica.blocks.map((block) => block.kind)).toEqual(["bullet", "bullet", "bullet"]);
+  });
+
+  test("paste over the caps, with an object replacement character or into protected text is refused", () => {
+    const session = open([p("abc"), p("left ", node("futureInline", {}), " right")]);
+    const ref = session.ref(0);
+    refuses(session, { type: "paste", range: range(ref, 1, 1), text: Array.from({ length: 201 }, () => "l").join("\n") }, "too-large");
+    refuses(session, { type: "paste", range: range(ref, 1, 1), text: "y".repeat(24_001) }, "too-large");
+    refuses(session, { type: "paste", range: range(ref, 1, 1), text: "a\uFFFCb" }, "invalid-text");
+    refuses(session, { type: "paste", range: range(session.ref(1), 1, 1), text: "a\nb" }, "protected");
+    applies(session, { type: "paste", range: range(ref, 1, 1), text: Array.from({ length: 200 }, () => "l").join("\n") });
+    expect(session.replica.blocks.length).toBe(201);
+  });
+});
+
+describe("structure", () => {
+  test("Enter splits a paragraph, a heading and a list item; on a card or divider it adds a paragraph after it", () => {
+    const session = open([
+      p("onetwo"),
+      heading("h", 2, "Title"),
+      node("bulletList", {}, item(p("item"))),
+      node("futureBlock", {}, p("payload")),
+      node("horizontalRule"),
+      p("end"),
+    ]);
+    const ack = applies(session, { type: "split", at: point(session.ref(0), 3) });
+    expect(session.texts()).toEqual(["one", "two", "Title", "item", "[Block not shown on iPad]", "---", "end"]);
+    expect(ack.selection).toEqual(range(session.ref(1), 0));
+    applies(session, { type: "split", at: point(session.ref(2), 5) });
+    expect(session.replica.blocks[3]).toMatchObject({ kind: "paragraph", runs: [] });
+    applies(session, { type: "split", at: point(session.ref(4), 2) });
+    expect(session.replica.blocks.slice(4, 6).map((block) => [block.kind, block.runs.map((run) => run.text).join("")])).toEqual([
+      ["bullet", "it"],
+      ["bullet", "em"],
+    ]);
+    applies(session, { type: "split", at: point(session.ref(6), 1) });
+    expect(session.replica.blocks[7]).toMatchObject({ kind: "paragraph", runs: [] });
+    applies(session, { type: "split", at: point(session.ref(8), 0) });
+    expect(session.replica.blocks[9]).toMatchObject({ kind: "paragraph", runs: [] });
+    expect(session.texts().at(-1)).toBe("end");
+  });
+
+  test("Enter refuses protected blocks, cards inside containers and offsets inside a surrogate pair", () => {
+    const session = open([p("😀 ", node("futureInline", {})), node("bulletList", {}, item(p("x"), node("futureBlock", {}, p("payload"))))]);
+    refuses(session, { type: "split", at: point(session.ref(0), 1) }, "invalid-range");
+    refuses(session, { type: "split", at: point(session.ref(0), 2) }, "protected");
+    refuses(session, { type: "split", at: point(session.ref(2), 0) }, "unsupported");
+  });
+
+  test("Backspace at a block start joins it to the block before, or lifts a list item or quoted line", () => {
+    const session = open([p("one"), p("two"), node("bulletList", {}, item(p("item"))), node("blockquote", {}, p("quoted"))]);
+    applies(session, { type: "joinBackward", at: point(session.ref(1), 0) });
+    expect(session.texts()).toEqual(["one" + "two", "item", "quoted"]);
+    applies(session, { type: "joinBackward", at: point(session.ref(1), 0) });
+    expect(session.replica.blocks[1]).toMatchObject({ kind: "paragraph" });
+    applies(session, { type: "joinBackward", at: point(session.ref(2), 0) });
+    expect(session.replica.blocks[2].quote).toBeUndefined();
+    refuses(session, { type: "joinBackward", at: point(session.ref(2), 1) }, "invalid-range");
+  });
+
+  test("Backspace after a card is refused as protected", () => {
+    const session = open([node("futureBlock", {}, p("payload")), p("after")]);
+    refuses(session, { type: "joinBackward", at: point(session.ref(1), 0) }, "protected");
+  });
+
+  test("forward delete at a block end joins the next block; before a card it is refused", () => {
+    const session = open([p("one"), p("two"), node("futureBlock", {}, p("payload"))]);
+    applies(session, { type: "joinForward", at: point(session.ref(0), 3) });
+    expect(session.texts()).toEqual(["onetwo", "[Block not shown on iPad]"]);
+    refuses(session, { type: "joinForward", at: point(session.ref(0), 6) }, "protected");
+    refuses(session, { type: "joinForward", at: point(session.ref(0), 2) }, "invalid-range");
+  });
+
+  test("indent and outdent move the item holding the text and keep the caret where it was", () => {
+    const session = open([node("bulletList", {}, item(p("first")), item(p("second"))), p("plain")]);
+    refuses(session, { type: "indent", at: point(session.ref(0), 2) }, "unsupported");
+    const indented = applies(session, { type: "indent", at: point(session.ref(1), 3) });
+    expect(session.replica.blocks[1]).toMatchObject({ kind: "bullet", depth: 1 });
+    expect(indented.selection).toEqual(range(session.ref(1), 3));
+    const outdented = applies(session, { type: "outdent", at: point(session.ref(1), 4) });
+    expect(session.replica.blocks[1]).toMatchObject({ kind: "bullet", depth: 0 });
+    expect(outdented.selection).toEqual(range(session.ref(1), 4));
+    refuses(session, { type: "indent", at: point(session.ref(2), 0) }, "unsupported");
+  });
+
+  test("a continuation paragraph indents its whole item", () => {
+    const session = open([node("bulletList", {}, item(p("first")), item(p("second"), p("more")))]);
+    applies(session, { type: "indent", at: point(session.ref(2), 1) });
+    expect(session.replica.blocks.map((block) => [block.depth, block.continuation ?? false])).toEqual([
+      [0, false],
+      [1, false],
+      [1, true],
+    ]);
+  });
+
+  test("toggleTask checks and unchecks the item's to-do; elsewhere it is unsupported", () => {
+    const session = open([node("taskList", {}, task(false, p("todo"), p("more"))), p("plain")]);
+    applies(session, { type: "toggleTask", at: point(session.ref(0), 0) });
+    expect(session.replica.blocks[0].checked).toBe(true);
+    applies(session, { type: "toggleTask", at: point(session.ref(1), 2) });
+    expect(session.replica.blocks[0].checked).toBe(false);
+    refuses(session, { type: "toggleTask", at: point(session.ref(2), 0) }, "unsupported");
+  });
+
+  test("block types: headings and lists from a paragraph, Text lifts a list item, a list's type cannot change", () => {
+    const session = open([p("words"), node("bulletList", {}, item(p("outer"), node("bulletList", {}, item(p("inner"))))), node("futureBlock", {}, p("x"))]);
+    const ref = () => session.ref(0);
+    for (const [blockType, kind] of [
+      ["heading1", "heading1"],
+      ["heading3", "heading3"],
+      ["paragraph", "paragraph"],
+      ["task", "task"],
+      ["paragraph", "paragraph"],
+      ["ordered", "ordered"],
+    ] as const) {
+      const ack = applies(session, { type: "setBlockType", at: point(ref(), 2), blockType });
+      expect(session.replica.blocks[0].kind).toBe(kind);
+      // A retyped block is a new element: the caret keeps its offset there. A heading level change keeps the element.
+      expect(ack.selection ?? range(ref(), 2)).toEqual(range(ref(), 2));
+    }
+    refuses(session, { type: "setBlockType", at: point(ref(), 2), blockType: "bullet" }, "unsupported");
+    applies(session, { type: "setBlockType", at: point(ref(), 2), blockType: "ordered" });
+    refuses(session, { type: "setBlockType", at: point(session.ref(2), 0), blockType: "paragraph" }, "unsupported");
+    refuses(session, { type: "setBlockType", at: point(session.ref(1), 0), blockType: "heading1" }, "unsupported");
+    refuses(session, { type: "setBlockType", at: point(session.ref(3), 0), blockType: "heading1" }, "protected");
+    applies(session, { type: "setBlockType", at: point(session.ref(1), 0), blockType: "paragraph" });
+    expect(session.replica.blocks[1]).toMatchObject({ kind: "paragraph" });
+  });
+
+  test("a divider or quote goes after the root block holding the caret, and the page never ends with it", () => {
+    const session = open([node("bulletList", {}, item(p("in list"))), p("last")], { trailingParagraph: true });
+    applies(session, { type: "insertBlock", at: point(session.ref(0), 1), blockType: "divider" });
+    expect(session.texts()).toEqual(["in list", "---", "last"]);
+    applies(session, { type: "insertBlock", at: point(session.ref(2), 1), blockType: "quote" });
+    expect(session.replica.blocks.slice(3).map((block) => [block.kind, block.quote])).toEqual([
+      ["paragraph", 1],
+      ["paragraph", undefined],
+    ]);
+    applies(session, { type: "undo" });
+    expect(session.texts()).toEqual(["in list", "---", "last"]);
+  });
+
+  test("deleteBlock removes a divider; a card is protected and other blocks are unsupported", () => {
+    const session = open([p("a"), node("horizontalRule"), node("futureBlock", {}, p("x")), p("b")]);
+    refuses(session, { type: "deleteBlock", block: session.ref(2) }, "protected");
+    refuses(session, { type: "deleteBlock", block: session.ref(0) }, "unsupported");
+    refuses(session, { type: "deleteBlock", block: "missing" }, "invalid-range");
+    applies(session, { type: "deleteBlock", block: session.ref(1) });
+    expect(session.texts()).toEqual(["a", "[Block not shown on iPad]", "b"]);
+  });
+});
+
+describe("marks and links", () => {
+  test("marks toggle on a range; colours map to the model's text colour and highlight", () => {
+    const session = open([p("alpha beta")]);
+    const ref = session.ref(0);
+    applies(session, { type: "toggleMark", range: range(ref, 0, 5), mark: { type: "bold" } });
+    expect(session.block(0).runs[0]).toEqual({ text: "alpha", marks: [{ type: "bold" }] });
+    applies(session, { type: "toggleMark", range: range(ref, 0, 5), mark: { type: "bold" } });
+    expect(session.block(0).runs).toEqual([{ text: "alpha beta" }]);
+    applies(session, { type: "toggleMark", range: range(ref, 6, 10), mark: { type: "color", color: "red" } });
+    applies(session, { type: "toggleMark", range: range(ref, 6, 10), mark: { type: "highlight", color: "yellow" } });
+    expect(session.block(0).runs[1]).toEqual({
+      text: "beta",
+      marks: [
+        { type: "color", color: "red" },
+        { type: "highlight", color: "yellow" },
+      ],
+    });
+    refuses(session, { type: "toggleMark", range: range(ref, 2, 2), mark: { type: "bold" } }, "unsupported");
+  });
+
+  test("a mark across blocks or over protected content is refused", () => {
+    const session = open([p("one"), p("two ", node("futureInline", {}), " x")]);
+    refuses(session, { type: "toggleMark", range: range(session.ref(0), 0, 2, session.ref(1)), mark: { type: "bold" } }, "unsupported");
+    refuses(session, { type: "toggleMark", range: range(session.ref(1), 2, 6), mark: { type: "bold" } }, "protected");
+  });
+
+  test("setLink adds, replaces and removes a link in one undo step", () => {
+    const session = open([p("see ", text("map", { type: "link", attrs: { href: "https://old.example" } }), " here")]);
+    const ref = session.ref(0);
+    applies(session, { type: "setLink", range: range(ref, 0, 7), href: "example.com" });
+    expect(session.block(0).runs).toEqual([{ text: "see map", marks: [{ type: "link", href: "https://example.com" }] }, { text: " here" }]);
+    applies(session, { type: "undo" });
+    expect(session.block(0).runs[1]).toEqual({ text: "map", marks: [{ type: "link", href: "https://old.example" }] });
+    applies(session, { type: "setLink", range: range(ref, 4, 7), href: null });
+    expect(session.block(0).runs).toEqual([{ text: "see map here" }]);
+    refuses(session, { type: "setLink", range: range(ref, 0, 3), href: "javascript:alert(1)" }, "invalid-text");
+    refuses(session, { type: "setLink", range: range(ref, 3, 3), href: "https://example.com" }, "unsupported");
+  });
+});
+
+describe("undo and redo", () => {
+  test("undo and redo restore the text and the selection the step started from", () => {
+    const session = open([p("hello")]);
+    const ref = session.ref(0);
+    refuses(session, { type: "undo" }, "undo-unavailable");
+    applies(session, { type: "insert", at: point(ref, 5), text: "!" });
+    const undone = applies(session, { type: "undo" });
+    expect(session.text(0)).toBe("hello");
+    expect(undone.selection).toEqual(range(ref, 5));
+    const redone = applies(session, { type: "redo" });
+    expect(session.text(0)).toBe("hello!");
+    expect(redone.selection).toEqual(range(ref, 5));
+    refuses(session, { type: "redo" }, "undo-unavailable");
+  });
+
+  test("availability is published when it changes", () => {
+    const session = open([p("hello")]);
+    const states = () => session.deliveries.filter((delivery) => delivery.type === "state");
+    applies(session, { type: "insert", at: point(session.ref(0), 5), text: "!" });
+    expect(states()).toEqual([{ type: "state", canUndo: true, canRedo: false }]);
+    applies(session, { type: "insert", at: point(session.ref(0), 6), text: "!" });
+    expect(states()).toHaveLength(1);
+    applies(session, { type: "undo" });
+    expect(states().at(-1)).toEqual({ type: "state", canUndo: false, canRedo: true });
+  });
+
+  test("a remote change to a block an undo step touched clears both stacks; elsewhere it keeps them", () => {
+    const session = open([p("mine"), p("theirs")]);
+    applies(session, { type: "insert", at: point(session.ref(0), 4), text: "!" });
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(session.doc));
+    const peerBinding = bindDocument(peer.getXmlFragment(DOCUMENT_FIELD));
+    const remote = (index: number, value: string) => {
+      Y.applyUpdate(peer, Y.encodeStateAsUpdate(session.doc, Y.encodeStateVector(peer)));
+      const ref = session.ref(index);
+      expect(peerBinding.apply({ type: "replaceText", range: range(ref, 0), text: value }, peerBinding.project().revision)).toMatchObject({ ok: true });
+      Y.applyUpdate(session.doc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(session.doc)), "remote");
+      session.verify();
+    };
+    remote(1, "R");
+    expect(session.controller.state()).toEqual({ canUndo: true, canRedo: false });
+    remote(0, "R");
+    expect(session.controller.state()).toEqual({ canUndo: false, canRedo: false });
+    expect(session.deliveries.filter((delivery) => delivery.type === "remote")).toHaveLength(2);
+    peerBinding.destroy();
+    peer.destroy();
+  });
+});
+
+describe("batches", () => {
+  test("typing in one batch is one model edit; the members before the last are acknowledged without patches", () => {
+    const session = open([p("ab")]);
+    const ref = session.ref(0);
+    const acks = session.batch([..."xyz"].map((letter, index) => ({ type: "insert", at: point(ref, 2 + index), text: letter }) as Edit));
+    expect(acks.map((ack) => ack.status)).toEqual(["applied", "applied", "applied"]);
+    expect(acks.slice(0, 2).every((ack) => ack.status === "applied" && !ack.patch)).toBe(true);
+    expect(session.text(0)).toBe("abxyz");
+    session.verify();
+    // Backspaces coalesce too.
+    session.batch([
+      { type: "delete", range: range(ref, 4, 5) },
+      { type: "delete", range: range(ref, 3, 4) },
+    ]);
+    expect(session.text(0)).toBe("abx");
+    session.verify();
+  });
+
+  test("a stale batch is refused whole; a refused member leaves the rest stale", () => {
+    const session = open([p("ab"), node("futureBlock", {}, p("x"))]);
+    const ref = session.ref(0);
+    const before = state(session.doc);
+    expect(session.batch([{ type: "insert", at: point(ref, 0), text: "x" }], session.replica.revision + 1)).toEqual([
+      { sequence: expect.any(Number), status: "refused", reason: "stale" },
+    ]);
+    expect(state(session.doc)).toEqual(before);
+    const acks = session.batch([
+      { type: "insert", at: point(ref, 2), text: "c" },
+      { type: "insert", at: point(ref, 9), text: "d" },
+      { type: "insert", at: point(ref, 10), text: "e" },
+    ]);
+    expect(acks.map((ack) => (ack.status === "refused" ? ack.reason : ack.status))).toEqual(["applied", "invalid-range", "stale"]);
+    expect(session.text(0)).toBe("abc");
+    session.verify();
+  });
+
+  test("an edit other than text before the last member is unsupported", () => {
+    const session = open([p("ab")]);
+    const ref = session.ref(0);
+    const acks = session.batch([
+      { type: "split", at: point(ref, 1) },
+      { type: "insert", at: point(ref, 0), text: "x" },
+    ]);
+    expect(acks.map((ack) => (ack.status === "refused" ? ack.reason : ack.status))).toEqual(["unsupported", "stale"]);
+  });
+
+  test("a read-only controller refuses edits as read-only", () => {
+    const session = open([p("ab")]);
+    session.controller.readOnly = true;
+    const acks = session.batch([
+      { type: "insert", at: point(session.ref(0), 0), text: "x" },
+      { type: "insert", at: point(session.ref(0), 1), text: "y" },
+    ]);
+    expect(acks.map((ack) => (ack.status === "refused" ? ack.reason : ack.status))).toEqual(["read-only", "stale"]);
+  });
+
+  test("a batch that arrives while the document is in a transaction is refused as stale", () => {
+    const session = open([p("ab")]);
+    let acks: Acknowledgment[] = [];
+    session.doc.transact(() => {
+      acks = session.batch([{ type: "insert", at: point(session.ref(0), 0), text: "x" }]);
+    });
+    expect(acks).toMatchObject([{ status: "refused", reason: "stale" }]);
+    session.verify();
+  });
+
+  test("resync answers with a snapshot of the current display", () => {
+    const session = open([p("ab")]);
+    session.controller.receive({ type: "resync" });
+    expect(session.deliveries.at(-1)).toEqual({ type: "snapshot", snapshot: session.controller.snapshot() });
+  });
+});
+
+describe("size caps on structural edits", () => {
+  const long = "w".repeat(12_000);
+  test("an edit that would copy more than the cap is refused as too large", () => {
+    const session = open([node("bulletList", {}, item(p("first")), item(p(long), p(long))), p(long + long)]);
+    refuses(session, { type: "indent", at: point(session.ref(1), 0) }, "too-large");
+    refuses(session, { type: "split", at: point(session.ref(1), 10) }, "too-large");
+    refuses(session, { type: "setBlockType", at: point(session.ref(3), 0), blockType: "heading1" }, "too-large");
+    applies(session, { type: "insert", at: point(session.ref(3), 0), text: "fine" });
+  });
+});

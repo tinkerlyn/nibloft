@@ -1,0 +1,199 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "bold",
+        "marks": [
+          {
+            "type": "bold"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "text": "italic",
+        "marks": [
+          {
+            "type": "italic"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "text": "underline",
+        "marks": [
+          {
+            "type": "underline"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "text": "strike",
+        "marks": [
+          {
+            "type": "strike"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "text": "code",
+        "marks": [
+          {
+            "type": "code"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "text": "all four",
+        "marks": [
+          {
+            "type": "bold"
+          },
+          {
+            "type": "italic"
+          },
+          {
+            "type": "strike"
+          },
+          {
+            "type": "underline"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "link",
+        "marks": [
+          {
+            "type": "link",
+            "href": "https://example.com/path"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "text": "mail",
+        "marks": [
+          {
+            "type": "link",
+            "href": "mailto:someone@example.com"
+          }
+        ]
+      },
+      {
+        "text": " unsafe "
+      },
+      {
+        "text": "bold link",
+        "marks": [
+          {
+            "type": "link",
+            "href": "https://example.com"
+          },
+          {
+            "type": "bold"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "ref": "#2",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "red",
+        "marks": [
+          {
+            "type": "color",
+            "color": "red"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "text": "highlight",
+        "marks": [
+          {
+            "type": "highlight",
+            "color": "yellow"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "text": "green highlight",
+        "marks": [
+          {
+            "type": "highlight",
+            "color": "green"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "text": "purple on yellow",
+        "marks": [
+          {
+            "type": "color",
+            "color": "purple"
+          },
+          {
+            "type": "highlight",
+            "color": "yellow"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "ref": "#3",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "😀 bold emoji",
+        "marks": [
+          {
+            "type": "bold"
+          }
+        ]
+      },
+      {
+        "text": " then é",
+        "marks": [
+          {
+            "type": "italic"
+          }
+        ]
+      }
+    ]
+  }
+]

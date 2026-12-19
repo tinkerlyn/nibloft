@@ -1,0 +1,234 @@
+[
+  {
+    "ref": "#0",
+    "kind": "bullet",
+    "depth": 0,
+    "marker": "•",
+    "runs": [
+      {
+        "text": "One"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "paragraph",
+    "depth": 0,
+    "continuation": true,
+    "runs": [
+      {
+        "text": "One, continued"
+      }
+    ]
+  },
+  {
+    "ref": "#2",
+    "kind": "bullet",
+    "depth": 1,
+    "marker": "•",
+    "runs": [
+      {
+        "text": "One.a"
+      }
+    ]
+  },
+  {
+    "ref": "#3",
+    "kind": "ordered",
+    "depth": 2,
+    "marker": "3.",
+    "runs": [
+      {
+        "text": "Deep"
+      }
+    ]
+  },
+  {
+    "ref": "#4",
+    "kind": "bullet",
+    "depth": 1,
+    "marker": "•",
+    "runs": [
+      {
+        "text": "One.b"
+      }
+    ]
+  },
+  {
+    "ref": "#5",
+    "kind": "bullet",
+    "depth": 0,
+    "marker": "•",
+    "runs": [
+      {
+        "text": "Two"
+      }
+    ]
+  },
+  {
+    "ref": "#6",
+    "kind": "heading3",
+    "depth": 0,
+    "continuation": true,
+    "runs": [
+      {
+        "text": "A heading inside two"
+      }
+    ]
+  },
+  {
+    "ref": "#7",
+    "kind": "bullet",
+    "depth": 0,
+    "marker": "•",
+    "color": "red",
+    "runs": [
+      {
+        "text": "Three in red"
+      }
+    ]
+  },
+  {
+    "ref": "#8",
+    "kind": "ordered",
+    "depth": 0,
+    "marker": "a.",
+    "runs": [
+      {
+        "text": "alpha"
+      }
+    ]
+  },
+  {
+    "ref": "#9",
+    "kind": "ordered",
+    "depth": 0,
+    "marker": "b.",
+    "runs": [
+      {
+        "text": "beta"
+      }
+    ]
+  },
+  {
+    "ref": "#10",
+    "kind": "ordered",
+    "depth": 0,
+    "marker": "c.",
+    "runs": [
+      {
+        "text": "gamma"
+      }
+    ]
+  },
+  {
+    "ref": "#11",
+    "kind": "ordered",
+    "depth": 0,
+    "marker": "IV.",
+    "runs": [
+      {
+        "text": "four"
+      }
+    ]
+  },
+  {
+    "ref": "#12",
+    "kind": "ordered",
+    "depth": 0,
+    "marker": "V.",
+    "runs": [
+      {
+        "text": "five"
+      }
+    ]
+  },
+  {
+    "ref": "#13",
+    "kind": "ordered",
+    "depth": 0,
+    "marker": "Z.",
+    "runs": [
+      {
+        "text": "twenty-six"
+      }
+    ]
+  },
+  {
+    "ref": "#14",
+    "kind": "ordered",
+    "depth": 0,
+    "marker": "AA.",
+    "runs": [
+      {
+        "text": "twenty-seven"
+      }
+    ]
+  },
+  {
+    "ref": "#15",
+    "kind": "task",
+    "depth": 0,
+    "checked": true,
+    "runs": [
+      {
+        "text": "Done"
+      }
+    ]
+  },
+  {
+    "ref": "#16",
+    "kind": "task",
+    "depth": 1,
+    "checked": false,
+    "runs": [
+      {
+        "text": "Nested to-do"
+      }
+    ]
+  },
+  {
+    "ref": "#17",
+    "kind": "task",
+    "depth": 0,
+    "checked": false,
+    "runs": [
+      {
+        "text": "Open"
+      }
+    ]
+  },
+  {
+    "ref": "#18",
+    "kind": "paragraph",
+    "depth": 0,
+    "continuation": true,
+    "runs": [
+      {
+        "text": "Open, continued"
+      }
+    ]
+  },
+  {
+    "ref": "#19",
+    "kind": "bullet",
+    "depth": 0,
+    "marker": "•",
+    "runs": [
+      {
+        "text": "A bullet"
+      }
+    ]
+  },
+  {
+    "ref": "#20",
+    "kind": "task",
+    "depth": 1,
+    "checked": true,
+    "runs": [
+      {
+        "text": "A to-do inside a bullet"
+      }
+    ]
+  }
+]

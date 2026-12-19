@@ -1,11 +1,12 @@
 import type { CheckState } from "./DocumentInput";
-import type { FixtureDocument } from "./fixtureModel";
-import { check, selection } from "./prototypeCheckTools";
-import { atom, blockText, hardBreak, type Block, type InputEvent } from "./protocol";
+import type { CheckModel } from "./prototypeCheck";
+import { check, selection as span, sleep } from "./prototypeCheckTools";
+import { atom, blockText, hardBreak, type Block, type Delivery, type InputEvent, type Refusal } from "./protocol";
 
 export interface CommandCheck {
-  model: FixtureDocument;
+  model: CheckModel;
   events: InputEvent[];
+  deliveries: Delivery[];
   step(type: string, other?: object): Promise<CheckState>;
   drain(match: (state: CheckState) => boolean): Promise<CheckState>;
   remote(block: string, from: number, to: number, text: string): Promise<void>;
@@ -13,9 +14,13 @@ export interface CommandCheck {
 }
 
 /** Shortcuts, the edit menu, the shortcut bar, atoms, cards, dividers, to-dos, paste, copy, read-only and undo. */
-export async function runCommandCheck({ model, events, step, drain, remote, setReadOnly }: CommandCheck): Promise<string[]> {
+export async function runCommandCheck({ model, events, deliveries, step, drain, remote, setReadOnly }: CommandCheck): Promise<string[]> {
   const cases: string[] = [];
-  const block = (ref: string) => model.project().blocks.find((item) => item.ref === ref);
+  // Blocks by name (their blockId) or by display ref.
+  const block = (name: string) => model.block(name);
+  const selection = (name: string, from: number, to = from) => span(model.ref(name) ?? name, from, to);
+  const refusedAck = (count: number, reason: Refusal) =>
+    deliveries.slice(count).some((delivery) => delivery.type === "acks" && delivery.acks.some((ack) => ack.status === "refused" && ack.reason === reason));
   const text = (ref: string) => {
     const found = block(ref);
     return found ? blockText(found) : undefined;
@@ -30,10 +35,7 @@ export async function runCommandCheck({ model, events, step, drain, remote, setR
   };
   const since = (count: number) => events.slice(count);
   const refusedSince = (count: number, reason: string) => since(count).some((event) => event.type === "refused" && event.reason === reason);
-  const after = (ref: string) => {
-    const blocks = model.project().blocks;
-    return blocks[blocks.findIndex((item) => item.ref === ref) + 1];
-  };
+  const after = (name: string) => model.after(name);
   const run = async (kind: "key" | "menu" | "bar", name: string, until: (block: (ref: string) => Block | undefined) => boolean) => {
     await step(kind, { name });
     await drain(() => until(block));
@@ -49,14 +51,18 @@ export async function runCommandCheck({ model, events, step, drain, remote, setR
     check(state.shortcuts.includes(name), `No ${name} shortcut`);
   }
   for (const name of ["bold", "italic", "underline", "strike", "code", "link"]) check(state.menu.includes(name), `No ${name} menu item`);
-  for (const name of ["bold", "italic", "underline", "strike", "code", "highlight"] as const) {
+  // Code excludes every other mark, as on the web: it is checked on its own.
+  for (const name of ["bold", "italic", "underline", "strike", "highlight"] as const) {
     await run("key", name, () => marks("intro", 0).includes(name));
   }
-  cases.push("⌘B, ⌘I, ⌘U, ⌘⇧S, ⌘E and ⌘⇧H mark the selection");
-  for (const name of ["bold", "italic", "underline", "strike", "code"] as const) {
+  await run("key", "code", () => marks("intro", 0).join() === "code");
+  cases.push("⌘B, ⌘I, ⌘U, ⌘⇧S, ⌘⇧H and ⌘E mark the selection; code replaces the other marks");
+  await run("menu", "code", () => !marks("intro", 0).includes("code"));
+  for (const name of ["bold", "italic", "underline", "strike"] as const) {
+    await run("menu", name, () => marks("intro", 0).includes(name));
     await run("menu", name, () => !marks("intro", 0).includes(name));
   }
-  cases.push("Bold, Italic, Underline, Strikethrough and Code in the edit menu remove the marks");
+  cases.push("Bold, Italic, Underline, Strikethrough and Code in the edit menu add and remove the marks");
 
   // The link prompt, then Open Link inside the link.
   await step("key", { name: "link" });
@@ -74,19 +80,31 @@ export async function runCommandCheck({ model, events, step, drain, remote, setR
   await drain(() => !marks("intro", 0).includes("link"));
   cases.push("⌘K asks for an address in a native alert, sets and removes the link; Open Link reports it");
 
-  // Block types from the shortcuts and the shortcut bar.
+  // Block types from the shortcuts and the shortcut bar. A list's type cannot change: Text lifts the item out first.
   await step("select", { selection: selection("intro", 3) });
-  for (const name of ["heading1", "heading2", "heading3", "bullet", "ordered", "task", "paragraph"] as const) {
-    await run("key", name, (find) => find("intro")?.kind === name);
+  for (const name of ["heading1", "heading2", "heading3", "paragraph", "bullet", "paragraph", "ordered", "paragraph", "task", "paragraph"] as const) {
+    await run("key", name, (find) => find("intro")?.kind === name && !find("intro")?.depth);
+    await step("select", { selection: selection("intro", 3) });
   }
   await run("key", "bullet", (find) => find("intro")?.kind === "bullet");
-  await run("key", "indent", (find) => find("intro")?.depth === 1);
-  await run("bar", "outdent", (find) => find("intro")?.depth === 0);
-  await run("bar", "indent", (find) => find("intro")?.depth === 1);
-  await run("key", "outdent", (find) => find("intro")?.depth === 0);
+  await step("select", { selection: selection("intro", 3) });
+  const listType = deliveries.length;
+  await step("key", { name: "ordered" });
+  await drain(() => refusedAck(listType, "unsupported"));
+  check(block("intro")?.kind === "bullet", "Changing a list's type changed the Document");
+  await run("key", "paragraph", (find) => find("intro")?.kind === "paragraph");
+  // An item indents under the item before it.
+  await step("select", { selection: selection("ordered-next", 3) });
+  await run("key", "indent", (find) => find("ordered-next")?.depth === 1);
+  await run("bar", "outdent", (find) => find("ordered-next")?.depth === 0);
+  await run("bar", "indent", (find) => find("ordered-next")?.depth === 1);
+  await run("key", "outdent", (find) => find("ordered-next")?.depth === 0);
+  await step("select", { selection: selection("intro", 3) });
   await run("bar", "heading2", (find) => find("intro")?.kind === "heading2");
+  await step("select", { selection: selection("intro", 3) });
   await run("bar", "paragraph", (find) => find("intro")?.kind === "paragraph");
   cases.push("⌘⌥0–3, ⌘⇧7–9, Tab and ⇧Tab, and the shortcut bar's block menu, indent and outdent change the block");
+  cases.push("Changing a list's type is refused and leaves the Document as it was");
 
   await step("select", { selection: selection("intro", 3) });
   await run("bar", "quote", () => after("intro")?.quote === 1 && after("intro")?.kind === "paragraph");
@@ -105,13 +123,16 @@ export async function runCommandCheck({ model, events, step, drain, remote, setR
   // To-dos: the shortcut bar's check and the checkbox.
   await step("select", { selection: selection("task-open", 2) });
   await run("bar", "toggleTask", (find) => find("task-open")?.checked === true);
-  await step("checkbox", { block: "task-open" });
+  // Edits within 500 ms are one undo step, as on the web: wait so that undo takes back only the checkbox.
+  await sleep(600);
+  await step("checkbox", { block: model.ref("task-open") });
   await drain(() => block("task-open")?.checked === false);
   cases.push("The shortcut bar's check and the checkbox toggle a to-do");
 
   // Undo and redo forwarded from the system's undo manager, the shortcut and the shortcut bar.
   const before = blockText(block("task-open")!);
   check((await step("inspect")).canUndo, "The undo manager does not offer undo");
+  await sleep(600);
   await step("undoGesture");
   await drain(() => block("task-open")?.checked === true);
   await step("redoGesture");
@@ -150,8 +171,8 @@ export async function runCommandCheck({ model, events, step, drain, remote, setR
   await step("type", { text: "x" });
   await drain(() => refusedSince(cardRefusals, "protected"));
   const openEvents = events.length;
-  await step("openCard", { block: "archive" });
-  await drain(() => since(openEvents).some((event) => event.type === "open" && event.block === "archive"));
+  await step("openCard", { block: model.ref("archive") });
+  await drain(() => since(openEvents).some((event) => event.type === "open" && event.block === model.ref("archive")));
   await step("select", { selection: selection("archive", 1) });
   await step("type", { text: "\n" });
   await drain(() => after("archive")?.kind === "paragraph" && text(after("archive")!.ref) === "");
@@ -163,11 +184,14 @@ export async function runCommandCheck({ model, events, step, drain, remote, setR
   await drain(() => text("long")!.endsWith(" one") && text(after("long")!.ref) === "two" && text(after(after("long")!.ref)!.ref) === "three");
   await step("drop", { text: "Dropped ", selection: selection("languages", 0) });
   await drain(() => text("languages")!.startsWith("Dropped "));
-  await step("select", { selection: { from: { block: "mentions", offset: 0 }, to: { block: "mentions", offset: text("mentions")!.length } } });
+  await step("select", { selection: selection("mentions", 0, text("mentions")!.length) });
   const copied = (await step("copy")).pasteboard ?? "";
-  check(copied.includes("12 March") && copied.includes("Plugin content") && !copied.includes(atom), `Copy wrote ${JSON.stringify(copied)}`);
+  const labels = block("mentions")!.runs.flatMap((item) => (item.atom ? [item.atom.label] : []));
+  check(labels.length > 0 && labels.every((label) => copied.includes(label)) && !copied.includes(atom), `Copy wrote ${JSON.stringify(copied)}`);
   await step("select", { selection: selection("archive", 0, 1) });
-  check((await step("copy")).pasteboard?.startsWith("Trail sightings"), "Copying a card did not write its preview");
+  const archive = block("archive")!;
+  const cardCopy = (await step("copy")).pasteboard;
+  check(cardCopy === (archive.preview ?? archive.label), `Copying a card wrote ${JSON.stringify(cardCopy)}`);
   cases.push("Paste turns lines into blocks, a drop is a paste, and copy writes atom labels and card previews");
 
   // Find and Replace goes through the ordinary replacement path.

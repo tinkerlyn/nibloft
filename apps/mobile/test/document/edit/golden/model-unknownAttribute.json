@@ -1,0 +1,28 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "before"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "card",
+    "label": "Text",
+    "icon": "text.alignleft",
+    "preview": "preserve",
+    "runs": []
+  },
+  {
+    "ref": "#2",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "after"
+      }
+    ]
+  }
+]

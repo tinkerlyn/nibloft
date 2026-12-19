@@ -1,0 +1,28 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "alpha bravo"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "card",
+    "label": "Table",
+    "icon": "tablecells",
+    "preview": "head · cell",
+    "runs": []
+  },
+  {
+    "ref": "#2",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "charlie"
+      }
+    ]
+  }
+]

@@ -13,8 +13,8 @@ display: Swift shows an edit only after JavaScript has applied it to the model.
 | Part | Files | Role |
 | --- | --- | --- |
 | Native input | `modules/document-input` | One `UITextView` (TextKit 2) for the whole Document, one paragraph per display block. |
-| Adapter | `adapter.ts` | Flattens the model projection into display blocks and turns projection changes into display patches. |
-| Controller | `controller.ts` | One per input view. Turns input edits into model intents and replies with acknowledgments. |
+| Adapter | `adapter.ts`, `describe.ts` | Flattens the model projection into display blocks and turns projection changes into display patches. `describe.ts` gives atoms and cards the read view's names. |
+| Controller | `controller.ts`, `context.ts` | One per input view. Turns input edits into model intents and replies with acknowledgments. `context.ts` holds the binding, the undo manager and the undo history the controllers share, until the session owns them. |
 | Session | `session.ts`, `remote.ts` | One per account and page, shared by every pane showing it. Owns the editing `Y.Doc`, its binding and its undo history, merges server changes and records local updates. |
 | Journal and sender | `journal.ts`, `send.ts`, `migration.ts` | Keeps local updates until the server acknowledges them and sends each exactly once. |
 | Screen and gate | `DocumentEditor.tsx`, `gate.ts` | Chooses the editor or the [read view](../read/README.md) for a pane. |
@@ -39,8 +39,10 @@ The adapter turns every editable text block into one display block and every oth
 
 Cards are `NSTextAttachmentViewProvider` views inside the one text view. Each occupies one character, so a selection
 across several blocks can include them; the model refuses edits that cross them. Card previews come from the read
-model (`readBlocks` over the editing document), located by the block's path, and refresh at most once a second after
-remote changes. Images inside cards, and richer native drawing of individual families, are later work.
+model (`readBlocks` over the editing document), located by the block's ref, and refresh at most once a second after
+remote changes. A list item the model protects is read inside a list of its own kind, so its card is named like the
+list. Opaque inline content is labelled as the read view labels it: its text, else its plugin's name, else its wire
+name. Images inside cards, and richer native drawing of individual families, are later work.
 
 ## Input protocol
 
@@ -89,12 +91,13 @@ the ordinary replacement path. The timing samples stay in prototype builds only.
 **Flattening.** The adapter walks the projection: a text block becomes a display block whose ref is the model's leaf
 ref, with its list and quote context as style; a divider or any opaque block becomes an atom block with its own ref.
 It keeps each leaf's parent list item, so task, indent and outdent commands target the item. Display offsets are model
-offsets: UTF-16 text, one unit per hard break or inline atom. Flattened blocks are cached by projected block object;
-the model reuses frozen block objects for unchanged content, so after a transaction the adapter compares child
-objects by identity and re-flattens only those that changed, plus ordered markers whose index moved.
+offsets: UTF-16 text, one unit per hard break or inline atom. Flattened blocks are cached by projected block object
+and their place (quote level, list depth, item, marker, colour); the model reuses frozen block objects for unchanged
+content, so after a transaction the adapter re-flattens only the blocks whose object or place changed, which includes
+the other leaves of an edited item and ordered items whose index moved.
 
-**Patches and revisions.** The adapter subscribes to the binding. For each published revision it merges the old and
-new display lists by ref (surviving Yjs siblings never reorder) and emits block splices for insertions and removals,
+**Patches and revisions.** The controller subscribes to the binding and hands each published projection to the
+adapter, which merges the old and new display lists by ref (surviving Yjs siblings never reorder) and emits block splices for insertions and removals,
 one `replaceRuns` per changed text (common prefix and suffix removed) and `attributes` for mark or style changes.
 Changes that do not affect the display, such as edit tracking stamps and changes inside an opaque block, publish no
 patch. The display revision advances by one per patch; the adapter records which model revision each display
@@ -113,10 +116,10 @@ changes, including edits from another pane on the same page, go out as `remote` 
 | `indent`, `outdent` | `indentListItem`, `outdentListItem` on the leaf's item |
 | `toggleTask` | `setBlockAttribute(item, "checked", !checked)` |
 | `toggleMark`, `setLink` | `toggleMark` (a link change removes the old link, then adds the new one, in one undo step) |
-| `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item is `outdentListItem` |
-| `setBlockType` list | `convertToList` on a root paragraph or heading |
+| `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item's first paragraph is `outdentListItem`; on a nested item it is refused as `unsupported` (outdent moves it to the outer list instead) |
+| `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change and another kind is refused as `unsupported` (no intent changes a list's type) |
 | `insertBlock` | `insertBlock` before the next root block; a page body never ends with the new block (the controller adds the trailing paragraph the web would add) |
-| `deleteBlock` | `deleteBlock` |
+| `deleteBlock` | `deleteBlock` on a divider; a card is refused as `protected`, any other block as `unsupported` |
 | `undo`, `redo` | The session's undo manager |
 
 Model refusals map to display refusals: `protected-content` to `protected`; `missing-block` and `invalid-range` to
@@ -128,7 +131,17 @@ block), is refused as `too-large`, so that each update stays under the server's 
 exceeds it blocks the page as `too-large`.
 
 **Selection.** The landing selection is the model's relative selection resolved with `resolveSelection`; a null
-selection keeps the displayed one. Each undo step stores the relative selection from before the edit and restores it.
+selection keeps the displayed one. Retyping, converting to a list, indenting and outdenting recreate the block and the
+model puts the caret at its start: the controller keeps the caret at the offset the person had, in the block holding
+the same text at the same place in the moved unit. Each undo step stores the relative selection from before the edit
+and restores it.
+
+**Batches and safety.** A coalesced group holds no hard break, since a hard break is its own model intent. A paste of
+several lines runs first on a scratch copy of the editing document, so that a refusal half way leaves nothing behind;
+links and hard breaks that need several intents check protection before the first. After each text edit the
+controller compares the block text with what the view predicted; if they differ, the rest of the batch is refused as
+`stale` rather than applied at offsets the person did not see. An empty Document shows one placeholder block
+(`nibloft:empty`); text typed or pasted into it inserts the first paragraph.
 
 **Commands.** The editor offers the web's shortcuts, the edit menu and the shortcut bar:
 
@@ -158,6 +171,12 @@ session and is shared by the panes showing the page.
 Undoing a structural edit can delete a Yjs element together with content a peer added inside it. Until undo is
 guarded, any remote change that touches a block an undo or redo step affected clears both stacks. Keeping text steps
 across remote edits is later work.
+
+Until the session exists, `createEditingContext` (`context.ts`) creates the manager with the binding, and
+`undoHistory(context)` keeps the selections and the stack clearing for every controller on that context. A remote
+change touches a block when it changes the block's children or attributes or deletes it. Edits inside the capture
+window are one step whatever their kind, as on the web; an edit of several intents (paste, link change, divider with
+its trailing paragraph) is always one step.
 
 ## Document state on the iPad
 

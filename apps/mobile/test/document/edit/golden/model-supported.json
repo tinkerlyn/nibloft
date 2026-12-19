@@ -1,0 +1,131 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "align": "right",
+    "runs": [
+      {
+        "text": "A😀é"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "heading2",
+    "runs": [
+      {
+        "text": "Heading"
+      }
+    ]
+  },
+  {
+    "ref": "#2",
+    "kind": "bullet",
+    "depth": 0,
+    "marker": "•",
+    "runs": [
+      {
+        "text": "Bullet"
+      }
+    ]
+  },
+  {
+    "ref": "#3",
+    "kind": "bullet",
+    "depth": 0,
+    "marker": "•",
+    "runs": [
+      {
+        "text": "Second bullet"
+      }
+    ]
+  },
+  {
+    "ref": "#4",
+    "kind": "ordered",
+    "depth": 0,
+    "marker": "E.",
+    "runs": [
+      {
+        "text": "Ordered"
+      }
+    ]
+  },
+  {
+    "ref": "#5",
+    "kind": "task",
+    "depth": 0,
+    "checked": true,
+    "runs": [
+      {
+        "text": "Task"
+      }
+    ]
+  },
+  {
+    "ref": "#6",
+    "kind": "paragraph",
+    "quote": 1,
+    "runs": [
+      {
+        "text": "A quote"
+      }
+    ]
+  },
+  {
+    "ref": "#7",
+    "kind": "divider",
+    "runs": []
+  },
+  {
+    "ref": "#8",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "decorated",
+        "marks": [
+          {
+            "type": "bold"
+          },
+          {
+            "type": "italic"
+          },
+          {
+            "type": "strike"
+          },
+          {
+            "type": "underline"
+          }
+        ]
+      },
+      {
+        "text": " "
+      },
+      {
+        "text": "code",
+        "marks": [
+          {
+            "type": "code"
+          }
+        ]
+      },
+      {
+        "text": "link",
+        "marks": [
+          {
+            "type": "link",
+            "href": "https://example.com"
+          },
+          {
+            "type": "color",
+            "color": "red"
+          },
+          {
+            "type": "highlight",
+            "color": "green"
+          }
+        ]
+      }
+    ]
+  }
+]

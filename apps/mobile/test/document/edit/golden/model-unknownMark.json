@@ -1,0 +1,35 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "before"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "marked plain"
+      }
+    ],
+    "protected": [
+      {
+        "from": 0,
+        "to": 12
+      }
+    ]
+  },
+  {
+    "ref": "#2",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "after"
+      }
+    ]
+  }
+]
