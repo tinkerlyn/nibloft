@@ -18,7 +18,7 @@ import { getPageRole } from "../../permissions.js";
 import type { MobileTimerHandlers } from "../../plugins.js";
 import { listReminders, ReminderProjectionLimit } from "../../reminders.js";
 import { commentNames, listPersonalNotifications, projectCommentThread } from "../../routes/comments.js";
-import { listTasks, TaskProjectionLimit } from "../../tasks.js";
+import { listOrderedTasks, TaskProjectionLimit } from "../../tasks.js";
 import { createRevisions } from "../commands/revisions.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 import { taskTargetId } from "./revisions.js";
@@ -152,15 +152,19 @@ export function projectPersonal(
   const frames: MobilePersonalFrame[] = [];
   const limited: MobilePersonalCategory[] = [];
   const references = new Set<string>();
+  let tasksTruncated = false;
   let next = 0;
   function transition(at: number) {
     if (at > now && (next === 0 || at < next)) next = at;
   }
 
   function* tasks(): Generator<MobilePersonalItem> {
-    const result = listTasks(db, user.id, {}, new Date(now), TASK_WORK, references, directory.canShowMention);
+    const result = listOrderedTasks(db, user.id, {}, new Date(now), TASK_WORK, references, directory.canShowMention);
+    tasksTruncated = result.truncated;
     const metadata = new Map<string, ReturnType<typeof getPageMeta>>();
-    for (const task of [...result.tasks, ...result.done]) {
+    for (const entry of [...result.tasks, ...result.done]) {
+      // Open tasks carry the browser's order. Checked ones sort by their completion time on every client.
+      const { order, ...task } = entry as typeof entry & { order?: { updatedAt: number; position: number } };
       if (task.checkedAt) transition(Date.parse(task.checkedAt) + TASKS_DONE_DAYS * 86_400_000 + 1);
       const id = taskTargetId(task.pageId, task.key);
       const { pageId, key } = task;
@@ -171,7 +175,7 @@ export function projectPersonal(
       const identity = indexed && canEdit ? indexedTaskIdentity(db, pageId, indexed.position) : undefined;
       const target = page && indexed && identity ? taskState(revisions, id, page.createdAt, indexed, identity, task.text).snapshot() : null;
       const assignees = taskAssignees(indexed?.mentions ?? []);
-      yield { kind: "task", id, pageId, value: { ...task, canEdit: !!target }, assignees, target };
+      yield { kind: "task", id, pageId, value: { ...task, canEdit: !!target }, assignees, target, ...(order && { order }) };
     }
   }
 
@@ -218,11 +222,12 @@ export function projectPersonal(
       if (!(error instanceof PersonalProjectionLimit || error instanceof TaskProjectionLimit || error instanceof ReminderProjectionLimit)) throw error;
       frames.length = start;
       limited.push(category);
+      if (category === "tasks") tasksTruncated = false;
       // The task indexer can finish remaining work without another source write.
       if (category === "tasks") transition(now + 60_000);
     }
   }
   if (timer) frames.push(frame(projectTimer(revisions, timer.handlers, user, timer.prefsRev)).value);
   for (const search of searches ?? []) frames.push(frame({ kind: "savedSearch", id: search.id, pageId: null, value: search }).value);
-  return { frames, limited, next, references };
+  return { frames, limited, next, references, tasksTruncated };
 }

@@ -38,6 +38,11 @@ requires a new version. Versioned mobile service routes use `/api/mobile/v<versi
 path selects the negotiated version. When serving multiple versions, a flag must be truthful for every
 advertised version in which that flag has a defined meaning.
 
+An additive response field has no discovery flag: its presence is the signal, and clients keep working without
+it. For example, the personal stream's task `order` and page-level `tasksTruncated`
+([personal replica](../../apps/server/src/mobile/personal/README.md#snapshot-and-changes)) let the app show the
+browser's task order. Against an older server the app keeps the last order it knew.
+
 ## Registering an area
 
 The server registers `src/mobile/index.ts` at `/api/mobile` once. Each area owns its routes, service and

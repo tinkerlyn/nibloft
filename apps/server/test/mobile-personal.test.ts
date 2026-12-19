@@ -1979,6 +1979,100 @@ it("replicates the browser's newest 2,000 tasks after a content-only save", { ti
   );
 });
 
+function taskDocument(lines: { text: string; checked?: boolean }[]) {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "taskList",
+        content: lines.map(({ text, checked = false }, i) => ({
+          type: "taskItem",
+          attrs: { blockId: `line-${i}`, checked },
+          content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+        })),
+      },
+    ],
+  };
+}
+
+/** The browser's order: page by page, the most recently changed page first, then each page's own order. */
+function deviceTaskOrder(frames: MobilePersonalFrame[]) {
+  return frames
+    .flatMap((item) => (item.kind === "task" && item.order ? [{ id: `${item.pageId}:${item.value.key}`, pageId: item.pageId, ...item.order }] : []))
+    .sort((a, b) => b.updatedAt - a.updatedAt || a.pageId.localeCompare(b.pageId) || a.position - b.position)
+    .map(({ id }) => id);
+}
+
+async function personalPages(device: TokenPair, route: "/snapshot" | "/changes", input: Record<string, unknown>) {
+  const pages: MobilePersonalPage[] = [json(await call(device, route, input))];
+  while (pages.at(-1)!.more) pages.push(json(await call(device, route, { cursor: pages.at(-1)!.cursor, limit: input.limit })));
+  return pages;
+}
+
+it("sends each open task's place in the browser's order, and keeps it current after a content-only save", async () => {
+  const older = await admin.createPage(workspace, "Older page");
+  const newer = await admin.createPage(workspace, "Newer page");
+  await writeContent(app.collab, app.db, older, taskDocument([{ text: "Old first" }, { text: "Old done", checked: true }, { text: "Old second" }]));
+  await writeContent(app.collab, app.db, newer, taskDocument([{ text: "New first" }, { text: "New second" }]));
+  json(await admin.get("/api/tasks"));
+  noteTaskChecked(app.db, older, 1, true);
+  app.db.update(pages).set({ updatedAt: new Date(1_000) }).where(eq(pages.id, older)).run();
+  app.db.update(pages).set({ updatedAt: new Date(2_000) }).where(eq(pages.id, newer)).run();
+
+  const device = await signIn(admin);
+  const [first] = await personalPages(device, "/snapshot", { limit: 100 });
+  expect(first!.tasksTruncated).toBe(false);
+  const initial = await snapshot(device);
+  const web = () => admin.get("/api/tasks").then((res) => (json(res).tasks as { pageId: string; key: string }[]).map(({ pageId, key }) => `${pageId}:${key}`));
+  expect(deviceTaskOrder(initial.frames)).toEqual(await web());
+  expect(deviceTaskOrder(initial.frames)).toEqual([`${newer}:b:line-0`, `${newer}:b:line-1`, `${older}:b:line-0`, `${older}:b:line-2`]);
+  const done = initial.frames.find((item) => item.kind === "task" && item.value.checked);
+  expect(done).toBeDefined();
+  expect(done).not.toHaveProperty("order");
+  expect(frame(initial.frames, "task", initial.frames.find((item) => item.kind === "task" && item.pageId === older && !item.value.checked)!.id)).toMatchObject({
+    order: { updatedAt: 1_000, position: 0 },
+  });
+
+  // Saving text outside any task moves the older page to the top for the browser.
+  json(await admin.post(`/api/pages/${older}/content`, { markdown: "A paragraph outside the tasks." }));
+  const updated = await follow(device, initial);
+  expect(deviceTaskOrder(updated.frames)).toEqual(await web());
+  expect(deviceTaskOrder(updated.frames)).toEqual([`${older}:b:line-0`, `${older}:b:line-2`, `${newer}:b:line-0`, `${newer}:b:line-1`]);
+  await expectWebTasks(updated);
+});
+
+it("says on every page, including an unchanged reply, whether the browser capped the open task list", { timeout: 60_000 }, async () => {
+  const pageId = await admin.createPage(workspace, "Many tasks");
+  app.db.$client
+    .prepare(
+      `
+    WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+    INSERT INTO page_tasks (page_id, position, block_id, text)
+    SELECT ?, i, 'bulk-' || i, 'Task ' || i FROM n
+  `,
+    )
+    .run(pageId);
+  expect(json(await admin.get("/api/tasks")).truncated).toBe(true);
+
+  const device = await signIn(admin);
+  const pages = await personalPages(device, "/snapshot", { limit: 200 });
+  expect(pages.length).toBeGreaterThan(1);
+  expect(pages.map(({ tasksTruncated }) => tasksTruncated)).toEqual(pages.map(() => true));
+  const frames = pages.flatMap(({ changes }) => changes.flatMap((change) => (change.op === "upsert" ? [change.frame] : [])));
+  expect(frames.filter((item) => item.kind === "task")).toHaveLength(2000);
+  const cursor = pages.at(-1)!.cursor;
+
+  const project = vi.spyOn(projection, "projectPersonal");
+  const unchanged = json(await call(device, "/changes", { cursor, baseline: fingerprint(frames), limit: 200 }));
+  expect(project).not.toHaveBeenCalled();
+  expect(unchanged).toMatchObject({ changes: [], more: false, cursor, tasksTruncated: true });
+
+  // Below the cap, the same account hears that the list is complete again.
+  app.db.$client.prepare("DELETE FROM page_tasks WHERE page_id = ? AND position >= 1990").run(pageId);
+  const shorter = await personalPages(device, "/changes", { cursor, baseline: fingerprint(frames), limit: 200 });
+  expect(shorter.map(({ tasksTruncated }) => tasksTruncated)).toEqual(shorter.map(() => false));
+});
+
 it.each(["dismisses", "reschedules"] as const)("replicates a reminder when the browser %s it", async (action) => {
   const pageId = await admin.createPage(workspace, "Browser reminder");
   const document = (date: string) => ({
