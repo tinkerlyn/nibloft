@@ -13,7 +13,8 @@ import { decodeCatalog } from "../../../connection/catalog";
 import { ConnectionClient } from "../../../connection/client";
 import { apiError, ConnectionError } from "../../../connection/errors";
 import { accountKey } from "../../../connection/types";
-import { appendDocumentUpdate, putSearchEntry } from "../../../storage";
+import { appendDocumentUpdate } from "../../../storage";
+import { putSearchPage } from "../../../../test/storage/search-pages";
 import { accountLayout } from "../../../storage/layout";
 import { ReplicaManager } from "../../../storage/manager";
 import { pendingSyncWork } from "../../../sync/outbox";
@@ -128,7 +129,7 @@ async function fixture() {
     const downloaded = join(layout.caches, "sample-download");
     await files.writeText(downloaded, "downloaded bytes");
     await replica.write(function* (tx) {
-      yield* putSearchEntry(tx, "page", "body", "offline searchable words");
+      yield* putSearchPage(tx, "page", "Page", "offline searchable words");
       if (!withUnsent) return;
       yield* tx.run(
         { table: "sync_outbox" },

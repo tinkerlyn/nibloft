@@ -5,7 +5,7 @@ import { coverDraftMigration, preloadBudgetMigration } from "../page-actions/mig
 import { discoveryMigration, libraryDeviceMigration } from "../library/migration";
 import { captureMigration } from "../capture/migration";
 import { databaseMigration, databaseViewingMigration, rowPropertiesMigration } from "../database/model/migration";
-import { searchMigration } from "../search/migration";
+import { searchMigration, searchPagesMigration } from "../search/migration";
 import { personalMigration } from "../sync/personal/migration";
 import { downloadCompletionMigration } from "../downloads/completion-migration";
 import { surfaceDownloadMigration } from "../downloads/surface-migration";
@@ -97,6 +97,7 @@ export const replicaMigrations: readonly Migration[] = [
   documentDraftMigration,
   documentDraftLifecycleMigration,
   documentEditMigration,
+  searchPagesMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

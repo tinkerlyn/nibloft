@@ -17,6 +17,7 @@ import { accountLayout, child } from "../../src/storage/layout";
 import { ReplicaManager } from "../../src/storage/manager";
 import { migrationRanges, replicaMigrations, validateMigrations, type AccountIdentity } from "../../src/storage/migrations";
 import { nodeFiles, nodeSql } from "./node-driver";
+import { putSearchPage } from "./search-pages";
 import { documentEdit, documentKeys } from "./yjs-fixture";
 import { walHardLimitBytes, walLimitBytes } from "../../src/storage/replica";
 
@@ -443,6 +444,7 @@ describe("migrations", () => {
       { id: 600, owner: "Document", checksum: "ab19d6756d6f6c0b8d51d9522ef56dca422f57bbb4519297347910b307cb5f3f" },
       { id: 601, owner: "Document", checksum: "5b1b376483e63823bef7c1547baf4dfbddafd21b2050005c82c6d87a2b374147" },
       { id: 602, owner: "Document", checksum: "25048b779c0e70cda076b44873090a944392eeeac6247a51c3a951c192cfca80" },
+      { id: 402, owner: "R05", checksum: "84c9dbe2142f7ddbe19cbd3bf0abb4b336391b0f7af0fb542a010f5816642079" },
     ]);
   });
 
@@ -481,7 +483,7 @@ describe("migrations", () => {
     const { files } = await fixture();
     const broken = [
       ...replicaMigrations,
-      { owner: "R05" as const, id: 402, statements: ["CREATE VIRTUAL TABLE x USING fts5(t)", "INSERT INTO missing VALUES (1)"] },
+      { owner: "R05" as const, id: 403, statements: ["CREATE VIRTUAL TABLE x USING fts5(t)", "INSERT INTO missing VALUES (1)"] },
     ];
     expect(await code(new ReplicaManager(nodeSql, files, broken).open(identity))).toBe("migration");
     const store = await new ReplicaManager(nodeSql, files).open(identity);
@@ -677,13 +679,13 @@ describe("FTS", () => {
         for (let i = 0; i < 100; i++) {
           const body = Array.from({ length: 300 }, (_, j) => words[(batch * 7 + i * 13 + j) % words.length]).join(" ");
           text += body.length;
-          yield* putSearchEntry(tx, `page-${batch}-${i}`, "body", body);
+          yield* putSearchPage(tx, `page-${batch}-${i}`, "Page", body);
         }
       });
     }
     await expect(
       store.write(function* (tx) {
-        yield* putSearchEntry(tx, "page-0-0", "body", "rolled back replacement");
+        yield* putSearchPage(tx, "page-0-0", "Page", "rolled back replacement");
         throw new Error("abort");
       }),
     ).rejects.toThrow();
@@ -699,7 +701,7 @@ describe("FTS", () => {
     expect(text).toBeGreaterThan(10_000_000);
     expect(size === -1 || size > 1_000_000).toBe(true);
     expect(dbBytes).toBeGreaterThan(size);
-    // German ß is not folded to ss by the trigram tokenizer.
+    // German ß is not folded to ss by the unicode61 tokenizer, as on the server.
     const again = await new ReplicaManager(nodeSql, files).open(identity);
     const [strasse] = await again.read<{ n: number }>("SELECT count(*) AS n FROM replica_search WHERE replica_search MATCH 'strasse'");
     expect(strasse!.n).toBe(0);
