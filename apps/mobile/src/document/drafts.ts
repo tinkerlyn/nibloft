@@ -9,7 +9,7 @@ import { recoveryLocked } from "../sync/outbox";
 import type { CommandContext } from "../sync/types";
 import { draftParagraphs, draftText, editDraft } from "./draftText";
 import { DocumentJournal, type Block } from "./edit/journal";
-import { DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
+import { DocumentRequestBudget, DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
 export function* seedDocument(tx: WriteTransaction, pageId: string, command: string, databaseId?: string): Task<void> {
   const catalog = yield* readCatalogState(tx);
@@ -18,10 +18,11 @@ export function* seedDocument(tx: WriteTransaction, pageId: string, command: str
     [pageId, command, catalog.session, catalog.watermark.incarnation, databaseId ?? null]);
 }
 
-type Refusal = "locked" | "forbidden" | "gone" | "generation" | "dependencies" | "rejected";
+type Refusal = "locked" | "forbidden" | "gone" | "generation" | "dependencies" | "rejected" | "clock";
 type Draft = CommandContext & {
   create_id: string; database_id: string | null; blocked: number; retired: number;
-  // The shared sender also stores "too-large" and "clock", which the draft reader shows as "rejected".
+  // The shared sender also stores "too-large", which the draft reader shows as "rejected". "clock" is a wait: the
+  // sender keeps sending, and the reader shows it without offering Discard.
   refusal: Refusal | Block | null; refused_catalog: string | null; recovery_text: string | null;
 };
 type DraftRead = {
@@ -30,7 +31,7 @@ type DraftRead = {
 };
 const authority = new Set(["document_drafts", "sync_catalog", "sync_outbox", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const watched = new Set([...authority, "document_updates", "sync_detached_updates", "download_pages"]);
-const shown = (refusal: Refusal | Block): Refusal => (refusal === "too-large" || refusal === "clock" ? "rejected" : refusal);
+const shown = (refusal: Refusal | Block): Refusal => (refusal === "too-large" ? "rejected" : refusal);
 
 function* context(tx: ReadTransaction, id: string) {
   const catalog = yield* readCatalogState(tx);
@@ -171,11 +172,14 @@ export class DocumentDrafts {
   readonly sender: DocumentSender;
   /** Where the editing session queues its local updates. */
   readonly journal: DocumentJournal;
+  /** The account's requests to the Document routes, which the sender and the editing session share. */
+  readonly requests: DocumentRequestBudget;
   constructor(
     private replica: Replica, private available: () => boolean, private newId: () => string,
-    private supported = () => true, now?: () => number,
+    private supported = () => true, now?: () => number, monotonic?: () => number,
   ) {
-    this.sender = new DocumentSender(replica, { available, supported, newId, now, policy: draftPolicy });
+    this.requests = new DocumentRequestBudget(monotonic);
+    this.sender = new DocumentSender(replica, { available, supported, newId, now, monotonic, policy: draftPolicy, requests: this.requests });
     this.journal = new DocumentJournal(replica, { newId, available, written: (pages) => this.sender.edited(pages) });
   }
 
@@ -225,7 +229,7 @@ export class DocumentDrafts {
 
   async save(id: string, value: string, base?: Uint8Array) {
     const { available, newId } = this;
-    return this.replica.write(function* (tx) {
+    const saved = await this.replica.write(function* (tx) {
       const allowed = (): undefined => {
         if (!available()) throw new ConnectionError("cancelled");
       };
@@ -271,6 +275,9 @@ export class DocumentDrafts {
         doc.destroy();
       }
     });
+    // Drafts are scheduled like editor rows: 2 seconds after the last save.
+    this.sender.edited([id]);
+    return saved;
   }
 
   async retry(id: string) {

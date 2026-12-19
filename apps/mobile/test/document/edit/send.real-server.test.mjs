@@ -119,8 +119,8 @@ async function fixture() {
       digest: async (value) => createHash("sha256").update(value).digest(),
       jitter: () => 0.5,
     });
-    // The iPad's clock makes its IDs and paces its sender.
-    const drafts = new DocumentDrafts(replica, () => alive, newId, () => true, () => Date.now() + idSkew);
+    // The iPad's wall clock makes its IDs; its monotonic clock, which `advance` moves too, paces its sender.
+    const drafts = new DocumentDrafts(replica, () => alive, newId, () => true, () => Date.now() + idSkew, () => performance.now() + offset);
     const context = {
       wire: {
         send: (...args) => {
@@ -616,15 +616,44 @@ it("on 409 document_clock_skew keeps the row and sends it under a new ID once th
   expect(f.sent.map(({ code }) => code)).toEqual(["document_clock_skew"]);
   expect(await ipad.head(id)).toBe("clock");
   expect(await ipad.rows(id)).toEqual([expect.objectContaining({ id: ahead, dispatched: 1, acknowledged: 0 })]);
-  f.advance(60_000);
+  // A wait, not a block: explicit sends leave the row for 30 seconds, then send it again under its ID.
+  f.advance(29_000);
   await ipad.flush();
   expect(f.sent).toHaveLength(1);
+  f.advance(1_000);
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code)).toEqual(["document_clock_skew", "document_clock_skew"]);
+  expect(ids(f.sent[1])).toEqual([ahead]);
+  // The clock is corrected, which ends the wait. Refused once more, now with an ID ahead of the iPad's clock, the row
+  // gets a new ID: the server checks receipts before the clock, so it holds none under the old one.
+  f.skewIds(0);
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code)).toEqual(["document_clock_skew", "document_clock_skew", "document_clock_skew", undefined]);
+  expect(ids(f.sent[2])).toEqual([ahead]);
+  const fresh = f.sent[3].updates[0];
+  expect(fresh.id).not.toBe(ahead);
+  expect(fresh.update).toBe(f.sent[0].updates[0].update);
+  expect(await ipad.head(id)).toBeNull();
+  expect(f.serverText(id)).toBe(editor.text());
+  expect(f.receipts().map(({ id }) => id)).toEqual([fresh.id]);
+}, 60_000);
+
+it("on 409 document_clock_skew accepts the row under its first ID when the clock is corrected after longer than it was ahead", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  f.skewIds(10 * 60_000);
+  const ahead = await editor.type("Typed with a fast clock");
+  await ipad.flush();
+  expect(await ipad.head(id)).toBe("clock");
+  // Fifteen minutes later the clock is corrected: the server's clock has passed the row's ID time.
+  f.advance(15 * 60_000);
   f.skewIds(0);
   await ipad.flush();
   expect(f.sent.map(({ code }) => code)).toEqual(["document_clock_skew", undefined]);
-  const fresh = f.sent[1].updates[0];
-  expect(fresh.id).not.toBe(ahead);
-  expect(fresh.update).toBe(f.sent[0].updates[0].update);
+  expect(ids(f.sent[1])).toEqual([ahead]);
+  expect(f.receipts().map(({ id }) => id)).toEqual([ahead]);
   expect(await ipad.head(id)).toBeNull();
   expect(f.serverText(id)).toBe(editor.text());
 }, 60_000);
@@ -748,27 +777,84 @@ it("sends a draft's rows before later editor rows, in sequence order", async () 
   expect(f.serverText(id).indexOf("Draft line two")).toBeLessThan(f.serverText(id).indexOf("Editor line one"));
 }, 60_000);
 
-it("opens a replica written at the previous schema and sends its unsent draft rows", async () => {
+it("opens a replica the previous schema and the old sender wrote, and sends only what the old sender would have sent", async () => {
   const f = await fixture();
   const position = replicaMigrations.findIndex(({ id }) => id === 602);
   expect(position).toBe(replicaMigrations.length - 1);
   const directory = join(f.root, "upgraded");
   const old = await f.device(directory, replicaMigrations.slice(0, position));
   expect(await old.engine.sync()).toEqual({ phase: "idle" });
-  const id = randomUUID();
-  await new SidebarEdits(old.engine).create({ id, workspaceId: f.workspaceId, parentId: null, title: "Written before the update", linkInParent: false });
-  await old.drafts.save(id, "Unsent line one\nUnsent line two");
+  const titles = ["Unsent", "Lost reply", "Rejected", "Gone", "Dependencies", "Refused without a reason"];
+  const pages = {};
+  const edits = new SidebarEdits(old.engine);
+  for (const title of titles) {
+    pages[title] = randomUUID();
+    await edits.create({ id: pages[title], workspaceId: f.workspaceId, parentId: null, title, linkInParent: false });
+    await old.drafts.save(pages[title], `${title} line one\n${title} line two`);
+  }
   expect(await old.engine.sync()).toEqual({ phase: "idle" });
-  const unsent = await old.replica.read("SELECT operation_id AS id, acknowledged FROM document_updates WHERE page_id = ? AND origin = 'local'", [id]);
-  expect(unsent).toEqual([expect.objectContaining({ acknowledged: 0 })]);
+  const { watermark } = await old.catalogState();
+  // The old sender sent this row and the server applied it, but the reply was lost.
+  const [lostRow] = await old.replica.read("SELECT operation_id AS id, bytes FROM document_updates WHERE page_id = ? AND origin = 'local'", [pages["Lost reply"]]);
+  await f.wire.send(pages["Lost reply"], watermark.incarnation, [{ id: lostRow.id, update: base64url(lostRow.bytes) }], () => undefined);
+  const receipt = f.receipts().filter(({ id }) => id === lostRow.id);
+  expect(receipt).toHaveLength(1);
+  // Requests of the upgraded app.
+  const before = f.sent.length;
+  const sent = () => f.sent.slice(before);
+  // The old sender's refusals, as it stored them: with the catalog at the refusal, and without one for dependencies.
+  const refuse = (title, refusal, stamp) =>
+    old.replica.write((tx) =>
+      tx.run({ table: "document_drafts", key: pages[title] }, "UPDATE document_drafts SET blocked = 1, refusal = ?, refused_catalog = ? WHERE page_id = ?", [refusal, stamp, pages[title]]),
+    );
+  await refuse("Rejected", "rejected", JSON.stringify(watermark));
+  await refuse("Gone", "gone", JSON.stringify(watermark));
+  await refuse("Dependencies", "dependencies", null);
+  await refuse("Refused without a reason", null, JSON.stringify(watermark));
+  expect(await old.replica.read("SELECT count(*) AS n FROM document_updates WHERE origin = 'local' AND acknowledged = 0")).toEqual([{ n: 6 }]);
   await old.close();
 
   const ipad = await f.device(directory);
   expect(await ipad.replica.read("SELECT * FROM document_edits")).toEqual([]);
   expect(await ipad.replica.read("SELECT * FROM document_heads")).toEqual([]);
-  expect(await ipad.drafts.read(id)).toMatchObject({ text: "Unsent line one\nUnsent line two", issue: undefined });
+  const issues = async () => Object.fromEntries(await Promise.all(titles.map(async (title) => [title, (await ipad.drafts.read(pages[title]))?.issue ?? null])));
+  expect(await issues()).toEqual({
+    Unsent: null,
+    "Lost reply": null,
+    Rejected: "rejected",
+    Gone: "gone",
+    Dependencies: "dependencies",
+    "Refused without a reason": "forbidden",
+  });
   await ipad.flush();
-  expect(f.sent.map((entry) => [ids(entry), entry.status])).toEqual([[unsent.map(({ id }) => id), 200]]);
-  expect(f.serverText(id)).toContain("Unsent line two");
-  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ acknowledged: 1 })]);
+  expect(sent().map((entry) => [entry.pageId, entry.status])).toEqual([
+    [pages.Unsent, 200],
+    [pages["Lost reply"], 200],
+  ]);
+  // The row whose reply was lost went again under its ID, as a replay: the server kept its one receipt.
+  expect(ids(sent()[1])).toEqual([lostRow.id]);
+  expect(f.receipts().filter(({ id }) => id === lostRow.id)).toEqual(receipt);
+  // A newer catalog that keeps the pages writable clears only what the old sender cleared with it: a refusal stored
+  // without a reason, which both read as forbidden.
+  ok(await f.browser.patch(`/api/pages/${pages.Unsent}`, { title: "Renamed on the web" }));
+  f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  await ipad.flush();
+  expect(sent().map((entry) => [entry.pageId, entry.status]).slice(2)).toEqual([[pages["Refused without a reason"], 200]]);
+  expect(await issues()).toEqual({
+    Unsent: null,
+    "Lost reply": null,
+    Rejected: "rejected",
+    Gone: "gone",
+    Dependencies: "dependencies",
+    "Refused without a reason": null,
+  });
+  for (const title of ["Unsent", "Lost reply", "Refused without a reason"]) expect(f.serverText(pages[title])).toContain(`${title} line two`);
+  // Retry sends a refused draft again, under the ID the old sender used.
+  const [rejected] = await ipad.rows(pages.Rejected);
+  await ipad.drafts.retry(pages.Rejected);
+  await ipad.flush();
+  expect(f.sent.at(-1).pageId).toBe(pages.Rejected);
+  expect(ids(f.sent.at(-1))).toEqual([rejected.id]);
+  expect(await issues()).toMatchObject({ Rejected: null });
 }, 60_000);

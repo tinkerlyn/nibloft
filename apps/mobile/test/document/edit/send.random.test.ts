@@ -1,15 +1,20 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement, XmlText } from "yjs";
+import { applyUpdate, Doc, encodeStateAsUpdate, mergeUpdates, XmlElement, XmlText } from "yjs";
 import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
 import { apiError, ConnectionError } from "../../../src/connection/errors";
 import { DocumentDrafts } from "../../../src/document/drafts";
-import { uuidTime, type SendContext } from "../../../src/document/edit/send";
-import type { Replica } from "../../../src/storage";
+import { discardDocumentEdits, setHeadBlock } from "../../../src/document/edit/journal";
+import type { DocumentSnapshot, SendContext } from "../../../src/document/edit/send";
+import { SidebarEdits } from "../../../src/sidebar/edits";
+import { renumberLocalDocumentUpdate, type Replica } from "../../../src/storage";
 import { ReplicaManager } from "../../../src/storage/manager";
+import { SyncEngine, type SyncTransport } from "../../../src/sync";
+import { replaceCatalog } from "../../../src/sync/catalog";
 import { uuid7 } from "../../../src/sync/outbox";
-import { catalog, generation, identity, page, space } from "../../downloads/fixtures";
+import { generation as firstGeneration, identity, page, space } from "../../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
+import { FakeServer, refuse, type Access } from "./fake-server";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -19,11 +24,20 @@ vi.mock("expo-crypto", () => ({
 }));
 
 const DAY = 86_400_000;
-const PAGES = ["alpha", "beta"];
+const MINUTE = 60_000;
+const EDITORS = ["alpha", "beta"];
+const RESTORED = "c".repeat(32);
+const TOKEN = /[tx]\d+-\d+/g;
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
 });
+
+/** What the runs generated, over every seed, so the last test can show that each case occurred. */
+const events: Record<string, number> = {};
+const count = (event: string) => {
+  events[event] = (events[event] ?? 0) + 1;
+};
 
 function random(seed: number) {
   let state = seed >>> 0;
@@ -34,85 +48,65 @@ function random(seed: number) {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-  return { next, below: (n: number) => Math.floor(next() * n), chance: (p: number) => next() < p };
+  const below = (n: number) => Math.floor(next() * n);
+  return { next, below, chance: (p: number) => next() < p, pick: <T>(items: readonly T[]) => items[below(items.length)]! };
 }
 
-const refuse = (status: number, error: string, retryAfterMs?: number) => apiError(status, { error }, retryAfterMs);
-
-/** The Document update route's rules: receipts, expiry, reuse, clock skew, atomic batches, missing dependencies. */
-class FakeServer {
-  docs = new Map(PAGES.map((id) => [id, new Doc()]));
-  receipts = new Map<string, string>();
-  applied: { pageId: string; id: string; update: string }[] = [];
-  constructor(private clock: () => number) {}
-
-  handle(pageId: string, incarnation: string, updates: readonly { id: string; update: string }[]) {
-    if (incarnation !== generation) throw refuse(409, "mobile_generation_changed");
-    let total = 0;
-    for (const { update } of updates) {
-      if (update.length > Math.ceil((128 * 1024 * 4) / 3)) throw refuse(413, "payload_too_large");
-      total += Buffer.from(update, "base64url").length;
-      if (total > 256 * 1024) throw refuse(413, "payload_too_large");
-    }
-    const now = this.clock();
-    const fresh: { id: string; update: string }[] = [];
-    for (const row of updates) {
-      const issued = uuidTime(row.id);
-      if (issued <= now - 30 * DAY) throw refuse(409, "document_update_expired");
-      const seen = this.receipts.get(pageId + ":" + row.id) ?? fresh.find(({ id }) => id === row.id)?.update;
-      if (seen !== undefined && seen !== row.update) throw refuse(409, "document_update_id_reused");
-      if (seen !== undefined) continue;
-      if (issued > now + 5 * 60_000) throw refuse(409, "document_clock_skew");
-      fresh.push(row);
-    }
-    if (!fresh.length) return;
-    const doc = new Doc();
-    try {
-      applyUpdate(doc, encodeStateAsUpdate(this.docs.get(pageId)!));
-      for (const { update } of fresh) applyUpdate(doc, Buffer.from(update, "base64url"));
-      if (doc.store.pendingStructs || doc.store.pendingDs) throw refuse(409, "document_dependencies_missing");
-      for (const row of fresh) {
-        this.receipts.set(pageId + ":" + row.id, row.update);
-        this.applied.push({ pageId, ...row });
-      }
-      this.docs.get(pageId)!.destroy();
-      this.docs.set(pageId, doc);
-    } catch (error) {
-      doc.destroy();
-      throw error;
-    }
-  }
-
-  snapshot(pageId: string) {
-    const doc = this.docs.get(pageId)!;
-    return { update: encodeStateAsUpdate(doc), stateVector: encodeStateVector(doc) };
-  }
-
-  text(pageId: string) {
-    return this.docs.get(pageId)!.getXmlFragment("default").toString();
-  }
-}
+const occurrences = (text: string, name: string) => text.match(new RegExp(`(?<![\\w-])${name}(?![\\w-])`, "g"))?.length ?? 0;
+const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
+const engineFor = (replica: Replica) =>
+  SyncEngine.open(replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes });
 
 type Device = { replica: Replica; drafts: DocumentDrafts; alive: () => boolean; kill: () => void };
+type Draft = { id: string; text: string; generation: string; open: boolean };
+type Catalog = Parameters<typeof replaceCatalog>[3];
 
+/**
+ * Two pages edited in the editor and one page created on this iPad, sent by one sender through a server that applies
+ * the route's rules, with faults on the way: lost replies, kills, timeouts, 5xx before and after the server applied,
+ * 408, 413 from a proxy, 429, the checkpoint 503, receipts that bind an ID to other bytes, clocks ahead and behind,
+ * edits a month old, web edits the server loses and the session repairs, content the server refuses, pages that
+ * become missing, locked or read-only, a restore to a new generation, Retry and Discard.
+ */
 async function run(seed: number, steps: number) {
   const rng = random(seed);
   const root = makeTestTempDir("nibloft-journal-random-");
   cleanup.push(() => removeTestTempDir(root));
-  let clock = 1_800_000_000_000;
-  const newId = () => uuid7(randomBytes(16), clock);
-  const server = new FakeServer(() => clock);
+  // Real time, the iPad's and the server's error against it, and the iPad's monotonic clock.
+  let real = 1_800_000_000_000;
+  let mono = 1_000;
+  let deviceSkew = 0;
+  let serverSkew = 0;
+  const wall = () => real + deviceSkew;
+  const advance = (ms: number) => {
+    real += ms;
+    mono += ms;
+  };
+  const newId = () => uuid7(randomBytes(16), wall());
+  const server = new FakeServer(() => real + serverSkew);
+  cleanup.push(async () => server.destroy());
   const log: string[] = [];
+  const violations: string[] = [];
+  const violate = (message: string) => violations.push(message);
   let faults = true;
+  let sick: string | undefined;
+  let sickRequests = 0;
+  let token = 0;
+
+  // Content the server refuses for a lasting reason.
+  const poison = new Set<string>();
+  server.invalid = (bytes) => [...poison].some((marker) => bytes.includes(marker));
 
   async function open(): Promise<Device> {
     const files = nodeFiles(root);
     const replica = await new ReplicaManager(nodeSql, files).open(identity);
     cleanup.push(() => replica.close().catch(() => undefined));
     let alive = true;
+    const drafts = new DocumentDrafts(replica, () => alive, newId, () => true, wall, () => mono);
+    for (const pageId of EDITORS) drafts.sender.setRepair(pageId, repair(pageId));
     return {
       replica,
-      drafts: new DocumentDrafts(replica, () => alive, newId, () => true, () => clock),
+      drafts,
       alive: () => alive,
       kill() {
         alive = false;
@@ -121,18 +115,48 @@ async function run(seed: number, steps: number) {
     };
   }
 
-  // What every request carried under each ID, and the IDs refused in a way that allows a new ID.
+  // The catalog the iPad holds. It follows the server's generation and access only when published.
+  let seq = 1;
+  let deviceGeneration = firstGeneration;
+  const draftPages: string[] = [];
+  function frame(id: string) {
+    const access = server.access.get(id);
+    const frame = page(id);
+    if (access === "locked") return { ...frame, locked: true } as typeof frame;
+    if (access === "forbidden") return { ...frame, role: "viewer" } as typeof frame;
+    // A page the server reports missing stays listed: the catalog lags, or the route and the catalog disagree.
+    return frame;
+  }
+  async function publish(replica: Replica) {
+    // A new generation purges acknowledged rows; note them first.
+    await record(replica);
+    const frames = [
+      { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null },
+      space(),
+      ...[...EDITORS, ...draftPages].map(frame),
+    ] as Catalog;
+    seq++;
+    await replaceCatalog(replica, "session", { incarnation: server.generation, seq: String(seq), frameCount: frames.length, proof: "x".repeat(43) }, frames, real);
+    deviceGeneration = server.generation;
+  }
+
+  // What every request carried under each ID; IDs a refusal proved the server holds no receipt for; acknowledged IDs.
   const carried = new Map<string, string>();
-  const renumberable = new Set<string>();
+  const proof = new Set<string>();
+  const acked = new Set<string>();
+  const discardedIds = new Set<string>();
+  const reconciled = new Set<string>();
   const inFlight = new Set<string>();
+
   function transport(device: Device, pageId: string, incarnation: string, updates: readonly { id: string; update: string }[]) {
-    expect(inFlight.has(pageId), `two requests in flight for ${pageId}`).toBe(false);
+    if (inFlight.has(pageId)) violate(`two requests in flight for ${pageId}`);
     for (const { id, update } of updates) {
-      expect(carried.get(id) ?? update, `ID ${id} was sent with other bytes`).toBe(update);
+      if ((carried.get(id) ?? update) !== update) violate(`ID ${id} was sent with other bytes`);
       carried.set(id, update);
     }
-    const fault = faults ? rng.below(20) : -1;
-    log.push(`send ${pageId} ${updates.length} fault ${fault}`);
+    let fault = faults ? rng.below(26) : -1;
+    if (sick === pageId) fault = [11, 10, 5, 13][sickRequests++ % 4]!;
+    log.push(`send ${pageId} ${updates.map(({ id }) => id.slice(-6)).join(",")} fault ${fault}`);
     if (fault === 0) throw new ConnectionError("timeout", { delivery: "unknown" });
     if (fault === 1) {
       device.kill();
@@ -140,18 +164,31 @@ async function run(seed: number, steps: number) {
     }
     if (fault === 2) throw refuse(502, "bad_gateway");
     if (fault === 3) throw refuse(429, "too_many_requests", 1_000 + rng.below(5_000));
-    if (fault === 4 && updates.length > 1) throw refuse(413, "payload_too_large");
+    if (fault === 4 && updates.length > 1) throw apiError(413, "<html>Request Entity Too Large</html>");
+    if (fault === 11) throw refuse(500, "internal");
+    if (fault === 13) throw apiError(408, "<html>Request Timeout</html>");
+    if (fault === 12) {
+      // A receipt that binds a row's ID to other bytes, as a UUID collision would.
+      const row = updates.find(({ id }) => server.receipt(pageId, id) === undefined);
+      if (row) server.plant(pageId, row.id, "other");
+    }
     inFlight.add(pageId);
     try {
       server.handle(pageId, incarnation, updates);
     } catch (error) {
-      if (error instanceof ConnectionError && error.details.serverCode === "document_update_expired") {
-        for (const { id } of updates) renumberable.add(id);
-      }
+      const code = error instanceof ConnectionError ? (error.details.serverCode ?? error.code) : "unknown";
+      count(code);
+      log.push(`refused ${code}`);
+      if (updates.length === 1 && (code === "document_update_id_reused" || code === "document_clock_skew")) proof.add(updates[0]!.id);
+      // No receipt binds the row's bytes to its ID: a receipt for other bytes proves it as well.
+      if (code === "document_update_expired") for (const { id, update } of updates) if (server.receipt(pageId, id) !== update) proof.add(id);
       throw error;
     } finally {
       inFlight.delete(pageId);
     }
+    // A receipt now exists: no later refusal can prove otherwise.
+    for (const { id } of updates) proof.delete(id);
+    if (draftPages.includes(pageId)) count("draft rows sent");
     if (fault === 5 || fault === 6) throw new ConnectionError("timeout", { delivery: "unknown" });
     if (fault === 7) {
       device.kill();
@@ -163,52 +200,84 @@ async function run(seed: number, steps: number) {
       return;
     }
     if (fault === 9) throw refuse(503, "catalog_checkpoint_unavailable");
+    if (fault === 10) {
+      count("502 after apply");
+      throw refuse(502, "bad_gateway");
+    }
   }
 
   const context = (device: Device): SendContext => ({
     wire: {
       async send(pageId, incarnation, updates, beforeSend) {
         if (!device.alive()) throw new ConnectionError("cancelled");
+        // Every request carries the head of the page's rows, in order, all of the generation it names.
+        const pending = await device.replica.read<{ id: string; generation: string | null }>(
+          `SELECT u.operation_id AS id, coalesce(e.generation, d.generation) AS generation FROM document_updates u
+           LEFT JOIN document_edits e ON e.page_id = u.page_id AND e.operation_id = u.operation_id
+           LEFT JOIN document_drafts d ON d.page_id = u.page_id
+           WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`,
+          [pageId],
+        );
+        const head = pending.slice(0, updates.length);
+        if (updates.some(({ id }, i) => head[i]?.id !== id)) violate(`${pageId} sent rows that are not its head`);
+        if (head.some((row) => row.generation !== incarnation)) violate(`${pageId} sent a row of another generation`);
         const guard = await beforeSend();
         const start = async () => transport(device, pageId, incarnation, updates);
         return guard ? guard(start) : start();
       },
-      snapshot: async (pageId) => server.snapshot(pageId),
+      snapshot: async (pageId, incarnation) => {
+        if (incarnation !== server.generation) throw refuse(409, "mobile_generation_changed");
+        return server.snapshot(pageId);
+      },
     },
     online: () => device.alive(),
+    refresh: async () => {
+      if (device.alive() && rng.chance(0.6)) await publish(device.replica);
+    },
   });
 
-  // The editing documents. After a relaunch they are rebuilt from the server body and the journal, as the session does.
+  // The editing documents, and the server state the iPad received for each page. After a relaunch a document is
+  // rebuilt from that state, the server body and the journal, as the session does.
   const docs = new Map<string, Doc>();
-  const updates = new Map<string, Uint8Array[]>();
-  function track(pageId: string, doc: Doc) {
+  const pulled = new Map<string, Uint8Array>();
+  const fresh = new Map<string, Uint8Array[]>();
+  cleanup.push(async () => docs.forEach((doc) => doc.destroy()));
+  const remember = (pageId: string, update: Uint8Array) => {
+    const known = pulled.get(pageId);
+    pulled.set(pageId, known ? mergeUpdates([known, update]) : update);
+  };
+  function pull(pageId: string) {
+    const { update } = server.snapshot(pageId);
+    applyUpdate(docs.get(pageId)!, update, "remote");
+    remember(pageId, update);
+  }
+  async function rebuild(device: Device, pageId: string) {
+    const doc = new Doc();
+    const known = pulled.get(pageId);
+    if (known) applyUpdate(doc, known, "remote");
+    const { update } = server.snapshot(pageId);
+    applyUpdate(doc, update, "remote");
+    remember(pageId, update);
+    const rows = await device.replica.read<{ bytes: Uint8Array }>(
+      "SELECT bytes FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0 ORDER BY sequence",
+      [pageId],
+    );
+    for (const { bytes } of rows) applyUpdate(doc, bytes, "remote");
     docs.get(pageId)?.destroy();
     docs.set(pageId, doc);
-    updates.set(pageId, []);
+    fresh.set(pageId, []);
     doc.on("update", (update: Uint8Array, origin: unknown) => {
-      if (origin !== "rebuild") updates.get(pageId)!.push(update);
+      if (origin !== "remote") fresh.get(pageId)!.push(update);
     });
   }
-  async function rebuild(device: Device) {
-    for (const pageId of PAGES) {
-      const doc = new Doc();
-      applyUpdate(doc, server.snapshot(pageId).update, "rebuild");
-      const rows = await device.replica.read<{ bytes: Uint8Array }>(
-        "SELECT bytes FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0 ORDER BY sequence",
-        [pageId],
-      );
-      for (const { bytes } of rows) applyUpdate(doc, bytes, "rebuild");
-      track(pageId, doc);
-    }
-  }
-
-  const committed = new Set<string>();
-  const lost = new Set<string>();
-  let token = 0;
-  function edit(pageId: string) {
-    const blocks = docs.get(pageId)!.getXmlFragment("default");
-    const name = `t${seed}-${token++}`;
-    if (blocks.length && rng.chance(0.4)) {
+  function insert(doc: Doc, name: string, near?: string) {
+    const blocks = doc.getXmlFragment("default");
+    const target = near ? blocks.toArray().findIndex((block) => block.toString().includes(` ${near} `)) : -1;
+    if (target >= 0) {
+      // Into the paragraph a web edit the server lost added.
+      const text = (blocks.get(target) as XmlElement).get(0) as XmlText;
+      text.insert(text.length, ` ${name} `);
+    } else if (blocks.length && rng.chance(0.4)) {
       const paragraph = blocks.get(rng.below(blocks.length)) as XmlElement;
       const text = paragraph.get(0) as XmlText;
       // At either end, so that no token is split.
@@ -218,112 +287,448 @@ async function run(seed: number, steps: number) {
       paragraph.insert(0, [new XmlText(` ${name} `)]);
       blocks.insert(rng.below(blocks.length + 1), [paragraph]);
     }
-    const pending = updates.get(pageId)!;
-    expect(pending).toHaveLength(1);
-    return { name, update: pending.pop()! };
   }
 
-  // Every row seen dispatched keeps its ID and bytes until acknowledged, unless a refusal allowed a new ID.
-  const dispatched = new Map<string, string>();
+  /** The session's repair: the server state it received that the server lacks, or nothing when it holds none. */
+  function repair(pageId: string) {
+    return (_id: string, snapshot: DocumentSnapshot) => {
+      const known = pulled.get(pageId);
+      if (!known || !rng.chance(0.7)) return undefined;
+      const doc = new Doc();
+      const probe = new Doc();
+      try {
+        applyUpdate(doc, known);
+        const missing = encodeStateAsUpdate(doc, snapshot.stateVector);
+        applyUpdate(probe, snapshot.update);
+        let changed = false;
+        probe.on("update", () => {
+          changed = true;
+        });
+        applyUpdate(probe, missing);
+        if (!changed) return undefined;
+        count("repair");
+        return missing;
+      } finally {
+        doc.destroy();
+        probe.destroy();
+      }
+    };
+  }
+
+  // A browser editing the same pages. Its unsaved state survives a server that loses its last save.
+  const browsers = new Map(EDITORS.map((id) => [id, new Doc()]));
+  cleanup.push(async () => browsers.forEach((doc) => doc.destroy()));
+  const webTokens = new Set<string>();
+  let lastWeb: { pageId: string; before: Uint8Array; after: Uint8Array; name: string } | undefined;
+  function webEdit(pageId: string) {
+    const before = server.snapshot(pageId);
+    const doc = new Doc();
+    try {
+      applyUpdate(doc, before.update);
+      const name = `w${seed}-${token++}`;
+      insert(doc, name);
+      const update = encodeStateAsUpdate(doc, before.stateVector);
+      server.web(pageId, update);
+      applyUpdate(browsers.get(pageId)!, before.update);
+      applyUpdate(browsers.get(pageId)!, update);
+      lastWeb = { pageId, before: before.update, after: server.snapshot(pageId).stateVector, name };
+      webTokens.add(name);
+    } finally {
+      doc.destroy();
+    }
+  }
+  function reconnectBrowsers() {
+    for (const [pageId, doc] of browsers) server.web(pageId, encodeStateAsUpdate(doc, server.snapshot(pageId).stateVector));
+  }
+
+  const committed = new Map<string, string>();
+  const lost = new Set<string>();
+  const discarded = new Set<string>();
+  const poisoned = new Set<string>();
+
+  async function editorEdit(device: Device, pageId: string, step: number, mayKill: boolean, near?: string) {
+    // Content the server refuses is a fault too: once faults stop, edits are sound.
+    const bad = faults && rng.chance(0.02);
+    const name = `${bad ? "x" : "t"}${seed}-${token++}`;
+    if (bad) {
+      poison.add(` ${name} `);
+      poisoned.add(name);
+    }
+    insert(docs.get(pageId)!, name, near);
+    const pending = fresh.get(pageId)!;
+    expect(pending).toHaveLength(1);
+    const update = pending.pop()!;
+    const queued = device.drafts.journal.queue({ pageId, session: "session", generation: deviceGeneration, update, typed: name });
+    if (mayKill && rng.chance(0.05)) {
+      // A kill while the row commits: either the row committed or the edit is lost.
+      for (let tick = rng.below(6); tick > 0; tick--) await Promise.resolve();
+      log.push(`step ${step}: edit ${name} with kill`);
+      device.kill();
+    } else log.push(`step ${step}: edit ${name}`);
+    await queued.then(
+      () => committed.set(name, pageId),
+      () => lost.add(name),
+    );
+  }
+
+  let draft: Draft | undefined;
+  async function createDraft(device: Device) {
+    const id = randomUUID();
+    draftPages.push(id);
+    await new SidebarEdits(engineFor(device.replica)).create({ id, workspaceId: "w", title: "Draft", parentId: null, linkInParent: false });
+    await device.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
+    await publish(device.replica);
+    draft = { id, text: "", generation: deviceGeneration, open: true };
+    log.push(`draft ${id}`);
+  }
+  async function draftEdit(device: Device, step: number, mayKill: boolean) {
+    if (!draft?.open) return;
+    const current = draft;
+    const name = `d${seed}-${token++}`;
+    const text = current.text ? `${current.text} ${name}` : name;
+    const saved = device.drafts.save(current.id, text);
+    if (mayKill && rng.chance(0.05)) {
+      for (let tick = rng.below(6); tick > 0; tick--) await Promise.resolve();
+      log.push(`step ${step}: draft ${name} with kill`);
+      device.kill();
+    } else log.push(`step ${step}: draft ${name}`);
+    // A save the page's access refuses is lost like a save a kill interrupts.
+    await saved.then(
+      () => {
+        current.text = text;
+        committed.set(name, current.id);
+      },
+      () => lost.add(name),
+    );
+  }
+  async function discardDraft(device: Device) {
+    if (!draft?.open) return;
+    const rows = await device.replica.read<{ id: string }>(
+      "SELECT operation_id AS id FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0",
+      [draft.id],
+    );
+    await device.drafts.discard(draft.id);
+    for (const { id } of rows) discardedIds.add(id);
+    draft.open = false;
+    for (const [name, pageId] of committed) if (pageId === draft.id) discarded.add(name);
+    count("discard");
+    log.push(`discard draft ${draft.id}`);
+  }
+
+  /** Discard on an editor page: its unsent rows go, and the editor shows the server's state again. */
+  async function discardEditor(device: Device, pageId: string) {
+    const rows = await device.replica.read<{ id: string; typed: string | null }>(
+      `SELECT u.operation_id AS id, e.typed FROM document_updates u
+       LEFT JOIN document_edits e ON e.page_id = u.page_id AND e.operation_id = u.operation_id
+       WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0`,
+      [pageId],
+    );
+    const generation = deviceGeneration;
+    await device.replica.write(function* (tx) {
+      yield* discardDocumentEdits(tx, pageId);
+      yield* setHeadBlock(tx, pageId, generation, null, null);
+    });
+    device.drafts.sender.reset(pageId);
+    for (const { id, typed } of rows) {
+      discardedIds.add(id);
+      for (const name of typed?.match(TOKEN) ?? []) discarded.add(name);
+    }
+    await rebuild(device, pageId);
+    count("discard");
+    log.push(`discard ${pageId}`);
+  }
+
+  async function blocks(device: Device) {
+    const heads = await device.replica.read<{ page_id: string; blocked: string }>("SELECT page_id, blocked FROM document_heads WHERE blocked IS NOT NULL");
+    const drafts = await device.replica.read<{ page_id: string; refusal: string | null }>(
+      "SELECT page_id, refusal FROM document_drafts WHERE blocked = 1 AND retired = 0",
+    );
+    return [
+      ...heads.map(({ page_id, blocked }) => ({ pageId: page_id, block: blocked, draft: false })),
+      ...drafts.map(({ page_id, refusal }) => ({ pageId: page_id, block: refusal ?? "forbidden", draft: true })),
+    ];
+  }
+  async function settle(device: Device, { pageId, block, draft }: { pageId: string; block: string; draft: boolean }, discardChance: number) {
+    if (!draft && (block === "rejected" || block === "too-large") && rng.chance(discardChance)) return discardEditor(device, pageId);
+    log.push(`retry ${pageId} ${block}`);
+    count("retry");
+    if (draft) await device.drafts.retry(pageId);
+    else await device.drafts.sender.retry(pageId);
+  }
+
+  /**
+   * The restore step, which a later change adds: rows of an older generation take new IDs in the new generation, and
+   * a page created on this iPad before the restore is discarded, as the reader offers.
+   */
+  async function reconcile(device: Device) {
+    const generation = deviceGeneration;
+    const rows = await device.replica.read<{ page_id: string; operation_id: string }>(
+      "SELECT page_id, operation_id FROM document_edits WHERE generation <> ?",
+      [generation],
+    );
+    if (rows.length) {
+      const renamed = rows.map((row) => ({ ...row, to: newId() }));
+      await device.replica.write(function* (tx) {
+        for (const { page_id, operation_id, to } of renamed) {
+          yield* renumberLocalDocumentUpdate(tx, page_id, operation_id, to);
+          yield* tx.run(
+            { table: "document_edits", key: page_id },
+            "UPDATE document_edits SET operation_id = ?, generation = ?, dispatched = 0 WHERE page_id = ? AND operation_id = ?",
+            [to, generation, page_id, operation_id],
+          );
+        }
+        yield* tx.run(
+          { table: "document_heads" },
+          "UPDATE document_heads SET generation = ?, blocked = NULL, blocked_catalog = NULL WHERE generation <> ?",
+          [generation, generation],
+        );
+      });
+      for (const { page_id, operation_id } of renamed) {
+        reconciled.add(operation_id);
+        device.drafts.sender.reset(page_id);
+      }
+      count("reconcile");
+      log.push(`reconcile ${rows.length}`);
+    }
+    if (draft?.open && draft.generation !== generation) {
+      await discardDraft(device);
+      await createDraft(device);
+    }
+  }
+
+  async function record(replica: Replica) {
+    const rows = await replica.read<{ id: string }>("SELECT operation_id AS id FROM document_updates WHERE origin = 'local' AND acknowledged = 1");
+    for (const { id } of rows) acked.add(id);
+  }
+
+  // Every row ever sent keeps its ID and bytes until acknowledged, unless a refusal of that row proved the server
+  // holds no receipt for it, the user discarded it, or the restore step reconciled it.
+  const renumbered = new Set<string>();
   async function check(device: Device) {
-    const rows = await device.replica.read<{ id: string; bytes: Uint8Array; acknowledged: number; dispatched: number | null }>(
-      `SELECT u.operation_id AS id, u.bytes, u.acknowledged, e.dispatched FROM document_updates u
-       LEFT JOIN document_edits e USING (operation_id) WHERE u.origin = 'local'`,
+    const rows = await device.replica.read<{ id: string; bytes: Uint8Array; acknowledged: number; dispatched: number | null; edit: number }>(
+      `SELECT u.operation_id AS id, u.bytes, u.acknowledged, e.dispatched, e.operation_id IS NOT NULL AS edit FROM document_updates u
+       LEFT JOIN document_edits e ON e.operation_id = u.operation_id AND e.page_id = u.page_id WHERE u.origin = 'local'`,
     );
     const byId = new Map(rows.map((row) => [row.id, row]));
-    for (const row of rows) {
-      if (row.dispatched === 1 && !dispatched.has(row.id)) dispatched.set(row.id, Buffer.from(row.bytes).toString("base64url"));
-    }
-    for (const [id, bytes] of dispatched) {
+    for (const row of rows) if (row.acknowledged) acked.add(row.id);
+    for (const [id, bytes] of carried) {
       const row = byId.get(id);
       if (!row) {
-        expect(renumberable.has(id), `dispatched row ${id} disappeared without a refusal`).toBe(true);
+        if (acked.has(id) || discardedIds.has(id) || reconciled.has(id)) continue;
+        if (proof.has(id)) {
+          if (!renumbered.has(id)) count("renumbered with proof");
+          renumbered.add(id);
+          continue;
+        }
+        violate(`sent row ${id} changed its ID without a refusal that proves the server holds no receipt for it`);
         continue;
       }
-      expect(Buffer.from(row.bytes).toString("base64url"), `dispatched row ${id} changed its bytes`).toBe(bytes);
-      expect(row.acknowledged === 1 || row.dispatched === 1, `dispatched row ${id} lost its dispatch mark`).toBe(true);
+      if (base64(row.bytes) !== bytes) violate(`sent row ${id} changed its bytes`);
+      if (!row.acknowledged && row.edit && row.dispatched !== 1) violate(`sent row ${id} lost its dispatch mark`);
     }
-    // Every journal row belongs to an unacknowledged local row.
     const orphans = await device.replica.read(
       `SELECT e.operation_id FROM document_edits e LEFT JOIN document_updates u ON u.operation_id = e.operation_id AND u.page_id = e.page_id
        WHERE u.acknowledged IS NOT 0`,
     );
-    expect(orphans).toEqual([]);
+    if (orphans.length) violate(`journal rows without a pending update: ${JSON.stringify(orphans)}`);
   }
+  const pendingOf = async (device: Device, pages: readonly string[]) =>
+    (
+      await device.replica.read<{ n: number }>(
+        "SELECT count(*) AS n FROM document_updates WHERE origin = 'local' AND acknowledged = 0 AND page_id IN (SELECT value FROM json_each(?))",
+        [JSON.stringify(pages)],
+      )
+    )[0]!.n;
+  const detail = () => log.slice(-40).join("\n");
 
   let device = await open();
-  await catalog(device.replica, [space(), ...PAGES.map((id) => page(id))]);
-  await rebuild(device);
+  const relaunch = async () => {
+    if (device.alive()) device.kill();
+    device = await open();
+    for (const pageId of EDITORS) await rebuild(device, pageId);
+  };
+  await publish(device.replica);
+  for (const pageId of EDITORS) await rebuild(device, pageId);
+  await createDraft(device);
+  let restored = false;
   for (let step = 0; step < steps; step++) {
-    const action = rng.below(100);
-    const pageId = PAGES[rng.below(PAGES.length)]!;
-    if (!device.alive() || action < 6) {
+    const action = rng.below(1000);
+    if (!device.alive() || action < 50) {
       log.push(`step ${step}: relaunch`);
-      if (device.alive()) device.kill();
-      device = await open();
-      await rebuild(device);
-    } else if (action < 50) {
-      const { name, update } = edit(pageId);
-      const queued = device.drafts.journal.queue({ pageId, session: "session", generation, update, typed: name });
-      if (rng.chance(0.05)) {
-        // A kill while the row commits: either the row committed or the edit is lost.
-        for (let tick = rng.below(6); tick > 0; tick--) await Promise.resolve();
-        log.push(`step ${step}: edit ${name} with kill`);
-        device.kill();
-      } else log.push(`step ${step}: edit ${name}`);
-      await queued.then(
-        () => committed.add(name),
-        () => lost.add(name),
-      );
-    } else if (action < 85) {
+      await relaunch();
+    } else if (action < 350) {
+      await editorEdit(device, rng.pick(EDITORS), step, true);
+    } else if (action < 420) {
+      await draftEdit(device, step, true);
+    } else if (action < 720) {
       log.push(`step ${step}: flush`);
-      await device.drafts.sender.flush(context(device), rng.chance(0.3) ? "scheduled" : "now");
-    } else if (action < 98) {
-      clock += rng.below(30_000);
+      const running = device.drafts.sender.flush(context(device), rng.chance(0.3) ? "scheduled" : "now");
+      if (rng.chance(0.5)) {
+        // Edits arrive while the pass runs, after a random number of turns, and a second flush joins it.
+        for (let n = rng.below(3); n >= 0; n--) {
+          for (let tick = rng.below(40); tick > 0; tick--) await Promise.resolve();
+          if (!device.alive()) break;
+          await editorEdit(device, rng.pick(EDITORS), step, false);
+        }
+        if (rng.chance(0.5)) void device.drafts.sender.flush(context(device), "now");
+      }
+      await running;
+      await device.drafts.sender.settled();
+    } else if (action < 820) {
+      advance(rng.below(30_000));
+    } else if (action < 850) {
+      for (const pageId of EDITORS) pull(pageId);
+    } else if (action < 880) {
+      const pageId = rng.pick(EDITORS);
+      log.push(`step ${step}: web edit on ${pageId}`);
+      webEdit(pageId);
+      if (rng.chance(0.7)) pull(pageId);
+    } else if (action < 890) {
+      // The server stops before it saved the browser's last change; nothing was saved after it.
+      if (lastWeb && Buffer.from(server.snapshot(lastWeb.pageId).stateVector).equals(Buffer.from(lastWeb.after))) {
+        log.push(`step ${step}: the server loses the last web edit on ${lastWeb.pageId}`);
+        server.restore(lastWeb.pageId, lastWeb.before);
+        count("web edit lost");
+        if (docs.get(lastWeb.pageId)!.getXmlFragment("default").toString().includes(` ${lastWeb.name} `)) {
+          // The iPad received it: its next edit depends on it, and is sent at once.
+          await editorEdit(device, lastWeb.pageId, step, false, lastWeb.name);
+          await device.drafts.sender.flush(context(device));
+          await device.drafts.sender.settled();
+        }
+      }
+      lastWeb = undefined;
+    } else if (action < 910) {
+      const pageId = rng.pick([...EDITORS, ...(draft?.open ? [draft.id] : [])]);
+      const access = rng.pick<Access | undefined>(["hidden", "locked", "forbidden", undefined, undefined]);
+      log.push(`step ${step}: ${pageId} ${access ?? "writable"}`);
+      if (access) server.access.set(pageId, access);
+      else server.access.delete(pageId);
+    } else if (action < 925) {
+      log.push(`step ${step}: catalog`);
+      await publish(device.replica);
+    } else if (action < 935) {
+      deviceSkew = rng.pick([10 * MINUTE, 0, 0, -MINUTE]);
+      log.push(`step ${step}: iPad clock ${deviceSkew}`);
+    } else if (action < 943) {
+      serverSkew = rng.pick([-10 * MINUTE, 0]);
+      log.push(`step ${step}: server clock ${serverSkew}`);
+    } else if (action < 953) {
+      device.drafts.sender.resume();
+    } else if (action < 978) {
+      const list = await blocks(device);
+      if (list.length) await settle(device, rng.pick(list), 0.6);
+    } else if (action < 988) {
+      await reconcile(device);
+    } else if (action < 992) {
+      if (!restored && step > 40) {
+        restored = true;
+        log.push(`step ${step}: restore to a new generation`);
+        server.restoreGeneration(RESTORED);
+        count("restore");
+        if (rng.chance(0.3)) await publish(device.replica);
+      }
     } else {
       log.push(`step ${step}: a month passes`);
-      clock += 31 * DAY;
+      advance(31 * DAY);
     }
     await check(device);
+    expect(violations, detail()).toEqual([]);
   }
 
-  // No more faults: everything committed reaches the server.
+  // The clocks agree, every page is writable, the browsers reconnect, the restore step runs and the app returns to
+  // the foreground. Faults stop: every page drains, with blocked pages retried or discarded as the user would.
   faults = false;
-  if (!device.alive()) {
-    device = await open();
-    await rebuild(device);
+  if (!device.alive()) await relaunch();
+  deviceSkew = 0;
+  serverSkew = 0;
+  server.access.clear();
+  reconnectBrowsers();
+  await publish(device.replica);
+  await reconcile(device);
+  for (const pageId of EDITORS) pull(pageId);
+  device.drafts.sender.resume();
+  const allPages = () => [...EDITORS, ...draftPages];
+  async function drain(limit: number) {
+    for (let round = 1; round <= limit; round++) {
+      advance(61_000);
+      await device.drafts.sender.flush(context(device));
+      await device.drafts.sender.settled();
+      await check(device);
+      for (const block of await blocks(device)) await settle(device, block, 1);
+      if (!(await pendingOf(device, allPages()))) return round;
+    }
+    return Infinity;
   }
-  for (let round = 0; round < 40; round++) {
-    clock += 61_000;
-    await device.drafts.sender.flush(context(device));
-    await check(device);
-    const [{ n }] = await device.replica.read<{ n: number }>("SELECT count(*) AS n FROM document_updates WHERE origin = 'local' AND acknowledged = 0");
-    if (!n) break;
-  }
-  return { server, device, docs, committed, lost, log };
+  expect(await drain(40), detail()).toBeLessThanOrEqual(40);
+
+  // One page fails every request with 500, 502 after the server applied, a lost reply or 408: the others are sent in
+  // the first pass.
+  sick = rng.pick([...EDITORS, ...(draft?.open ? [draft.id] : [])]);
+  count("sick page");
+  for (const pageId of EDITORS) for (let i = 0; i < 2; i++) await editorEdit(device, pageId, steps, false);
+  await draftEdit(device, steps, false);
+  const healthy = allPages().filter((id) => id !== sick);
+  advance(61_000);
+  await device.drafts.sender.flush(context(device));
+  await device.drafts.sender.settled();
+  await check(device);
+  expect(await pendingOf(device, healthy), `healthy pages waited behind ${sick}\n${detail()}`).toBe(0);
+  expect(sickRequests).toBeGreaterThan(0);
+  sick = undefined;
+  expect(await drain(10), detail()).toBeLessThanOrEqual(10);
+  expect(violations, detail()).toEqual([]);
+  for (const pageId of EDITORS) pull(pageId);
+  return { server, device, docs, committed, lost, discarded, poisoned, webTokens, proof, log };
 }
 
-it.each([1, 2, 3, 4, 5, 6, 7, 8])("seed %i: every committed edit reaches the server once, in order, with stable IDs", async (seed) => {
-  const { server, device, docs, committed, lost, log } = await run(seed, 220);
+const SEEDS = Array.from({ length: Number(process.env.NIBLOFT_SEND_SEEDS ?? 8) }, (_, i) => i + 1);
+
+it.each(SEEDS)("seed %i: every committed edit reaches the server once, with stable IDs, while a failing page never holds up the others", async (seed) => {
+  const { server, device, docs, committed, lost, discarded, poisoned, webTokens, log } = await run(seed, 300);
   const detail = log.slice(-30).join("\n");
   expect(await device.replica.read("SELECT operation_id FROM document_updates WHERE origin = 'local' AND acknowledged = 0"), detail).toEqual([]);
   expect(await device.replica.read("SELECT operation_id FROM document_edits"), detail).toEqual([]);
-  for (const pageId of PAGES) {
-    // The server holds exactly the editing document: every committed edit and none that was lost.
-    expect(server.text(pageId), detail).toBe(docs.get(pageId)!.getXmlFragment("default").toString());
-    // Each local row was applied exactly once, in the page's row order.
-    const rows = await device.replica.read<{ id: string }>(
-      "SELECT operation_id AS id FROM document_updates WHERE page_id = ? AND origin = 'local' ORDER BY sequence",
-      [pageId],
-    );
-    const applied = server.applied.filter((row) => row.pageId === pageId).map(({ id }) => id);
-    expect(applied, detail).toEqual(rows.map(({ id }) => id));
+  expect(await device.replica.read("SELECT page_id FROM document_heads WHERE blocked IS NOT NULL"), detail).toEqual([]);
+  // The server holds everything each editor holds.
+  for (const pageId of EDITORS) expect(server.text(pageId), detail).toBe(docs.get(pageId)!.getXmlFragment("default").toString());
+  for (const [name, pageId] of committed) {
+    const times = occurrences(server.text(pageId), name);
+    if (poisoned.has(name)) expect(times, `${name}\n${detail}`).toBe(0);
+    else if (discarded.has(name)) expect(times, `${name}\n${detail}`).toBeLessThanOrEqual(1);
+    else expect(times, `${name}\n${detail}`).toBe(1);
   }
-  // No bytes reached the server under two IDs.
-  const bytes = server.applied.map(({ update }) => update);
-  expect(new Set(bytes).size, detail).toBe(bytes.length);
-  const text = PAGES.map((id) => server.text(id)).join("");
-  for (const name of committed) expect(text.split(` ${name} `).length - 1, `${name}\n${detail}`).toBe(1);
-  for (const name of lost) expect(text.includes(` ${name} `), `${name}\n${detail}`).toBe(false);
-  expect(committed.size).toBeGreaterThan(20);
-}, 120_000);
+  const all = [...server.docs.keys()].map((id) => server.text(id)).join("");
+  for (const name of lost) expect(occurrences(all, name), `${name}\n${detail}`).toBe(0);
+  for (const name of webTokens) expect(occurrences(all, name), `${name}\n${detail}`).toBe(1);
+  // No bytes were applied under two IDs in one generation.
+  const keys = server.accepted.map(({ generation, update }) => `${generation}:${update}`);
+  expect(new Set(keys).size, detail).toBe(keys.length);
+  expect(committed.size).toBeGreaterThan(40);
+}, 180_000);
+
+it.runIf(SEEDS.length >= 8)("generated every case the sender must handle", () => {
+  const required = [
+    "document_clock_skew",
+    "document_update_id_reused",
+    "document_dependencies_missing",
+    "repair",
+    "web edit lost",
+    "invalid_document_update",
+    "document_update_expired",
+    "not_found",
+    "locked",
+    "forbidden",
+    "mobile_generation_changed",
+    "restore",
+    "reconcile",
+    "draft rows sent",
+    "retry",
+    "discard",
+    "502 after apply",
+    "renumbered with proof",
+    "sick page",
+  ];
+  // NIBLOFT_SEND_EVENTS=1 prints how often each case occurred.
+  if (process.env.NIBLOFT_SEND_EVENTS) console.log(JSON.stringify(events, null, 1));
+  expect(required.filter((event) => !events[event]), JSON.stringify(events)).toEqual([]);
+});

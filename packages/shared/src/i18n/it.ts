@@ -3819,6 +3819,7 @@ export const it: Catalogue = {
   "documentReader.draft.gone": "Questa pagina è stata rimossa o non è più disponibile.",
   "documentReader.draft.generation": "Il server è stato ripristinato. Copia il testo non inviato prima di continuare sul web.",
   "documentReader.draft.dependencies": "Queste modifiche dipendono da contenuti mancanti sul server.",
+  "documentReader.draft.clock": "La data e l’ora di questo iPad non corrispondono a quelle del server. Queste modifiche verranno inviate quando corrisponderanno.",
   "documentReader.draft.rejected": "Il server non ha potuto accettare queste modifiche.",
   "documentReader.draft.rich": "La formattazione di questa pagina richiede la modifica sul web.",
   "documentReader.draft.upgrade": "Aggiorna il server per sincronizzare questa bozza.",

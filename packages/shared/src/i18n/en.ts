@@ -3791,6 +3791,7 @@ export const en = {
   "documentReader.draft.gone": "This page was removed or is no longer available.",
   "documentReader.draft.generation": "The server was restored. Copy your unsent text before continuing on the web.",
   "documentReader.draft.dependencies": "These edits depend on content the server is missing.",
+  "documentReader.draft.clock": "This iPad’s date and time don’t match the server’s. These edits will be sent once they do.",
   "documentReader.draft.rejected": "The server couldn’t accept these edits.",
   "documentReader.draft.rich": "This page has formatting that requires editing on the web.",
   "documentReader.draft.upgrade": "Update the server to sync this draft.",

@@ -384,6 +384,8 @@ export function startAccountSync() {
     if (!foreground) for (const slot of slots.values()) slot.engine?.libraryLinks?.stop();
     if (foreground) {
       void replicaStorage.initialize().catch(() => undefined);
+      // Document sends that were backing off, or waiting for the clocks to agree, are tried again at once.
+      for (const slot of slots.values()) slot.documents?.sender.resume();
       check(false);
     } else
       for (const slot of slots.values()) {
@@ -394,8 +396,10 @@ export function startAccountSync() {
   });
   const network = onConnectionPathChanged((connected) => {
     available = connected;
-    if (connected) check(false);
-    else for (const slot of slots.values()) {
+    if (connected) {
+      for (const slot of slots.values()) slot.documents?.sender.resume();
+      check(false);
+    } else for (const slot of slots.values()) {
       slot.engine?.suspendCoverPreparation();
       slot.engine?.libraryLinks?.stop();
     }

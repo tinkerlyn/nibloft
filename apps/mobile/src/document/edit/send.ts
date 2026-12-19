@@ -19,6 +19,7 @@ import {
   readPendingRows,
   renumberDocumentEdit,
   setHeadBlock,
+  UPDATE_LIMIT,
   type Block,
   type PendingRow,
 } from "./journal";
@@ -26,15 +27,32 @@ import {
 /** Server limits: 16 updates and 256 KiB of decoded updates per request. */
 const ROWS_PER_REQUEST = 16;
 const BATCH_LIMIT = 256 * 1024;
+/** After timeouts a page's byte cap halves down to this. Rows merged from then on stay under the cap. */
+const SLOW_FLOOR = 16 * 1024;
 /** The server charges one write unit per started 512 KiB of Document and update bytes, at most 32, and allows 32 a minute per session. */
 const UNIT_BYTES = 512 * 1024;
 const MAX_UNITS = 32;
 const UNITS_PER_MINUTE = 24;
+/** The snapshot, updates and changes routes share 30 requests a minute per device session. */
+export const DOCUMENT_REQUESTS_PER_MINUTE = 30;
+/**
+ * The sender makes a request only while fewer than 20 were made in the last minute, by anyone. The editing session
+ * therefore always has 10 a minute for its change probes (one every 10 seconds) and the snapshots they call for.
+ */
+export const SENDER_REQUESTS_PER_MINUTE = 20;
 const MINUTE = 60_000;
 const EDIT_DELAY = 2_000;
 const OLDEST_DELAY = 10_000;
 const CHECKPOINT_DELAY = 5_000;
 const DEPENDENCY_ATTEMPTS = 3;
+/** A row refused for clock skew is sent again after 30 seconds, doubling up to 5 minutes. */
+const CLOCK_DELAY = 30_000;
+const CLOCK_MAX = 5 * MINUTE;
+/** A wall clock that moved by more than this against the monotonic clock was changed. */
+const CLOCK_CHANGE = 2_000;
+
+/** Milliseconds from a clock that never moves back, for waits, schedules and budgets. */
+export const monotonic = () => performance.now();
 
 export type SendUpdates = (
   id: string,
@@ -71,9 +89,37 @@ export type DraftPolicy = {
   block(tx: WriteTransaction, pageId: string, draft: DraftState, block: Block | null, catalog: string | null): Task<void>;
 };
 
+/**
+ * The 30 requests a minute that the Document snapshot, updates and changes routes share per device session. Every
+ * caller of those routes for the account records its requests here. A caller passes the share of the minute it may
+ * fill and waits while that many requests were made in the last minute.
+ */
+export class DocumentRequestBudget {
+  private made: number[] = [];
+
+  constructor(
+    private clock: () => number = monotonic,
+    readonly limit = DOCUMENT_REQUESTS_PER_MINUTE,
+  ) {}
+
+  /** The monotonic time from which one more request keeps the last minute within `share` requests; 0 if it does now. */
+  next(share = this.limit): number {
+    const now = this.clock();
+    this.made = this.made.filter((at) => at > now - MINUTE);
+    const allowed = Math.max(1, Math.min(share, this.limit));
+    return this.made.length < allowed ? 0 : this.made[this.made.length - allowed]! + MINUTE;
+  }
+
+  /** Records one request as it leaves. */
+  take() {
+    this.made.push(this.clock());
+  }
+}
+
 type Timers = { setTimeout: (run: () => void, ms: number) => unknown; clearTimeout: (handle: unknown) => void };
 type Mode = "now" | "scheduled";
-type Outcome = "again" | "done" | "stop";
+/** `failed`: the page's own request failed in transport (5xx, timeout, lost reply). `stop`: the pass ends. */
+type Outcome = "again" | "done" | "failed" | "stop";
 type Prepared = { wait: number } | { plan: Plan; rows: PendingRow[]; units: number };
 
 type Plan = {
@@ -90,19 +136,30 @@ type Plan = {
 };
 
 type PageState = {
-  limit: number;
+  /** Rows per request after `413 payload_too_large`; stays until Retry, Discard or nothing is left to send. */
+  split: number;
+  /** Rows and bytes per request after timeouts; they stay until Retry, Discard or nothing is left to send. */
+  slowRows: number;
+  slowBytes: number;
   isolate: number;
   renumbered: Set<string>;
   dependencies: number;
   generation: number;
+  /** Transient failures in a row; the next attempt waits 0, 2, 4 … 60 seconds. */
   soft: number;
   softUntil: number;
   hardUntil: number;
+  /** Clock refusals since the page last went through, the next retry, and the wall clock's offset at the refusal. */
+  clock: number;
+  clockUntil: number;
+  clockOffset: number;
   due: number;
   firstEdit?: number;
   /** Counts `edited` calls, so a pass clears the schedule only when no edit arrived while it ran. */
   edits: number;
   replans: number;
+  /** The head row whose `gone` block a newer catalog cleared. A second `404` for it keeps the block until Retry. */
+  goneRetried?: string;
 };
 
 class ContextChanged extends Error {
@@ -124,6 +181,84 @@ const authority = new Set([
   "database_frames",
   "database_selections",
 ]);
+
+/**
+ * What the sender does with each refusal of the update route.
+ *
+ * - `stop`: the pass ends and the rows stay; the account flow handles the session.
+ * - `gone`, `locked`, `forbidden`: block until a newer catalog grants edit rights again (see `clears`).
+ * - `rejected`, `too-large`: the content is refused; block until Retry or Discard.
+ * - `generation`: wait 5 seconds, doubling, and refresh the catalog; the rows wait for the restore step.
+ * - `invalid`, `id-reused`, `clock`: resend the rows one at a time from the head, then act on the one refused row.
+ * - `expired`, `dependencies`: compare with a snapshot (see `expired` and `dependencies`).
+ * - `split`: halve the rows per request; one row that is still too large blocks as `too-large`.
+ * - `smaller`: halve the rows per request; one row is retried with backoff and never blocks.
+ * - `throttled`, `checkpoint`: wait for every page and end the pass.
+ * - `unreachable`: the connection is down for every page; end the pass.
+ * - `slow`: a timeout; the page's next request carries half the rows and bytes, after a backoff.
+ * - `transient`: retry the same IDs and bytes with backoff.
+ */
+type Action =
+  | "stop"
+  | "gone"
+  | "locked"
+  | "forbidden"
+  | "rejected"
+  | "too-large"
+  | "generation"
+  | "invalid"
+  | "id-reused"
+  | "clock"
+  | "expired"
+  | "dependencies"
+  | "split"
+  | "smaller"
+  | "throttled"
+  | "checkpoint"
+  | "unreachable"
+  | "slow"
+  | "transient";
+
+/**
+ * The server's table of refusals ("Refusals and limits" in apps/server/src/mobile/documents/README.md), in its order,
+ * keyed by HTTP status and error code. Only these responses can block a page.
+ */
+export const UPDATE_REFUSALS: Readonly<Record<string, Action>> = {
+  "401 session_revoked": "stop",
+  "404 not_found": "gone",
+  "423 locked": "locked",
+  "409 unsupported_page_type": "rejected",
+  "409 mobile_generation_changed": "generation",
+  "400 invalid_input": "rejected",
+  "400 invalid_document_update": "invalid",
+  "409 document_dependencies_missing": "dependencies",
+  "409 document_update_id_reused": "id-reused",
+  "409 document_update_expired": "expired",
+  "409 document_clock_skew": "clock",
+  "413 payload_too_large": "split",
+  "413 document_too_large": "too-large",
+  "429 too_many_requests": "throttled",
+  "503 catalog_checkpoint_unavailable": "checkpoint",
+};
+
+const STOP_CODES = new Set(["cancelled", "signed_out", "upgrade_required", "server_identity_changed", "credential_rejected", "unauthorized", "outside_issuer"]);
+
+/** Classifies a failed request: the server's table first, then the connection layer's codes. */
+export function classifyRefusal(error: ConnectionError): Action {
+  const { status, serverCode } = error.details;
+  const listed = UPDATE_REFUSALS[`${status} ${serverCode ?? error.code}`];
+  if (listed) return listed;
+  // Not in the route's table.
+  if (isTerminal(error) || status === 401 || STOP_CODES.has(error.code)) return "stop";
+  if (status === 429 || error.code === "throttled") return "throttled";
+  // A 403, or a lock the connection layer reports without the server's code: edit rights, as the drafts always had.
+  if (error.code === "forbidden" || error.code === "locked") return error.code;
+  if (error.code === "offline" || error.code === "tls") return "unreachable";
+  if (error.code === "timeout") return "slow";
+  // A 413 without the server's code, from a proxy for example.
+  if (status === 413) return "smaller";
+  return "transient";
+}
 
 /** Milliseconds encoded in a UUIDv7. */
 export function uuidTime(id: string): number {
@@ -187,7 +322,7 @@ function* readPlan(tx: ReadTransaction, pageId: string, policy: DraftPolicy): Ta
   };
 }
 
-/** The catalog session and generation, and the page's edit rights, without its rows. */
+/** The catalog session and generation, the page's edit rights and its block, without its rows. */
 function* readAuthority(tx: ReadTransaction, pageId: string, policy: DraftPolicy) {
   const catalog = yield* readCatalogState(tx);
   if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return;
@@ -196,14 +331,20 @@ function* readAuthority(tx: ReadTransaction, pageId: string, policy: DraftPolicy
     session: catalog.session,
     generation: catalog.watermark.incarnation,
     writable: draft ? draft.writable : yield* writableDocument(tx, pageId),
+    blocked: draft ? draft.blocked : (yield* readHeadBlock(tx, pageId)).blocked,
   };
 }
 
 const sameContext = (current: Plan | undefined, plan: Plan): current is Plan =>
   !!current && current.session === plan.session && current.generation === plan.generation;
 
+/** A stored `clock` only tells the reader why the page waits; the sender keeps sending it. */
+const isBlocked = (plan: Plan) => plan.blocked !== null && plan.blocked !== "clock";
+
 /** Sends the account's unacknowledged local Document rows, drafts and editor rows alike, each exactly once. */
 export class DocumentSender {
+  /** The account's share of the Document routes' requests, which the editing session draws from too. */
+  readonly requests: DocumentRequestBudget;
   private pages = new Map<string, PageState>();
   private spent: { at: number; units: number }[] = [];
   private waitUntil = 0;
@@ -212,6 +353,10 @@ export class DocumentSender {
   private attached?: { context: SendContext; timers: Timers };
   private timer?: { handle: unknown; at: number };
   private repairs = new Map<string, DependencyRepair>();
+  /** Set when attached: the first scheduled pass looks for rows that an earlier launch left. */
+  private discover = false;
+  /** The page that made the last request. The next pass starts after it. */
+  private last?: string;
 
   constructor(
     private replica: Replica,
@@ -220,20 +365,32 @@ export class DocumentSender {
       supported: () => boolean;
       newId: () => string;
       policy: DraftPolicy;
+      /** Wall-clock time, compared with the time in a row's UUIDv7 after a clock refusal. */
       now?: () => number;
+      /** A clock that never moves back, for waits, schedules and budgets. */
+      monotonic?: () => number;
       unitsPerMinute?: number;
+      requests?: DocumentRequestBudget;
     },
-  ) {}
+  ) {
+    this.requests = options.requests ?? new DocumentRequestBudget(options.monotonic);
+  }
 
-  private now() {
+  private wall() {
     return (this.options.now ?? Date.now)();
+  }
+
+  private mono() {
+    return (this.options.monotonic ?? monotonic)();
   }
 
   private state(id: string): PageState {
     let state = this.pages.get(id);
     if (!state) {
       state = {
-        limit: ROWS_PER_REQUEST,
+        split: ROWS_PER_REQUEST,
+        slowRows: ROWS_PER_REQUEST,
+        slowBytes: BATCH_LIMIT,
         isolate: 0,
         renumbered: new Set(),
         dependencies: 0,
@@ -241,6 +398,9 @@ export class DocumentSender {
         soft: 0,
         softUntil: 0,
         hardUntil: 0,
+        clock: 0,
+        clockUntil: 0,
+        clockOffset: 0,
         due: Infinity,
         edits: 0,
         replans: 0,
@@ -250,9 +410,10 @@ export class DocumentSender {
     return state;
   }
 
-  /** Enables scheduled sends with this context. */
+  /** Enables scheduled sends with this context, starting with a pass for rows an earlier launch left. */
   attach(context: SendContext, timers: Timers = { setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: (handle) => clearTimeout(handle as never) }) {
     this.attached = { context, timers };
+    this.discover = true;
     this.arm();
     return () => {
       if (this.attached?.context !== context) return;
@@ -270,7 +431,7 @@ export class DocumentSender {
 
   /** Schedules a send 2 seconds after the last edit or 10 seconds after the oldest unsent edit, whichever comes first. */
   edited(pageIds: readonly string[]) {
-    const now = this.now();
+    const now = this.mono();
     for (const id of pageIds) {
       const state = this.state(id);
       state.firstEdit ??= now;
@@ -280,22 +441,35 @@ export class DocumentSender {
     this.arm();
   }
 
-  /** Forgets retries and halving for a page, after Retry or Discard. */
+  /** Forgets retries, waits and halving for a page, after Retry or Discard. */
   reset(id: string) {
     this.pages.delete(id);
   }
 
-  /** Clears a page's block. A clock refusal renumbers its rows when the iPad's clock has moved back since. */
+  /**
+   * Ends the transient backoffs and clock waits of every page, when the app returns to the foreground or the
+   * connection returns. `Retry-After`, the checkpoint delay and the waits after a restore generation or missing
+   * dependencies stay.
+   */
+  resume() {
+    const now = this.mono();
+    for (const state of this.pages.values()) {
+      if (state.softUntil > now || state.clockUntil > now) state.due = Math.min(state.due, now);
+      state.softUntil = 0;
+      state.clockUntil = 0;
+    }
+    this.arm();
+  }
+
+  /** Clears a page's block and waits; its rows are sent again under the same IDs. */
   async retry(id: string) {
-    const { policy, available, newId } = this.options;
-    const now = this.now();
+    const { policy, available } = this.options;
     await this.replica.write(function* (tx) {
       const plan = yield* readPlan(tx, id, policy);
       if (!plan?.blocked) return;
       guardCommit(tx, () => {
         if (!available()) throw new ConnectionError("cancelled");
       });
-      if (plan.blocked === "clock") yield* renumberAfterClockChange(tx, id, plan, now, newId);
       yield* setBlock(tx, id, plan, null, null, policy);
     });
     this.reset(id);
@@ -333,23 +507,36 @@ export class DocumentSender {
   private arm() {
     const attached = this.attached;
     if (!attached) return;
-    let at = Infinity;
+    const now = this.mono();
+    let at = this.discover ? now : Infinity;
     for (const state of this.pages.values()) {
-      if (state.due < Infinity) at = Math.min(at, Math.max(state.due, state.softUntil, state.hardUntil, this.waitUntil));
+      if (state.due < Infinity) at = Math.min(at, Math.max(state.due, state.softUntil, state.hardUntil));
     }
+    if (at < Infinity) at = Math.max(at, this.waitUntil);
     if (this.timer && this.timer.at <= at) return;
     if (this.timer) attached.timers.clearTimeout(this.timer.handle);
     this.timer = undefined;
-    if (at === Infinity || this.running || (at <= this.now() && !this.ready(attached.context))) return;
+    if (at === Infinity || this.running || (at <= now && !this.ready(attached.context))) return;
     const handle = attached.timers.setTimeout(() => {
       this.timer = undefined;
       void this.flush(attached.context, "scheduled").catch(() => undefined);
-    }, Math.max(0, at - this.now()));
+    }, Math.max(0, at - now));
     this.timer = { handle, at };
   }
 
   private ready(context: SendContext) {
-    return this.options.supported() && context.online() && this.options.available() && this.now() >= this.waitUntil;
+    try {
+      return this.options.supported() && context.online() && this.options.available() && this.mono() >= this.waitUntil;
+    } catch {
+      // A capability or connection check that fails counts as not ready, so that `attach`, `edited` and `resume`, which
+      // run after a save or a journal write commits, never throw. The next trigger checks again.
+      return false;
+    }
+  }
+
+  /** Whether a clock refusal still holds the page: its wait has not passed and the wall clock has not been changed. */
+  private clockWaiting(state: PageState, now: number) {
+    return state.clockUntil > now && Math.abs(this.wall() - now - state.clockOffset) < CLOCK_CHANGE;
   }
 
   private async pass(context: SendContext, mode: Mode) {
@@ -362,21 +549,30 @@ export class DocumentSender {
          UNION ALL SELECT NULL, -1 WHERE EXISTS (${orphanedEdits})
        ) ORDER BY first`,
     );
+    this.discover = false;
     if (pages[0]?.page_id === null) {
       await this.replica.write(function* (tx) {
         yield* deleteOrphanedEdits(tx);
       });
     }
-    const pending = new Set(pages.flatMap(({ page_id }) => (page_id === null ? [] : [page_id])));
+    const ids = pages.flatMap(({ page_id }) => (page_id === null ? [] : [page_id]));
+    const pending = new Set(ids);
     for (const [id, state] of this.pages) {
       if (!pending.has(id) && state.due === Infinity) this.pages.delete(id);
     }
-    for (const id of pending) {
+    // Start after the page that made the last request, so that a page whose failure ends passes is never always first.
+    const after = this.last === undefined ? -1 : ids.indexOf(this.last);
+    const order = after < 0 ? ids : [...ids.slice(after + 1), ...ids.slice(0, after + 1)];
+    let failures = 0;
+    for (const id of order) {
       if (!this.ready(context)) return;
+      const known = this.pages.has(id);
       const state = this.state(id);
-      const now = this.now();
-      if (state.hardUntil > now) continue;
-      if (mode === "scheduled" && (state.due > now || state.softUntil > now)) continue;
+      const now = this.mono();
+      // Rows without a schedule, left by an earlier launch or written elsewhere, are due at once.
+      if (!known) state.due = now;
+      if (state.hardUntil > now || state.softUntil > now || this.clockWaiting(state, now)) continue;
+      if (mode === "scheduled" && state.due > now) continue;
       state.replans = 0;
       let outcome: Outcome;
       try {
@@ -384,20 +580,26 @@ export class DocumentSender {
       } catch {
         // A replica or snapshot failure leaves every row as it was.
         this.backoff(state);
-        continue;
+        outcome = "failed";
       }
       if (outcome === "stop") return;
+      // A failure that belongs to one page lets the pass go on. Two pages in a row that fail in transport show that
+      // the server or the link is down for every page.
+      failures = outcome === "failed" ? failures + 1 : 0;
+      if (failures >= 2) return;
     }
   }
 
   private backoff(state: PageState) {
     state.soft++;
-    state.softUntil = this.now() + Math.min(MINUTE, 2_000 * 2 ** (state.soft - 1));
+    // The first retry may follow at once, as for a lost reply; then 2, 4 … 60 seconds.
+    state.softUntil = this.mono() + (state.soft === 1 ? 0 : Math.min(MINUTE, 2_000 * 2 ** (state.soft - 2)));
     state.due = state.softUntil;
   }
 
-  private budget(units: number): number {
-    const now = this.now();
+  /** The monotonic time from which a request of `units` write units fits the minute's units, or 0. */
+  private unitWait(units: number): number {
+    const now = this.mono();
     const limit = this.options.unitsPerMinute ?? UNITS_PER_MINUTE;
     this.spent = this.spent.filter(({ at }) => at > now - MINUTE);
     let total = this.spent.reduce((sum, { units }) => sum + units, 0);
@@ -429,19 +631,26 @@ export class DocumentSender {
       }
       const { plan, rows, units } = prepared;
       const operationIds = rows.map(({ operationId }) => operationId);
-      this.spent.push({ at: this.now(), units });
+      this.last = id;
       try {
         await context.wire.send(
           id,
           plan.generation,
           rows.map(({ operationId, bytes }) => ({ id: operationId, update: base64url(bytes) })),
-          () => this.replica.prepareDispatch(this.dispatchCheck(id, plan, operationIds, context), authority),
+          async () => {
+            const guard = await this.replica.prepareDispatch(this.dispatchCheck(id, plan, operationIds, context), authority);
+            // Charged as the request leaves, after its last check.
+            return <T>(start: () => Promise<T>) =>
+              guard(() => {
+                this.requests.take();
+                this.spent.push({ at: this.mono(), units });
+                return start();
+              });
+          },
         );
       } catch (error) {
         const outcome = await this.refused(id, state, plan, rows, error, context);
         if (outcome === "again") continue;
-        // A block or a stop without a wait leaves the page to the next explicit flush, not to the timer.
-        if (state.due <= this.now()) state.due = Infinity;
         return outcome;
       }
       try {
@@ -455,6 +664,8 @@ export class DocumentSender {
       state.softUntil = 0;
       state.dependencies = 0;
       state.generation = 0;
+      state.clock = 0;
+      state.clockUntil = 0;
       if (state.isolate) state.isolate--;
       if (rows.length === plan.sendable.length) {
         // Rows journaled after the plan keep the send their edit scheduled.
@@ -472,14 +683,15 @@ export class DocumentSender {
    */
   private async prepare(id: string, state: PageState): Promise<Prepared | undefined> {
     const { policy, newId, available } = this.options;
-    const now = this.now();
-    const budget = (units: number) => this.budget(units);
+    const now = this.mono();
+    const wait = (units: number) => Math.max(this.unitWait(units), this.requests.next(SENDER_REQUESTS_PER_MINUTE));
     const choose = (plan: Plan) => {
-      const limit = state.isolate ? 1 : state.limit;
+      // A page waiting on the clock sends its head row alone, so that a refusal names that row.
+      const limit = state.isolate || plan.blocked === "clock" ? 1 : Math.min(state.split, state.slowRows);
       const rows: PendingRow[] = [];
       let size = 0;
       for (const row of plan.sendable) {
-        if (rows.length >= limit || (rows.length && size + row.bytes.length > BATCH_LIMIT)) break;
+        if (rows.length >= limit || (rows.length && size + row.bytes.length > Math.min(BATCH_LIMIT, state.slowBytes))) break;
         rows.push(row);
         size += row.bytes.length;
       }
@@ -488,29 +700,33 @@ export class DocumentSender {
     const read = await this.replica.readSnapshot(function* (tx): Task<Prepared | "write" | undefined> {
       const plan = yield* readPlan(tx, id, policy);
       if (!plan?.sendable.length) return;
-      if (plan.blocked) return clears(plan, now) ? "write" : undefined;
+      if (isBlocked(plan)) return clears(plan) ? "write" : undefined;
       if (!plan.writable) return;
-      const { rows, units } = choose(plan);
-      const wait = budget(units);
-      if (wait > now) return { wait };
-      return plan.sendable.some((row) => row.edit && !row.dispatched) ? "write" : { plan, rows, units };
+      const until = wait(choose(plan).units);
+      if (until > now) return { wait: until };
+      return plan.sendable.some((row) => row.edit && !row.dispatched) ? "write" : { plan, ...choose(plan) };
     });
     if (read !== "write") return read;
     return this.replica.write(function* (tx): Task<Prepared | undefined> {
       let plan = yield* readPlan(tx, id, policy);
       if (!plan?.sendable.length) return;
-      if (plan.blocked) {
-        if (!(yield* unblock(tx, id, plan, now, newId, policy))) return;
+      if (isBlocked(plan)) {
+        if (!clears(plan)) return;
+        guardCommit(tx, () => {
+          if (!available()) throw new ConnectionError("cancelled");
+        });
+        if (plan.blocked === "gone") state.goneRetried = plan.sendable[0]!.operationId;
+        yield* setBlock(tx, id, plan, null, null, policy);
         plan = yield* readPlan(tx, id, policy);
-        if (!plan?.sendable.length || plan.blocked) return;
+        if (!plan?.sendable.length || isBlocked(plan)) return;
       }
       if (!plan.writable) return;
-      const wait = budget(choose(plan).units);
-      if (wait > now) return { wait };
+      const until = wait(choose(plan).units);
+      if (until > now) return { wait: until };
       guardCommit(tx, () => {
         if (!available()) throw new ConnectionError("cancelled");
       });
-      if (!state.isolate && (yield* mergeUndispatched(tx, id, newId))) plan = (yield* readPlan(tx, id, policy))!;
+      if (!state.isolate && (yield* mergeUndispatched(tx, id, newId, Math.min(UPDATE_LIMIT, state.slowBytes)))) plan = (yield* readPlan(tx, id, policy))!;
       const { rows, units } = choose(plan);
       yield* markDispatched(
         tx,
@@ -525,7 +741,7 @@ export class DocumentSender {
     const { policy, available } = this.options;
     return function* (tx: ReadTransaction): Task<() => undefined> {
       const current = yield* readPlan(tx, id, policy);
-      if (!sameContext(current, plan) || current.blocked || !current.writable || operationIds.some((operation, i) => current.sendable[i]?.operationId !== operation)) {
+      if (!sameContext(current, plan) || isBlocked(current) || !current.writable || operationIds.some((operation, i) => current.sendable[i]?.operationId !== operation)) {
         throw new ContextChanged();
       }
       return () => {
@@ -545,11 +761,15 @@ export class DocumentSender {
         }
       });
       yield* acknowledgeDocumentEdits(tx, id, operationIds);
+      // A request went through, so the clocks agree again.
+      if (current?.blocked === "clock") yield* setBlock(tx, id, plan, null, null, policy);
     });
   }
 
-  private block(id: string, plan: Plan, block: Block, context: SendContext, refresh = false): Promise<Outcome> {
+  /** Stores a block, or the `clock` wait the reader shows, for the page's current context. */
+  private block(id: string, state: PageState, plan: Plan, block: Block, context: SendContext, options: { refresh?: boolean; untilRetry?: boolean } = {}): Promise<Outcome> {
     const { policy, available } = this.options;
+    if (block !== "clock") state.due = Infinity;
     return this.replica
       .write(function* (tx) {
         const current = yield* readPlan(tx, id, policy);
@@ -557,10 +777,10 @@ export class DocumentSender {
         guardCommit(tx, () => {
           if (!available()) throw new ConnectionError("cancelled");
         });
-        yield* setBlock(tx, id, current, block, current.stamp, policy);
+        yield* setBlock(tx, id, current, block, options.untilRetry ? null : current.stamp, policy);
       })
       .then(async () => {
-        if (refresh) await context.refresh?.().catch(() => undefined);
+        if (options.refresh) await context.refresh?.().catch(() => undefined);
         return "done" as const;
       });
   }
@@ -580,6 +800,17 @@ export class DocumentSender {
     });
   }
 
+  /** Waits for the request budget before a snapshot; false when the page must come back later. */
+  private snapshotAllowed(state: PageState) {
+    const next = this.requests.next(SENDER_REQUESTS_PER_MINUTE);
+    if (next > this.mono()) {
+      state.due = next;
+      return false;
+    }
+    this.requests.take();
+    return true;
+  }
+
   private async refused(id: string, state: PageState, plan: Plan, rows: PendingRow[], error: unknown, context: SendContext): Promise<Outcome> {
     if (error instanceof ContextChanged) {
       if (++state.replans <= 3) return "again";
@@ -589,78 +820,93 @@ export class DocumentSender {
     if (!(error instanceof ConnectionError)) {
       // An invalid or lost reply. The rows may have been applied: send the same IDs and bytes again later.
       this.backoff(state);
-      return "done";
+      return "failed";
     }
-    const { status = 0, serverCode, retryAfterMs } = error.details;
-    const now = this.now();
-    if (isTerminal(error) || status === 401 || ["cancelled", "signed_out", "upgrade_required", "server_identity_changed", "credential_rejected", "unauthorized", "outside_issuer"].includes(error.code)) {
-      return "stop";
-    }
-    if (error.code === "offline" || error.code === "timeout" || error.code === "tls") {
-      this.backoff(state);
-      return "stop";
-    }
-    if (status === 429 || error.code === "throttled") {
-      this.waitUntil = now + (retryAfterMs ?? MINUTE);
-      state.due = this.waitUntil;
-      return "stop";
-    }
-    if (status === 503 && serverCode === "catalog_checkpoint_unavailable") {
-      // The batch can have committed before the failure. The same IDs recover its receipts.
-      this.waitUntil = now + Math.max(CHECKPOINT_DELAY, retryAfterMs ?? 0);
-      state.due = this.waitUntil;
-      return "stop";
-    }
-    if (status >= 500 || error.code === "server_error") {
-      this.backoff(state);
-      return "stop";
-    }
-    if (status === 404 || error.code === "gone" || serverCode === "unsupported_page_type") return this.block(id, plan, "gone", context, true);
-    if (status === 423 || error.code === "locked") return this.block(id, plan, "locked", context);
-    if (error.code === "forbidden") return this.block(id, plan, "forbidden", context);
+    const { retryAfterMs } = error.details;
+    const now = this.mono();
     const [head] = rows;
-    switch (serverCode) {
-      case "mobile_generation_changed":
-        // Every row stays as it is. Reconciling them against the new generation is the restore step's work.
+    switch (classifyRefusal(error)) {
+      case "stop":
+        return "stop";
+      case "unreachable":
+        this.backoff(state);
+        return "stop";
+      case "throttled":
+        this.waitUntil = now + (retryAfterMs ?? MINUTE);
+        state.due = this.waitUntil;
+        return "stop";
+      case "checkpoint":
+        // The batch can have committed before the failure. The same IDs recover its receipts.
+        this.waitUntil = now + Math.max(CHECKPOINT_DELAY, retryAfterMs ?? 0);
+        state.due = this.waitUntil;
+        return "stop";
+      case "slow": {
+        // The request may be too large for the link: the next one carries half the rows and half the bytes, and rows
+        // merged from now on stay under the byte cap. The caps never grow back while the page has rows to send, so a
+        // slow link does not time out on every other request. A single row keeps its ID and bytes and is sent again as
+        // it is.
+        const size = rows.reduce((sum, { bytes }) => sum + bytes.length, 0);
+        if (rows.length > 1) state.slowRows = Math.min(state.slowRows, Math.floor(rows.length / 2));
+        state.slowBytes = Math.max(SLOW_FLOOR, Math.min(state.slowBytes, Math.floor(size / 2)));
+        this.backoff(state);
+        return "failed";
+      }
+      case "transient":
+        this.backoff(state);
+        return "failed";
+      case "gone":
+        // The catalog refreshes; if the page stays writable, an editor page sends again once (see `clears`).
+        return this.block(id, state, plan, "gone", context, { refresh: true, untilRetry: !!head && state.goneRetried === head.operationId });
+      case "locked":
+        return this.block(id, state, plan, "locked", context);
+      case "forbidden":
+        return this.block(id, state, plan, "forbidden", context);
+      case "rejected":
+        return this.block(id, state, plan, "rejected", context);
+      case "too-large":
+        return this.block(id, state, plan, "too-large", context);
+      case "generation":
+        // Every row stays as it is. Reconciling them against the new generation is the restore step's work, and the
+        // generation is the account's, so the pass ends.
         state.generation++;
         state.hardUntil = now + Math.min(MINUTE, 5_000 * 2 ** (state.generation - 1));
         state.due = state.hardUntil;
         await context.refresh?.().catch(() => undefined);
         return "stop";
-      case "invalid_input":
-        return this.block(id, plan, "rejected", context);
-      case "invalid_document_update":
+      case "invalid":
         if (rows.length > 1) return this.isolate(state, rows);
-        return this.block(id, plan, "rejected", context);
-      case "document_clock_skew":
+        return this.block(id, state, plan, "rejected", context);
+      case "id-reused": {
         if (rows.length > 1) return this.isolate(state, rows);
-        return this.block(id, plan, "clock", context);
-      case "document_update_id_reused": {
-        if (rows.length > 1) return this.isolate(state, rows);
-        if (!head || state.renumbered.has(head.operationId)) return this.block(id, plan, "rejected", context);
-        // A refused batch changes nothing, and the server holds these bytes under no ID of this page.
+        if (!head || state.renumbered.has(head.operationId)) return this.block(id, state, plan, "rejected", context);
+        // The server holds a receipt that binds this ID to other bytes or another page, so it holds none for this row
+        // under this ID, and the refused request changed nothing.
         const operationId = this.options.newId();
         await this.amend(id, plan, rows, (tx) => renumber(tx, id, head, operationId));
         state.renumbered.add(operationId);
         return "again";
       }
-      case "document_update_expired":
-        return this.expired(id, plan, rows, context);
-      case "document_dependencies_missing":
+      case "clock":
+        if (rows.length > 1) return this.isolate(state, rows);
+        return this.clock(id, state, plan, head!, context);
+      case "expired":
+        return this.expired(id, state, plan, rows, context);
+      case "dependencies":
         return this.dependencies(id, state, plan, context);
-      case "document_too_large":
-        return this.block(id, plan, "too-large", context);
+      case "split":
+        if (rows.length > 1) {
+          state.split = Math.max(1, Math.floor(rows.length / 2));
+          return "again";
+        }
+        return this.block(id, state, plan, "too-large", context);
+      case "smaller":
+        if (rows.length > 1) {
+          state.split = Math.max(1, Math.floor(rows.length / 2));
+          return "again";
+        }
+        this.backoff(state);
+        return "done";
     }
-    if (status === 413) {
-      if (rows.length > 1) {
-        state.limit = Math.max(1, Math.floor(rows.length / 2));
-        return "again";
-      }
-      return this.block(id, plan, "too-large", context);
-    }
-    if (status >= 400) return this.block(id, plan, "rejected", context);
-    this.backoff(state);
-    return "done";
   }
 
   /** Sends the refused request's rows one at a time from the head, so the refusal names one row. */
@@ -669,9 +915,42 @@ export class DocumentSender {
     return "again";
   }
 
-  /** Acknowledges rows whose items and deletions the server already holds; the others get new IDs. */
-  private async expired(id: string, plan: Plan, rows: PendingRow[], context: SendContext): Promise<Outcome> {
-    if (!context.wire.snapshot) return this.block(id, plan, "rejected", context);
+  /**
+   * The server refused the head row, sent alone, because its ID's time is more than five minutes ahead of the
+   * server's clock. The server looks up receipts before it checks the clock, so it holds none for this row under
+   * this ID. When the iPad's clock now reads earlier than that time, it has been moved back since the ID was made: a
+   * new ID is earlier and may be accepted. Otherwise a new ID would be no earlier, so the row keeps its ID and is sent
+   * again later. Rows that were never dispatched never reached the server and may take new IDs at any time.
+   */
+  private async clock(id: string, state: PageState, plan: Plan, head: PendingRow, context: SendContext): Promise<Outcome> {
+    const wall = this.wall();
+    const { newId } = this.options;
+    const replacement = uuidTime(head.operationId) > wall ? newId() : undefined;
+    if (replacement && uuidTime(replacement) < uuidTime(head.operationId)) {
+      const later = plan.sendable.slice(1).filter((row) => row.edit && !row.dispatched && uuidTime(row.operationId) > wall);
+      const renumbered = [{ row: head, operationId: replacement }, ...later.map((row) => ({ row, operationId: newId() }))];
+      await this.amend(id, plan, [head], function* (tx) {
+        for (const { row, operationId } of renumbered) yield* renumber(tx, id, row, operationId);
+      });
+      return "again";
+    }
+    const now = this.mono();
+    state.clock++;
+    state.clockUntil = now + Math.min(CLOCK_MAX, CLOCK_DELAY * 2 ** (state.clock - 1));
+    state.clockOffset = wall - now;
+    state.due = state.clockUntil;
+    if (plan.blocked !== "clock") await this.block(id, state, plan, "clock", context);
+    return "done";
+  }
+
+  /**
+   * Acknowledges rows whose items and deletions the server already holds; the others get new IDs. A receipt exists
+   * only for bytes the server holds, and Yjs never forgets an item it integrated, so a row that changes the snapshot
+   * was never applied under any ID.
+   */
+  private async expired(id: string, state: PageState, plan: Plan, rows: PendingRow[], context: SendContext): Promise<Outcome> {
+    if (!context.wire.snapshot) return this.block(id, state, plan, "rejected", context);
+    if (!this.snapshotAllowed(state)) return "done";
     const server = await context.wire.snapshot(id, plan.generation);
     const contained: string[] = [];
     const missing: PendingRow[] = [];
@@ -700,24 +979,32 @@ export class DocumentSender {
   }
 
   private async dependencies(id: string, state: PageState, plan: Plan, context: SendContext): Promise<Outcome> {
-    state.dependencies++;
-    if (state.dependencies >= DEPENDENCY_ATTEMPTS) return this.block(id, plan, "dependencies", context);
     const repair = this.repairs.get(id);
-    if (repair && context.wire.snapshot) {
-      const update = await repair(id, await context.wire.snapshot(id, plan.generation));
+    const repairable = !!repair && !!context.wire.snapshot && state.dependencies + 1 < DEPENDENCY_ATTEMPTS;
+    if (repairable && !this.snapshotAllowed(state)) return "done";
+    state.dependencies++;
+    if (state.dependencies >= DEPENDENCY_ATTEMPTS) return this.block(id, state, plan, "dependencies", context);
+    if (repairable) {
+      const update = await repair(id, await context.wire.snapshot!(id, plan.generation));
       if (update?.length) {
+        // A new row that has never been sent, ahead of the rows. The rows behind it keep their IDs.
         const entry = { pageId: id, session: plan.session, generation: plan.generation, update, typed: "", operationId: this.options.newId() };
         await this.amend(id, plan, [], (tx) => prependDocumentEdit(tx, entry));
         return "again";
       }
     }
-    state.hardUntil = this.now() + Math.min(MINUTE, 5_000 * 2 ** (state.dependencies - 1));
+    state.hardUntil = this.mono() + Math.min(MINUTE, 5_000 * 2 ** (state.dependencies - 1));
     state.due = state.hardUntil;
     await context.refresh?.().catch(() => undefined);
     return "done";
   }
 }
 
+/**
+ * Gives a row a new ID. A row that was ever dispatched keeps its ID until acknowledged, except after a refusal of that
+ * row that proves the server holds no receipt for it under that ID: `document_update_id_reused` or
+ * `document_clock_skew` of the row sent alone, or `document_update_expired` when a snapshot lacks the row's content.
+ */
 function* renumber(tx: WriteTransaction, pageId: string, row: PendingRow, operationId: string): Task<void> {
   if (row.edit) yield* renumberDocumentEdit(tx, pageId, row.operationId, operationId);
   else yield* renumberLocalDocumentUpdate(tx, pageId, row.operationId, operationId);
@@ -728,37 +1015,20 @@ function* setBlock(tx: WriteTransaction, pageId: string, plan: Plan, block: Bloc
   else yield* setHeadBlock(tx, pageId, plan.generation, block, catalog);
 }
 
-/**
- * The server refused the head row as written with a future clock, so no row from the head on has reached it.
- * Once the iPad's clock reads earlier than the head row's ID, the clock has been corrected: give the rows new IDs.
- */
-function* renumberAfterClockChange(tx: WriteTransaction, pageId: string, plan: Plan, now: number, newId: () => string): Task<boolean> {
-  const [head] = plan.sendable;
-  if (!head || now >= uuidTime(head.operationId)) return false;
-  for (const row of plan.sendable) yield* renumber(tx, pageId, row, newId());
-  return true;
-}
-
-/** Whether a block's condition has passed: a newer catalog that grants edit rights, or a corrected clock. */
-function clears(plan: Plan, now: number): boolean {
+/** Whether a block's condition has passed. Other blocks last until Retry or Discard. */
+function clears(plan: Plan): boolean {
   switch (plan.blocked) {
     case "locked":
     case "forbidden":
-    case "gone":
-      // Retry the same IDs once a newer catalog grants edit rights again.
+      // Send the same IDs once a newer catalog grants edit rights again.
       return plan.writable && plan.stamp !== plan.blockedCatalog;
-    case "clock":
-      return !!plan.sendable[0] && now < uuidTime(plan.sendable[0].operationId);
+    case "gone":
+      // The same for an editor page, once: a block stored without a catalog came from a second `404` for the same
+      // row. A page created on this iPad keeps `gone` until Retry, as it always has.
+      return !plan.draft && plan.blockedCatalog !== null && plan.writable && plan.stamp !== plan.blockedCatalog;
     default:
       return false;
   }
-}
-
-function* unblock(tx: WriteTransaction, pageId: string, plan: Plan, now: number, newId: () => string, policy: DraftPolicy): Task<boolean> {
-  if (!clears(plan, now)) return false;
-  if (plan.blocked === "clock") yield* renumberAfterClockChange(tx, pageId, plan, now, newId);
-  yield* setBlock(tx, pageId, plan, null, null, policy);
-  return true;
 }
 
 /** The Document update route of the mobile API, with its receipt checks. */

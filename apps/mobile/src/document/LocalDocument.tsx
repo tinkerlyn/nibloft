@@ -122,7 +122,9 @@ function MountedDraft({ store, identity, pageId, children }: {
     </>
   );
 
-  const editable = !!draft.base && (!draft.issue || draft.issue === "upgrade");
+  // A clock refusal is a wait: typing goes on, the edits are sent once the clocks agree, and Discard is not offered.
+  const waiting = draft.issue === "clock";
+  const editable = !!draft.base && (!draft.issue || draft.issue === "upgrade" || waiting);
   const recover = !!draft.issue && (draft.issue !== "rich" || !!draft.text);
   const action = (label: string, press: () => void) => (
     <Pressable accessibilityRole="button" onPress={press}>
@@ -156,8 +158,8 @@ function MountedDraft({ store, identity, pageId, children }: {
           if (queued.current !== undefined) submit();
           else void refresh.current?.();
         }).catch(() => setError(true)))}
-        {action(t("documentReader.copyDraft"), () => void copyShellText(queued.current ?? draft.text).catch(() => setError(true)))}
-        {action(t("documentReader.discardDraft"), () => Alert.alert(t("documentReader.discardDraft"), t("documentReader.confirmDiscard"), [
+        {!waiting && action(t("documentReader.copyDraft"), () => void copyShellText(queued.current ?? draft.text).catch(() => setError(true)))}
+        {!waiting && action(t("documentReader.discardDraft"), () => Alert.alert(t("documentReader.discardDraft"), t("documentReader.confirmDiscard"), [
           { text: t("common.cancel"), style: "cancel" },
           { text: t("documentReader.discardDraft"), style: "destructive", onPress: () => {
             queued.current = undefined;

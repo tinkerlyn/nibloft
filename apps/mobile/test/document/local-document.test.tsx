@@ -138,6 +138,21 @@ it("copies a refused draft and only discards it after confirmation", async () =>
   expect(h.labels.has("documentReader.continueOnWeb")).toBe(true);
 });
 
+it("keeps typing while the clocks disagree, and offers Retry but neither Copy nor Discard", async () => {
+  const doc = new Doc();
+  editDraft(doc, [], "Unsent");
+  const { encodeStateAsUpdate } = await import("yjs");
+  h.store.read.mockResolvedValue({ text: "Unsent", issue: "clock", base: encodeStateAsUpdate(doc) });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  expect(h.labels.has("documentReader.draft.clock")).toBe(true);
+  expect(h.input?.editable).toBe(true);
+  expect(h.buttons.has("mobileDiscussion.retry")).toBe(true);
+  expect(h.buttons.has("documentReader.copyDraft")).toBe(false);
+  expect(h.buttons.has("documentReader.discardDraft")).toBe(false);
+  doc.destroy();
+});
+
 it.each([
   ["A\nB\nC", "New\nA\nB\nC", [1, 2, 3]],
   ["A\nB\nC", "A\nNew\nB\nC", [0, 2, 3]],

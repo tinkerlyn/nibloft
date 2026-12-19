@@ -284,19 +284,69 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
 
 - **API.** `DocumentDrafts.journal.queue(entry)` writes one row per call and resolves with its ID once committed;
   `journal.settled()` waits for pending writes. `DocumentDrafts.sender` is the account's one sender:
-  `flush()` sends at once, `edited(pageIds)` schedules, `retry(pageId)` clears a block, `setRepair(pageId, repair)`
-  supplies the difference for `document_dependencies_missing` and `settled()` waits for a running pass.
+  `flush()` sends at once, `edited(pageIds)` schedules, `retry(pageId)` clears a block, `resume()` ends backoffs and
+  clock waits, `setRepair(pageId, repair)` supplies the difference for `document_dependencies_missing` and
+  `settled()` waits for a running pass. `DocumentDrafts.requests` is the account's request budget (see Pace).
+- **Refusals.** `UPDATE_REFUSALS` in `send.ts` is the server's table ("Refusals and limits" in
+  `apps/server/src/mobile/documents/README.md`), row for row and in its order, keyed by status and code; a test
+  compares the two. Only those responses, and the two cases at the end, can block a page: `404`, `423` and loss of
+  edit rights until a newer catalog grants them (see Blocks), missing dependencies at the third refusal, and the
+  content refusals, which last until Retry or Discard: `400 invalid_input`, `400 invalid_document_update` of one row,
+  `409 unsupported_page_type`, a second `409 document_update_id_reused` of a row that already got a new ID,
+  `413 document_too_large` and `413 payload_too_large` of one row. Every other failure retries the same IDs and bytes
+  with backoff and offers no Discard: a timeout, a lost reply, `408`, `410`, `5xx`, a `404` without the server's code,
+  any status the table lacks, and a listed status with a code the table lacks; a `413` without the server's code first
+  halves the rows per request. Two cases keep the drafts' earlier rule: the connection layer's `forbidden` (HTTP
+  `403`, which this route never sends) and `locked` without the server's code block like `423 locked` until a newer
+  catalog grants edit rights, or Retry. `401` and the connection layer's terminal errors end the pass and leave the
+  rows.
 - **Pace.** Instead of a send interval that grows with the Document's size, the sender charges each request the
   server's write units (one per started 512 KiB of body and rows) and waits when 24 units were spent in the last
-  minute. The 2 and 10 second edit delays and the backoff after transient failures apply to scheduled sends. A send at
-  once (pane close, background, connection return, Retry) skips that backoff but waits for `Retry-After`, the
-  checkpoint delay, the unit budget and the backoff after `mobile_generation_changed` or missing dependencies.
+  minute. The snapshot, updates and changes routes also share 30 requests a minute per device session: every caller
+  records its requests in the account's `DocumentRequestBudget` as they leave, and the sender sends only while fewer
+  than 20 were made in the last minute, by anyone. The editing session therefore keeps 10 a minute for its change
+  probes (one every 10 seconds) and the snapshots they call for. The sender's own snapshots, after
+  `document_update_expired` and missing dependencies, count as requests. Waits, schedules and both budgets run on a
+  monotonic clock (`performance.now()`), so moving the iPad's clock neither stretches nor shortens them; the wall
+  clock is used only for new IDs and the clock check below.
+- **Scheduling.** Drafts are scheduled like editor rows, 2 seconds after the last save or 10 seconds after the oldest
+  unsent one. Attaching the sender (app start, account switch) runs a pass at once, and a page a pass finds without
+  a schedule, such as rows an earlier launch left, is sent in that pass. A send at once (pane close, background,
+  connection return, Retry) skips the 2 and 10 second delays but not a page's backoff; `resume()`, on returning to
+  the foreground and on connection return, ends the backoffs and clock waits first. `Retry-After`, the checkpoint
+  delay, both budgets and the waits after `mobile_generation_changed` or missing dependencies always apply.
+- **Passes.** A pass starts after the page that made the last request, so no page is always first. A failure that
+  belongs to one page (its own `5xx`, timeout, lost reply or refusal) backs that page off, sending again at once and
+  then after 2, 4 … 60 seconds, and the pass goes on with the other pages. Only failures that hold for every page end
+  a pass: two pages in a row that fail in transport, `429`, the checkpoint `503`, an offline connection and a new
+  restore generation.
+- **Timeouts.** A timeout can mean the request is too large for the link, so the page's next request carries half the
+  rows (16, 8, 4, 2, 1) and half the bytes, down to 16 KiB, after the backoff; rows merged from then on stay under
+  the byte cap. The caps stay until the page has nothing left to send, Retry or Discard, so a slow link does not time
+  out on every other request. The smallest request is one row: at most 128 KiB, or the byte cap for a row merged after
+  the timeouts. If one row still times out, it is sent again unchanged with backoff. It never blocks and never gets a
+  new ID, and the other pages go first.
+- **Clock skew.** `409 document_clock_skew` is a wait, not a refusal. The page sends its head row alone, so the
+  refusal names one row; the server looks up receipts before it checks the clock, so it holds none for that row
+  under that ID. If the iPad's clock now reads earlier than the time in the row's ID, the clock was moved back since
+  the ID was made: the row, and the rows after it that were never dispatched and whose IDs are ahead of the clock, get
+  new IDs and are sent at once. Otherwise the row keeps its ID and is sent again after 30 seconds, doubling up to five
+  minutes, and at once when the iPad's clock changes, the connection returns or the app returns to the foreground. The
+  reader shows `documentReader.draft.clock` with Retry; the text stays editable and neither Copy nor Discard is
+  offered. A request that goes through clears the wait.
+- **New IDs.** A row that was ever dispatched keeps its ID until acknowledged unless the server refused that row in a
+  way that proves it holds no receipt for it: `document_update_id_reused` of that row alone (the receipt binds other
+  bytes or another page), `document_clock_skew` of that row alone (receipts are checked first), or
+  `document_update_expired` when a snapshot lacks the row's items or deletions (a receipt exists only for bytes the
+  body holds, and Yjs never forgets an item it integrated). Retry and Discard never give new IDs. Undispatched rows
+  get new IDs when they merge, and repair rows are new rows. The restore step, not built yet, is the only other place.
 - **Blocks.** A page created on the iPad keeps its block in `document_drafts`, where the reader, Retry and the
   sidebar's recovery list read it. Other pages use `document_heads`; a head written only for a block has sequence `0`
-  and an empty revision. `gone`, `locked` and `forbidden` clear once the catalog watermark has changed since the
-  refusal and grants edit rights again; the server answers a missing edit right with `404`, so it blocks as `gone`.
-  `clock` clears once the iPad's clock reads earlier than the head row's ID, and the rows from the head on get new
-  IDs. `unsupported_page_type` blocks as `gone` until [access ends](#access-ends) is built.
+  and an empty revision. `locked` and `forbidden` clear once the catalog watermark has changed since the refusal and
+  grants edit rights again. `gone` clears that way once for an editor page, because a newer catalog that lists the
+  page as writable contradicts the refusal and an access refusal changes nothing on the server; a second `404` for
+  the same head row lasts until Retry. A page created on the iPad keeps `gone` until Retry, as before.
+  `unsupported_page_type` blocks as `rejected` until Retry or Discard; [access ends](#access-ends) is not built.
 - **Refusals of a batch.** `invalid_document_update`, `document_clock_skew` and `document_update_id_reused` on a
   batch of several rows resend its rows one at a time from the head, so the refusal names one row. A halved row limit
   after `413` stays for the page until Retry, Discard or the page has nothing left to send.
@@ -308,6 +358,31 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
 - **Access ends is not built yet.** Today, when the catalog removes a page, including a move to the trash, its purge
   copies the unacknowledged rows' bytes to `sync_detached_updates`, as for drafts, and the journal forgets them.
   Keeping a trashed page's rows blocked as `gone`, and recovering only typed text, remain to be done.
+
+Draft rules that differ from the old draft sender:
+
+| Response | Old draft sender | Now |
+| --- | --- | --- |
+| `409 document_update_id_reused` | Blocked as `rejected`. | The row alone gets a new ID once; a second refusal blocks as `rejected`. |
+| `409 document_update_expired` | Blocked as `rejected`. | Acknowledged if a snapshot holds the row, otherwise sent under a new ID. |
+| `409 document_clock_skew` | Blocked as `rejected`. | A wait shown as `clock` (see Clock skew). |
+| `413 payload_too_large` | Blocked as `rejected`. | Fewer rows per request; one row still too large blocks as `too-large`, shown as `rejected`. |
+| `400 invalid_document_update` of a batch | The page blocked as `rejected`. | Rows resent one at a time; the page blocks as `rejected` at the refused row. |
+| `400` or `409` with a code the table lacks | Blocked as `rejected`. | Retried with backoff. |
+| `413` without the server's code | Blocked as `rejected`. | Fewer rows per request, then retried with backoff. |
+| `410`, or `404` without the server's code | Blocked as `gone`. | Retried with backoff. |
+| `5xx`, timeout, lost reply, `408` | Sent again at the next flush. | Backoff 0, 2, 4 … 60 seconds; a timeout halves the next request. |
+| `429 too_many_requests` | Sent again at the next flush. | Every page waits for `Retry-After`. |
+| `503 catalog_checkpoint_unavailable` | Sent again at the next flush. | Every page waits at least five seconds. |
+| `409 mobile_generation_changed` | That page waited 5 seconds, doubling, and the catalog refreshed. | The same wait, and the pass ends for every page. |
+| `401 session_revoked` | Sent again at the next flush. | The pass ends; the account flow handles the session. |
+| Pacing | None. | 24 write units and 20 of the session's 30 requests a minute. |
+| Schedule | Flushed by the reader and after each sync. | Also 2 seconds after a save, 10 after the oldest unsent save, and at launch. |
+
+Unchanged for drafts: `404 not_found` blocks as `gone` until Retry; `forbidden` and `locked` clear on a newer catalog
+that grants edit rights; `invalid_input`, `unsupported_page_type` and `document_too_large` block as `rejected`;
+missing dependencies block as `dependencies` at the third refusal, because a draft has no session to repair from;
+Retry sends the same IDs; draft rows are never merged.
 
 ### Restore generation
 
@@ -341,8 +416,9 @@ until the account is reconciled.
 
 Pages created on the iPad keep their `document_drafts` lifecycle: creation and grant preconditions, retirement once the
 body covers every acknowledged row, refusal, recovery text and Copy and Discard. Their existing journal rows are plain
-Yjs updates of the same body, so they carry over unchanged. The editor's sender replaces the draft sender and keeps
-its rules, so one loop sends every page in sequence order and a draft's rows and later editor rows stay in order.
+Yjs updates of the same body, so they carry over unchanged. The editor's sender replaces the draft sender, so one loop
+sends every page in sequence order and a draft's rows and later editor rows stay in order. Where its rules differ
+from the old draft sender's is listed under [As built](#as-built).
 
 While the gate is off, `LocalDocument` keeps editing drafts as plain text. Once it is on, drafts open in the native
 editor like any Document: the editing document starts from the downloaded body, if any, and the draft's rows. An empty

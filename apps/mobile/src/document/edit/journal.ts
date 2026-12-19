@@ -114,7 +114,10 @@ export function* acknowledgeDocumentEdits(tx: WriteTransaction, pageId: string, 
   );
 }
 
-/** Gives a refused row a new ID. Its bytes, sequence and dispatch state stay. */
+/**
+ * Gives a row a new ID; its bytes, sequence and dispatch state stay. A row that was ever dispatched may get one only
+ * after the server refused that row in a way that proves it holds no receipt for it (see `DocumentSender`).
+ */
 export function* renumberDocumentEdit(tx: WriteTransaction, pageId: string, from: string, to: string): Task<void> {
   yield* renumberLocalDocumentUpdate(tx, pageId, from, to);
   yield* tx.run({ table: "document_edits", key: pageId }, "UPDATE document_edits SET operation_id = ? WHERE page_id = ? AND operation_id = ?", [

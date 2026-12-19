@@ -105,7 +105,10 @@ export function* replaceLocalDocumentUpdates(
   );
 }
 
-/** Gives a pending local row a new operation ID. Its bytes and sequence stay. */
+/**
+ * Gives a pending local row a new operation ID. Its bytes and sequence stay. A row that may have reached the server
+ * gets one only when the server's refusal proves it holds no receipt for that row under its ID.
+ */
 export function* renumberLocalDocumentUpdate(tx: WriteTransaction, pageId: string, from: string, to: string): Task<void> {
   const result = yield* storageTransaction(tx).runInternal(
     { table: "document_updates", key: pageId },
