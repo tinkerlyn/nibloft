@@ -115,3 +115,52 @@ The fixture is in memory. H0/C06 owns the installable sample and persistence.
 The scripted check uses UIKit's input and position APIs. A physical iPad is
 needed to measure hardware input latency and assess candidate providers,
 dictation, Apple Pencil Scribble, pointer selection and VoiceOver quality.
+
+## Physical iPad
+
+Debug numbers are not representative, so measure in Release.
+`NIBLOFT_IOS_DOCUMENT_INPUT_PROTOTYPE=true` opens the prototype and its scripted
+check in a Release build. Export it for both prebuild and the Xcode build:
+`app.config.ts` exposes the screen, and the `DocumentInput` pod compiles the
+check into Release when `pod install` sees the variable. The switch is off by
+default, and the config refuses it for the App Store bundle identifier. Use
+another `NIBLOFT_IOS_BUNDLE_ID` so the build installs beside a TestFlight copy
+and leaves its data alone.
+
+```sh
+export NIBLOFT_IOS_DOCUMENT_INPUT_PROTOTYPE=true NIBLOFT_IOS_BUNDLE_ID=dev.nibloft.ipad
+pnpm --filter @nibloft/mobile ios:prebuild
+cd apps/mobile/ios
+xcodebuild -workspace Nibloft.xcworkspace -scheme Nibloft -configuration Release \
+  -destination generic/platform=iOS -derivedDataPath "$SCRATCH/dd" \
+  -allowProvisioningUpdates CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$TEAM" build
+xcrun devicectl device install app --device "$DEVICE" \
+  "$SCRATCH/dd/Build/Products/Release-iphoneos/Nibloft.app"
+```
+
+Run the scripted check on the unlocked iPad, then copy its result off:
+
+```sh
+xcrun devicectl device process launch --device "$DEVICE" --terminate-existing \
+  dev.nibloft.ipad --nibloft-document-input-check
+xcrun devicectl device copy from --device "$DEVICE" --domain-type appDataContainer \
+  --domain-identifier dev.nibloft.ipad --source tmp/nibloft-document-input.json \
+  --destination result.json
+```
+
+The check finishes within about 20 seconds and leaves the screen open. To
+type by hand without the script, open the link instead:
+
+```sh
+xcrun devicectl device process launch --device "$DEVICE" --terminate-existing \
+  --payload-url nibloft://debug/document-input dev.nibloft.ipad
+```
+
+Home also links to the prototype while signed out. Timing samples follow the
+display link, so they come in steps of one frame.
+
+Five runs on an iPad Air 11-inch (M4) in December 2026 gave 16.4 ms median and
+16.5 ms p95 over 61 paced keystrokes, one frame at 60 Hz. The nine-key burst
+during a remote edit gave 50.9 ms median and 76.2 ms p95 over 46 samples,
+91.7 ms at most. Each queued keystroke waits one more frame for the edit in
+flight, so the burst climbs in steps of about 16.7 ms.

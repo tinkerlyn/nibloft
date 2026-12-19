@@ -3,7 +3,7 @@ import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { useLinkTo, useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { documentInputCheckRequested } from "../document/input/DocumentInputPrototypeScreen";
+import { documentInputCheckRequested, documentInputPrototypeEnabled } from "../document/input/DocumentInputPrototypeScreen";
 import { AccountEntry } from "../account/profile/AccountEntry";
 import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
 import { accountKey } from "../connection";
@@ -51,20 +51,26 @@ export function HomeScreen() {
           <Text style={link}>{t("credits.about")}</Text>
         </Pressable>
       </View>
-      {__DEV__ && (
+      {(__DEV__ || documentInputPrototypeEnabled()) && (
         <View style={styles.links}>
-          <Pressable accessibilityRole="button" onPress={() => navigation.navigate("InkPrototype")}>
-            <Text style={link}>Ink prototype</Text>
-          </Pressable>
+          {__DEV__ && (
+            <Pressable accessibilityRole="button" onPress={() => navigation.navigate("InkPrototype")}>
+              <Text style={link}>Ink prototype</Text>
+            </Pressable>
+          )}
           <Pressable accessibilityRole="button" onPress={() => linkTo("/debug/document-input")}>
             <Text style={link}>Open Document input prototype</Text>
           </Pressable>
-          <Pressable accessibilityRole="button" onPress={() => linkTo("/debug/document-projection")}>
-            <Text style={link}>Open Document projection prototype</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" onPress={() => linkTo("/debug/connection")}>
-            <Text style={link}>Connections</Text>
-          </Pressable>
+          {__DEV__ && (
+            <>
+              <Pressable accessibilityRole="button" onPress={() => linkTo("/debug/document-projection")}>
+                <Text style={link}>Open Document projection prototype</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={() => linkTo("/debug/connection")}>
+                <Text style={link}>Connections</Text>
+              </Pressable>
+            </>
+          )}
         </View>
       )}
     </SafeAreaView>

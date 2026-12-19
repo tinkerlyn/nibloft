@@ -30,6 +30,11 @@ const associatedDomains: string[] = [
   ...webCredentialDomains.filter((domain) => domain !== associatedDomain).map((domain) => `webcredentials:${domain}`),
 ];
 const bundleIdentifier = process.env.NIBLOFT_IOS_BUNDLE_ID || "dev.nibloft.ipad";
+// Opens the Document input prototype and its scripted check in a Release build, to measure input on an iPad.
+const documentInputPrototype = process.env.NIBLOFT_IOS_DOCUMENT_INPUT_PROTOTYPE === "true";
+if (documentInputPrototype && bundleIdentifier === "com.nibloft.app") {
+  throw new Error("NIBLOFT_IOS_DOCUMENT_INPUT_PROTOTYPE is for measuring builds. Use another NIBLOFT_IOS_BUNDLE_ID than the App Store one.");
+}
 const relayOrigin = process.env.NIBLOFT_PUSH_RELAY_ORIGIN?.trim();
 const topic = process.env.NIBLOFT_PUSH_APNS_TOPIC?.trim();
 const environment = process.env.NIBLOFT_PUSH_APNS_ENVIRONMENT?.trim();
@@ -58,7 +63,12 @@ export default {
   orientation: "default",
   userInterfaceStyle: "automatic",
   locales: usageStrings,
-  extra: { appSource: buildSource(process.env), ...(push && { push }), eas: { projectId: "24abf76e-158a-41bd-b253-bb47f3bdfabc" } },
+  extra: {
+    appSource: buildSource(process.env),
+    ...(push && { push }),
+    ...(documentInputPrototype && { documentInputPrototype }),
+    eas: { projectId: "24abf76e-158a-41bd-b253-bb47f3bdfabc" },
+  },
   ios: {
     bundleIdentifier,
     ...(push && { entitlements: { "aps-environment": environment === "sandbox" ? "development" : "production" } }),

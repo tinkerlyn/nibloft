@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, View } from "r
 import { useNavigation } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { documentInputModule } from "../../../modules/document-input";
+import { documentInputCheckRequested, documentInputPrototypeEnabled } from "./prototypeGate";
 import { colors, layout, radius, space, typography } from "../../design/tokens";
 import { DocumentInput, type DocumentInputHandle } from "./DocumentInput";
 import { FixtureDocument, scriptedRemote } from "./fixtureModel";
@@ -11,10 +12,10 @@ import { sampleNote } from "./sampleNote";
 import type { Delivery, InputEvent, Patch, Point } from "./protocol";
 
 export function useDocumentInputPrototype() {
-  return __DEV__;
+  return documentInputPrototypeEnabled();
 }
 
-export const documentInputCheckRequested = () => __DEV__ && documentInputModule.checkRequested();
+export { documentInputCheckRequested, documentInputPrototypeEnabled };
 
 export function DocumentInputPrototypeScreen() {
   const [model] = useState(() => new FixtureDocument(sampleNote));
