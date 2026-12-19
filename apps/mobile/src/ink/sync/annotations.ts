@@ -124,10 +124,15 @@ function erasedTwins(base: readonly FileStroke[], mine: readonly boolean[], thei
 
 /**
  * A File erase made on an annotation that changed since the pane saw it (`edit.base`), applied to the annotation as it
- * is now. Two panes showing one PDF page each erase whole strokes of the annotation they show: both erases hold, and
- * when they leave no stroke the annotation is deleted. Undefined when the two changes cannot both be kept (anything
- * other than erasing whole strokes on either side, a different colour or page, or nothing left to erase): the gesture
- * is refused as before.
+ * is now. Two panes showing one PDF page each erase different whole strokes of the annotation they show: both erases
+ * hold, and when they leave no stroke the annotation is deleted. Undefined when the two changes cannot both be kept:
+ * anything other than erasing whole strokes on either side, a different colour or page, or a stroke both sides erased.
+ * The gesture is then refused as before.
+ *
+ * Erasing no stroke twice keeps undo safe. Each side erased at least one stroke the other kept, so the result has fewer
+ * strokes than this pane left and than the other side left. A pane undoes or redoes a step only while the annotation is
+ * exactly as that step left it (InkHistory in the native module), so neither pane can take back its erase and restore
+ * a stroke the other one erased: both undos are dropped.
  */
 function rebaseErase(edit: InkEdit, current: FileInkItem): InkEdit | undefined {
   const { replace, base } = edit;
@@ -138,6 +143,7 @@ function rebaseErase(edit: InkEdit, current: FileInkItem): InkEdit | undefined {
   const mine = keptStrokes(base.anchor.strokes, result?.anchor.strokes ?? []);
   const theirs = keptStrokes(base.anchor.strokes, current.anchor.strokes);
   if (!mine || !theirs || erasedTwins(base.anchor.strokes, mine, theirs)) return undefined;
+  if (base.anchor.strokes.some((_, i) => !mine[i] && !theirs[i])) return undefined;
   const strokes = base.anchor.strokes.filter((_, i) => mine[i] && theirs[i]);
   if (strokes.length === current.anchor.strokes.length) return undefined;
   if (!strokes.length) return { replace, base: current, items: [] };

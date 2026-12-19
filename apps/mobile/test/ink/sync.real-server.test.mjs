@@ -392,6 +392,22 @@ describe.skipIf(!hasSwift())("two iPad panes erasing one PDF annotation", () => 
     expect(reopened.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
   });
 
+  it("refuses an erase that repeats a stroke the other pane erased, so its undo cannot bring that stroke back", async () => {
+    const f = await fixture();
+    const { engine, left, right, id, web, strokesOf } = await open(f, [A, B, C]);
+    expect((await left.erase(0)).errors).toEqual([]);
+    // The right pane still shows A and erases A and B in one gesture.
+    expect((await right.erase(0, 1)).errors).toEqual(["Ink changed while erasing. Retry on the latest drawing."]);
+    for (const pane of [left, right]) expect(strokesOf((await pane.deliver()).items)).toEqual([[id, [B, C]]]);
+    const undo = await right.run("undo");
+    expect(undo.commits).toEqual([]);
+    expect(strokesOf((await left.deliver()).items)).toEqual([[id, [B, C]]]);
+    await engine.sync();
+    expect(engine.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+    expect(strokesOf(engine.getSnapshot().items)).toEqual([[id, [B, C]]]);
+    expect(await web()).toEqual([[id, [B, C]]]);
+  });
+
   it("deletes the annotation when the erases leave nothing, also when the update waits on a busy canvas and the app closes offline", async () => {
     const f = await fixture();
     const { engine, left, right, id, pageId, web, strokesOf } = await open(f, [A, B]);

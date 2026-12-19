@@ -23,7 +23,8 @@ const line = (x: number): InkAnchor["strokes"][number] => ({
 });
 const A = line(0.1),
   B = line(0.2),
-  C = line(0.3);
+  C = line(0.3),
+  D = line(0.4);
 const annotation = (...strokes: InkAnchor["strokes"]): FileInkItem => ({
   id: randomUUID(),
   color: "blue",
@@ -268,6 +269,90 @@ describe.skipIf(!hasSwift())("two Swift PDF panes sharing one SQLite journal (#3
     const views = await settle();
     expect(views.map((view) => view.items)).toEqual([[{ ...y, anchor: { ...y.anchor, strokes: [A] } }], [{ ...y, anchor: { ...y.anchor, strokes: [A] } }]]);
     expect(await relaunch()).toEqual([{ ...y, anchor: { ...y.anchor, strokes: [A] } }]);
+  });
+
+  // After a merge neither pane may take its erase back: that would restore a stroke the other pane erased.
+  async function undoDropped(...panes: Awaited<ReturnType<typeof pane>>[]) {
+    for (const each of panes) {
+      const undo = await each.run("undo");
+      expect(undo.commits).toEqual([]);
+      expect(undo.errors).toEqual(["undoDropped"]);
+    }
+  }
+
+  // Right still shows A: erasing A and B, the whole annotation, or A together with Y's B repeats the left erase of A.
+  it.each([[[0, 1]], [[0, 1, 2]], [[0, 4]]])(
+    "refuses erase %j that also repeats a stroke the other pane erased, and its undo restores nothing",
+    async (erase) => {
+      const x = annotation(A, B, C),
+        y = annotation(A, B);
+      const { left, right, settle, relaunch } = await setup(x, y);
+      expect((await left.erase(0)).errors).toEqual([]);
+      expect((await right.erase(...erase)).errors).toEqual([changed]);
+      const views = await settle();
+      expect(views.map((view) => view.canUndo)).toEqual([true, false]);
+      expect((await right.run("undo")).commits).toEqual([]);
+      await settle();
+      expect((await relaunch()).map((item) => item.anchor.strokes)).toEqual([
+        [B, C],
+        [A, B],
+      ]);
+    },
+  );
+
+  it("drops both undos after a merge that leaves nothing, and the annotation stays deleted", async () => {
+    const { left, right, settle, relaunch } = await setup(annotation(A, B));
+    await left.erase(0);
+    expect((await right.erase(1)).errors).toEqual([]);
+    await settle();
+    await undoDropped(left, right);
+    await settle();
+    expect(await relaunch()).toEqual([]);
+  });
+
+  it("keeps three alternating stale erases and drops every undo of them", async () => {
+    const { left, right, settle, relaunch } = await setup(annotation(A, B, C, D));
+    await left.erase(0);
+    // Right never saw the left erase, left never sees the right one: each erase is merged.
+    expect((await right.erase(1)).errors).toEqual([]);
+    const third = await left.erase(1);
+    expect(third.errors).toEqual([]);
+    expect(third.commits[0]!.edits[0]!.base?.anchor.strokes).toEqual([B, C, D]);
+    const views = await settle();
+    expect(views.map((view) => view.items[0]!.anchor.strokes)).toEqual([[D], [D]]);
+    // Left has two erases to take back, right one: none of them restores anything.
+    await undoDropped(left, right, left);
+    expect((await settle()).map((view) => view.canUndo)).toEqual([false, false]);
+    expect((await relaunch()).map((item) => item.anchor.strokes)).toEqual([[D]]);
+  });
+
+  it("merges a stale redo of an erase like an erase, then drops both undos", async () => {
+    const { left, right, settle, relaunch } = await setup(annotation(A, B, C));
+    await left.erase(0);
+    await settle();
+    await left.run("undo");
+    await settle();
+    // Right erases C. Left has not received it and redoes its erase of A.
+    await right.erase(2);
+    const redo = await left.run("redo");
+    expect(redo.errors).toEqual([]);
+    expect(redo.commits[0]!.kind).toBe("undo");
+    const views = await settle();
+    expect(views.map((view) => view.items[0]!.anchor.strokes)).toEqual([[B], [B]]);
+    await undoDropped(left, right);
+    await settle();
+    expect((await relaunch()).map((item) => item.anchor.strokes)).toEqual([[B]]);
+  });
+
+  it("refuses a stale undo of an erase, which would restore strokes", async () => {
+    const { left, right, settle, relaunch } = await setup(annotation(A, B, C));
+    await left.erase(0);
+    await settle();
+    // Right erases C. Left has not received it and undoes its erase of A.
+    await right.erase(1);
+    expect((await left.run("undo")).errors).toEqual([changed]);
+    await settle();
+    expect((await relaunch()).map((item) => item.anchor.strokes)).toEqual([[B]]);
   });
 
   it("refuses erases of identical strokes when it cannot tell whether both panes erased the same one", async () => {
