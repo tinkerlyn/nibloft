@@ -1,0 +1,429 @@
+# Native Document editor
+
+> **Work in progress.** This document describes the editor while it is being built. Real Documents stay read-only on
+> the iPad until the [acceptance harness](#acceptance-harness) passes and the [release switch](#the-gate) is turned on.
+
+The editor edits a Document page or row body with the native text input of [the input bridge](../input/README.md),
+bound to the Yjs body through the guarded model of
+[`@nibloft/document-model`](../../../../../packages/document-model/README.md). Local changes stay in the account
+replica until the server acknowledges them through the
+[Document update route](../../../../server/src/mobile/documents/README.md). There is no web view and no optimistic
+display: Swift shows an edit only after JavaScript has applied it to the model.
+
+| Part | Files | Role |
+| --- | --- | --- |
+| Native input | `modules/document-input` | One `UITextView` (TextKit 2) for the whole Document, one paragraph per display block. |
+| Adapter | `adapter.ts` | Flattens the model projection into display blocks and turns projection changes into display patches. |
+| Controller | `controller.ts` | One per input view. Turns input edits into model intents and replies with acknowledgments. |
+| Session | `session.ts`, `remote.ts` | One per account and page, shared by every pane showing it. Owns the editing `Y.Doc`, its binding and its undo history, merges server changes and records local updates. |
+| Journal and sender | `journal.ts`, `send.ts`, `migration.ts` | Keeps local updates until the server acknowledges them and sends each exactly once. |
+| Screen and gate | `DocumentEditor.tsx`, `gate.ts` | Chooses the editor or the [read view](../read/README.md) for a pane. |
+
+Shared code enters only through `src/reuse/` (`reuse/document` for the model).
+
+## What the editor shows
+
+The adapter turns every editable text block into one display block and every other block into one atom display block
+(U+FFFC), in document order. Nothing is hidden and nothing is dropped from the display.
+
+| Content | Display | Editing |
+| --- | --- | --- |
+| Paragraphs and headings 1–3, at the root, in list items and in quotes | Text block with alignment and text colour | Full text editing and marks |
+| Bulleted, numbered and to-do list items | Their paragraphs, indented by depth, with the marker or checkbox the read view draws (`listMarker` for `start` and `a`, `A`, `i`, `I`). Later paragraphs of an item are indented continuations without a marker. | Text, Enter, Backspace, indent, outdent, check |
+| Quotes | Their paragraphs with one bar per quote level | Text, Enter, Backspace lifts the line out |
+| Dividers | Atom drawn as a rule | Delete as a unit, insert at the root |
+| Hard breaks | U+2028 inside the block | Shift-Return inserts one |
+| Mentions, dates, page links, link chips, inline maths | Inline atom with its label (name, date in the account's date order, page title, chip title, LaTeX source) | Delete as a unit; not editable inside |
+| Text with an unknown mark or attribute, opaque inline content | Visible text or a labelled inline atom, marked protected | Edits that touch it are refused |
+| Every other block: tables, images, callouts, toggles, code, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
+
+Cards are `NSTextAttachmentViewProvider` views inside the one text view. Each occupies one character, so a selection
+across several blocks can include them; the model refuses edits that cross them. Card previews come from the read
+model (`readBlocks` over the editing document), located by the block's path, and refresh at most once a second after
+remote changes. Images inside cards, and richer native drawing of individual families, are later work.
+
+## Input protocol
+
+These additions to [the bridge](../input/README.md) keep its revision, ordering and refusal rules.
+
+**Batches.** Swift sends queued requests together in one `edits` event, `{ revision, edits: [{ sequence, edit }] }`,
+as soon as the previous batch is acknowledged. A batch holds text insertions, replacements and deletions inside one
+block, grapheme deletions that stay inside a block and soft breaks, followed by at most one other edit (split, join,
+mark, block command, paste, undo). Swift computes each member's target against a scratch copy of the block text with
+the earlier members applied. The scratch copy is never drawn; it is the seam for optimistic display that the bridge
+names. JavaScript applies the members in order in one turn, coalescing consecutive insertions that continue at the
+previous landing point, and consecutive backward deletions, into one model edit. It replies with one `acks` delivery
+holding one acknowledgment per member; a coalesced group's patch and landing selection travel on its last
+acknowledgment. When a member is refused, the rest of the batch is refused as `stale`, and Swift queues those requests
+again against the displayed state. A request whose captured range depended on a refused member is refused as a
+conflict.
+
+**Runs.** A run may be an atom: `{ text: "\uFFFC", atom: { kind: "known" | "opaque", label } }`. U+FFFC is valid only
+in atom runs. Opaque atoms are covered by a protected span.
+
+**Block styles.** `BlockStyle` adds `quote` (the number of enclosing quotes), `marker` (the list marker text, computed
+in JavaScript), `continuation` (a later paragraph or heading of a list item), `align`, `color`, and for cards `icon`
+and `preview`. Checked to-dos are struck through and dimmed, as in the read view.
+
+**Edits.** `deleteBlock { block }` deletes a divider. `setBlockType { at, blockType }` takes `paragraph`, `heading1`
+to `heading3`, `bullet`, `ordered` or `task`. `insertBlock { at, blockType }` takes `divider` or `quote`.
+`setLink { range, href }` adds, replaces or (with `null`) removes a link. `paste { range, text }` keeps line breaks.
+
+**Refusals** add `too-large` and `read-only`.
+
+**Events and props.** `open { block }` asks for a card's sheet and `openLink { href }` follows a link (pages open in
+the app, other links in the system). A `state` delivery carries `canUndo` and `canRedo`. The view takes `readOnly`
+(selection and copy still work), `labels` (localized strings; Swift holds no user-visible text of its own), an
+initial scroll offset, and reports its scroll offset. It hosts the page header (cover, title, actions) as a React
+Native child at the top of the text view's scroll content and keeps the top inset equal to its height, so the text
+view is the pane's only scroller and TextKit 2 lays out only what is visible.
+
+**Other Swift changes.** Backspace, forward delete or a selection next to or over a divider sends `deleteBlock`.
+`paste(_:)` sends `paste` with the pasteboard's plain text; a text drop is a paste, text dragging is off, and Writing
+Tools are off. Copy writes plain text with atom labels and card previews in place of U+FFFC. A forwarding undo
+manager makes the system undo gestures and the shortcut bar send `undo` and `redo`. Find works; Replace goes through
+the ordinary replacement path. The timing samples stay in prototype builds only.
+
+## Adapter
+
+**Flattening.** The adapter walks the projection: a text block becomes a display block whose ref is the model's leaf
+ref, with its list and quote context as style; a divider or any opaque block becomes an atom block with its own ref.
+It keeps each leaf's parent list item, so task, indent and outdent commands target the item. Display offsets are model
+offsets: UTF-16 text, one unit per hard break or inline atom. Flattened blocks are cached by projected block object;
+the model reuses frozen block objects for unchanged content, so after a transaction the adapter compares child
+objects by identity and re-flattens only those that changed, plus ordered markers whose index moved.
+
+**Patches and revisions.** The adapter subscribes to the binding. For each published revision it merges the old and
+new display lists by ref (surviving Yjs siblings never reorder) and emits block splices for insertions and removals,
+one `replaceRuns` per changed text (common prefix and suffix removed) and `attributes` for mark or style changes.
+Changes that do not affect the display, such as edit tracking stamps and changes inside an opaque block, publish no
+patch. The display revision advances by one per patch; the adapter records which model revision each display
+revision shows and passes that model revision to `apply`. Local edits put their patch in the acknowledgment; other
+changes, including edits from another pane on the same page, go out as `remote` patches on the same ordered channel.
+
+**Edits.**
+
+| Display edit | Model intent |
+| --- | --- |
+| `insert`, `replace`, `delete` in one block | `replaceText` |
+| `paste` | `replaceText` for the first line, then `splitBlock` and `replaceText` for each further line, as one undo step |
+| `split` | `splitBlock` on the leaf; on a root card or divider, `insertBlock` of a paragraph after it |
+| `joinBackward` | `backspaceAtBlockStart` on the leaf (joins, lifts out of a list or quote) |
+| `joinForward` | `joinBlocks` with the next leaf |
+| `indent`, `outdent` | `indentListItem`, `outdentListItem` on the leaf's item |
+| `toggleTask` | `setBlockAttribute(item, "checked", !checked)` |
+| `toggleMark`, `setLink` | `toggleMark` (a link change removes the old link, then adds the new one, in one undo step) |
+| `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item is `outdentListItem` |
+| `setBlockType` list | `convertToList` on a root paragraph or heading |
+| `insertBlock` | `insertBlock` before the next root block; a page body never ends with the new block (the controller adds the trailing paragraph the web would add) |
+| `deleteBlock` | `deleteBlock` |
+| `undo`, `redo` | The session's undo manager |
+
+Model refusals map to display refusals: `protected-content` to `protected`; `missing-block` and `invalid-range` to
+`invalid-range`; `invalid-text` to `invalid-text`; `invalid-attribute`, `invalid-mark` and `unsupported-structure` to
+`unsupported`; `stale-projection` and `active-transaction` to `stale`. The controller never calls `apply` from a
+subscriber; remote changes arrive in their own turn. An edit that inserts more than 24,000 UTF-16 units, or a
+structural edit whose copied content is larger than that (counting a fixed allowance for each mark run, atom and
+block), is refused as `too-large`, so that each update stays under the server's 128 KiB limit. A row that still
+exceeds it blocks the page as `too-large`.
+
+**Selection.** The landing selection is the model's relative selection resolved with `resolveSelection`; a null
+selection keeps the displayed one. Each undo step stores the relative selection from before the edit and restores it.
+
+**Commands.** The editor offers the web's shortcuts, the edit menu and the shortcut bar:
+
+| Where | Commands |
+| --- | --- |
+| Hardware keyboard | ⌘B, ⌘I, ⌘U, ⌘⇧S strikethrough, ⌘E code, ⌘⇧H highlight, ⌘K link, ⌘⌥0 text, ⌘⌥1–3 headings, ⌘⇧8 bulleted, ⌘⇧7 numbered, ⌘⇧9 to-do, Tab and ⇧Tab in lists, ⌘Z, ⌘⇧Z, ⇧Return |
+| Edit menu on a selection | Bold, Italic, Underline, Strikethrough, Code, Link; Open Link inside a link |
+| Shortcut bar (`inputAssistantItem`) | Block type menu (Text, Heading 1–3, Bulleted, Numbered, To-do, Quote, Divider), indent, outdent, to-do check, undo, redo |
+| Checkbox | Toggles the to-do |
+
+The link prompt is a native alert. JavaScript validates the address with the read view's link rules.
+
+## Paste
+
+Paste inserts the pasteboard's plain text. Each line after the first becomes a new block, exactly as if Enter had been
+pressed, so lines pasted into a list item become items. Rich text from other apps and Nibloft's own copies paste as
+their plain text. A paste of more than 24,000 UTF-16 units or 200 lines is refused as `too-large`. Rich and
+multi-block paste need a fragment intent in the model and are later work.
+
+## Undo
+
+The session keeps one `Y.UndoManager` over the body fragment, tracking only `DOCUMENT_EDIT_ORIGIN`, with a 500 ms
+capture window. Edit tracking stamps (`DOCUMENT_METADATA_ORIGIN`) and remote changes stay outside it. Undo and redo
+run the manager directly; their transactions are journaled and sent like any edit. The history lives as long as the
+session and is shared by the panes showing the page.
+
+Undoing a structural edit can delete a Yjs element together with content a peer added inside it. Until undo is
+guarded, any remote change that touches a block an undo or redo step affected clears both stacks. Keeping text steps
+across remote edits is later work.
+
+## Document state on the iPad
+
+### The editing document
+
+The session builds one `Y.Doc` per account and page: it creates the `default` fragment, applies the verified body
+from the download queue (`queue.readDocument`), then every `document_updates` row of the page in sequence order, and
+binds it with `bindDocument(fragment, { user, now }, { trailingParagraph: true })`. Each `Y.Doc` gets a fresh random
+client ID. If Yjs reports pending structs or deletions after loading, the state is incomplete: the editor opens
+read-only and the session fetches a full snapshot before allowing edits. A body larger than the 4 MiB reply limit
+opens read-only. While a session is open it holds the page's download, so the body cannot be evicted under it.
+
+The session records every update the document emits, by origin:
+
+| Origin | Recorded as |
+| --- | --- |
+| `DOCUMENT_EDIT_ORIGIN`, `DOCUMENT_METADATA_ORIGIN`, the undo manager | Local journal row |
+| The session's remote origin | Remote row (`origin = 'remote'`, acknowledged) |
+
+### Server changes
+
+Server state is merged into the editing document as ordinary Yjs updates with the session's remote origin, outside
+any transaction or transaction listener. The editing document never joins a Hocuspocus room and never sends anything
+except through the journal.
+
+- **Polling.** While a session is open, in the foreground and online, it probes the page with the changes route every
+  10 seconds and when it opens, reconnects or returns to the foreground. When the sequence moved, it requests a
+  snapshot difference with the editing document's state vector (a full snapshot if the vector exceeds 4 KiB), applies
+  it, and in one write stores it as a remote row and advances the page's head (`sequence`, `revision`). While a
+  session is open, the download queue leaves that page's routine refresh to it; a journal write must not reset the
+  queue's refresh deadline.
+- **Live reads**, when added, use a separate replica that holds only server state, initialized from a full snapshot
+  and joined with one SyncStep1. Every update it receives is applied to the editing document and stored as a remote
+  row. The head advances only from a snapshot. A room reset or `4205` discards the replica and rebuilds it from a full
+  snapshot; the editing document keeps what it has.
+- **Body refresh.** When the queue publishes a newer body for an open page, the session applies the part its state
+  vector lacks. Remote rows and acknowledged local rows are deleted once the body covers them (state vector and delete
+  set). When the last pane closes, the session asks the queue to refresh the body.
+
+The snapshot route can include browser typing that the server has not saved yet. If the server loses it, local
+updates can depend on items it no longer has; the [refusals](#sending-and-refusals) recover from that.
+
+### Journal
+
+Local updates use the replica's `document_updates` table (`origin = 'local'`), so the existing checks for unsent work,
+download retention, trash protection, account recovery and salvage cover them. A Document-owned table adds what the
+sender needs:
+
+```sql
+CREATE TABLE document_edits (
+  operation_id TEXT PRIMARY KEY,      -- the document_updates row
+  page_id TEXT NOT NULL,
+  session TEXT NOT NULL,              -- catalog session when queued
+  generation TEXT NOT NULL,           -- restore generation when queued
+  dispatched INTEGER NOT NULL DEFAULT 0 CHECK (dispatched IN (0, 1)),
+  typed TEXT NOT NULL DEFAULT ''      -- text the person entered in this update
+) STRICT
+CREATE INDEX document_edits_page ON document_edits(page_id)
+CREATE TABLE document_heads (
+  page_id TEXT PRIMARY KEY,
+  generation TEXT NOT NULL,
+  sequence TEXT NOT NULL,             -- last server sequence applied by the editor
+  revision TEXT NOT NULL,
+  blocked TEXT,                       -- refusal that stops sending
+  blocked_catalog TEXT                -- catalog watermark at that refusal
+) STRICT
+```
+
+The migration takes the next free ID in the Document range (600–699) and is appended at the end of
+`replicaMigrations` when its pull request is rebased for merge. IDs are allocated per owner, so parallel work in other
+ranges never collides; only the append position changes, and the release-order transcript in the
+[downloads README](../../downloads/README.md) follows it.
+
+- **Queueing.** After each acknowledged batch the session writes one row: the batch's merged update, a lowercase
+  UUIDv7 made at that moment, and its typed text. The write is issued in the same JavaScript turn as the
+  acknowledgment, so rows commit in edit order. While a write is in flight, later batches join the next write. Display
+  does not wait for the commit, so a kill in the interval of one replica commit between display and commit loses that
+  batch; every committed edit survives. Moving to the background waits for pending writes.
+- **Merging.** A row is marked dispatched in a committed write before its first request. Before dispatch, the sender
+  may merge the undispatched rows that follow the last dispatched row into one row with a new UUIDv7, kept at the
+  first row's sequence, up to 128 KiB. The server has never seen undispatched rows. Dispatched rows keep their ID and
+  bytes until acknowledged. Rows without a `document_edits` row (drafts) are never merged.
+- **Order and batches.** Rows are sent per page in sequence order, one request in flight per page, with 1 to 16 rows
+  and at most 256 KiB per request. Acknowledgment marks the rows acknowledged and deletes their `document_edits` rows
+  in one write, after rechecking the catalog session, generation and grant.
+
+### Sending and refusals
+
+The sender runs from the account's sync slot: 2 seconds after the last edit or 10 seconds after the oldest unsent edit,
+whichever comes first; at once when a pane closes, the app moves to the background or the connection returns. The
+interval grows with the Document's size so that sends stay under about 24 of the server's write units per minute. A
+page is sent only when discovery advertises `documents.updates`, the catalog session and generation match the rows,
+the catalog grants edit rights and no lock, the page is not blocked, and the replica is not awaiting restore
+reconciliation. Draft pages also wait for their creation and write grant, as before. Every request rechecks these at
+dispatch.
+
+| Response | Action |
+| --- | --- |
+| Applied | Acknowledge the rows. |
+| Network error, timeout or 5xx | The reply may be lost. Retry the same IDs and bytes with backoff. |
+| `401 session_revoked` | Stop. The account flow ends the session; [access ends](#access-ends) applies to the rows. |
+| `404 not_found` | Block as `gone`, make the editor read-only and refresh the catalog. If the page stays, retry the same IDs after the catalog changes; if it is removed, [access ends](#access-ends). |
+| `423 locked` | Block as `locked`, make the editor read-only, retry the same IDs once the catalog shows the page unlocked. |
+| `409 unsupported_page_type` | The body is no longer a Document: access ends for the editor. |
+| `409 mobile_generation_changed` | Stop and follow [restore generation](#restore-generation). |
+| `400 invalid_input` | Block as `rejected`. Offer Copy and Discard. |
+| `400 invalid_document_update` | Send the batch's rows one at a time to find the first refused row, then block as `rejected` from that row on. Offer Copy and Discard. |
+| `409 document_dependencies_missing` | Fetch a full snapshot. If the editing document holds server state the server now lacks, journal the difference between them (remote items only) as a new row ahead of the pending rows and send it first. After three attempts, block as `dependencies`. |
+| `409 document_update_id_reused` | Give that row a new UUIDv7 in a committed write and send again. A second refusal blocks as `rejected`. |
+| `409 document_update_expired` | Fetch a snapshot. If the server already contains the row's items and deletions, acknowledge it; otherwise give it a new UUIDv7 and send again. |
+| `409 document_clock_skew` | Keep the rows and show that the iPad's clock is wrong. When the clock changes, give the refused rows new UUIDv7s and send again. |
+| `413 payload_too_large` | Halve the number of rows per request, down to one. One row that is still too large blocks as `too-large`. |
+| `413 document_too_large` | Block as `too-large`, make the editor read-only, offer Copy and Discard. |
+| `429 too_many_requests` | Wait for `Retry-After`; same IDs and bytes. |
+| `503 catalog_checkpoint_unavailable` | Retry after five seconds; same IDs and bytes. |
+
+A refused batch changes nothing on the server, and Yjs ignores items it already has, so a row given a new ID after a
+refusal cannot duplicate content. Discard deletes the page's unacknowledged rows and rebuilds the editing document
+from the body.
+
+### Restore generation
+
+A new restore generation, seen in the catalog or as `mobile_generation_changed`, closes the editing document; the
+pane shows the read view until the new generation's body has downloaded. The sender then reconciles the old rows in
+one write: acknowledged and remote rows are deleted; unacknowledged rows are applied in order to a scratch document
+built from the new body. Each row that integrates without pending structs or deletions gets a new UUIDv7 under the new
+generation and keeps its bytes and sequence. From the first row that does not integrate, the rows move to recovery as
+typed text. The session then reopens. A new catalog session for the same account, after signing in again, is
+reconciled the same way.
+
+### Access ends
+
+A page moved to the trash keeps its unacknowledged rows, blocked as `gone`, until it is restored (sending resumes with
+the same IDs once the body is back) or deleted permanently. When the catalog removes the page otherwise, the page
+stops being a Document, or the account's session ends terminally, the iPad keeps no server content for the page. In
+the same write as the purge, unacknowledged editor rows are replaced by one recovery update in
+`sync_detached_updates`: a fresh Yjs document whose plain paragraphs hold only the rows' typed text. Their bytes are
+not kept, because a structural edit's update can carry copies of other people's text. The body, remote rows,
+acknowledged rows, head and search entries are deleted, and an open session closes and destroys its document. The
+recovered text appears in the sidebar's recovery list and in the account recovery export, with Copy and Discard.
+
+### Kill, relaunch and lost replies
+
+After a kill, the session rebuilds the editing document from the body and the journal. Dispatched rows are sent again
+with the same IDs and bytes, and the server answers a replay with the saved outcome; undispatched rows may be merged
+first. A lost reply is the same case without the relaunch. A replica restored from a device backup stays read-only
+until the account is reconciled.
+
+## Drafts made on the iPad
+
+Pages created on the iPad keep their `document_drafts` lifecycle: creation and grant preconditions, retirement once the
+body covers every acknowledged row, refusal, recovery text and Copy and Discard. Their existing journal rows are plain
+Yjs updates of the same body, so they carry over unchanged. The editor's sender replaces the draft sender and keeps
+its rules, so one loop sends every page in sequence order and a draft's rows and later editor rows stay in order.
+
+While the gate is off, `LocalDocument` keeps editing drafts as plain text. Once it is on, drafts open in the native
+editor like any Document: the editing document starts from the downloaded body, if any, and the draft's rows. An empty
+Document shows one placeholder block that exists only in the display; the first text typed into it inserts a
+paragraph. Drafts with recovery text keep showing it with Copy and Discard. `LocalDocument` and the plain-text editing
+in `draftText.ts` are removed with the release switch; `draftParagraphs` and `draftText` remain for reading recovery.
+
+## The gate
+
+`gate.ts` decides whether a pane opens the editor:
+
+```text
+editable(page) = discovery advertises documents.snapshot, .changes and .updates
+             and the catalog grants edit rights without a lock
+             and (DOCUMENT_EDITOR_RELEASED
+                  or (an editor check build and the account's issuer is a loopback address))
+```
+
+`DOCUMENT_EDITOR_RELEASED` is a constant, `false` until the acceptance harness passes and the owner approves the
+release. Editor check builds are Debug builds and builds made with `NIBLOFT_IOS_DOCUMENT_EDITOR_CHECK=true`;
+`app.config.ts` refuses that variable for the App Store bundle identifier. No build can therefore edit a Document on a
+real server before the release switch. When `editable` is false, `DocumentReader` draws the page exactly as before.
+Unit tests inject the gate; the Node harness drives the session directly and never consults it. `DocumentReader`
+makes the choice, so the shell mounts it unchanged. Full rows pass their properties as the editor's header; the row
+inspector's preview keeps the read view.
+
+## Acceptance harness
+
+The harness proves that a real web client and the iPad's model can edit the same Document at the same time without
+losing a confirmed edit, duplicating anything, keeping data after access ends or dropping content the iPad does not
+know.
+
+- **Where.** `apps/mobile/test/document/mixed/`, in a Vitest project of its own run with
+  `pnpm --filter @nibloft/mobile test:mixed`, outside the default `pnpm test`.
+- **Server.** A throwaway local server from `startConnectionServers({ webDir })`, serving the web app built once per
+  run, with WebSocket upgrades forwarded to the collaboration route.
+- **Web client.** Headless Chromium through Playwright, signed in with a session cookie, typing into the real TipTap
+  editor and reading it from the page.
+- **The iPad's model.** The app's own TypeScript under Node: replica storage with the Node SQLite driver, the
+  connection client with the fixture transport and its fault injection (offline, dropped replies), catalog sync, the
+  download wire, and the editor session and controller driven by scripted `edits` batches as Swift sends them. No
+  React is involved.
+- **Assertions** compare the server's Yjs state, the browser's document and the iPad's projection, and read the
+  replica's tables directly. Every typed run carries a unique token, so "exactly once" is a count.
+
+| Scenario | Assertion |
+| --- | --- |
+| Both clients type in the same and in neighbouring paragraphs, online | All three states converge; each token appears exactly once and in its typed order. |
+| The web adds a table, a callout, an image and a plugin block; the iPad types, splits and joins around them and tries to delete across one | The blocks' Yjs item IDs and encoded bytes are unchanged, the browser still draws them, the iPad shows cards, the delete is refused. |
+| The web comments on a passage; the iPad types before, inside and after it and splits the paragraph after it | The comment's anchor resolves to the expected passage on the server and in the browser; an untouched passage still matches its quote. |
+| The iPad edits offline while the web edits; the iPad reconnects | Convergence; each iPad token appears once; one receipt per sent row. |
+| Kill and relaunch: the iPad edits offline, its replica is abandoned without closing and reopened from the same files, then reconnects. Also killed after dispatch and before the reply. | Every committed edit is visible after relaunch and reaches the server once; a replayed row returns its saved outcome and adds no history credit. |
+| Lost reply: the transport drops the reply to an applied request | The retry uses the same IDs and bytes; the body and receipts are unchanged by the replay. |
+| Revoked grant: the owner removes the iPad user's access while the iPad holds unsent edits and an open session | The replica holds no body, remote or acknowledged rows, head or search entry for the page; no server-authored token appears in any table; the recovery update holds only the iPad's typed tokens; the session is closed. |
+| History restore in the browser while the iPad edits offline | Convergence; iPad edits at surviving parents are visible; nothing is duplicated. |
+| Restore generation rotated while the iPad holds unsent edits | Integrating rows are sent once under the new generation with new IDs; the others are in recovery; no old ID is reused. |
+| Locked page, page moved to the trash and restored | The editor turns read-only and resumes with the same IDs. |
+
+**Fixtures per block family.** Each family has a web-authored fixture, generated with the web's real extensions like
+the model's fixtures, and an iPad-authored one. Each checks the iPad's display snapshot, the iPad's edit script, the
+resulting web document, and that the web opens the iPad's result without writing anything.
+
+| Family | Covered |
+| --- | --- |
+| Paragraphs | Typing, replace, split, join, alignment and colour kept |
+| Headings 1–3 | Type changes both ways, Enter at start and end |
+| Bulleted, numbered, to-do lists | Nesting, continuation paragraphs, `start` and numbering type, check, indent, outdent, Enter on an empty item, Backspace at the start |
+| Quotes | Nested list inside, nested quote, Enter, Backspace lift, insertion |
+| Dividers | Insertion, deletion, Enter on a divider |
+| Hard breaks and marks | Bold, italic, underline, strikethrough, code, link, text colour, highlight, overlapping marks |
+| Inline atoms | Mentions, dates, page links, link chips and inline maths kept, deleted as a unit, text typed beside them |
+| Protected content | Unknown marks and attributes, opaque inline content and every opaque block family above: kept and refused |
+
+**What the simulator and an iPad add.** The Node harness does not run Swift. The simulator check
+(`scripts/ios-document-editor-check.mjs`, against a local fixture server) covers batching with the real controller (a
+burst during a remote edit, typing in a 5,000-item list), marked text during remote patches, paste, the shortcuts,
+menu and shortcut bar, atoms and cards, read-only mode, VoiceOver labels, and a SIGKILL while typing followed by a
+relaunch that shows the text and sends it once. A physical iPad measures hardware keyboard latency on the M4 and M1
+iPad Air and checks Scribble and dictation.
+
+## Performance
+
+The input bridge with one edit in flight measured 16.4 ms median and 16.5 ms p95 for steady typing on an iPad Air
+11-inch (M4) in Release, and 50.9 ms median and 76.2 ms p95 for a nine-key burst during a remote edit, rising one
+frame per queued key. Batches take every key typed while a batch is in flight, so a burst costs about one more frame
+however long it is. The target is p95 under 100 ms from key to display.
+
+The model takes 11.0 ms median and 18.0 ms p95 for a keystroke in one 5,000-item list on the same iPad, against a
+16 ms budget; every other measured workload is under it. This is accepted for the first release:
+
+- It is two milliseconds over a frame in an extreme Document, and remains far inside the 100 ms target.
+- When the model falls behind, the keys that queue are coalesced into one model edit in the next batch, so latency
+  stays bounded instead of growing with the burst.
+- The remaining cost is the re-projection of the list block that holds all 5,000 items. Reducing it means changing
+  how the guarded projection reuses entries, the code that protects unknown content, for a gain of about 2 ms.
+
+The simulator check and the hardware run must keep the 100 ms p95 target while typing in that Document.
+
+## Known differences from the web
+
+- Deleting a selection removes exactly the selected characters. The web writes the change through a text diff, which
+  can keep an equal character from the selection and delete its neighbour instead. Both converge to the same text;
+  only a peer's concurrent formatting can end on a different character.
+- Forward delete at the end of a block joins only with a following text block in the same parent.
+- Lines pasted into a list item become separate items.
+
+## Not yet supported
+
+- Selection, replacement, paste and deletion across several blocks; moving blocks; undo kept across remote edits;
+  live reads, presence and remote carets.
+- Editing callouts, toggles and code blocks; inserting link chips, cards and mentions; jumps to headings and contents.
+- Tables, columns, tabs, synced blocks, embedded databases, media, maths and diagrams, passage comments and linked PDF
+  quotes. They stay visible as cards and intact.
+- Wrapping existing text in a quote and changing a list's type. The model has no intent for either.
+- Search of unsent edits: offline search follows the acknowledged body.
