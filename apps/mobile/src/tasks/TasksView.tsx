@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { usePageInsetStyle } from "../shell/GutterFrame";
 import { useIsFocused } from "@react-navigation/native";
 import { AccessibilityInfo, AppState, FlatList, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
@@ -13,8 +13,9 @@ import { dateTimeFormat, intlLocale } from "../reuse/i18n";
 import { formatMentionDate, taskRepeatLabel, parseTaskRepeat } from "../reuse/tasks";
 import type { SearchLocator } from "../search/query";
 import type { SyncEngine } from "../sync";
-import { taskLists, taskOpenLimit, type TaskFilters, type TaskRow, type TasksSnapshot } from "./model";
+import { displayedTask, taskLists, taskOpenLimit, type TaskFilters, type TaskRow, type TasksSnapshot } from "./model";
 import { taskToday } from "./replica";
+import { TaskAssigneeControl, TaskDateControl, taskEditable, type TaskPicker } from "./TaskControls";
 
 type Props = {
   engine?: SyncEngine;
@@ -25,6 +26,8 @@ type Props = {
   open(pageId: string, locator?: SearchLocator): void;
   spaces: readonly { id: string; name: string; kind: string }[];
   contentStyle?: StyleProp<ViewStyle>;
+  /** The server's first day of the week, for the due date calendar. */
+  mondayFirst?: boolean;
 };
 
 type Line =
@@ -53,7 +56,7 @@ export function TasksView(props: Props) {
   );
 }
 
-function TaskList({ engine, available, supported, offline, open, spaces, contentStyle: base }: Props) {
+function TaskList({ engine, available, supported, offline, open, spaces, contentStyle: base, mondayFirst = false }: Props) {
   const inset = usePageInsetStyle();
   const contentStyle = [base, inset];
   const { t, scheme, locale, dateOrder } = useAccountPresentation();
@@ -71,6 +74,7 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
   const [workspaceId, setWorkspaceId] = useState("");
   const [doneOpen, setDoneOpen] = useState(false);
   const [activeId, setActiveId] = useState<string>();
+  const [picking, setPicking] = useState<{ id: string; kind: TaskPicker }>();
   const list = useRef<FlatList<Line>>(null);
   const keys = useRef<{ focus(): Promise<void> }>(null);
   const lifetime = useRef<{ engine?: SyncEngine; active: boolean }>(undefined);
@@ -173,7 +177,11 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
       });
   }
 
-  function keyboard(key: "previous" | "next" | "toggle" | "open") {
+  function sendEdits() {
+    if (!offline && lifetime.current?.active) void engine?.syncTaskChanges();
+  }
+
+  function keyboard(key: "previous" | "next" | "toggle" | "open" | "date" | "assignees") {
     const active = taskIndices.findIndex((index) => lines[index]?.id === activeId);
     if (key === "previous" || key === "next") {
       const next = active < 0 ? 0 : Math.max(0, Math.min(taskIndices.length - 1, active + (key === "next" ? 1 : -1)));
@@ -185,7 +193,10 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
       const line = lines[taskIndices[active] ?? -1];
       if (line?.kind !== "task") return;
       if (key === "toggle") submit(line.row);
-      else open(line.row.pageId, taskLocator(line.row));
+      else if (key === "date" || key === "assignees") {
+        const editable = taskEditable(engine, line.row);
+        if (key === "date" ? editable.dueDate : editable.assignees) setPicking({ id: line.row.id, kind: key });
+      } else open(line.row.pageId, taskLocator(line.row));
     }
   }
 
@@ -338,7 +349,20 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
             );
           if (item.kind === "group") return <TaskGroupHeader {...item} open={open} />;
           const { row } = item;
-          const timestamp = row.value.date;
+          const timestamp = displayedTask(row).date;
+          const editable = engine && supported ? taskEditable(engine, row) : { dueDate: false, assignees: false };
+          const control = (kind: TaskPicker) => ({
+            engine: engine!,
+            row,
+            open: picking?.id === row.id && picking.kind === kind,
+            setOpen: (value: boolean) => {
+              setActiveId(row.id);
+              setPicking(value ? { id: row.id, kind } : undefined);
+              if (!value) void keys.current?.focus();
+            },
+            send: sendEdits,
+            mondayFirst,
+          });
           const date = timestamp && formatMentionDate(timestamp, new Date(now), locale, dateOrder);
           return (
             <TaskLine
@@ -354,6 +378,14 @@ function TaskList({ engine, available, supported, offline, open, spaces, content
                 setActiveId(row.id);
                 submit(row);
               }}
+              controls={
+                (editable.dueDate || editable.assignees) && (
+                  <>
+                    {editable.dueDate && <TaskDateControl {...control("date")} />}
+                    {editable.assignees && <TaskAssigneeControl {...control("assignees")} />}
+                  </>
+                )
+              }
             />
           );
         }}
@@ -475,6 +507,7 @@ export function TaskLine({
   position = "only",
   open,
   toggle,
+  controls,
 }: {
   row: TaskRow;
   date?: string;
@@ -484,6 +517,8 @@ export function TaskLine({
   position?: RowPosition;
   open(): void;
   toggle(): void;
+  /** The due date and assignee buttons, when this task takes those edits. */
+  controls?: ReactNode;
 }) {
   const { scheme, t, locale } = useAccountPresentation();
   const { checked, text, pageTitle, pageIcon, mentionsMe } = row.value;
@@ -494,6 +529,7 @@ export function TaskLine({
   const readOnly = row.readOnly && t(row.readOnly === "locked" ? "error.pageLocked" : "tasks.readOnly");
   const repeat = parseTaskRepeat(row.value.repeat);
   const repetition = repeat && taskRepeatLabel(repeat, locale);
+  const assigneeCount = (displayedTask(row).assignees?.userIds.length ?? 0) + (displayedTask(row).assignees?.groupIds.length ?? 0);
   const top = position === "only" || position === "first";
   const bottom = position === "only" || position === "last";
   const secondary: string = colors.labelSecondary[scheme];
@@ -502,6 +538,7 @@ export function TaskLine({
     date && { key: "date", text: date, color: overdue ? colors.danger[scheme] : secondary },
     repetition && { key: "repeat", text: "↻ " + repetition, color: secondary },
     mentionsMe && { key: "mine", text: "@ " + t("tasks.mine"), color: colors.tint[scheme] },
+    assigneeCount > 0 && { key: "assignees", text: t("mobileTasks.assigneeSummary", { count: assigneeCount }), color: secondary },
     showPage && { key: "page", text: (pageIcon ? pageIcon + " " : "") + page, color: secondary },
     readOnly && { key: "readOnly", text: readOnly, color: secondary },
   ] as (Meta | false | "" | null | undefined)[]).filter((item): item is Meta => !!item);
@@ -533,7 +570,16 @@ export function TaskLine({
       </Pressable>
       <Pressable
         accessibilityRole="link"
-        accessibilityLabel={[title, state, date ?? t("tasks.group.none"), page, readOnly].filter(Boolean).join(". ")}
+        accessibilityLabel={[
+          title,
+          state,
+          date ?? t("tasks.group.none"),
+          assigneeCount > 0 && t("mobileTasks.assigneeSummary", { count: assigneeCount }),
+          page,
+          readOnly,
+        ]
+          .filter(Boolean)
+          .join(". ")}
         accessibilityHint={t("tasks.open")}
         onPress={open}
         style={({ pressed }) => [styles.link, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
@@ -558,6 +604,7 @@ export function TaskLine({
           </View>
         )}
       </Pressable>
+      {controls}
     </View>
   );
 }

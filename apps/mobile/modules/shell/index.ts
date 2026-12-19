@@ -98,7 +98,8 @@ export const NativeTaskKeys = requireNativeView<
     ref?: Ref<{ focus(): Promise<void> }>;
     /** Handle only the arrow keys, leaving Space and Return to the focused view. */
     arrowsOnly?: boolean;
-    onTaskKey: (event: { nativeEvent: { key: "previous" | "next" | "toggle" | "open" } }) => void;
+    /** `date` (D) and `assignees` (A) open the selected task's due date and assignee pickers. */
+    onTaskKey: (event: { nativeEvent: { key: "previous" | "next" | "toggle" | "open" | "date" | "assignees" } }) => void;
   }
 >("NibloftShell", "TaskKeysView");
 

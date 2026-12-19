@@ -87,6 +87,7 @@ import { notifications } from "../../modules/notifications";
 import { presentationTarget } from "../notifications/delivery";
 import { openNotificationTarget, useNotificationTarget } from "../notifications/navigation";
 import { formatMentionDate } from "../reuse/tasks";
+import { isTaskCommand } from "../tasks/model";
 import { TasksView } from "../tasks/TasksView";
 import { HomeView } from "../home/HomeView";
 import { reminderAccountAvailable } from "../notifications/reminder-source";
@@ -1654,10 +1655,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             );
             const existingTimerEntry = savedTimerEntry(record);
             const write = isCommentWrite(command);
-            const readableTask = command.type === "task.check" && catalog.pages.has(command.payload.pageId);
+            const readableTask = isTaskCommand(command) && catalog.pages.has(command.payload.pageId);
             const taskChecked = readableTask ? record.values.checked?.current : undefined;
             const taskState = typeof taskChecked === "boolean" ? t(taskChecked ? "mobileTasks.currentChecked" : "mobileTasks.currentUnchecked") : undefined;
-            const taskDates = readableTask ? record.taskDates : undefined;
+            const taskDates = readableTask && command.type !== "task.setDueDate" ? record.taskDates : undefined;
             const dueLabel = (date: string | null) =>
               date ? formatMentionDate(date, new Date(), presentation.locale, presentation.dateOrder) : t("tasks.group.none");
             const intendedDue = taskDates && t("mobileTasks.intendedDue", { date: dueLabel(taskDates.intended) });
@@ -1746,7 +1747,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                         ]);
                         return;
                       }
-                      if (command.type === "task.check" && record.currentTaskText !== undefined) {
+                      if (readableTask && record.currentTaskText !== undefined) {
                         Alert.alert(
                           t("surfaceSync.retry"),
                           [record.currentTaskText || t("common.untitled"), taskState, currentDue].filter(Boolean).join("\n"),
@@ -1759,7 +1760,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                                   ?.resubmitNotSent(command.id, {
                                     expectedTaskText: record.currentTaskText,
                                     expectedTaskChecked: typeof taskChecked === "boolean" ? taskChecked : undefined,
-                                    expectedTaskDate: taskDates?.current,
+                                    expectedTaskDate: record.taskDates?.current,
                                   })
                                   .then(replica.send)
                                   .catch(editError),
@@ -2061,6 +2062,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           spaces={replica.tree.spaces.map(({ space }) => space)}
           open={(id, locator) => go({ type: "page", id, locator }, false, paneId)}
           contentStyle={paneContentStyle}
+          mondayFirst={weekStartsOn === 1}
         />
       );
     }

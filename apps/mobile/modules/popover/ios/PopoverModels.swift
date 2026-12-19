@@ -45,6 +45,8 @@ struct DateConfiguration: Decodable {
   let labels: DateLabels
   /// Only a day to pick (moving a calendar entry): no time, end or clear, and picking a day closes the popover.
   let dayOnly: Bool?
+  /// A single date with an optional time (a task's due date): no end date.
+  let noEnd: Bool?
 }
 
 struct ListItem: Decodable, Equatable {

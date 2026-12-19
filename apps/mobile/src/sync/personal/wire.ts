@@ -5,7 +5,9 @@ import {
   mobilePersonalCommentHeadsResult,
   mobilePersonalCommentPageResult,
   mobilePersonalPageSchema,
+  mobileTaskAssigneeDirectorySchema,
   type MobilePersonalCommand,
+  type MobileTaskAssigneeDirectory,
   type MobilePersonalPage,
 } from "../../reuse/personal";
 import type { RequestOptions } from "../../connection/client";
@@ -26,6 +28,9 @@ export interface PersonalTransport {
     comments: boolean;
     commentWrites?: boolean;
     tasks?: boolean;
+    taskSetDueDate?: boolean;
+    taskSetAssignees?: boolean;
+    taskAssigneeDirectory?: boolean;
     reminders?: boolean;
     notifications?: boolean;
     timer?: boolean;
@@ -51,6 +56,8 @@ export interface PersonalTransport {
     signal?: AbortSignal,
   ): Promise<ReturnType<typeof mobilePersonalCommentPageResult.parse>>;
   commands(input: { incarnation: string; commands: MobilePersonalCommand[] }, session: string): Promise<ReturnType<typeof mobileCommandResultsSchema.parse>>;
+  /** The browser's @ directory for one page's tasks, the same people, groups and guest rules. */
+  taskAssignees?(pageId: string, session: string, signal?: AbortSignal): Promise<MobileTaskAssigneeDirectory>;
 }
 
 export function personalTransport(
@@ -89,6 +96,9 @@ export function personalTransport(
       const query =
         "id=" + encodeURIComponent(id) + "&incarnation=" + encodeURIComponent(incarnation) + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "");
       return mobilePersonalCommentPageResult.parse(await request(session, "/personal/comments/page?" + query, { beforeSend, signal }));
+    },
+    async taskAssignees(pageId, session, signal) {
+      return mobileTaskAssigneeDirectorySchema.parse(await request(session, "/personal/tasks/assignees?pageId=" + encodeURIComponent(pageId), { signal }));
     },
     async commands(input, session) {
       const response = mobileCommandResultsSchema.parse(await post(session, "/commands", input));

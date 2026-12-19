@@ -16,6 +16,7 @@ vi.mock("react-native", () => ({
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("../../src/shell/GutterFrame", () => ({ usePageInsetStyle: () => undefined }));
 vi.mock("../../modules/shell", () => ({ NativeShellSymbol: "Symbol", NativeTaskKeys: "TaskKeys" }));
+vi.mock("../../modules/popover", () => ({ NativePopoverAnchor: "PopoverAnchor" }));
 vi.mock("../../modules/controls", () => ({ MenuButton: "MenuButton", SearchField: "SearchField", SegmentedControl: "SegmentedControl" }));
 vi.mock("../../src/design/feedback", () => ({ EmptyState: "EmptyState" }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({

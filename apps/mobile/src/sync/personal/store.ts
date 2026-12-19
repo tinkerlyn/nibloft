@@ -88,7 +88,7 @@ export function* writePersonalBatch(
     `DELETE FROM sync_outbox WHERE state = 'applied'
     AND (json_extract(command, '$.type') IN ('reminder.dismiss', 'notification.read')
       OR (? AND json_extract(command, '$.type') GLOB 'savedSearch.*')
-      OR (json_extract(command, '$.type') = 'task.check' AND NOT EXISTS (
+      OR (json_extract(command, '$.type') IN ('task.check', 'task.setDueDate', 'task.setAssignees') AND NOT EXISTS (
         SELECT 1 FROM sync_outbox successor WHERE successor.state = 'queued'
         AND json_extract(successor.effect, '$.task.after') = sync_outbox.id
       )))`,
@@ -226,9 +226,11 @@ export function* scrubPersonal(tx: WriteTransaction): Task<void> {
 
 export function* removePersonalPage(tx: WriteTransaction, pageId: string): Task<void> {
   yield* pageUnavailable(tx, pageId);
-  yield* tx.run(outbox, "DELETE FROM sync_outbox WHERE json_extract(command, '$.type') = 'task.check' AND json_extract(effect, '$.personal.pageId') = ?", [
-    pageId,
-  ]);
+  yield* tx.run(
+    outbox,
+    "DELETE FROM sync_outbox WHERE json_extract(command, '$.type') IN ('task.check', 'task.setDueDate', 'task.setAssignees') AND json_extract(effect, '$.personal.pageId') = ?",
+    [pageId],
+  );
   yield* tx.run(outbox, "DELETE FROM sync_outbox WHERE state = 'applied' AND json_extract(effect, '$.personal.pageId') = ?", [pageId]);
   const result = yield* tx.run(frames, "DELETE FROM personal_frames WHERE page_id = ?", [pageId]);
   // The committed cursor expects the exact old fingerprint set.

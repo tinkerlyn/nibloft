@@ -1,5 +1,6 @@
 import { isViewCommand, viewIntent } from "../database/view-config/command";
 import type { MobileCatalogEntry, MobileCommandTarget } from "../reuse/contracts";
+import { sortedAssignees } from "../tasks/model";
 import type { JournalCommand } from "./types";
 
 export type FieldValue = MobileCommandTarget["fields"][string]["value"];
@@ -30,6 +31,10 @@ export function editedValues(command: JournalCommand, base: FieldValues): FieldV
   switch (command.type) {
     case "task.check":
       return { checked: command.payload.checked };
+    case "task.setDueDate":
+      return { dueDate: command.payload.date };
+    case "task.setAssignees":
+      return { assignees: sortedAssignees(command.payload) };
     case "comment.resolve":
       return { resolved: command.payload.resolved };
     case "comment.edit":

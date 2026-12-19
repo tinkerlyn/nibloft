@@ -9,6 +9,7 @@ export {
   mobilePersonalCommentHeadsResult,
   mobilePersonalCommentPageResult,
   mobilePersonalPageSchema,
+  mobileTaskAssigneeDirectorySchema,
   mobileTimerPreferences,
   type CommentInfo,
   type MobilePersonalCommand,
@@ -17,4 +18,5 @@ export {
   type MobilePersonalLimit,
   type MobilePersonalOperation,
   type MobilePersonalPage,
+  type MobileTaskAssigneeDirectory,
 } from "@nibloft/shared";

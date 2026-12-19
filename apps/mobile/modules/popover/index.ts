@@ -57,6 +57,8 @@ export type PopoverConfiguration = {
         };
         /** Only a day to pick (moving a calendar entry): no time, end or clear; picking a day closes the popover. */
         dayOnly?: boolean;
+        /** A single date with an optional time, as a task's due date: no end date. */
+        noEnd?: boolean;
       };
     }
   | {
