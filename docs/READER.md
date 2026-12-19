@@ -222,11 +222,15 @@ around highlights, lines, areas and notes, a glow around ink) and counted in a b
 annotation again (under a new id when the server refused the id), and a change of an existing one as it was first sent
 (the whole annotation or the changed fields) on the rev it was made on. Later edits of an unsaved annotation wait for that
 try. A request that got no answer may have been saved: when a new try finds the server one rev further, with that
-request's content and the person's name, it takes that rev as its base and sends what is on screen again; anything else
-there is someone else's change, which shows, and the person's version is kept beside it as a new unsaved annotation.
-"Discard" goes back to the server's current version, or, for a new annotation, also deletes it on the server in case a
-first save that got no answer arrived (if that fails, it stays marked and says so). What isn't saved exists on that
-screen only: reloading or leaving the file loses it.
+request's content and the person's name, it takes that rev as its base and sends what is on screen again. Anything else
+there is someone else's: a change shows, and the person's version is kept beside it as a new unsaved annotation; after a
+deletion, the person's version is kept alone, as a new unsaved annotation, and the message says it was deleted. Changes
+already queued for the original go with the kept copy, not onto theirs. "Discard" goes back to the server's current
+version, or, for a new annotation, also deletes it on the server in case a first save that got no answer arrived; that
+deletion is made on the rev this screen last had confirmed (never one the list brought meanwhile), so a change by someone
+else is refused and shown instead of deleted. If the deletion can't be made, it stays marked and says so. Unsaved writes
+are always based on that confirmed rev. What isn't saved exists on that screen only: reloading or leaving the file loses
+it.
 
 **Pen.** Pointer events with pressure: a pen, a highlighter and an eraser (a stroke at a time), five colours, three
 widths, undo and redo (Ctrl/⌘+Z, Ctrl/⌘+Shift+Z). Strokes are smoothed and simplified, and each page's strokes of a

@@ -1,6 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
-import { t, type AnnotationAnchor, type FileAnnotation } from "@nibloft/shared";
+import {
+  ANNOTATION_ID,
+  anchorSchemaFor,
+  annotationInput,
+  annotationPatchInput,
+  t,
+  type AnnotationAnchor,
+  type AnnotationKind,
+  type FileAnnotation,
+} from "@nibloft/shared";
 
 let qc: QueryClient;
 // The list query, run by hand: `useAnnotations` gives its options, the test runs its queryFn.
@@ -80,8 +89,20 @@ class FakeServer {
       });
     }
     const id = call.id;
+    // Checked like the server: a UUID, and a body its schema takes (what is stored is what the schema gives back).
+    if (!ANNOTATION_ID.test(id)) return this.error(400, "invalid_input", "id must be a UUID");
     const row = this.rows.get(id);
-    const b = call.body ?? {};
+    let b = call.body ?? {};
+    if (call.method === "PUT" || call.method === "PATCH") {
+      const parsed = (call.method === "PUT" ? annotationInput : annotationPatchInput).safeParse(b);
+      if (!parsed.success) return this.error(400, "invalid_input", parsed.error.message);
+      b = parsed.data as Record<string, unknown>;
+      if (call.method === "PATCH" && b.anchor !== undefined && row) {
+        const anchor = anchorSchemaFor(row.kind as AnnotationKind).safeParse(b.anchor);
+        if (!anchor.success) return this.error(400, "invalid_input", anchor.error.message);
+        b = { ...b, anchor: anchor.data };
+      }
+    }
     if (call.method === "GET") return row ? this.json({ annotation: row }) : this.error(404, "not_found", "Not found");
     if (call.method === "PUT") {
       if (!row && b.baseRev) return this.error(409, "target_deleted", t("error.annotationConflict"));
@@ -148,7 +169,15 @@ const sameFields = (row: FileAnnotation, f: Partial<FileAnnotation>) =>
   JSON.stringify(row.anchor) === JSON.stringify(f.anchor);
 
 const highlight: AnnotationAnchor = { v: 1, pages: [{ page: 0, rects: [[0.1, 0.1, 0.4, 0.02]] }], text: { quote: "hello" } } as AnnotationAnchor;
-const stroke = (x: number) => ({ tool: "pen", color: "red", width: 2, points: [x, x, x + 0.1, x + 0.1] });
+const stroke = (x: number) => ({
+  tool: "pen",
+  color: "#111111",
+  width: 0.003,
+  points: [
+    [x, x],
+    [x + 0.1, x + 0.1],
+  ],
+});
 const inkAnchor = (count: number) =>
   ({ v: 1, pages: [{ page: 0 }], strokes: Array.from({ length: count }, (_, i) => stroke(i / 10)) }) as unknown as AnnotationAnchor;
 const ink = inkAnchor(1);
@@ -179,7 +208,7 @@ function setup() {
     qc.setQueryData(readerKeys.annotations(attachmentId), await options.queryFn());
   };
   // Ids are made unique, like the reader's: what the store remembers is by id.
-  const inkId = `ink-${n}`;
+  const inkId = crypto.randomUUID();
   const inkOf = (anchor: AnnotationAnchor, id = inkId) => ({ ...server.make(id), kind: "ink", color: "red", page: 0, anchor }) as FileAnnotation;
   return { store, shown, all, unsaved, settled, refetch, inkOf, inkId };
 }
@@ -743,5 +772,172 @@ describe("reader: changes queued behind one that wasn't saved", () => {
     expect(strokes(server.rows.get(inkId))).toBe(2);
     expect(shown(inkId)).toBeTruthy();
     expect(unsaved()).toEqual([]);
+  });
+});
+
+describe("reader: writes for something not saved are based on what this screen had confirmed", () => {
+  /** A new highlight whose first save arrived without an answer, then changed by someone else; the list brings that. */
+  async function changedByThemAfterLostSave() {
+    const s = setup();
+    await s.refetch();
+    server.refuse = (c) => (c.method === "PUT" ? "lost" : null);
+    const a = s.store.create({ kind: "highlight", color: "yellow", anchor: highlight });
+    await s.settled();
+    server.refuse = () => null;
+    server.theirs(a.id, { comment: "Bob's" });
+    await s.refetch();
+    expect(s.unsaved()).toHaveLength(1);
+    expect(s.shown(a.id)?.comment).toBeNull();
+    server.calls.length = 0;
+    return { ...s, a };
+  }
+
+  it("Discard doesn't delete someone else's change the list brought meanwhile: it is refused and theirs shows", async () => {
+    const { store, shown, unsaved, settled, a } = await changedByThemAfterLostSave();
+    store.discard(a.id);
+    await settled();
+    expect(server.calls[0]).toMatchObject({ method: "DELETE", baseRev: 0 });
+    expect(server.rows.get(a.id)).toMatchObject({ comment: "Bob's", deletedAt: null });
+    expect(shown(a.id)?.comment).toBe("Bob's");
+    expect(unsaved()).toEqual([]);
+    expect(toasts).toContain(t("reader.changedMeanwhile"));
+  });
+
+  it("deleting it doesn't delete someone else's change the list brought meanwhile either", async () => {
+    const { store, shown, settled, a } = await changedByThemAfterLostSave();
+    void store.remove(a.id);
+    await settled();
+    expect(server.calls[0]).toMatchObject({ method: "DELETE", baseRev: 0 });
+    expect(server.rows.get(a.id)).toMatchObject({ comment: "Bob's", deletedAt: null });
+    expect(shown(a.id)?.comment).toBe("Bob's");
+    expect(toasts).toContain(t("reader.changedMeanwhile"));
+  });
+
+  it("erasing all of a new drawing doesn't delete someone else's change the list brought meanwhile", async () => {
+    const { store, shown, settled, refetch, inkOf, inkId } = setup();
+    await refetch();
+    server.refuse = (c) => (c.method === "PUT" ? "lost" : null);
+    store.stage(inkId, inkOf(inkAnchor(1)));
+    void store.flush(inkId, null);
+    await settled();
+    server.refuse = () => null;
+    server.theirs(inkId, { anchor: inkAnchor(2), comment: "Bob's" });
+    await refetch();
+    const mine = shown(inkId)!;
+    expect(strokes(mine)).toBe(1);
+    store.stage(inkId, null);
+    void store.flush(inkId, mine);
+    await settled();
+    expect(server.rows.get(inkId)).toMatchObject({ comment: "Bob's", deletedAt: null });
+    expect(strokes(shown(inkId))).toBe(2);
+    expect(toasts).toContain(t("reader.changedMeanwhile"));
+  });
+
+  it("still deletes it when the list brought only this person's own save that got no answer", async () => {
+    const { store, shown, unsaved, settled, refetch } = setup();
+    await refetch();
+    server.refuse = (c) => (c.method === "PUT" ? "lost" : null);
+    const a = store.create({ kind: "highlight", color: "yellow", anchor: highlight });
+    await settled();
+    server.refuse = () => null;
+    await refetch();
+    store.discard(a.id);
+    await settled();
+    expect(server.rows.get(a.id)?.deletedAt).toBeTruthy();
+    expect(shown(a.id)).toBeUndefined();
+    expect(unsaved()).toEqual([]);
+    expect(toasts).not.toContain(t("reader.changedMeanwhile"));
+  });
+
+  it("after Discard of a change shows someone else's version, the next edit is made on that version", async () => {
+    const { store, shown, settled, refetch } = setup();
+    await refetch();
+    const a = store.create({ kind: "highlight", color: "yellow", anchor: highlight, comment: "first" });
+    await settled();
+    server.refuse = (c) => (c.method === "PATCH" ? "network" : null);
+    void store.update(a.id, { comment: "mine" });
+    await settled();
+    server.refuse = () => null;
+    server.theirs(a.id, { comment: "theirs" });
+    await refetch();
+    // The server's copy can't be fetched on discard: the version the list brought shows.
+    server.refuse = (c) => (c.method === "GET" && c.id !== null ? "network" : null);
+    store.discard(a.id);
+    await settled();
+    expect(shown(a.id)?.comment).toBe("theirs");
+    server.refuse = () => null;
+    server.calls.length = 0;
+    void store.update(a.id, { color: "green" });
+    await settled();
+    expect(server.calls).toMatchObject([{ method: "PATCH", baseRev: 2 }]);
+    expect(server.rows.get(a.id)).toMatchObject({ comment: "theirs", color: "green", rev: 3 });
+    expect(toasts).not.toContain(t("reader.changedMeanwhile"));
+  });
+});
+
+describe("reader: what a new try says when someone else got there first", () => {
+  it("says the original was deleted, and keeps the person's version alone, when someone else deleted it", async () => {
+    const { store, shown, all, unsaved, settled } = setup();
+    const a = store.create({ kind: "highlight", color: "yellow", anchor: highlight, comment: "first" });
+    await settled();
+    server.refuse = (c) => (c.method === "PATCH" ? server.error(403, "forbidden", "No") : null);
+    void store.update(a.id, { comment: "mine" });
+    await settled();
+    server.refuse = () => null;
+    server.theirs(a.id, { deletedAt: new Date().toISOString() });
+    void store.retry(a.id);
+    await settled();
+    expect(shown(a.id)).toBeUndefined();
+    const kept = all();
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({ comment: "mine" });
+    expect(unsaved()).toMatchObject([{ id: kept[0]!.id, message: t("reader.keptDeleted") }]);
+    expect(toasts).toContain(t("reader.keptDeleted"));
+    expect(toasts).not.toContain(t("reader.keptBeside"));
+    expect(toasts).not.toContain(t("reader.changedMeanwhile"));
+  });
+
+  it("says theirs is shown, and keeps the person's version beside it, when someone else changed it", async () => {
+    const { store, all, unsaved, settled } = setup();
+    const a = store.create({ kind: "highlight", color: "yellow", anchor: highlight, comment: "first" });
+    await settled();
+    server.refuse = (c) => (c.method === "PATCH" ? server.error(403, "forbidden", "No") : null);
+    void store.update(a.id, { comment: "mine" });
+    await settled();
+    server.refuse = () => null;
+    server.theirs(a.id, { comment: "theirs" });
+    void store.retry(a.id);
+    await settled();
+    expect(
+      all()
+        .map((x) => x.comment)
+        .sort(),
+    ).toEqual(["mine", "theirs"]);
+    expect(unsaved()).toMatchObject([{ message: t("reader.keptBeside") }]);
+    expect(toasts).toContain(t("reader.keptBeside"));
+    expect(toasts).not.toContain(t("reader.keptDeleted"));
+  });
+
+  it("puts a change queued during that try into the kept copy, not onto theirs", async () => {
+    const { store, shown, all, unsaved, settled, inkOf, inkId } = setup();
+    server.refuse = (c) => (c.method === "PUT" ? "lost" : null);
+    store.stage(inkId, inkOf(inkAnchor(1)));
+    void store.flush(inkId, null);
+    await settled();
+    server.refuse = () => null;
+    server.theirs(inkId, { anchor: inkAnchor(2), comment: "Bob's" });
+    // Save again, and another stroke drawn and sent while it is on its way.
+    store.stage(inkId, inkOf(inkAnchor(3)));
+    void store.retry(inkId);
+    store.stage(inkId, inkOf(inkAnchor(4)));
+    void store.flush(inkId, inkOf(inkAnchor(3)));
+    await settled();
+    expect(server.rows.get(inkId)).toMatchObject({ comment: "Bob's", rev: 2 });
+    expect(strokes(server.rows.get(inkId))).toBe(2);
+    expect(strokes(shown(inkId))).toBe(2);
+    const copies = all().filter((x) => x.id !== inkId);
+    expect(copies.map((x) => strokes(x))).toEqual([4]);
+    expect(unsaved()).toMatchObject([{ id: copies[0]!.id, message: t("reader.keptBeside") }]);
+    expect(server.calls.filter((c) => c.method === "PUT").map((c) => c.baseRev)).toEqual([0, 0]);
   });
 });

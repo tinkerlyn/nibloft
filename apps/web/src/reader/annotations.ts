@@ -47,6 +47,14 @@ type Sent = Partial<Pick<FileAnnotation, "kind" | "color" | "comment" | "anchor"
  */
 const lost = new Map<string, { baseRev: number; sent: Sent[] }>();
 
+/** Numbers the changes as they are queued, so that those queued before a given moment can be told apart. */
+let queued = 0;
+/**
+ * Annotations whose person's version was kept beside someone else's: the changes queued for them until then are in the
+ * kept copy (they showed on screen before it was made), and are not sent on the original, which is now theirs.
+ */
+const keptUntil = new Map<string, number>();
+
 /**
  * An annotation (or a change of one) that the server didn't take, and that is shown anyway: marked as not saved until
  * it is saved again or discarded. It exists on this screen only: a reload or leaving the file loses it.
@@ -218,15 +226,22 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
     const { retrying = false, restore } = options;
     const deleting = op.kind === "delete";
     pending.set(id, (pending.get(id) ?? 0) + 1);
+    const ticket = ++queued;
     const run = async () => {
+      // Already in the copy kept beside someone else's version: sending it would overwrite theirs.
+      if (!deleting && (keptUntil.get(id) ?? 0) >= ticket) return;
       const mark = unsaved.get(id);
       // Behind a change that wasn't saved: what is shown goes with the next try. A try discarded meanwhile isn't made.
       if (retrying ? !mark : mark) {
         if (mark && !retrying) absorb(mark, op);
         return;
       }
-      let existed = retrying ? !!mark?.existing : serverRev.has(id) || !!restore?.existing;
-      let baseRev = retrying || restore?.existing ? ((retrying ? mark : restore)?.baseRev ?? 0) : (serverRev.get(id) ?? 0);
+      // The base is the last rev this screen knows the server took from it: an unsaved mark's, or that of requests that
+      // got no answer. Never a rev the list brought meanwhile for something not saved, which may be someone else's.
+      const own = retrying ? mark : restore;
+      const unanswered = lost.get(id);
+      let existed = own ? own.existing : unanswered ? unanswered.baseRev > 0 : serverRev.has(id);
+      let baseRev = own ? own.baseRev : unanswered ? unanswered.baseRev : (serverRev.get(id) ?? 0);
       let known = mark?.previous ?? restore?.previous ?? (existed ? previous : null);
       let adopted = false;
       for (;;) {
@@ -285,7 +300,7 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
                 const mine = get(id);
                 setUnsaved(id, null);
                 setLocal(id, theirs);
-                if (retrying && mine) keepBeside(mine);
+                if (retrying && mine) keepBeside(id, mine, !theirs);
                 else toast({ text: t("reader.changedMeanwhile"), tone: "error" });
                 return;
               }
@@ -354,12 +369,17 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
     if (patch !== mark.patch) setUnsaved(mark.id, { ...mark, patch });
   }
 
-  /** The person's version, kept as a new annotation not saved, beside someone else's that now shows. */
-  function keepBeside(mine: FileAnnotation) {
+  /**
+   * The person's version, kept as a new annotation not saved: beside someone else's that now shows, or alone when they
+   * deleted it.
+   */
+  function keepBeside(original: string, mine: FileAnnotation, deleted: boolean) {
+    keptUntil.set(original, queued);
     const id = randomId();
+    const text = deleted ? t("reader.keptDeleted") : t("reader.keptBeside");
     setLocal(id, { ...mine, id, rev: 0, createdBy: me.id, createdByName: me.name, updatedBy: me.id });
-    setUnsaved(id, newMark(id, t("reader.keptBeside")));
-    toast({ text: t("reader.keptBeside"), tone: "error" });
+    setUnsaved(id, newMark(id, text));
+    toast({ text, tone: "error" });
   }
 
   /**
@@ -466,11 +486,20 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
         return drop(id, mine, t("reader.discardFailed"), (reason) => `${t("reader.discardFailed")} ${reason}`.trim());
       }
       setUnsaved(id, null);
-      if (mark.previous) setLocal(id, mark.previous);
+      if (mark.previous) {
+        // What shows is that version: the next change is made on its rev (a request that got no answer counts only if it
+        // was made on that rev too, so that it can still be recognised if it arrived).
+        setLocal(id, mark.previous);
+        serverRev.set(id, mark.previous.rev);
+        if (lost.get(id)?.baseRev !== mark.previous.rev) lost.delete(id);
+      }
       // The server's version now: someone may have changed it since.
       void fetchOne(id).then((found) => {
         if (found === "unreachable" || held(id)) return;
+        // What is shown now is the server's version: the next change is made on it.
+        lost.delete(id);
         if (found !== "missing") serverRev.set(id, found.annotation.rev);
+        else serverRev.delete(id);
         setLocal(id, found === "missing" || found.annotation.deletedAt ? null : found.annotation);
       });
     },
