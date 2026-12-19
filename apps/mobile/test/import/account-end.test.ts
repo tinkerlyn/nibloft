@@ -54,7 +54,9 @@ it.each(["session_expired", "needs_sign_in", "sign_out"] as const)("counts unfin
   await beginRecovery(identity, reason);
   expect(mock.dismissDatabaseFile).toHaveBeenCalledExactlyOnceWith(accountKey(identity));
   expect(mock.dismissDatabaseFile.mock.invocationCallOrder[0]).toBeLessThan(mock.begin.mock.invocationCallOrder[0]!);
-  expect(mock.begin).toHaveBeenCalledExactlyOnceWith(reason, preserve ? mock.replica : undefined, 2);
+  if (preserve) expect(mock.begin).toHaveBeenCalledExactlyOnceWith(reason, mock.replica, 2);
+  // A sign-out is journaled before the steps that can fail, then again with the unfinished imports.
+  else expect(mock.begin.mock.calls).toEqual([[reason], [reason, undefined, 2]]);
   expect(mock.endImports).toHaveBeenCalledExactlyOnceWith(identity, preserve);
   expect(mock.retire).toHaveBeenCalledExactlyOnceWith(identity);
 });

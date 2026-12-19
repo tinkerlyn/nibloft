@@ -186,10 +186,19 @@ async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryR
   slot.ending = true;
   slot.engine?.freeze();
   clearTimeout(slot.timer);
-  await nibloftCore.dismissDatabaseFile(accountKey(identity));
+  const dismissed = nibloftCore.dismissDatabaseFile(accountKey(identity));
+  // Awaited below; this only keeps an early failure from being reported as unhandled.
+  dismissed.catch(() => undefined);
+  const recovery = await slot.recovery;
+  // Journal why the account ends before any step that can fail. If this hook fails and the
+  // connection then cannot save its catalog either, the next launch only knows that the
+  // credential is gone and would ask for a new sign-in instead of offering the unsent work.
+  // An expired session needs that sign-in anyway, and a deleted account's reason is already
+  // in its deletion record, so only these two reasons are journaled this early.
+  if (reason === "sign_out" || reason === "session_revoked") await recovery.begin(reason);
+  await dismissed;
   // Persist the intent before connection discards credentials. A request may
   // have invoked this hook, so wait for that request only after the hook returns.
-  const recovery = await slot.recovery;
   const replica = slot.engine || isReauthentication(reason) ? await replicaStorage.open(replicaIdentity(identity)) : undefined;
   await recovery.begin(reason, replica, await countUnfinishedImports(identity));
   await endImports(identity, isReauthentication(reason));
