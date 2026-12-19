@@ -79,3 +79,9 @@ describe("recognising a file that failed to load", () => {
     expect(isChunkLoadError(null)).toBe(false);
   });
 });
+
+describe("recognising Vite's wording for a lazy chunk's style sheet", () => {
+  it("counts a style sheet that could not be loaded as a file that failed to load", () => {
+    expect(isChunkLoadError(new Error("Unable to preload CSS for https://example.com/assets/katex-abc.css"))).toBe(true);
+  });
+});

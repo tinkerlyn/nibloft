@@ -44,6 +44,7 @@ import { useMedia } from "../lib/mobile";
 import { useSession } from "../lib/session";
 import { useRegisterActions } from "../lib/actions";
 import { placeRoutes } from "../routes";
+import { ChunkErrorBoundary } from "./ChunkErrorBoundary";
 import { isTabPath, usePageSummaries, usePlace } from "./TabBar";
 import { DRAG_TYPE, FAVORITE_TYPE } from "./PageTree";
 import { isMac } from "./QuickCapture";
@@ -281,10 +282,12 @@ function SideRouter({ path, user }: { path: string; user: PublicUser }) {
       <UNSAFE_RouteContext.Provider value={ROOT_ROUTE}>
         <Router location={location} navigator={navigator}>
           <PaneContext.Provider value="side">
-            <Routes>
-              {placeRoutes(user)}
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
+            <ChunkErrorBoundary resetOn={entry.key}>
+              <Routes>
+                {placeRoutes(user)}
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </ChunkErrorBoundary>
           </PaneContext.Provider>
         </Router>
       </UNSAFE_RouteContext.Provider>

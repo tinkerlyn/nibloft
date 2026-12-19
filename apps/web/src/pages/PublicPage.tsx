@@ -13,6 +13,7 @@ import { cellHasValue, hasDocumentBody, t } from "@nibloft/shared";
 import { MobileBar, SidebarLayout } from "../components/SidebarLayout";
 import { CoverBanner } from "../components/PageCover";
 import { PageGlyph } from "../lib/icons";
+import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
 import { publicSurfaces } from "../page-types/registry";
 import { hasTypedBody } from "../page-types/type";
 import { lockOf, PublicLock } from "./PublicLock";
@@ -90,15 +91,17 @@ export function PublicPage() {
             {hasTypedBody(page.data) && (
               <div className="mt-6">
                 {Surface ? (
-                  <Suspense
-                    fallback={
-                      <p role="status" className="text-sm text-neutral-500">
-                        {t("common.loading")}
-                      </p>
-                    }
-                  >
-                    <Surface key={page.data.id} page={page.data} token={token} body={page.data.body} />
-                  </Suspense>
+                  <ChunkErrorBoundary resetOn={page.data.id}>
+                    <Suspense
+                      fallback={
+                        <p role="status" className="text-sm text-neutral-500">
+                          {t("common.loading")}
+                        </p>
+                      }
+                    >
+                      <Surface key={page.data.id} page={page.data} token={token} body={page.data.body} />
+                    </Suspense>
+                  </ChunkErrorBoundary>
                 ) : (
                   <p className="text-sm text-neutral-500">{t("page.typeUnavailablePublic")}</p>
                 )}
