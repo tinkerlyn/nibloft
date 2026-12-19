@@ -158,11 +158,13 @@ struct InputAcknowledgment: Codable {
 }
 
 struct InputDelivery: Codable {
-  enum Kind: String, Codable { case remote, ack, snapshot }
+  enum Kind: String, Codable { case remote, acks, snapshot }
   var type: Kind
   var patch: InputPatch?
-  var ack: InputAcknowledgment?
+  var acks: [InputAcknowledgment]?
   var snapshot: InputSnapshot?
+
+  var patches: [InputPatch] { patch.map { [$0] } ?? acks?.compactMap(\.patch) ?? [] }
 }
 
 struct InputEdit: Codable {
@@ -174,10 +176,26 @@ struct InputEdit: Codable {
   var range: InputSelection?
   var text: String?
   var mark: InputMark?
+
+  /// The block of a text insertion, replacement or deletion inside one block: the members a batch holds before its last.
+  var textBlock: String? {
+    switch type {
+    case .insert: return at?.block
+    case .delete, .replace: return range.flatMap { $0.from.block == $0.to.block ? $0.from.block : nil }
+    default: return nil
+    }
+  }
+
+  /// The span inside `textBlock` that the edit replaces, and the text it puts there.
+  var textSplice: (span: InputSpan, text: String)? {
+    guard textBlock != nil else { return nil }
+    if type == .insert, let at { return (InputSpan(from: at.offset, to: at.offset), text ?? "") }
+    guard let range else { return nil }
+    return (InputSpan(from: range.from.offset, to: range.to.offset), type == .delete ? "" : text ?? "")
+  }
 }
 
-struct NativeIntent: Codable {
-  var revision: Int
+struct NativeBatchMember: Codable {
   var sequence: Int
   var edit: InputEdit
 }
@@ -197,7 +215,8 @@ struct NativeComposition: Codable {
 
 struct NativeEvent: Codable {
   var type: String
-  var intent: NativeIntent?
+  var revision: Int?
+  var edits: [NativeBatchMember]?
   var selectionIntent: NativeSelection?
   var event: NativeComposition?
   var reason: InputRefusal?
@@ -206,6 +225,40 @@ struct NativeEvent: Codable {
 }
 
 enum InputFailure: Error { case invalidPatch }
+
+enum SelectionMapping { case selection, edit, composition }
+
+/// Maps a selection or a request's target through one patch operation. Edit targets whose interior changed, or whose
+/// block a structural operation removed or rewrote, map to nil.
+func mapSelection(_ target: InputSelection, through op: InputOperation, before: [InputBlock], next: [InputBlock], mode: SelectionMapping) -> InputSelection? {
+  let collapsed = target.from == target.to
+  if op.type == .replaceRuns, let span = op.range, let ref = op.block, let runs = op.runs {
+    let inserted = runs.reduce(0) { $0 + $1.text.utf16.count }
+    let overlaps = target.from.block == ref && target.to.block == ref && span.overlaps(InputSpan(from: target.from.offset, to: target.to.offset))
+    if overlaps && mode == .edit { return nil }
+    var result = target
+    if target.from.block == ref { result.from.offset = span.map(target.from.offset, inserted: inserted, after: true) }
+    if collapsed || (overlaps && mode == .composition) { return InputSelection(result.from) }
+    if target.to.block == ref { result.to.offset = span.map(target.to.offset, inserted: inserted, after: false) }
+    return result.from.block == result.to.block && result.from.offset > result.to.offset ? InputSelection(result.from) : result
+  }
+  guard op.type == .replaceBlocks else { return target }
+  func map(_ point: InputPoint) -> InputPoint? {
+    if let surviving = next.first(where: { $0.ref == point.block }) {
+      let original = before.first(where: { $0.ref == point.block })
+      if mode != .selection && (original?.text.sameUTF16(as: surviving.text) != true || original?.kind != surviving.kind || original?.protected != surviving.protected) { return nil }
+      var offset = min(point.offset, surviving.text.utf16.count)
+      if !surviving.text.scalarBoundary(offset) { offset -= 1 }
+      return InputPoint(block: point.block, offset: offset)
+    }
+    guard mode == .selection, !next.isEmpty else { return nil }
+    let replacement = next[min(op.index ?? 0, next.count - 1)]
+    return InputPoint(block: replacement.ref, offset: 0)
+  }
+  guard let from = map(target.from), let to = map(target.to) else { return nil }
+  let result = InputSelection(from: from, to: to)
+  return DocumentCoordinates(next).range(result) != nil ? result : InputSelection(from)
+}
 
 extension String {
   func scalarBoundary(_ offset: Int) -> Bool {

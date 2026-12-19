@@ -23,11 +23,13 @@ the display projection and never submits the contents of the text view.
   the caret by grapheme and handles text-interaction gestures. Swift uses
   composed-character ranges for backspace and forward delete. IMEs and
   autocorrect can otherwise replace a scalar-aligned subrange of a grapheme.
-- Each edit carries the displayed revision and an increasing client sequence.
-  JavaScript replies once with applied and an optional patch and resulting
-  selection, or refused and a reason. No-op application has no patch. Remote
-  patches and acknowledgments share the same ordered channel. A gap requires
-  a fresh snapshot and clears outstanding requests. Mount a new view with a new
+- Edits travel in batches: one `edits` event, `{ revision, edits: [{ sequence, edit }] }`,
+  with the displayed revision and an increasing client sequence per member.
+  JavaScript replies with one `acks` delivery holding one acknowledgment per
+  member: applied with an optional patch and resulting selection, or refused
+  with a reason. No-op application has no patch. Remote patches and
+  acknowledgments share the same ordered channel. A gap requires a fresh
+  snapshot and clears outstanding requests. Mount a new view with a new
   snapshot when changing documents. Selection notifications
   report the displayed revision and are informational.
 
@@ -36,20 +38,49 @@ the display projection and never submits the contents of the text view.
 Committed text waits for JavaScript acknowledgment. This avoids applying an
 edit twice and keeps the model's protection and structural rules authoritative.
 Each character incurs a bridge round trip before it appears. The prototype
-measures that delay against the H1 goal of p95 under 100 ms on the M1 iPad.
-Native allows one edit in flight and queues additional keystrokes as commands.
-Successive keystrokes at the unchanged caret follow the acknowledged landing
-position. Explicit replacements from the keyboard keep their captured ranges.
-A user selection change takes precedence over a delayed landing selection.
+measures that delay against the goal of p95 under 100 ms from key to display.
+
+Native keeps one batch in flight and queues the keys typed meanwhile. As soon
+as the batch is acknowledged, it sends everything queued in the next one, so a
+burst costs about one more round trip however long it is. A batch holds text
+insertions, replacements and deletions inside one block, grapheme deletions
+that stay inside a block and soft breaks, followed by at most one other edit
+(split, join, mark, list and task commands, undo). A text edit in another block
+waits for the next batch.
+
+Each member targets the state the earlier members leave. Swift computes it
+against a scratch copy of the block text with the earlier members applied
+(`OptimisticScratch.swift`): where the caret lands after the keys before it,
+which grapheme a backspace removes, where a captured range moved to, and
+whether a protected span is in the way. The scratch copy is never drawn. It is
+the seam for optimistic display: drawing it would show keys before their
+acknowledgment.
+
+Successive keystrokes at the unchanged caret follow the predicted landing
+position. Explicit replacements from the keyboard keep their captured ranges,
+moved past the earlier members. A user selection change takes precedence over
+a delayed landing selection, and later keys then start from the new selection.
+
+JavaScript applies the members in order in one turn. Consecutive insertions
+that continue at the previous landing point, and consecutive backward
+deletions, become one model edit; that group's patch and landing selection
+travel on its last acknowledgment, and its other members are acknowledged
+without a patch. When a member is refused, JavaScript refuses the rest of the
+batch as `stale`, and Swift queues those requests again against the displayed
+state, which then holds the members applied before the refusal. A request whose
+range Swift computed from text a refused member inserted, such as a backspace
+over a refused key, is refused as a conflict instead.
 
 Incoming patches move selection and queued ranges using UTF-16 splice deltas.
 Insertions at a collapsed caret move it after the insertion. Nonempty edit
 ranges exclude insertions at either boundary. An intervening patch that changes
-the interior of a queued replacement invalidates it. If JavaScript refuses a
-sent edit as stale, native retries once with a new sequence using its rebased
-range, provided no intervening edit invalidated it. A structural splice that
-removes or rewrites an edited block invalidates the pending edit. The current
-projection and its selection remain visible through a refusal.
+the interior of a queued replacement invalidates it. If JavaScript refuses the
+first member of a batch as stale, because a remote patch reached the model
+first, native retries it once with a new sequence using its rebased range,
+provided no intervening edit invalidated it, and recomputes the members after
+it. A structural splice that removes or rewrites an edited block invalidates
+the pending edit. The current projection and its selection remain visible
+through a refusal.
 
 The harness measures from receipt of a UIKit command to the first display-link
 tick after the acknowledged mutation, including queue and bridge time. This
@@ -65,7 +96,8 @@ visible remote edits for the short duration of a candidate session and avoids
 resetting the input system's marked range.
 
 On commit, Swift removes the temporary overlay, applies the queued deliveries,
-then sends one replacement against the latest revision. Edits before the
+then queues one replacement against the latest revision; it travels in the
+next batch like any other text edit. Edits before the
 original range shift it, edits after it leave it in place. If a text splice
 overlaps the range, Swift collapses the replacement to an insertion at the
 mapped start, preserving remote text and submitting the candidate once. If a
@@ -111,6 +143,16 @@ Set `NIBLOFT_SIMULATOR_UDID` to select an iPadOS 26 device. The runner uses
 the embedded Debug build and writes `apps/mobile/.ios-build/document-input-result.json`.
 For manual testing, open **Document input prototype** from Home in Debug.
 The fixture is in memory. H0/C06 owns the installable sample and persistence.
+
+The result lists the passed cases and, for paced typing and for the nine-key
+burst typed while a remote edit makes the first key stale, the display timing
+samples sorted (`samplesMs`) and in arrival order (`inOrderMs`). The burst also
+records the size of each batch it sent (`batches`); the check fails unless the
+queued keys went out together. On an iPad Air 11-inch (M4) simulator in a
+Debug build, an earlier run with one edit in flight gave 173 ms median and
+231 ms p95 for the burst. With batches, one run in December 2026 gave 30.3 ms
+median and 50.8 ms p95 (`batches: [1, 9]`), the nine keys landing in the same
+frame. Simulator numbers depend on the load of the Mac; use them to compare.
 
 The scripted check uses UIKit's input and position APIs. A physical iPad is
 needed to measure hardware input latency and assess candidate providers,
@@ -159,8 +201,11 @@ xcrun devicectl device process launch --device "$DEVICE" --terminate-existing \
 Home also links to the prototype while signed out. Timing samples follow the
 display link, so they come in steps of one frame.
 
+These numbers were taken before batching, with one edit in flight.
 Five runs on an iPad Air 11-inch (M4) in December 2026 gave 16.4 ms median and
 16.5 ms p95 over 61 paced keystrokes, one frame at 60 Hz. The nine-key burst
 during a remote edit gave 50.9 ms median and 76.2 ms p95 over 46 samples,
 91.7 ms at most. Each queued keystroke waits one more frame for the edit in
-flight, so the burst climbs in steps of about 16.7 ms.
+flight, so the burst climbs in steps of about 16.7 ms. Batching sends the
+queued keys together, so the burst should cost about one more frame instead;
+it has not yet been measured on the iPad.

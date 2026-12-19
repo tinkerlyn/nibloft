@@ -5,10 +5,14 @@ import {
   characters,
   isAtom,
   scalarBoundary,
+  textEditBlock,
   sliceRuns,
   validText,
   type Acknowledgment,
   type Block,
+  type BatchMember,
+  type Edit,
+  type EditBatch,
   type EditIntent,
   type Mark,
   type Operation,
@@ -53,6 +57,49 @@ export class FixtureDocument {
     const patch = { base, revision: base + 1, operations };
     this.snapshot = applyPatch(this.snapshot, patch);
     return patch;
+  }
+
+  /**
+   * Applies a batch in order in one turn and answers with one acknowledgment per member. Consecutive insertions that
+   * continue at the previous landing point, and consecutive backward deletions, become one model edit whose patch and
+   * landing selection travel on the group's last acknowledgment. After a refused member the rest are refused as stale.
+   */
+  applyBatch({ revision, edits }: EditBatch): Acknowledgment[] {
+    const acks: Acknowledgment[] = [];
+    const refuseRest = (from: number) => acks.push(...edits.slice(from).map(({ sequence }) => ({ sequence, status: "refused", reason: "stale" }) as const));
+    if (revision !== this.snapshot.revision) {
+      refuseRest(0);
+      return acks;
+    }
+    const block = edits[0] && textEditBlock(edits[0].edit);
+    for (let index = 0; index < edits.length;) {
+      const member = edits[index];
+      const textual = textEditBlock(member.edit);
+      if ((index < edits.length - 1 && textual === undefined) || (textual !== undefined && textual !== block)) {
+        acks.push({ sequence: member.sequence, status: "refused", reason: "unsupported" });
+        refuseRest(index + 1);
+        return acks;
+      }
+      const group = coalescedGroup(edits, index);
+      const current = this.snapshot.revision;
+      const combined = group.length > 1 ? this.apply({ revision: current, sequence: group.at(-1)!.sequence, edit: coalesce(group) }) : undefined;
+      if (combined?.status === "applied") {
+        acks.push(...group.slice(0, -1).map(({ sequence }) => ({ sequence, status: "applied" }) as const), combined);
+        index += group.length;
+        continue;
+      }
+      // A refused group is applied member by member, so the refusal names the member that caused it.
+      for (const item of group) {
+        const ack = this.apply({ revision: this.snapshot.revision, sequence: item.sequence, edit: item.edit });
+        acks.push(ack);
+        index++;
+        if (ack.status === "refused") {
+          refuseRest(index);
+          return acks;
+        }
+      }
+    }
+    return acks;
   }
 
   apply(intent: EditIntent): Acknowledgment {
@@ -155,6 +202,38 @@ export class FixtureDocument {
   private splice(block: Block, range: Span, runs: readonly Run[]): Operation {
     return { type: "replaceRuns", block: block.ref, range, runs, protected: shiftedProtection(block, range, characters(runs).length) };
   }
+}
+
+function landing(edit: Edit) {
+  return edit.type === "insert" ? { block: edit.at.block, offset: edit.at.offset + edit.text.length } : undefined;
+}
+
+/** The members from `start` that can be applied as one model edit. */
+function coalescedGroup(edits: readonly BatchMember[], start: number): BatchMember[] {
+  const group = [edits[start]];
+  const first = edits[start].edit;
+  if (first.type !== "insert" && first.type !== "delete") return group;
+  for (let index = start + 1; index < edits.length; index++) {
+    const previous = edits[index - 1].edit;
+    const next = edits[index].edit;
+    const continues =
+      next.type === "insert" && previous.type === "insert"
+        ? next.at.block === previous.at.block && next.at.offset === landing(previous)!.offset
+        : next.type === "delete" && previous.type === "delete"
+          ? next.range.to.block === previous.range.from.block && next.range.to.offset === previous.range.from.offset && textEditBlock(next) !== undefined
+          : false;
+    if (!continues || next.type !== first.type) break;
+    group.push(edits[index]);
+  }
+  return group;
+}
+
+function coalesce(group: readonly BatchMember[]): Edit {
+  const first = group[0].edit;
+  const last = group.at(-1)!.edit;
+  if (first.type === "insert") return { type: "insert", at: first.at, text: group.map(({ edit }) => (edit.type === "insert" ? edit.text : "")).join("") };
+  if (first.type !== "delete" || last.type !== "delete") throw new Error("Only insertions and deletions coalesce");
+  return { type: "delete", range: { from: last.range.from, to: first.range.to } };
 }
 
 function sameMark(left: Mark, right: Mark) {
