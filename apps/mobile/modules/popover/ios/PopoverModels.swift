@@ -40,6 +40,8 @@ struct DateConfiguration: Decodable {
   let language: String
   let mondayFirst: Bool
   let labels: DateLabels
+  /// Only a day to pick (moving a calendar entry): no time, end or clear, and picking a day closes the popover.
+  let dayOnly: Bool?
 }
 
 struct ListItem: Decodable, Equatable {

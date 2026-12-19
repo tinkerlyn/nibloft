@@ -18,6 +18,7 @@ import {
   type ViewContext,
 } from "../../reuse/database";
 import { boardCellKey, boardSubGroupProperty, viewGroupProperty } from "./board";
+import { calendarDayKey, calendarDays, calendarProperty } from "./calendar";
 import { sameCell } from "./overlay";
 import type { ViewGroup, ViewSummary } from "./types";
 
@@ -29,9 +30,9 @@ export type Layout = {
   count: number;
   groups: ViewGroup[];
   subGroups: ViewGroup[];
-  /** Rows by group key and, on a board with rows of columns, by `boardCellKey`. */
+  /** Rows by group key, on a board with rows of columns by `boardCellKey`, and on a calendar by `calendarDayKey`. */
   groupRows: Map<string, Slot[]>;
-  /** Board with rows of columns: how many cards each cell (`boardCellKey`) holds. */
+  /** How many rows each board cell (`boardCellKey`) or calendar day (`calendarDayKey`) holds. */
   cells?: Record<string, number>;
   summaries: Record<string, ViewSummary>;
   groupSummaries?: Record<string, Record<string, ViewSummary>>;
@@ -41,7 +42,9 @@ export type Layout = {
 export function groupingColumns(view: DatabaseViewInfo | null, properties: readonly DatabaseProperty[]): string[] {
   const config = view?.config ?? {};
   const board = view?.type === "board" ? viewGroupProperty(view.type, properties, config)?.id : undefined;
-  return [config.groupBy, board, config.subGroupBy].flatMap((key) => (key ? [key] : []));
+  // A calendar places its rows by a date: a row whose date isn't known yet can't be placed on a day.
+  const calendar = view?.type === "calendar" ? calendarProperty(properties, config)?.id : undefined;
+  return [config.groupBy, board, config.subGroupBy, calendar].flatMap((key) => (key ? [key] : []));
 }
 
 export function viewColumns(view: DatabaseViewInfo | null, properties: DatabaseProperty[]): Set<string> {
@@ -199,9 +202,10 @@ export class ViewLayout {
     const board = this.view?.type === "board";
     const group = !this.disabled && viewGroupProperty(this.view?.type, ctx.properties, config);
     const subGroup = !this.disabled && board && boardSubGroupProperty(ctx.properties, config);
+    const calendar = !this.disabled && this.view?.type === "calendar" ? calendarProperty(ctx.properties, config) : undefined;
     const parent = subItemProps(ctx.properties)?.parent;
     const nest = !group && parent && (!this.view || this.view.type === "table" || this.view.type === "list" || this.view.type === "timeline");
-    if (!group && !subGroup && !nest && !Object.keys(config.calculations ?? {}).length) {
+    if (!group && !subGroup && !nest && !calendar && !Object.keys(config.calculations ?? {}).length) {
       this.current = { entries: null, count: this.order.length, groups: [], subGroups: [], groupRows: new Map(), summaries: {} };
       return this.current;
     }
@@ -215,6 +219,17 @@ export class ViewLayout {
       for (const lane of subGroups) {
         const ids = new Set(lane.rows.map(({ id }) => id));
         for (const column of presentedGroups) cellRows.set(boardCellKey(lane.key, column.key), column.rows.filter(({ id }) => ids.has(id)).map(flat));
+      }
+    }
+    // A calendar day holds the rows whose date (or date range) covers it, in the view's order: the web's `placeRow`.
+    if (calendar) {
+      for (const row of ordered) {
+        for (const day of calendarDays(calendar, row)) {
+          const key = calendarDayKey(day);
+          const slots = cellRows.get(key);
+          if (slots) slots.push(flat(row));
+          else cellRows.set(key, [flat(row)]);
+        }
       }
     }
     const nested = nest

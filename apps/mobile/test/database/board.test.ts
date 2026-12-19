@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { boardColumnWidth, columnAt, columnGap, columnRange, edgeScroll, laneAt, neighbour } from "../../src/database/board/layout";
-import { ALL_CARDS, BoardWindows, windowCount } from "../../src/database/board/windows";
+import { ALL_ROWS, KeyedWindows, windowCount } from "../../src/database/windows/keyed";
 import { rowDefaults } from "../../src/database/defaults";
 import type { ViewChange, ViewInfo, ViewRow, ViewWindow } from "../../src/database/model";
 import { boardCellKey, boardGroupProperty, boardSubGroupProperty, cardMoveWrites, isBoardCellKey, viewGroupProperty } from "../../src/database/model/board";
@@ -140,7 +140,8 @@ describe("adding a card", () => {
 
   it("offers boards as a native layout whose settings can be saved", () => {
     expect(isNativeView("board")).toBe(true);
-    expect(isNativeView("calendar")).toBe(false);
+    expect(isNativeView("calendar")).toBe(true);
+    expect(isNativeView("timeline")).toBe(false);
   });
 });
 
@@ -206,35 +207,35 @@ describe("board windows", () => {
 
   it("reads only the positions each column shows, in bounded windows, and releases a column's cards", async () => {
     const view = reader({ todo: ids(600, "t"), done: ids(3, "d") });
-    const windows = new BoardWindows(view);
+    const windows = new KeyedWindows(view);
     windows.setRange("todo", { start: 0, end: 20 });
     windows.setRange("done", { start: 0, end: 20 });
     await windows.settled();
     let snapshot = windows.getSnapshot();
-    expect(snapshot.cards.get("todo")?.size).toBe(20);
-    expect([...(snapshot.cards.get("done")?.values() ?? [])].map(({ row }) => row.row.id)).toEqual(["d0", "d1", "d2"]);
+    expect(snapshot.rows.get("todo")?.size).toBe(20);
+    expect([...(snapshot.rows.get("done")?.values() ?? [])].map(({ row }) => row.row.id)).toEqual(["d0", "d1", "d2"]);
     view.reads.length = 0;
     windows.setRange("todo", { start: 10, end: 400 });
     await windows.settled();
     snapshot = windows.getSnapshot();
-    expect(snapshot.cards.get("todo")?.size).toBe(390);
+    expect(snapshot.rows.get("todo")?.size).toBe(390);
     expect(view.reads.every(([, limit]) => limit <= 250)).toBe(true);
     // The ten already read are kept.
     expect(view.reads[0]).toEqual([20, 250, "todo"]);
     windows.setRange("done", { start: 0, end: 0 });
     await windows.settled();
-    expect(windows.getSnapshot().cards.has("done")).toBe(false);
+    expect(windows.getSnapshot().rows.has("done")).toBe(false);
     windows.close();
   });
 
   it("refreshes edited cards in place and rereads everything when the layout changes", async () => {
     const view = reader({ todo: ids(5, "t") });
-    const windows = new BoardWindows(view);
+    const windows = new KeyedWindows(view);
     windows.setRange("todo", { start: 0, end: 5 });
     await windows.settled();
     view.emit({ rows: ["t2"], layout: false });
     await windows.settled();
-    expect(windows.getSnapshot().cards.get("todo")?.get(2)?.row.row.title).toBe("t2 (edited)");
+    expect(windows.getSnapshot().rows.get("todo")?.get(2)?.row.row.title).toBe("t2 (edited)");
     view.reads.length = 0;
     view.emit({ rows: ["t1"], layout: true });
     await windows.settled();
@@ -248,26 +249,26 @@ describe("board windows", () => {
   it("reads the cells of rows of columns and every card of a board without columns", async () => {
     const cell = boardCellKey("red", "todo");
     const view = reader({ todo: ["a", "b"], done: ["c"] }, { [cell]: ["b"] });
-    const windows = new BoardWindows(view);
+    const windows = new KeyedWindows(view);
     windows.setRange(cell, { start: 0, end: 20 });
-    windows.setRange(ALL_CARDS, { start: 0, end: 20 });
+    windows.setRange(ALL_ROWS, { start: 0, end: 20 });
     await windows.settled();
     const snapshot = windows.getSnapshot();
-    expect([...(snapshot.cards.get(cell)?.values() ?? [])].map(({ row }) => row.row.id)).toEqual(["b"]);
-    expect(snapshot.cards.get(ALL_CARDS)?.size).toBe(3);
+    expect([...(snapshot.rows.get(cell)?.values() ?? [])].map(({ row }) => row.row.id)).toEqual(["b"]);
+    expect(snapshot.rows.get(ALL_ROWS)?.size).toBe(3);
     expect(windowCount(snapshot.info!, cell)).toBe(1);
-    expect(windowCount(snapshot.info!, ALL_CARDS)).toBe(3);
+    expect(windowCount(snapshot.info!, ALL_ROWS)).toBe(3);
     expect(windowCount(snapshot.info!, "missing")).toBe(0);
     windows.close();
   });
 
   it("clears its cards at once when the database becomes unavailable", async () => {
     const view = reader({ todo: ["a"] });
-    const windows = new BoardWindows(view);
+    const windows = new KeyedWindows(view);
     windows.setRange("todo", { start: 0, end: 5 });
     await windows.settled();
     view.emit({ rows: null, layout: true, unavailable: true });
-    expect(windows.getSnapshot().cards.size).toBe(0);
+    expect(windows.getSnapshot().rows.size).toBe(0);
     windows.close();
   });
 });
@@ -344,7 +345,7 @@ describe("board view in the device's database", () => {
   it("shows rows of columns as soon as the open board is grouped", async () => {
     const model = await open({}, { one: { status: "todo", team: "red" }, two: { status: "done" } });
     const view = model.openView(selection, { weekStartsOn: 1 });
-    const windows = new BoardWindows(view);
+    const windows = new KeyedWindows(view);
     await windows.settled();
     expect(windows.getSnapshot().info?.subGroups).toEqual([]);
     model.projection.nextFrames([{ type: "view", view: { id: "board", type: "board", name: "Board", position: 0, config: { subGroupBy: "team" } } }]);

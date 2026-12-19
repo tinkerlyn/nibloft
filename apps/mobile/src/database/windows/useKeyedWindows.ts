@@ -1,16 +1,16 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type { Viewport } from "../table/window";
-import { BoardWindows, emptyBoard } from "./windows";
+import { KeyedWindows, emptyWindows } from "./keyed";
 
 const emptySubscribe = () => () => undefined;
-const emptySnapshot = () => emptyBoard;
+const emptySnapshot = () => emptyWindows;
 
-/** The board's column windows over the page's open view; they follow the view when another saved view opens. */
-export function useBoardWindows(viewport: Viewport | undefined) {
-  const [windows, setWindows] = useState<BoardWindows>();
+/** Keyed windows (board columns, calendar days) over the page's open view; they follow it when another saved view opens. */
+export function useKeyedWindows(viewport: Viewport | undefined) {
+  const [windows, setWindows] = useState<KeyedWindows>();
   useEffect(() => {
     if (!viewport) return;
-    const next = new BoardWindows(viewport.reader());
+    const next = new KeyedWindows(viewport.reader());
     setWindows(next);
     return () => {
       next.close();

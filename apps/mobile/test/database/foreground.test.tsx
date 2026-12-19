@@ -88,6 +88,7 @@ vi.mock("../../src/forms/admin/FormControls", () => ({}));
 vi.mock("../../src/database/table/TableView", () => ({ TableView: () => record({ children: "grid" }) }));
 vi.mock("../../src/database/list/ListView", () => ({}));
 vi.mock("../../src/database/gallery/GalleryView", () => ({}));
+vi.mock("../../src/database/calendar/CalendarView", () => ({ CalendarView: () => null }));
 
 const requireWeb = createRequire(new URL("../../../web/package.json", import.meta.url));
 const { createRoot } = requireWeb("react-dom/client") as { createRoot(container: unknown): { render(node: ReactNode): void; unmount(): void } };
