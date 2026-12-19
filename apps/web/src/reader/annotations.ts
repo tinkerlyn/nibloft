@@ -44,6 +44,12 @@ type Sent = Partial<Pick<FileAnnotation, "kind" | "color" | "comment" | "anchor"
  * Requests whose answer never came (no network, a timeout, a proxy that gave up) and that may have been saved anyway,
  * all made on the same rev. When a later request on that rev is refused because the server is one rev further, and that
  * rev is this person's and holds what one of these asked for, it was that request arriving: not someone else's change.
+ *
+ * The rule: remembered requests are what this screen last had from the server for that annotation, so they are the
+ * base of its next change and tell their own arrival from someone else's change. They are forgotten as soon as the
+ * screen shows a version the server confirmed instead (a write's answer, a refusal looked into, which also keeps the
+ * person's version beside, the version Discard asks for, or the list or a live event bringing a version or deletion of
+ * something nothing here holds), and on Discard, unless it goes back to the very rev they were made on.
  */
 const lost = new Map<string, { baseRev: number; sent: Sent[] }>();
 
@@ -140,13 +146,17 @@ async function fetchAnnotations(qc: QueryClient, attachmentId: string): Promise<
     const mark = unsaved.get(a.id);
     if (mark?.existing) setUnsaved(a.id, { ...mark, previous: a });
     if (held(a.id) && (now?.byId.has(a.id) || staged.has(a.id))) continue;
+    // Shown now, as the server has it: the next change is made on it.
+    if (!held(a.id)) lost.delete(a.id);
     byId.set(a.id, a);
   }
   for (const id of res.deleted) {
     serverRev.delete(id);
     const mark = unsaved.get(id);
     if (mark?.existing) setUnsaved(id, { ...mark, previous: null });
-    if (!held(id)) byId.delete(id);
+    if (held(id)) continue;
+    lost.delete(id);
+    byId.delete(id);
   }
   return { byId, cursor: res.cursor };
 }
@@ -486,12 +496,13 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
         return drop(id, mine, t("reader.discardFailed"), (reason) => `${t("reader.discardFailed")} ${reason}`.trim());
       }
       setUnsaved(id, null);
+      // Requests that got no answer are forgotten, unless they were made on the version this goes back to: if one
+      // arrived, the next change is then recognised as made after it, not refused as made after someone else's.
+      if (lost.get(id)?.baseRev !== mark.previous?.rev) lost.delete(id);
       if (mark.previous) {
-        // What shows is that version: the next change is made on its rev (a request that got no answer counts only if it
-        // was made on that rev too, so that it can still be recognised if it arrived).
+        // What shows is that version: the next change is made on its rev.
         setLocal(id, mark.previous);
         serverRev.set(id, mark.previous.rev);
-        if (lost.get(id)?.baseRev !== mark.previous.rev) lost.delete(id);
       }
       // The server's version now: someone may have changed it since.
       void fetchOne(id).then((found) => {

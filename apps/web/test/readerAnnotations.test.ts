@@ -875,6 +875,149 @@ describe("reader: writes for something not saved are based on what this screen h
   });
 });
 
+describe("reader: a request that got no answer is forgotten once this screen shows the server's version", () => {
+  async function saved() {
+    const s = setup();
+    await s.refetch();
+    const a = s.store.create({ kind: "highlight", color: "yellow", anchor: highlight, comment: "first" });
+    await s.settled();
+    expect(server.rows.get(a.id)?.rev).toBe(1);
+    return { ...s, a };
+  }
+  type Ctx = Awaited<ReturnType<typeof saved>>;
+  /** A change of the saved highlight (rev 1) that gets no answer: "lost" arrives, "network" doesn't. */
+  async function unanswered({ store, settled, a }: Ctx, how: "lost" | "network") {
+    server.refuse = (c) => (c.method === "PATCH" ? how : null);
+    void store.update(a.id, { color: "red" });
+    await settled();
+    server.refuse = () => null;
+  }
+  const offline = (c: Call) => (c.id === null ? null : "network");
+
+  // Each brings the screen to a version past rev 1, the one the request was made on.
+  const events: [string, (ctx: Ctx) => Promise<void>][] = [
+    [
+      "a new try's answer",
+      async (ctx) => {
+        await unanswered(ctx, "lost");
+        void ctx.store.retry(ctx.a.id);
+        await ctx.settled();
+      },
+    ],
+    [
+      "a refusal showing the request arrived (the change is sent again on its rev)",
+      async (ctx) => {
+        await unanswered(ctx, "lost");
+        void ctx.store.update(ctx.a.id, { comment: "while unsaved" });
+        void ctx.store.retry(ctx.a.id);
+        await ctx.settled();
+      },
+    ],
+    [
+      "a refusal showing someone else's change (the person's version is kept beside)",
+      async (ctx) => {
+        await unanswered(ctx, "network");
+        server.theirs(ctx.a.id, { comment: "Bob's" });
+        void ctx.store.retry(ctx.a.id);
+        await ctx.settled();
+      },
+    ],
+    [
+      "the version Discard asks for",
+      async (ctx) => {
+        await unanswered(ctx, "network");
+        server.theirs(ctx.a.id, { comment: "Bob's" });
+        ctx.store.discard(ctx.a.id);
+        await ctx.settled();
+      },
+    ],
+    [
+      "Discard, going back to a version the list brought (not the one the request was made on)",
+      async (ctx) => {
+        await unanswered(ctx, "network");
+        server.theirs(ctx.a.id, { comment: "Bob's" });
+        await ctx.refetch();
+        server.refuse = offline;
+        ctx.store.discard(ctx.a.id);
+        await ctx.settled();
+        server.refuse = () => null;
+      },
+    ],
+    [
+      "the list (or a live event, which reads it), after a Discard made offline",
+      async (ctx) => {
+        server.refuse = offline;
+        void ctx.store.update(ctx.a.id, { color: "red" });
+        await ctx.settled();
+        ctx.store.discard(ctx.a.id);
+        await ctx.settled();
+        server.refuse = () => null;
+        server.theirs(ctx.a.id, { comment: "Bob's" });
+        await ctx.refetch();
+      },
+    ],
+    [
+      "the list, after a change and a deletion that both got no answer",
+      async (ctx) => {
+        server.refuse = offline;
+        void ctx.store.update(ctx.a.id, { color: "red" });
+        void ctx.store.remove(ctx.a.id);
+        await ctx.settled();
+        server.refuse = () => null;
+        server.theirs(ctx.a.id, { comment: "Bob's" });
+        await ctx.refetch();
+      },
+    ],
+  ];
+
+  it.each(events)("the next change is made on what shows after %s", async (_, event) => {
+    const ctx = await saved();
+    await event(ctx);
+    const { store, shown, unsaved, settled, a } = ctx;
+    expect(unsaved().filter((u) => u.id === a.id)).toEqual([]);
+    const rev = shown(a.id)!.rev;
+    expect(rev).toBeGreaterThan(1);
+    toasts.length = 0;
+    server.calls.length = 0;
+    void store.update(a.id, { color: "green" });
+    await settled();
+    expect(server.calls[0]).toMatchObject({ method: "PATCH", baseRev: rev });
+    expect(server.rows.get(a.id)).toMatchObject({ color: "green", rev: rev + 1 });
+    expect(toasts).toEqual([]);
+  });
+
+  it("a deletion after the list brought someone else's version deletes the version that shows", async () => {
+    const ctx = await saved();
+    const { store, settled, a } = ctx;
+    const [, discardedOfflineThenListed] = events.find(([name]) => name.includes("after a Discard made offline"))!;
+    await discardedOfflineThenListed(ctx);
+    expect(ctx.shown(a.id)).toMatchObject({ comment: "Bob's", rev: 2 });
+    server.calls.length = 0;
+    void store.remove(a.id);
+    await settled();
+    expect(server.calls[0]).toMatchObject({ method: "DELETE", baseRev: 2 });
+    expect(server.rows.get(a.id)?.deletedAt).toBeTruthy();
+  });
+
+  it("is kept on Discard back to the rev it was made on, so that if it arrived the next change isn't refused as after someone else's", async () => {
+    const ctx = await saved();
+    const { store, shown, settled, a } = ctx;
+    await unanswered(ctx, "lost");
+    server.refuse = offline;
+    store.discard(a.id);
+    await settled();
+    server.refuse = () => null;
+    expect(shown(a.id)).toMatchObject({ color: "yellow", rev: 1 });
+    toasts.length = 0;
+    server.calls.length = 0;
+    void store.update(a.id, { comment: "later" });
+    await settled();
+    expect(server.calls.filter((c) => c.method === "PATCH").map((c) => c.baseRev)).toEqual([1, 2]);
+    expect(server.rows.get(a.id)).toMatchObject({ color: "red", comment: "later", rev: 3 });
+    expect(toasts).toEqual([]);
+  });
+});
+
 describe("reader: what a new try says when someone else got there first", () => {
   it("says the original was deleted, and keeps the person's version alone, when someone else deleted it", async () => {
     const { store, shown, all, unsaved, settled } = setup();
@@ -916,6 +1059,29 @@ describe("reader: what a new try says when someone else got there first", () => 
     expect(unsaved()).toMatchObject([{ message: t("reader.keptBeside") }]);
     expect(toasts).toContain(t("reader.keptBeside"));
     expect(toasts).not.toContain(t("reader.keptDeleted"));
+  });
+
+  it("names no one: the other change may be this same person's, in another tab or on another device", async () => {
+    const { store, all, unsaved, settled } = setup();
+    const a = store.create({ kind: "highlight", color: "yellow", anchor: highlight, comment: "first" });
+    await settled();
+    server.refuse = (c) => (c.method === "PATCH" ? server.error(500, "internal", "Oops") : null);
+    void store.update(a.id, { comment: "tab 1" });
+    await settled();
+    server.refuse = () => null;
+    server.theirs(a.id, { comment: "tab 2" }, "ann");
+    void store.retry(a.id);
+    await settled();
+    expect(
+      all()
+        .map((x) => x.comment)
+        .sort(),
+    ).toEqual(["tab 1", "tab 2"]);
+    expect(unsaved()).toMatchObject([{ message: t("reader.keptBeside") }]);
+    expect(t("reader.keptBeside")).toBe(
+      "This annotation was changed somewhere else while yours wasn't saved. The changed version is shown; yours is kept beside it, not saved.",
+    );
+    expect(t("reader.keptDeleted")).toBe("This annotation was deleted somewhere else while yours wasn't saved. Yours is kept, not saved.");
   });
 
   it("puts a change queued during that try into the kept copy, not onto theirs", async () => {
