@@ -100,6 +100,7 @@ export {
 } from "./database-evaluation.js";
 
 export * from "./palette.js";
+export * from "./panes.js";
 export * from "./library.js";
 export * from "./document-references.js";
 export * from "./timer-tracking.js";

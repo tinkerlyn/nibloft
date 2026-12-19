@@ -44,7 +44,7 @@ import { PageGlyph } from "../lib/icons";
 import { Popover } from "../database/Popover";
 import { toElement, type MenuAnchor } from "./PageMenu";
 import { DRAG_TYPE, FAVORITE_TYPE } from "./PageTree";
-import { hasSplitRoom, openInSidePane } from "../lib/panes";
+import { expectMain, hasSplitRoom, leavesPinnedMain, openInSidePane } from "../lib/panes";
 
 const TAB_TYPE = "application/x-nibloft-tab";
 
@@ -93,6 +93,8 @@ export function useTabsSync(userId: string | undefined) {
         return;
       }
     }
+    // A place the pinned main pane refused (it went to the side pane) is not the tab's.
+    if (leavesPinnedMain(path)) return;
     updateTabs((s) => follow(s, path));
   }, [enabled, path, location.pathname, location.search, navigate]);
 
@@ -205,6 +207,8 @@ export function TabBar() {
       const s = getTabs();
       const tab = s.tabs.find((x) => x.id === s.active);
       const target = tab?.path ?? "/";
+      // The pane arrangement of the tab now shown comes with it: a pinned main pane is not held back from its place.
+      expectMain(target);
       if (target !== here()) navigate(target);
     },
     [navigate],

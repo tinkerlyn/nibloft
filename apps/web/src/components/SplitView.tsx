@@ -15,12 +15,13 @@ import {
   type Navigator,
   type To,
 } from "react-router-dom";
-import { ArrowLeft, ArrowLeftRight, Columns2, Maximize2, X } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, Columns2, Maximize2, Pin, X } from "lucide-react";
 import { t } from "@nibloft/shared";
 import {
   canGoBack,
   closeSidePane,
   getFocusedPane,
+  getPinnedPane,
   MIN_PANE_WIDTH,
   openInSidePane,
   openSideInMain,
@@ -32,9 +33,12 @@ import {
   setSplitRoom,
   sideEntry,
   sidePaneBack,
+  sidePaneLink,
   sidePaneNavigate,
   SPLIT_MIN_WINDOW,
   swapPanes,
+  takeDeflectedMain,
+  togglePinnedPane,
   usePanesVersion,
   type PaneId,
 } from "../lib/panes";
@@ -108,7 +112,12 @@ export function SplitView({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const mainPath = location.pathname + location.search + location.hash;
   const goMain = useCallback((path: string) => navigate(path), [navigate]);
-  useLayoutEffect(() => setMainPane(mainPath, goMain), [mainPath, goMain]);
+  useLayoutEffect(() => {
+    setMainPane(mainPath, goMain);
+    // The browser's back or forward button moved a pinned main pane: the place goes to the side pane, and it stays.
+    const back = takeDeflectedMain();
+    if (back) navigate(back, { replace: true });
+  }, [mainPath, goMain, navigate]);
 
   // Room for two panes: a wide enough window, and a content area that fits both at their smallest.
   const wideWindow = useMedia(`(min-width: ${SPLIT_MIN_WINDOW}px)`);
@@ -127,6 +136,7 @@ export function SplitView({ children }: { children: ReactNode }) {
   const keepSideMounted = room && !!side && !!user;
   const shown = keepSideMounted && !immersive;
   const focused = getFocusedPane();
+  const pinned = shown ? getPinnedPane() : null;
 
   const [ratio, setRatio] = useState(readRatio);
   const [resizing, setResizing] = useState(false);
@@ -197,11 +207,17 @@ export function SplitView({ children }: { children: ReactNode }) {
     >
       <div
         data-pane="main"
-        className="relative h-full min-w-0 print:h-auto"
+        className={`relative h-full min-w-0 print:h-auto ${shown ? "flex flex-col" : ""}`}
         style={{ flex: shown ? `0 0 ${shownRatio * 100}%` : "1 1 0%" }}
+        data-pinned={pinned === "main" || undefined}
         {...(shown ? track("main") : {})}
       >
-        <div data-pane-scroller tabIndex={-1} className="h-full overflow-y-auto outline-none print:h-auto print:overflow-visible">
+        {shown && <PaneHeader pane="main" path={mainPath} pinned={pinned === "main"} />}
+        <div
+          data-pane-scroller
+          tabIndex={-1}
+          className={`overflow-y-auto outline-none print:h-auto print:overflow-visible ${shown ? "min-h-0 flex-1" : "h-full"}`}
+        >
           <PaneContext.Provider value="main">
             <PaneOverlayContext.Provider value={shown ? mainOverlay : null}>
               <PaneNarrowContext.Provider value={shown && mainWidth < NARROW_PANE}>{children}</PaneNarrowContext.Provider>
@@ -216,6 +232,7 @@ export function SplitView({ children }: { children: ReactNode }) {
           data-pane="side"
           style={immersive ? { display: "none" } : undefined}
           aria-label={t("split.sidePane")}
+          data-pinned={pinned === "side" || undefined}
           className="relative flex h-full min-w-0 flex-1 flex-col border-l border-neutral-200 print:h-auto dark:border-neutral-800"
           {...track("side")}
         >
@@ -227,7 +244,7 @@ export function SplitView({ children }: { children: ReactNode }) {
             onCommit={(r) => saveRatio(clamp(r))}
             rowBox={() => row.current!.getBoundingClientRect()}
           />
-          <SideHeader path={side!} />
+          <PaneHeader pane="side" path={side!} pinned={pinned === "side"} />
           <div className="relative min-h-0 flex-1">
             <div data-pane-scroller tabIndex={-1} className="h-full overflow-y-auto outline-none print:h-auto print:overflow-visible">
               <PaneOverlayContext.Provider value={sideOverlay}>
@@ -272,7 +289,7 @@ function SideRouter({ path, user }: { path: string; user: PublicUser }) {
     () => ({
       createHref: pathOf,
       go: (delta) => delta < 0 && sidePaneBack(),
-      push: (to, state) => sidePaneNavigate(pathOf(to), { state }),
+      push: (to, state) => sidePaneLink(pathOf(to), { state }),
       replace: (to, state) => sidePaneNavigate(pathOf(to), { replace: true, state }),
     }),
     [],
@@ -295,48 +312,69 @@ function SideRouter({ path, user }: { path: string; user: PublicUser }) {
   );
 }
 
-/** The side pane's header: back, what it shows, and swap, open in the main pane, close. */
-function SideHeader({ path }: { path: string }) {
+/**
+ * A pane's slim header, while there are two: what it shows and the pin that keeps it as it is (see lib/panes.ts). The
+ * side pane's also has back, swap, open in the main pane and close.
+ */
+function PaneHeader({ pane, path, pinned }: { pane: PaneId; path: string; pinned: boolean }) {
   const pages = usePageSummaries();
   const { title, icon } = usePlace(path.split("#")[0]!, pages);
+  const isSide = pane === "side";
   const button =
     "shrink-0 rounded-md p-1 text-neutral-500 hover:bg-neutral-200/70 hover:text-neutral-800 disabled:opacity-30 disabled:hover:bg-transparent dark:hover:bg-neutral-800 dark:hover:text-neutral-200";
   return (
     <header
       className="print:hidden flex h-9 shrink-0 items-center gap-1 border-b border-neutral-200 bg-neutral-50/70 px-1.5 text-[13px] dark:border-neutral-800 dark:bg-neutral-950/40"
-      data-pane-header
+      data-pane-header={pane}
     >
-      <button
-        type="button"
-        className={button}
-        onClick={sidePaneBack}
-        disabled={!canGoBack()}
-        title={t("common.back")}
-        aria-label={t("common.back")}
-        data-pane-back
-      >
-        <ArrowLeft size={15} />
-      </button>
+      {isSide && (
+        <button
+          type="button"
+          className={button}
+          onClick={sidePaneBack}
+          disabled={!canGoBack()}
+          title={t("common.back")}
+          aria-label={t("common.back")}
+          data-pane-back
+        >
+          <ArrowLeft size={15} />
+        </button>
+      )}
       <span className="flex min-w-0 flex-1 items-center gap-1.5 px-1 text-neutral-700 dark:text-neutral-300" title={title}>
         {icon}
         <span className="truncate">{title}</span>
       </span>
-      <button type="button" className={button} onClick={swapPanes} title={t("split.swap")} aria-label={t("split.swap")} data-pane-swap>
-        <ArrowLeftRight size={15} />
-      </button>
-      <button type="button" className={button} onClick={openSideInMain} title={t("split.openInMain")} aria-label={t("split.openInMain")} data-pane-main>
-        <Maximize2 size={14} />
-      </button>
       <button
         type="button"
-        className={button}
-        onClick={closeSidePane}
-        title={`${t("split.close")} (${closeKeys()})`}
-        aria-label={t("split.close")}
-        data-pane-close
+        className={`${button} ${pinned ? "text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300" : ""}`}
+        onClick={() => togglePinnedPane(pane)}
+        title={pinned ? t("split.unpinHint") : t("split.pinHint")}
+        aria-label={t("split.pin")}
+        aria-pressed={pinned}
+        data-pane-pin
       >
-        <X size={15} />
+        <Pin size={14} fill={pinned ? "currentColor" : "none"} />
       </button>
+      {isSide && (
+        <>
+          <button type="button" className={button} onClick={swapPanes} title={t("split.swap")} aria-label={t("split.swap")} data-pane-swap>
+            <ArrowLeftRight size={15} />
+          </button>
+          <button type="button" className={button} onClick={openSideInMain} title={t("split.openInMain")} aria-label={t("split.openInMain")} data-pane-main>
+            <Maximize2 size={14} />
+          </button>
+          <button
+            type="button"
+            className={button}
+            onClick={closeSidePane}
+            title={`${t("split.close")} (${closeKeys()})`}
+            aria-label={t("split.close")}
+            data-pane-close
+          >
+            <X size={15} />
+          </button>
+        </>
+      )}
     </header>
   );
 }
@@ -462,12 +500,13 @@ function useSplitShortcuts(mainPath: string, shown: boolean, room: boolean) {
 /** The split view's actions in the command palette. */
 function useSplitActions(mainPath: string, shown: boolean, room: boolean) {
   useRegisterActions(() => {
-    const icons = { "split:open": Columns2, "split:close": X, "split:focus": ArrowLeftRight };
+    const icons = { "split:open": Columns2, "split:close": X, "split:focus": ArrowLeftRight, "split:pin": Pin };
     const run = {
       "split:open": () => openInSidePane(mainPath),
       "split:close": closeSidePane,
       // Once the palette has closed and given the keyboard back.
       "split:focus": () => void requestAnimationFrame(() => focusPane(getFocusedPane() === "main" ? "side" : "main")),
+      "split:pin": () => togglePinnedPane(getFocusedPane()),
     };
     return splitPalette(t, { shown, canOpen: room && isTabPath(mainPath.split("?")[0]!), closeKey: closeKeys(), switchKey: switchKeys() })
       .map((action) => {
