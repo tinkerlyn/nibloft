@@ -700,6 +700,10 @@ it("keeps authorized work until the original changes and detaches orphaned journ
   await catalog(old, [pages[0]!]);
   await old.write(function* (tx) {
     yield* tx.run({ table: "file_ink_reads" }, "INSERT INTO file_ink_reads VALUES ('file',?,NULL,'old',?)", [generation, "a".repeat(64)]);
+    // The annotation the queued delete removes, confirmed at revision 1, which the update makes the delete's base.
+    yield* tx.run({ table: "file_ink_annotations" }, "INSERT INTO file_ink_annotations VALUES ('file','id',1,?)", [
+      JSON.stringify({ id: "id", kind: "ink", color: "blue", anchor: { v: 1, pages: [{ page: 1 }], strokes: [] }, rev: 1, page: 1 }),
+    ]);
     yield* tx.run(
       { table: "file_ink_commands" },
       "INSERT INTO file_ink_commands(id,page_id,annotation_id,type,created_at) VALUES ('legacy','file','id','delete',1)",
@@ -716,8 +720,14 @@ it("keeps authorized work until the original changes and detaches orphaned journ
   await old.close();
   const upgraded = await new ReplicaManager(nodeSql, files).open(identity);
   replicas.push(upgraded);
-  expect(await journals(upgraded)).toEqual(before);
-  expect(await confirmed(upgraded)).toEqual([{ page_id: "file" }]);
+  // The update adds a base revision and a chain to PDF commands (replica migration 1401); the rest is unchanged.
+  const legacy = async (replica: Replica) => {
+    const [commands, ops] = await journals(replica);
+    return [commands!.map(({ base_rev: _base, after: _after, ...row }) => row), ops];
+  };
+  expect(await legacy(upgraded)).toEqual(before);
+  expect(await upgraded.read("SELECT base_rev, after FROM file_ink_commands")).toEqual([{ base_rev: 1, after: null }]);
+  expect(await confirmed(upgraded)).toEqual([{ page_id: "file" }, { page_id: "file" }]);
   const e = engines(upgraded);
   await e.load();
   expect(await upgraded.read("SELECT kind FROM ink_recovery")).toEqual([{ kind: "surface" }]);
@@ -728,7 +738,7 @@ it("keeps authorized work until the original changes and detaches orphaned journ
   await replacement.sync();
   expect(replacement.annotations.write).not.toHaveBeenCalled();
   expect(e.annotations.write).not.toHaveBeenCalled();
-  expect(await journals(upgraded)).toEqual(before);
+  expect(await legacy(upgraded)).toEqual(before);
 });
 
 it("retains a source row receiving an independent grant in the same catalog replacement", async () => {

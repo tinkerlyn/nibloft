@@ -64,7 +64,7 @@ async function seed(replica: Replica) {
     );
     yield* tx.run(
       { table: "file_ink_commands" },
-      `INSERT INTO file_ink_commands VALUES
+      `INSERT INTO file_ink_commands(sequence, id, page_id, annotation_id, type, value, state, error, created_at) VALUES
       (32,'cmd-c','pdf','a','delete',NULL,'failed','stale_base',4),
       (9,'cmd-b','pdf','a','change',?,'queued',NULL,4),
       (7,'cmd-a','pdf','a','create',?,'queued',NULL,4)`,
@@ -78,10 +78,11 @@ async function seed(replica: Replica) {
   });
 }
 
+/** The journals with the columns the export keeps (the same list salvage reads from older replicas). */
 async function journals(replica: Replica) {
   return {
     surfaceInkOps: await replica.read("SELECT * FROM surface_ink_ops ORDER BY sequence"),
-    fileInkCommands: await replica.read("SELECT * FROM file_ink_commands ORDER BY sequence"),
+    fileInkCommands: await replica.read(`SELECT ${pendingFileInk.salvage[0]!.columns.join(", ")} FROM file_ink_commands ORDER BY sequence`),
   };
 }
 
@@ -158,7 +159,7 @@ it.each([false, true])("marks damaged rows as unreadable, shares large readable 
     );
     yield* tx.run(
       { table: "file_ink_commands" },
-      `INSERT INTO file_ink_commands VALUES
+      `INSERT INTO file_ink_commands(sequence, id, page_id, annotation_id, type, value, state, error, created_at) VALUES
       (1,'bad','pdf','a','change','{"kind":"private"}','queued',NULL,2), (2,'good','pdf','b','delete',NULL,'queued',NULL,2)`,
     );
   });
