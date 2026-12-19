@@ -98,7 +98,12 @@ export function TaskDateControl({ engine, row, open, setOpen, send, mondayFirst 
   );
   if (!open) return button;
   return (
-    <NativePopoverAnchor open configuration={JSON.stringify(configuration)} onPopoverEvent={({ nativeEvent }) => onEvent(nativeEvent)} onDismiss={() => setOpen(false)}>
+    <NativePopoverAnchor
+      open
+      configuration={JSON.stringify(configuration)}
+      onPopoverEvent={({ nativeEvent }) => onEvent(nativeEvent)}
+      onDismiss={() => setOpen(false)}
+    >
       {button}
     </NativePopoverAnchor>
   );
@@ -176,12 +181,21 @@ export function TaskAssigneeControl({ engine, row, open, setOpen, send }: Contro
       onPress={() => setOpen(true)}
       style={({ pressed }) => [styles.control, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
     >
-      <NativeShellSymbol name={count ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle.badge.plus"} color={colors.tint[scheme]} style={styles.symbol} />
+      <NativeShellSymbol
+        name={count ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle.badge.plus"}
+        color={colors.tint[scheme]}
+        style={styles.symbol}
+      />
     </Pressable>
   );
   if (!open) return button;
   return (
-    <NativePopoverAnchor open configuration={JSON.stringify(configuration)} onPopoverEvent={({ nativeEvent }) => onEvent(nativeEvent)} onDismiss={() => setOpen(false)}>
+    <NativePopoverAnchor
+      open
+      configuration={JSON.stringify(configuration)}
+      onPopoverEvent={({ nativeEvent }) => onEvent(nativeEvent)}
+      onDismiss={() => setOpen(false)}
+    >
       {button}
     </NativePopoverAnchor>
   );

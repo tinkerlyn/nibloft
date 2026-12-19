@@ -91,7 +91,7 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
   }
 
   private func layoutAccessories() {
-    let width = table.bounds.width > 0 ? table.bounds.width : 320
+    let width = table.bounds.width > 0 ? table.bounds.width : listWidth
     if list.searchable {
       let size = header.systemLayoutSizeFitting(CGSize(width: width, height: 0), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
       let target = CGSize(width: width, height: max(size.height, 52))
@@ -149,10 +149,15 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
     resize()
   }
 
+  /// Wider with larger text sizes, so names wrap between words rather than inside them.
+  private var listWidth: CGFloat {
+    min(520, UIFontMetrics.default.scaledValue(for: 320, compatibleWith: traitCollection))
+  }
+
   private func resize() {
     table.layoutIfNeeded()
     let height = table.contentSize.height + table.adjustedContentInset.top + table.adjustedContentInset.bottom
-    preferredContentSize = CGSize(width: 320, height: min(max(height, 120), 480))
+    preferredContentSize = CGSize(width: listWidth, height: min(max(height, 120), 480))
   }
 
   // MARK: Search

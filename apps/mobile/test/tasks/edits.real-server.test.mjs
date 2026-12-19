@@ -74,10 +74,21 @@ async function setup() {
     const writes = [];
     let offline = false;
     let dropReply = false;
+    let beforeCommands;
     let now = Date.now();
     async function request(_session, route, options = {}) {
       if (offline) throw new ConnectionError("offline");
-      const result = await app.inject({ method: options.method ?? "GET", url: "/api/mobile/v1" + route, headers: bearer(token.access_token), payload: options.body });
+      if (route === "/personal/commands" && beforeCommands) {
+        const run = beforeCommands;
+        beforeCommands = undefined;
+        await run();
+      }
+      const result = await app.inject({
+        method: options.method ?? "GET",
+        url: "/api/mobile/v1" + route,
+        headers: bearer(token.access_token),
+        payload: options.body,
+      });
       if (result.statusCode >= 400) throw apiError(result.statusCode, result.json());
       const body = json(result);
       if (route === "/personal/commands") {
@@ -115,6 +126,10 @@ async function setup() {
       },
       dropNext() {
         dropReply = true;
+      },
+      /** Run once just before the next command request reaches the server, after the fresh pull. */
+      beforeNextCommands(run) {
+        beforeCommands = run;
       },
       advance() {
         now += 60_000;
@@ -360,7 +375,10 @@ it("holds an edit when the line changed elsewhere and sends it again on the revi
   await idle(engine);
   d.online(false);
   await engine.queueTaskEdit(await row(engine, "plan"), setDate("2031-02-22"));
-  f.seed(task("plan", "Plan the big launch", { people: [{ id: f.hiddenId, name: "Hidden" }] }), task("water", "Water plants", { repeat: "1d", date: "2026-03-08" }));
+  f.seed(
+    task("plan", "Plan the big launch", { people: [{ id: f.hiddenId, name: "Hidden" }] }),
+    task("water", "Water plants", { repeat: "1d", date: "2026-03-08" }),
+  );
   d.online(true);
   await idle(engine);
   expect(d.writes).toEqual([]);
@@ -390,7 +408,10 @@ it("refuses to retry a held edit once the repeating task rolled over", async () 
   d.online(false);
   await engine.queueTaskEdit(await row(engine, "water"), assign([f.ownerId]));
   // The browser completes the repeating task: its date moves to the next occurrence.
-  f.seed(task("plan", "Plan the launch", { people: [{ id: f.hiddenId, name: "Hidden" }] }), task("water", "Water plants", { repeat: "1d", date: "2026-03-09" }));
+  f.seed(
+    task("plan", "Plan the launch", { people: [{ id: f.hiddenId, name: "Hidden" }] }),
+    task("water", "Water plants", { repeat: "1d", date: "2026-03-09" }),
+  );
   d.online(true);
   await idle(engine);
   const [held] = await engine.readNotSent();
@@ -447,6 +468,91 @@ it("surfaces queued edits as not sent after the server drops the operations, and
   expect(dateOf(f.line("plan"))).toBeNull();
 });
 
+it("still sends a completion queued after a due date edit when the server drops due dates", async () => {
+  const f = await setup();
+  const d = await f.device();
+  const { engine } = await d.open();
+  await idle(engine);
+  d.online(false);
+  await engine.queueTaskEdit(await row(engine, "plan"), setDate("2031-02-22"));
+  await engine.queueTask(await row(engine, "plan"), true);
+  delete d.support.taskSetDueDate;
+  d.online(true);
+  await idle(engine);
+  await idle(engine);
+  expect(d.commands().map(({ type }) => type)).toEqual(["task.check"]);
+  expect(f.line("plan").attrs.checked).toBe(true);
+  expect(dateOf(f.line("plan"))).toBeNull();
+  expect((await engine.readNotSent()).map(({ command, reason }) => [command.type, reason])).toEqual([["task.setDueDate", "tasks_unavailable"]]);
+});
+
+it("recognises that completion as applied after its reply is lost and the app returns in a new session", async () => {
+  const f = await setup();
+  const d = await f.device();
+  const { engine, replica } = await d.open();
+  await idle(engine);
+  d.online(false);
+  await engine.queueTaskEdit(await row(engine, "plan"), setDate("2031-02-22"));
+  await engine.queueTask(await row(engine, "plan"), true);
+  delete d.support.taskSetDueDate;
+  d.online(true);
+  d.dropNext();
+  for (let pass = 0; pass < 3 && !d.writes.length; pass++) await engine.sync();
+  expect(d.commands().map(({ type }) => type)).toEqual(["task.check"]);
+  expect(f.line("plan").attrs.checked).toBe(true);
+  await replica.close();
+  await d.signIn();
+  const reopened = await d.open();
+  d.advance();
+  await idle(reopened.engine);
+  await idle(reopened.engine);
+  // The completion took the line's own date when the date edit stayed behind, so the new session knows it.
+  expect((await reopened.engine.readNotSent()).map(({ command, reason }) => [command.type, reason])).toEqual([["task.setDueDate", "tasks_unavailable"]]);
+  expect(await row(reopened.engine, "plan")).toMatchObject({ value: { checked: true, date: null } });
+});
+
+it("still completes a repeating task after a due date edit of it was dropped", async () => {
+  const f = await setup();
+  const d = await f.device();
+  const { engine } = await d.open();
+  await idle(engine);
+  d.online(false);
+  await engine.queueTaskEdit(await row(engine, "water"), setDate("2026-03-10"));
+  await engine.queueTask(await row(engine, "water"), true, new Date(2026, 2, 8, 9));
+  delete d.support.taskSetDueDate;
+  d.online(true);
+  await idle(engine);
+  await idle(engine);
+  expect(d.commands().map(({ type }) => type)).toEqual(["task.check"]);
+  expect(d.writes.flatMap(({ result }) => result.outcomes.map(({ outcome }) => outcome))).toEqual(["applied"]);
+  expect(f.line("water").attrs.checked).toBe(true);
+  expect((await engine.readNotSent()).map(({ command, reason }) => [command.type, reason])).toEqual([["task.setDueDate", "tasks_unavailable"]]);
+});
+
+it("still sends a completion after a refused due date edit and a refused assignee edit of the same task", async () => {
+  const f = await setup();
+  const d = await f.device();
+  const { engine } = await d.open();
+  await idle(engine);
+  d.online(false);
+  await engine.queueTaskEdit(await row(engine, "plan"), setDate("2031-02-22", "Not/AZone"));
+  await engine.queueTaskEdit(await row(engine, "plan"), assign([f.hiddenId, f.colleagueId]));
+  await engine.queueTask(await row(engine, "plan"), true);
+  f.app.db.$client.prepare("UPDATE users SET disabled = 1 WHERE id = ?").run(f.colleagueId);
+  d.online(true);
+  await idle(engine);
+  await idle(engine);
+  expect(d.commands().map(({ type }) => type)).toEqual(["task.setDueDate", "task.setAssignees", "task.check"]);
+  const line = f.line("plan");
+  expect(line.attrs.checked).toBe(true);
+  expect(dateOf(line)).toBeNull();
+  expect(peopleOf(line)).toEqual([f.hiddenId]);
+  expect((await engine.readNotSent()).map(({ command, reason }) => [command.type, reason])).toEqual([
+    ["task.setDueDate", "validation"],
+    ["task.setAssignees", "validation"],
+  ]);
+});
+
 it("sends a due date, assignees and a completion of one task in the order they were made", async () => {
   const f = await setup();
   const d = await f.device();
@@ -489,6 +595,80 @@ it("replays the exact edit envelope after a lost reply across relaunch", async (
   expect(await reopened.engine.readNotSent()).toEqual([]);
 });
 
+it("waits for a chained edit's lost reply before sending the edit that follows it", async () => {
+  const f = await setup();
+  const d = await f.device();
+  const { engine } = await d.open();
+  await idle(engine);
+  d.online(false);
+  await engine.queueTaskEdit(await row(engine, "plan"), assign([f.hiddenId, f.ownerId]));
+  await engine.queueTaskEdit(await row(engine, "plan"), setDate("2031-02-22"));
+  d.online(true);
+  d.dropNext();
+  expect(await engine.sync()).toMatchObject({ phase: "retry" });
+  // The assignee edit applied, but the iPad never heard: the date edit must not go out on the old base.
+  expect(peopleOf(f.line("plan"))).toEqual([f.hiddenId, f.ownerId].sort());
+  d.advance();
+  await idle(engine);
+  await idle(engine);
+  expect(d.commands().map(({ type }) => type)).toEqual(["task.setAssignees", "task.setAssignees", "task.setDueDate"]);
+  expect(d.writes[0].input).toEqual(d.writes[1].input);
+  expect(dateOf(f.line("plan"))).toBe("2031-02-22");
+  expect(peopleOf(f.line("plan"))).toEqual([f.hiddenId, f.ownerId].sort());
+  expect(await engine.readNotSent()).toEqual([]);
+});
+
+it("re-checks a refused completion against fresh data at once when an edit of the task follows it", async () => {
+  const f = await setup();
+  const d = await f.device();
+  const { engine, replica } = await d.open();
+  await idle(engine);
+  d.online(false);
+  await engine.queueTask(await row(engine, "plan"), true);
+  await engine.queueTaskEdit(await row(engine, "plan"), setDate("2031-02-22"));
+  // The browser renames the line after the iPad's fresh pull, so the server refuses the completion.
+  d.beforeNextCommands(async () => {
+    const plan = task("plan", "Plan the big launch", { people: [{ id: f.hiddenId, name: "Hidden" }] });
+    const water = task("water", "Water plants", { repeat: "1d", date: "2026-03-08" });
+    json(await f.reader.put(`/api/pages/${f.pageId}/content`, { content: { type: "doc", content: [{ type: "taskList", content: [plan, water] }] } }));
+  });
+  d.online(true);
+  await idle(engine);
+  expect(d.commands().map(({ type }) => type)).toEqual(["task.check"]);
+  // The server's refusal is replaced by the current line within the same sync, not on a later one.
+  expect(await replica.read("SELECT json_extract(command, '$.type') AS type, reason, receipt FROM sync_outbox ORDER BY sequence")).toEqual([
+    { type: "task.check", reason: "conflicted", receipt: null },
+    { type: "task.setDueDate", reason: "conflicted", receipt: null },
+  ]);
+  const held = await engine.readNotSent();
+  expect(held.map(({ command, currentTaskText }) => [command.type, currentTaskText])).toEqual([
+    ["task.check", expect.stringContaining("Plan the big launch")],
+    ["task.setDueDate", expect.stringContaining("Plan the big launch")],
+  ]);
+});
+
+it("re-checks a refused edit against fresh data at once when a completion of the task follows it", async () => {
+  const f = await setup();
+  const d = await f.device();
+  const { engine, replica } = await d.open();
+  await idle(engine);
+  d.online(false);
+  await engine.queueTaskEdit(await row(engine, "plan"), setDate("2031-02-22"));
+  await engine.queueTask(await row(engine, "plan"), true);
+  d.beforeNextCommands(async () => {
+    const plan = task("plan", "Plan the big launch", { people: [{ id: f.hiddenId, name: "Hidden" }] });
+    const water = task("water", "Water plants", { repeat: "1d", date: "2026-03-08" });
+    json(await f.reader.put(`/api/pages/${f.pageId}/content`, { content: { type: "doc", content: [{ type: "taskList", content: [plan, water] }] } }));
+  });
+  d.online(true);
+  await idle(engine);
+  expect(d.commands().map(({ type }) => type)).toEqual(["task.setDueDate"]);
+  expect(await replica.read("SELECT json_extract(command, '$.type') AS type, reason, receipt FROM sync_outbox ORDER BY sequence")).toEqual([
+    { type: "task.setDueDate", reason: "conflicted", receipt: null },
+    { type: "task.check", reason: "conflicted", receipt: null },
+  ]);
+});
+
 it("two devices and a browser: the first change of a line wins, the other field is held and then applied on top", async () => {
   const f = await setup();
   const a = await f.device("a");
@@ -507,7 +687,19 @@ it("two devices and a browser: the first change of a line wins, the other field 
       content: {
         type: "doc",
         content: [
-          { type: "taskList", content: [task("plan", "Plan the big launch", { people: [{ id: f.hiddenId, name: "Hidden" }, { id: f.ownerId, name: "Owner" }], date: "2031-02-22" }), task("water", "Water plants", { repeat: "1d", date: "2026-03-08" })] },
+          {
+            type: "taskList",
+            content: [
+              task("plan", "Plan the big launch", {
+                people: [
+                  { id: f.hiddenId, name: "Hidden" },
+                  { id: f.ownerId, name: "Owner" },
+                ],
+                date: "2031-02-22",
+              }),
+              task("water", "Water plants", { repeat: "1d", date: "2026-03-08" }),
+            ],
+          },
         ],
       },
     }),
@@ -534,7 +726,10 @@ it("two devices and a browser: the first change of a line wins, the other field 
   const web = (await f.web()).find(({ key }) => key === "b:plan");
   expect(web).toMatchObject({ date: "2031-02-22" });
   expect(web.text).toContain("Plan the big launch");
-  expect(await row(first.engine, "plan")).toMatchObject({ value: { date: "2031-02-22" }, assignees: { userIds: [f.colleagueId, f.hiddenId, f.ownerId].sort() } });
+  expect(await row(first.engine, "plan")).toMatchObject({
+    value: { date: "2031-02-22" },
+    assignees: { userIds: [f.colleagueId, f.hiddenId, f.ownerId].sort() },
+  });
 });
 
 it("replays a queue of completions, a reply and an inbox action from before the edits existed, unchanged", async () => {
@@ -556,7 +751,12 @@ it("replays a queue of completions, a reply and an inbox action from before the 
   await queueInboxAction(first.engine, inbox.activity[0]);
   await first.engine.queueTask(await row(first.engine, "water"), true, new Date(2026, 2, 8, 9));
   const stored = await first.replica.read("SELECT sequence, id, command, effect, base_values, state FROM sync_outbox ORDER BY sequence");
-  expect(stored.map(({ command }) => JSON.parse(command).type)).toEqual(["task.check", "comment.reply", expect.stringMatching(/^(inbox|notification|activity)\./), "task.check"]);
+  expect(stored.map(({ command }) => JSON.parse(command).type)).toEqual([
+    "task.check",
+    "comment.reply",
+    expect.stringMatching(/^(inbox|notification|activity)\./),
+    "task.check",
+  ]);
   await first.replica.close();
 
   // The app is updated and the server now offers the edits.

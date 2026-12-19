@@ -1658,7 +1658,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             const readableTask = isTaskCommand(command) && catalog.pages.has(command.payload.pageId);
             const taskChecked = readableTask ? record.values.checked?.current : undefined;
             const taskState = typeof taskChecked === "boolean" ? t(taskChecked ? "mobileTasks.currentChecked" : "mobileTasks.currentUnchecked") : undefined;
-            const taskDates = readableTask && command.type !== "task.setDueDate" ? record.taskDates : undefined;
+            const taskDates = readableTask && command.type === "task.check" ? record.taskDates : undefined;
             const dueLabel = (date: string | null) =>
               date ? formatMentionDate(date, new Date(), presentation.locale, presentation.dateOrder) : t("tasks.group.none");
             const intendedDue = taskDates && t("mobileTasks.intendedDue", { date: dueLabel(taskDates.intended) });

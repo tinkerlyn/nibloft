@@ -37,7 +37,8 @@ type ChainEntry = Entry & { command: TaskCommand };
 const isTaskCheck = (entry: Entry): entry is TaskEntry => entry.command.type === "task.check";
 const isEditEntry = (entry: Entry): entry is EditEntry => isTaskEdit(entry.command);
 const isChainEntry = (entry: Entry): entry is ChainEntry => isTaskCommand(entry.command);
-const onTask = (entry: ChainEntry, task: Pick<TaskFrame, "id" | "pageId">) => entry.command.payload.id === task.id && entry.command.payload.pageId === task.pageId;
+const onTask = (entry: ChainEntry, task: Pick<TaskFrame, "id" | "pageId">) =>
+  entry.command.payload.id === task.id && entry.command.payload.pageId === task.pageId;
 
 function* taskContext(tx: ReadTransaction): Task<Pick<TasksSnapshot, "context" | "limited" | "truncated" | "fetchedAt"> | undefined> {
   const catalog = yield* readCatalogState(tx);
@@ -85,9 +86,13 @@ function sameTask(entry: TaskEntry, task: TaskFrame) {
  * Whether a queued check still applies to the task as listed. After this iPad's own due date or assignee edit,
  * the line's date and text are the ones the chain wrote (assignee names are part of the text), so only the task's
  * identity and repeat are compared here; reconciliation's exact revision check proves the rest before sending.
+ * An edit of the chain that did not apply (held, refused, or dropped with the feature) changed nothing: the check
+ * showed that edit's queued date, so it is compared with the date the edit itself saw on the line.
  */
 function checkMatches(entry: TaskEntry, task: TaskFrame, before: Entry | undefined) {
   if (sameTask(entry, task)) return true;
+  if (before && isEditEntry(before) && !projects(before))
+    return sameTask({ ...entry, effect: { ...entry.effect, task: { ...entry.effect.task!, date: before.effect.task?.date ?? null } } }, task);
   if (!before || !isEditEntry(before) || !projects(before)) return false;
   const { payload } = entry.command;
   return payload.id === task.id && payload.pageId === task.pageId && payload.key === task.value.key && entry.effect.task?.repeat === task.value.repeat;
@@ -208,7 +213,14 @@ export function* queueTaskIn(
   // The date the person saw when tapping: a queued due date shows before the replica carries it.
   const dated = journal
     .filter(isEditEntry)
-    .findLast((entry) => entry.command.type === "task.setDueDate" && onTask(entry, task) && projects(entry) && entry.generation === context.generation && entry.session === context.session);
+    .findLast(
+      (entry) =>
+        entry.command.type === "task.setDueDate" &&
+        onTask(entry, task) &&
+        projects(entry) &&
+        entry.generation === context.generation &&
+        entry.session === context.session,
+    );
   return yield* enqueueIn(
     tx,
     services,
@@ -337,13 +349,17 @@ export function* reconcileTaskChecks(tx: WriteTransaction, services: SyncService
   const entries = journal.filter(isChainEntry);
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const satisfied = new Set<string>();
-  const successors = new Set(entries.flatMap(({ effect, state }) => (state === "queued" && effect.task?.after ? [effect.task.after] : [])));
+  // A queued check replaces the held check it follows. Held edits, and held checks that an edit follows, are
+  // re-checked against the fresh snapshot at once: nothing replaces them.
+  const successors = new Set(
+    entries.flatMap(({ command, effect, state }) => (state === "queued" && command.type === "task.check" && effect.task?.after ? [effect.task.after] : [])),
+  );
   for (const chained of entries) {
     const { id, state } = chained;
     const sameSession = chained.session === context.session;
     if (state === "applied" || trashed.has(chained.command.payload.pageId)) continue;
     if (state === "not_sent" && !((chained.reason === "conflicted" || chained.reason === "validation") && chained.receipt)) continue;
-    if (successors.has(id) && state === "not_sent") continue;
+    if (successors.has(id) && state === "not_sent" && !isEditEntry(chained)) continue;
     const before = chained.effect.task?.after ? byId.get(chained.effect.task.after) : undefined;
     if (before?.state === "queued" || (before?.state === "sent" && !satisfied.has(before.id))) continue;
     if (isEditEntry(chained)) {
@@ -406,8 +422,9 @@ export function* reconcileTaskChecks(tx: WriteTransaction, services: SyncService
     }
     ready.add(id);
     if (sameSession && !before && !entry.effect.task?.after) continue;
-    if (before && isEditEntry(before) && before.receipt?.outcome === "applied") {
-      // The exact revision proves the line is the one our edit wrote: take its text and date.
+    if (before && isEditEntry(before)) {
+      // After an applied edit the exact revision proves the line is the one our edit wrote; after an edit that did
+      // not apply it proves the line is unchanged. Either way the check takes the line's current text and date.
       const replacement = {
         ...command,
         id: entry.wire_command ? newCommandId(services) : command.id,

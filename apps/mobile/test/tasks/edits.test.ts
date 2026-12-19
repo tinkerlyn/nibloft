@@ -114,7 +114,13 @@ it.each([
   ["conflicted", "mobileTasks.editChanged", true],
 ] as const)("explains a held due date edit refused as %s", (reason, message, canRetry) => {
   const record = {
-    command: { id: "c", type: "task.setDueDate", payload: { id: "task:1", pageId: "page", key: "b:one", date: "2031-02-22", timeZone: "UTC" }, base: {}, dependsOn: [] },
+    command: {
+      id: "c",
+      type: "task.setDueDate",
+      payload: { id: "task:1", pageId: "page", key: "b:one", date: "2031-02-22", timeZone: "UTC" },
+      base: {},
+      dependsOn: [],
+    },
     reason,
     outcome: null,
     values: { dueDate: { intent: "2031-02-22", current: null } },
@@ -132,7 +138,13 @@ it.each([
 it("explains an assignee who is no longer available, and a cleared date", () => {
   const catalog = { pages: new Map([["page", { id: "page", title: "Notes", role: "editor" }]]) } as never;
   const assign = {
-    command: { id: "c", type: "task.setAssignees", payload: { id: "task:1", pageId: "page", key: "b:one", userIds: ["a", "b"], groupIds: [] }, base: {}, dependsOn: [] },
+    command: {
+      id: "c",
+      type: "task.setAssignees",
+      payload: { id: "task:1", pageId: "page", key: "b:one", userIds: ["a", "b"], groupIds: [] },
+      base: {},
+      dependsOn: [],
+    },
     reason: "validation",
     outcome: { outcome: "refused", reason: "validation", message: "A person or group cannot be mentioned here." },
     values: { assignees: { intent: { userIds: ["a", "b"], groupIds: [] }, current: { userIds: ["a"], groupIds: [] } } },
