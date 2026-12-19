@@ -413,3 +413,43 @@ it.each([
   },
   60_000,
 );
+
+// Archive issue 380, item 1: the same split chains, started from the related database's side.
+it.each(["confirmed", "both confirmed", "lost reply", "duplicate", "command limit"])(
+  "continues a relation started from the other side across requests (%s)",
+  async (mode) => {
+    const { f, engine, model, workspaceId, selection, target, places, sourceRows, twin, kinds, relation } = await setup();
+    const [A, B, C] = sourceRows;
+    const place = places[0];
+    const page = mode === "duplicate" && (await f.browser.createPage(workspaceId, "Copy source"));
+    if (page) expect(await engine.sync()).toEqual({ phase: "idle" });
+    const sent = f.calls.length;
+    const first = await model.setCells(target, place, { [twin]: [A] });
+    if (mode === "confirmed" || mode === "both confirmed") expect(await engine.sync()).toEqual({ phase: "idle" });
+    if (mode === "lost reply") {
+      f.dropReply();
+      expect(await engine.sync()).toMatchObject({ phase: "retry" });
+    }
+    // The fillers sit inside the chain, so the 50-command limit has to split it.
+    if (mode === "command limit") for (let i = 1; i <= 48; i++) await model.setCells(selection, C, { [kinds.number[0].id]: i });
+    await model.setCells(selection, B, { [relation]: [place] });
+    if (page) await PageActions.for(engine).duplicate(page, randomUUID());
+    if (mode === "both confirmed") expect(await engine.sync()).toEqual({ phase: "idle" });
+    const view = model.openView(target);
+    const visible = (await view.readRow(place)).row.values[twin];
+    view.close();
+    expect(visible).toEqual([A, B]);
+    const last = await model.setCells(target, place, { [twin]: [...visible, C] });
+    f.skew(15_000);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    expect(await engine.readNotSent()).toEqual([]);
+    expect(ok(await f.browser.get("/api/databases/" + target.databaseId + "/rows/" + place)).row.values[twin]).toEqual(sourceRows);
+    for (const id of sourceRows)
+      expect(ok(await f.browser.get("/api/databases/" + selection.databaseId + "/rows/" + id)).row.values[relation]).toEqual([place]);
+    const commands = f.calls.slice(sent).flatMap(({ request }) => request.commands);
+    expect(commands.at(-1)).toMatchObject({ id: last, base: { ["p:" + twin]: { commandId: first } } });
+    if (mode === "command limit") expect(f.calls.slice(sent).map(({ request }) => request.commands.length)).toEqual([50, 1]);
+    if (page) expect(f.calls.slice(sent).map(({ request }) => request.commands.length)).toEqual([3, 1]);
+  },
+  60_000,
+);
