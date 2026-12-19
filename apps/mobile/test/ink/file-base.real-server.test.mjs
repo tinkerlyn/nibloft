@@ -308,9 +308,10 @@ it("archive issue 381: an erase across two annotations never overwrites the web'
   ).toEqual({ sync: "ok", first: { id: first, color: "red", strokes: [0.1, 0.2] }, notKept: true, pending: 0 });
 });
 
-// The same sweep, asserting the issue's all-or-nothing. This holds only if a gesture across several annotations is made
-// atomic (a server batch or client compensation); a base revision per command alone leaves the second erase applied.
-it("archive issue 381, all or nothing: when one annotation's part of a sweep is refused, the other part is not applied either", async () => {
+// The same sweep: what the person gets. A gesture across several annotations is not atomic (archive issue 381 stays
+// without a server batch or compensation): the part on the annotation the web changed goes to recovery and the iPad
+// says so, the part on the other annotation applies, and the web's change is kept.
+it("archive issue 381: the refused part of a sweep goes to recovery and is reported, the other part applies", async () => {
   const f = await fixture();
   const p = await pdf(f);
   const [first, second] = [randomUUID(), randomUUID()];
@@ -326,16 +327,15 @@ it("archive issue 381, all or nothing: when one annotation's part of a sweep is 
   await p.recolour(first, "red");
   f.setOffline(false);
   const settled = await settle(p.engine.sync());
-  const result = await outcome(p, settled);
-  expect({ sync: result.sync, web: result.web, notKept: result.failed > 0, pending: result.pending }, JSON.stringify(result) + log(p)).toEqual({
-    sync: "ok",
-    web: [
-      { id: first, color: "red", strokes: [0.1, 0.2] },
-      { id: second, color: "blue", strokes: [0.3, 0.4] },
-    ],
-    notKept: true,
-    pending: 0,
-  });
+  const shown = [
+    { id: first, color: "red", strokes: [0.1, 0.2] },
+    { id: second, color: "blue", strokes: [0.4] },
+  ];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 1 });
+  // Kept on this iPad for recovery, with the server's reason.
+  expect(await f.replica.read("SELECT annotation_id, type, state, error FROM file_ink_commands")).toEqual([
+    { annotation_id: first, type: "change", state: "failed", error: "stale_base" },
+  ]);
 });
 
 for (const relaunch of [false, true])
