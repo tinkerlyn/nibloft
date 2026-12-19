@@ -1,8 +1,57 @@
 import { useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { useColorScheme, type StyleProp, type ViewStyle } from "react-native";
 import { NativeDocumentInput, type NativeDocumentInputHandle } from "../../../modules/document-input";
-import { blockColor, colors, radius, space, typography, layout } from "../../design/tokens";
-import type { Delivery, InputEvent, Snapshot } from "./protocol";
+import { blockColor, colors, radius, space, tw, typography, layout } from "../../design/tokens";
+import { t, type MessageKey } from "../../reuse/i18n";
+import type { Delivery, InputEvent, Selection, Snapshot } from "./protocol";
+
+/** Every string Swift shows, by the name Swift asks for. */
+const labelKeys = [
+  "body",
+  "bold",
+  "italic",
+  "underline",
+  "strike",
+  "code",
+  "highlight",
+  "link",
+  "openLink",
+  "paragraph",
+  "heading1",
+  "heading2",
+  "heading3",
+  "bullet",
+  "ordered",
+  "task",
+  "quote",
+  "divider",
+  "blockType",
+  "toggleTask",
+  "toggleTodoHint",
+  "checked",
+  "unchecked",
+  "indent",
+  "outdent",
+  "undo",
+  "redo",
+  "softBreak",
+  "forward",
+  "linkTitle",
+  "linkPlaceholder",
+  "removeLink",
+  "view",
+  "cardHint",
+  "unsupportedBlock",
+  "protected",
+] as const;
+
+export function inputLabels(): Record<string, string> {
+  return {
+    ...Object.fromEntries(labelKeys.map((key) => [key, t(`mobileDocumentInput.${key}` as MessageKey)])),
+    cancel: t("common.cancel"),
+    save: t("common.save"),
+  };
+}
 
 export interface DocumentInputHandle {
   deliver(message: Delivery): Promise<void>;
@@ -10,13 +59,21 @@ export interface DocumentInputHandle {
   checkStep(command: object): Promise<CheckState>;
 }
 
-interface CheckState {
+export interface CheckState {
   matchesExpectedText: boolean;
   candidateVisible: boolean;
-  selection?: import("./protocol").Selection;
+  selection?: Selection;
   revision: number;
   marked: boolean;
   textKit2: boolean;
+  editable: boolean;
+  pasteboard?: string;
+  linkPrompt: boolean;
+  menu: string[];
+  bar: string[];
+  shortcuts: string[];
+  canUndo: boolean;
+  canRedo: boolean;
 }
 
 interface Props {
@@ -24,11 +81,16 @@ interface Props {
   initial: Snapshot;
   onEvent(event: InputEvent): void;
   style?: StyleProp<ViewStyle>;
+  /** Selection and copy still work; nothing can be edited. */
+  readOnly?: boolean;
+  /** Where to scroll once the content is laid out. */
+  initialScrollOffset?: number;
 }
 
-export function DocumentInput({ ref, initial, onEvent, style }: Props) {
+export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, initialScrollOffset = 0 }: Props) {
   const view = useRef<NativeDocumentInputHandle>(null);
   const [snapshot] = useState(() => JSON.stringify(initial));
+  const [labels] = useState(() => JSON.stringify(inputLabels()));
   const theme = useColorScheme() === "dark" ? "dark" : "light";
   const appearance = useMemo(
     () =>
@@ -38,15 +100,24 @@ export function DocumentInput({ ref, initial, onEvent, style }: Props) {
         heading2: typography.heading2,
         heading3: typography.heading3,
         code: typography.contentCode,
+        caption: typography.cardMeta,
         label: colors.labelPrimary[theme],
         secondary: colors.labelSecondary[theme],
         done: colors.labelDone[theme],
         tint: colors.tint[theme],
         fill: colors.fillSecondary[theme],
         separator: colors.separator[theme],
+        checkbox: colors.checkbox[theme],
+        quoteBar: colors.quoteBar[theme],
+        // The read view's quote text: web `text-neutral-600 dark:text-neutral-300`.
+        quoteText: theme === "dark" ? tw.neutral300 : tw.neutral600,
+        inlineCode: colors.inlineCode[theme],
+        linkUnderline: colors.linkUnderline[theme],
         cardRadius: radius.card,
         cardPadding: space[3],
         indent: layout.sidebarRow.indent,
+        // The read view's quote: a 4 pt bar and 16 pt of padding.
+        quoteIndent: 4 + space[4],
         paragraphSpacing: space[1],
         palette: Object.fromEntries(Object.entries(blockColor).map(([name, pair]) => [name, { text: pair.text[theme], background: pair.background[theme] }])),
       }),
@@ -75,6 +146,9 @@ export function DocumentInput({ ref, initial, onEvent, style }: Props) {
       ref={view}
       snapshot={snapshot}
       appearance={appearance}
+      labels={labels}
+      readOnly={readOnly}
+      initialScrollOffset={initialScrollOffset}
       style={style}
       onInputEvent={({ nativeEvent }) => onEvent(JSON.parse(nativeEvent.json) as InputEvent)}
     />

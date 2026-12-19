@@ -1,5 +1,6 @@
 import type { DocumentInputHandle } from "./DocumentInput";
 import type { FixtureDocument } from "./fixtureModel";
+import { runCommandCheck } from "./prototypeCommandCheck";
 import { at, blockText, type BatchMember, type InputEvent, type Patch, type Selection } from "./protocol";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -18,6 +19,7 @@ export async function runPrototypeCheck(
   deliver: (patch: Patch) => Promise<void>,
   events: InputEvent[],
   onNextEdit: (patch: () => Patch | undefined) => void,
+  setReadOnly: (value: boolean) => Promise<void>,
 ) {
   const cases: string[] = [];
   const step = (type: string, other = {}) => input.checkStep({ type, ...other });
@@ -45,7 +47,7 @@ export async function runPrototypeCheck(
   check(state.textKit2, "UITextView fell back from TextKit 2");
   cases.push("UTF-16 caret and cross-block selection round trips in UITextView");
   await step("accessibility");
-  cases.push("Editable body and opaque attachment expose accessibility labels");
+  cases.push("The body, cards, the divider, inline atoms and checkboxes expose accessibility labels");
 
   for (const candidate of ["👩🏽‍🚀", "日本語"]) {
     for (const where of ["before", "after", "overlap"] as const) {
@@ -147,6 +149,7 @@ export async function runPrototypeCheck(
     await step("type", { text: letter });
     await drain(() => intro() === target && events.slice(since).some((event) => event.type === "timing"));
   }
+  cases.push(...(await runCommandCheck({ model, events, step, drain, remote, setReadOnly })));
   await step("blur");
   return { cases, latency: { paced: timingStats(events.slice(pacedEvents)), burst } };
 }

@@ -105,16 +105,106 @@ structural edit removes or rewrites the composing block, or the destination
 becomes protected, Swift reports a refusal without applying the candidate.
 An empty cancellation of the marked range restores the original slice.
 
-## Input and undo
+## What the input draws
 
-UIKit's replacement range is used for autocorrect, predictive text, dictation
-and plain paste. Text sent by multi-line paste is normalized to soft breaks.
-Enter at a caret requests a split and Shift-Enter inserts a soft break. The
-fixture handles formatting shortcuts on selected text. Word, line and
-document motion, selection extension, the loupe and edit menu stay with UIKit.
-The native undo manager is disabled because its history would replay text
-storage operations against stale positions. Undo and redo commands travel to
-JavaScript as intents. The fixture returns an explicit refusal for them.
+A block is a paragraph, a heading (`heading1`–`heading3`), a list item
+(`bullet`, `ordered`, `task`), a `divider` or a `card`. Its style adds `quote`
+(the number of enclosing quotes, one bar each), `depth` for list nesting,
+`marker` (the bullet or number, computed in JavaScript so numbering follows the
+model), `continuation` (a further paragraph of the list item above, without a
+marker), `checked`, `align` and a palette `color`. Checked to-dos are struck
+through and dimmed, as the read view draws them.
+
+A run is text with marks (bold, italic, underline, strike, code, link,
+highlight, colour) or an atom: `{ text: "\uFFFC", atom: { kind, label } }`.
+U+FFFC is valid only as a whole atom run, and `applyPatch` refuses it anywhere
+else. A known atom (mention, date, page link) is drawn as its label in a filled
+box and deleted as one character. An opaque atom is drawn with a dashed outline
+and sits under a protected span, so edits touching it are refused.
+
+A divider is one character drawn as a rule. A card is one character for a
+block the input cannot edit (a database, code, an embed): it shows its `icon`
+(an SF Symbol name), `label` and up to three lines of `preview`, and a View
+button that sends `open { block }`. Typing in a card is refused as
+`protected`; Enter after it adds a paragraph. The card's character only holds
+its place: the card itself is a view laid over it, like the list markers,
+checkboxes and quote bars. UIKit loaded `NSTextAttachmentViewProvider` views
+for this editable TextKit 2 text view but never put them on screen (iPadOS
+26.5), so the input does not use them.
+
+Swift holds no user-visible text. The `labels` prop carries every string it
+shows or announces, from `inputLabels()`. VoiceOver hears:
+
+- the text view: the body label, then the text, atoms read by their labels;
+- a known atom: its label; an opaque atom: its label and "protected";
+- a divider: "Divider";
+- a card: its name and first preview line, with a hint to open it, then a
+  separate "View, name" button;
+- a checkbox: the to-do's text with the value "Done" or "Not done" and a hint
+  to toggle it (no hint and not enabled when read-only);
+- list markers and quote bars: nothing, as in the read view.
+
+## Edits, refusals and events
+
+Besides text edits, splits and joins, Swift sends `toggleMark`, `setLink
+{ range, href }` (a missing or null `href` removes the link),
+`paste { range, text }`, `deleteBlock { block }` for a divider, `setBlockType
+{ at, blockType }`, `insertBlock { at, blockType: "divider" | "quote" }`,
+`indent`, `outdent`, `toggleTask`, `undo` and `redo`. The fixture checks a link
+with the read view's rules (`normalizeHref`, then `linkTarget`) and refuses
+anything else as `invalid-text`.
+
+Refusals add `too-large` (an insert over 24,000 UTF-16 units or a paste over
+200 lines; Swift refuses these itself) and `read-only`. Events add
+`open { block }` from a card, `openLink { href }` from Open Link or a tap on a
+link, and `scroll { offset }` when scrolling settles. Deliveries add
+`{ type: "state", canUndo, canRedo }`; the prototype sends it only when either
+changes, since each delivery is a trip to the main thread.
+
+Backspace at the start of a list item or quoted line lifts it out one level
+instead of joining. Backspace after a divider, forward delete before one, or a
+selection holding only a divider sends `deleteBlock`.
+
+## Commands
+
+Hardware shortcuts, the edit menu and the shortcut bar send the same intents:
+
+| Command | Keys | Edit menu | Shortcut bar |
+| --- | --- | --- | --- |
+| Bold, italic, underline | ⌘B, ⌘I, ⌘U | yes | |
+| Strikethrough | ⌘⇧S (as the web editor) | yes | |
+| Code, highlight | ⌘E, ⌘⇧H | yes | |
+| Link | ⌘K, a native alert asking for the address | yes | |
+| Open link | | yes, on a link | |
+| Paragraph, headings | ⌘⌥0–3 | | block menu |
+| Bullet, numbered, to-do | ⌘⇧8, ⌘⇧7, ⌘⇧9 | | block menu |
+| Quote, divider | | | block menu |
+| Indent, outdent | Tab, ⇧Tab in a list | | yes |
+| To-do check | | | yes, and the checkbox |
+| Line break | ⇧Return | | |
+| Undo, redo | ⌘Z, ⌘⇧Z, three-finger gestures | | yes |
+
+The text view's undo manager forwards undo and redo to JavaScript, which owns
+the history; it registers nothing itself, and `state` tells it whether undo
+and redo are available. The fixture keeps its own history and clears it on a
+remote change. UIKit's own formatting actions (`toggleBoldface` and others)
+are turned off so every format goes through JavaScript.
+
+## Paste, copy, drop and find
+
+Paste sends the pasteboard's plain text as one `paste` edit; JavaScript turns
+each further line into a new block as Enter would, in one patch. A text drop is
+a paste at the drop point. Text dragging and Writing Tools are off. Copy and
+cut write plain text with atom labels and card previews in place of U+FFFC.
+Find works on the displayed text, and Replace goes through the ordinary
+replacement path as a `replace` edit.
+
+## Props
+
+`readOnly` turns editing off while selection, copy and find still work; the
+commands and checkboxes are disabled, and the fixture refuses edits as
+`read-only`. `initialScrollOffset` is applied once the content is laid out.
+Timing samples are compiled only into Debug and prototype builds.
 
 See [Expo's view API](https://docs.expo.dev/modules/module-api/#view),
 [Apple's TextKit 2 storage](https://developer.apple.com/documentation/uikit/nstextcontentstorage)
@@ -125,9 +215,8 @@ and [marked text API](https://developer.apple.com/documentation/uikit/uitextinpu
 Replace the in-memory fixture behind `DocumentInput` with a controller for
 `@nibloft/document-model`. Flatten nested list and quote projections while
 retaining each editable leaf ref and a separate mapping to its parent item;
-task and indentation commands target that parent. Map hard breaks to U+2028
-and opaque blocks to U+FFFC. Use a single protected display glyph per
-opaque inline piece until R06 adds inline attachments, preserving model offsets. Translate
+task and indentation commands target that parent. Map hard breaks to U+2028,
+inline atoms to atom runs and uneditable blocks to cards, preserving model offsets. Translate
 insert, delete and replace into `replaceText` and route structural commands
 to the guarded model. Use model revision and expected write origin internally,
 and translate them to the bridge revision stream. Diff the authoritative
@@ -152,7 +241,12 @@ queued keys went out together. On an iPad Air 11-inch (M4) simulator in a
 Debug build, an earlier run with one edit in flight gave 173 ms median and
 231 ms p95 for the burst. With batches, one run in December 2026 gave 30.3 ms
 median and 50.8 ms p95 (`batches: [1, 9]`), the nine keys landing in the same
-frame. Simulator numbers depend on the load of the Mac; use them to compare.
+frame. After this slice added presentation and commands, four runs on the same
+simulator gave 46–80 ms median for the burst, still `batches: [1, 9]`, with
+paced typing at 18–21 ms median. The model takes about 0.1 ms per batch and
+native drawing a few milliseconds; the rest is the trips between JavaScript and
+the main thread in the Debug build, not yet explained. Simulator numbers depend
+on the load of the Mac; use them to compare.
 
 The scripted check uses UIKit's input and position APIs. A physical iPad is
 needed to measure hardware input latency and assess candidate providers,

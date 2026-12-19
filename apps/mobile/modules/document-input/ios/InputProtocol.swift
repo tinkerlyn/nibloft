@@ -41,23 +41,39 @@ struct InputMark: Codable, Equatable {
   var color: String?
 }
 
+/// An inline atom: one U+FFFC drawn with its label.
+struct InputAtom: Codable, Equatable {
+  enum Kind: String, Codable { case known, opaque }
+  var kind: Kind
+  var label: String
+}
+
 struct InputRun: Codable, Equatable {
   var text: String
   var marks: [InputMark]?
+  var atom: InputAtom?
 }
 
 enum BlockKind: String, Codable {
-  case paragraph, heading1, heading2, heading3, bullet, ordered, task, quote, divider, opaque
-  var atom: Bool { self == .opaque || self == .divider }
+  case paragraph, heading1, heading2, heading3, bullet, ordered, task, divider, card
+  var atom: Bool { self == .card || self == .divider }
   var list: Bool { self == .bullet || self == .ordered || self == .task }
 }
+
+enum BlockAlign: String, Codable { case left, center, right, justify }
 
 struct InputBlockStyle: Codable, Equatable {
   var kind: BlockKind
   var depth: Int?
   var checked: Bool?
-  var number: Int?
+  var quote: Int?
+  var marker: String?
+  var continuation: Bool?
+  var align: BlockAlign?
+  var color: String?
   var label: String?
+  var icon: String?
+  var preview: String?
 }
 
 struct InputBlock: Codable, Equatable {
@@ -65,19 +81,53 @@ struct InputBlock: Codable, Equatable {
   var kind: BlockKind
   var depth: Int?
   var checked: Bool?
-  var number: Int?
+  var quote: Int?
+  var marker: String?
+  var continuation: Bool?
+  var align: BlockAlign?
+  var color: String?
   var label: String?
+  var icon: String?
+  var preview: String?
   var runs: [InputRun]
   var protected: [InputSpan]?
 
   var text: String { kind.atom ? "\u{fffc}" : runs.map(\.text).joined() }
+  /// Indented like a list item: an item, or a later paragraph of one.
+  var listIndented: Bool { kind.list || continuation == true }
 
   mutating func setStyle(_ style: InputBlockStyle) {
     kind = style.kind
     depth = style.depth
     checked = style.checked
-    number = style.number
+    quote = style.quote
+    marker = style.marker
+    continuation = style.continuation
+    align = style.align
+    color = style.color
     label = style.label
+    icon = style.icon
+    preview = style.preview
+  }
+
+  /// The run holding the UTF-16 offset, if any.
+  func run(at offset: Int) -> InputRun? {
+    var start = 0
+    for run in runs {
+      let end = start + run.text.utf16.count
+      if offset >= start && offset < end { return run }
+      start = end
+    }
+    return nil
+  }
+
+  /// Plain text for the pasteboard: atom labels and card previews in place of U+FFFC.
+  func plainText(_ from: Int, _ to: Int) -> String {
+    switch kind {
+    case .card: return preview ?? label ?? ""
+    case .divider: return ""
+    default: return slice(from, to).map { $0.atom?.label ?? $0.text }.joined()
+    }
   }
 
   func slice(_ from: Int, _ to: Int) -> [InputRun] {
@@ -88,7 +138,7 @@ struct InputBlock: Codable, Equatable {
       let end = min(length, to - offset)
       offset += length
       guard start < end else { return nil }
-      return InputRun(text: (run.text as NSString).substring(with: NSRange(location: start, length: end - start)), marks: run.marks)
+      return InputRun(text: (run.text as NSString).substring(with: NSRange(location: start, length: end - start)), marks: run.marks, atom: run.atom)
     }
   }
 }
@@ -146,6 +196,7 @@ struct InputPatch: Codable {
 
 enum InputRefusal: String, Codable, Error {
   case stale, conflict, protected, invalidRange = "invalid-range", invalidText = "invalid-text", unsupported, undoUnavailable = "undo-unavailable"
+  case tooLarge = "too-large", readOnly = "read-only"
 }
 
 struct InputAcknowledgment: Codable {
@@ -158,11 +209,13 @@ struct InputAcknowledgment: Codable {
 }
 
 struct InputDelivery: Codable {
-  enum Kind: String, Codable { case remote, acks, snapshot }
+  enum Kind: String, Codable { case remote, acks, snapshot, state }
   var type: Kind
   var patch: InputPatch?
   var acks: [InputAcknowledgment]?
   var snapshot: InputSnapshot?
+  var canUndo: Bool?
+  var canRedo: Bool?
 
   var patches: [InputPatch] { patch.map { [$0] } ?? acks?.compactMap(\.patch) ?? [] }
 }
@@ -170,12 +223,16 @@ struct InputDelivery: Codable {
 struct InputEdit: Codable {
   enum Kind: String, Codable {
     case insert, delete, replace, split, joinBackward, joinForward, indent, outdent, toggleTask, toggleMark, undo, redo
+    case setLink, paste, deleteBlock, setBlockType, insertBlock
   }
   var type: Kind
   var at: InputPoint?
   var range: InputSelection?
   var text: String?
   var mark: InputMark?
+  var href: String?
+  var block: String?
+  var blockType: String?
 
   /// The block of a text insertion, replacement or deletion inside one block: the members a batch holds before its last.
   var textBlock: String? {
@@ -222,6 +279,9 @@ struct NativeEvent: Codable {
   var reason: InputRefusal?
   var sequence: Int?
   var milliseconds: Double?
+  var block: String?
+  var href: String?
+  var offset: Double?
 }
 
 enum InputFailure: Error { case invalidPatch }

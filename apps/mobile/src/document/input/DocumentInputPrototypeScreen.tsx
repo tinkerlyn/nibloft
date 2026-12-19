@@ -25,6 +25,8 @@ export function DocumentInputPrototypeScreen() {
   const [showLog, setShowLog] = useState(false);
   const [remoteRunning, setRemoteRunning] = useState(false);
   const [status, setStatus] = useState<string>();
+  const [readOnly, setReadOnly] = useState(false);
+  const lastState = useRef({ canUndo: false, canRedo: false });
   const allEvents = useRef<InputEvent[]>([]);
   const nextRemote = useRef<(() => Patch | undefined) | null>(null);
   const input = useRef<DocumentInputHandle>(null);
@@ -42,9 +44,17 @@ export function DocumentInputPrototypeScreen() {
             ? message.acks.flatMap((ack) => (ack.status === "applied" && ack.patch ? [ack.patch] : []))
             : [];
       for (const patch of patches) log(`${message.type} · r${patch.base} → r${patch.revision} · ${patch.operations.map((op) => op.type).join(", ")}`);
-      await input.current?.deliver(message);
+      const sent = input.current?.deliver(message);
+      // Undo and redo availability follows edits and remote changes. Only a change is sent: every delivery is a trip to
+      // the main thread, and typing would otherwise pay for one per batch.
+      const state = model.state();
+      if (message.type !== "state" && (state.canUndo !== lastState.current.canUndo || state.canRedo !== lastState.current.canRedo)) {
+        lastState.current = state;
+        void input.current?.deliver({ type: "state", ...state });
+      }
+      await sent;
     },
-    [log],
+    [log, model],
   );
 
   const onEvent = useCallback(
@@ -65,6 +75,17 @@ export function DocumentInputPrototypeScreen() {
           void deliver({ type: "acks", acks });
           break;
         }
+        case "open":
+          log(`Open · ${event.block}`);
+          setStatus(`Open ${event.block}`);
+          break;
+        case "openLink":
+          log(`Open link · ${event.href}`);
+          setStatus(`Open link ${event.href}`);
+          break;
+        case "scroll":
+          log(`Scroll · ${Math.round(event.offset)}`);
+          break;
         case "selection":
           currentPoint.current = event.selectionIntent.selection.from;
           break;
@@ -115,6 +136,11 @@ export function DocumentInputPrototypeScreen() {
         (next) => {
           nextRemote.current = next;
         },
+        async (value) => {
+          model.readOnly = value;
+          setReadOnly(value);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        },
       ).then(
         (result) => documentInputModule.writeCheckResult(JSON.stringify(result)),
         (error: unknown) => {
@@ -157,11 +183,15 @@ export function DocumentInputPrototypeScreen() {
           {control("B", () => void input.current?.command("bold"), "Toggle bold on selection")}
           {control("I", () => void input.current?.command("italic"), "Toggle italic on selection")}
           {control("U", () => void input.current?.command("underline"), "Toggle underline on selection")}
+          {control(readOnly ? "Editable" : "Read-only", () => {
+            model.readOnly = !readOnly;
+            setReadOnly(!readOnly);
+          })}
         </View>
         <Text style={[styles.status, { color: colors.labelSecondary[theme] }]}>
           {status ?? (timing === undefined ? "Type to measure input to display." : `Last input to display · ${timing.toFixed(1)} ms`)}
         </Text>
-        <DocumentInput ref={input} initial={initial} onEvent={onEvent} style={styles.editor} />
+        <DocumentInput ref={input} initial={initial} onEvent={onEvent} readOnly={readOnly} style={styles.editor} />
         {showLog && (
           <ScrollView style={[styles.log, { backgroundColor: colors.fillSecondary[theme] }]} keyboardShouldPersistTaps="always">
             {lines.length ? (

@@ -1,11 +1,13 @@
 import ExpoModulesCore
 import UIKit
 
-private enum InputAction: Equatable {
+enum InputAction: Equatable {
   case text(String), backward, forward, softBreak, mark(InputMark.Kind), indent, outdent, task, undo, redo
+  /// A paste of plain text; a link to set (nil removes it); a text block type; a divider or quote after the block.
+  case paste(String), link(String?), blockType(String), insertBlock(String)
 }
 
-private struct InputRequest {
+struct InputRequest {
   var action: InputAction
   var target: InputSelection
   var generation: Int
@@ -36,10 +38,20 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   private var appearance: InputAppearance?
   private(set) var projection = InputSnapshot(revision: -1, blocks: [])
   var coordinates: DocumentCoordinates { DocumentCoordinates(projection.blocks) }
-  private var renderer: InputRenderer {
-    InputRenderer(appearance: appearance, traits: traitCollection, width: max(1, bounds.width - input.textContainerInset.left - input.textContainerInset.right))
+  var renderer: InputRenderer {
+    InputRenderer(appearance: appearance, traits: traitCollection, width: max(1, bounds.width - input.textContainerInset.left - input.textContainerInset.right),
+                  labels: labels, open: { [weak self] ref in self?.emit(NativeEvent(type: "open", block: ref)) })
   }
+  private(set) var labels = InputLabels()
+  private(set) var readOnly = false
+  private var initialScrollOffset: CGFloat?
+  let undoForwarder = ForwardingUndoManager()
+  var barItems: [String: UIBarButtonItem] = [:]
+  /// The open link prompt and the range selected when it opened.
+  var linkPrompt: (alert: UIAlertController, range: NSRange)?
   private var markerViews: [String: UIView] = [:]
+  /// Set when colours, fonts, labels or width change, so the card views are made again.
+  private var cardsStale = false
   private var lastWidth: CGFloat = 0
   private var needsRestyle = false
   private(set) var mutating = false
@@ -70,8 +82,13 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     input.smartQuotesType = .default
     input.smartDashesType = .default
     input.allowsEditingTextAttributes = false
-    input.accessibilityLabel = "Document body"
+    input.isFindInteractionEnabled = true
+    input.writingToolsBehavior = .none
+    input.textDragInteraction?.isEnabled = false
+    input.pasteDelegate = self
+    undoForwarder.owner = self
     addSubview(input)
+    configureShortcutBar()
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: DocumentInputView, _) in
       view.restyle()
     }
@@ -85,6 +102,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       restyle()
     }
     layoutMarkers()
+    if let offset = initialScrollOffset, !projection.blocks.isEmpty, input.contentSize.height > 0 {
+      initialScrollOffset = .infinity
+      if offset.isFinite { input.setContentOffset(CGPoint(x: 0, y: min(offset, max(0, input.contentSize.height - input.bounds.height))), animated: false) }
+    }
   }
 
   override func didMoveToWindow() {
@@ -130,12 +151,31 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     try? JSONDecoder().decode(type, from: Data(json.utf8))
   }
 
-  private func emit(_ event: NativeEvent) {
+  func setLabels(_ json: String) {
+    guard let labels = decode(InputLabels.self, json) else { return }
+    self.labels = labels
+    input.accessibilityLabel = labels["body"]
+    configureShortcutBar()
+    restyle()
+  }
+
+  func setReadOnly(_ value: Bool) {
+    readOnly = value
+    input.isEditable = !value
+    if value, markedOverlay != nil { finishComposition() }
+    layoutMarkers()
+  }
+
+  func setInitialScrollOffset(_ offset: Double) {
+    if initialScrollOffset == nil { initialScrollOffset = CGFloat(offset) }
+  }
+
+  func emit(_ event: NativeEvent) {
     guard let data = try? JSONEncoder().encode(event) else { return }
     onInputEvent(["json": String(decoding: data, as: UTF8.self)])
   }
 
-  private func refuse(_ reason: InputRefusal) {
+  func refuse(_ reason: InputRefusal) {
     emit(NativeEvent(type: "refused", reason: reason))
   }
 
@@ -159,6 +199,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   }
 
   private func restyle() {
+    cardsStale = true
     guard !projection.blocks.isEmpty else { return }
     guard markedOverlay == nil else { needsRestyle = true; return }
     let retained = selection
@@ -185,6 +226,12 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       if let snapshot = delivery.snapshot { reset(snapshot) }
     case .remote:
       guard let patch = delivery.patch, apply(patch) else { requestSnapshot(); return }
+    case .state:
+      undoForwarder.canUndoNow = delivery.canUndo ?? false
+      undoForwarder.canRedoNow = delivery.canRedo ?? false
+      // Only on a change: the shortcut bar lays itself out again when an item changes.
+      if barItems["undo"]?.isEnabled != undoForwarder.canUndoNow { barItems["undo"]?.isEnabled = undoForwarder.canUndoNow }
+      if barItems["redo"]?.isEnabled != undoForwarder.canRedoNow { barItems["redo"]?.isEnabled = undoForwarder.canRedoNow }
     case .acks:
       guard let acks = delivery.acks, let batch = pending, acks.map(\.sequence) == batch.map(\.sequence) else { return }
       var refused = false
@@ -200,7 +247,9 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
             setSelection(landing)
             if markedOverlay == nil { input.scrollRangeToVisible(input.selectedRange) }
           }
+          #if DEBUG || NIBLOFT_DOCUMENT_INPUT_PROTOTYPE
           millisecondsAtNextFrame(sequence: member.sequence, from: request.received)
+          #endif
         } else if refused {
           // Refused as stale only because an earlier member was. Queue it again against the displayed state, unless
           // its range was computed from text a dropped member inserted.
@@ -311,7 +360,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     return result
   }
 
-  fileprivate var selection: InputSelection? { coordinates.selection(input.selectedRange) }
+  var selection: InputSelection? { coordinates.selection(input.selectedRange) }
 
   private func setSelection(_ selection: InputSelection?) {
     guard let selection, let range = coordinates.range(selection) else { return }
@@ -343,7 +392,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     return false
   }
 
-  fileprivate func submit(_ action: InputAction, range: NSRange? = nil) {
+  func submit(_ action: InputAction, range: NSRange? = nil) {
+    if readOnly { refuse(.readOnly); return }
     if markedOverlay != nil { finishComposition() }
     guard let target = range.flatMap({ coordinates.selection($0) }) ?? (range == nil ? selection : nil) else {
       refuse(.invalidRange)
@@ -424,6 +474,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     let coordinates = DocumentCoordinates(blocks)
     guard let index = blocks.firstIndex(where: { $0.ref == point.block }) else { throw InputRefusal.invalidRange }
     let block = blocks[index]
+    if let edit = try blockEdit(request, block: block, index: index, in: blocks) { return edit }
     if let reason = coordinates.refuses(target) { throw reason }
     if target.from.block != target.to.block { throw InputRefusal.unsupported }
     switch request.action {
@@ -435,7 +486,11 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         let other = index + (backward ? -1 : 1)
         guard blocks.indices.contains(other) else { return nil }
         let adjacent = blocks[other]
-        if adjacent.kind.atom || adjacent.protected?.isEmpty == false || block.protected?.isEmpty == false { throw InputRefusal.protected }
+        // Backspace after a divider, or forward delete before one, deletes the divider.
+        if adjacent.kind == .divider { return InputEdit(type: .deleteBlock, block: adjacent.ref) }
+        // Backspace at the start of a list item or quoted line lifts it out, which leaves the neighbours alone.
+        let lifts = backward && (block.listIndented || (block.quote ?? 0) > 0)
+        if !lifts && (adjacent.kind.atom || adjacent.protected?.isEmpty == false || block.protected?.isEmpty == false) { throw InputRefusal.protected }
         return InputEdit(type: backward ? .joinBackward : .joinForward, at: point)
       }
       let span = string.rangeOfComposedCharacterSequence(at: point.offset - (backward ? 1 : 0))
@@ -451,12 +506,27 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       let normalized = text.replacingOccurrences(of: "\r\n", with: "\u{2028}")
         .replacingOccurrences(of: "\n", with: "\u{2028}").replacingOccurrences(of: "\r", with: "\u{2028}")
       if normalized.contains("\u{fffc}") { throw InputRefusal.invalidText }
+      if normalized.utf16.count > Self.insertLimit { throw InputRefusal.tooLarge }
       if normalized.isEmpty { return point == target.to ? nil : InputEdit(type: .delete, range: target) }
       return point == target.to ? InputEdit(type: .insert, at: point, text: normalized) : InputEdit(type: .replace, range: target, text: normalized)
+    case .paste(let text):
+      let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+      if lines.contains("\u{fffc}") { throw InputRefusal.invalidText }
+      if lines.utf16.count > Self.insertLimit || lines.split(separator: "\n", omittingEmptySubsequences: false).count > Self.pasteLineLimit {
+        throw InputRefusal.tooLarge
+      }
+      return InputEdit(type: .paste, range: target, text: lines)
     case .softBreak:
       return point == target.to ? InputEdit(type: .insert, at: point, text: "\u{2028}") : InputEdit(type: .replace, range: target, text: "\u{2028}")
     case .mark(let type):
-      return InputEdit(type: .toggleMark, range: target, mark: InputMark(type: type))
+      return InputEdit(type: .toggleMark, range: target, mark: InputMark(type: type, color: type == .highlight ? "yellow" : nil))
+    case .link(let href):
+      if point == target.to { throw InputRefusal.unsupported }
+      return InputEdit(type: .setLink, range: target, href: href)
+    case .blockType(let type):
+      return InputEdit(type: .setBlockType, at: point, blockType: type)
+    case .insertBlock(let type):
+      return InputEdit(type: .insertBlock, at: point, blockType: type)
     case .indent, .outdent:
       guard block.kind.list else { return nil }
       return InputEdit(type: request.action == .indent ? .indent : .outdent, at: point)
@@ -467,11 +537,60 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     }
   }
 
+  /// The most UTF-16 units one edit may insert and the most lines one paste may hold, as JavaScript refuses.
+  static let insertLimit = 24_000
+  static let pasteLineLimit = 200
+
+  /// Edits that dividers and cards take: Enter adds a paragraph after either, deleting a divider deletes it whole,
+  /// and a selection that covers only a divider deletes it. Nil when the request is not one of these.
+  private func blockEdit(_ request: InputRequest, block: InputBlock, index: Int, in blocks: [InputBlock]) throws -> InputEdit? {
+    let deleting: Bool
+    switch request.action {
+    case .backward, .forward: deleting = true
+    case .text(let text): deleting = text.isEmpty
+    default: deleting = false
+    }
+    var from = request.target.from
+    var to = request.target.to
+    if deleting && from != to {
+      // Trim the ends that only touch a block's edge, then see whether a divider alone is left.
+      if let first = blocks.firstIndex(where: { $0.ref == from.block }), from.offset == blocks[first].text.utf16.count,
+         first + 1 < blocks.count, from.block != to.block {
+        from = InputPoint(block: blocks[first + 1].ref, offset: 0)
+      }
+      if let last = blocks.firstIndex(where: { $0.ref == to.block }), to.offset == 0, last > 0, from.block != to.block {
+        to = InputPoint(block: blocks[last - 1].ref, offset: blocks[last - 1].text.utf16.count)
+      }
+      if from.block == to.block, let divider = blocks.first(where: { $0.ref == from.block }), divider.kind == .divider {
+        return InputEdit(type: .deleteBlock, block: divider.ref)
+      }
+      return nil
+    }
+    guard block.kind.atom, request.target.from == request.target.to else { return nil }
+    switch request.action {
+    case .text("\n") where !request.replacement:
+      return InputEdit(type: .split, at: request.target.from)
+    case .backward, .forward:
+      if block.kind == .divider { return InputEdit(type: .deleteBlock, block: block.ref) }
+      // Backspace right after a card's character, or forward delete before it, would delete the card.
+      throw InputRefusal.protected
+    case .insertBlock(let type):
+      return InputEdit(type: .insertBlock, at: request.target.from, blockType: type)
+    default:
+      return nil
+    }
+  }
+
   func command(_ command: String) {
     switch command {
-    case "bold": submit(.mark(.bold))
-    case "italic": submit(.mark(.italic))
-    case "underline": submit(.mark(.underline))
+    case "bold", "italic", "underline", "strike", "code", "highlight":
+      submit(.mark(InputMark.Kind(rawValue: command)!))
+    case "link": promptLink()
+    case "openLink": openLinkAtSelection()
+    case "paragraph", "heading1", "heading2", "heading3", "bullet", "ordered", "task":
+      submit(.blockType(command))
+    case "quote", "divider": submit(.insertBlock(command))
+    case "toggleTask": toggleTaskAtSelection()
     case "softBreak": submit(.softBreak)
     case "indent": submit(.indent)
     case "outdent": submit(.outdent)
@@ -481,6 +600,14 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     default: break
     }
   }
+
+  private func toggleTaskAtSelection() {
+    guard let point = selection?.from, projection.blocks.first(where: { $0.ref == point.block })?.kind == .task,
+          let range = coordinates.range(InputSelection(InputPoint(block: point.block, offset: 0))) else { refuse(.unsupported); return }
+    submit(.task, range: range)
+  }
+
+  var composing: Bool { markedOverlay != nil }
 
   fileprivate var inList: Bool {
     projection.blocks.first(where: { $0.ref == selection?.from.block })?.kind.list == true
@@ -570,57 +697,151 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     }
   }
 
+  /// Draws what sits beside the text: list markers, to-do checkboxes and one bar per enclosing quote.
   fileprivate func layoutMarkers() {
     guard markedOverlay == nil, !mutating else { return }
     var keep = Set<String>()
-    for entry in coordinates.entries where entry.block.kind.list || entry.block.kind == .quote {
-      guard let position = input.position(from: input.beginningOfDocument, offset: entry.range.location) else { continue }
-      let caret = input.convert(input.caretRect(for: position), from: input.textInputView)
+    let renderer = renderer
+    let entries = coordinates.entries
+    layoutCards(entries, keep: &keep, renderer: renderer)
+    for (index, entry) in entries.enumerated() where entry.block.listIndented || (entry.block.quote ?? 0) > 0 {
       let block = entry.block
-      keep.insert(block.ref)
-      let end = input.textContainerInset.left + renderer.leading(block)
-      let touchWidth: CGFloat = 44
-      let box = CGRect(x: max(0, end - touchWidth), y: caret.midY - 18, width: touchWidth, height: 44)
+      guard let start = input.position(from: input.beginningOfDocument, offset: entry.range.location),
+            let end = input.position(from: input.beginningOfDocument, offset: NSMaxRange(entry.range)) else { continue }
+      let first = input.convert(input.caretRect(for: start), from: input.textInputView)
+      let last = input.convert(input.caretRect(for: end), from: input.textInputView)
+      let left = input.textContainerInset.left
+      // The glyphs sit at the bottom of a line taller than the font: centre markers on the glyphs, not on the line.
+      let font = renderer.font(appearance?.body)
+      let glyphMiddle = (baseline(entry.range.location) ?? (first.maxY + font.descender)) - (font.ascender + font.descender) / 2
+      let quotes = block.quote ?? 0
+      for level in 0..<quotes {
+        let key = "\(block.ref)#bar\(level)"
+        keep.insert(key)
+        let bar = markerViews[key] ?? UIView()
+        if bar.superview == nil { replaceMarker(bar, at: key) }
+        bar.backgroundColor = renderer.quoteBar
+        bar.isAccessibilityElement = false
+        // Bridge the paragraph spacing to the next line of the same quote, so the bar reads as one.
+        let continues = index + 1 < entries.count && (entries[index + 1].block.quote ?? 0) > level
+        let bottom = last.maxY + (continues ? (appearance?.paragraphSpacing ?? 4) : 0)
+        bar.frame = CGRect(x: left + renderer.quoteIndent * CGFloat(level), y: first.minY, width: 4, height: max(1, bottom - first.minY))
+      }
+      guard block.kind.list else { continue }
+      let key = "\(block.ref)#marker"
+      keep.insert(key)
+      let column = left + renderer.quoteIndent * CGFloat(quotes) + renderer.indent * CGFloat(block.depth ?? 0)
+      let textStart = left + renderer.leading(block)
       if block.kind == .task {
-        let button = (markerViews[block.ref] as? UIButton) ?? UIButton(type: .system)
+        let button = (markerViews[key] as? UIButton) ?? UIButton(type: .system)
         if button.superview == nil {
           button.addAction(UIAction { [weak self] _ in self?.toggleTask(block.ref) }, for: .touchUpInside)
-          replaceMarker(button, at: block.ref)
+          replaceMarker(button, at: key)
         }
-        button.setImage(UIImage(systemName: block.checked == true ? "checkmark.square.fill" : "square"), for: .normal)
-        button.tintColor = block.checked == true ? renderer.tint : renderer.secondary
-        button.accessibilityLabel = block.checked == true ? "Completed task. Mark incomplete" : "Incomplete task. Mark complete"
-        button.frame = box
+        let checked = block.checked == true
+        let symbol = UIImage.SymbolConfiguration(pointSize: renderer.font(appearance?.body).pointSize + 2, weight: .regular)
+        button.setImage(UIImage(systemName: checked ? "checkmark.square.fill" : "square", withConfiguration: symbol), for: .normal)
+        button.tintColor = checked ? renderer.checkbox : renderer.done
+        button.contentHorizontalAlignment = .leading
+        button.isEnabled = !readOnly
+        button.accessibilityLabel = entry.block.plainText(0, entry.range.length)
+        button.accessibilityValue = checked ? labels["checked"] : labels["unchecked"]
+        button.accessibilityHint = readOnly ? nil : labels["toggleTodoHint"]
+        button.accessibilityTraits = readOnly ? [.button, .notEnabled] : .button
+        button.frame = CGRect(x: column, y: glyphMiddle - 22, width: max(44, textStart - column), height: 44)
+        button.contentEdgeInsets = .zero
       } else {
-        let label = (markerViews[block.ref] as? UILabel) ?? UILabel()
-        if label.superview == nil { replaceMarker(label, at: block.ref) }
-        label.font = renderer.font(appearance?.body)
-        label.textColor = renderer.secondary
+        let label = (markerViews[key] as? UILabel) ?? UILabel()
+        if label.superview == nil { replaceMarker(label, at: key) }
+        label.font = renderer.font(appearance?.body).withMonospacedDigits()
+        label.textColor = renderer.textColor(block)
         label.textAlignment = .right
-        label.text = block.kind == .ordered ? "\(block.number ?? 1)." : block.kind == .quote ? "│" : "•"
-        label.frame = CGRect(x: box.minX, y: box.minY, width: max(1, end - box.minX - 8), height: box.height)
+        label.text = block.marker ?? "•"
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.6
+        label.frame = CGRect(x: column, y: glyphMiddle - font.lineHeight / 2, width: max(1, textStart - column - 6), height: ceil(font.lineHeight))
         label.isAccessibilityElement = false
       }
     }
-    for ref in markerViews.keys.filter({ !keep.contains($0) }) { markerViews.removeValue(forKey: ref)?.removeFromSuperview() }
+    for key in markerViews.keys.filter({ !keep.contains($0) }) { markerViews.removeValue(forKey: key)?.removeFromSuperview() }
   }
 
-  private func replaceMarker(_ view: UIView, at ref: String) {
-    markerViews[ref]?.removeFromSuperview()
-    markerViews[ref] = view
+  /// Lays each card's view over its one character, where TextKit put the character's placeholder.
+  private func layoutCards(_ entries: [DocumentCoordinates.Entry], keep: inout Set<String>, renderer: InputRenderer) {
+    let stale = cardsStale
+    cardsStale = false
+    for entry in entries where entry.block.kind == .card {
+      let key = "\(entry.block.ref)#card"
+      guard let bottom = baseline(entry.range.location) else { continue }
+      keep.insert(key)
+      var card = markerViews[key] as? CardView
+      if card == nil || stale || card?.block != entry.block {
+        card = CardView(block: entry.block, renderer: renderer)
+        replaceMarker(card!, at: key)
+      }
+      let width = max(1, renderer.width - 2)
+      let height = CardView.height(entry.block, renderer: renderer, width: width)
+      card!.frame = CGRect(x: input.textContainerInset.left, y: bottom - height, width: width, height: height)
+    }
+  }
+
+  /// The baseline of the first line at a display offset, in the text view's coordinates.
+  private func baseline(_ offset: Int) -> CGFloat? {
+    guard let layout = input.textLayoutManager, let content = layout.textContentManager,
+          let location = content.location(content.documentRange.location, offsetBy: offset),
+          let fragment = layout.textLayoutFragment(for: location) else { return nil }
+    // Blocks start paragraphs, and a paragraph is one layout fragment: its first line is the block's.
+    guard let line = fragment.textLineFragments.first else { return nil }
+    // Layout fragments are placed in text container coordinates, which the inset moves within the text view.
+    return input.textContainerInset.top + fragment.layoutFragmentFrame.minY + line.typographicBounds.minY + line.glyphOrigin.y
+  }
+
+  private func replaceMarker(_ view: UIView, at key: String) {
+    markerViews[key]?.removeFromSuperview()
+    markerViews[key] = view
     input.addSubview(view)
   }
 
-  private func toggleTask(_ ref: String) {
+  func toggleTask(_ ref: String) {
     let target = InputSelection(InputPoint(block: ref, offset: 0))
     guard let range = coordinates.range(target) else { return }
     submit(.task, range: range)
   }
+
+  /// The checkbox drawn for a to-do, for the scripted check.
+  func checkbox(_ ref: String) -> UIButton? { markerViews["\(ref)#marker"] as? UIButton }
+}
+
+private extension UIFont {
+  func withMonospacedDigits() -> UIFont {
+    let descriptor = fontDescriptor.addingAttributes([
+      .featureSettings: [[UIFontDescriptor.FeatureKey.type: kNumberSpacingType, UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector]],
+    ])
+    return UIFont(descriptor: descriptor, size: pointSize)
+  }
+}
+
+/// Forwards the system's undo and redo (three-finger gestures, the shortcut bar, ⌘Z) to JavaScript, which owns the history.
+final class ForwardingUndoManager: UndoManager {
+  weak var owner: DocumentInputView?
+  var canUndoNow = false
+  var canRedoNow = false
+
+  override init() {
+    super.init()
+    groupsByEvent = false
+    disableUndoRegistration()
+  }
+
+  override var canUndo: Bool { canUndoNow && owner?.readOnly == false }
+  override var canRedo: Bool { canRedoNow && owner?.readOnly == false }
+  override func undo() { owner?.command("undo") }
+  override func redo() { owner?.command("redo") }
 }
 
 final class DocumentTextView: UITextView {
   weak var owner: DocumentInputView?
-  override var undoManager: UndoManager? { nil }
+  override var undoManager: UndoManager? { owner?.undoForwarder }
 
   var activeMarkedRange: NSRange? {
     guard let range = markedTextRange else { return nil }
@@ -660,6 +881,7 @@ final class DocumentTextView: UITextView {
     owner.submit(.backward)
   }
 
+  /// Autocorrect, dictation, Find's Replace and plain replacements all arrive here, with a captured range.
   override func replace(_ range: UITextRange, withText text: String) {
     guard let owner, !owner.handlingMarked, !owner.mutating, activeMarkedRange == nil else { super.replace(range, withText: text); return }
     let location = offset(from: beginningOfDocument, to: range.start)
@@ -667,22 +889,64 @@ final class DocumentTextView: UITextView {
   }
 
   override var keyCommands: [UIKeyCommand]? {
-    var commands = [
-      key("b", .command, "bold"), key("i", .command, "italic"), key("u", .command, "underline"),
-      key("z", .command, "undo"), key("z", [.command, .shift], "redo"),
-      key("\r", .shift, "softBreak"), key(UIKeyCommand.inputDelete, [], "forward"),
-    ]
-    if owner?.inList == true { commands += [key("\t", [], "indent"), key("\t", .shift, "outdent")] }
+    guard let owner, !owner.readOnly else { return super.keyCommands }
+    var commands = Self.shortcuts.map { key($0.input, $0.flags, $0.name, owner.labels[$0.name]) }
+    if owner.inList { commands += [key("\t", [], "indent", owner.labels["indent"]), key("\t", .shift, "outdent", owner.labels["outdent"])] }
     return (super.keyCommands ?? []) + commands
   }
 
-  private func key(_ input: String, _ flags: UIKeyModifierFlags, _ name: String) -> UIKeyCommand {
-    let command = UIKeyCommand(title: name, action: #selector(dispatchKey(_:)), input: input, modifierFlags: flags, propertyList: name)
+  /// The web editor's shortcuts (TipTap's defaults and Nibloft's own ⌘K and ⌘⇧H).
+  static let shortcuts: [(input: String, flags: UIKeyModifierFlags, name: String)] = [
+    ("b", .command, "bold"), ("i", .command, "italic"), ("u", .command, "underline"), ("s", [.command, .shift], "strike"),
+    ("e", .command, "code"), ("h", [.command, .shift], "highlight"), ("k", .command, "link"),
+    ("0", [.command, .alternate], "paragraph"), ("1", [.command, .alternate], "heading1"), ("2", [.command, .alternate], "heading2"),
+    ("3", [.command, .alternate], "heading3"), ("8", [.command, .shift], "bullet"), ("7", [.command, .shift], "ordered"),
+    ("9", [.command, .shift], "task"), ("z", .command, "undo"), ("z", [.command, .shift], "redo"),
+    ("\r", .shift, "softBreak"), (UIKeyCommand.inputDelete, [], "forward"),
+  ]
+
+  private func key(_ input: String, _ flags: UIKeyModifierFlags, _ name: String, _ title: String) -> UIKeyCommand {
+    let command = UIKeyCommand(title: title, action: #selector(dispatchKey(_:)), input: input, modifierFlags: flags, propertyList: name)
     command.wantsPriorityOverSystemBehavior = true
     return command
   }
 
   @objc func dispatchKey(_ command: UIKeyCommand) {
     if let name = command.propertyList as? String { owner?.command(name) }
+  }
+
+  /// Edit menu and shortcut bar items carry the command name as their property list.
+  @objc func runCommand(_ command: UICommand) {
+    if let name = command.propertyList as? String { owner?.command(name) }
+  }
+
+  override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+    let editable = owner?.readOnly == false
+    switch action {
+    case #selector(runCommand(_:)), #selector(dispatchKey(_:)): return editable
+    case #selector(paste(_:)), #selector(pasteAndMatchStyle(_:)): return editable && UIPasteboard.general.hasStrings
+    case #selector(cut(_:)): return editable && selectedRange.length > 0
+    case #selector(copy(_:)): return selectedRange.length > 0
+    case #selector(toggleBoldface(_:)), #selector(toggleItalics(_:)), #selector(toggleUnderline(_:)): return false
+    default: return super.canPerformAction(action, withSender: sender)
+    }
+  }
+
+  override func paste(_ sender: Any?) {
+    guard let owner, let text = UIPasteboard.general.string else { return }
+    owner.submit(.paste(text))
+  }
+
+  override func pasteAndMatchStyle(_ sender: Any?) { paste(sender) }
+
+  override func copy(_ sender: Any?) {
+    guard let owner, let text = owner.plainText(selectedRange) else { return }
+    UIPasteboard.general.string = text
+  }
+
+  override func cut(_ sender: Any?) {
+    guard let owner, selectedRange.length > 0 else { return }
+    copy(sender)
+    owner.submit(.backward)
   }
 }

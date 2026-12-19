@@ -1,16 +1,20 @@
+import { linkTarget } from "../read/model";
+import { normalizeHref } from "../../reuse/content";
 import {
   applyPatch,
   at,
   blockText,
   characters,
   isAtom,
+  isList,
   scalarBoundary,
-  textEditBlock,
   sliceRuns,
+  styleOf,
+  textEditBlock,
   validText,
   type Acknowledgment,
-  type Block,
   type BatchMember,
+  type Block,
   type Edit,
   type EditBatch,
   type EditIntent,
@@ -25,7 +29,9 @@ import {
   type Span,
 } from "./protocol";
 
-const listKinds = new Set(["bullet", "ordered", "task"]);
+/** The most UTF-16 units one edit may insert, and the most lines one paste may hold, as the editor will refuse. */
+export const insertLimit = 24_000;
+export const pasteLineLimit = 200;
 
 function touchesProtection(block: Block, { from, to }: Span) {
   return isAtom(block) || block.protected?.some((span) => span.from < to && from < span.to);
@@ -36,12 +42,49 @@ function shiftedProtection(block: Block, range: Span, inserted: number) {
   return block.protected?.map((span) => (span.from >= range.to ? { from: span.from + difference, to: span.to + difference } : span));
 }
 
+function applyOperation(blocks: readonly Block[], op: Operation): readonly Block[] {
+  return applyPatch({ revision: 0, blocks }, { base: 0, revision: 1, operations: [op] }).blocks;
+}
+
+/** List markers as the read view draws them: "•" for bullets, consecutive numbers per depth for numbered items. */
+export function listMarkers(blocks: readonly Block[]): (string | undefined)[] {
+  const counters: number[] = [];
+  const kinds: (string | undefined)[] = [];
+  return blocks.map((block) => {
+    if (block.continuation) return undefined;
+    if (!isList(block)) {
+      counters.length = 0;
+      kinds.length = 0;
+      return undefined;
+    }
+    const depth = block.depth ?? 0;
+    counters.length = depth + 1;
+    kinds.length = depth + 1;
+    const previous = kinds[depth];
+    kinds[depth] = block.kind;
+    if (block.kind === "task") return undefined;
+    if (block.kind === "bullet") return "•";
+    counters[depth] = (previous === "ordered" ? (counters[depth] ?? 0) : 0) + 1;
+    return `${counters[depth]}.`;
+  });
+}
+
+interface HistoryEntry {
+  readonly blocks: readonly Block[];
+  readonly selection?: Selection;
+}
+
 export class FixtureDocument {
   private snapshot: Snapshot;
   private nextBlock = 0;
+  private undoStack: HistoryEntry[] = [];
+  private redoStack: HistoryEntry[] = [];
+  /** Refuses every edit as `read-only`, as the editor does when access ends while an edit is on its way. */
+  readOnly = false;
 
   constructor(blocks: readonly Block[]) {
-    this.snapshot = { revision: 0, blocks };
+    const markers = listMarkers(blocks);
+    this.snapshot = { revision: 0, blocks: blocks.map((block, index) => (block.marker === markers[index] ? block : { ...block, marker: markers[index] })) };
   }
 
   project() {
@@ -52,6 +95,33 @@ export class FixtureDocument {
     this.snapshot = snapshot;
   }
 
+  state() {
+    return { canUndo: this.undoStack.length > 0, canRedo: this.redoStack.length > 0 };
+  }
+
+  private newRef(blocks: readonly Block[]) {
+    let ref: string;
+    do ref = `fixture-${++this.nextBlock}`;
+    while (blocks.some((item) => item.ref === ref));
+    return ref;
+  }
+
+  /** Commits operations as one patch, adding the attribute changes of markers whose number moved. */
+  private commit(operations: Operation[], undoSelection?: Selection): Patch {
+    let blocks = this.snapshot.blocks;
+    for (const op of operations) blocks = applyOperation(blocks, op);
+    const markers = listMarkers(blocks);
+    const renumbered: Operation[] = [];
+    blocks.forEach((block, index) => {
+      if (block.marker === markers[index] || isAtom(block)) return;
+      const style = { ...styleOf(block), marker: markers[index] };
+      renumbered.push({ type: "attributes", block: block.ref, range: { from: 0, to: 0 }, runs: [], style });
+    });
+    this.undoStack.push({ blocks: this.snapshot.blocks, selection: undoSelection });
+    this.redoStack = [];
+    return this.advance(...operations, ...renumbered);
+  }
+
   private advance(...operations: Operation[]): Patch {
     const base = this.snapshot.revision;
     const patch = { base, revision: base + 1, operations };
@@ -59,11 +129,6 @@ export class FixtureDocument {
     return patch;
   }
 
-  /**
-   * Applies a batch in order in one turn and answers with one acknowledgment per member. Consecutive insertions that
-   * continue at the previous landing point, and consecutive backward deletions, become one model edit whose patch and
-   * landing selection travel on the group's last acknowledgment. After a refused member the rest are refused as stale.
-   */
   applyBatch({ revision, edits }: EditBatch): Acknowledgment[] {
     const acks: Acknowledgment[] = [];
     const refuseRest = (from: number) => acks.push(...edits.slice(from).map(({ sequence }) => ({ sequence, status: "refused", reason: "stale" }) as const));
@@ -107,11 +172,28 @@ export class FixtureDocument {
     const refused = (reason: Refusal): Acknowledgment => ({ sequence, status: "refused", reason });
     const applied = (patch?: Patch, selection?: Selection): Acknowledgment => ({ sequence, status: "applied", patch, selection });
     if (intent.revision !== this.snapshot.revision) return refused("stale");
-    if (edit.type === "undo" || edit.type === "redo") return refused("undo-unavailable");
+    if (this.readOnly) return refused("read-only");
+    if (edit.type === "undo" || edit.type === "redo") return this.history(edit.type, sequence);
+    const { blocks } = this.snapshot;
+
+    if (edit.type === "deleteBlock") {
+      const index = blocks.findIndex((block) => block.ref === edit.block);
+      const block = blocks[index];
+      if (!block) return refused("invalid-range");
+      if (block.kind !== "divider") return refused(block.kind === "card" ? "protected" : "unsupported");
+      const replacement: Block[] = blocks.length === 1 ? [{ ref: this.newRef(blocks), kind: "paragraph", runs: [] }] : [];
+      const next = blocks.slice(index + 1).find((item) => !isAtom(item));
+      const previous = blocks
+        .slice(0, index)
+        .reverse()
+        .find((item) => !isAtom(item));
+      const landing = next ? at({ block: next.ref, offset: 0 }) : previous ? at({ block: previous.ref, offset: blockText(previous).length }) : undefined;
+      const patch = this.commit([{ type: "replaceBlocks", index, count: 1, blocks: replacement }], at({ block: block.ref, offset: 0 }));
+      return applied(patch, replacement[0] ? at({ block: replacement[0].ref, offset: 0 }) : landing);
+    }
 
     const target = "range" in edit ? edit.range : "at" in edit ? at(edit.at) : undefined;
     if (!target) return refused("unsupported");
-    const { blocks } = this.snapshot;
     const index = blocks.findIndex((block) => block.ref === target.from.block);
     const block = blocks[index];
     const endBlock = blocks.findIndex((item) => item.ref === target.to.block);
@@ -123,8 +205,27 @@ export class FixtureDocument {
       return refused(blocks.slice(index, endBlock + 1).some((item) => isAtom(item) || item.protected?.length) ? "protected" : "unsupported");
     }
     if (range.from > range.to) return refused("invalid-range");
-    if (touchesProtection(block, range)) return refused("protected");
     const selection = (offset: number, ref = block.ref) => at({ block: ref, offset });
+
+    // Enter on a divider or card, and a block inserted after the caret's block, add blocks without touching its text.
+    if (edit.type === "split" && isAtom(block)) {
+      const ref = this.newRef(blocks);
+      const paragraph: Block = { ref, kind: "paragraph", runs: [], quote: block.quote };
+      return applied(this.commit([{ type: "replaceBlocks", index: index + 1, count: 0, blocks: [paragraph] }], target), selection(0, ref));
+    }
+    if (edit.type === "insertBlock") {
+      const ref = this.newRef(blocks);
+      if (edit.blockType === "quote") {
+        const quoted: Block = { ref, kind: "paragraph", runs: [], quote: Math.max(1, block.quote ?? 0) };
+        return applied(this.commit([{ type: "replaceBlocks", index: index + 1, count: 0, blocks: [quoted] }], target), selection(0, ref));
+      }
+      const after = blocks[index + 1];
+      const inserted: Block[] = [{ ref, kind: "divider", runs: [] }];
+      if (!after || isAtom(after)) inserted.push({ ref: this.newRef([...blocks, ...inserted]), kind: "paragraph", runs: [] });
+      const landing = inserted[1]?.ref ?? after!.ref;
+      return applied(this.commit([{ type: "replaceBlocks", index: index + 1, count: 0, blocks: inserted }], target), selection(0, landing));
+    }
+    if (touchesProtection(block, range)) return refused("protected");
 
     switch (edit.type) {
       case "insert":
@@ -132,70 +233,149 @@ export class FixtureDocument {
       case "delete": {
         const input = edit.type === "delete" ? "" : edit.text;
         if (!validText(input)) return refused("invalid-text");
+        if (input.length > insertLimit) return refused("too-large");
         if (!input && range.from === range.to) return applied(undefined, selection(range.from));
-        const inherited = sliceRuns(block.runs, Math.max(0, range.from - Number(range.from === range.to && range.from > 0)), range.from + 1)[0]?.marks;
-        return applied(this.advance(this.splice(block, range, input ? [{ text: input, marks: inherited }] : [])), selection(range.from + input.length));
+        return applied(this.commit([this.splice(block, range, this.typed(block, range, input))], target), selection(range.from + input.length));
       }
-      case "toggleMark": {
-        if (range.from === range.to) return refused("unsupported");
-        const selected = sliceRuns(block.runs, range.from, range.to);
-        const has = (run: Run) => run.marks?.some((mark) => sameMark(mark, edit.mark));
-        const remove = selected.every(has);
-        const runs = selected.map((run) => {
-          const marks = (run.marks ?? []).filter((mark) => mark.type !== edit.mark.type);
-          return { ...run, marks: remove ? marks : [...marks, edit.mark] };
+      case "paste": {
+        const lines = edit.text.split(/\r\n|\r|\n/u);
+        if (edit.text.length > insertLimit || lines.length > pasteLineLimit) return refused("too-large");
+        if (!lines.every(validText)) return refused("invalid-text");
+        if (lines.length > 1 && block.protected?.length) return refused("protected");
+        // As if each line after the first were typed after Enter: one patch, one undo step.
+        let working = blocks;
+        let current = block;
+        let caret = range.from;
+        const operations: Operation[] = [];
+        const push = (op: Operation) => {
+          operations.push(op);
+          working = applyOperation(working, op);
+        };
+        lines.forEach((line, lineIndex) => {
+          if (lineIndex > 0) {
+            const position = working.findIndex((item) => item.ref === current.ref);
+            const [before, next] = this.splitBlock(working[position], caret, working);
+            push({ type: "replaceBlocks", index: position, count: 1, blocks: [before, next] });
+            current = next;
+            caret = 0;
+          }
+          const span = lineIndex === 0 ? range : { from: caret, to: caret };
+          const live = working.find((item) => item.ref === current.ref)!;
+          if (line || span.from !== span.to) push(this.splice(live, span, this.typed(live, span, line)));
+          caret = span.from + line.length;
         });
-        return applied(this.advance({ type: "attributes", block: block.ref, range, runs }), target);
+        if (!operations.length) return applied(undefined, selection(caret));
+        return applied(this.commit(operations, target), selection(caret, current.ref));
+      }
+      case "toggleMark":
+      case "setLink": {
+        if (range.from === range.to) return refused("unsupported");
+        let mark: Mark | undefined;
+        if (edit.type === "setLink" && edit.href != null) {
+          const href = normalizeHref(edit.href);
+          if (!href || !linkTarget(href)) return refused("invalid-text");
+          mark = { type: "link", href };
+        }
+        const selected = sliceRuns(block.runs, range.from, range.to);
+        const remove = edit.type === "toggleMark" ? selected.every((run) => run.marks?.some((item) => sameMark(item, edit.mark))) : !mark;
+        const type = edit.type === "toggleMark" ? edit.mark.type : "link";
+        const added = edit.type === "toggleMark" ? edit.mark : mark;
+        const runs = selected.map((run) => {
+          const marks = (run.marks ?? []).filter((item) => item.type !== type);
+          return { ...run, marks: remove || !added ? marks : [...marks, added] };
+        });
+        return applied(this.commit([{ type: "attributes", block: block.ref, range, runs }], target), target);
       }
       case "split": {
         if (block.protected?.length) return refused("protected");
-        let ref: string;
-        do ref = `fixture-${++this.nextBlock}`;
-        while (blocks.some((item) => item.ref === ref));
-        const next: Block = listKinds.has(block.kind)
-          ? {
-              ...block,
-              ref,
-              checked: block.kind === "task" ? false : undefined,
-              number: block.number === undefined ? undefined : block.number + 1,
-              runs: sliceRuns(block.runs, range.from, text.length),
-            }
-          : { ref, kind: block.kind === "quote" ? "quote" : "paragraph", runs: sliceRuns(block.runs, range.from, text.length) };
-        const before = { ...block, runs: sliceRuns(block.runs, 0, range.from) };
-        return applied(this.advance({ type: "replaceBlocks", index, count: 1, blocks: [before, next] }), selection(0, ref));
+        const [before, next] = this.splitBlock(block, range.from, blocks);
+        return applied(this.commit([{ type: "replaceBlocks", index, count: 1, blocks: [before, next] }], target), selection(0, next.ref));
       }
       case "joinBackward":
       case "joinForward": {
         const backward = edit.type === "joinBackward";
         if (range.from !== (backward ? 0 : text.length)) return refused("invalid-range");
+        // Backspace at the start lifts a list item or a quoted line out before it joins, as on the web.
+        if (backward && (isList(block) || block.continuation || block.quote)) {
+          const lifted: Block =
+            isList(block) || block.continuation
+              ? { ...block, kind: "paragraph", depth: undefined, checked: undefined, marker: undefined, continuation: undefined }
+              : { ...block, quote: block.quote! > 1 ? block.quote! - 1 : undefined };
+          return applied(this.commit([this.restyle(lifted)], target), selection(0));
+        }
         const start = index - Number(backward);
         const left = blocks[start];
         const right = blocks[start + 1];
         if (!left || !right) return applied();
         if ([left, right].some((item) => isAtom(item) || item.protected?.length)) return refused("protected");
         const joined = { ...left, runs: [...left.runs, ...right.runs] };
-        return applied(this.advance({ type: "replaceBlocks", index: start, count: 2, blocks: [joined] }), selection(blockText(left).length, left.ref));
+        return applied(this.commit([{ type: "replaceBlocks", index: start, count: 2, blocks: [joined] }], target), selection(blockText(left).length, left.ref));
+      }
+      case "setBlockType": {
+        const type = edit.blockType;
+        const list = type === "bullet" || type === "ordered" || type === "task";
+        const next: Block = {
+          ...block,
+          kind: type,
+          depth: list ? (block.depth ?? 0) : undefined,
+          checked: type === "task" ? (block.checked ?? false) : undefined,
+          marker: undefined,
+          continuation: undefined,
+        };
+        return applied(this.commit([this.restyle(next)], target), target);
       }
       case "indent":
       case "outdent":
       case "toggleTask": {
-        if (edit.type === "toggleTask" ? block.kind !== "task" : !listKinds.has(block.kind)) return refused("unsupported");
-        const { kind, depth, checked, number } = block;
-        const style = {
-          kind,
-          number,
-          depth: edit.type === "toggleTask" ? depth : Math.min(6, Math.max(0, (depth ?? 0) + (edit.type === "indent" ? 1 : -1))),
-          checked: edit.type === "toggleTask" ? !checked : checked,
-        };
-        return applied(this.advance({ type: "attributes", block: block.ref, range: { from: 0, to: 0 }, runs: [], style }));
+        if (edit.type === "toggleTask" ? block.kind !== "task" : !isList(block)) return refused("unsupported");
+        const next: Block =
+          edit.type === "toggleTask"
+            ? { ...block, checked: !block.checked }
+            : { ...block, depth: Math.min(6, Math.max(0, (block.depth ?? 0) + (edit.type === "indent" ? 1 : -1))) };
+        return applied(this.commit([this.restyle(next)], target));
       }
     }
+  }
+
+  private history(direction: "undo" | "redo", sequence: number): Acknowledgment {
+    const from = direction === "undo" ? this.undoStack : this.redoStack;
+    const to = direction === "undo" ? this.redoStack : this.undoStack;
+    const entry = from.pop();
+    if (!entry) return { sequence, status: "refused", reason: "undo-unavailable" };
+    to.push({ blocks: this.snapshot.blocks, selection: entry.selection });
+    const patch = this.advance({ type: "replaceBlocks", index: 0, count: this.snapshot.blocks.length, blocks: entry.blocks });
+    const selection = entry.selection && entry.blocks.some((block) => block.ref === entry.selection!.from.block) ? entry.selection : undefined;
+    return { sequence, status: "applied", patch, selection };
+  }
+
+  private restyle(next: Block): Operation {
+    return { type: "attributes", block: next.ref, range: { from: 0, to: 0 }, runs: [], style: styleOf(next) };
+  }
+
+  /** The runs typed text takes: the marks of the text before it, never an atom or a link's end. */
+  private typed(block: Block, range: Span, input: string): Run[] {
+    if (!input) return [];
+    const source = sliceRuns(block.runs, Math.max(0, range.from - Number(range.from === range.to && range.from > 0)), range.from + 1)[0];
+    const marks = source?.atom ? undefined : source?.marks;
+    return [{ text: input, marks }];
+  }
+
+  private splitBlock(block: Block, offset: number, blocks: readonly Block[]): [Block, Block] {
+    const ref = this.newRef(blocks);
+    const tail = sliceRuns(block.runs, offset, blockText(block).length);
+    const next: Block = isList(block)
+      ? { ...block, ref, checked: block.kind === "task" ? false : undefined, runs: tail, protected: undefined }
+      : { ref, kind: "paragraph", quote: block.quote, continuation: block.continuation, depth: block.depth, runs: tail };
+    return [{ ...block, runs: sliceRuns(block.runs, 0, offset) }, next];
   }
 
   remoteText(ref: string, range: Span, text: string): Patch | undefined {
     const block = this.snapshot.blocks.find((item) => item.ref === ref);
     if (!block || touchesProtection(block, range) || !validText(text)) return;
     if (range.to < range.from || ![range.from, range.to].every((offset) => scalarBoundary(blockText(block), offset))) return;
+    // A remote change clears the history, as the editor does until undo is guarded against peers.
+    this.undoStack = [];
+    this.redoStack = [];
     return this.advance(this.splice(block, range, text ? [{ text }] : []));
   }
 
