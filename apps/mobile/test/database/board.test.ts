@@ -141,7 +141,7 @@ describe("adding a card", () => {
   it("offers boards as a native layout whose settings can be saved", () => {
     expect(isNativeView("board")).toBe(true);
     expect(isNativeView("calendar")).toBe(true);
-    expect(isNativeView("timeline")).toBe(false);
+    expect(isNativeView("timeline")).toBe(true);
   });
 });
 

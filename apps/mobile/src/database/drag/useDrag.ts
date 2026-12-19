@@ -31,7 +31,11 @@ export function useDrag<D, S>(options: DragOptions<D, S>) {
   const root = useRef<ComponentRef<typeof View>>(null);
   const frame = useRef<number | undefined>(undefined);
 
-  const measure = () => root.current?.measureInWindow((x, y) => (origin.current = { x, y }));
+  /** Where the touches are said to be, less where React's layout puts the touched view: see `lift`. */
+  const shift = useRef({ x: 0, y: 0 });
+
+  const measure = () => root.current?.measure((_x, _y, _width, _height, pageX, pageY) => (origin.current = { x: pageX, y: pageY }));
+  const toView = (pageX: number, pageY: number) => ({ x: pageX - origin.current.x - shift.current.x, y: pageY - origin.current.y - shift.current.y });
   function track(x: number, y: number) {
     point.current = { x, y };
     ghost.setValue({ x: x - grab.current.x, y: y - grab.current.y });
@@ -51,11 +55,17 @@ export function useDrag<D, S>(options: DragOptions<D, S>) {
   function lift(next: D, event: GestureResponderEvent, itemWidth: number) {
     const { pageX, pageY, locationX, locationY } = event.nativeEvent;
     measure();
+    // A native container can move the React content without React's layout knowing (the open sidebar of the split
+    // view does), while touches count from the screen: the touched view tells the two apart.
+    const target = event.target as unknown as Partial<Pick<ComponentRef<typeof View>, "measure">> | null;
+    shift.current = { x: 0, y: 0 };
+    target?.measure?.((_x, _y, _width, _height, viewX, viewY) => (shift.current = { x: pageX - locationX - viewX, y: pageY - locationY - viewY }));
     grab.current = { x: Math.min(locationX, itemWidth), y: locationY };
     dragRef.current = next;
     responder.current = false;
     setDrag(next);
-    track(pageX - origin.current.x, pageY - origin.current.y);
+    const at = toView(pageX, pageY);
+    track(at.x, at.y);
     frame.current ??= requestAnimationFrame(step);
   }
   function finish(drop: boolean) {
@@ -88,7 +98,10 @@ export function useDrag<D, S>(options: DragOptions<D, S>) {
     onResponderGrant: () => {
       responder.current = true;
     },
-    onResponderMove: ({ nativeEvent }: GestureResponderEvent) => track(nativeEvent.pageX - origin.current.x, nativeEvent.pageY - origin.current.y),
+    onResponderMove: ({ nativeEvent }: GestureResponderEvent) => {
+      const at = toView(nativeEvent.pageX, nativeEvent.pageY);
+      track(at.x, at.y);
+    },
     onResponderRelease: () => finish(true),
     onResponderTerminate: () => finish(false),
     onResponderTerminationRequest: () => false,

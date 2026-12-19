@@ -1,11 +1,11 @@
 import { rowDefaults } from "./defaults";
 import { FormControls } from "../forms/admin/FormControls";
 import { canConfigureForms } from "../forms/admin/projection";
-import { isNativeView, viewField } from "./view-config/command";
+import { viewField } from "./view-config/command";
 import { ViewControls } from "./view-config/ViewControls";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActionSheetIOS, Alert, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import type { CellValue, DatabaseRow, DatabaseViewInfo, ViewConfig } from "../reuse/database";
+import { subItemProps, type CellValue, type DatabaseRow, type ViewConfig } from "../reuse/database";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
@@ -18,6 +18,7 @@ import { createReason } from "./cells/core/value";
 import { commitDatabaseCell, createDatabaseRow, optionCreator } from "./writes";
 import { BoardView, type CardWrite } from "./board/BoardView";
 import { CalendarView, type CalendarWrite } from "./calendar/CalendarView";
+import { TimelineView } from "./timeline/TimelineView";
 import { useKeyedWindows } from "./windows/useKeyedWindows";
 import { GalleryView } from "./gallery/GalleryView";
 import { ListView } from "./list/ListView";
@@ -96,6 +97,7 @@ function DatabaseView({
   const { info, layout, rows, range, anchor, ready } = snapshot;
   const isBoard = info?.view?.type === "board";
   const isCalendar = info?.view?.type === "calendar";
+  const isTimeline = info?.view?.type === "timeline";
   const keyed = isBoard || isCalendar;
   // A board reads its own windows, one per column, and a calendar one per day on screen; the page's viewport then
   // only follows the view's state.
@@ -143,7 +145,7 @@ function DatabaseView({
     if (!id) return;
     send();
     if (pageType !== "document" || info.view?.type === "gallery") openRow(id);
-    else if (info.view?.type === "list" || info.view?.type === "board" || info.view?.type === "calendar") inspectRow(id);
+    else if (info.view?.type === "list" || info.view?.type === "board" || info.view?.type === "calendar" || info.view?.type === "timeline") inspectRow(id);
   };
   const insert = (choice: string, after?: string, group?: string, lane?: string, values?: Record<string, CellValue>) =>
     void createRow(choice, after, group, lane, values).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
@@ -174,13 +176,22 @@ function DatabaseView({
     createOption: optionCreator(model, selection, info, () => latestInfo.current, nativePageId, send),
     create: createDisabled ? undefined : (group, lane) => chooseRow(undefined, group, lane),
     createBelow: chooseRow,
+    addSubItem: createDisabled ? undefined : addSubItem,
     async commit(rowId, prop, value, expected, relatedRows) {
       if (!model) return;
       await commitDatabaseCell(model, selection, info!, canEditRow(rowId), rowId, prop, value, undefined, expected, relatedRows);
       send();
     },
   };
-  const available = !info.view || isNativeView(info.view.type);
+  /** As "Add a sub-item" on the web: a row whose parent is `parent`, placed after its last sub-item. */
+  function addSubItem(parent: DatabaseRow) {
+    const sub = subItemProps(info!.schema.properties);
+    if (!sub) return;
+    // The device knows the sub-items' ids in the order they were added, the most recent last.
+    const children = parent.values[sub.children.id];
+    const after = (Array.isArray(children) ? (children as string[]) : []).filter((id) => id !== parent.id).at(-1) ?? parent.id;
+    insert("document", after, undefined, undefined, { [sub.parent.id]: [parent.id] });
+  }
   const Renderer = info.view?.type === "gallery" ? GalleryView : info.view?.type === "list" ? ListView : TableView;
   async function moveCard(rowId: string, writes: readonly (CardWrite | CalendarWrite)[]) {
     if (!model) return;
@@ -273,11 +284,6 @@ function DatabaseView({
         <FormControls model={model} selection={selection} newId={nativePageId} send={send} open={panel === "forms"} onClose={closePanel} />
       )}
       {createDisabled && <Text style={[styles.note, sideInset, secondary]}>{t(createDisabled)}</Text>}
-      {!available && (
-        <Text style={[styles.note, sideInset, secondary]} numberOfLines={1} accessibilityLabel={t("mobileDatabase.fallback", { view: t(viewLabel(info.view!.type)) })}>
-          {t("mobileDatabase.fallback", { view: t(viewLabel(info.view!.type)) })}
-        </Text>
-      )}
       {!!pendingCopies?.length && (
         <ScrollView style={{ maxHeight: 180 }} contentContainerStyle={[styles.tabContent, sideInset]}>
           {pendingCopies.map((copy) => (
@@ -314,6 +320,22 @@ function DatabaseView({
             configure={configureView}
             inset={inset}
           />
+        ) : isTimeline ? (
+          <TimelineView
+            info={info}
+            source={layout}
+            rows={rows}
+            range={range}
+            anchor={anchor}
+            onRange={changeRange}
+            groupFold={groupFold}
+            subItemFold={subItemFold}
+            subItemFolded={subFolds}
+            rowActions={actions}
+            scale={fontScale}
+            weekStartsOn={weekStartsOn}
+            configure={configureView}
+          />
         ) : (
           <Renderer
             info={info}
@@ -333,10 +355,6 @@ function DatabaseView({
       </AdvancedCellContext.Provider>
     </View>
   );
-}
-
-function viewLabel(type: DatabaseViewInfo["type"]) {
-  return `view.${type}` as const;
 }
 
 const styles = StyleSheet.create({

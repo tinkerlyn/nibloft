@@ -20,6 +20,7 @@ const labels: Record<string, Parameters<Translate>[0]> = {
   "config:collapsedSubGroups": "view.group",
   "config:dateProperty": "view.dateProperty",
   "config:calendarMode": "view.layout",
+  "config:timelineScale": "view.layout",
 };
 
 export function describeViewFailure({ reason, values, outcome }: NotSent, command: ViewCommand, title: string | undefined, t: Translate) {

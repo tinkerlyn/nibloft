@@ -18,6 +18,9 @@ export const weekdayNames = (language: string, days: readonly string[]) =>
 export const fullDay = (language: string, day: string) =>
   dateOf(day).toLocaleDateString(language, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
+/** "Dec 19, 2026": a day where the full name would not fit, as the timeline's range and its largest-text list show it. */
+export const mediumDay = (language: string, day: string) => dateOf(day).toLocaleDateString(language, { day: "numeric", month: "short", year: "numeric" });
+
 /** "19 December": the day in "Add a row on…" and "Moved to…", as on the web. */
 export const shortDay = (language: string, day: string) => dateOf(day).toLocaleDateString(language, { day: "numeric", month: "long" });
 

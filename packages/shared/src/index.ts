@@ -31,6 +31,7 @@ export {
 export * from "./views.js";
 export * from "./database-format.js";
 export * from "./subitems.js";
+export * from "./timeline.js";
 export * from "./calendar.js";
 export * from "./drawing.js";
 export * from "./dates.js";

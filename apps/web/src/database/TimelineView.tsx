@@ -3,36 +3,40 @@ import { useNavigate } from "react-router-dom";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
   calendarDateProp,
+  dependencyPath,
   dependencyProps,
+  dependencyRoute,
   daysBetween,
   intlLocale,
+  isTimelineTick,
   localDay,
-  rowDays,
   shiftDate,
   t,
+  TIMELINE_SCALE,
+  timelineDays,
+  timelineDragRange,
+  timelineEditValue,
+  timelineRange,
+  timelineStart,
+  timelineStep,
+  timelineToday,
   weekStartDay,
   type DatabaseRow,
   type DateValue,
+  type TimelineEdit,
+  type TimelineScale,
 } from "@nibloft/shared";
 import type { MoreViewProps } from "./MoreViews";
 import { isTypedBody, RowGlyph, RowTitle } from "../lib/icons";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { GroupDropLine, GroupHeader, useGroupDrag, useRowGroups } from "./grouping";
 
-type Scale = "day" | "week" | "month";
-
-/** Width of a day, and how many days the timeline shows at a time, by scale. */
-const SCALES: Record<Scale, { px: number; span: number }> = {
-  day: { px: 36, span: 42 },
-  week: { px: 14, span: 140 },
-  month: { px: 4, span: 400 },
-};
+type Scale = TimelineScale;
 
 const ROW_HEIGHT = 34;
 const dateOf = (day: string) => new Date(`${day}T00:00:00`);
-const addDays = (day: string, n: number) => shiftDate(day, n);
 
-type Drag = { rowId: string; kind: "move" | "start" | "end"; x: number; delta: number; moved: boolean };
+type Drag = { rowId: string; kind: TimelineEdit; x: number; delta: number; moved: boolean };
 
 /**
  * Rows as bars from their start date to their end date. Bars are dragged to move them, and by their ends to
@@ -58,10 +62,10 @@ export function TimelineView(props: MoreViewProps) {
   const scale = actions ? (view.config.timelineScale ?? "week") : localScale;
   const setScale = (s: Scale) =>
     actions && viewEditable ? actions.updateView.mutate({ viewId: view.id, config: { ...view.config, timelineScale: s } }) : setLocalScale(s);
-  const { px, span } = SCALES[scale];
+  const { px, span } = TIMELINE_SCALE[scale];
   const today = localDay(new Date());
   // First day shown: a little before today, then moved by the arrows.
-  const [from, setFrom] = useState(() => addDays(today, -7));
+  const [from, setFrom] = useState(() => timelineStart(today));
   const [drag, setDrag] = useState<Drag | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const dragRef = useRef<Drag | null>(null);
@@ -69,16 +73,9 @@ export function TimelineView(props: MoreViewProps) {
   const deps = dependencyProps(data.properties);
   const arrows = useDependencyArrows(scroller, deps ? deps.blocks.id : null, rows, [drag, from, scale]);
 
-  const days = useMemo(() => Array.from({ length: span }, (_, i) => addDays(from, i)), [from, span]);
-  const ticks = useMemo(() => {
-    // Labels: every day (day scale), every first day of the week (weeks) or every first of the month.
-    return days
-      .map((day, i) => ({ day, i }))
-      .filter(({ day }) => {
-        const d = dateOf(day);
-        return scale === "day" ? true : scale === "week" ? d.getDay() === weekStartDay() : d.getDate() === 1;
-      });
-  }, [days, scale]);
+  const days = useMemo(() => timelineDays(from, scale), [from, scale]);
+  // Labels: every day (day scale), every first day of the week (weeks) or every first of the month.
+  const ticks = useMemo(() => days.map((day, i) => ({ day, i })).filter(({ day }) => isTimelineTick(day, scale, weekStartDay())), [days, scale]);
 
   // Today near the left of what is visible, on phones too.
   useEffect(() => {
@@ -92,27 +89,13 @@ export function TimelineView(props: MoreViewProps) {
     return <p className="rounded border border-dashed border-neutral-300 px-3 py-4 text-sm text-neutral-500 dark:border-neutral-700">{t("calendar.noDate")}</p>;
   }
 
-  const range = (row: DatabaseRow): [string, string] | null => {
-    const covered = rowDays(prop, row);
-    return covered.length ? [covered[0]!, covered[covered.length - 1]!] : null;
-  };
+  const range = (row: DatabaseRow) => timelineRange(prop, row);
   const width = span * px;
   const x = (day: string) => daysBetween(from, day) * px;
 
   const save = (row: DatabaseRow, d: Drag) => {
-    const value = row.values[prop.id] as DateValue | null;
-    if (!value || !d.delta) return;
-    const end = value.end ?? value.start;
-    let next: DateValue;
-    if (d.kind === "move") next = { start: shiftDate(value.start, d.delta), end: value.end ? shiftDate(value.end, d.delta) : null };
-    else if (d.kind === "end") {
-      const newEnd = shiftDate(end, d.delta);
-      next = { start: value.start, end: newEnd.slice(0, 10) <= value.start.slice(0, 10) ? null : newEnd };
-    } else {
-      const newStart = shiftDate(value.start, d.delta);
-      if (newStart.slice(0, 10) > end.slice(0, 10)) return;
-      next = { start: newStart, end: value.end && value.end.slice(0, 10) > newStart.slice(0, 10) ? value.end : null };
-    }
+    const next = timelineEditValue(row.values[prop.id] as DateValue | null, d.kind, d.delta);
+    if (!next) return;
     actions!.updateCell.mutate({ rowId: row.id, propId: prop.id, value: next });
   };
 
@@ -141,10 +124,8 @@ export function TimelineView(props: MoreViewProps) {
 
   /** Bar position while dragging. */
   const shown = (row: DatabaseRow, r: [string, string]): [string, string] => {
-    if (drag?.rowId !== row.id || !drag.delta) return r;
-    if (drag.kind === "move") return [addDays(r[0], drag.delta), addDays(r[1], drag.delta)];
-    if (drag.kind === "end") return [r[0], addDays(r[1], drag.delta) < r[0] ? r[0] : addDays(r[1], drag.delta)];
-    return [addDays(r[0], drag.delta) > r[1] ? r[1] : addDays(r[0], drag.delta), r[1]];
+    if (drag?.rowId !== row.id) return r;
+    return timelineDragRange(r, drag.kind, drag.delta);
   };
 
   const label = (day: string) =>
@@ -181,7 +162,7 @@ export function TimelineView(props: MoreViewProps) {
           onClick={(e) => {
             // A row without a date gets the clicked day.
             if (r || !editableDates) return;
-            const day = addDays(from, Math.floor((e.clientX - e.currentTarget.getBoundingClientRect().left) / px));
+            const day = shiftDate(from, Math.floor((e.clientX - e.currentTarget.getBoundingClientRect().left) / px));
             actions!.updateCell.mutate({ rowId: row.id, propId: prop.id, value: { start: day, end: null } });
           }}
           title={!r && editableDates ? t("timeline.setDate") : undefined}
@@ -260,16 +241,16 @@ export function TimelineView(props: MoreViewProps) {
             </button>
           ))}
         </div>
-        <button className={btn} onClick={() => setFrom(addDays(from, -Math.round(span / 2)))} aria-label={t("calendar.previous")}>
+        <button className={btn} onClick={() => setFrom(timelineStep(from, scale, -1))} aria-label={t("calendar.previous")}>
           <ChevronLeft size={16} />
         </button>
         <button
           className="rounded px-2 py-0.5 text-xs text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
-          onClick={() => setFrom(addDays(today, -Math.round(span / 6)))}
+          onClick={() => setFrom(timelineToday(today, scale))}
         >
           {t("calendar.today")}
         </button>
-        <button className={btn} onClick={() => setFrom(addDays(from, Math.round(span / 2)))} aria-label={t("calendar.next")}>
+        <button className={btn} onClick={() => setFrom(timelineStep(from, scale, 1))} aria-label={t("calendar.next")}>
           <ChevronRight size={16} />
         </button>
       </div>
@@ -368,16 +349,8 @@ function useDependencyArrows(scroller: React.RefObject<HTMLDivElement | null>, b
       for (const id of (row.values[blocksId] as string[] | null) ?? []) {
         const to = bars.get(id);
         if (!to) continue;
-        const x1 = from.right - box.left;
-        const y1 = from.top + from.height / 2 - box.top;
-        const x2 = to.left - box.left;
-        const y2 = to.top + to.height / 2 - box.top;
-        const d =
-          x2 - x1 >= 16
-            ? `M${x1},${y1} H${x1 + 8} V${y2} H${x2 - 1}`
-            : // Not enough room: round the bars, between the two lines.
-              `M${x1},${y1} H${x1 + 8} V${(y1 + y2) / 2} H${x2 - 10} V${y2} H${x2 - 1}`;
-        next.push({ key: `${row.id}>${id}`, d, late: to.left < from.right - 1 });
+        const route = dependencyRoute(from.right - box.left, from.top + from.height / 2 - box.top, to.left - box.left, to.top + to.height / 2 - box.top);
+        next.push({ key: `${row.id}>${id}`, d: dependencyPath(route.points), late: route.late });
       }
     }
     if (JSON.stringify(next) !== JSON.stringify(arrows)) setArrows(next);

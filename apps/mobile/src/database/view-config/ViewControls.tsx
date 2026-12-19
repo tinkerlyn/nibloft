@@ -275,7 +275,9 @@ function ViewSheet({ initial, close, info, creatable, newId, submit, editorOptio
                         ? (["filter", "sort", "group", "columns"] as const)
                         : base.type === "calendar"
                           ? (["filter", "sort", "date"] as const)
-                          : (["filter", "sort", "group", "columns", "calculations"] as const)
+                          : base.type === "timeline"
+                            ? (["filter", "sort", "group", "date"] as const)
+                            : (["filter", "sort", "group", "columns", "calculations"] as const)
                       ).map((section, index, all) => (
                         <SettingsRow
                           key={section}
