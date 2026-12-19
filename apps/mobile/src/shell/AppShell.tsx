@@ -34,13 +34,16 @@ import {
   follow,
   makeWindow,
   maxTabs,
+  navigationPaneOf,
   openBeside as openInSide,
   openTab,
+  pinnedPane,
   saveOffset,
   shownEntry,
   shownTab,
   stepHistory,
   swapPanes,
+  togglePanePinned,
   updatePane,
   type Pane,
   type PaneId,
@@ -280,6 +283,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const paneLayout = side && paneArrangement(size.pageWidth, size.pageHeight);
   const visiblePanes = displayedPanes(navigation, !!paneLayout && layoutClass !== "compact");
   const showingBoth = visiblePanes.length === 2;
+  const pinned = pinnedPane(navigation, showingBoth);
   const savedActivity = useMemo(
     () =>
       sceneActivity(
@@ -523,7 +527,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     setCompact(({ version }) => ({ page: value, version: version + 1 }));
   }
 
-  function go(target: Target, keepFocus = false, pane = focusedPane) {
+  function go(target: Target, keepFocus = false, wanted = focusedPane) {
     if (!canOpenTarget(target, allowDiscovery)) return;
     if (target.type === "destination") {
       if (target.id === "search") return setSearch(true);
@@ -559,12 +563,14 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         return;
       }
     }
+    // A pinned pane is not the one that changes: the other one is, and it becomes the pane in use.
+    const pane = navigationPaneOf(navigation, showingBoth, wanted, target);
     if (!canFollow(navigation[pane] ?? navigation.main, target)) return announceTabLimit();
     if (sameTarget(target, shownEntry(navigation[pane] ?? navigation.main).target)) {
       setScrollVersion((previous) => ({ ...previous, [pane]: previous[pane] + 1 }));
     }
     prime(target);
-    setWindowTabs((state) => updatePane(state, pane, (current) => follow(current, target)));
+    setWindowTabs((state) => ({ ...updatePane(state, pane, (current) => follow(current, target)), ...(pane !== wanted && { focused: pane }) }));
     if (!keepFocus) {
       setOverlay(false);
       compactPage(true);
@@ -572,6 +578,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function back(offset: number, collapse = false) {
+    // The history of a pinned pane does not move.
+    if (pinned === focusedPane) return;
     if (collapse && offset < 0 && backDestination(history.current, layoutClass, compact.page) === "sidebar") {
       compactPage(false);
       return;
@@ -629,7 +637,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     setOverlay(false);
   }
 
-  const handlers = useRef({ go, openBeside, back, setSidebar, showInspector, swap, focusOther });
+  const handlers = useRef({ go, openBeside, back, setSidebar, showInspector, swap, focusOther, pin });
   const notificationTarget = useNotificationTarget();
   const isFocused = useIsFocused();
   const mainStatus = usePaneStatus(visiblePanes.includes("main") ? main : undefined);
@@ -679,6 +687,11 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   function swap() {
     setWindowTabs(swapPanes);
   }
+  function pin(pane = focusedPane) {
+    const next = pinned === pane ? undefined : pane;
+    setWindowTabs((state) => togglePanePinned(state, pane));
+    AccessibilityInfo.announceForAccessibility(t(next ? "split.unpinHint" : "split.pinHint"));
+  }
   function focusOther() {
     setWindowTabs((state) => (state.side ? { ...state, focused: state.focused === "main" ? "side" : "main" } : state));
   }
@@ -688,7 +701,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     setPendingPage(undefined);
   }, [catalog, pendingPage]);
   useLayoutEffect(() => {
-    handlers.current = { go, openBeside, back, setSidebar, showInspector, swap, focusOther };
+    handlers.current = { go, openBeside, back, setSidebar, showInspector, swap, focusOther, pin };
   });
   const registerInspector = useCallback((type: string, tabs: readonly InspectorTab[]) => {
     setRegisteredInspectors((previous) => new Map(previous).set(type, tabs));
@@ -712,8 +725,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }, []);
   const sidebarVisible = modes.sidebar === "docked" || modes.sidebar === "overlay" || (modes.sidebar === "stack" && !compact.page);
   const inspectorVisible = modes.inspector !== "closed";
-  const canBack = backDestination(history.current, layoutClass, compact.page) !== undefined;
-  const canForward = history.current < history.entries.length - 1;
+  const canBack = pinned !== focusedPane && backDestination(history.current, layoutClass, compact.page) !== undefined;
+  const canForward = pinned !== focusedPane && history.current < history.entries.length - 1;
   const shell: Shell = useMemo(
     () => ({
       layoutClass,
@@ -740,10 +753,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         },
         swap: () => handlers.current.swap(),
         focusOther: () => handlers.current.focusOther(),
+        pin: () => handlers.current.pin(),
       },
       focusedPane,
+      pinnedPane: pinned,
     }),
-    [layoutClass, selected, canBack, canForward, sidebarVisible, inspectorVisible, tab, registerInspector, registerToolbar, focus, focusedPane],
+    [layoutClass, selected, canBack, canForward, sidebarVisible, inspectorVisible, tab, registerInspector, registerToolbar, focus, focusedPane, pinned],
   );
 
   function toggle(row: SidebarRow) {
@@ -1319,6 +1334,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       case "split:focus":
         focusOther();
         break;
+      case "split:pin":
+        pin();
+        break;
       case "tabs:toggle":
         setWindowTabs((state) => ({ ...state, visible: !state.visible }));
         break;
@@ -1483,8 +1501,13 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     </Pressable>
   );
 
-  const paneButton = (label: string, symbol: string, press: () => void) => (
-    <NativeTabControl style={styles.paneButton} configuration={JSON.stringify({ title: "", symbol, label })} onTabAction={press} />
+  const paneTitleOf = (id: "main" | "side") => t(id === "side" ? "split.sidePane" : "mobileCommands.mainPane");
+  const paneButton = (label: string, symbol: string, press: () => void, state?: { selected: boolean; hint: string }) => (
+    <NativeTabControl
+      style={styles.paneButton}
+      configuration={JSON.stringify({ title: "", symbol, label, ...(state && { selected: String(state.selected), hint: state.hint }) })}
+      onTabAction={press}
+    />
   );
 
   function body(target: Target, paneId: PaneId) {
@@ -2051,9 +2074,13 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                   ]}
                 >
                   <Text dynamicTypeRamp={typography.stateTitle.textStyle} style={[styles.title, styles.paneTitle, foreground]}>
-                    {t(id === "side" ? "split.sidePane" : "mobileCommands.mainPane")}
+                    {paneTitleOf(id)}
                   </Text>
                   {!showingBoth && paneButton(t("split.focusOther"), "rectangle.split.2x1", shell.panes.focusOther)}
+                  {showingBoth && paneButton(`${t("split.pin")}, ${paneTitleOf(id)}`, pinned === id ? "pin.fill" : "pin", () => handlers.current.pin(id), {
+                    selected: pinned === id,
+                    hint: t(pinned === id ? "split.unpinHint" : "split.pinHint"),
+                  })}
                   {showingBoth && id === "side" && paneButton(t("split.swap"), "arrow.left.arrow.right", shell.panes.swap)}
                   {(id === "side" || !showingBoth) && paneButton(t("split.close"), "xmark", shell.panes.close)}
                 </View>

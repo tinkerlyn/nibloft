@@ -157,5 +157,11 @@ final class TabControl: ExpoView {
     guard let item = try? JSONDecoder().decode([String: String].self, from: Data(json.utf8)), let symbol = item["symbol"] else { return }
     button.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: UIFont.systemFontSize, weight: .semibold)), for: .normal)
     button.accessibilityLabel = item["label"]
+    // A toggle (the pin) says whether it is on, to VoiceOver and by its tint, and explains itself in a tooltip.
+    button.accessibilityHint = item["hint"]
+    button.toolTip = item["hint"]
+    let on = item["selected"] == "true"
+    if on { button.accessibilityTraits.insert(.selected) } else { button.accessibilityTraits.remove(.selected) }
+    button.tintColor = on ? .tintColor : .secondaryLabel
   }
 }

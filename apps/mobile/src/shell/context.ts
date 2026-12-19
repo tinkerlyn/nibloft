@@ -29,8 +29,10 @@ export type Shell = {
   };
   registerToolbar(group: ShellToolbarGroup): () => void;
   focus: { enter(): void; exit(): void; active: boolean };
-  panes: { openBeside(target: Target): void; close(): void; swap(): void; focusOther(): void };
+  panes: { openBeside(target: Target): void; close(): void; swap(): void; focusOther(): void; pin(): void };
   focusedPane: Pane;
+  /** The pinned pane while two panes are shown (null: none). */
+  pinnedPane: Pane | null;
 };
 
 export const ShellContext = createContext<Shell | null>(null);

@@ -1,3 +1,4 @@
+import { navigationPane, parsePanePin, swapPanePin, togglePanePin, type PanePin } from "../reuse/panes";
 import { home, sameTarget } from "../shell/state";
 import type { Target } from "../sidebar/model";
 
@@ -5,7 +6,8 @@ export type PaneId = "main" | "side";
 export type Entry = { target: Target; offset: number };
 export type Tab = { id: string; pinned: boolean; entries: Entry[]; current: number };
 export type Pane = { tabs: Tab[]; active: string };
-export type WindowTabs = { main: Pane; side?: Pane; focused: PaneId; visible: boolean };
+/** `pin`: the pinned pane while there are two (see `pinnedPane`); it goes with the side pane. */
+export type WindowTabs = { main: Pane; side?: Pane; focused: PaneId; visible: boolean; pin?: PaneId };
 
 export const maxTabs = 24;
 export const maxHistoryEntries = 50;
@@ -142,11 +144,37 @@ export function openBeside(state: WindowTabs, target: Target, pane: PaneId = "si
 }
 
 export function closeBeside(state: WindowTabs): WindowTabs {
-  return { ...state, side: undefined, focused: "main" };
+  return { ...state, side: undefined, focused: "main", pin: undefined };
 }
 
 export function swapPanes(state: WindowTabs): WindowTabs {
-  return state.side ? { ...state, main: state.side, side: state.main, focused: state.focused === "main" ? "side" : "main" } : state;
+  if (!state.side) return state;
+  // The pin goes with the content it was set on.
+  return { ...state, main: state.side, side: state.main, focused: state.focused === "main" ? "side" : "main", pin: swapPanePin(parsePanePin(state.pin)) ?? undefined };
+}
+
+/**
+ * The pinned pane. A pinned pane's content never changes through navigation (the shared rule in
+ * packages/shared/src/panes.ts, the same as on the web). The pin only acts while both panes are on screen: a window too
+ * narrow for two keeps it for when they come back.
+ */
+export function pinnedPane(state: WindowTabs, showingBoth: boolean): PanePin {
+  return showingBoth && state.side ? parsePanePin(state.pin) : null;
+}
+
+/** Pins `pane` (releasing the other one), or releases it if it was the pinned one. */
+export function togglePanePinned(state: WindowTabs, pane: PaneId): WindowTabs {
+  if (!state.side) return state;
+  return { ...state, pin: togglePanePin(parsePanePin(state.pin), pane) ?? undefined };
+}
+
+/**
+ * The pane a navigation to `target` changes: `wanted` (the pane in use), unless that one is pinned, then the other. Opening
+ * what the pinned pane already shows is not leaving it.
+ */
+export function navigationPaneOf(state: WindowTabs, showingBoth: boolean, wanted: PaneId, target: Target): PaneId {
+  const shown = state[wanted];
+  return navigationPane(pinnedPane(state, showingBoth), wanted, !!shown && sameTarget(target, shownEntry(shown).target));
 }
 
 /** Window size only changes presentation. A single pane uses whichever pane the person was working in. */
@@ -176,5 +204,5 @@ export function pruneWindow(state: WindowTabs, readable: (id: string) => boolean
   }
   const main = prune(state.main);
   const side = state.side && prune(state.side);
-  return main === state.main && side === state.side ? state : { ...state, main, side };
+  return main === state.main && side === state.side ? state : { ...state, main, side, pin: side ? state.pin : undefined };
 }

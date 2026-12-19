@@ -58,6 +58,7 @@ export function paletteSupport(support: PaletteSupport) {
       "split:open",
       "split:close",
       "split:focus",
+      "split:pin",
       "tab:new",
       "tab:close",
       "history:back",
