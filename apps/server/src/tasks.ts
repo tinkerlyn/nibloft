@@ -250,6 +250,10 @@ export class TaskProjectionLimit extends Error {}
 const MAX_TASKS = 2000;
 const MAX_DONE = 100;
 
+/** Where an open to-do sits in the browser's list: its page's last change (epoch milliseconds), then its rank in the page. */
+export type TaskOrder = { updatedAt: number; position: number };
+export type OrderedTasksResponse = Omit<TasksResponse, "tasks"> & { tasks: (TaskEntry & { order: TaskOrder })[] };
+
 /**
  * Every to-do of the pages the user can read, outside the trash and templates: those still to do, and those checked
  * in the last days. Filters: a space, only those mentioning the user, only those with a date.
@@ -263,6 +267,20 @@ export function listTasks(
   deviceReferences?: Set<string>,
   canShowMention?: MentionVisibility,
 ): TasksResponse {
+  const { tasks, done, truncated } = listOrderedTasks(db, userId, filters, now, budget, deviceReferences, canShowMention);
+  return { tasks: tasks.map(({ order: _order, ...task }) => task), done, truncated };
+}
+
+/** The same list, with the order key of each open to-do, for devices that keep the browser's order offline. */
+export function listOrderedTasks(
+  db: Db,
+  userId: string,
+  filters: { workspaceId?: string; mine?: boolean; dated?: boolean } = {},
+  now = new Date(),
+  budget?: number,
+  deviceReferences?: Set<string>,
+  canShowMention?: MentionVisibility,
+): OrderedTasksResponse {
   // Pages changed since the last reading first: the list is always up to date.
   let refreshed = 0;
   while (refreshPageTasks(db, 500) === 500) {
@@ -381,7 +399,11 @@ export function listTasks(
   const pageTitle = titles ? (id: string) => titles.get(id) : undefined;
   const render = ({ updatedAt: _u, position, ...e }: (typeof tasks)[number]): TaskEntry =>
     ({ ...e, text: taskText(lines.get(e.pageId)?.[position]?.line, canReadPage, pageTitle, canShowMention) });
-  return { tasks: openTasks.map(render), done: doneTasks.map(render), truncated: tasks.length > MAX_TASKS };
+  return {
+    tasks: openTasks.map((task) => ({ ...render(task), order: { updatedAt: task.updatedAt, position: task.position } })),
+    done: doneTasks.map(render),
+    truncated: tasks.length > MAX_TASKS,
+  };
 }
 
 /** The to-do elements of a page's Yjs document, in the order findTasks gives them. */

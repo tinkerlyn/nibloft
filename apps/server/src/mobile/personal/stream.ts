@@ -42,6 +42,7 @@ type Batch = {
   final: Cursor;
   changes: MobilePersonalOperation[];
   limited: MobilePersonalPage["limited"];
+  tasksTruncated: boolean;
 };
 const TTL = 5 * 60_000;
 const TASK_REFRESH = 500;
@@ -49,8 +50,10 @@ const REFERENCE_CACHE_BYTES = 4 * 1024 * 1024;
 const REFERENCE_CACHE_CURSORS = 512;
 const DIRECTORY_CACHE_ACCOUNTS = 512;
 const pending = /^p\.([A-Za-z0-9_-]{22})\.([1-9][0-9]{0,4})$/;
-const committed = /^c\.(0|[1-9][0-9]{0,4})\.([A-Za-z0-9_-]{22})\.(0|[1-9][0-9]{0,15})\.([0-9]|[12][0-9]|3[01])\.([A-Za-z0-9_-]{22})$/;
+const committed = /^c\.(0|[1-9][0-9]{0,4})\.([A-Za-z0-9_-]{22})\.(0|[1-9][0-9]{0,15})\.([0-9]|[1-5][0-9]|6[0-3])\.([A-Za-z0-9_-]{22})$/;
 const HAS_PAGE_REFERENCES = 1 << MOBILE_PERSONAL_CATEGORIES.length;
+// A committed cursor remembers whether the open task list was capped, for replies that skip the projection.
+const TASKS_TRUNCATED = HAS_PAGE_REFERENCES << 1;
 
 const invalid = () => new HttpError(400, "invalid_input", t("error.invalidInput"));
 const digest = (fingerprints: string[]) => createHash("sha256").update(fingerprints.sort().join("")).digest("base64url").slice(0, 22);
@@ -144,7 +147,13 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
       batches.delete(principal.sessionId);
       rememberReferences(batch.final, batch.references, batch.probeStamp);
     }
-    return { changes, more, limited: batch.limited, cursor: more ? positions.issue(principal, batch.generation, `p.${batch.id}.${after}`) : batch.final };
+    return {
+      changes,
+      more,
+      limited: batch.limited,
+      tasksTruncated: batch.tasksTruncated,
+      cursor: more ? positions.issue(principal, batch.generation, `p.${batch.id}.${after}`) : batch.final,
+    };
   }
 
   return function read(
@@ -213,6 +222,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
                 "comment-edit-targets",
                 "reminder-tie-order",
                 "task-edit-targets",
+                "task-order",
                 directoryStamp,
                 "page-reference-access-v3",
                 locale,
@@ -245,11 +255,12 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
             digest([...previous]) === last[5]
           ) {
             batches.delete(principal.sessionId);
-            return { result: { changes: [], more: false, limited: limitations(Number(last[4])), cursor } };
+            const flags = Number(last[4]);
+            return { result: { changes: [], more: false, limited: limitations(flags), tasksTruncated: (flags & TASKS_TRUNCATED) !== 0, cursor } };
           }
         } else if (cursor || baseline !== undefined) throw invalid();
 
-        const { frames, limited, next, references } = projectPersonal(db, principal, incarnation, secret, now, directory(), timer, searches?.searches);
+        const { frames, limited, next, references, tasksTruncated } = projectPersonal(db, principal, incarnation, secret, now, directory(), timer, searches?.searches);
         const seen = new Set<string>();
         const mask = Buffer.alloc(Math.ceil(previous.length / 8));
         const current = new Set(frames.map(({ fingerprint }) => fingerprint));
@@ -269,7 +280,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
         const referenceIds = [...references].sort();
         const referenceState = referenceStamp(tx, userId, referenceIds);
         const limitMask = limited.reduce((maskValue, category) => maskValue | (1 << MOBILE_PERSONAL_CATEGORIES.indexOf(category)), 0);
-        const flags = limitMask | (references.size ? HAS_PAGE_REFERENCES : 0);
+        const flags = limitMask | (references.size ? HAS_PAGE_REFERENCES : 0) | (tasksTruncated ? TASKS_TRUNCATED : 0);
         const batch = {
           userId,
           sessionId: principal.sessionId,
@@ -288,6 +299,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
           changes,
           final: positions.issue(principal, incarnation, `c.${frames.length}.${stamp(referenceState)}.${next}.${flags}.${digest([...current])}`),
           limited: limitations(limitMask),
+          tasksTruncated,
         };
         const result = slice(principal, batch, 0, limit);
         if (result.more) {
