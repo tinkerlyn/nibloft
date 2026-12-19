@@ -3,27 +3,17 @@ import {
   bindDocument,
   DOCUMENT_EDIT_ORIGIN,
   DOCUMENT_METADATA_ORIGIN,
+  type Block as ModelBlock,
   type DocumentBinding,
   type DocumentEditTracking,
+  type DocumentProjection,
+  type ProjectionListener,
   type RelativeSelection,
 } from "../../reuse/document";
+import { bytesToBase64 } from "../../reuse/surface";
 
 /** The undo manager's capture window: edits closer together than this undo as one step. */
 export const CAPTURE_WINDOW_MS = 500;
-
-/**
- * What a controller edits: a bound Document and its undo manager. The controller does not own it; the session (or a
- * test, or the prototype screen) creates it, shares it between the panes showing the page and destroys it.
- */
-export interface EditingContext {
-  readonly doc: Y.Doc;
-  readonly fragment: Y.XmlFragment;
-  readonly binding: DocumentBinding;
-  /** Tracks only `DOCUMENT_EDIT_ORIGIN`, with the 500 ms capture window. */
-  readonly undoManager: Y.UndoManager;
-  /** Whether the binding applies the web page's trailing paragraph rule. */
-  readonly trailingParagraph: boolean;
-}
 
 export interface ContextOptions {
   tracking?: DocumentEditTracking;
@@ -31,78 +21,177 @@ export interface ContextOptions {
   trailingParagraph?: boolean;
 }
 
-/** Binds an integrated fragment for editing. Destroy the context before the Y.Doc. */
-export function createEditingContext(fragment: Y.XmlFragment, { tracking, trailingParagraph = true }: ContextOptions = {}) {
-  const doc = fragment.doc;
-  if (!doc) throw new TypeError("Bind an integrated Y.XmlFragment");
-  const binding = bindDocument(fragment, tracking, { trailingParagraph });
-  const undoManager = new Y.UndoManager(fragment, { trackedOrigins: new Set<unknown>([DOCUMENT_EDIT_ORIGIN]), captureTimeout: CAPTURE_WINDOW_MS });
-  const context: EditingContext = { doc, fragment, binding, undoManager, trailingParagraph };
-  return {
-    ...context,
-    destroy() {
-      histories.get(undoManager)?.dispose();
-      undoManager.destroy();
-      binding.destroy();
-    },
-  };
+/** What an undo or redo step did. Every outcome but `applied` leaves the Document as it was. */
+export type StepResult =
+  | { readonly status: "applied"; readonly selection: RelativeSelection | null }
+  /** Nothing to undo or redo. */
+  | { readonly status: "unavailable" }
+  /** The step would change content the model now protects; both stacks were cleared. */
+  | { readonly status: "protected" }
+  /**
+   * Yjs produced a result other replicas would decode differently, or failed: the step's update was withheld, the
+   * editing document rebuilt as it was before the step, and both stacks cleared.
+   */
+  | { readonly status: "diverged" };
+
+/** Undo for the controllers of one context: shared, so every pane undoes the same history. */
+export interface UndoHistory {
+  /** The selection before the edit being applied, stored on the step it starts. */
+  before: RelativeSelection | null;
+  canUndo(): boolean;
+  canRedo(): boolean;
+  step(direction: "undo" | "redo"): StepResult;
+  group<T>(run: () => T): T;
 }
+
+type StackItem = (typeof Y.UndoManager.prototype.undoStack)[number];
+type UpdateListener = (update: Uint8Array, origin: unknown) => void;
+type Type = Y.AbstractType<unknown>;
 
 const SELECTION = "nibloft:selection";
 
-type StackItem = (typeof Y.UndoManager.prototype.undoStack)[number];
-
 /**
- * Undo bookkeeping shared by every controller of one context: the selection each step restores, and the rule that a
- * remote change touching a block an undo or redo step affected clears both stacks. Undoing a structural edit can delete
- * a Yjs element together with content a peer added inside it; until undo is guarded, the history goes instead.
+ * What the controllers of one page edit: a bound Document, its undo history and the stream of updates that may leave
+ * this device. The session (or a test, or the prototype screen) creates it from an integrated fragment, shares it
+ * between the panes showing the page and destroys it.
+ *
+ * ## Contract for the session
+ *
+ * Undo and redo run through Yjs's undo manager, which can produce an item other replicas integrate at a different
+ * place than this one did (Yjs 13.6.33; upstream issue 864). The context therefore holds back every update an undo
+ * or redo step makes, checks it against a mirror replica that has received exactly the updates already released, and
+ * releases it only if both replicas agree. If they do not, the editing document cannot be put back in place: the
+ * context builds a new Y.Doc from the state before the step (a new client ID, but the same item IDs and so the same refs),
+ * replaces the editing document with it and discards the step's update. To keep that update off the journal and the
+ * network, the session must:
+ *
+ * - write to the journal and send to peers only the updates `onUpdate` delivers, never from `doc.on("update")`, and
+ *   never encode the editing document's state itself (`encodeReleased` gives the released state);
+ * - apply peers' updates to `context.doc` as read at that moment, outside Yjs transactions and their listeners, and
+ *   after `onReplace` stop using the document it replaced (the context leaves it to the session to destroy);
+ * - not read the editing document between an undo step and its result: the controller's `undo` and `redo` run the
+ *   whole step synchronously, so nothing else runs in between.
  */
-export class UndoHistory {
-  /** The selection before the edit being applied, stored on the step it starts. */
+export class EditingContext implements UndoHistory {
+  readonly trailingParagraph: boolean;
   before: RelativeSelection | null = null;
+  private readonly tracking?: DocumentEditTracking;
+  private readonly field: string;
+  private current!: { doc: Y.Doc; fragment: Y.XmlFragment; binding: DocumentBinding; manager: Y.UndoManager; release: () => void };
+  /** Every update released so far, and nothing else: what other replicas have or will have. */
+  private mirror: Y.Doc;
+  private readonly updateListeners = new Set<UpdateListener>();
+  private readonly replaceListeners = new Set<(previous: Y.Doc) => void>();
+  private readonly projectionListeners = new Set<ProjectionListener>();
+  private readonly stackListeners = new Set<() => void>();
+  private readonly settledListeners = new Set<() => void>();
+  private held: { update: Uint8Array; origin: unknown }[] | undefined;
+  private heldSize = 0;
+  private stepTransactions: Y.Transaction[] = [];
   private readonly affected = new WeakMap<StackItem, { insertions: unknown; deletions: unknown; types: Set<unknown> }>();
-  private users = 0;
+  private destroyed = false;
 
-  constructor(private readonly context: EditingContext) {
-    context.undoManager.on("stack-item-added", this.added);
-    context.undoManager.on("stack-item-popped", this.popped);
-    context.doc.on("afterTransaction", this.observe);
+  constructor(fragment: Y.XmlFragment, { tracking, trailingParagraph = true }: ContextOptions = {}) {
+    const doc = fragment.doc;
+    if (!doc) throw new TypeError("Bind an integrated Y.XmlFragment");
+    this.trailingParagraph = trailingParagraph;
+    this.tracking = tracking;
+    this.field = fieldOf(doc, fragment);
+    this.mirror = new Y.Doc({ gc: doc.gc });
+    Y.applyUpdate(this.mirror, Y.encodeStateAsUpdate(doc));
+    this.attach(doc, fragment);
   }
 
-  attach() {
-    this.users++;
-    return () => {
-      if (--this.users <= 0) this.dispose();
-    };
+  get doc() {
+    return this.current.doc;
   }
 
-  dispose() {
-    this.context.undoManager.off("stack-item-added", this.added);
-    this.context.undoManager.off("stack-item-popped", this.popped);
-    this.context.doc.off("afterTransaction", this.observe);
-    if (histories.get(this.context.undoManager) === this) histories.delete(this.context.undoManager);
+  get fragment() {
+    return this.current.fragment;
+  }
+
+  get binding() {
+    return this.current.binding;
+  }
+
+  /** Tracks only `DOCUMENT_EDIT_ORIGIN`, with the 500 ms capture window. */
+  get undoManager() {
+    return this.current.manager;
+  }
+
+  get history(): UndoHistory {
+    return this;
+  }
+
+  /** True while an undo or redo step or an attempt runs and is checked: projections published meanwhile may not show. */
+  get stepping() {
+    return this.held !== undefined;
+  }
+
+  /** Updates that may leave this device, local and remote alike, in order. Returns an unsubscribe function. */
+  onUpdate(listener: UpdateListener) {
+    this.updateListeners.add(listener);
+    return () => void this.updateListeners.delete(listener);
+  }
+
+  /** The released state a replica with `stateVector` lacks: what syncing it may send. */
+  encodeReleased(stateVector?: Uint8Array) {
+    return Y.encodeStateAsUpdate(this.mirror, stateVector);
+  }
+
+  /** Called after the editing document was replaced; `context.doc` and `binding` are the new ones. */
+  onReplace(listener: (previous: Y.Doc) => void) {
+    this.replaceListeners.add(listener);
+    return () => void this.replaceListeners.delete(listener);
+  }
+
+  /** The binding's published projections, across replacements of the editing document. */
+  subscribe(listener: ProjectionListener) {
+    this.projectionListeners.add(listener);
+    return () => void this.projectionListeners.delete(listener);
+  }
+
+  /** Undo or redo availability may have changed. */
+  onStack(listener: () => void) {
+    this.stackListeners.add(listener);
+    return () => void this.stackListeners.delete(listener);
+  }
+
+  /** An undo or redo step or an attempt was released: projections held back while it ran may show now. */
+  onSettled(listener: () => void) {
+    this.settledListeners.add(listener);
+    return () => void this.settledListeners.delete(listener);
   }
 
   canUndo() {
-    return this.context.undoManager.canUndo();
+    return this.current.manager.canUndo();
   }
 
   canRedo() {
-    return this.context.undoManager.canRedo();
+    return this.current.manager.canRedo();
   }
 
-  /** Undoes or redoes one step. Returns whether anything changed and the selection the step stored. */
-  step(direction: "undo" | "redo"): { applied: boolean; selection: RelativeSelection | null } {
-    const manager = this.context.undoManager;
+  /** Undoes or redoes one step, guarded as the contract above describes. */
+  step(direction: "undo" | "redo"): StepResult {
+    const manager = this.current.manager;
     manager.stopCapturing();
-    const item = direction === "undo" ? manager.undo() : manager.redo();
-    manager.stopCapturing();
-    return { applied: !!item, selection: (item?.meta.get(SELECTION) as RelativeSelection | undefined) ?? null };
+    const stack = () => (direction === "undo" ? manager.undoStack : manager.redoStack);
+    while (stack().length) {
+      const top = stack().at(-1)!;
+      if (!this.editable(top)) {
+        manager.clear();
+        return { status: "protected" };
+      }
+      const result = this.guarded(direction);
+      // A step that changed nothing is dropped by Yjs; the next one is checked before it runs.
+      if (result) return result;
+    }
+    return { status: "unavailable" };
   }
 
   /** Runs several model edits as one undo step: the first opens a step, the rest join it whatever their timing. */
   group<T>(run: () => T): T {
-    const manager = this.context.undoManager;
+    const manager = this.current.manager;
     manager.stopCapturing();
     const timeout = manager.captureTimeout;
     let opened = false;
@@ -122,27 +211,319 @@ export class UndoHistory {
     }
   }
 
-  private readonly added = ({ stackItem, origin }: { stackItem: StackItem; origin: unknown }) => {
-    if (origin === DOCUMENT_EDIT_ORIGIN && this.before) stackItem.meta.set(SELECTION, this.before);
-  };
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.current.release();
+    this.mirror.destroy();
+    for (const set of [this.updateListeners, this.replaceListeners, this.projectionListeners, this.stackListeners, this.settledListeners]) set.clear();
+  }
 
-  // Undo moves a step to the redo stack as a new item: it keeps the selection the step stored, and the other way round.
-  private readonly popped = ({ stackItem, type }: { stackItem: StackItem; type: "undo" | "redo" }) => {
-    const manager = this.context.undoManager;
-    const counterpart = (type === "undo" ? manager.redoStack : manager.undoStack).at(-1);
-    const selection = stackItem.meta.get(SELECTION);
-    if (counterpart && selection && !counterpart.meta.has(SELECTION)) counterpart.meta.set(SELECTION, selection);
-  };
+  // The editing document
 
-  private readonly observe = (transaction: Y.Transaction) => {
+  private attach(doc: Y.Doc, fragment: Y.XmlFragment) {
+    const binding = bindDocument(fragment, this.tracking, { trailingParagraph: this.trailingParagraph });
+    const manager = new Y.UndoManager(fragment, { trackedOrigins: new Set<unknown>([DOCUMENT_EDIT_ORIGIN]), captureTimeout: CAPTURE_WINDOW_MS });
+    const onUpdate = (update: Uint8Array, origin: unknown) => {
+      if (this.held) {
+        this.held.push({ update, origin });
+        this.heldSize += update.length;
+      } else this.release(update, origin);
+    };
+    const onTransaction = (transaction: Y.Transaction) => {
+      if (this.held) this.stepTransactions.push(transaction);
+      else this.observe(transaction);
+    };
+    const stack = () => {
+      for (const listener of [...this.stackListeners]) listener();
+    };
+    const added = ({ stackItem, origin }: { stackItem: StackItem; origin: unknown }) => {
+      if (origin === DOCUMENT_EDIT_ORIGIN && this.before) stackItem.meta.set(SELECTION, this.before);
+    };
+    // Undo moves a step to the redo stack as a new item: it keeps the selection the step stored, and the other way round.
+    const popped = ({ stackItem, type }: { stackItem: StackItem; type: "undo" | "redo" }) => {
+      const counterpart = (type === "undo" ? manager.redoStack : manager.undoStack).at(-1);
+      const selection = stackItem.meta.get(SELECTION);
+      if (counterpart && selection && !counterpart.meta.has(SELECTION)) counterpart.meta.set(SELECTION, selection);
+    };
+    doc.on("update", onUpdate);
+    doc.on("afterTransaction", onTransaction);
+    manager.on("stack-item-added", added);
+    manager.on("stack-item-popped", popped);
+    for (const event of ["stack-item-added", "stack-item-popped", "stack-cleared"] as const) manager.on(event, stack);
+    const unsubscribe = binding.subscribe((projection, changes) => {
+      for (const listener of [...this.projectionListeners]) listener(projection, changes);
+    });
+    this.current = {
+      doc,
+      fragment,
+      binding,
+      manager,
+      release: () => {
+        unsubscribe();
+        doc.off("update", onUpdate);
+        doc.off("afterTransaction", onTransaction);
+        manager.destroy();
+        binding.destroy();
+      },
+    };
+  }
+
+  private release(update: Uint8Array, origin: unknown) {
+    Y.applyUpdate(this.mirror, update, origin);
+    for (const listener of [...this.updateListeners]) listener(update, origin);
+  }
+
+  /** One undo or redo with only the top stack item visible to Yjs; undefined if that item changed nothing. */
+  private guarded(direction: "undo" | "redo"): StepResult | undefined {
+    const manager = this.current.manager;
+    const items = direction === "undo" ? manager.undoStack : manager.redoStack;
+    const rest = items.splice(0, items.length - 1);
+    const run = this.holding(() => {
+      try {
+        return direction === "undo" ? manager.undo() : manager.redo();
+      } finally {
+        items.unshift(...rest);
+        manager.stopCapturing();
+      }
+    });
+    if (!run.failed && !run.value && !run.held.length) return undefined;
+    if (!run.failed && this.verify(run.held, run.transactions)) {
+      this.releaseHeld(run.held, true);
+      return { status: "applied", selection: (run.value?.meta.get(SELECTION) as RelativeSelection | undefined) ?? null };
+    }
+    this.restore(run.transactions);
+    return { status: "diverged" };
+  }
+
+  /**
+   * Runs several model edits all or nothing. Their updates are held while `run` runs; if `keep` then accepts its result,
+   * they are released, and otherwise the editing document is rebuilt as it was before (as for a diverged undo step,
+   * under the same contract, with both stacks cleared) and nothing leaves this device. `heldBytes` tells `run` how
+   * much it has written so far, so that it can stop early.
+   */
+  attempt<T>(run: () => T, keep: (result: T, bytes: number) => boolean): { readonly result: T; readonly kept: boolean; readonly bytes: number } {
+    const attempt = this.holding(run);
+    if (attempt.failed) {
+      this.restore(attempt.transactions);
+      throw attempt.error;
+    }
+    const result = attempt.value as T;
+    const { bytes } = attempt;
+    if (!keep(result, bytes)) {
+      if (attempt.held.length) this.restore(attempt.transactions);
+      return { result, kept: false, bytes };
+    }
+    this.releaseHeld(attempt.held);
+    return { result, kept: true, bytes };
+  }
+
+  /** The bytes of the updates held back so far by the step or attempt running now. */
+  get heldBytes() {
+    return this.heldSize;
+  }
+
+  /** Runs `run` with every update and transaction held back: nothing is released or observed meanwhile. */
+  private holding<T>(run: () => T) {
+    this.held = [];
+    this.heldSize = 0;
+    this.stepTransactions = [];
+    let value: T | undefined;
+    let failed = false;
+    let error: unknown;
+    try {
+      value = run();
+    } catch (caught) {
+      // Yjs can throw in the middle of an undo step (upstream issue 858); whatever it wrote is withheld.
+      failed = true;
+      error = caught;
+    }
+    const held = this.held;
+    const transactions = this.stepTransactions;
+    const bytes = this.heldSize;
+    this.held = undefined;
+    this.heldSize = 0;
+    this.stepTransactions = [];
+    return { value, failed, error, held, transactions, bytes };
+  }
+
+  /** Releases held updates; `mirrored` when verifying a step already applied them to the mirror. */
+  private releaseHeld(held: readonly { update: Uint8Array; origin: unknown }[], mirrored = false) {
+    for (const { update, origin } of held) {
+      if (mirrored) for (const listener of [...this.updateListeners]) listener(update, origin);
+      else this.release(update, origin);
+    }
+    for (const listener of [...this.settledListeners]) listener();
+  }
+
+  /**
+   * Applies the step's updates to the mirror and compares, for every type the step inserted into, the order of all its
+   * items (deleted ones too, since later insertions refer to them), and for every attribute it set, the winning item.
+   */
+  private verify(held: readonly { update: Uint8Array }[], transactions: readonly Y.Transaction[]): boolean {
+    const store = this.current.doc.store;
+    const lists = new Set<Type>();
+    const keys = new Map<Type, Set<string>>();
+    try {
+      for (const transaction of transactions) {
+        transaction.afterState.forEach((end, client) => {
+          const start = transaction.beforeState.get(client) ?? 0;
+          const structs = store.clients.get(client);
+          if (end <= start || !structs) return;
+          for (let index = Y.findIndexSS(structs, start); index < structs.length && structs[index].id.clock < end; index++) {
+            const struct = structs[index];
+            if (!(struct instanceof Y.Item)) continue;
+            const parent = struct.parent as Type;
+            if (struct.parentSub === null) lists.add(parent);
+            else {
+              let set = keys.get(parent);
+              if (!set) keys.set(parent, (set = new Set()));
+              set.add(struct.parentSub);
+            }
+          }
+        });
+      }
+      for (const { update } of held) Y.applyUpdate(this.mirror, update);
+      for (const list of lists) {
+        const other = counterpart(this.mirror, list);
+        if (!other || !sameOrder(itemRuns(list), itemRuns(other))) return false;
+      }
+      for (const [type, names] of keys) {
+        const other = counterpart(this.mirror, type);
+        if (!other) return false;
+        for (const name of names) if (idKey(type._map.get(name)?.id) !== idKey(other._map.get(name)?.id)) return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Replaces the editing document with one rebuilt from the state before the step: every struct below the state
+   * vector it started from, deleted as it was then. What the step deleted is still in place, since the undo manager
+   * keeps the content of what an undo or redo deletes. The mirror is rebuilt from it too.
+   */
+  private restore(transactions: readonly Y.Transaction[]) {
+    const previous = this.current.doc;
+    const before = transactions[0]?.beforeState ?? Y.decodeStateVector(Y.encodeStateVector(this.mirror));
+    const deletedNow = Y.createDeleteSetFromStructStore(previous.store);
+    const deletedByStep = Y.mergeDeleteSets(transactions.map((transaction) => transaction.deleteSet));
+    const deletions = Y.createDeleteSet();
+    deletedNow.clients.forEach((ranges, client) => {
+      const kept = subtractRanges(ranges, deletedByStep.clients.get(client) ?? [], before.get(client) ?? 0);
+      if (kept.length) deletions.clients.set(client, kept as typeof ranges);
+    });
+    // A new client ID: Yjs takes items of its own ID arriving from elsewhere for a clash, and the withheld update used
+    // clocks of the old one. Item IDs, and so refs, stay what they were.
+    const fresh = new Y.Doc({ gc: previous.gc });
+    // Create the typed fragment before loading, as the model requires.
+    const fragment = fresh.getXmlFragment(this.field);
+    const gc = previous.gc;
+    // createDocFromSnapshot refuses a document that collects garbage, since collected content cannot come back; here
+    // nothing the snapshot shows was collected: the step's deletions are kept by the undo manager.
+    previous.gc = false;
+    try {
+      Y.createDocFromSnapshot(previous, Y.createSnapshot(deletions, before), fresh);
+    } finally {
+      previous.gc = gc;
+    }
+    this.current.release();
+    this.mirror.destroy();
+    this.mirror = new Y.Doc({ gc });
+    Y.applyUpdate(this.mirror, Y.encodeStateAsUpdate(fresh));
+    this.attach(fresh, fragment);
+    for (const listener of [...this.replaceListeners]) listener(previous);
+    for (const listener of [...this.stackListeners]) listener();
+  }
+
+  // Protected content
+
+  /**
+   * Whether a stack item changes only what the model currently lets this device edit: no opaque block or protected
+   * text, and nothing inside one, on the way from each changed type to the root.
+   */
+  private editable(item: StackItem): boolean {
+    const store = this.current.doc.store;
+    const tree = projectionTree(this.current.binding.project());
+    const lists = new Set<Type>();
+    const attributes = new Set<Type>();
+    const removed: Y.Item[] = [];
+    try {
+      eachStruct(store, item.insertions, (struct) => {
+        let target = struct;
+        while (target.redone) target = Y.getItem(store, target.redone) as Y.Item;
+        if (target.deleted) return;
+        if (target.parentSub !== null) attributes.add(target.parent as Type);
+        else {
+          lists.add(target.parent as Type);
+          removed.push(target);
+        }
+      });
+      eachStruct(store, item.deletions, (struct) => {
+        if (!struct.deleted || Y.isDeleted(item.insertions, struct.id)) return;
+        const parent = liveParent(store, struct);
+        if (!parent) return;
+        if (struct.parentSub !== null) attributes.add(parent);
+        else lists.add(parent);
+      });
+    } catch {
+      return false;
+    }
+    for (const type of [...lists, ...attributes]) if (!this.editableType(type, tree)) return false;
+    for (const struct of removed) if (!this.removable(struct, tree)) return false;
+    return true;
+  }
+
+  private editableType(type: Type, tree: ProjectionTree): boolean {
+    if (type === (this.current.fragment as unknown)) return true;
+    const element = type instanceof Y.XmlElement ? type : type.parent;
+    if (!(element instanceof Y.XmlElement)) return false;
+    const node = tree.get(refOf(element));
+    if (!node) return false;
+    for (let at: ProjectionNode | undefined = node; at; at = at.parent === null ? undefined : tree.get(at.parent)) {
+      if (at.block.kind === "opaque-block") return false;
+    }
+    if (type instanceof Y.XmlText) {
+      const span = childSpan(element, type);
+      return !!span && node.block.kind === "text-block" && !touchesProtection(node.block, span.from, span.to);
+    }
+    return true;
+  }
+
+  /** Whether the step may delete this item: protected text, an opaque inline or a block holding one may not go. */
+  private removable(struct: Y.Item, tree: ProjectionTree): boolean {
+    const parent = struct.parent;
+    if (parent instanceof Y.XmlText) return true; // its text type was checked as a whole
+    if (parent instanceof Y.XmlElement) {
+      const node = tree.get(refOf(parent));
+      if (node?.block.kind === "text-block") {
+        const span = childSpan(parent, struct.content instanceof Y.ContentType ? struct.content.type : undefined, struct);
+        return !!span && !touchesProtection(node.block, span.from, span.to);
+      }
+    }
+    if (!(struct.content instanceof Y.ContentType)) return true;
+    const element = struct.content.type;
+    if (!(element instanceof Y.XmlElement)) return false;
+    const node = tree.get(refOf(element));
+    return !!node && !holdsProtection(node.block);
+  }
+
+  // A remote change to what the history would undo
+
+  /**
+   * A remote change touching a block an undo or redo step affected clears both stacks: undoing a structural edit could
+   * delete a Yjs element together with content a peer added inside it.
+   */
+  private observe(transaction: Y.Transaction) {
     const { origin } = transaction;
-    const manager = this.context.undoManager;
+    const manager = this.current.manager;
     if (origin === DOCUMENT_EDIT_ORIGIN || origin === DOCUMENT_METADATA_ORIGIN || origin === manager) return;
     if (!manager.canUndo() && !manager.canRedo()) return;
     const touched = new Set<unknown>();
     for (const type of transaction.changed.keys()) {
       const block = nearestElement(type);
-      if (block && within(this.context.fragment, block)) touched.add(block);
+      if (block && within(this.current.fragment, block)) touched.add(block);
     }
     // A deleted block counts as touched too: its parent is what the transaction lists as changed.
     Y.iterateDeletedStructs(transaction, transaction.deleteSet, (struct) => {
@@ -154,28 +535,19 @@ export class UndoHistory {
       if (!types) return manager.clear();
       for (const block of touched) if (types.has(block)) return manager.clear();
     }
-  };
+  }
 
   /** The elements a step inserted, deleted or changed the children of; undefined if they cannot be read. */
   private typesOf(item: StackItem): Set<unknown> | undefined {
     const cached = this.affected.get(item);
     if (cached && cached.insertions === item.insertions && cached.deletions === item.deletions) return cached.types;
     const types = new Set<unknown>();
-    const store = this.context.doc.store;
     try {
       for (const set of [item.insertions, item.deletions]) {
-        set.clients.forEach((ranges, client) => {
-          const structs = store.clients.get(client);
-          if (!structs) return;
-          for (const { clock, len } of ranges) {
-            for (let index = Y.findIndexSS(structs, clock); index < structs.length && structs[index].id.clock < clock + len; index++) {
-              const struct = structs[index];
-              if (!(struct instanceof Y.Item)) continue;
-              const parent = nearestElement(struct.parent);
-              if (parent) types.add(parent);
-              if (struct.content instanceof Y.ContentType && struct.content.type instanceof Y.XmlElement) types.add(struct.content.type);
-            }
-          }
+        eachStruct(this.current.doc.store, set, (struct) => {
+          const parent = nearestElement(struct.parent);
+          if (parent) types.add(parent);
+          if (struct.content instanceof Y.ContentType && struct.content.type instanceof Y.XmlElement) types.add(struct.content.type);
         });
       }
     } catch {
@@ -184,6 +556,146 @@ export class UndoHistory {
     this.affected.set(item, { insertions: item.insertions, deletions: item.deletions, types });
     return types;
   }
+}
+
+/** Binds an integrated fragment for editing. Destroy the context before the Y.Doc. */
+export function createEditingContext(fragment: Y.XmlFragment, options: ContextOptions = {}) {
+  return new EditingContext(fragment, options);
+}
+
+// Helpers
+
+function fieldOf(doc: Y.Doc, fragment: Y.XmlFragment) {
+  for (const [key, type] of doc.share) if (type === (fragment as unknown)) return key;
+  throw new TypeError("Bind a root fragment of its Y.Doc");
+}
+
+type DeleteSet = StackItem["insertions"];
+
+function eachStruct(store: Y.Doc["store"], set: DeleteSet, visit: (struct: Y.Item) => void) {
+  set.clients.forEach((ranges, client) => {
+    const structs = store.clients.get(client);
+    if (!structs) return;
+    for (const { clock, len } of ranges) {
+      for (let index = Y.findIndexSS(structs, clock); index < structs.length && structs[index].id.clock < clock + len; index++) {
+        const struct = structs[index];
+        if (struct instanceof Y.Item) visit(struct);
+      }
+    }
+  });
+}
+
+/** The live type a deleted item would be restored into: its parent, or the copy of it an earlier step restored. */
+function liveParent(store: Y.Doc["store"], struct: Y.Item): Type | undefined {
+  let parent = struct.parent as Type;
+  while (parent._item?.deleted) {
+    let item: Y.Item = parent._item;
+    while (item.redone) item = Y.getItem(store, item.redone) as Y.Item;
+    if (!item.deleted && item.content instanceof Y.ContentType) return item.content.type as Type;
+    // The deleted parent is restored too, into its own parent.
+    parent = parent._item.parent as Type;
+  }
+  return parent;
+}
+
+function counterpart(doc: Y.Doc, type: Type): Type | undefined {
+  if (!type._item) {
+    const key = Y.findRootTypeKey(type);
+    return doc.share.get(key) as Type | undefined;
+  }
+  const item = Y.getItem(doc.store, type._item.id);
+  return item instanceof Y.Item && item.content instanceof Y.ContentType ? (item.content.type as Type) : undefined;
+}
+
+/** A list's items as runs of IDs (client, clock, length), merged where they continue: independent of item splits. */
+function itemRuns(type: Type): number[] {
+  const runs: number[] = [];
+  for (let item = type._start; item; item = item.right) {
+    const last = runs.length - 3;
+    if (last >= 0 && runs[last] === item.id.client && runs[last + 1] + runs[last + 2] === item.id.clock) runs[last + 2] += item.length;
+    else runs.push(item.id.client, item.id.clock, item.length);
+  }
+  return runs;
+}
+
+const sameOrder = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
+const idKey = (id: Y.ID | undefined) => (id ? `${id.client}:${id.clock}` : "");
+
+/** Delete ranges below `limit`, less the ranges in `remove`. Both lists are sorted and do not overlap. */
+function subtractRanges(ranges: readonly { clock: number; len: number }[], remove: readonly { clock: number; len: number }[], limit: number) {
+  const result: { clock: number; len: number }[] = [];
+  for (const range of ranges) {
+    let start = range.clock;
+    const end = Math.min(range.clock + range.len, limit);
+    for (const cut of remove) {
+      if (start >= end) break;
+      const cutEnd = cut.clock + cut.len;
+      if (cutEnd <= start || cut.clock >= end) continue;
+      if (cut.clock > start) result.push({ clock: start, len: cut.clock - start });
+      start = Math.max(start, cutEnd);
+    }
+    if (start < end) result.push({ clock: start, len: end - start });
+  }
+  return result;
+}
+
+/** A projected block's ref: the model's encoding of the element itself as a relative position. */
+export function refOf(element: Y.XmlElement): string {
+  return bytesToBase64(Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(element, element.length)));
+}
+
+interface ProjectionNode {
+  readonly block: ModelBlock;
+  readonly parent: string | null;
+}
+type ProjectionTree = ReadonlyMap<string, ProjectionNode>;
+
+const trees = new WeakMap<DocumentProjection, ProjectionTree>();
+
+function projectionTree(projection: DocumentProjection): ProjectionTree {
+  let tree = trees.get(projection);
+  if (tree) return tree;
+  const map = new Map<string, ProjectionNode>();
+  const visit = (blocks: readonly ModelBlock[], parent: string | null) => {
+    for (const block of blocks) {
+      map.set(block.ref, { block, parent });
+      if (block.kind === "block") visit(block.children, block.ref);
+    }
+  };
+  visit(projection.blocks, null);
+  trees.set(projection, (tree = map));
+  return tree;
+}
+
+/** Where a child of a text block sits in it: text counts its UTF-16 units, every other child one. */
+function childSpan(element: Y.XmlElement, type: unknown, item?: Y.Item): { from: number; to: number } | undefined {
+  let offset = 0;
+  for (let child = element._start; child; child = child.right) {
+    if (child.deleted || !child.countable) continue;
+    const value = child.content instanceof Y.ContentType ? child.content.type : undefined;
+    const length = value instanceof Y.XmlText ? value.length : child.length;
+    if (child === item || (value !== undefined && value === type)) return { from: offset, to: offset + length };
+    offset += length;
+  }
+}
+
+const guarded = (part: Extract<ModelBlock, { kind: "text-block" }>["inline"][number]) =>
+  part.kind === "opaque-inline" || (part.kind === "text" && !!part.protected);
+
+/** Whether protected text or an opaque inline overlaps [from, to), touches an empty span, or holds an empty one. */
+function touchesProtection(block: Extract<ModelBlock, { kind: "text-block" }>, from: number, to: number) {
+  return block.inline.some((part) => {
+    if (!guarded(part)) return false;
+    if (part.from === part.to) return from <= part.from && part.from <= to;
+    if (from === to) return part.from < from && from < part.to;
+    return part.from < to && from < part.to;
+  });
+}
+
+function holdsProtection(block: ModelBlock): boolean {
+  if (block.kind === "opaque-block") return true;
+  if (block.kind === "text-block") return block.inline.some(guarded);
+  return block.children.some(holdsProtection);
 }
 
 /** The element a change belongs to: itself, or the element holding a text type. The fragment is no block. */
@@ -202,13 +714,4 @@ function within(fragment: Y.XmlFragment, element: Y.XmlElement) {
     ancestor = ancestor.parent;
   }
   return false;
-}
-
-const histories = new WeakMap<Y.UndoManager, UndoHistory>();
-
-/** The undo history of a context, shared by its controllers. */
-export function undoHistory(context: EditingContext): UndoHistory {
-  let history = histories.get(context.undoManager);
-  if (!history) histories.set(context.undoManager, (history = new UndoHistory(context)));
-  return history;
 }

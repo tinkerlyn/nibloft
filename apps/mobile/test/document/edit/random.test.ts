@@ -1,26 +1,44 @@
 import * as Y from "yjs";
-import { afterEach, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { bindDocument, DOCUMENT_FIELD, type Block as ModelBlock, type DocumentBinding } from "../../../src/reuse/document";
+import { normalizeBlock } from "../../../src/document/edit/adapter";
+import { createEditingContext, type EditingContext, type StepResult } from "../../../src/document/edit/context";
+import { DocumentController } from "../../../src/document/edit/controller";
+import { documentDescriber } from "../../../src/document/edit/describe";
+import { content, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import {
   blockText,
   hardBreak,
+  isAtom,
   scalarBoundary,
   type Acknowledgment,
   type Block,
   type Edit,
   type Mark,
+  type Selection,
   type TextBlockType,
 } from "../../../src/document/input/protocol";
 import { remember } from "../../runtime/documentFixtures";
-import { bytes, editing, editorFamilies, loadDocument, point, range } from "./helpers";
+import { bytes, canonicalState, contentDocument, decoded, describeOptions, editing, editorFamilies, freshDisplay, loadDocument, point, range } from "./helpers";
+import { caretNow, expectedSpan, unitIds, ViewModel } from "./view";
 
 /**
- * Seeded edit scripts against the real model, interleaved with a second peer whose updates arrive late and out of step,
- * as a collaborator's would. `EDITOR_FUZZ_SEEDS` and `EDITOR_FUZZ_STEPS` widen the run.
+ * Seeded edit scripts against the real model and controller: two panes on one editing context, each with a stand-in
+ * for the Swift view that rebases its caret and waiting requests through every patch as Swift does, interleaved with a
+ * peer whose updates arrive late and out of step, as a collaborator's would. The clock is injected, so undo steps
+ * group edits differently from run to run. `EDITOR_FUZZ_SEEDS`, `EDITOR_FUZZ_STEPS` and `EDITOR_FUZZ_FIRST_SEED` widen
+ * the run; `EDITOR_UNDO_SEEDS`, `EDITOR_UNDO_STEPS` and `EDITOR_UNDO_FIRST_SEED` widen the local undo run.
  */
-const SEEDS = Number(process.env.EDITOR_FUZZ_SEEDS ?? 16);
-const STEPS = Number(process.env.EDITOR_FUZZ_STEPS ?? 80);
+const SEEDS = Number(process.env.EDITOR_FUZZ_SEEDS ?? 24);
+const STEPS = Number(process.env.EDITOR_FUZZ_STEPS ?? 120);
 const FIRST = Number(process.env.EDITOR_FUZZ_FIRST_SEED ?? 1);
+const UNDO_SEEDS = Number(process.env.EDITOR_UNDO_SEEDS ?? 300);
+const UNDO_STEPS = Number(process.env.EDITOR_UNDO_STEPS ?? 60);
+const UNDO_FIRST = Number(process.env.EDITOR_UNDO_FIRST_SEED ?? 1);
+const REPORT = Boolean(process.env.EDITOR_FUZZ_SEEDS || process.env.EDITOR_UNDO_SEEDS);
+
+/** The server refuses a single update larger than this. */
+const SERVER_LIMIT = 128 * 1024;
 
 /** Content the input does not edit: what the run must leave byte for byte as it found it. */
 const known = new Set([
@@ -41,6 +59,14 @@ const known = new Set([
   "userMention",
 ]);
 
+beforeAll(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-03-08T12:00:00Z"));
+});
+afterAll(() => {
+  vi.useRealTimers();
+});
+
 function random(seed: number) {
   let state = seed >>> 0;
   const next = () => {
@@ -56,6 +82,11 @@ function random(seed: number) {
 }
 
 type Random = ReturnType<typeof random>;
+
+/** Time passes between actions: sometimes inside the undo manager's 500 ms capture window, sometimes not. */
+function tick(rnd: Random) {
+  vi.advanceTimersByTime(rnd.pick([0, 50, 200, 499, 501, 900, 2_000]));
+}
 
 const pieces = ["a", "b", "é", "😀", "雨", " ", "xyz", "👩🏽‍🚀", "e\u0301"];
 const marks: Mark[] = [
@@ -80,8 +111,17 @@ function typed(rnd: Random) {
   return Array.from({ length: 1 + rnd.int(3) }, () => rnd.pick(pieces)).join("");
 }
 
-/** What the view would send: edits computed from the display it holds, as UIKit would compute them. */
-function localEdits(rnd: Random, blocks: readonly Block[]): Edit[] {
+/** A paste: a few lines, sometimes many, sometimes with hard breaks, sometimes one long line. */
+function pasted(rnd: Random) {
+  const roll = rnd.next();
+  if (roll < 0.15) return "w".repeat(200 + rnd.int(3_000));
+  const count = roll < 0.6 ? 1 + rnd.int(4) : roll < 0.85 ? 5 + rnd.int(40) : 40 + rnd.int(100);
+  const line = () => (rnd.chance(0.2) ? "" : rnd.chance(0.3) ? Array.from({ length: 1 + rnd.int(6) }, () => typed(rnd)).join(hardBreak) : typed(rnd));
+  return Array.from({ length: count }, line).join(rnd.pick(["\n", "\r\n"]));
+}
+
+/** What the view would send for a single request: an edit computed from the display it holds, as UIKit would. */
+function singleEdit(rnd: Random, blocks: readonly Block[]): Edit {
   const block = rnd.pick(blocks);
   const text = blockText(block);
   const at = offsetIn(rnd, text);
@@ -91,19 +131,30 @@ function localEdits(rnd: Random, blocks: readonly Block[]): Edit[] {
     return range(block.ref, Math.min(a, b), Math.max(a, b));
   };
   const roll = rnd.next();
-  if (roll < 0.22) {
-    // A burst of typing at the landing point, sometimes ending with Enter.
-    const edits: Edit[] = [];
-    let offset = at;
-    for (let count = 1 + rnd.int(9); count > 0; count--) {
-      const value = rnd.chance(0.08) ? hardBreak : typed(rnd);
-      edits.push({ type: "insert", at: point(block.ref, offset), text: value });
-      offset += value.length;
-    }
-    if (rnd.chance(0.15)) edits.push({ type: "split", at: point(block.ref, offset) });
-    return edits;
-  }
-  if (roll < 0.32) {
+  if (roll < 0.08) return { type: "replace", range: span(), text: rnd.chance(0.1) ? "" : typed(rnd) };
+  if (roll < 0.14) return { type: "split", at: point(block.ref, at) };
+  if (roll < 0.2) return { type: "joinBackward", at: point(block.ref, rnd.chance(0.85) ? 0 : at) };
+  if (roll < 0.24) return { type: "joinForward", at: point(block.ref, rnd.chance(0.85) ? text.length : at) };
+  if (roll < 0.32) return { type: "toggleMark", range: span(), mark: rnd.pick(marks) };
+  if (roll < 0.35) return { type: "setLink", range: span(), href: rnd.pick(["example.com", "https://example.org/x", "javascript:alert(1)", null]) };
+  if (roll < 0.42) return { type: rnd.pick(["indent", "outdent", "toggleTask"] as const), at: point(block.ref, at) };
+  if (roll < 0.48) return { type: "setBlockType", at: point(block.ref, at), blockType: rnd.pick(blockTypes) };
+  if (roll < 0.6) return { type: "paste", range: rnd.chance(0.7) ? range(block.ref, at) : span(), text: pasted(rnd) };
+  if (roll < 0.64) return { type: "insertBlock", at: point(block.ref, at), blockType: rnd.pick(["divider", "quote"] as const) };
+  if (roll < 0.67) return { type: "deleteBlock", block: rnd.pick(blocks.filter((item) => item.kind === "divider").concat(block)).ref };
+  if (roll < 0.88) return { type: rnd.chance(0.6) ? "undo" : "redo" };
+  if (roll < 0.94) return { type: "insert", at: point(block.ref, at), text: typed(rnd) };
+  // Across blocks: the model refuses, and nothing may change.
+  const other = rnd.pick(blocks);
+  return { type: "delete", range: { from: point(block.ref, at), to: point(other.ref, offsetIn(rnd, blockText(other))) } };
+}
+
+/** A burst of typing at one place, sometimes ending with Enter: one batch, as Swift sends it. */
+function burst(rnd: Random, blocks: readonly Block[]): Edit[] {
+  const block = rnd.pick(blocks);
+  const text = blockText(block);
+  const at = offsetIn(rnd, text);
+  if (rnd.chance(0.3)) {
     // Backspaces, one scalar each.
     const edits: Edit[] = [];
     let offset = at;
@@ -114,24 +165,15 @@ function localEdits(rnd: Random, blocks: readonly Block[]): Edit[] {
     }
     return edits.length ? edits : [{ type: "joinBackward", at: point(block.ref, 0) }];
   }
-  if (roll < 0.38) return [{ type: "replace", range: span(), text: rnd.chance(0.1) ? "" : typed(rnd) }];
-  if (roll < 0.43) return [{ type: "split", at: point(block.ref, at) }];
-  if (roll < 0.48) return [{ type: "joinBackward", at: point(block.ref, rnd.chance(0.85) ? 0 : at) }];
-  if (roll < 0.52) return [{ type: "joinForward", at: point(block.ref, rnd.chance(0.85) ? text.length : at) }];
-  if (roll < 0.58) return [{ type: "toggleMark", range: span(), mark: rnd.pick(marks) }];
-  if (roll < 0.61) return [{ type: "setLink", range: span(), href: rnd.pick(["example.com", "https://example.org/x", "javascript:alert(1)", null]) }];
-  if (roll < 0.66) return [{ type: rnd.pick(["indent", "outdent", "toggleTask"] as const), at: point(block.ref, at) }];
-  if (roll < 0.71) return [{ type: "setBlockType", at: point(block.ref, at), blockType: rnd.pick(blockTypes) }];
-  if (roll < 0.77) {
-    const lines = Array.from({ length: 1 + rnd.int(4) }, () => (rnd.chance(0.2) ? "" : typed(rnd)));
-    return [{ type: "paste", range: rnd.chance(0.7) ? range(block.ref, at) : span(), text: lines.join(rnd.pick(["\n", "\r\n"])) }];
+  const edits: Edit[] = [];
+  let offset = at;
+  for (let count = 1 + rnd.int(9); count > 0; count--) {
+    const value = rnd.chance(0.08) ? hardBreak : typed(rnd);
+    edits.push({ type: "insert", at: point(block.ref, offset), text: value });
+    offset += value.length;
   }
-  if (roll < 0.8) return [{ type: "insertBlock", at: point(block.ref, at), blockType: rnd.pick(["divider", "quote"] as const) }];
-  if (roll < 0.83) return [{ type: "deleteBlock", block: rnd.pick(blocks.filter((item) => item.kind === "divider").concat(block)).ref }];
-  if (roll < 0.92) return [{ type: rnd.chance(0.6) ? "undo" : "redo" }];
-  // Across blocks: the model refuses, and nothing may change.
-  const other = rnd.pick(blocks);
-  return [{ type: "delete", range: { from: point(block.ref, at), to: point(other.ref, offsetIn(rnd, blockText(other))) } }];
+  if (rnd.chance(0.25)) edits.push({ type: "split", at: point(block.ref, offset) });
+  return edits;
 }
 
 /** The text a run of text edits leaves in one block, as the view predicts it before the reply. */
@@ -151,13 +193,15 @@ function leaves(blocks: readonly ModelBlock[]): ModelBlock[] {
   return blocks.flatMap((block) => (block.kind === "block" && block.name !== "horizontalRule" ? leaves(block.children) : [block]));
 }
 
+const future = (element: Y.XmlElement) => Object.keys(element.getAttributes()).some((key) => key.startsWith("future"));
+
 /** Every element or text the input must not change. */
 function unknownTypes(fragment: Y.XmlFragment) {
   const found: (Y.XmlElement | Y.XmlText)[] = [];
   const visit = (parent: Y.XmlFragment | Y.XmlElement) => {
     for (const child of parent.toArray()) {
       if (child instanceof Y.XmlElement) {
-        if (!known.has(child.nodeName) || Object.keys(child.getAttributes()).some((key) => key.startsWith("future"))) found.push(child);
+        if (!known.has(child.nodeName) || future(child)) found.push(child);
         else visit(child);
       } else if (child instanceof Y.XmlText) {
         const delta = child.toDelta() as { attributes?: Record<string, unknown> }[];
@@ -177,15 +221,25 @@ function twin(type: Y.XmlElement | Y.XmlText, doc: Y.Doc) {
 
 /**
  * Remembers a type's stored items in both replicas. Yjs splits items locally, so each replica is checked against its
- * own items: the bytes and identities each held when the content arrived.
+ * own items: the bytes and identities each held when the content arrived. The device's replica is read as it is at
+ * each check, since a refused undo step or paste rebuilds it.
  */
-function rememberBoth(type: Y.XmlElement | Y.XmlText, doc: Y.Doc, peer: Y.Doc) {
-  const inDoc = remember(twin(type, doc));
+function rememberBoth(type: Y.XmlElement | Y.XmlText, device: () => Y.Doc, peer: Y.Doc) {
+  const inDevice = remember(twin(type, device()));
   const inPeer = remember(twin(type, peer));
   return () => {
-    inDoc(doc);
+    inDevice(device());
     inPeer(peer);
   };
+}
+
+function elements(parent: Y.XmlFragment | Y.XmlElement, names: ReadonlySet<string>, found: Y.XmlElement[] = []): Y.XmlElement[] {
+  for (const child of parent.toArray()) {
+    if (!(child instanceof Y.XmlElement) || !known.has(child.nodeName) || future(child)) continue;
+    if (names.has(child.nodeName)) found.push(child);
+    elements(child, names, found);
+  }
+  return found;
 }
 
 function texts(parent: Y.XmlFragment | Y.XmlElement, found: Y.XmlText[] = []): Y.XmlText[] {
@@ -194,17 +248,7 @@ function texts(parent: Y.XmlFragment | Y.XmlElement, found: Y.XmlText[] = []): Y
       // Text that already holds an unknown mark is remembered: the peer leaves it alone.
       const delta = child.toDelta() as { attributes?: Record<string, unknown> }[];
       if (!delta.some((part) => Object.keys(part.attributes ?? {}).some((key) => key.startsWith("future")))) found.push(child);
-    } else if (child instanceof Y.XmlElement && known.has(child.nodeName) && !Object.keys(child.getAttributes()).some((key) => key.startsWith("future")))
-      texts(child, found);
-  }
-  return found;
-}
-
-function paragraphs(parent: Y.XmlFragment | Y.XmlElement, found: Y.XmlElement[] = []): Y.XmlElement[] {
-  for (const child of parent.toArray()) {
-    if (!(child instanceof Y.XmlElement) || !known.has(child.nodeName) || Object.keys(child.getAttributes()).some((key) => key.startsWith("future"))) continue;
-    if (child.nodeName === "paragraph") found.push(child);
-    else paragraphs(child, found);
+    } else if (child instanceof Y.XmlElement && known.has(child.nodeName) && !future(child)) texts(child, found);
   }
   return found;
 }
@@ -215,38 +259,157 @@ afterEach(() => {
   for (const release of cleanup.splice(0)) release();
 });
 
+type Totals = Record<"applied" | "refused" | "peer" | "remote" | "retried" | "conflicts" | "diverged" | "caretChecks" | "bytesMax", number>;
+const zero = (): Totals => ({ applied: 0, refused: 0, peer: 0, remote: 0, retried: 0, conflicts: 0, diverged: 0, caretChecks: 0, bytesMax: 0 });
+
+/** A pane: a controller over the shared context and the Swift view stand-in it sends to. */
+function pane(context: EditingContext, totals: Totals) {
+  // The view exists only once the controller has a snapshot; nothing is sent before then.
+  const views: ViewModel[] = [];
+  const controller = new DocumentController(context, {
+    describe: documentDescriber(() => context.doc, describeOptions),
+    schedule: () => () => {},
+    send(delivery) {
+      if (delivery.type === "remote") totals.remote++;
+      views[0]?.receive(delivery);
+    },
+  });
+  const view = new ViewModel(controller.snapshot());
+  views.push(view);
+  return { controller, view };
+}
+
 function run(seed: number) {
   const rnd = random(seed);
+  const totals = zero();
   const families = Object.values(editorFamilies);
-  const doc = loadDocument(bytes(families[0]), 100_000 + seed);
-  for (const update of families.slice(1)) Y.applyUpdate(doc, bytes(update));
-  const peer = loadDocument(Y.encodeStateAsUpdate(doc), 200_000 + seed);
-  const unknown = unknownTypes(doc.getXmlFragment(DOCUMENT_FIELD)).map((type) => rememberBoth(type, doc, peer));
+  const initial = loadDocument(bytes(families[0]), 100_000 + seed);
+  for (const update of families.slice(1)) Y.applyUpdate(initial, bytes(update));
+  const peer = loadDocument(Y.encodeStateAsUpdate(initial), 200_000 + seed);
+  const context = createEditingContext(initial.getXmlFragment(DOCUMENT_FIELD), { trailingParagraph: true });
+  const device = () => context.doc;
+  const unknown = unknownTypes(device().getXmlFragment(DOCUMENT_FIELD)).map((type) => rememberBoth(type, device, peer));
   expect(unknown.length).toBeGreaterThan(5);
-  const session = editing(doc, { trailingParagraph: true });
+  const panes = [pane(context, totals), pane(context, totals)];
   const peerBinding: DocumentBinding = bindDocument(peer.getXmlFragment(DOCUMENT_FIELD));
-  cleanup.push(
-    () => session.destroy(),
-    () => peerBinding.destroy(),
-  );
+
+  // Released updates only: what the journal and the server get. A stream replica takes them one by one at once.
   const toPeer: Uint8Array[] = [];
-  const toDoc: Uint8Array[] = [];
-  doc.on("update", (update: Uint8Array, origin: unknown) => {
-    if (origin !== "peer") toPeer.push(update);
+  const toDevice: Uint8Array[] = [];
+  const stream = new Y.Doc();
+  stream.getXmlFragment(DOCUMENT_FIELD);
+  Y.applyUpdate(stream, context.encodeReleased());
+  let released = 0;
+  let stepUpdates: Uint8Array[] = [];
+  const stopReleased = context.onUpdate((update, origin) => {
+    released++;
+    Y.applyUpdate(stream, update);
+    if (origin !== "peer") {
+      toPeer.push(update);
+      stepUpdates.push(update);
+    }
   });
   peer.on("update", (update: Uint8Array, origin: unknown) => {
-    if (origin !== "doc") toDoc.push(update);
+    if (origin !== "device") toDevice.push(update);
   });
-  const deliverToDoc = (count = toDoc.length) => {
-    for (const update of toDoc.splice(0, count)) {
-      Y.applyUpdate(doc, update, "peer");
-      session.verify();
+  const replaced: Y.Doc[] = [];
+  const stopReplace = context.onReplace((previous) => replaced.push(previous));
+  // Undo outcomes, to count the steps the guard refused.
+  const step = context.step.bind(context);
+  context.step = (direction): StepResult => {
+    const result = step(direction);
+    if (result.status === "diverged") totals.diverged++;
+    return result;
+  };
+  // A refusal never writes, member by member: nothing released, the document's items as they were.
+  for (const { controller } of panes) {
+    const inner = controller as unknown as { execute(edit: Edit, sequence: number): Acknowledgment };
+    const execute = inner.execute.bind(controller);
+    inner.execute = (edit, sequence) => {
+      const before = canonicalState(device());
+      const count = released;
+      const ack = execute(edit, sequence);
+      if (ack.status === "refused") {
+        expect(released).toBe(count);
+        expect(canonicalState(device())).toEqual(before);
+      }
+      return ack;
+    };
+  }
+  cleanup.push(
+    () => stopReleased(),
+    () => stopReplace(),
+    () => {
+      for (const { controller } of panes) controller.destroy();
+    },
+    () => peerBinding.destroy(),
+    () => {
+      const current = context.doc;
+      context.destroy();
+      current.destroy();
+      for (const doc of replaced) doc.destroy();
+      stream.destroy();
+      peer.destroy();
+    },
+  );
+
+  /** Every pane shows the model; the live document equals its own encoded state, the stream and the released state. */
+  const verify = () => {
+    for (const { controller, view } of panes) {
+      expect(view.revision).toBe(controller.revision);
+      expect(view.blocks.map(normalizeBlock)).toEqual(freshDisplay(device(), context.binding).map(normalizeBlock));
+      expect(controller.unplacedTextChanges).toBe(0);
+    }
+    const live = device().getXmlFragment(DOCUMENT_FIELD).toJSON();
+    expect(decoded(Y.encodeStateAsUpdate(device()))).toBe(live);
+    expect(stream.getXmlFragment(DOCUMENT_FIELD).toJSON()).toBe(live);
+    expect(decoded(context.encodeReleased())).toBe(live);
+  };
+
+  // Carets follow their character: the oracle is the identity of the unit after the caret when it was placed, for as
+  // long as that unit is there.
+  const carets = new Map<ViewModel, { ids: string[]; offset: number }>();
+  const placeCaret = (view: ViewModel, selection: Selection | undefined) => {
+    view.caret = selection ?? null;
+    view.caretTracked = false;
+    carets.delete(view);
+    if (!selection || selection.from.block !== selection.to.block || selection.from.offset !== selection.to.offset) return;
+    const ids = unitIds(device(), selection.from.block);
+    const block = view.blocks.find((item) => item.ref === selection.from.block);
+    if (!ids || !block || isAtom(block) || ids.length !== blockText(block).length) return;
+    carets.set(view, { ids, offset: selection.from.offset });
+    view.caretTracked = true;
+  };
+  const checkCarets = () => {
+    for (const { view } of panes) {
+      const caret = view.caret;
+      const placed = carets.get(view);
+      if (!caret || !placed || !view.caretTracked) continue;
+      const now = unitIds(device(), caret.from.block);
+      if (!now) continue;
+      const expected = caretNow(placed.ids, placed.offset, now);
+      if (expected === undefined) {
+        // The character after the caret is gone: from here on Swift's mapping alone decides where the caret goes.
+        carets.delete(view);
+        view.caretTracked = false;
+        continue;
+      }
+      expect(caret.from.offset).toBe(expected);
+      totals.caretChecks++;
+    }
+  };
+
+  const deliverToDevice = (count = toDevice.length) => {
+    for (const update of toDevice.splice(0, count)) {
+      Y.applyUpdate(device(), update, "peer");
+      verify();
+      checkCarets();
     }
   };
   const deliverToPeer = (count = toPeer.length) => {
-    for (const update of toPeer.splice(0, count)) Y.applyUpdate(peer, update, "doc");
+    for (const update of toPeer.splice(0, count)) Y.applyUpdate(peer, update, "device");
   };
-  const counts = { applied: 0, refused: 0, peer: 0, remote: 0 };
+
   const tally = (edits: readonly Edit[], acks: readonly Acknowledgment[]) =>
     edits.forEach((edit, index) => {
       const ack = acks[index];
@@ -254,8 +417,13 @@ function run(seed: number) {
       byOutcome.set(key, (byOutcome.get(key) ?? 0) + 1);
     });
 
+  let sequence = 0;
+  type Pane = (typeof panes)[number];
+  const send = (target: Pane, edits: readonly Edit[], revision = target.view.revision) =>
+    target.controller.applyBatch({ revision, edits: edits.map((edit) => ({ sequence: ++sequence, edit })) });
+
   const peerAction = () => {
-    counts.peer++;
+    totals.peer++;
     const projection = peerBinding.project();
     const textLeaves = leaves(projection.blocks).filter((block) => block.kind === "text-block");
     const roll = rnd.next();
@@ -283,7 +451,11 @@ function run(seed: number) {
     // remembered as content the run must keep.
     deliverToPeer();
     const fragment = peer.getXmlFragment(DOCUMENT_FIELD);
-    if (roll < 0.8) {
+    const keep = (type: Y.XmlElement | Y.XmlText) => {
+      deliverToDevice();
+      unknown.push(rememberBoth(type, device, peer));
+    };
+    if (roll < 0.74) {
       const block = new Y.XmlElement("futureBlock");
       const inner = new Y.XmlElement("paragraph");
       const text = new Y.XmlText();
@@ -293,102 +465,226 @@ function run(seed: number) {
         fragment.insert(rnd.int(fragment.length + 1), [block]);
         text.insert(0, `peer block ${seed}`);
       });
-      deliverToDoc();
-      unknown.push(rememberBoth(block, doc, peer));
-    } else if (roll < 0.9) {
+      keep(block);
+    } else if (roll < 0.82) {
       const candidates = texts(fragment).filter((text) => text.length > 1);
       if (!candidates.length) return;
       const text = rnd.pick(candidates);
       const from = rnd.int(text.length - 1);
       peer.transact(() => text.format(from, 1 + rnd.int(text.length - from - 1), { futureMark: { tint: "peer" } }));
-      deliverToDoc();
-      unknown.push(rememberBoth(text, doc, peer));
-    } else {
-      const candidates = paragraphs(fragment);
+      keep(text);
+    } else if (roll < 0.9) {
+      // An unknown attribute on a paragraph, list, list item or quote.
+      const candidates = elements(fragment, new Set(["paragraph", "bulletList", "orderedList", "taskList", "listItem", "taskItem", "blockquote"]));
       if (!candidates.length) return;
-      const paragraph = rnd.pick(candidates);
-      peer.transact(() => paragraph.setAttribute("futureData", "peer"));
-      deliverToDoc();
-      unknown.push(rememberBoth(paragraph, doc, peer));
+      const element = rnd.pick(candidates);
+      peer.transact(() => element.setAttribute("futureData", "peer"));
+      keep(element);
+    } else {
+      // An unknown child in a list, list item or quote.
+      const candidates = elements(fragment, new Set(["bulletList", "orderedList", "taskList", "listItem", "taskItem", "blockquote"]));
+      if (!candidates.length) return;
+      const parent = rnd.pick(candidates);
+      const child = new Y.XmlElement("futureNote");
+      const text = new Y.XmlText();
+      child.insert(0, [text]);
+      peer.transact(() => {
+        parent.insert(rnd.int(parent.length + 1), [child]);
+        text.insert(0, "peer note");
+      });
+      keep(child);
     }
   };
 
   let lastEdits: Edit[] = [];
-  const localAction = () => {
-    const blocks = session.replica.blocks;
-    const edits = localEdits(rnd, blocks);
+
+  /** One batch from a pane, checked: text lands where the view put it, also when Enter follows it. */
+  const localAction = (target: Pane) => {
+    const blocks = target.view.blocks;
+    const edits = rnd.chance(0.3) ? burst(rnd, blocks) : [singleEdit(rnd, blocks)];
     lastEdits = edits;
-    const before = Y.encodeStateAsUpdate(doc);
+    const before = canonicalState(device());
+    const count = released;
     const stale = rnd.chance(0.04);
-    const acks: Acknowledgment[] = session.batch(edits, stale ? session.replica.revision - 1 : session.replica.revision);
-    session.verify();
+    const acks: Acknowledgment[] = send(target, edits, stale ? target.view.revision - 1 : target.view.revision);
+    verify();
     expect(acks).toHaveLength(edits.length);
     tally(edits, acks);
     if (stale) expect(acks.every((ack) => ack.status === "refused" && ack.reason === "stale")).toBe(true);
     if (acks.every((ack) => ack.status === "refused")) {
-      counts.refused++;
-      // A refusal never writes.
-      expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+      totals.refused++;
+      expect(released).toBe(count);
+      expect(canonicalState(device())).toEqual(before);
       return;
     }
-    counts.applied++;
-    // Text lands exactly where the view put it.
-    const target = edits[0].type === "insert" ? edits[0].at.block : "range" in edits[0] ? edits[0].range.from.block : undefined;
-    const original = blocks.find((block) => block.ref === target);
+    totals.applied++;
+    const last = acks.at(-1)!;
+    placeCaret(target.view, last.status === "applied" ? last.selection : undefined);
+    const first = edits[0];
+    const ref = first.type === "insert" ? first.at.block : "range" in first ? first.range.from.block : undefined;
+    const original = blocks.find((block) => block.ref === ref);
+    const final = edits.at(-1);
+    const enter = final?.type === "split" ? final.at.offset : undefined;
     const textual = edits.filter((edit) => edit.type === "insert" || edit.type === "delete" || edit.type === "replace");
-    const applied = acks.filter((ack) => ack.status === "applied").length;
-    if (original && original.kind !== "card" && original.kind !== "divider" && applied === textual.length && textual.length) {
-      const expected = predict(blockText(original), textual.slice(0, applied));
-      const now = session.replica.blocks.find((block) => block.ref === target);
-      if (expected !== undefined && now) expect(blockText(now)).toBe(expected);
+    if (!original || isAtom(original) || !textual.length || textual.length !== edits.length - (enter === undefined ? 0 : 1)) return;
+    if (!acks.slice(0, textual.length).every((ack) => ack.status === "applied")) return;
+    const expected = predict(blockText(original), textual);
+    if (expected === undefined) return;
+    const now = target.view.blocks;
+    if (enter === undefined || acks.at(-1)?.status !== "applied") {
+      const block = now.find((item) => item.ref === ref);
+      if (block) expect(blockText(block)).toBe(expected);
+      return;
     }
+    // Enter after the text: the two halves sit at the block's place, whichever kept its ref.
+    const at = now.findIndex((block) => block.ref === ref);
+    const left = at >= 0 && blockText(now[at]) === expected.slice(0, enter) ? at : at - 1;
+    expect(blockText(now[left])).toBe(expected.slice(0, enter));
+    expect(blockText(now[left + 1])).toBe(expected.slice(enter));
   };
 
-  for (let step = 0; step < STEPS; step++) {
+  type Captured = { request: { target: Selection; conflict: boolean }; ids: string[]; from: number; to: number; kind: string; text: string };
+
+  /**
+   * A request captured against the display, sometimes a second one queued behind it, and a collaborator's change
+   * arriving before each is processed: the view rebases both through every patch and retries a stale one once, and the
+   * target it sends must name the characters the person saw, compared by identity, as must the text it leaves.
+   */
+  const concurrentAction = (target: Pane) => {
+    const { view } = target;
+    const textBlocks = view.blocks.filter((block) => !isAtom(block) && !block.protected?.length);
+    if (!textBlocks.length) return;
+    const capture = (): Captured => {
+      const block = rnd.pick(textBlocks);
+      const text = blockText(block);
+      const a = offsetIn(rnd, text);
+      const b = rnd.chance(0.5) ? a : offsetIn(rnd, text);
+      const kind = a === b ? rnd.pick(["insert", "insert", "split", "joinBackward"]) : rnd.pick(["replace", "delete"]);
+      const [from, to] = kind === "joinBackward" ? [0, 0] : [Math.min(a, b), Math.max(a, b)];
+      const ids = unitIds(device(), block.ref)!;
+      expect(ids).toHaveLength(text.length);
+      const request = { target: range(block.ref, from, to), conflict: false };
+      view.waiting.push(request);
+      return { request, ids, from, to, kind, text: typed(rnd) };
+    };
+    const editFor = ({ request: { target: selection }, kind, text }: Captured): Edit =>
+      kind === "insert"
+        ? { type: "insert", at: selection.from, text }
+        : kind === "replace"
+          ? { type: "replace", range: selection, text }
+          : kind === "delete"
+            ? { type: "delete", range: selection }
+            : kind === "split"
+              ? { type: "split", at: selection.from }
+              : { type: "joinBackward", at: selection.from };
+    const process = (captured: Captured, revision: number) => {
+      const done = () => view.waiting.splice(view.waiting.indexOf(captured.request), 1);
+      // A collaborator's change arrives before the batch is processed.
+      if (rnd.chance(0.6)) {
+        peerAction();
+        deliverToDevice();
+      }
+      let attempt = revision;
+      for (let round = 0; round < 2; round++) {
+        if (captured.request.conflict) {
+          totals.conflicts++;
+          done();
+          return;
+        }
+        const ref = captured.request.target.from.block;
+        // Edit mode lets a target through only if its block survived with the same text, so the block is there.
+        const now = unitIds(device(), ref)!;
+        expect(now).toBeDefined();
+        const expected = expectedSpan(captured.ids, captured.from, captured.to, now);
+        // A range gets through only if its characters are all still there, in order, with nothing between them.
+        expect(expected).not.toBeNull();
+        expect({ from: captured.request.target.from.offset, to: captured.request.target.to.offset }).toEqual(expected);
+        const shown = blockText(view.blocks.find((block) => block.ref === ref)!);
+        const edit = editFor(captured);
+        lastEdits = [edit];
+        const acks = send(target, [edit], attempt);
+        tally([edit], acks);
+        const [ack] = acks;
+        if (ack.status === "refused" && ack.reason === "stale" && round === 0 && attempt !== view.revision) {
+          // The view saw the patch that made the batch stale; it retries once against the display.
+          totals.retried++;
+          attempt = view.revision;
+          continue;
+        }
+        verify();
+        done();
+        if (ack.status !== "applied") return;
+        placeCaret(view, ack.selection);
+        if (edit.type === "insert" || edit.type === "replace" || edit.type === "delete") {
+          // At the positions the characters' identity gave: the text before and after is as it was (the model may
+          // write it again around an atom), and between them sits exactly the inserted text.
+          const inserted = edit.type === "delete" ? "" : edit.text;
+          const { from, to } = expected!;
+          const result = blockText(view.blocks.find((item) => item.ref === ref)!);
+          expect(result).toBe(shown.slice(0, from) + inserted + shown.slice(to));
+        }
+        return;
+      }
+    };
+    const first = capture();
+    const second = rnd.chance(0.5) ? capture() : undefined;
+    process(first, view.revision);
+    // The queued request goes out after the first one's reply, against the display that reply left.
+    if (second) process(second, view.revision);
+  };
+
+  for (let index = 0; index < STEPS; index++) {
+    tick(rnd);
     const roll = rnd.next();
-    const action = roll < 0.6 ? "local" : roll < 0.78 ? "peer" : roll < 0.9 ? "to device" : "to peer";
+    const target = rnd.chance(0.75) ? panes[0] : panes[1];
+    const action = roll < 0.45 ? "local" : roll < 0.58 ? "concurrent" : roll < 0.74 ? "peer" : roll < 0.88 ? "to device" : "to peer";
+    stepUpdates = [];
     try {
-      if (action === "local") localAction();
+      if (action === "local") localAction(target);
+      else if (action === "concurrent") concurrentAction(target);
       else if (action === "peer") peerAction();
-      else if (action === "to device") deliverToDoc(1 + rnd.int(Math.max(1, toDoc.length)));
+      else if (action === "to device") deliverToDevice(1 + rnd.int(Math.max(1, toDevice.length)));
       else deliverToPeer(1 + rnd.int(Math.max(1, toPeer.length)));
+      // No step released more than the server takes in one update.
+      const merged = stepUpdates.length ? Y.mergeUpdates(stepUpdates).length : 0;
+      totals.bytesMax = Math.max(totals.bytesMax, merged);
+      expect(merged).toBeLessThan(SERVER_LIMIT);
+      checkCarets();
       // Unknown content stays as stored after every step, not only at the end.
-      for (const verify of unknown) verify();
+      for (const verifyUnknown of unknown) verifyUnknown();
     } catch (error) {
-      throw new Error(
-        `step ${step} (${action}${action === "local" ? ` ${JSON.stringify(lastEdits)}` : ""}): ${error instanceof Error ? error.message : String(error)}`,
-        {
-          cause: error,
-        },
-      );
+      const shown = action === "local" || action === "concurrent" ? ` ${JSON.stringify(lastEdits)}` : "";
+      throw new Error(`step ${index} (${action}${shown}): ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
   }
   deliverToPeer();
-  deliverToDoc();
+  deliverToDevice();
   deliverToPeer();
-  session.verify();
-  counts.remote = session.deliveries.filter((delivery) => delivery.type === "remote").length;
+  verify();
   // Both peers hold the same Document, and every piece of content the input cannot edit is as it was stored.
-  expect(doc.getXmlFragment(DOCUMENT_FIELD).toJSON()).toBe(peer.getXmlFragment(DOCUMENT_FIELD).toJSON());
-  for (const verify of unknown) verify();
-  return counts;
+  expect(device().getXmlFragment(DOCUMENT_FIELD).toJSON()).toBe(peer.getXmlFragment(DOCUMENT_FIELD).toJSON());
+  for (const verifyUnknown of unknown) verifyUnknown();
+  return totals;
+}
+
+function add(totals: Totals, counts: Totals) {
+  for (const key of Object.keys(totals) as (keyof Totals)[]) totals[key] = key === "bytesMax" ? Math.max(totals[key], counts[key]) : totals[key] + counts[key];
 }
 
 const seeds = Array.from({ length: SEEDS }, (_, index) => FIRST + index);
 
-test(`random edits against a concurrent peer keep the display, the model and unknown content consistent (${SEEDS} seeds × ${STEPS} steps)`, () => {
-  const totals = { applied: 0, refused: 0, peer: 0, remote: 0 };
+test(`random edits from two panes against a concurrent peer keep every replica, the display and unknown content consistent (${SEEDS} seeds × ${STEPS} steps)`, () => {
+  const totals = zero();
   for (const seed of seeds) {
     try {
-      const counts = run(seed);
-      for (const key of Object.keys(totals) as (keyof typeof totals)[]) totals[key] += counts[key];
+      add(totals, run(seed));
     } catch (error) {
       throw new Error(`Seed ${seed}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     } finally {
       for (const release of cleanup.splice(0)) release();
     }
   }
-  if (process.env.EDITOR_FUZZ_SEEDS) {
+  if (REPORT) {
     console.log(`Random edit run: ${seeds.length} seeds × ${STEPS} steps`, totals);
     console.log(
       [...byOutcome]
@@ -399,4 +695,84 @@ test(`random edits against a concurrent peer keep the display, the model and unk
   }
   expect(totals.applied).toBeGreaterThan(0);
   expect(totals.refused).toBeGreaterThan(0);
+  expect(totals.retried).toBeGreaterThan(0);
+  expect(totals.caretChecks).toBeGreaterThan(0);
+  // Pastes are refused as too large, some of them midway, once their copies add up (in any run of ten seeds or more).
+  if (seeds.length >= 10) expect(byOutcome.get("paste too-large")).toBeGreaterThan(0);
+}, 600_000);
+
+const { paragraph, node } = content;
+const item = (...children: ContentNode[]) => node("listItem", {}, ...children);
+
+/**
+ * Local edits with undo and redo on a short numbered list, where Yjs's undo manager can restore items at different
+ * places on different replicas (upstream issue 864): after every step the live document must equal its own encoded
+ * state and a peer fed only what was released. The default run reaches steps the guard refuses: without the guard,
+ * those steps are where it would fail.
+ */
+test(`local edits with undo and redo keep the live document equal to what it releases (${UNDO_SEEDS} seeds × ${UNDO_STEPS} steps)`, () => {
+  let diverged = 0;
+  let steps = 0;
+  for (let seed = UNDO_FIRST; seed < UNDO_FIRST + UNDO_SEEDS; seed++) {
+    const rnd = random(seed);
+    const session = editing(
+      contentDocument([
+        node("orderedList", { start: 4, type: "I" }, item(paragraph(null, "four")), item(paragraph(null, "five")), item(paragraph(null, "six"))),
+        paragraph(null, "after"),
+      ]),
+      { trailingParagraph: true },
+    );
+    const peer = new Y.Doc();
+    peer.getXmlFragment(DOCUMENT_FIELD);
+    Y.applyUpdate(peer, session.context.encodeReleased());
+    const stop = session.context.onUpdate((update) => Y.applyUpdate(peer, update));
+    const step = session.context.step.bind(session.context);
+    session.context.step = (direction) => {
+      const result = step(direction);
+      if (result.status === "diverged") diverged++;
+      return result;
+    };
+    const log: string[] = [];
+    try {
+      for (let index = 0; index < UNDO_STEPS; index++) {
+        tick(rnd);
+        const blocks = session.replica.blocks;
+        const block = rnd.pick(blocks);
+        const text = blockText(block);
+        const at = offsetIn(rnd, text);
+        const roll = rnd.next();
+        const edit: Edit =
+          roll < 0.15
+            ? { type: "joinBackward", at: point(block.ref, 0) }
+            : roll < 0.25
+              ? { type: "split", at: point(block.ref, at) }
+              : roll < 0.35
+                ? { type: rnd.pick(["indent", "outdent"] as const), at: point(block.ref, at) }
+                : roll < 0.45
+                  ? { type: "insert", at: point(block.ref, at), text: rnd.pick(["x", "e", "iv"]) }
+                  : roll < 0.52
+                    ? { type: "delete", range: range(block.ref, Math.max(0, at - 1), at) }
+                    : roll < 0.58
+                      ? { type: "joinForward", at: point(block.ref, text.length) }
+                      : roll < 0.62
+                        ? { type: "setBlockType", at: point(block.ref, at), blockType: rnd.pick(["paragraph", "heading1", "bullet"] as const) }
+                        : { type: rnd.next() < 0.6 ? "undo" : "redo" };
+        const ack = session.edit(edit);
+        log.push(`${index}: ${JSON.stringify(edit)} -> ${ack.status === "applied" ? "applied" : ack.reason}`);
+        session.verify();
+        const live = session.doc.getXmlFragment(DOCUMENT_FIELD).toJSON();
+        expect(decoded(Y.encodeStateAsUpdate(session.doc))).toBe(live);
+        expect(peer.getXmlFragment(DOCUMENT_FIELD).toJSON()).toBe(live);
+        steps++;
+      }
+    } catch (error) {
+      throw new Error(`Seed ${seed}\n${log.join("\n")}\n${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    } finally {
+      stop();
+      peer.destroy();
+      session.destroy();
+    }
+  }
+  if (REPORT) console.log(`Local undo run: ${UNDO_SEEDS} seeds × ${UNDO_STEPS} steps, ${steps} steps, ${diverged} undo steps refused as diverging`);
+  if (UNDO_SEEDS >= 300) expect(diverged).toBeGreaterThan(0);
 }, 600_000);

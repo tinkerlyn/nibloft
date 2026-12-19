@@ -3,7 +3,7 @@ import { expect } from "vitest";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { base64ToBytes } from "../../../src/reuse/surface";
 import { DisplayAdapter, normalizeBlock } from "../../../src/document/edit/adapter";
-import { createEditingContext } from "../../../src/document/edit/context";
+import { createEditingContext, type EditingContext } from "../../../src/document/edit/context";
 import { DocumentController } from "../../../src/document/edit/controller";
 import { documentDescriber } from "../../../src/document/edit/describe";
 import { writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
@@ -44,6 +44,22 @@ export function freshDisplay(doc: Y.Doc, binding: { project(): Parameters<Displa
 }
 
 /**
+ * A describer for golden files: date mentions show their stored date rather than a label relative to today, so a
+ * golden does not record anything that depends on the day it was written.
+ */
+export function goldenDescriber(doc: Y.Doc) {
+  const describe = documentDescriber(doc, describeOptions);
+  return {
+    ...describe,
+    atom: (inline: Parameters<typeof describe.atom>[0]) => {
+      if (inline.name !== "dateMention") return describe.atom(inline);
+      const date = typeof inline.attrs.date === "string" ? inline.attrs.date : "";
+      return (typeof inline.attrs.reminder === "number" ? "" : "@") + `date(${date})`;
+    },
+  };
+}
+
+/**
  * A controller over a document, with a replica of the view that changes only through the patches the controller
  * sends, and the deliveries it sent.
  */
@@ -56,7 +72,8 @@ export function editing(doc: Y.Doc, options: { trailingParagraph?: boolean } = {
     if (patch) replica = applyPatch(replica, patch);
   };
   const controller = new DocumentController(context, {
-    describe: documentDescriber(doc, describeOptions),
+    // The context can replace the editing document (a refused undo step): read the current one.
+    describe: documentDescriber(() => context.doc, describeOptions),
     schedule: () => () => {},
     send(delivery) {
       deliveries.push(delivery);
@@ -69,7 +86,10 @@ export function editing(doc: Y.Doc, options: { trailingParagraph?: boolean } = {
   });
   replica = controller.snapshot();
   const session = {
-    doc,
+    /** The editing document: the context's current one, which a refused undo step replaces. */
+    get doc() {
+      return context.doc;
+    },
     context,
     controller,
     deliveries,
@@ -86,7 +106,9 @@ export function editing(doc: Y.Doc, options: { trailingParagraph?: boolean } = {
     /** The replica equals a fresh flattening of the model, at the controller's revision. Runs compare merged. */
     verify() {
       expect(replica.revision).toBe(controller.revision);
-      expect(replica.blocks.map(normalizeBlock)).toEqual(freshDisplay(doc, context.binding).map(normalizeBlock));
+      expect(replica.blocks.map(normalizeBlock)).toEqual(freshDisplay(context.doc, context.binding).map(normalizeBlock));
+      // Every text change was placed by its splices, never by a whole-text replacement.
+      expect(controller.unplacedTextChanges).toBe(0);
     },
     /** A display ref by position. */
     ref(index: number) {
@@ -119,3 +141,58 @@ export function editing(doc: Y.Doc, options: { trailingParagraph?: boolean } = {
 
 export const point = (block: string, offset: number) => ({ block, offset });
 export const range = (block: string, from: number, to = from, end = block) => ({ from: point(block, from), to: point(end, to) });
+
+/**
+ * A document's state in a canonical encoding: loaded into a fresh replica and encoded again, so that two documents with
+ * the same items, deletions and order compare equal even where Yjs split or merged items differently.
+ */
+export function canonicalState(doc: Y.Doc) {
+  const copy = new Y.Doc();
+  copy.getXmlFragment(DOCUMENT_FIELD);
+  Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
+  const state = Y.encodeStateAsUpdate(copy);
+  copy.destroy();
+  return state;
+}
+
+/** A replica of the body decoded from an update, as another device would load it. */
+export function decoded(update: Uint8Array) {
+  const copy = new Y.Doc();
+  copy.getXmlFragment(DOCUMENT_FIELD);
+  Y.applyUpdate(copy, update);
+  const json = copy.getXmlFragment(DOCUMENT_FIELD).toJSON();
+  copy.destroy();
+  return json;
+}
+
+/**
+ * A peer that receives only what the context releases, update by update, as the journal and the server would; and
+ * checks that the live document, a replica decoded from its encoded state and this peer all hold the same body.
+ */
+export function releasedPeer(context: EditingContext) {
+  const peer = new Y.Doc();
+  peer.getXmlFragment(DOCUMENT_FIELD);
+  Y.applyUpdate(peer, context.encodeReleased());
+  let updates = 0;
+  const stop = context.onUpdate((update) => {
+    updates++;
+    Y.applyUpdate(peer, update, "device");
+  });
+  return {
+    peer,
+    get updates() {
+      return updates;
+    },
+    /** The live document equals its own encoded state and the peer fed the update stream. */
+    check() {
+      const live = context.doc.getXmlFragment(DOCUMENT_FIELD).toJSON();
+      expect(decoded(Y.encodeStateAsUpdate(context.doc))).toBe(live);
+      expect(peer.getXmlFragment(DOCUMENT_FIELD).toJSON()).toBe(live);
+      expect(decoded(context.encodeReleased())).toBe(live);
+    },
+    destroy() {
+      stop();
+      peer.destroy();
+    },
+  };
+}

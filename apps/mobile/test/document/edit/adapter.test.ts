@@ -4,7 +4,7 @@ import { bindDocument, DOCUMENT_FIELD, type Block as ModelBlock } from "../../..
 import { DisplayAdapter } from "../../../src/document/edit/adapter";
 import { documentDescriber } from "../../../src/document/edit/describe";
 import { characters, isAtom, validRun, type Block } from "../../../src/document/input/protocol";
-import { bytes, describeOptions, editorFamilies, loadDocument, webUpdates } from "./helpers";
+import { bytes, describeOptions, editorFamilies, goldenDescriber, loadDocument, webUpdates } from "./helpers";
 
 /** Every web-generated family: the editor's own and the model's portable corpus. */
 const families: [string, string][] = [
@@ -32,7 +32,7 @@ describe("display flattening of web-generated Documents", () => {
     const doc = loadDocument(bytes(update), 900);
     const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
     const projection = binding.project();
-    const adapter = new DisplayAdapter(projection, { describe: documentDescriber(doc, describeOptions) });
+    const adapter = new DisplayAdapter(projection, { describe: goldenDescriber(doc) });
     const { blocks } = adapter.snapshot();
     await expect(JSON.stringify(readable(blocks), null, 2) + "\n").toMatchFileSnapshot(`golden/${name}.json`);
 
@@ -65,6 +65,7 @@ describe("incremental updates", () => {
     const doc = loadDocument(bytes(editorFamilies.lists), 901);
     const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
     const adapter = new DisplayAdapter(binding.project(), { describe: documentDescriber(doc, describeOptions) });
+    binding.subscribe((_, changes) => adapter.record(changes.text));
     expect(adapter.update(binding.project())).toBeNull();
     const before = adapter.blocks();
     const ref = before[1].ref;
@@ -76,6 +77,7 @@ describe("incremental updates", () => {
     const patch = adapter.update(binding.project())!;
     expect(patch.base + 1).toBe(patch.revision);
     expect(patch.operations).toEqual([{ type: "replaceRuns", block: ref, range: { from: 0, to: 0 }, runs: [{ text: "X" }] }]);
+    expect(adapter.unplacedTextChanges).toBe(0);
     // The edited block and its item's other leaves are made again (they hold the changed item); all else is reused.
     const after = adapter.blocks();
     expect(after[0]).toEqual(before[0]);

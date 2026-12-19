@@ -1,4 +1,4 @@
-import type { Block as ModelBlock, DocumentProjection, Inline, ProjectedMark } from "../../reuse/document";
+import type { Block as ModelBlock, DocumentProjection, Inline, ProjectedMark, TextChange, TextSplice } from "../../reuse/document";
 import { blockColor, linkTarget, listMarker, type NumberingType } from "../read/model";
 import {
   atom,
@@ -31,6 +31,11 @@ export interface Describe {
   opaque(inline: Extract<Inline, { kind: "opaque-inline" }>, block: Extract<ModelBlock, { kind: "text-block" }>): string;
   /** A block the input cannot edit: the read view's name for it, an SF Symbol and up to three lines of its text. */
   card(block: ModelBlock): CardDescription;
+  /**
+   * What the labels depend on besides the projection, such as today's date and the page catalog: when the value
+   * changes (compared with `Object.is`), every label is computed again.
+   */
+  version?(): unknown;
 }
 
 export interface CardDescription {
@@ -88,6 +93,9 @@ interface Flattened {
   /** Whether a card is among the entries, which a card refresh invalidates. */
   readonly cards: boolean;
   readonly generation: number;
+  /** Whether an atom label is among the entries, which a change of `Describe.version` invalidates. */
+  readonly labels: boolean;
+  readonly labelGeneration: number;
 }
 
 const sameItem = (a?: ItemPlace, b?: ItemPlace) =>
@@ -209,27 +217,36 @@ export interface AdapterOptions {
 /**
  * One display per input view. `update` brings the display to a projection and returns the patch that does it, or
  * null when nothing visible changed. The display revision advances by one per patch; `modelRevision` is the model
- * revision the display shows, the one to pass to `apply`.
+ * revision the display shows. A batch must name the current display revision, so the controller applies it against
+ * the model revision the display shows, after bringing the display up to date.
+ *
+ * Text patches name where text really changed: the controller passes every change set the binding publishes to
+ * `record`, and their splices, which come from the identity of each unit, place each text operation.
  */
 export class DisplayAdapter {
   private readonly describe: Describe;
   private readonly cache = new WeakMap<ModelBlock, Flattened>();
-  private readonly inlines = new WeakMap<ModelBlock, Inlines>();
+  private readonly inlines = new WeakMap<ModelBlock, { inlines: Inlines; labelGeneration: number }>();
   private readonly cards = new WeakMap<ModelBlock, CardDescription>();
   private generation = 0;
+  private labelGeneration = 0;
+  private labelVersion: unknown;
   private entries: readonly Entry[] = [];
   private byRef = new Map<string, Entry>();
   private displayRevision: number;
   private shownModelRevision = -1;
-  /** Which model revision each recent display revision shows. */
-  private readonly shown = new Map<number, number>();
+  /** Splices published since the display last changed, per text block, in publication order. */
+  private pending = new Map<string, (readonly TextSplice[])[]>();
+  /** Text blocks that changed without splices since the adapter was made: patched as a whole, and counted for tests. */
+  unplacedTextChanges = 0;
 
   constructor(projection: DocumentProjection, { describe, revision = 0 }: AdapterOptions) {
     this.describe = describe;
+    this.labelVersion = describe.version?.();
     this.displayRevision = revision;
     this.entries = this.flatten(projection);
     for (const entry of this.entries) this.byRef.set(entry.block.ref, entry);
-    this.record(projection.revision);
+    this.shownModelRevision = projection.revision;
   }
 
   get revision() {
@@ -240,9 +257,23 @@ export class DisplayAdapter {
     return this.shownModelRevision;
   }
 
-  /** The model revision a display revision showed, while it is recent. */
-  modelRevisionFor(displayRevision: number): number | undefined {
-    return this.shown.get(displayRevision);
+  /** Takes the text splices of a published change set; the next update places its text operations with them. */
+  record(changes: readonly TextChange[]) {
+    for (const { ref, splices } of changes) {
+      let list = this.pending.get(ref);
+      if (!list) this.pending.set(ref, (list = []));
+      list.push(splices);
+    }
+  }
+
+  /**
+   * Brings the display to the projection of another binding of the same Document, such as one rebuilt from an
+   * earlier state: refs survive, revisions start again, and splices recorded against the old binding no longer apply.
+   */
+  rebind(projection: DocumentProjection): Patch | null {
+    this.pending.clear();
+    this.shownModelRevision = -1;
+    return this.update(projection);
   }
 
   snapshot(): Snapshot {
@@ -251,6 +282,11 @@ export class DisplayAdapter {
 
   blocks(): readonly Block[] {
     return this.entries.map((entry) => entry.block);
+  }
+
+  /** How many blocks the display holds. */
+  get size() {
+    return this.entries.length;
   }
 
   entry(ref: string): Entry | undefined {
@@ -269,9 +305,19 @@ export class DisplayAdapter {
 
   /** Brings the display to `projection`. */
   update(projection: DocumentProjection): Patch | null {
-    if (projection.revision === this.shownModelRevision) return null;
+    const relabel = this.checkLabels();
+    if (projection.revision === this.shownModelRevision && !relabel) return null;
     const next = this.flatten(projection);
     return this.commit(next, projection.revision);
+  }
+
+  /** Whether the labels' inputs changed since the display was made; if so, every label is computed again. */
+  private checkLabels() {
+    const version = this.describe.version?.();
+    if (Object.is(version, this.labelVersion)) return false;
+    this.labelVersion = version;
+    this.labelGeneration++;
+    return true;
   }
 
   /**
@@ -290,25 +336,19 @@ export class DisplayAdapter {
     }
     if (!changed) return this.update(projection);
     this.generation++;
+    this.checkLabels();
     return this.commit(this.flatten(projection), projection.revision);
   }
 
-  private record(modelRevision: number) {
-    this.shownModelRevision = modelRevision;
-    this.shown.set(this.displayRevision, modelRevision);
-    if (this.shown.size > 64) this.shown.delete(this.shown.keys().next().value!);
-  }
-
   private commit(next: readonly Entry[], modelRevision: number): Patch | null {
-    const operations = this.diff(this.entries, next);
+    const splices = this.pending;
+    this.pending = new Map();
+    const operations = this.diff(this.entries, next, splices);
     this.entries = next;
-    if (!operations.length) {
-      this.record(modelRevision);
-      return null;
-    }
+    this.shownModelRevision = modelRevision;
+    if (!operations.length) return null;
     const patch: Patch = { base: this.displayRevision, revision: this.displayRevision + 1, operations };
     this.displayRevision++;
-    this.record(modelRevision);
     return patch;
   }
 
@@ -327,9 +367,22 @@ export class DisplayAdapter {
 
   private flattenBlock(block: ModelBlock, frame: Frame): Flattened {
     const cached = this.cache.get(block);
-    if (cached && sameFrame(cached.frame, frame) && (!cached.cards || cached.generation === this.generation)) return cached;
+    if (
+      cached &&
+      sameFrame(cached.frame, frame) &&
+      (!cached.cards || cached.generation === this.generation) &&
+      (!cached.labels || cached.labelGeneration === this.labelGeneration)
+    )
+      return cached;
     const entries = this.compute(block, frame);
-    const flattened: Flattened = { frame, entries, cards: entries.some((entry) => entry.block.kind === "card"), generation: this.generation };
+    const flattened: Flattened = {
+      frame,
+      entries,
+      cards: entries.some((entry) => entry.block.kind === "card"),
+      generation: this.generation,
+      labels: entries.some((entry) => entry.block.runs.some((run) => run.atom)),
+      labelGeneration: this.labelGeneration,
+    };
     this.cache.set(block, flattened);
     return flattened;
   }
@@ -387,8 +440,12 @@ export class DisplayAdapter {
   }
 
   private leaf(block: Extract<ModelBlock, { kind: "text-block" }>, frame: Frame): Entry {
-    let inline = this.inlines.get(block);
-    if (!inline) this.inlines.set(block, (inline = inlineRuns(block, this.describe)));
+    let cached = this.inlines.get(block);
+    if (!cached || cached.labelGeneration !== this.labelGeneration) {
+      cached = { inlines: inlineRuns(block, this.describe), labelGeneration: this.labelGeneration };
+      this.inlines.set(block, cached);
+    }
+    const inline = cached.inlines;
     const { item } = frame;
     // The item's first paragraph carries its marker or checkbox; its later blocks are continuations.
     const head = frame.first ? item : undefined;
@@ -434,7 +491,7 @@ export class DisplayAdapter {
 
   // Diffing
 
-  private diff(previous: readonly Entry[], next: readonly Entry[]): Operation[] {
+  private diff(previous: readonly Entry[], next: readonly Entry[], splices: ReadonlyMap<string, readonly (readonly TextSplice[])[]>): Operation[] {
     let start = 0;
     while (start < previous.length && start < next.length && previous[start] === next[start]) start++;
     let oldEnd = previous.length;
@@ -467,7 +524,10 @@ export class DisplayAdapter {
       const after = j < newEnd ? next[j] : undefined;
       if (before && after && before.block.ref === after.block.ref) {
         flush();
-        operations.push(...blockOperations(before.block, after.block, j));
+        const placed = splices.get(after.block.ref);
+        const text = blockOperations(before.block, after.block, j, placed);
+        if (text.unplaced) this.unplacedTextChanges++;
+        operations.push(...text.operations);
         i++;
         j++;
       } else if (before && !newRefs.has(before.block.ref)) {
@@ -538,47 +598,216 @@ function markDifference(a: readonly Run[], b: readonly Run[], from: number, to: 
   return first < 0 ? undefined : { from: first, to: last };
 }
 
-/** Operations that turn one display block into the next version of it, at display index `index`. */
-function blockOperations(before: Block, after: Block, index: number): Operation[] {
-  if (before === after) return [];
+/** A text change in absolute terms: old units [oldFrom, oldTo) became new units [newFrom, newTo). */
+interface Region {
+  oldFrom: number;
+  oldTo: number;
+  newFrom: number;
+  newTo: number;
+}
+
+type Step = { kind: "retain" | "remove" | "insert"; length: number };
+
+function steps(splices: readonly TextSplice[]): Step[] {
+  const result: Step[] = [];
+  let cursor = 0;
+  for (const { offset, removed, inserted } of splices) {
+    if (offset > cursor) result.push({ kind: "retain", length: offset - cursor });
+    if (removed) result.push({ kind: "remove", length: removed });
+    if (inserted) result.push({ kind: "insert", length: inserted });
+    cursor = offset + inserted;
+  }
+  return result;
+}
+
+/** Two changes as one: `first` turns text 0 into text 1 and `second` text 1 into text 2. Retains run on implicitly. */
+function composeSteps(first: readonly Step[], second: readonly Step[]): Step[] {
+  const result: Step[] = [];
+  const push = (kind: Step["kind"], length: number) => {
+    if (!length) return;
+    const last = result.at(-1);
+    if (last?.kind === kind) last.length += length;
+    else result.push({ kind, length });
+  };
+  let i = 0;
+  let j = 0;
+  let aUsed = 0;
+  let bUsed = 0;
+  while (i < first.length || j < second.length) {
+    const b = second[j];
+    if (b?.kind === "insert") {
+      push("insert", b.length);
+      j++;
+      continue;
+    }
+    const a = first[i];
+    if (a?.kind === "remove") {
+      push("remove", a.length);
+      i++;
+      continue;
+    }
+    if (!a && !b) break;
+    const aLeft = a ? a.length - aUsed : Number.POSITIVE_INFINITY;
+    const bLeft = b ? b.length - bUsed : Number.POSITIVE_INFINITY;
+    const length = Math.min(aLeft, bLeft);
+    const aKind = a?.kind ?? "retain";
+    const bKind = b?.kind ?? "retain";
+    if (aKind === "retain") push(bKind === "retain" ? "retain" : "remove", length);
+    else if (bKind === "retain") push("insert", length);
+    // Inserted by the first and removed by the second: nothing remains.
+    if (a && (aUsed += length) === a.length) {
+      i++;
+      aUsed = 0;
+    }
+    if (b && (bUsed += length) === b.length) {
+      j++;
+      bUsed = 0;
+    }
+  }
+  while (result.at(-1)?.kind === "retain") result.pop();
+  return result;
+}
+
+/** Splices published one after another as ordered, separate regions of one change. */
+export function composeSplices(lists: readonly (readonly TextSplice[])[]): Region[] {
+  let composed: Step[] = [];
+  for (const list of lists) composed = composeSteps(composed, steps(list));
+  const regions: Region[] = [];
+  let oldAt = 0;
+  let newAt = 0;
+  let open: Region | undefined;
+  for (const step of composed) {
+    if (step.kind === "retain") {
+      open = undefined;
+      oldAt += step.length;
+      newAt += step.length;
+      continue;
+    }
+    if (!open) regions.push((open = { oldFrom: oldAt, oldTo: oldAt, newFrom: newAt, newTo: newAt }));
+    if (step.kind === "remove") open.oldTo = oldAt += step.length;
+    else open.newTo = newAt += step.length;
+  }
+  return regions;
+}
+
+/** Regions widened to whole scalars on both sides and merged where they meet; `regions` are in order. */
+function widen(a: string, b: string, regions: readonly Region[]): Region[] {
+  const result: Region[] = [];
+  for (const region of regions) {
+    const next = { ...region };
+    while ((splitsPair(a, next.oldFrom) || splitsPair(b, next.newFrom)) && next.oldFrom > 0 && next.newFrom > 0) {
+      next.oldFrom--;
+      next.newFrom--;
+    }
+    while ((splitsPair(a, next.oldTo) || splitsPair(b, next.newTo)) && next.oldTo < a.length && next.newTo < b.length) {
+      next.oldTo++;
+      next.newTo++;
+    }
+    const last = result.at(-1);
+    if (last && next.oldFrom <= last.oldTo) {
+      last.oldTo = Math.max(last.oldTo, next.oldTo);
+      last.newTo = Math.max(last.newTo, next.newTo);
+    } else result.push(next);
+  }
+  return result;
+}
+
+/** Calls `visit` with each stretch outside the regions, in both texts; false if their lengths do not match. */
+function retained(a: string, b: string, regions: readonly Region[], visit: (oldAt: number, newAt: number, length: number) => void) {
+  let oldAt = 0;
+  let newAt = 0;
+  for (const region of [...regions, { oldFrom: a.length, oldTo: a.length, newFrom: b.length, newTo: b.length }]) {
+    if (region.oldFrom - oldAt !== region.newFrom - newAt || region.oldFrom < oldAt) return false;
+    visit(oldAt, newAt, region.oldFrom - oldAt);
+    oldAt = region.oldTo;
+    newAt = region.newTo;
+  }
+  return true;
+}
+
+/**
+ * The regions that turn `a` into `b`, widened to whole scalars and merged where they meet, or undefined if the splices
+ * cannot account for the change. Text outside the splices kept its units, so where it differs, those same units hold
+ * other text now (as when Yjs replaces the halves of a surrogate pair it splits with U+FFFD): each such stretch is a
+ * region of its own, in place.
+ */
+function checkRegions(a: string, b: string, regions: readonly Region[]): Region[] | undefined {
+  let result = widen(a, b, regions);
+  const inPlace: Region[] = [];
+  const counted = retained(a, b, result, (oldAt, newAt, length) => {
+    for (let at = 0; at < length; at++) {
+      if (a[oldAt + at] === b[newAt + at]) continue;
+      const from = at;
+      while (at < length && a[oldAt + at] !== b[newAt + at]) at++;
+      inPlace.push({ oldFrom: oldAt + from, oldTo: oldAt + at, newFrom: newAt + from, newTo: newAt + at });
+    }
+  });
+  if (!counted) return undefined;
+  if (inPlace.length)
+    result = widen(
+      a,
+      b,
+      [...result, ...inPlace].sort((x, y) => x.oldFrom - y.oldFrom),
+    );
+  let equal = true;
+  const valid = retained(a, b, result, (oldAt, newAt, length) => {
+    if (a.slice(oldAt, oldAt + length) !== b.slice(newAt, newAt + length)) equal = false;
+  });
+  return valid && equal ? result : undefined;
+}
+
+/**
+ * Operations that turn one display block into the next version of it, at display index `index`. Text operations come
+ * first, in order, each in the coordinates the earlier ones leave; mark changes in unchanged text follow, in the
+ * final coordinates. `unplaced` is true when text changed without splices that account for it, and the whole text
+ * was replaced.
+ */
+function blockOperations(
+  before: Block,
+  after: Block,
+  index: number,
+  placed?: readonly (readonly TextSplice[])[],
+): { operations: Operation[]; unplaced: boolean } {
+  if (before === after) return { operations: [], unplaced: false };
   if (isAtom(before) || isAtom(after)) {
-    if (before.kind !== after.kind) return [{ type: "replaceBlocks", index, count: 1, blocks: [after] }];
-    return sameStyle(before, after) ? [] : [{ type: "attributes", block: after.ref, range: { from: 0, to: 0 }, runs: [], style: styleOf(after) }];
+    if (before.kind !== after.kind) return { operations: [{ type: "replaceBlocks", index, count: 1, blocks: [after] }], unplaced: false };
+    return {
+      operations: sameStyle(before, after) ? [] : [{ type: "attributes", block: after.ref, range: { from: 0, to: 0 }, runs: [], style: styleOf(after) }],
+      unplaced: false,
+    };
   }
   const operations: Operation[] = [];
   const ref = after.ref;
   const a = characters(before.runs);
   const b = characters(after.runs);
-  if (a === b) {
-    const marks = markDifference(before.runs, after.runs, 0, a.length);
-    if (marks) operations.push({ type: "attributes", block: ref, range: marks, runs: sliceRuns(after.runs, marks.from, marks.to) });
-    if (!sameSpans(before.protected, after.protected))
-      operations.push({ type: "replaceRuns", block: ref, range: { from: 0, to: 0 }, runs: [], protected: after.protected });
-  } else {
-    const limit = Math.min(a.length, b.length);
-    let prefix = 0;
-    while (prefix < limit && a.charCodeAt(prefix) === b.charCodeAt(prefix)) prefix++;
-    while (splitsPair(a, prefix) || splitsPair(b, prefix)) prefix--;
-    let suffix = 0;
-    while (suffix < limit - prefix && a.charCodeAt(a.length - 1 - suffix) === b.charCodeAt(b.length - 1 - suffix)) suffix++;
-    while (suffix > 0 && (splitsPair(a, a.length - suffix) || splitsPair(b, b.length - suffix))) suffix--;
-    const head = markDifference(before.runs, after.runs, 0, prefix);
-    if (head) operations.push({ type: "attributes", block: ref, range: head, runs: sliceRuns(after.runs, head.from, head.to) });
+  let regions = checkRegions(a, b, placed?.length ? composeSplices(placed) : []);
+  const unplaced = !regions;
+  // Without splices that account for the change, the whole text changed as far as the view can be told.
+  if (!regions) regions = [{ oldFrom: 0, oldTo: a.length, newFrom: 0, newTo: b.length }];
+  for (const region of regions) {
     operations.push({
       type: "replaceRuns",
       block: ref,
-      range: { from: prefix, to: a.length - suffix },
-      runs: sliceRuns(after.runs, prefix, b.length - suffix),
+      range: { from: region.newFrom, to: region.newFrom + region.oldTo - region.oldFrom },
+      runs: sliceRuns(after.runs, region.newFrom, region.newTo),
       protected: after.protected,
     });
-    // The tail compares old offsets with new ones shifted by the length change, then speaks in new offsets.
-    const shift = b.length - a.length;
-    const tail = markDifference(before.runs, after.runs, a.length - suffix, a.length, shift);
-    if (tail) {
-      const range = { from: tail.from + shift, to: tail.to + shift };
+  }
+  // Marks that changed in text that stayed.
+  let oldAt = 0;
+  let newAt = 0;
+  for (const region of [...regions, { oldFrom: a.length, oldTo: a.length, newFrom: b.length, newTo: b.length }]) {
+    const shift = newAt - oldAt;
+    const marks = region.oldFrom > oldAt ? markDifference(before.runs, after.runs, oldAt, region.oldFrom, shift) : undefined;
+    if (marks) {
+      const range = { from: marks.from + shift, to: marks.to + shift };
       operations.push({ type: "attributes", block: ref, range, runs: sliceRuns(after.runs, range.from, range.to) });
     }
+    oldAt = region.oldTo;
+    newAt = region.newTo;
   }
+  if (!regions.length && !sameSpans(before.protected, after.protected))
+    operations.push({ type: "replaceRuns", block: ref, range: { from: 0, to: 0 }, runs: [], protected: after.protected });
   if (!sameStyle(before, after)) operations.push({ type: "attributes", block: ref, range: { from: 0, to: 0 }, runs: [], style: styleOf(after) });
-  return operations;
+  return { operations, unplaced };
 }

@@ -316,6 +316,7 @@ function reportsListPositions() {
         removed: [],
         changed: [],
         moved: [{ parent: null, fromIndex: 1, count: 1, delta: 1 }],
+        text: [],
       },
       "Insertion did not report its neighboring block's new position",
     );

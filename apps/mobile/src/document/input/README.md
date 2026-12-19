@@ -173,7 +173,9 @@ with the read view's rules (`normalizeHref`, then `linkTarget`) and refuses
 anything else as `invalid-text`.
 
 Refusals add `too-large` (an insert over 24,000 UTF-16 units or a paste over
-200 lines; Swift refuses these itself) and `read-only`. Events add
+200 lines, which Swift refuses itself, and a paste over the
+[paste budget](../edit/README.md#paste), which JavaScript refuses) and
+`read-only`. Events add
 `open { block }` from a card, `openLink { href }` from Open Link or a tap on a
 link, and `scroll { offset }` when scrolling settles. Deliveries add
 `{ type: "state", canUndo, canRedo }`; the controller sends it only when either
@@ -312,6 +314,22 @@ small Document, 47.6 and 102.7 ms on the long one). The extra time on the long
 Document is the model's: the Hermes runtime tests (Release) give 18.1 / 24.0 ms
 for a controller keystroke in the middle of a 5,000-item list, against
 16.3 / 18.5 ms for the model's own keystroke in one 5,000-item list.
+
+After guarded undo and text splices were added, three runs on the same
+simulator, on a Mac busy with other work, gave (median / p95):
+
+| | Run 1 | Run 2 | Run 3 |
+| --- | --- | --- | --- |
+| Paced typing, small Document | 26.2 / 57.8 ms | 26.0 / 31.1 ms | 26.0 / 53.8 ms |
+| Burst, small Document | 42.6 / 42.7 ms | 33.1 / 33.2 ms | 20.8 / 37.4 ms |
+| Paced typing, 6,015 blocks | 74.7 / 128.2 ms | 64.8 / 113.7 ms | 64.9 / 115.1 ms |
+| Burst, 6,015 blocks | 120.3 / 122.0 ms | 98.2 / 99.5 ms | 93.9 / 95.3 ms |
+
+The small Document is unchanged. Paced typing in the long one is
+consistently slower than before, and its p95 is over the 100 ms target: the
+model records the unit identities of every item of the 5,000-item list on
+each keystroke, for the text splices
+([performance](../edit/README.md#performance)).
 
 The scripted check uses UIKit's input and position APIs. A physical iPad is
 needed to measure hardware input latency and assess candidate providers,

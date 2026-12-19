@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, View } from "react-native";
+import { AppState, Pressable, ScrollView, StyleSheet, Text, useColorScheme, View } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { documentInputModule } from "../../../modules/document-input";
@@ -70,6 +70,14 @@ export function DocumentInputPrototypeScreen() {
 
   // A replaced or closed Document lets go of its controller and both peers.
   useEffect(() => () => document.destroy(), [document]);
+
+  // Relative dates ("Today") may name another day once the app returns.
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") document.controller.refreshLabels();
+    });
+    return () => subscription.remove();
+  }, [document]);
 
   const onEvent = useCallback(
     (event: InputEvent) => {

@@ -3,8 +3,12 @@ import { afterEach, describe, expect, test } from "vitest";
 import { bindDocument, DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { content } from "../../../src/document/input/prototypeDocument";
 import type { ContentNode } from "../../../src/document/input/prototypeDocument";
-import type { Acknowledgment, Edit, Refusal } from "../../../src/document/input/protocol";
-import { contentDocument, editing, point, range } from "./helpers";
+import { applyPatch, type Acknowledgment, type Edit, type Refusal, type Snapshot } from "../../../src/document/input/protocol";
+import { normalizeBlock } from "../../../src/document/edit/adapter";
+import { createEditingContext } from "../../../src/document/edit/context";
+import { DocumentController, pasteWorkLimit } from "../../../src/document/edit/controller";
+import { documentDescriber } from "../../../src/document/edit/describe";
+import { canonicalState, contentDocument, editing, point, range } from "./helpers";
 
 const { text, paragraph, heading, node } = content;
 const item = (...children: ContentNode[]) => node("listItem", {}, ...children);
@@ -23,13 +27,17 @@ function open(body: readonly ContentNode[], options: { trailingParagraph?: boole
   return session;
 }
 
-const state = (doc: Y.Doc) => Y.encodeStateAsUpdate(doc);
-
-/** Applies one edit; a refusal must leave the Document's bytes as they were. */
+/** Applies one edit; a refusal must leave the Document's items as they were and release nothing. */
 function apply(session: ReturnType<typeof open>, edit: Edit): Acknowledgment {
-  const before = state(session.doc);
+  const before = canonicalState(session.doc);
+  let released = 0;
+  const stop = session.context.onUpdate(() => released++);
   const ack = session.edit(edit);
-  if (ack.status === "refused") expect(state(session.doc)).toEqual(before);
+  stop();
+  if (ack.status === "refused") {
+    expect(canonicalState(session.doc)).toEqual(before);
+    expect(released).toBe(0);
+  }
   session.verify();
   return ack;
 }
@@ -156,12 +164,14 @@ describe("paste", () => {
   test("paste over the caps, with an object replacement character or into protected text is refused", () => {
     const session = open([p("abc"), p("left ", node("futureInline", {}), " right")]);
     const ref = session.ref(0);
-    refuses(session, { type: "paste", range: range(ref, 1, 1), text: Array.from({ length: 201 }, () => "l").join("\n") }, "too-large");
+    // The line budget of a short Document (see the limits tests for how it shrinks with the Document).
+    const limit = pasteWorkLimit(session.replica.blocks.length);
+    refuses(session, { type: "paste", range: range(ref, 1, 1), text: Array.from({ length: limit + 1 }, () => "l").join("\n") }, "too-large");
     refuses(session, { type: "paste", range: range(ref, 1, 1), text: "y".repeat(24_001) }, "too-large");
     refuses(session, { type: "paste", range: range(ref, 1, 1), text: "a\uFFFCb" }, "invalid-text");
     refuses(session, { type: "paste", range: range(session.ref(1), 1, 1), text: "a\nb" }, "protected");
-    applies(session, { type: "paste", range: range(ref, 1, 1), text: Array.from({ length: 200 }, () => "l").join("\n") });
-    expect(session.replica.blocks.length).toBe(201);
+    applies(session, { type: "paste", range: range(ref, 1, 1), text: Array.from({ length: limit }, () => "l").join("\n") });
+    expect(session.replica.blocks.length).toBe(limit + 1);
   });
 });
 
@@ -412,11 +422,11 @@ describe("batches", () => {
   test("a stale batch is refused whole; a refused member leaves the rest stale", () => {
     const session = open([p("ab"), node("futureBlock", {}, p("x"))]);
     const ref = session.ref(0);
-    const before = state(session.doc);
+    const before = canonicalState(session.doc);
     expect(session.batch([{ type: "insert", at: point(ref, 0), text: "x" }], session.replica.revision + 1)).toEqual([
       { sequence: expect.any(Number), status: "refused", reason: "stale" },
     ]);
-    expect(state(session.doc)).toEqual(before);
+    expect(canonicalState(session.doc)).toEqual(before);
     const acks = session.batch([
       { type: "insert", at: point(ref, 2), text: "c" },
       { type: "insert", at: point(ref, 9), text: "d" },
@@ -472,5 +482,58 @@ describe("size caps on structural edits", () => {
     refuses(session, { type: "split", at: point(session.ref(1), 10) }, "too-large");
     refuses(session, { type: "setBlockType", at: point(session.ref(3), 0), blockType: "heading1" }, "too-large");
     applies(session, { type: "insert", at: point(session.ref(3), 0), text: "fine" });
+  });
+});
+
+describe("labels that depend on the day or the catalog", () => {
+  test("follow the day and the catalog's version, not a cache of the first label", () => {
+    let now = new Date("2026-03-08T12:00:00");
+    let version = 1;
+    const titles = new Map([["page-1", "Old title"]]);
+    const doc = contentDocument([
+      p("due ", node("dateMention", { date: "2026-03-09" }), " see ", node("pageLink", { pageId: "page-1", title: "Stored title" })),
+      p("other"),
+    ]);
+    const context = createEditingContext(doc.getXmlFragment(DOCUMENT_FIELD));
+    let replica: Snapshot | undefined;
+    const controller = new DocumentController(context, {
+      describe: documentDescriber(() => context.doc, {
+        locale: "en",
+        dateOrder: "mdy",
+        now: () => now,
+        pageTitle: (id) => titles.get(id),
+        version: () => version,
+      }),
+      schedule: () => () => {},
+      send(delivery) {
+        if (delivery.type === "remote" && replica) replica = applyPatch(replica, delivery.patch);
+        if (delivery.type === "acks" && replica)
+          for (const ack of delivery.acks) if (ack.status === "applied" && ack.patch) replica = applyPatch(replica, ack.patch);
+      },
+    });
+    replica = controller.snapshot();
+    const labels = () => replica!.blocks[0].runs.flatMap((run) => (run.atom ? [run.atom.label] : []));
+    try {
+      expect(labels()).toEqual(["@Tomorrow", "Old title"]);
+      // Nothing changes in the Document; the day turns.
+      now = new Date("2026-03-09T00:05:00");
+      controller.refreshLabels();
+      expect(labels()).toEqual(["@Today", "Old title"]);
+      // The page is renamed: the catalog's version says so.
+      titles.set("page-1", "New title");
+      version++;
+      controller.refreshLabels();
+      expect(labels()).toEqual(["@Today", "New title"]);
+      // Any other change to the display checks the labels too.
+      now = new Date("2026-03-10T09:00:00");
+      const ref = replica.blocks[1].ref;
+      controller.applyBatch({ revision: replica.revision, edits: [{ sequence: 1, edit: { type: "insert", at: point(ref, 5), text: "!" } }] });
+      expect(labels()).toEqual(["@Yesterday", "New title"]);
+      expect(replica.blocks.map(normalizeBlock)).toEqual(controller.snapshot().blocks.map(normalizeBlock));
+    } finally {
+      controller.destroy();
+      context.destroy();
+      doc.destroy();
+    }
   });
 });

@@ -14,7 +14,7 @@ display: Swift shows an edit only after JavaScript has applied it to the model.
 | --- | --- | --- |
 | Native input | `modules/document-input` | One `UITextView` (TextKit 2) for the whole Document, one paragraph per display block. |
 | Adapter | `adapter.ts`, `describe.ts` | Flattens the model projection into display blocks and turns projection changes into display patches. `describe.ts` gives atoms and cards the read view's names. |
-| Controller | `controller.ts`, `context.ts` | One per input view. Turns input edits into model intents and replies with acknowledgments. `context.ts` holds the binding, the undo manager and the undo history the controllers share, until the session owns them. |
+| Controller | `controller.ts`, `context.ts` | One per input view. Turns input edits into model intents and replies with acknowledgments. `context.ts` holds the binding, the undo manager and the undo history the controllers share, and decides which updates may leave the device ([guarded steps](#guarded-steps)). |
 | Session | `session.ts`, `remote.ts` | One per account and page, shared by every pane showing it. Owns the editing `Y.Doc`, its binding and its undo history, merges server changes and records local updates. |
 | Journal and sender | `journal.ts`, `send.ts`, `migration.ts` | Keeps local updates until the server acknowledges them and sends each exactly once. |
 | Screen and gate | `DocumentEditor.tsx`, `gate.ts` | Chooses the editor or the [read view](../read/README.md) for a pane. |
@@ -43,6 +43,13 @@ model (`readBlocks` over the editing document), located by the block's ref, and 
 remote changes. A list item the model protects is read inside a list of its own kind, so its card is named like the
 list. Opaque inline content is labelled as the read view labels it: its text, else its plugin's name, else its wire
 name. Images inside cards, and richer native drawing of individual families, are later work.
+
+**Labels that change without an edit.** A relative date ("Today", "Tomorrow") depends on the day and a page link's
+title on the catalog. The describer reports a label version made of the local day and the catalog's version; the
+adapter checks it on every update and re-describes the inline content of every block when it changes, so the next
+patch carries the new labels. `controller.refreshLabels()` sends that patch at once when nothing else changed; the
+prototype screen calls it when the app returns to the foreground, and the session will call it when the catalog changes
+too. Golden files record dates by their ISO value, never by a label that depends on the day the test runs.
 
 ## Input protocol
 
@@ -97,12 +104,27 @@ content, so after a transaction the adapter re-flattens only the blocks whose ob
 the other leaves of an edited item and ordered items whose index moved.
 
 **Patches and revisions.** The controller subscribes to the binding and hands each published projection to the
-adapter, which merges the old and new display lists by ref (surviving Yjs siblings never reorder) and emits block splices for insertions and removals,
-one `replaceRuns` per changed text (common prefix and suffix removed) and `attributes` for mark or style changes.
+adapter, which merges the old and new display lists by ref (surviving Yjs siblings never reorder) and emits block
+splices for insertions and removals, `replaceRuns` for changed text and `attributes` for mark or style changes.
 Changes that do not affect the display, such as edit tracking stamps and changes inside an opaque block, publish no
-patch. The display revision advances by one per patch; the adapter records which model revision each display
-revision shows and passes that model revision to `apply`. Local edits put their patch in the acknowledgment; other
-changes, including edits from another pane on the same page, go out as `remote` patches on the same ordered channel.
+patch. Local edits put their patch in the acknowledgment; other changes, including edits from another pane on the same
+page, go out as `remote` patches on the same ordered channel.
+
+**Where text changed.** A text patch names the characters that really changed, never a guess. The model reports, with
+every projection it publishes, the splices of each changed text block (`ProjectionChanges.text`), found by comparing
+the Yjs identity of each text unit between the two revisions; the adapter composes the splices of every change set
+since the last patch and sends one `replaceRuns` per changed region. Typing "no " before "no no" is therefore reported
+at offset 0, where a common-prefix diff would have placed it at offset 3. Units that keep their identity but hold other
+text (Yjs replaces both halves of a surrogate pair it splits with U+FFFD) are reported in place. The adapter checks that
+the regions turn the old text into the new one; if they ever did not, it would replace the whole block text, and a
+counter that the tests assert stays at zero records it.
+
+**Which model revision an edit targets.** The display revision advances by one per patch. Before applying a batch, the
+controller brings the display up to the model's latest revision, sending any patch that takes as a `remote` delivery.
+A batch that names an older display revision is refused as `stale`, and Swift queues its requests again, rebased
+through the patches it has since received. So a batch is applied only when the display it was made against shows the
+model's latest revision, and its first intent targets that revision; the model refuses it as `stale-projection` if the
+document moved in between. The adapter therefore keeps no table from display revisions to model revisions.
 
 **Edits.**
 
@@ -125,10 +147,14 @@ changes, including edits from another pane on the same page, go out as `remote` 
 Model refusals map to display refusals: `protected-content` to `protected`; `missing-block` and `invalid-range` to
 `invalid-range`; `invalid-text` to `invalid-text`; `invalid-attribute`, `invalid-mark` and `unsupported-structure` to
 `unsupported`; `stale-projection` and `active-transaction` to `stale`. The controller never calls `apply` from a
-subscriber; remote changes arrive in their own turn. An edit that inserts more than 24,000 UTF-16 units, or a
-structural edit whose copied content is larger than that (counting a fixed allowance for each mark run, atom and
-block), is refused as `too-large`, so that each update stays under the server's 128 KiB limit. A row that still
-exceeds it blocks the page as `too-large`.
+subscriber; remote changes arrive in their own turn.
+
+**Size.** No accepted edit may produce an update over 96 KiB, which keeps each journal row under the server's 128 KiB
+limit with room to spare, nor take more than about two frames of model time on an iPad in a Document of 500 blocks.
+Before anything is applied, the controller refuses as `too-large` an edit that inserts more than 24,000 UTF-16 units,
+a structural edit whose copied content is larger than that (counting a fixed allowance for each mark run, atom and
+block), and a paste or soft-break run with more lines and soft breaks than the [paste budget](#paste) allows. An edit of several intents also stops and is undone as soon as the
+updates it has written pass 96 KiB. A row that still exceeds the server's limit blocks the page as `too-large`.
 
 **Selection.** The landing selection is the model's relative selection resolved with `resolveSelection`; a null
 selection keeps the displayed one. Retyping, converting to a list, indenting and outdenting recreate the block and the
@@ -137,8 +163,10 @@ the same text at the same place in the moved unit. Each undo step stores the rel
 and restores it.
 
 **Batches and safety.** A coalesced group holds no hard break, since a hard break is its own model intent. A paste of
-several lines runs first on a scratch copy of the editing document, so that a refusal half way leaves nothing behind;
-links and hard breaks that need several intents check protection before the first. After each text edit the
+several lines, soft breaks and the first text typed into an empty Document run as one attempt of the editing context:
+their updates are held back until the last intent succeeds, and a refusal half way puts the document back as it was
+before the attempt, so nothing it wrote is shown, journaled or sent ([guarded steps](#guarded-steps)). Links that need
+several intents check protection before the first. After each text edit the
 controller compares the block text with what the view predicted; if they differ, the rest of the batch is refused as
 `stale` rather than applied at offsets the person did not see. An empty Document shows one placeholder block
 (`nibloft:empty`); text typed or pasted into it inserts the first paragraph.
@@ -158,25 +186,76 @@ The link prompt is a native alert. JavaScript validates the address with the rea
 
 Paste inserts the pasteboard's plain text. Each line after the first becomes a new block, exactly as if Enter had been
 pressed, so lines pasted into a list item become items. Rich text from other apps and Nibloft's own copies paste as
-their plain text. A paste of more than 24,000 UTF-16 units or 200 lines is refused as `too-large`. Rich and
-multi-block paste need a fragment intent in the model and are later work.
+their plain text. Rich and multi-block paste need a fragment intent in the model and are later work.
+
+Each further line is one `splitBlock` and each soft break one `insertHardBreak`, and the model re-projects the
+Document for every intent, so a paste costs about one intent's time per piece. In Hermes on the simulator, 15 lines
+took 61 ms in a Document of 500 blocks and two lines 93 ms at 6,000. A soft break costs about three lines (14 took
+168 ms at 500 blocks), since each one re-projects its block, which grows with every break. A split also copies the
+text after the caret into the new block. The paste budget keeps a paste near two frames on an iPad and its update
+small:
+
+- at most 24,000 UTF-16 units of text;
+- work of at most `min(200, ⌊7,200 / (blocks + 100)⌋)` lines, a soft break counting as three: 70 lines or 23 soft
+  breaks in a short Document, 11 lines or three soft breaks at 500 blocks. Two lines, or one line with one soft break,
+  always fit, as Enter or Shift-Return with text after it would; at 6,000 blocks that is all that fits;
+- copied text, counted as for structural edits, under 24,000 units.
+
+A paste over budget is refused as `too-large` before anything is applied. Soft breaks are inserted last first, so the
+text after the caret is copied once, not once per break.
 
 ## Undo
 
 The session keeps one `Y.UndoManager` over the body fragment, tracking only `DOCUMENT_EDIT_ORIGIN`, with a 500 ms
-capture window. Edit tracking stamps (`DOCUMENT_METADATA_ORIGIN`) and remote changes stay outside it. Undo and redo
-run the manager directly; their transactions are journaled and sent like any edit. The history lives as long as the
-session and is shared by the panes showing the page.
+capture window. Edit tracking stamps (`DOCUMENT_METADATA_ORIGIN`) and remote changes stay outside it. The history
+lives as long as the session and is shared by the panes showing the page. Edits inside the capture window are one step
+whatever their kind, as on the web; an edit of several intents (paste, link change, divider with its trailing
+paragraph) is always one step.
 
-Undoing a structural edit can delete a Yjs element together with content a peer added inside it. Until undo is
-guarded, any remote change that touches a block an undo or redo step affected clears both stacks. Keeping text steps
-across remote edits is later work.
+Undo and redo write to the Yjs body directly, outside the model's guarded intents, so the editing context checks every
+step before its update may leave the device:
 
-Until the session exists, `createEditingContext` (`context.ts`) creates the manager with the binding, and
-`undoHistory(context)` keeps the selections and the stack clearing for every controller on that context. A remote
-change touches a block when it changes the block's children or attributes or deletes it. Edits inside the capture
-window are one step whatever their kind, as on the web; an edit of several intents (paste, link change, divider with
-its trailing paragraph) is always one step.
+- **Protected content.** A step whose changes would reach inside anything the model reports as protected or opaque, or
+  inside one of their ancestors, is not run: both stacks are cleared, the controller refuses the request as
+  `protected`, and a `state` delivery reports that nothing can be undone or redone. The check is conservative: a step
+  that changes text in a block holding any protected span is refused, even if the change lies outside the span.
+- **Divergence.** Yjs 13.6.33 can restore an item in a way other replicas decode differently from the replica that
+  made it: the live document then reads "fiev" where every replica built from its updates reads "five" (upstream
+  issue 864, open, with an unmerged fix; the redo code on Yjs's main branch is unchanged). The context therefore
+  [guards the step](#guarded-steps) and compares the result with a mirror replica built only from released updates. If
+  they differ, the step's update is withheld, the document is put back as it was before the step, both stacks are
+  cleared, and the controller refuses the request as `undo-unavailable`.
+- **Remote changes.** Undoing a structural edit can delete a Yjs element together with content a peer added inside it,
+  so a remote change that touches a block an undo or redo step affected clears both stacks. A remote change touches a
+  block when it changes the block's children or attributes or deletes it. Keeping text steps across remote edits is
+  later work.
+
+Until the session exists, `createEditingContext` (`context.ts`) creates the manager with the binding, and every
+controller on that context shares its history: the selections, the checks and the stack clearing.
+
+### Guarded steps
+
+An undo or redo step, and an attempt of several intents (a paste, soft breaks, the first text of an empty Document),
+run with every Yjs update they produce held back inside the editing context. After the step, the context applies the
+held updates to its mirror, a replica that has received exactly the updates released so far, and compares the two
+documents where the step changed them: the order of the items of every changed text and list and the winning value of
+every changed attribute. If they agree, and an attempt's result is accepted, the updates are released to `onUpdate`
+listeners and the mirror. Otherwise the context builds a new `Y.Doc` from the state before the step, with a new client
+ID but the same item IDs and so the same refs, binds it, replaces the editing document with it, and calls `onReplace`
+listeners; the held updates are dropped and never leave the device.
+
+The session must keep this contract (written out in `context.ts`):
+
+- journal and send only the updates `onUpdate` delivers, never those of `doc.on("update")`, and sync peers with
+  `encodeReleased` rather than by encoding the editing document;
+- apply server and peer updates to `context.doc` as read at that moment, and stop using a document once `onReplace`
+  has replaced it (the session destroys it);
+- not read the editing document while a step runs; the controller runs each step synchronously.
+
+The check costs nothing measurable on an ordinary step (an undo takes 1.1 ms in a Document of 500 blocks and 11.4 ms
+at 6,000 under Node, the same as an unchecked one). Rebuilding after a divergence or a refused attempt takes 21 ms and
+130 ms under Node, and 72 ms and 927 ms in Hermes on a loaded simulator. A rebuild also clears both stacks, since
+their items belong to the replaced document.
 
 ## Document state on the iPad
 
@@ -641,6 +720,13 @@ The model takes 11.0 ms median and 18.0 ms p95 for a keystroke in one 5,000-item
   stays bounded instead of growing with the burst.
 - The remaining cost is the re-projection of the list block that holds all 5,000 items. Reducing it means changing
   how the guarded projection reuses entries, the code that protects unknown content, for a gain of about 2 ms.
+
+Recording each text block's unit identities, which the [text splices](#adapter) need, adds about 0.7 ms (some 18 %)
+to the model's keystroke in that list under Node, measured against the projection without them on the same machine.
+In Hermes on the simulator (Release) the keystroke measured 21.0 ms median and 28.2 ms p95, against 16.3 ms and
+18.5 ms before, in another session. The model re-reads every item of the list on each keystroke and records their
+units each time; deriving the previous units from the transaction's state vector and delete set, only for the blocks
+that changed, would remove that cost.
 
 The simulator check and the hardware run must keep the 100 ms p95 target while typing in that Document.
 

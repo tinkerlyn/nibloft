@@ -63,6 +63,22 @@ export interface MovedBlockRange {
   readonly delta: number;
 }
 
+/**
+ * One change to a text block's units, applied in order: at `offset` (after the earlier splices of the same block),
+ * `removed` units go and `inserted` new ones take their place.
+ */
+export interface TextSplice {
+  readonly offset: number;
+  readonly removed: number;
+  readonly inserted: number;
+}
+
+/** Where a text block that kept its ref changed its units, from the Yjs identity of every unit. */
+export interface TextChange {
+  readonly ref: BlockRef;
+  readonly splices: readonly TextSplice[];
+}
+
 export interface ProjectionChanges {
   readonly fromRevision: number;
   readonly toRevision: number;
@@ -70,6 +86,8 @@ export interface ProjectionChanges {
   readonly removed: readonly BlockLocation[];
   readonly changed: readonly BlockLocation[];
   readonly moved: readonly MovedBlockRange[];
+  /** Text blocks in both revisions whose units changed. A block whose marks alone changed has no entry. */
+  readonly text: readonly TextChange[];
 }
 
 export type Container = Y.XmlFragment | Y.XmlElement;
@@ -108,6 +126,12 @@ export interface Entry {
   readonly clean?: ProseMirrorNode;
   readonly children: readonly Entry[];
   readonly segments: readonly Segment[];
+  /**
+   * A text block's units by Yjs identity: runs of `[client, clock, length]`, one unit per UTF-16 code unit of text and
+   * one per inline element, in offset order. Units keep their identity through formatting and splitting, so comparing
+   * two revisions names exactly where units went and came.
+   */
+  readonly units?: readonly number[];
 }
 
 export interface Inspection {
@@ -139,22 +163,37 @@ function nameOf(value: unknown): string {
   return value === null ? "null" : typeof value;
 }
 
-function readChildren(container: Container, previous?: Inspection): { value: unknown; ref: BlockRef }[] {
-  const children: { value: unknown; ref: BlockRef }[] = [];
+function readChildren(container: Container, previous?: Inspection): { value: unknown; ref: BlockRef; id: Y.ID }[] {
+  const children: { value: unknown; ref: BlockRef; id: Y.ID }[] = [];
   for (let item = container._start; item; item = item.right) {
     if (item.deleted || !item.countable) continue;
     const value = item.content instanceof Y.ContentType ? item.content.type : undefined;
     if (value instanceof Y.XmlElement) {
-      children.push({ value, ref: previous?.parents.get(value)?.view.ref ?? refFor(value) });
+      children.push({ value, ref: previous?.parents.get(value)?.view.ref ?? refFor(value), id: item.id });
       continue;
     }
     const values: unknown[] = item.content.getContent();
     for (let offset = 0; offset < values.length; offset++) {
       const value = values[offset];
-      children.push({ value, ref: encodePosition(new Y.RelativePosition(null, null, Y.createID(item.id.client, item.id.clock + offset))) });
+      const id = Y.createID(item.id.client, item.id.clock + offset);
+      children.push({ value, ref: encodePosition(new Y.RelativePosition(null, null, id)), id });
     }
   }
   return children;
+}
+
+/** Appends a run of units, merging it into the previous run when it continues it. */
+function pushUnits(units: number[], client: number, clock: number, length: number) {
+  const last = units.length - 3;
+  if (last >= 0 && units[last] === client && units[last + 1] + units[last + 2] === clock) units[last + 2] += length;
+  else units.push(client, clock, length);
+}
+
+/** The units of an XmlText: every countable live item, in order; their lengths sum to the text's length. */
+function textUnits(y: Y.XmlText, units: number[]) {
+  for (let item = y._start; item; item = item.right) {
+    if (!item.deleted && item.countable) pushUnits(units, item.id.client, item.id.clock, item.length);
+  }
 }
 
 export function attributesReason(owner: string, attrs: Record<string, unknown>, specs: Attrs, keys = Object.keys(attrs)): Protection | undefined {
@@ -217,9 +256,11 @@ function forTextBlock(y: Y.XmlElement, initial: Entry, node: ProseMirrorNode): E
   const inline: Inline[] = [];
   const segments: Segment[] = [];
   const children: ProseMirrorNode[] = [];
+  const units: number[] = [];
   let offset = 0;
-  for (const { value: child } of readChildren(y)) {
+  for (const { value: child, id } of readChildren(y)) {
     if (child instanceof Y.XmlText) {
+      textUnits(child, units);
       const segment = readText(child, offset);
       segments.push(segment);
       for (const { size, marks, view } of segment.pieces) {
@@ -247,6 +288,7 @@ function forTextBlock(y: Y.XmlElement, initial: Entry, node: ProseMirrorNode): E
       reason = type ? "invalid-content" : "unknown-node";
     }
     segments.push({ kind: "atom", y: child, node, start: offset, end: offset + 1, reason });
+    pushUnits(units, id.client, id.clock, 1);
     const bounds = { from: offset, to: offset + 1 };
     if (node) {
       children.push(node);
@@ -263,12 +305,13 @@ function forTextBlock(y: Y.XmlElement, initial: Entry, node: ProseMirrorNode): E
     ...initial,
     view: { kind: "text-block", ref: initial.view.ref, name: y.nodeName as "paragraph" | "heading", attrs: { ...node.attrs }, inline, length: offset },
     segments,
+    units,
     clean: segments.some((segment) => segment.reason) || !node.type.validContent(content) ? undefined : node.copy(content),
   };
 }
 
 function readBlock(
-  { value: y, ref }: ReturnType<typeof readChildren>[number],
+  { value: y, ref }: { value: unknown; ref: BlockRef },
   parent: Container,
   index: number,
   permitted: (name: string) => boolean,
@@ -419,7 +462,7 @@ export function entryIsCurrent(entry: Entry, scope: "attributes" | "subtree"): b
 }
 
 export function inspect(fragment: Y.XmlFragment, revision: number, reuse?: ProjectionReuse): Inspection {
-  const readRoot = (child: ReturnType<typeof readChildren>[number], index: number) => {
+  const readRoot = (child: { value: unknown; ref: BlockRef }, index: number) => {
     const previous = reuse?.previous.entries.get(child.ref);
     // At the root, a sibling change cannot affect the schema permissions.
     if (previous && previous.y === child.value && !reuse?.dirty.has(child.value)) {
@@ -459,11 +502,18 @@ export function projectionChanges(before: Inspection, after: Inspection): Projec
     parent: inspection.parents.get(entry.parent)?.view.ref ?? null,
     index: entry.index,
   });
+  const text: TextChange[] = [];
   for (const entry of after.ordered) {
     const previous = before.entries.get(entry.view.ref);
     if (!previous) inserted.push(location(entry, after));
     else {
-      if (previous.view !== entry.view) changed.push(location(entry, after));
+      if (previous.view !== entry.view) {
+        changed.push(location(entry, after));
+        if (previous.units && entry.units && previous.units !== entry.units) {
+          const splices = unitSplices(previous.units, entry.units);
+          if (splices.length) text.push({ ref: entry.view.ref, splices });
+        }
+      }
       if (previous.index !== entry.index) {
         // A Yjs child keeps its parent for the lifetime of its item. Edits
         // that relocate it across parents appear as a removal and insertion.
@@ -482,7 +532,121 @@ export function projectionChanges(before: Inspection, after: Inspection): Projec
   for (const entry of before.ordered) {
     if (!after.entries.has(entry.view.ref)) removed.push(location(entry, before));
   }
-  return { fromRevision: before.projection.revision, toRevision: after.projection.revision, inserted, removed, changed, moved };
+  return { fromRevision: before.projection.revision, toRevision: after.projection.revision, inserted, removed, changed, moved, text };
+}
+
+/** Each client's runs of a unit list, sorted by clock, with where each run starts in the list. */
+function unitIndex(units: readonly number[]) {
+  const index = new Map<number, number[]>();
+  for (let i = 0; i < units.length; i += 3) {
+    let runs = index.get(units[i]);
+    if (!runs) index.set(units[i], (runs = []));
+    runs.push(units[i + 1], units[i + 2]);
+  }
+  for (const [client, runs] of index) {
+    const pairs: [number, number][] = [];
+    for (let i = 0; i < runs.length; i += 2) pairs.push([runs[i], runs[i + 1]]);
+    pairs.sort((a, b) => a[0] - b[0]);
+    index.set(client, pairs.flat());
+  }
+  return index;
+}
+
+/**
+ * How many units from (client, clock) on, at most `length`, are present (or absent) in an index: the length of the
+ * stretch that shares the first unit's presence.
+ */
+function presence(index: ReadonlyMap<number, readonly number[]>, client: number, clock: number, length: number): { present: boolean; length: number } {
+  const runs = index.get(client);
+  if (!runs) return { present: false, length };
+  // The last run starting at or before the clock.
+  let low = 0;
+  let high = runs.length / 2 - 1;
+  let found = -1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if (runs[middle * 2] <= clock) {
+      found = middle;
+      low = middle + 1;
+    } else high = middle - 1;
+  }
+  if (found >= 0 && clock < runs[found * 2] + runs[found * 2 + 1]) {
+    return { present: true, length: Math.min(length, runs[found * 2] + runs[found * 2 + 1] - clock) };
+  }
+  const next = found + 1 < runs.length / 2 ? runs[(found + 1) * 2] : Number.POSITIVE_INFINITY;
+  return { present: false, length: Math.min(length, next - clock) };
+}
+
+/**
+ * The splices that turn one unit list into another. Yjs never reorders surviving items, so units present in both
+ * lists appear in the same order in each; every other unit was removed or inserted between two surviving ones.
+ */
+export function unitSplices(before: readonly number[], after: readonly number[]): TextSplice[] {
+  const inAfter = unitIndex(after);
+  const inBefore = unitIndex(before);
+  const splices: TextSplice[] = [];
+  let removed = 0;
+  let inserted = 0;
+  let offset = 0;
+  const flush = () => {
+    if (removed || inserted) splices.push({ offset: offset - inserted, removed, inserted });
+    removed = 0;
+    inserted = 0;
+  };
+  // Cursors: run index (in steps of 3) and units consumed within that run.
+  let i = 0;
+  let iUsed = 0;
+  let j = 0;
+  let jUsed = 0;
+  while (i < before.length || j < after.length) {
+    const a = i < before.length ? { client: before[i], clock: before[i + 1] + iUsed, length: before[i + 2] - iUsed } : undefined;
+    const b = j < after.length ? { client: after[j], clock: after[j + 1] + jUsed, length: after[j + 2] - jUsed } : undefined;
+    let step: number;
+    if (a && b && a.client === b.client && a.clock === b.clock) {
+      flush();
+      step = Math.min(a.length, b.length);
+      offset += step;
+      iUsed += step;
+      jUsed += step;
+    } else {
+      const gone = a ? presence(inAfter, a.client, a.clock, a.length) : undefined;
+      if (a && gone && !gone.present) {
+        step = gone.length;
+        removed += step;
+        iUsed += step;
+      } else {
+        const came = b ? presence(inBefore, b.client, b.clock, b.length) : undefined;
+        if (!b || !came || came.present) {
+          // Both units survive yet differ: their order changed, which Yjs does not do. Report one replacement.
+          const rest = (units: readonly number[], from: number, used: number) => {
+            let total = -used;
+            for (let k = from; k < units.length; k += 3) total += units[k + 2];
+            return total;
+          };
+          removed += rest(before, i, iUsed);
+          inserted += rest(after, j, jUsed);
+          offset += rest(after, j, jUsed);
+          i = before.length;
+          j = after.length;
+          break;
+        }
+        step = came.length;
+        inserted += step;
+        offset += step;
+        jUsed += step;
+      }
+    }
+    if (i < before.length && iUsed === before[i + 2]) {
+      i += 3;
+      iUsed = 0;
+    }
+    if (j < after.length && jUsed === after[j + 2]) {
+      j += 3;
+      jUsed = 0;
+    }
+  }
+  flush();
+  return splices;
 }
 
 export function offsetIsValid(entry: Entry, offset: number): boolean {

@@ -1,8 +1,5 @@
-import * as Y from "yjs";
 import {
-  bindDocument,
   type Block as ModelBlock,
-  type DocumentBinding,
   type DocumentProjection,
   type EditIntent,
   type EditResult,
@@ -33,18 +30,46 @@ import {
   type TextBlockType,
 } from "../input/protocol";
 import { DisplayAdapter, PLACEHOLDER_REF, type Describe, type Entry } from "./adapter";
-import { undoHistory, type EditingContext, type UndoHistory } from "./context";
+import type { EditingContext, UndoHistory } from "./context";
 import { documentDescriber } from "./describe";
 
-/** The most UTF-16 units one edit may insert, and the most lines one paste may hold. */
+/** The most UTF-16 units one edit may insert, and the most lines and hard breaks one paste may hold. */
 export const INSERT_LIMIT = 24_000;
 export const PASTE_LINE_LIMIT = 200;
+/**
+ * Every line of a paste is a model intent or two, and the model's time for one grows with the Document: in Hermes on
+ * the simulator, a 15-line paste took 61 ms at 500 blocks and a paste of two lines 93 ms at 6,000. A hard break costs
+ * about three lines (14 took 168 ms at 500 blocks), since each one re-projects its block, which grows with every break.
+ * A paste may cost as much as keeps it near two frames on an iPad: this budget, counted in lines, over (blocks + 100),
+ * so 11 lines or three hard breaks at 500 blocks and 70 lines in a short Document. Two pieces (two lines, or one line
+ * with one hard break) always fit, as Enter or Shift-Return with text after it would.
+ */
+export const PASTE_WORK_LIMIT = 7_200;
+
+/** What one hard break costs, counted in lines. */
+export const HARD_BREAK_WORK = 3;
+
+/** The work, counted in lines, that one paste may cost in a Document of `blocks` display blocks. */
+export function pasteWorkLimit(blocks: number) {
+  return Math.min(PASTE_LINE_LIMIT, Math.floor(PASTE_WORK_LIMIT / (blocks + 100)));
+}
+
+/** Whether `lines` lines holding `breaks` hard breaks in all fit the paste budget of a Document of `blocks` blocks. */
+export function pasteFits(blocks: number, lines: number, breaks: number) {
+  return lines + breaks <= 2 || lines + breaks * HARD_BREAK_WORK <= pasteWorkLimit(blocks);
+}
+
 /**
  * What a structural edit may copy, in UTF-16 units of text plus a fixed allowance per block, mark run and atom, so that
  * one update stays under the server's 128 KiB limit even for text of three UTF-8 bytes per unit.
  */
 export const COPY_LIMIT = 24_000;
 export const COPY_ALLOWANCE = { block: 64, run: 32, atom: 64 } as const;
+/**
+ * The most update bytes a paste's dry run may produce: the server refuses updates over 128 KiB. The real run writes the
+ * same content under another client ID, a few bytes apart, so the margin covers it.
+ */
+export const UPDATE_LIMIT = 96 * 1024;
 /** Card previews follow remote changes at most this often. */
 export const CARD_REFRESH_MS = 1_000;
 
@@ -106,17 +131,30 @@ export class DocumentController {
     private readonly options: ControllerOptions,
   ) {
     this.readOnly = options.readOnly ?? false;
-    this.adapter = new DisplayAdapter(context.binding.project(), { describe: options.describe ?? documentDescriber(context.doc) });
-    this.history = undoHistory(context);
-    this.cleanup.push(this.history.attach());
-    this.cleanup.push(context.binding.subscribe((projection) => this.changed(projection)));
-    const stack = () => {
-      if (!this.local) this.publishState();
-    };
-    for (const event of ["stack-item-added", "stack-item-popped", "stack-cleared"] as const) {
-      context.undoManager.on(event, stack);
-      this.cleanup.push(() => context.undoManager.off(event, stack));
-    }
+    this.adapter = new DisplayAdapter(context.binding.project(), { describe: options.describe ?? documentDescriber(() => context.doc) });
+    this.history = context.history;
+    this.cleanup.push(
+      context.subscribe((projection, changes) => {
+        // Every change set, including those of this controller's own edits: the next patch places text with them.
+        this.adapter.record(changes.text);
+        this.changed(projection);
+      }),
+      context.onStack(() => {
+        if (!this.local) this.publishState();
+      }),
+      // An undo step another pane made was released: the projections held back while it ran can show.
+      context.onSettled(() => this.changed(context.binding.project())),
+      // The editing document was rebuilt as it was before a refused undo step; the display never showed the step.
+      context.onReplace(() => {
+        const patch = this.adapter.rebind(context.binding.project());
+        if (patch && !this.destroyed) this.options.send({ type: "remote", patch });
+      }),
+    );
+  }
+
+  /** Text blocks whose change came without splices, patched as a whole: none in a sound run. */
+  get unplacedTextChanges() {
+    return this.adapter.unplacedTextChanges;
   }
 
   /** The display to mount the view with. Undo availability starts unknown to the view: publish it after mounting. */
@@ -177,11 +215,22 @@ export class DocumentController {
 
   /** A projection published outside this controller's own edits: a remote change or another pane's edit. */
   private changed(projection: DocumentProjection) {
-    if (this.local || this.destroyed) return;
+    if (this.local || this.destroyed || this.context.stepping) return;
     const patch = this.adapter.update(projection);
     if (patch) this.options.send({ type: "remote", patch });
     this.scheduleCards();
     this.publishState();
+  }
+
+  /**
+   * Shows atom labels again if what they depend on changed while nothing else did: the day (relative dates) or the
+   * describer's `version` (page titles, plugin names). Any other change to the display checks this too; the session
+   * calls this when the day turns or the catalog changes.
+   */
+  refreshLabels() {
+    if (this.local || this.destroyed || this.context.stepping) return;
+    const patch = this.adapter.update(this.context.binding.project());
+    if (patch) this.options.send({ type: "remote", patch });
   }
 
   private scheduleCards() {
@@ -377,21 +426,30 @@ export class DocumentController {
     return { entry, text };
   }
 
-  /** Several model intents as one undo step, all or none: a dry run on a scratch copy finds a refusal first. */
-  private program(run: (runner: Runner) => EditResult, dryRun: boolean): EditResult {
-    if (dryRun) {
-      const scratch = scratchBinding(this.context);
-      try {
-        const trial = run({
-          apply: (intent) => scratch.binding.apply(intent, scratch.binding.project().revision),
-          resolve: (selection) => (selection ? scratch.binding.resolveSelection(selection) : null),
-        });
-        if (!trial.ok) return trial;
-      } finally {
-        scratch.destroy();
-      }
-    }
+  /** Several model intents as one undo step. */
+  private program(run: (runner: Runner) => EditResult): EditResult {
     return this.history.group(() => run(this.runner()));
+  }
+
+  /**
+   * A program run all or nothing: its updates are held until it ends, and released only if the model accepted every
+   * intent and they add up to no more than `UPDATE_LIMIT` bytes; otherwise the editing document is rebuilt as it was
+   * (see `EditingContext.attempt`). The run stops at the first intent past the limit.
+   */
+  private tried(run: (runner: Runner) => EditResult): Outcome {
+    const runner = this.runner();
+    const { result, kept, bytes } = this.context.attempt(
+      () =>
+        this.program(() =>
+          run({
+            apply: (intent) => (this.context.heldBytes > UPDATE_LIMIT ? { ok: false, reason: "unsupported-structure" } : runner.apply(intent)),
+            resolve: runner.resolve,
+          }),
+        ),
+      (result, bytes) => result.ok && bytes <= UPDATE_LIMIT,
+    );
+    if (kept) return this.outcome(result);
+    return refused(bytes > UPDATE_LIMIT ? "too-large" : result.ok ? "unsupported" : refusals[result.reason]);
   }
 
   private replace(range: Selection, text: string): Outcome {
@@ -404,12 +462,18 @@ export class DocumentController {
     if (typeof located === "string") return refused(located);
     // A hard break is an element the model inserts in a clean block only: refuse before the text goes in.
     if (located.entry.block.protected?.length) return refused("protected");
-    return this.outcome(this.program((runner) => insertText(runner, range, text), false));
+    // The last hard break copies the text after it in its run once (see `insertText`), as Enter copies its block.
+    const breaks = pieces.length - 1;
+    if (!pasteFits(this.adapter.size, 1, breaks) || this.weight(located.entry.model) + text.length + breaks * COPY_ALLOWANCE.atom > COPY_LIMIT) {
+      return refused("too-large");
+    }
+    return this.outcome(this.program((runner) => insertText(runner, range, text)));
   }
 
   private paste(range: Selection, text: string): Outcome {
     const lines = text.split(/\r\n|\r|\n/u);
-    if (text.length > INSERT_LIMIT || lines.length > PASTE_LINE_LIMIT) return refused("too-large");
+    // Every line and hard break is a model intent or two: their number bounds the model's time; `tried` bounds the size.
+    if (text.length > INSERT_LIMIT || !pasteFits(this.adapter.size, lines.length, text.split(hardBreak).length - 1)) return refused("too-large");
     if (!lines.every(validText)) return refused("invalid-text");
     if (range.from.block === PLACEHOLDER_REF || range.to.block === PLACEHOLDER_REF) return this.intoPlaceholder(range, lines);
     if (lines.length === 1) return this.replace(range, lines[0]);
@@ -417,7 +481,7 @@ export class DocumentController {
     if (typeof located === "string") return refused(located);
     if (located.entry.block.protected?.length || isAtom(located.entry.block)) return refused("protected");
     if (this.splitWeight(located.entry) + text.length + lines.length * COPY_ALLOWANCE.block > COPY_LIMIT) return refused("too-large");
-    return this.outcome(this.program((runner) => pasteLines(runner, range, lines), true));
+    return this.tried((runner) => pasteLines(runner, range, lines));
   }
 
   /** Text typed or pasted into an empty Document's placeholder: the first paragraph, then the text. */
@@ -425,15 +489,13 @@ export class DocumentController {
     if (!this.adapter.entry(PLACEHOLDER_REF)) return refused("invalid-range");
     if (range.from.block !== range.to.block || range.from.offset !== 0 || range.to.offset !== 0) return refused("invalid-range");
     if (lines.length === 1 && !lines[0]) return done;
-    return this.outcome(
-      this.program((runner) => {
-        const created = runner.apply({ type: "insertBlock", blockType: "paragraph" });
-        if (!created.ok) return created;
-        const landing = runner.resolve(created.selection);
-        if (!landing) return { ok: false, reason: "unsupported-structure" };
-        return pasteLines(runner, landing, lines);
-      }, true),
-    );
+    return this.tried((runner) => {
+      const created = runner.apply({ type: "insertBlock", blockType: "paragraph" });
+      if (!created.ok) return created;
+      const landing = runner.resolve(created.selection);
+      if (!landing) return { ok: false, reason: "unsupported-structure" };
+      return pasteLines(runner, landing, lines);
+    });
   }
 
   private split(at: Point): Outcome {
@@ -535,7 +597,7 @@ export class DocumentController {
         }
         if (target) result = runner.apply({ type: "toggleMark", range, mark: "link", attrs: { href: target } });
         return result;
-      }, false),
+      }),
     );
   }
 
@@ -584,7 +646,7 @@ export class DocumentController {
       inserted = runner.apply({ type: "insertBlock", blockType: name, before });
       if (!inserted.ok || !trailing) return inserted;
       return runner.apply({ type: "insertBlock", blockType: "paragraph" });
-    }, false);
+    });
     return this.outcome(result.ok && inserted?.ok ? inserted : result);
   }
 
@@ -601,8 +663,10 @@ export class DocumentController {
   private undo(direction: "undo" | "redo"): Outcome {
     const { doc } = this.context;
     if (doc._transaction || doc._transactionCleanups.length) return refused("stale");
-    const { applied, selection } = this.history.step(direction);
-    if (!applied) return refused("undo-unavailable");
+    const result = this.history.step(direction);
+    if (result.status === "protected") return refused("protected");
+    if (result.status !== "applied") return refused("undo-unavailable");
+    const { selection } = result;
     if (!selection) return done;
     return {
       ok: true,
@@ -732,14 +796,24 @@ export function createDocumentController(context: EditingContext, options: Contr
 
 // Model programs: several intents run against one binding, in order, stopping at the first refusal.
 
-/** Text with hard breaks: each U+2028 is a hard break element between the text before and after it. */
+/**
+ * Text with hard breaks: each U+2028 is a hard break element between the text before and after it.
+ *
+ * A hard break inside a run of text moves the rest of the run into a new text node, so breaks inserted from left to
+ * right would copy the text after the caret once per break. The last break goes in first, copying it once; the others
+ * and the pieces between them go in before that break, where nothing follows them in their run. The result is the one
+ * the left-to-right order gives: text inserted after a break takes the break's (lack of) marks either way.
+ */
 function insertText(runner: Runner, range: TextRange, text: string): EditResult {
   const pieces = text.split(hardBreak);
   const block = range.from.block;
   let result: EditResult = runner.apply({ type: "replaceText", range, text: pieces[0] });
-  if (!result.ok) return result;
+  if (!result.ok || pieces.length === 1) return result;
   let offset = range.from.offset + pieces[0].length;
-  for (const piece of pieces.slice(1)) {
+  const last = runner.apply({ type: "insertHardBreak", block, offset });
+  if (!last.ok) return last;
+  result = last;
+  for (const piece of pieces.slice(1, -1)) {
     result = runner.apply({ type: "insertHardBreak", block, offset });
     if (!result.ok) return result;
     offset++;
@@ -748,7 +822,10 @@ function insertText(runner: Runner, range: TextRange, text: string): EditResult 
     if (!result.ok) return result;
     offset += piece.length;
   }
-  return result;
+  const final = pieces.at(-1)!;
+  // Without a last piece the caret stays after the last break: its relative position follows it.
+  if (!final) return { ...result, selection: last.selection };
+  return runner.apply({ type: "replaceText", range: caretAt(block, offset + 1), text: final });
 }
 
 /** Lines as if Enter were pressed between them: the first replaces the range, each further one starts a new block. */
@@ -788,25 +865,6 @@ function linkedStretches(block: Extract<ModelBlock, { kind: "text-block" }>, fro
     } else stretches.push({ from: start, to: end, hrefs: new Set([link.attrs.href]) });
   }
   return stretches;
-}
-
-/** A copy of the editing document to try a program on, with the same client ID and nothing listening. */
-function scratchBinding(context: EditingContext): { binding: DocumentBinding; destroy(): void } {
-  const doc = new Y.Doc({ gc: context.doc.gc });
-  doc.clientID = context.doc.clientID;
-  let name = "default";
-  for (const [key, type] of context.doc.share) if (type === (context.fragment as unknown)) name = key;
-  // Create the typed fragment before loading the update, as the model requires.
-  const fragment = doc.getXmlFragment(name);
-  Y.applyUpdate(doc, Y.encodeStateAsUpdate(context.doc));
-  const binding = bindDocument(fragment, undefined, { trailingParagraph: context.trailingParagraph });
-  return {
-    binding,
-    destroy() {
-      binding.destroy();
-      doc.destroy();
-    },
-  };
 }
 
 /** The range an edit starts from: the selection its undo step restores. */

@@ -86,9 +86,8 @@ const REMOTE = Symbol("Prototype remote peer");
  * second in-memory peer whose edits arrive as Yjs updates, as a collaborator's would.
  */
 export class PrototypeDocument {
-  readonly doc = new Y.Doc();
   readonly peer = new Y.Doc();
-  readonly context: EditingContext & { destroy(): void };
+  readonly context: EditingContext;
   readonly controller: DocumentController;
   private readonly peerBinding: DocumentBinding;
   private readonly found = new Map<string, Y.XmlElement>();
@@ -97,12 +96,13 @@ export class PrototypeDocument {
 
   constructor(body: readonly ContentNode[], send: (delivery: Delivery) => void) {
     // The web peer writes the content; this device loads it as an update, as it would from the server.
-    const fragment = this.doc.getXmlFragment(DOCUMENT_FIELD);
+    const doc = new Y.Doc();
+    const fragment = doc.getXmlFragment(DOCUMENT_FIELD);
     const peerFragment = this.peer.getXmlFragment(DOCUMENT_FIELD);
     this.peer.transact(() => writeContent(peerFragment, body), REMOTE);
-    Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(this.peer), REMOTE);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(this.peer), REMOTE);
     // The peer's edits reach this device at once. This device's edits reach the peer just before the peer edits, so
-    // that typing here is not slowed by keeping a second projection current.
+    // that typing here is not slowed by keeping a second projection current; the peer gets only released updates.
     const fromPeer = (update: Uint8Array, origin: unknown) => {
       if (origin === SYNC) return;
       if (this.held) this.held.push(update);
@@ -111,8 +111,15 @@ export class PrototypeDocument {
     this.peer.on("update", fromPeer);
     this.release.push(() => this.peer.off("update", fromPeer));
     this.context = createEditingContext(fragment);
+    // A refused undo step rebuilds the editing document; the one it replaced is no longer used.
+    this.release.push(this.context.onReplace((previous) => previous.destroy()));
     this.peerBinding = bindDocument(peerFragment);
     this.controller = new DocumentController(this.context, { send });
+  }
+
+  /** The editing document: the context's current one. */
+  get doc() {
+    return this.context.doc;
   }
 
   get readOnly() {
@@ -184,10 +191,9 @@ export class PrototypeDocument {
     };
   }
 
-  /** Brings the peer up to date with this device. */
+  /** Brings the peer up to date with what this device released. */
   syncPeer() {
-    const missing = Y.encodeStateAsUpdate(this.doc, Y.encodeStateVector(this.peer));
-    Y.applyUpdate(this.peer, missing, SYNC);
+    Y.applyUpdate(this.peer, this.context.encodeReleased(Y.encodeStateVector(this.peer)), SYNC);
   }
 
   /** The Debug buttons' collaborator: a short insertion before, inside or after the block holding the caret. */
@@ -211,10 +217,11 @@ export class PrototypeDocument {
 
   destroy() {
     this.controller.destroy();
-    this.context.destroy();
     this.peerBinding.destroy();
     for (const release of this.release.splice(0)) release();
-    this.doc.destroy();
+    const doc = this.doc;
+    this.context.destroy();
+    doc.destroy();
     this.peer.destroy();
   }
 }

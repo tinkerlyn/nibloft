@@ -1,0 +1,201 @@
+import * as Y from "yjs";
+import { afterEach, describe, expect, test } from "vitest";
+import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { content } from "../../../src/document/input/prototypeDocument";
+import type { ContentNode } from "../../../src/document/input/prototypeDocument";
+import type { Edit } from "../../../src/document/input/protocol";
+import type { StepResult } from "../../../src/document/edit/context";
+import { canonicalState, contentDocument, editing, point, range, releasedPeer } from "./helpers";
+
+const { paragraph, node } = content;
+const p = (value: string) => paragraph(null, value);
+const item = (...children: ContentNode[]) => node("listItem", {}, ...children);
+
+const cleanup: (() => void)[] = [];
+afterEach(() => {
+  for (const release of cleanup.splice(0)) release();
+});
+
+/** A session whose released updates feed a peer, and whose undo steps are counted by outcome. */
+function open(body: readonly ContentNode[]) {
+  const session = editing(contentDocument(body), { trailingParagraph: true });
+  const peer = releasedPeer(session.context);
+  const steps: StepResult["status"][] = [];
+  const step = session.context.step.bind(session.context);
+  session.context.step = (direction) => {
+    const result = step(direction);
+    steps.push(result.status);
+    return result;
+  };
+  cleanup.push(
+    () => peer.destroy(),
+    () => session.destroy(),
+  );
+  const find = (text: string) => session.replica.blocks.find((block) => block.runs.map((run) => run.text).join("") === text)?.ref ?? "missing";
+  const run = (edit: Edit) => {
+    const ack = session.edit(edit);
+    session.verify();
+    peer.check();
+    return ack.status === "applied" ? "applied" : ack.reason;
+  };
+  return { session, peer, steps, find, run };
+}
+
+const numbered = () => [node("orderedList", {}, item(p("four")), item(p("five")), item(p("six"))), p("after")];
+
+describe("undo results other replicas would decode differently (Yjs 13.6.33, upstream issue 864)", () => {
+  test("are refused: the step's update never leaves, the document is as before the step and both stacks are cleared", () => {
+    // Enter, undo, Enter, undo, then Backspace at the start of two list items (one undo step), then undo: Yjs restores
+    // "e" with the same item as origin and right origin, so the device would show "five" and every other replica "fiev".
+    const { session, peer, steps, find, run } = open(numbered());
+    expect([
+      run({ type: "split", at: point(find("five"), 2) }),
+      run({ type: "undo" }),
+      run({ type: "split", at: point(find("five"), 3) }),
+      run({ type: "undo" }),
+      run({ type: "joinBackward", at: point(find("four"), 0) }),
+      run({ type: "joinBackward", at: point(find("five"), 0) }),
+    ]).toEqual(["applied", "applied", "applied", "applied", "applied", "applied"]);
+    const display = session.texts();
+    const before = canonicalState(session.doc);
+    const document = session.doc;
+    const released = peer.updates;
+    let replaced = 0;
+    cleanup.push(session.context.onReplace((previous) => (replaced++, previous.destroy())));
+
+    expect(run({ type: "undo" })).toBe("undo-unavailable");
+    expect(steps.at(-1)).toBe("diverged");
+    // Nothing left the device, the display never showed the step, and the document is the one from before it.
+    expect(peer.updates).toBe(released);
+    expect(session.texts()).toEqual(display);
+    expect(replaced).toBe(1);
+    expect(session.doc).not.toBe(document);
+    expect(canonicalState(session.doc)).toEqual(before);
+    expect(session.controller.state()).toEqual({ canUndo: false, canRedo: false });
+    expect(session.deliveries.filter((delivery) => delivery.type === "state").at(-1)).toEqual({ type: "state", canUndo: false, canRedo: false });
+
+    // Editing goes on in the rebuilt document, under the same refs, and every replica follows.
+    expect(run({ type: "insert", at: point(find("five"), 4), text: "!" })).toBe("applied");
+    expect(session.texts()).toContain("five!");
+    expect(run({ type: "undo" })).toBe("applied");
+    expect(session.texts()).toEqual(display);
+  });
+
+  test("every shortened or separated form of the sequence keeps the replicas equal", () => {
+    type Step = [string, (find: (text: string) => string) => Edit];
+    const all: Step[] = [
+      ["type x", (find) => ({ type: "insert", at: point(find("five"), 4), text: "x" })],
+      ["undo", () => ({ type: "undo" })],
+      ["split five@2", (find) => ({ type: "split", at: point(find("five"), 2) })],
+      ["delete four[2,3]", (find) => ({ type: "delete", range: range(find("four"), 2, 3) })],
+      ["split five@3", (find) => ({ type: "split", at: point(find("five"), 3) })],
+      ["lift four", (find) => ({ type: "joinBackward", at: point(find("four"), 0) })],
+      ["redo", () => ({ type: "redo" })],
+      ["lift five", (find) => ({ type: "joinBackward", at: point(find("five"), 0) })],
+      ["outdent six", (find) => ({ type: "outdent", at: point(find("six"), 3) })],
+    ];
+    const pick = (...names: string[]) => names.map((name) => all.find(([label]) => label === name)!);
+    const variants: Record<string, Step[]> = {
+      shortest: pick("split five@2", "undo", "split five@3", "undo", "lift four", "lift five", "undo"),
+      separateSteps: pick("split five@2", "undo", "split five@3", "undo", "lift four", "redo", "lift five", "undo", "undo"),
+      separateStepsOneUndo: pick("split five@2", "undo", "split five@3", "undo", "lift four", "redo", "lift five", "undo"),
+      oneSplitOnly: pick("split five@3", "undo", "lift four", "lift five", "undo"),
+      noLiftFour: pick("split five@2", "undo", "split five@3", "undo", "lift five", "undo"),
+      original: pick(
+        "type x",
+        "undo",
+        "split five@2",
+        "undo",
+        "delete four[2,3]",
+        "split five@3",
+        "undo",
+        "lift four",
+        "redo",
+        "lift five",
+        "redo",
+        "outdent six",
+        "undo",
+        "undo",
+      ),
+    };
+    const diverged: string[] = [];
+    for (const [name, steps] of Object.entries(variants)) {
+      const opened = open([node("orderedList", { start: 4, type: "I" }, item(p("four")), item(p("five")), item(p("six"))), p("after")]);
+      // Each step checks that the live document, its encoded state and the peer agree.
+      for (const [, make] of steps) opened.run(make(opened.find));
+      if (opened.steps.includes("diverged")) diverged.push(name);
+      for (const release of cleanup.splice(0)) release();
+    }
+    // The guard is what keeps them equal: without it these variants diverge.
+    expect(diverged).toEqual(["shortest", "separateSteps", "separateStepsOneUndo", "original"]);
+  });
+});
+
+/** A peer's change, delivered to the device as a collaborator's update. */
+function fromPeer(doc: Y.Doc, change: (fragment: Y.XmlFragment) => void) {
+  const peer = new Y.Doc();
+  peer.getXmlFragment(DOCUMENT_FIELD);
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+  peer.transact(() => change(peer.getXmlFragment(DOCUMENT_FIELD)));
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer, Y.encodeStateVector(doc)), "remote");
+  peer.destroy();
+}
+
+const at = (fragment: Y.XmlFragment, path: readonly number[]) => {
+  let element = fragment.get(path[0]) as Y.XmlElement;
+  for (const index of path.slice(1)) element = element.get(index) as Y.XmlElement;
+  return element;
+};
+
+describe("undo inside content a peer has since made protected", () => {
+  const cases: [string, ContentNode[], number[], (find: (text: string) => string) => Edit][] = [
+    ["text in a list item", [node("bulletList", {}, item(p("one"))), p("end")], [0, 0], (find) => ({ type: "insert", at: point(find("one"), 3), text: "X" })],
+    ["text in a list", [node("bulletList", {}, item(p("one"))), p("end")], [0], (find) => ({ type: "insert", at: point(find("one"), 3), text: "X" })],
+    ["text in a quote", [node("blockquote", {}, p("one")), p("end")], [0], (find) => ({ type: "insert", at: point(find("one"), 3), text: "X" })],
+    [
+      "Enter in a list item inside a quote",
+      [node("blockquote", {}, node("bulletList", {}, item(p("onetwo")))), p("end")],
+      [0],
+      (find) => ({ type: "split", at: point(find("onetwo"), 3) }),
+    ],
+  ];
+  test.each(cases)("%s is refused as protected, changes nothing and clears both stacks", (_, body, path, edit) => {
+    const { session, peer, find, run } = open(body);
+    expect(run(edit(find))).toBe("applied");
+    // A newer web client adds an attribute this device does not know to the enclosing block.
+    fromPeer(session.doc, (fragment) => at(fragment, path).setAttribute("futureData", "peer"));
+    session.verify();
+    const before = canonicalState(session.doc);
+    const released = peer.updates;
+    expect(run({ type: "undo" })).toBe("protected");
+    expect(canonicalState(session.doc)).toEqual(before);
+    expect(peer.updates).toBe(released);
+    expect(session.controller.state()).toEqual({ canUndo: false, canRedo: false });
+    expect(session.deliveries.filter((delivery) => delivery.type === "state").at(-1)).toEqual({ type: "state", canUndo: false, canRedo: false });
+  });
+
+  test("a change to the block the step touched itself clears both stacks as it arrives", () => {
+    for (const change of [
+      (fragment: Y.XmlFragment) => (fragment.get(0) as Y.XmlElement).setAttribute("futureData", "peer"),
+      (fragment: Y.XmlFragment) => ((fragment.get(0) as Y.XmlElement).get(0) as Y.XmlText).format(0, 5, { futureMark: { tint: "peer" } }),
+    ]) {
+      const { session, find, run } = open([p("one two"), p("end")]);
+      expect(run({ type: "insert", at: point(find("one two"), 3), text: "X" })).toBe("applied");
+      fromPeer(session.doc, change);
+      expect(session.controller.state()).toEqual({ canUndo: false, canRedo: false });
+      const before = canonicalState(session.doc);
+      expect(run({ type: "undo" })).toBe("undo-unavailable");
+      expect(canonicalState(session.doc)).toEqual(before);
+    }
+  });
+
+  test("an undo step elsewhere still applies", () => {
+    const { session, find, run } = open([p("one"), p("two"), p("end")]);
+    expect(run({ type: "insert", at: point(find("two"), 3), text: "X" })).toBe("applied");
+    fromPeer(session.doc, (fragment) => (fragment.get(0) as Y.XmlElement).setAttribute("futureData", "peer"));
+    expect(run({ type: "undo" })).toBe("applied");
+    expect(session.texts().slice(1)).toEqual(["two", "end"]);
+    expect(run({ type: "redo" })).toBe("applied");
+    expect(session.texts()[1]).toBe("twoX");
+  });
+});

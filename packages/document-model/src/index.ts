@@ -26,8 +26,10 @@ export type {
   MovedBlockRange,
   ProjectionChanges,
   Protection,
+  TextChange,
   TextPoint,
   TextRange,
+  TextSplice,
 } from "./projection";
 export type { Attribute, Attributes, BlockName, InlineAtomName, MarkName } from "./schema";
 

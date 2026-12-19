@@ -21,14 +21,23 @@ export interface DescribeOptions {
   pageTitle?: (pageId: string) => string | undefined;
   /** The installed plugin's name for a plugin block's wire name. */
   pluginName?: (name: string) => string | undefined;
+  /** Changes whenever `pageTitle` or `pluginName` would answer differently, such as a catalog revision. */
+  version?: () => unknown;
+}
+
+/** The local calendar day of a moment: relative date labels change with it. */
+function dayKey(date: Date) {
+  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
 }
 
 /**
  * The read view's names for what the input cannot edit. Cards are located by their ref in the editing document and
  * read with the read view's own JSON reading and `readBlocks`, never through a converter that could write.
  */
-export function documentDescriber(doc: Y.Doc, options: DescribeOptions = {}): Describe {
+export function documentDescriber(source: Y.Doc | (() => Y.Doc), options: DescribeOptions = {}): Describe {
   const t = options.t ?? translate;
+  // The editing document can be replaced (see `EditingContext`); a getter reads the current one.
+  const current = typeof source === "function" ? source : () => source;
   return {
     atom(inline) {
       const attrs = inline.attrs;
@@ -60,11 +69,13 @@ export function documentDescriber(doc: Y.Doc, options: DescribeOptions = {}): De
     },
     // The read view shows an unknown inline node's text, else its plugin's name, else its wire name.
     opaque: (inline, block) => {
-      const node = inlineNode(doc, block.ref, inline.from);
+      const node = inlineNode(current(), block.ref, inline.from);
       const text = node ? nodeJSON(node).map(plainText).join("").trim() : "";
       return text || options.pluginName?.(inline.name) || inline.name;
     },
-    card: (block: ModelBlock) => describeCard(doc, block, t, options.pluginName),
+    card: (block: ModelBlock) => describeCard(current(), block, t, options.pluginName),
+    // Labels depend on the day (relative dates) and on what the app's own version covers (page titles, plugins).
+    version: () => `${dayKey(options.now?.() ?? new Date())}|${String(options.version?.() ?? "")}`,
   };
 }
 

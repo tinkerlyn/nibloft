@@ -60,7 +60,7 @@
         "text": "￼",
         "atom": {
           "kind": "known",
-          "label": "@Today"
+          "label": "@date(2026-03-08)"
         }
       },
       {
@@ -70,7 +70,7 @@
         "text": "￼",
         "atom": {
           "kind": "known",
-          "label": "Tomorrow"
+          "label": "date(2026-03-09)"
         }
       },
       {
