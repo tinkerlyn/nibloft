@@ -10,14 +10,17 @@ import {
   makeWindow,
   maxTabs,
   moveTab,
+  navigationPaneOf,
   openBeside,
   openTab,
+  pinnedPane,
   pruneWindow,
   saveOffset,
   shownEntry,
   shownTab,
   stepHistory,
   swapPanes,
+  togglePanePinned,
   togglePin,
   updatePane,
 } from "./model";
@@ -132,5 +135,72 @@ describe("workspace tabs", () => {
     expect(current(pruned.side!)).toBe("home");
     expect(JSON.stringify(pruned)).not.toContain("gone");
     expect(pruneWindow(pruned, () => true)).toBe(pruned);
+  });
+});
+
+// The same table of cases as packages/shared/test/panes.test.ts and the web's panes tests.
+describe("pinned pane", () => {
+  const split = () => openBeside(updatePane(makeWindow(), "main", (pane) => follow(pane, page("a"))), page("b"));
+  const pin = (pane: "main" | "side") => togglePanePinned(split(), pane);
+
+  it("changes the pane in use when nothing is pinned", () => {
+    expect(navigationPaneOf(split(), true, "main", page("x"))).toBe("main");
+    expect(navigationPaneOf(split(), true, "side", page("x"))).toBe("side");
+  });
+
+  it("sends a navigation to the other pane when the pane in use is pinned", () => {
+    expect(navigationPaneOf(pin("main"), true, "main", page("x"))).toBe("side");
+    expect(navigationPaneOf(pin("side"), true, "side", page("x"))).toBe("main");
+  });
+
+  it("leaves a navigation of the unpinned pane alone", () => {
+    expect(navigationPaneOf(pin("main"), true, "side", page("x"))).toBe("side");
+    expect(navigationPaneOf(pin("side"), true, "main", page("x"))).toBe("main");
+  });
+
+  it("keeps a navigation to what the pinned pane already shows in it", () => {
+    expect(navigationPaneOf(pin("main"), true, "main", page("a"))).toBe("main");
+    expect(navigationPaneOf(pin("side"), true, "side", page("b"))).toBe("side");
+  });
+
+  it("pins one pane at a time, and the same button releases it", () => {
+    const main = pin("main");
+    expect(pinnedPane(main, true)).toBe("main");
+    expect(pinnedPane(togglePanePinned(main, "side"), true)).toBe("side");
+    expect(pinnedPane(togglePanePinned(main, "main"), true)).toBeNull();
+  });
+
+  it("needs two panes: one pane has nothing to pin, a window too narrow for two keeps the pin and it waits", () => {
+    const one = makeWindow();
+    expect(togglePanePinned(one, "main")).toBe(one);
+    const main = pin("main");
+    expect(pinnedPane(main, false)).toBeNull();
+    expect(navigationPaneOf(main, false, "main", page("x"))).toBe("main");
+    expect(main.pin).toBe("main");
+    expect(pinnedPane(main, true)).toBe("main");
+  });
+
+  it("goes with its content when the panes trade places", () => {
+    const swapped = swapPanes(pin("main"));
+    expect(current(swapped.side!)).toBe("a");
+    expect(pinnedPane(swapped, true)).toBe("side");
+    expect(pinnedPane(swapPanes(swapped), true)).toBe("main");
+    expect(pinnedPane(swapPanes(split()), true)).toBeNull();
+  });
+
+  it("stays pinned when a page is dropped on the pinned pane, which is replaced", () => {
+    const dropped = openBeside(pin("side"), page("dropped"), "side");
+    expect(current(dropped.side!)).toBe("dropped");
+    expect(pinnedPane(dropped, true)).toBe("side");
+  });
+
+  it("is cleared when the second pane is closed", () => {
+    expect(closeBeside(pin("side")).pin).toBeUndefined();
+    expect(pinnedPane(openBeside(closeBeside(pin("side")), page("c")), true)).toBeNull();
+  });
+
+  it("survives access-lost pruning, which keeps both panes", () => {
+    const pruned = pruneWindow(pin("side"), () => true);
+    expect(pruned.pin).toBe("side");
   });
 });

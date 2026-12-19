@@ -118,7 +118,7 @@ describe("workspace command availability", () => {
     const menu = nativeCommands(availableCommands(t, { ...options, split }, () => true));
     expect(menu.filter(({ id }) => id.startsWith("command:split:")).map(({ id }) => id)).toEqual(
       ids(splitPalette(t, split))
-        // The shared "split:pin" is not offered on the iPad yet (it is not in the supported list in actions.ts).
+        // The pin has no keyboard shortcut: it is in the palette only.
         .filter((id) => id !== "split:open" && id !== "split:pin")
         .map((id) => "command:" + id),
     );

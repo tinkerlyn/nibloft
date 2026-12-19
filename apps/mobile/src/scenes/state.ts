@@ -1,3 +1,4 @@
+import { parsePanePin } from "../reuse/panes";
 import type { Target } from "../sidebar/model";
 import { maxHistoryEntries, maxTabs, pruneWindow, type Entry, type Pane, type Tab, type WindowTabs } from "../tabs/model";
 
@@ -108,7 +109,14 @@ export function restoreScene(saved: string | undefined, account: string, readabl
     const main = paneOf(nav?.main);
     if (!main) return;
     const side = paneOf(nav?.side);
-    const navigation: WindowTabs = { main, side, focused: side && nav?.focused === "side" ? "side" : "main", visible: nav?.visible !== false };
+    const pin = side ? parsePanePin(nav?.pin) : null;
+    const navigation: WindowTabs = {
+      main,
+      side,
+      focused: side && nav?.focused === "side" ? "side" : "main",
+      visible: nav?.visible !== false,
+      ...(pin && { pin }),
+    };
     const filtered = pruneWindow(navigation, readable, recoverable);
     const state: SceneState = {
       navigation: filtered,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { follow, makeWindow, maxTabs, openBeside, saveOffset, shownEntry, shownTab, updatePane } from "../tabs/model";
+import { follow, makeWindow, maxTabs, openBeside, saveOffset, shownEntry, shownTab, togglePanePinned, updatePane } from "../tabs/model";
 import { encodeScene, restoreScene, sceneActivity, type SceneState } from "./state";
 
 const identity = JSON.stringify(["https://example.test", "server-A", "user-A"]);
@@ -29,6 +29,17 @@ describe("scene restoration", () => {
       offset: 123,
     });
     expect(shownEntry(restored!.state.navigation.side!).target.id).toBe("page-b");
+  });
+
+  it("remembers which pane is pinned, and drops a pin that has no side pane or a made-up one", () => {
+    const state = scene();
+    const pinned = { ...state, navigation: togglePanePinned(state.navigation, "side") };
+    expect(restoreScene(encodeScene(identity, pinned), identity, () => true)!.state.navigation.pin).toBe("side");
+    expect(restoreScene(encodeScene(identity, state), identity, () => true)!.state.navigation.pin).toBeUndefined();
+    const forged = encodeScene(identity, pinned).replace('"pin":"side"', '"pin":"left"');
+    expect(restoreScene(forged, identity, () => true)!.state.navigation.pin).toBeUndefined();
+    const single = { ...state, navigation: { ...makeWindow(), pin: "main" as const } };
+    expect(restoreScene(encodeScene(identity, single), identity, () => true)!.state.navigation.pin).toBeUndefined();
   });
 
   it("rejects state for another server or account and malformed or obsolete activity", () => {
