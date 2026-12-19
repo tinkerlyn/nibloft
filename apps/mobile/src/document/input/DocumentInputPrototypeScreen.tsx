@@ -9,7 +9,7 @@ import { DocumentInput, type DocumentInputHandle } from "./DocumentInput";
 import { FixtureDocument, scriptedRemote } from "./fixtureModel";
 import { runPrototypeCheck } from "./prototypeCheck";
 import { sampleNote } from "./sampleNote";
-import type { Delivery, InputEvent, Patch, Point } from "./protocol";
+import type { Block, Delivery, InputEvent, Patch, Point } from "./protocol";
 
 export function useDocumentInputPrototype() {
   return documentInputPrototypeEnabled();
@@ -17,14 +17,25 @@ export function useDocumentInputPrototype() {
 
 export { documentInputCheckRequested, documentInputPrototypeEnabled };
 
+function fixture(blocks: readonly Block[], key = 0) {
+  const model = new FixtureDocument(blocks);
+  return { model, initial: model.project(), key };
+}
+
 export function DocumentInputPrototypeScreen() {
-  const [model] = useState(() => new FixtureDocument(sampleNote));
-  const [initial] = useState(() => model.project());
+  const [current, setCurrent] = useState(() => fixture(sampleNote));
+  const { model, initial } = current;
+  const modelRef = useRef(model);
+  modelRef.current = model;
+  const loaded = useRef<(() => void) | null>(null);
+  const checkStarted = useRef(false);
   const [lines, setLines] = useState<string[]>([]);
   const [timing, setTiming] = useState<number>();
   const [showLog, setShowLog] = useState(false);
   const [remoteRunning, setRemoteRunning] = useState(false);
   const [status, setStatus] = useState<string>();
+  const [readOnly, setReadOnly] = useState(false);
+  const lastState = useRef({ canUndo: false, canRedo: false });
   const allEvents = useRef<InputEvent[]>([]);
   const nextRemote = useRef<(() => Patch | undefined) | null>(null);
   const input = useRef<DocumentInputHandle>(null);
@@ -42,10 +53,21 @@ export function DocumentInputPrototypeScreen() {
             ? message.acks.flatMap((ack) => (ack.status === "applied" && ack.patch ? [ack.patch] : []))
             : [];
       for (const patch of patches) log(`${message.type} · r${patch.base} → r${patch.revision} · ${patch.operations.map((op) => op.type).join(", ")}`);
-      await input.current?.deliver(message);
+      const sent = input.current?.deliver(message);
+      // Undo and redo availability follows edits and remote changes. Only a change is sent: every delivery is a trip to
+      // the main thread, and typing would otherwise pay for one per batch.
+      const state = model.state();
+      if (message.type !== "state" && (state.canUndo !== lastState.current.canUndo || state.canRedo !== lastState.current.canRedo)) {
+        lastState.current = state;
+        void input.current?.deliver({ type: "state", ...state });
+      }
+      await sent;
     },
-    [log],
+    [log, model],
   );
+
+  const deliverRef = useRef(deliver);
+  deliverRef.current = deliver;
 
   const onEvent = useCallback(
     (event: InputEvent) => {
@@ -65,6 +87,17 @@ export function DocumentInputPrototypeScreen() {
           void deliver({ type: "acks", acks });
           break;
         }
+        case "open":
+          log(`Open · ${event.block}`);
+          setStatus(`Open ${event.block}`);
+          break;
+        case "openLink":
+          log(`Open link · ${event.href}`);
+          setStatus(`Open link ${event.href}`);
+          break;
+        case "scroll":
+          log(`Scroll · ${Math.round(event.offset)}`);
+          break;
         case "selection":
           currentPoint.current = event.selectionIntent.selection.from;
           break;
@@ -103,19 +136,41 @@ export function DocumentInputPrototypeScreen() {
     return () => clearInterval(timer);
   }, [inject, remoteRunning]);
 
+  // A new Document mounts a new view with its own snapshot; the check waits for it.
   useEffect(() => {
-    if (!documentInputCheckRequested()) return;
+    loaded.current?.();
+    loaded.current = null;
+  }, [current]);
+
+  useEffect(() => {
+    if (!documentInputCheckRequested() || checkStarted.current) return;
     const frame = requestAnimationFrame(() => {
-      if (!input.current) return;
-      void runPrototypeCheck(
-        input.current,
-        model,
-        (patch) => deliver({ type: "remote", patch }),
-        allEvents.current,
-        (next) => {
+      if (checkStarted.current) return;
+      checkStarted.current = true;
+      void runPrototypeCheck({
+        input: () => {
+          if (!input.current) throw new Error("The Document input is not mounted");
+          return input.current;
+        },
+        model: () => modelRef.current,
+        deliver: (patch) => deliverRef.current({ type: "remote", patch }),
+        events: allEvents.current,
+        onNextEdit: (next) => {
           nextRemote.current = next;
         },
-      ).then(
+        setReadOnly: async (value) => {
+          modelRef.current.readOnly = value;
+          setReadOnly(value);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        },
+        load: (blocks) =>
+          new Promise<void>((resolve) => {
+            loaded.current = resolve;
+            lastState.current = { canUndo: false, canRedo: false };
+            setReadOnly(false);
+            setCurrent((prior) => fixture(blocks, prior.key + 1));
+          }),
+      }).then(
         (result) => documentInputModule.writeCheckResult(JSON.stringify(result)),
         (error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
@@ -125,7 +180,7 @@ export function DocumentInputPrototypeScreen() {
       );
     });
     return () => cancelAnimationFrame(frame);
-  }, [deliver, model]);
+  }, []);
 
   const control = (label: string, press: () => void, accessibilityLabel?: string) => (
     <Pressable
@@ -157,11 +212,15 @@ export function DocumentInputPrototypeScreen() {
           {control("B", () => void input.current?.command("bold"), "Toggle bold on selection")}
           {control("I", () => void input.current?.command("italic"), "Toggle italic on selection")}
           {control("U", () => void input.current?.command("underline"), "Toggle underline on selection")}
+          {control(readOnly ? "Editable" : "Read-only", () => {
+            model.readOnly = !readOnly;
+            setReadOnly(!readOnly);
+          })}
         </View>
         <Text style={[styles.status, { color: colors.labelSecondary[theme] }]}>
           {status ?? (timing === undefined ? "Type to measure input to display." : `Last input to display · ${timing.toFixed(1)} ms`)}
         </Text>
-        <DocumentInput ref={input} initial={initial} onEvent={onEvent} style={styles.editor} />
+        <DocumentInput key={current.key} ref={input} initial={initial} onEvent={onEvent} readOnly={readOnly} style={styles.editor} />
         {showLog && (
           <ScrollView style={[styles.log, { backgroundColor: colors.fillSecondary[theme] }]} keyboardShouldPersistTaps="always">
             {lines.length ? (

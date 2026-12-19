@@ -41,23 +41,39 @@ struct InputMark: Codable, Equatable {
   var color: String?
 }
 
+/// An inline atom: one U+FFFC drawn with its label.
+struct InputAtom: Codable, Equatable {
+  enum Kind: String, Codable { case known, opaque }
+  var kind: Kind
+  var label: String
+}
+
 struct InputRun: Codable, Equatable {
   var text: String
   var marks: [InputMark]?
+  var atom: InputAtom?
 }
 
 enum BlockKind: String, Codable {
-  case paragraph, heading1, heading2, heading3, bullet, ordered, task, quote, divider, opaque
-  var atom: Bool { self == .opaque || self == .divider }
+  case paragraph, heading1, heading2, heading3, bullet, ordered, task, divider, card
+  var atom: Bool { self == .card || self == .divider }
   var list: Bool { self == .bullet || self == .ordered || self == .task }
 }
+
+enum BlockAlign: String, Codable { case left, center, right, justify }
 
 struct InputBlockStyle: Codable, Equatable {
   var kind: BlockKind
   var depth: Int?
   var checked: Bool?
-  var number: Int?
+  var quote: Int?
+  var marker: String?
+  var continuation: Bool?
+  var align: BlockAlign?
+  var color: String?
   var label: String?
+  var icon: String?
+  var preview: String?
 }
 
 struct InputBlock: Codable, Equatable {
@@ -65,19 +81,55 @@ struct InputBlock: Codable, Equatable {
   var kind: BlockKind
   var depth: Int?
   var checked: Bool?
-  var number: Int?
+  var quote: Int?
+  var marker: String?
+  var continuation: Bool?
+  var align: BlockAlign?
+  var color: String?
   var label: String?
+  var icon: String?
+  var preview: String?
   var runs: [InputRun]
   var protected: [InputSpan]?
 
   var text: String { kind.atom ? "\u{fffc}" : runs.map(\.text).joined() }
+  /// The UTF-16 length of `text`, without joining the runs.
+  var length: Int { kind.atom ? 1 : runs.reduce(0) { $0 + $1.text.utf16.count } }
+  /// Indented like a list item: an item, or a later paragraph of one.
+  var listIndented: Bool { kind.list || continuation == true }
 
   mutating func setStyle(_ style: InputBlockStyle) {
     kind = style.kind
     depth = style.depth
     checked = style.checked
-    number = style.number
+    quote = style.quote
+    marker = style.marker
+    continuation = style.continuation
+    align = style.align
+    color = style.color
     label = style.label
+    icon = style.icon
+    preview = style.preview
+  }
+
+  /// The run holding the UTF-16 offset, if any.
+  func run(at offset: Int) -> InputRun? {
+    var start = 0
+    for run in runs {
+      let end = start + run.text.utf16.count
+      if offset >= start && offset < end { return run }
+      start = end
+    }
+    return nil
+  }
+
+  /// Plain text for the pasteboard: atom labels and card previews in place of U+FFFC.
+  func plainText(_ from: Int, _ to: Int) -> String {
+    switch kind {
+    case .card: return preview ?? label ?? ""
+    case .divider: return ""
+    default: return slice(from, to).map { $0.atom?.label ?? $0.text }.joined()
+    }
   }
 
   func slice(_ from: Int, _ to: Int) -> [InputRun] {
@@ -88,7 +140,7 @@ struct InputBlock: Codable, Equatable {
       let end = min(length, to - offset)
       offset += length
       guard start < end else { return nil }
-      return InputRun(text: (run.text as NSString).substring(with: NSRange(location: start, length: end - start)), marks: run.marks)
+      return InputRun(text: (run.text as NSString).substring(with: NSRange(location: start, length: end - start)), marks: run.marks, atom: run.atom)
     }
   }
 }
@@ -146,6 +198,7 @@ struct InputPatch: Codable {
 
 enum InputRefusal: String, Codable, Error {
   case stale, conflict, protected, invalidRange = "invalid-range", invalidText = "invalid-text", unsupported, undoUnavailable = "undo-unavailable"
+  case tooLarge = "too-large", readOnly = "read-only"
 }
 
 struct InputAcknowledgment: Codable {
@@ -158,11 +211,13 @@ struct InputAcknowledgment: Codable {
 }
 
 struct InputDelivery: Codable {
-  enum Kind: String, Codable { case remote, acks, snapshot }
+  enum Kind: String, Codable { case remote, acks, snapshot, state }
   var type: Kind
   var patch: InputPatch?
   var acks: [InputAcknowledgment]?
   var snapshot: InputSnapshot?
+  var canUndo: Bool?
+  var canRedo: Bool?
 
   var patches: [InputPatch] { patch.map { [$0] } ?? acks?.compactMap(\.patch) ?? [] }
 }
@@ -170,12 +225,16 @@ struct InputDelivery: Codable {
 struct InputEdit: Codable {
   enum Kind: String, Codable {
     case insert, delete, replace, split, joinBackward, joinForward, indent, outdent, toggleTask, toggleMark, undo, redo
+    case setLink, paste, deleteBlock, setBlockType, insertBlock
   }
   var type: Kind
   var at: InputPoint?
   var range: InputSelection?
   var text: String?
   var mark: InputMark?
+  var href: String?
+  var block: String?
+  var blockType: String?
 
   /// The block of a text insertion, replacement or deletion inside one block: the members a batch holds before its last.
   var textBlock: String? {
@@ -222,6 +281,9 @@ struct NativeEvent: Codable {
   var reason: InputRefusal?
   var sequence: Int?
   var milliseconds: Double?
+  var block: String?
+  var href: String?
+  var offset: Double?
 }
 
 enum InputFailure: Error { case invalidPatch }
@@ -273,29 +335,104 @@ extension String {
   }
 }
 
-struct DocumentCoordinates {
+/// Display offsets of a projection's blocks. Building it walks the blocks once without joining their text; lookups by
+/// offset and by ref do not walk them again, and a patch that only changes text derives the next one without a walk.
+final class DocumentCoordinates {
   struct Entry {
     var block: InputBlock
     var range: NSRange
   }
 
-  let entries: [Entry]
-  let length: Int
+  /// The blocks with their display ranges, made on access.
+  struct Entries: RandomAccessCollection {
+    fileprivate let blocks: [InputBlock]
+    fileprivate let starts: [Int]
+    fileprivate let lengths: [Int]
+    var startIndex: Int { 0 }
+    var endIndex: Int { blocks.count }
+    subscript(position: Int) -> Entry { Entry(block: blocks[position], range: NSRange(location: starts[position], length: lengths[position])) }
+  }
 
-  init(_ blocks: [InputBlock]) {
+  /// Block index by ref, built on first use and shared by coordinates whose blocks keep their refs and order.
+  private final class RefIndex {
+    private let refs: [String]
+    lazy var map: [String: Int] = {
+      var map: [String: Int] = [:]
+      map.reserveCapacity(refs.count)
+      for (position, ref) in refs.enumerated() { map[ref] = position }
+      return map
+    }()
+
+    init(_ refs: [String]) { self.refs = refs }
+  }
+
+  let entries: Entries
+  let length: Int
+  private let refs: RefIndex
+
+  convenience init(_ blocks: [InputBlock]) {
+    var starts: [Int] = []
+    var lengths: [Int] = []
+    starts.reserveCapacity(blocks.count)
+    lengths.reserveCapacity(blocks.count)
     var offset = 0
-    entries = blocks.map { block in
-      let size = block.text.utf16.count
-      let entry = Entry(block: block, range: NSRange(location: offset, length: size))
+    for block in blocks {
+      let size = block.length
+      starts.append(offset)
+      lengths.append(size)
       offset += size + 1
-      return entry
     }
-    length = max(0, offset - 1)
+    self.init(entries: Entries(blocks: blocks, starts: starts, lengths: lengths), refs: RefIndex(blocks.map(\.ref)))
+  }
+
+  private init(entries: Entries, refs: RefIndex) {
+    self.entries = entries
+    self.refs = refs
+    length = entries.blocks.isEmpty ? 0 : entries.starts[entries.count - 1] + entries.lengths[entries.count - 1]
+  }
+
+  /// The coordinates of blocks that keep these blocks' refs and order, of which only those at `changed` may differ.
+  func updating(_ blocks: [InputBlock], changed: [Int]) -> DocumentCoordinates? {
+    guard blocks.count == entries.count, changed.allSatisfy({ blocks.indices.contains($0) && blocks[$0].ref == entries.blocks[$0].ref }) else {
+      return nil
+    }
+    var lengths = entries.lengths
+    var first = blocks.count
+    for position in changed {
+      let size = blocks[position].length
+      if size != lengths[position] {
+        lengths[position] = size
+        first = min(first, position)
+      }
+    }
+    var starts = entries.starts
+    if first < blocks.count {
+      var offset = starts[first]
+      for position in first..<blocks.count {
+        starts[position] = offset
+        offset += lengths[position] + 1
+      }
+    }
+    return DocumentCoordinates(entries: Entries(blocks: blocks, starts: starts, lengths: lengths), refs: refs)
+  }
+
+  func index(of ref: String) -> Int? { refs.map[ref] }
+
+  /// The block holding a display offset; an offset on a separator belongs to the block before it.
+  func entryIndex(at offset: Int) -> Int? {
+    guard !entries.isEmpty, offset >= 0, offset <= length else { return nil }
+    var low = 0
+    var high = entries.count - 1
+    while low < high {
+      let middle = (low + high) / 2
+      if offset <= entries.starts[middle] + entries.lengths[middle] { high = middle } else { low = middle + 1 }
+    }
+    return low
   }
 
   func point(_ offset: Int) -> InputPoint? {
-    guard offset >= 0, offset <= length,
-          let entry = entries.first(where: { offset <= NSMaxRange($0.range) }) else { return nil }
+    guard let index = entryIndex(at: offset) else { return nil }
+    let entry = entries[index]
     let local = offset - entry.range.location
     guard entry.block.text.scalarBoundary(local) else { return nil }
     return InputPoint(block: entry.block.ref, offset: local)
@@ -313,14 +450,15 @@ struct DocumentCoordinates {
   }
 
   func offset(_ point: InputPoint) -> Int? {
-    guard let entry = entries.first(where: { $0.block.ref == point.block }),
-          entry.block.text.scalarBoundary(point.offset) else { return nil }
+    guard let index = index(of: point.block) else { return nil }
+    let entry = entries[index]
+    guard entry.block.text.scalarBoundary(point.offset) else { return nil }
     return entry.range.location + point.offset
   }
 
   func refuses(_ target: InputSelection, structural: Bool = false) -> InputRefusal? {
-    guard let first = entries.firstIndex(where: { $0.block.ref == target.from.block }),
-          let last = entries.firstIndex(where: { $0.block.ref == target.to.block }),
+    guard let first = index(of: target.from.block),
+          let last = index(of: target.to.block),
           first <= last, range(target) != nil else { return .invalidRange }
     for index in first...last {
       let entry = entries[index]
@@ -334,3 +472,35 @@ struct DocumentCoordinates {
     return nil
   }
 }
+
+/// Refusal checks against blocks with the same refs, in the same order, as a projection's coordinates: the display, or a
+/// batch's scratch copy, which differs from it only in the text of one block. Uses the coordinates' ref index instead
+/// of walking the blocks.
+struct BlockRefusals {
+  let coordinates: DocumentCoordinates
+  let blocks: [InputBlock]
+
+  func index(of ref: String) -> Int? {
+    guard let index = coordinates.index(of: ref), blocks.indices.contains(index), blocks[index].ref == ref else {
+      return blocks.firstIndex { $0.ref == ref }
+    }
+    return index
+  }
+
+  func refuses(_ target: InputSelection, structural: Bool = false) -> InputRefusal? {
+    guard let first = index(of: target.from.block), let last = index(of: target.to.block), first <= last,
+          blocks[first].text.scalarBoundary(target.from.offset), blocks[last].text.scalarBoundary(target.to.offset),
+          first < last || target.from.offset <= target.to.offset else { return .invalidRange }
+    for index in first...last {
+      let block = blocks[index]
+      let from = index == first ? target.from.offset : 0
+      let to = index == last ? target.to.offset : block.length
+      if block.kind.atom { return .protected }
+      if block.protected?.contains(where: { structural || $0.overlaps(InputSpan(from: from, to: to)) }) == true {
+        return .protected
+      }
+    }
+    return nil
+  }
+}
+

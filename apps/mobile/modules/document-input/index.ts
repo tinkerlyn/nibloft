@@ -12,6 +12,9 @@ interface NativeDocumentInputProps extends ViewProps {
   ref?: Ref<NativeDocumentInputHandle>;
   snapshot: string;
   appearance: string;
+  labels: string;
+  readOnly: boolean;
+  initialScrollOffset: number;
   onInputEvent(event: NativeSyntheticEvent<{ json: string }>): void;
 }
 

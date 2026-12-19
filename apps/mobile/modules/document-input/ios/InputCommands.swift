@@ -1,0 +1,162 @@
+import UIKit
+
+/// The edit menu, the shortcut bar, the link prompt, pasteboard and drop handling, links and scrolling.
+extension DocumentInputView: UITextPasteDelegate {
+  static let formatCommands = ["bold", "italic", "underline", "strike", "code", "link"]
+  static let blockTypes: [(name: String, symbol: String)] = [
+    ("paragraph", "text.alignleft"), ("heading1", "1.square"), ("heading2", "2.square"), ("heading3", "3.square"),
+    ("bullet", "list.bullet"), ("ordered", "list.number"), ("task", "checklist"), ("quote", "text.quote"), ("divider", "minus"),
+  ]
+
+  private func command(named name: String, symbol: String? = nil) -> UICommand {
+    UICommand(title: labels[name], image: symbol.flatMap { UIImage(systemName: $0) },
+              action: #selector(DocumentTextView.runCommand(_:)), propertyList: name)
+  }
+
+  /// The shortcut bar above the keyboard: block type menu, indent, outdent and to-do check; undo and redo.
+  func configureShortcutBar() {
+    func button(_ name: String, _ symbol: String) -> UIBarButtonItem {
+      let item = UIBarButtonItem(image: UIImage(systemName: symbol), style: .plain, target: self, action: #selector(barCommand(_:)))
+      item.title = labels[name]
+      item.accessibilityLabel = labels[name]
+      item.accessibilityIdentifier = name
+      barItems[name] = item
+      return item
+    }
+    let types = UIBarButtonItem(title: labels["blockType"], image: UIImage(systemName: "textformat"),
+                                menu: UIMenu(title: labels["blockType"], children: Self.blockTypes.map { command(named: $0.name, symbol: $0.symbol) }))
+    types.accessibilityLabel = labels["blockType"]
+    barItems["blockType"] = types
+    let assistant = input.inputAssistantItem
+    assistant.leadingBarButtonGroups = [UIBarButtonItemGroup(barButtonItems: [
+      types, button("indent", "increase.indent"), button("outdent", "decrease.indent"), button("toggleTask", "checkmark.square"),
+    ], representativeItem: nil)]
+    let undo = button("undo", "arrow.uturn.backward")
+    let redo = button("redo", "arrow.uturn.forward")
+    undo.isEnabled = undoForwarder.canUndoNow
+    redo.isEnabled = undoForwarder.canRedoNow
+    assistant.trailingBarButtonGroups = [UIBarButtonItemGroup(barButtonItems: [undo, redo], representativeItem: nil)]
+  }
+
+  @objc func barCommand(_ sender: UIBarButtonItem) {
+    if let name = sender.accessibilityIdentifier { command(name) }
+  }
+
+  /// Formatting on a selection, and Open Link inside a link, after the system's own items.
+  func editMenuItems(for range: NSRange) -> [UIMenuElement] {
+    var items: [UIMenuElement] = []
+    if !readOnly && range.length > 0 { items += Self.formatCommands.map { command(named: $0) } }
+    if linkHref(at: range) != nil { items.append(command(named: "openLink")) }
+    return items
+  }
+
+  func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+    let items = editMenuItems(for: range)
+    return UIMenu(children: suggestedActions + (items.isEmpty ? [] : [UIMenu(title: "", options: .displayInline, children: items)]))
+  }
+
+  /// A tapped link (read-only, where UIKit makes links tappable) is followed by JavaScript.
+  func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+    guard case .link(let url) = textItem.content else { return defaultAction }
+    return UIAction { [weak self] _ in self?.emit(NativeEvent(type: "openLink", href: url.absoluteString)) }
+  }
+
+  /// The href of the link at the start of the range, or just before a caret.
+  func linkHref(at range: NSRange) -> String? {
+    guard let point = coordinates.point(range.location), let index = coordinates.index(of: point.block) else { return nil }
+    let block = projection.blocks[index]
+    let run = block.run(at: point.offset) ?? (range.length == 0 && point.offset > 0 ? block.run(at: point.offset - 1) : nil)
+    return run?.marks?.first(where: { $0.type == .link })?.href
+  }
+
+  func openLinkAtSelection() {
+    guard let href = linkHref(at: input.selectedRange) else { refuse(.unsupported); return }
+    emit(NativeEvent(type: "openLink", href: href))
+  }
+
+  private var presenter: UIViewController? {
+    var controller = window?.rootViewController
+    while let presented = controller?.presentedViewController { controller = presented }
+    return controller
+  }
+
+  /// The link prompt: a native alert with the address. JavaScript checks it with the read view's link rules.
+  func promptLink() {
+    let range = input.selectedRange
+    guard !readOnly, range.length > 0 else { refuse(.unsupported); return }
+    let current = linkHref(at: range)
+    let alert = UIAlertController(title: labels["linkTitle"], message: nil, preferredStyle: .alert)
+    alert.addTextField { [labels] field in
+      field.text = current
+      field.placeholder = labels["linkPlaceholder"]
+      field.keyboardType = .URL
+      field.autocapitalizationType = .none
+      field.autocorrectionType = .no
+      field.clearButtonMode = .whileEditing
+    }
+    alert.addAction(UIAlertAction(title: labels["cancel"], style: .cancel) { [weak self] _ in self?.linkPrompt = nil })
+    if current != nil {
+      alert.addAction(UIAlertAction(title: labels["removeLink"], style: .destructive) { [weak self] _ in self?.finishLinkPrompt(nil) })
+    }
+    alert.addAction(UIAlertAction(title: labels["save"], style: .default) { [weak self, weak alert] _ in
+      self?.finishLinkPrompt(alert?.textFields?.first?.text ?? "")
+    })
+    linkPrompt = (alert, range)
+    presenter?.present(alert, animated: true) { [weak self, weak alert] in
+      guard let alert, self?.linkPrompt?.alert !== alert else { return }
+      Self.dismissWhenSettled(alert)
+    }
+  }
+
+  /// Sends the prompt's answer for the range selected when it opened. Nil or an empty address removes the link.
+  func finishLinkPrompt(_ text: String?) {
+    guard let prompt = linkPrompt else { return }
+    linkPrompt = nil
+    // A button tap dismisses the alert itself; an answer given otherwise closes it once its transition has settled.
+    Self.dismissWhenSettled(prompt.alert)
+    let href = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+    submit(.link(href?.isEmpty == false ? href : nil), range: prompt.range)
+  }
+
+  /// Dismisses an alert that is on screen once no transition is under way; a dismissal asked for mid-transition is dropped.
+  private static func dismissWhenSettled(_ alert: UIAlertController, attempts: Int = 40) {
+    guard alert.presentingViewController != nil, attempts > 0 else { return }
+    if alert.isBeingPresented || alert.isBeingDismissed || alert.transitionCoordinator != nil {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { dismissWhenSettled(alert, attempts: attempts - 1) }
+    } else {
+      alert.dismiss(animated: false)
+    }
+  }
+
+  /// Plain text of a displayed range for the pasteboard: atom labels and card previews in place of U+FFFC.
+  func plainText(_ range: NSRange) -> String? {
+    guard range.length > 0 else { return nil }
+    let parts = coordinates.entries.compactMap { entry -> String? in
+      let lower = max(range.location, entry.range.location)
+      let upper = min(NSMaxRange(range), NSMaxRange(entry.range))
+      guard lower < upper || (entry.range.length == 0 && NSLocationInRange(entry.range.location, range)) else { return nil }
+      return entry.block.plainText(lower - entry.range.location, upper - entry.range.location)
+    }
+    return parts.joined(separator: "\n")
+  }
+
+  /// Text dropped on the view arrives here and is pasted as plain text, like the Paste command.
+  func textPasteConfigurationSupporting(_ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting,
+                                        performPasteOf attributedString: NSAttributedString, to textRange: UITextRange) -> UITextRange {
+    let location = input.offset(from: input.beginningOfDocument, to: textRange.start)
+    let length = input.offset(from: textRange.start, to: textRange.end)
+    submit(.paste(attributedString.string), range: NSRange(location: location, length: length))
+    return textRange
+  }
+
+  func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    if !decelerate { reportScroll() }
+  }
+
+  func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { reportScroll() }
+  func scrollViewDidScrollToTop(_ scrollView: UIScrollView) { reportScroll() }
+
+  func reportScroll() {
+    emit(NativeEvent(type: "scroll", offset: Double(input.contentOffset.y)))
+  }
+}

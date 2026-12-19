@@ -20,19 +20,42 @@ export type Mark =
   | { readonly type: "link"; readonly href: string }
   | { readonly type: "color" | "highlight"; readonly color: string };
 
+/** An inline atom: a mention, date, page link, link chip or inline equation (`known`), or content the model protects. */
+export interface Atom {
+  readonly kind: "known" | "opaque";
+  readonly label: string;
+}
+
+/** A run of text. An atom run is exactly one U+FFFC; U+FFFC appears nowhere else. */
 export interface Run {
   readonly text: string;
   readonly marks?: readonly Mark[];
+  readonly atom?: Atom;
 }
 
-export type BlockKind = "paragraph" | "heading1" | "heading2" | "heading3" | "bullet" | "ordered" | "task" | "quote" | "divider" | "opaque";
+/** Text blocks, then the atom blocks: a divider drawn as a rule, and a card for a block the input cannot edit. */
+export type BlockKind = "paragraph" | "heading1" | "heading2" | "heading3" | "bullet" | "ordered" | "task" | "divider" | "card";
+export type TextBlockType = "paragraph" | "heading1" | "heading2" | "heading3" | "bullet" | "ordered" | "task";
+export type Align = "left" | "center" | "right" | "justify";
 
 export interface BlockStyle {
   readonly kind: BlockKind;
+  /** List nesting, from 0. */
   readonly depth?: number;
   readonly checked?: boolean;
-  readonly number?: number;
+  /** The number of enclosing quotes; one bar is drawn per quote. */
+  readonly quote?: number;
+  /** The list marker text ("•", "3.", "c."), computed in JavaScript. Absent on to-dos, which draw a checkbox. */
+  readonly marker?: string;
+  /** A later paragraph or heading of a list item: indented like the item, without a marker. */
+  readonly continuation?: boolean;
+  readonly align?: Align;
+  /** A palette colour name for the block's text. */
+  readonly color?: string;
+  /** Cards: the read view's name for the block, an SF Symbol and up to three lines of its text. */
   readonly label?: string;
+  readonly icon?: string;
+  readonly preview?: string;
 }
 
 export interface Block extends BlockStyle {
@@ -63,6 +86,11 @@ export type Edit =
   | { readonly type: "replace"; readonly range: Selection; readonly text: string }
   | { readonly type: "split" | "joinBackward" | "joinForward" | "indent" | "outdent" | "toggleTask"; readonly at: Point }
   | { readonly type: "toggleMark"; readonly range: Selection; readonly mark: Mark }
+  | { readonly type: "setLink"; readonly range: Selection; readonly href?: string | null }
+  | { readonly type: "paste"; readonly range: Selection; readonly text: string }
+  | { readonly type: "deleteBlock"; readonly block: BlockRef }
+  | { readonly type: "setBlockType"; readonly at: Point; readonly blockType: TextBlockType }
+  | { readonly type: "insertBlock"; readonly at: Point; readonly blockType: "divider" | "quote" }
   | { readonly type: "undo" | "redo" };
 
 export interface EditIntent {
@@ -97,7 +125,7 @@ export interface CompositionEvent {
   readonly markedLength: number;
 }
 
-export type Refusal = "stale" | "conflict" | "protected" | "invalid-range" | "invalid-text" | "unsupported" | "undo-unavailable";
+export type Refusal = "stale" | "conflict" | "protected" | "invalid-range" | "invalid-text" | "unsupported" | "undo-unavailable" | "too-large" | "read-only";
 
 export type Acknowledgment =
   | { readonly sequence: number; readonly status: "applied"; readonly patch?: Patch; readonly selection?: Selection }
@@ -106,7 +134,8 @@ export type Acknowledgment =
 export type Delivery =
   | { readonly type: "remote"; readonly patch: Patch }
   | { readonly type: "acks"; readonly acks: readonly Acknowledgment[] }
-  | { readonly type: "snapshot"; readonly snapshot: Snapshot };
+  | { readonly type: "snapshot"; readonly snapshot: Snapshot }
+  | { readonly type: "state"; readonly canUndo: boolean; readonly canRedo: boolean };
 
 export type InputEvent =
   | ({ readonly type: "edits" } & EditBatch)
@@ -114,13 +143,17 @@ export type InputEvent =
   | { readonly type: "composition"; readonly event: CompositionEvent }
   | { readonly type: "refused"; readonly reason: Refusal }
   | { readonly type: "resync" }
+  | { readonly type: "open"; readonly block: BlockRef }
+  | { readonly type: "openLink"; readonly href: string }
+  | { readonly type: "scroll"; readonly offset: number }
   | { readonly type: "timing"; readonly sequence: number; readonly milliseconds: number };
 
 export const atom = "\uFFFC";
 export const hardBreak = "\u2028";
 export const characters = (runs: readonly Run[]) => runs.map((run) => run.text).join("");
 export const blockText = (block: Block) => (isAtom(block) ? atom : characters(block.runs));
-export const isAtom = (block: Block) => block.kind === "opaque" || block.kind === "divider";
+export const isAtom = (block: Pick<Block, "kind">) => block.kind === "card" || block.kind === "divider";
+export const isList = (block: Pick<Block, "kind">) => block.kind === "bullet" || block.kind === "ordered" || block.kind === "task";
 export const at = (point: Point): Selection => ({ from: point, to: point });
 
 /** Text edits inside one block: the members a batch may hold before its last one. */
@@ -139,6 +172,35 @@ export function scalarBoundary(text: string, offset: number): boolean {
 
 export function validText(text: string): boolean {
   return !/[\r\n\uFFFC]/u.test(text) && !/[\uD800-\uDFFF]/u.test(text);
+}
+
+/** U+FFFC only as a whole atom run, every other run valid text. */
+export function validRun(run: Run): boolean {
+  return run.atom ? run.text === atom && typeof run.atom.label === "string" && (run.atom.kind === "known" || run.atom.kind === "opaque") : validText(run.text);
+}
+
+/** Where an atom run's U+FFFC is in a block: one offset per atom. */
+export function atomOffsets(runs: readonly Run[]): number[] {
+  const offsets: number[] = [];
+  let offset = 0;
+  for (const run of runs) {
+    if (run.atom) offsets.push(offset);
+    offset += run.text.length;
+  }
+  return offsets;
+}
+
+/** Plain text for the pasteboard: atom labels and card previews in place of U+FFFC. */
+export function plainText(blocks: readonly Block[]): string {
+  return blocks
+    .map((block) =>
+      block.kind === "card"
+        ? (block.preview ?? block.label ?? "")
+        : block.kind === "divider"
+          ? ""
+          : block.runs.map((run) => (run.atom ? run.atom.label : run.text)).join(""),
+    )
+    .join("\n");
 }
 
 export function sliceRuns(runs: readonly Run[], from: number, to: number): Run[] {
@@ -174,19 +236,26 @@ export function applyPatch(snapshot: Snapshot, patch: Patch): Snapshot {
       continue;
     }
     if (op.type === "attributes" && op.style && isAtom({ ...block, ...op.style })) throw new RangeError("Atom requires a block splice");
-    if (op.runs.some((run) => !validText(run.text))) throw new RangeError("Invalid display text");
+    if (op.runs.some((run) => !validRun(run))) throw new RangeError("Invalid display text");
     blocks[index] = {
       ...(op.type === "attributes" && op.style ? withStyle(block, op.style) : block),
       ...(op.type === "replaceRuns" ? { protected: op.protected } : {}),
       runs: [...sliceRuns(block.runs, 0, from), ...op.runs, ...sliceRuns(block.runs, to, text.length)],
     };
   }
-  if (!blocks.length || new Set(blocks.map((block) => block.ref)).size !== blocks.length) throw new RangeError("Invalid block refs");
+  // Only a block splice can repeat a ref or empty the Document.
+  if (patch.operations.some((op) => op.type === "replaceBlocks") && (!blocks.length || new Set(blocks.map((block) => block.ref)).size !== blocks.length))
+    throw new RangeError("Invalid block refs");
   return { revision: patch.revision, blocks };
 }
 
-function withStyle(block: Block, { kind, depth, checked, number, label }: BlockStyle): Block {
-  return { ...block, kind, depth, checked, number, label };
+function withStyle(block: Block, { kind, depth, checked, quote, marker, continuation, align, color, label, icon, preview }: BlockStyle): Block {
+  return { ...block, kind, depth, checked, quote, marker, continuation, align, color, label, icon, preview };
+}
+
+/** The style fields of a block, for an `attributes` operation. */
+export function styleOf({ kind, depth, checked, quote, marker, continuation, align, color, label, icon, preview }: Block): BlockStyle {
+  return { kind, depth, checked, quote, marker, continuation, align, color, label, icon, preview };
 }
 
 /** Map an anchor through a text splice. Affinity resolves an insertion at the anchor. */

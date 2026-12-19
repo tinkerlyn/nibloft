@@ -8,6 +8,9 @@ public final class DocumentInputModule: Module {
       Events("onInputEvent")
       Prop("snapshot") { (view: DocumentInputView, json: String) in view.install(json) }
       Prop("appearance") { (view: DocumentInputView, json: String) in view.setAppearance(json) }
+      Prop("labels") { (view: DocumentInputView, json: String) in view.setLabels(json) }
+      Prop("readOnly") { (view: DocumentInputView, value: Bool) in view.setReadOnly(value) }
+      Prop("initialScrollOffset") { (view: DocumentInputView, offset: Double) in view.setInitialScrollOffset(offset) }
       AsyncFunction("deliver") { (view: DocumentInputView, json: String) in view.deliver(json) }
       AsyncFunction("command") { (view: DocumentInputView, command: String) in view.command(command) }
       #if DEBUG || NIBLOFT_DOCUMENT_INPUT_PROTOTYPE

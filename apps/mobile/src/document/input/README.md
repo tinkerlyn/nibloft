@@ -105,16 +105,124 @@ structural edit removes or rewrites the composing block, or the destination
 becomes protected, Swift reports a refusal without applying the candidate.
 An empty cancellation of the marked range restores the original slice.
 
-## Input and undo
+## What the input draws
 
-UIKit's replacement range is used for autocorrect, predictive text, dictation
-and plain paste. Text sent by multi-line paste is normalized to soft breaks.
-Enter at a caret requests a split and Shift-Enter inserts a soft break. The
-fixture handles formatting shortcuts on selected text. Word, line and
-document motion, selection extension, the loupe and edit menu stay with UIKit.
-The native undo manager is disabled because its history would replay text
-storage operations against stale positions. Undo and redo commands travel to
-JavaScript as intents. The fixture returns an explicit refusal for them.
+A block is a paragraph, a heading (`heading1`–`heading3`), a list item
+(`bullet`, `ordered`, `task`), a `divider` or a `card`. Its style adds `quote`
+(the number of enclosing quotes, one bar each), `depth` for list nesting,
+`marker` (the bullet or number, computed in JavaScript so numbering follows the
+model), `continuation` (a further paragraph of the list item above, without a
+marker), `checked`, `align` and a palette `color`. Checked to-dos are struck
+through and dimmed, as the read view draws them.
+
+A run is text with marks (bold, italic, underline, strike, code, link,
+highlight, colour) or an atom: `{ text: "\uFFFC", atom: { kind, label } }`.
+U+FFFC is valid only as a whole atom run, and `applyPatch` refuses it anywhere
+else. A known atom (mention, date, page link) is drawn as its label in a filled
+box and deleted as one character. An opaque atom is drawn with a dashed outline
+and sits under a protected span, so edits touching it are refused.
+
+A divider is one character drawn as a rule. A card is one character for a
+block the input cannot edit (a database, code, an embed): it shows its `icon`
+(an SF Symbol name), `label` and up to three lines of `preview`, and a View
+button that sends `open { block }`. Typing in a card is refused as
+`protected`; Enter after it adds a paragraph. The card's character only holds
+its place: the card itself is a view laid over it, like the list markers,
+checkboxes and quote bars. UIKit loaded `NSTextAttachmentViewProvider` views
+for this editable TextKit 2 text view but never put them on screen (iPadOS
+26.5), so the input does not use them.
+
+These views cost what is on screen, not what is in the Document. On each
+layout pass the input lays out TextKit 2's viewport, walks only the layout
+fragments in it, and finds each fragment's block by its UTF-16 offset with a
+binary search. Markers, checkboxes, quote bars and cards are made only for
+those blocks, from the fragment's own frame and first line, and views that
+leave the viewport go back to a pool for the next pass. Nothing asks for
+layout outside the viewport, so TextKit 2 keeps estimating the rest. A
+checkbox stays a 44-point button with the to-do's label, value and hint, so
+VoiceOver reaches the to-dos on screen; the text itself stays readable to the
+end. The views take their colours from the appearance, in light and dark.
+
+Drawing the gutter inside an `NSTextLayoutFragment` subclass would have cost
+the same per frame, but checkboxes and cards have to be views: a button
+VoiceOver can focus and press, and a card with its own View button. One kind
+of drawing for all four kept the code in one place. The block coordinates
+follow each patch: an edit inside a block shifts the offsets after it and keeps
+the ref index, and only a structural splice walks the blocks again.
+
+Swift holds no user-visible text. The `labels` prop carries every string it
+shows or announces, from `inputLabels()`. VoiceOver hears:
+
+- the text view: the body label, then the text, atoms read by their labels;
+- a known atom: its label; an opaque atom: its label and "protected";
+- a divider: "Divider";
+- a card: its name and first preview line, with a hint to open it, then a
+  separate "View, name" button;
+- a checkbox: the to-do's text with the value "Done" or "Not done" and a hint
+  to toggle it (no hint and not enabled when read-only);
+- list markers and quote bars: nothing, as in the read view.
+
+## Edits, refusals and events
+
+Besides text edits, splits and joins, Swift sends `toggleMark`, `setLink
+{ range, href }` (a missing or null `href` removes the link),
+`paste { range, text }`, `deleteBlock { block }` for a divider, `setBlockType
+{ at, blockType }`, `insertBlock { at, blockType: "divider" | "quote" }`,
+`indent`, `outdent`, `toggleTask`, `undo` and `redo`. The fixture checks a link
+with the read view's rules (`normalizeHref`, then `linkTarget`) and refuses
+anything else as `invalid-text`.
+
+Refusals add `too-large` (an insert over 24,000 UTF-16 units or a paste over
+200 lines; Swift refuses these itself) and `read-only`. Events add
+`open { block }` from a card, `openLink { href }` from Open Link or a tap on a
+link, and `scroll { offset }` when scrolling settles. Deliveries add
+`{ type: "state", canUndo, canRedo }`; the prototype sends it only when either
+changes, since each delivery is a trip to the main thread.
+
+Backspace at the start of a list item or quoted line lifts it out one level
+instead of joining. Backspace after a divider, forward delete before one, or a
+selection holding only a divider sends `deleteBlock`.
+
+## Commands
+
+Hardware shortcuts, the edit menu and the shortcut bar send the same intents:
+
+| Command | Keys | Edit menu | Shortcut bar |
+| --- | --- | --- | --- |
+| Bold, italic, underline | ⌘B, ⌘I, ⌘U | yes | |
+| Strikethrough | ⌘⇧S (as the web editor) | yes | |
+| Code, highlight | ⌘E, ⌘⇧H | yes | |
+| Link | ⌘K, a native alert asking for the address | yes | |
+| Open link | | yes, on a link | |
+| Paragraph, headings | ⌘⌥0–3 | | block menu |
+| Bullet, numbered, to-do | ⌘⇧8, ⌘⇧7, ⌘⇧9 | | block menu |
+| Quote, divider | | | block menu |
+| Indent, outdent | Tab, ⇧Tab in a list | | yes |
+| To-do check | | | yes, and the checkbox |
+| Line break | ⇧Return | | |
+| Undo, redo | ⌘Z, ⌘⇧Z, three-finger gestures | | yes |
+
+The text view's undo manager forwards undo and redo to JavaScript, which owns
+the history; it registers nothing itself, and `state` tells it whether undo
+and redo are available. The fixture keeps its own history and clears it on a
+remote change. UIKit's own formatting actions (`toggleBoldface` and others)
+are turned off so every format goes through JavaScript.
+
+## Paste, copy, drop and find
+
+Paste sends the pasteboard's plain text as one `paste` edit; JavaScript turns
+each further line into a new block as Enter would, in one patch. A text drop is
+a paste at the drop point. Text dragging and Writing Tools are off. Copy and
+cut write plain text with atom labels and card previews in place of U+FFFC.
+Find works on the displayed text, and Replace goes through the ordinary
+replacement path as a `replace` edit.
+
+## Props
+
+`readOnly` turns editing off while selection, copy and find still work; the
+commands and checkboxes are disabled, and the fixture refuses edits as
+`read-only`. `initialScrollOffset` is applied once the content is laid out.
+Timing samples are compiled only into Debug and prototype builds.
 
 See [Expo's view API](https://docs.expo.dev/modules/module-api/#view),
 [Apple's TextKit 2 storage](https://developer.apple.com/documentation/uikit/nstextcontentstorage)
@@ -125,9 +233,8 @@ and [marked text API](https://developer.apple.com/documentation/uikit/uitextinpu
 Replace the in-memory fixture behind `DocumentInput` with a controller for
 `@nibloft/document-model`. Flatten nested list and quote projections while
 retaining each editable leaf ref and a separate mapping to its parent item;
-task and indentation commands target that parent. Map hard breaks to U+2028
-and opaque blocks to U+FFFC. Use a single protected display glyph per
-opaque inline piece until R06 adds inline attachments, preserving model offsets. Translate
+task and indentation commands target that parent. Map hard breaks to U+2028,
+inline atoms to atom runs and uneditable blocks to cards, preserving model offsets. Translate
 insert, delete and replace into `replaceText` and route structural commands
 to the guarded model. Use model revision and expected write origin internally,
 and translate them to the bridge revision stream. Diff the authoritative
@@ -148,11 +255,44 @@ The result lists the passed cases and, for paced typing and for the nine-key
 burst typed while a remote edit makes the first key stale, the display timing
 samples sorted (`samplesMs`) and in arrival order (`inOrderMs`). The burst also
 records the size of each batch it sent (`batches`); the check fails unless the
-queued keys went out together. On an iPad Air 11-inch (M4) simulator in a
-Debug build, an earlier run with one edit in flight gave 173 ms median and
-231 ms p95 for the burst. With batches, one run in December 2026 gave 30.3 ms
-median and 50.8 ms p95 (`batches: [1, 9]`), the nine keys landing in the same
-frame. Simulator numbers depend on the load of the Mac; use them to compare.
+queued keys went out together. The check then loads a second Document of 5,015
+blocks: one 5,000-item list of numbered items and to-dos, with a card and
+quotes two levels deep every thousand items. It types paced keys and the same
+burst at item 2,500, scrolls from top to bottom, and fails if more than 300
+gutter views are alive at once; the result's `decorations` lists the counts it
+saw (about 30, one screen). The polling during timed typing waits for the
+timing events before it inspects the view, because an inspection holds the
+main thread.
+
+On an iPad Air 11-inch (M4) simulator in a Debug build, an earlier run with
+one edit in flight gave 173 ms median and 231 ms p95 for the burst; batching
+brought it to about 30 ms. In December 2026 six runs of `main` and of this
+change, alternating on the same simulator in one session, gave these medians
+of each run's median and p95 (Debug on both sides; a Release build of the check
+needs a clean build with the prototype switch):
+
+| | `main` | this change |
+| --- | --- | --- |
+| Paced typing, small Document | 15.7 / 46.9 ms | 19.9 / 52.1 ms |
+| Burst, small Document | 28.2 / 29.9 ms | 30.3 / 54.0 ms |
+| Paced typing, 5,015 blocks | – | 26.3 / 91.6 ms |
+| Burst, 5,015 blocks | – | 41.2 / 58.0 ms |
+
+Paced samples fall on frame boundaries (about 10, 15 and 26 ms), and which of
+them a run lands on moved both sides together across sessions (an earlier set
+of five runs each gave 26.6 ms median on both). Timers on both builds show the
+same trips for the burst: the key goes out, the remote patch is applied, the
+stale key comes back refused, and the batch's acknowledgement is applied. Each
+apply spends 10–16 ms in UIKit's `selectedRange` setter, which costs that much
+only while the text view is first responder (0.1 ms otherwise) and is the same
+for 900 characters and 244,000; it is the keyboard and input system catching
+up with a programmatic selection, in `main` too. The gutter adds about 1 ms
+per apply. The hop from Swift to JavaScript and back varies from 1 to 31 ms on
+both sides and decides most of the spread; the key that waits for the
+acknowledgement, the last in a burst, shows it most. Scroll offsets are
+reported when scrolling settles (end of a drag without deceleration, end of
+deceleration, scroll to top), never per frame. Simulator numbers depend on the
+load of the Mac; use them to compare.
 
 The scripted check uses UIKit's input and position APIs. A physical iPad is
 needed to measure hardware input latency and assess candidate providers,
