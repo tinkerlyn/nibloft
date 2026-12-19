@@ -4,8 +4,11 @@ import { ANNOTATION_HEX } from "../lib/reader";
 import { rectToShown, toShown, type Rect, type Rotation } from "./geometry";
 import { inkColor, shownStrokePath } from "./ink";
 
-/** An unsaved text mark is outlined, as a dashed line, in amber. */
-const UNSAVED_OUTLINE = { stroke: "#d97706", strokeWidth: 1.5, strokeDasharray: "4 3", vectorEffect: "non-scaling-stroke" } as const;
+/**
+ * An unsaved text mark (highlight, line, area) is framed by a dashed amber line, the same width at every zoom. A filter
+ * can't be used here: in this drawing a unit is the whole page, and a glow of a few units would cover it or vanish.
+ */
+const UNSAVED_OUTLINE = { fill: "none", stroke: "#d97706", strokeWidth: 1.5, strokeDasharray: "4 3", vectorEffect: "non-scaling-stroke" } as const;
 
 const cls = (...names: (string | false)[]) => names.filter(Boolean).join(" ") || undefined;
 
@@ -55,25 +58,10 @@ export const TextMarks = memo(function TextMarks({
         const color = ANNOTATION_HEX[a.color];
         const on = a.id === activeId || a.id === flashId;
         return (
-          <g
-            key={a.id}
-            data-annotation={a.id}
-            data-unsaved={unsaved.has(a.id) || undefined}
-            className={cls(a.id === flashId && "nt-reader-flash", unsaved.has(a.id) && "nt-reader-unsaved")}
-          >
+          <g key={a.id} data-annotation={a.id} data-unsaved={unsaved.has(a.id) || undefined} className={a.id === flashId ? "nt-reader-flash" : undefined}>
             {rects.map((r, i) =>
               a.kind === "highlight" ? (
-                <rect
-                  key={i}
-                  x={r[0]}
-                  y={r[1]}
-                  width={r[2]}
-                  height={r[3]}
-                  fill={color}
-                  fillOpacity={on ? 0.6 : 0.42}
-                  className="nt-reader-highlight"
-                  {...(unsaved.has(a.id) ? UNSAVED_OUTLINE : {})}
-                />
+                <rect key={i} x={r[0]} y={r[1]} width={r[2]} height={r[3]} fill={color} fillOpacity={on ? 0.6 : 0.42} className="nt-reader-highlight" />
               ) : a.kind === "region" ? (
                 <rect
                   key={i}
@@ -95,6 +83,8 @@ export const TextMarks = memo(function TextMarks({
                 </g>
               ),
             )}
+            {unsaved.has(a.id) &&
+              rects.map((r, i) => <rect key={`unsaved-${i}`} x={r[0]} y={r[1]} width={r[2]} height={r[3]} data-unsaved-outline {...UNSAVED_OUTLINE} />)}
           </g>
         );
       })}

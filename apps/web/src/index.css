@@ -1669,8 +1669,9 @@ body.nt-resizing-columns * {
 .nt-reader-live {
   z-index: 2;
 }
-/* An annotation the server didn't take: shown, with an amber glow, until it is saved or discarded. */
-g.nt-reader-unsaved {
+/* An annotation the server didn't take: shown, with an amber glow (ink) or a dashed amber outline (notes; text marks draw
+   their own, Marks.tsx), until it is saved or discarded. */
+.nt-reader-ink g.nt-reader-unsaved {
   filter: drop-shadow(0 0 1.5px #d97706) drop-shadow(0 0 1.5px #d97706);
 }
 .nt-reader-note.nt-reader-unsaved {
