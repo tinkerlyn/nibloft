@@ -19,10 +19,10 @@
       "version": "46",
       "licence": "Unicode-3.0",
       "source": "https://github.com/unicode-org/cldr/tree/release-46/common/annotations",
-      "origin": "CLDR 46 emoji names and keywords for English, French, German, Spanish and Italian, carried in emojibase-data 16.0.3 (en, fr, de, es and it compact.json) for the icon picker.",
+      "origin": "CLDR 46 emoji names and keywords for English, French, German, Spanish and Italian, carried in emojibase-data 16.0.3 (en, fr, de, es and it compact.json) and trimmed to the picker's emojis and fields in src/icons/emoji for the icon picker.",
       "copyright": "Copyright © 2004-2024 Unicode, Inc.",
-      "modified": false,
-      "modifiedDate": null,
+      "modified": true,
+      "modifiedDate": "2026-12-19",
       "noticeFiles": ["notices/Unicode-CLDR-46-LICENSE.txt"]
     },
     {
