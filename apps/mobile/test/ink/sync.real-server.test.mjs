@@ -1,10 +1,10 @@
-import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it as test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it as test, vi } from "vitest";
 
 const it = (name, fn) => test(name, fn, 30_000);
 import { attachments, filePageBodies, pages } from "../../../server/src/db/schema.ts";
@@ -30,6 +30,8 @@ import { inkTransports } from "../../src/ink/sync/transport";
 import { replaceCatalog } from "../../src/sync/catalog";
 import { page } from "../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
+import { compileFilePane, filePane } from "./file-pane";
+import { hasSwift } from "./swift";
 
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes) => globalThis.crypto.getRandomValues(bytes) }));
 
@@ -305,8 +307,9 @@ it("syncs File ink annotations both ways through the mobile annotation API", asy
       .sort(),
   ).toEqual([mine.id, theirs].sort());
 
-  // Two panes erase different strokes before receiving updates. Only the first erase may reach
-  // the server, including when the app closes with the command still queued.
+  // Two panes change the same annotation before receiving updates: an erase, and a change that is not an erase of
+  // whole strokes. Only the erase may reach the server, including when the app closes with the command still queued.
+  // (Two erases of different strokes both hold: "two iPad panes erasing one PDF annotation" below.)
   const second = { ...anchor.strokes[0], width: 0.006 };
   const pair = { ...mine, anchor: { ...anchor, strokes: [...anchor.strokes, second] } };
   await sync.commit([{ replace: mine.id, base: mine, items: [pair] }]);
@@ -314,7 +317,7 @@ it("syncs File ink annotations both ways through the mobile annotation API", asy
   const survivor = { ...mine, anchor: { ...anchor, strokes: [second] } };
   f.setOffline(true);
   await sync.commit([{ replace: mine.id, base: pair, items: [survivor] }]);
-  await expect(sync.commit([{ replace: mine.id, base: pair, items: [mine] }])).rejects.toThrow("Ink changed while erasing");
+  await expect(sync.commit([{ replace: mine.id, base: pair, items: [{ ...pair, color: "red" }] }])).rejects.toThrow("Ink changed while erasing");
   const reopened = new FileInkSync(await f.relaunch(), pageId, f.transports.annotations);
   await reopened.load();
   expect(reopened.getSnapshot()).toMatchObject({ pending: 1, failed: 0 });
@@ -328,6 +331,108 @@ it("syncs File ink annotations both ways through the mobile annotation API", asy
   expect(after.annotations.map((a) => a.id)).toEqual([mine.id]);
   expect(after.annotations[0].anchor).toEqual(survivor.anchor);
   expect(reopened.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+});
+
+// Archive issue 389: one PDF page open in both iPad panes. Each pane erases a different stroke of the same annotation
+// before the other pane's erase reaches it. The panes are the native module's own Swift view model (FilePane.swift).
+describe.skipIf(!hasSwift())("two iPad panes erasing one PDF annotation", () => {
+  let binary;
+  beforeAll(() => {
+    const dir = makeTestTempDir("ink-file-panes-server-");
+    afterAll(() => removeTestTempDir(dir));
+    binary = compileFilePane(dir);
+  }, 180_000);
+
+  const line = (x) => ({
+    tool: "pen",
+    color: "#2563eb",
+    width: 0.004,
+    points: [
+      [x, 0.3, 0.5, 0],
+      [x, 0.6, 0.6, 16],
+    ],
+  });
+  const [A, B, C] = [line(0.1), line(0.2), line(0.3)];
+
+  async function open(f, strokes) {
+    const { pageId, fileId } = await pdfPage(f);
+    await f.grant(pageId, "file");
+    const id = randomUUID();
+    f.ok(await f.browser.put(`/api/attachments/${fileId}/annotations/${id}`, { kind: "ink", color: "blue", anchor: { v: 1, pages: [{ page: 1 }], strokes } }));
+    const engine = new FileInkSync(f.replica, pageId, f.transports.annotations);
+    await engine.sync();
+    const left = await filePane(binary, engine, cleanup);
+    const right = await filePane(binary, engine, cleanup);
+    const web = async () => f.ok(await f.browser.get(`/api/attachments/${fileId}/annotations`)).annotations.map((a) => [a.id, a.anchor.strokes]);
+    const strokesOf = (items) => items.map((item) => [item.id, item.anchor.strokes]);
+    return { engine, left, right, id, pageId, web, strokesOf };
+  }
+
+  it("keeps both erases on the iPad, on the server and on the web", async () => {
+    const f = await fixture();
+    const { engine, left, right, id, pageId, web, strokesOf } = await open(f, [A, B, C]);
+    expect(strokesOf((await right.deliver()).items)).toEqual([[id, [A, B, C]]]);
+
+    expect((await left.erase(0)).errors).toEqual([]);
+    // The right pane has not received the left erase yet.
+    expect((await right.erase(1)).errors).toEqual([]);
+    for (const pane of [left, right]) {
+      const view = await pane.deliver();
+      expect(view.errors).toEqual([]);
+      expect(strokesOf(view.items)).toEqual([[id, [C]]]);
+    }
+    expect(strokesOf(engine.getSnapshot().items)).toEqual([[id, [C]]]);
+    await engine.sync();
+    expect(engine.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+    expect(await web()).toEqual([[id, [C]]]);
+
+    const reopened = new FileInkSync(await f.relaunch(), pageId, f.transports.annotations);
+    await reopened.sync();
+    expect(strokesOf(reopened.getSnapshot().items)).toEqual([[id, [C]]]);
+    expect(reopened.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+  });
+
+  it("refuses an erase that repeats a stroke the other pane erased, so its undo cannot bring that stroke back", async () => {
+    const f = await fixture();
+    const { engine, left, right, id, web, strokesOf } = await open(f, [A, B, C]);
+    expect((await left.erase(0)).errors).toEqual([]);
+    // The right pane still shows A and erases A and B in one gesture.
+    expect((await right.erase(0, 1)).errors).toEqual(["Ink changed while erasing. Retry on the latest drawing."]);
+    for (const pane of [left, right]) expect(strokesOf((await pane.deliver()).items)).toEqual([[id, [B, C]]]);
+    const undo = await right.run("undo");
+    expect(undo.commits).toEqual([]);
+    expect(strokesOf((await left.deliver()).items)).toEqual([[id, [B, C]]]);
+    await engine.sync();
+    expect(engine.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+    expect(strokesOf(engine.getSnapshot().items)).toEqual([[id, [B, C]]]);
+    expect(await web()).toEqual([[id, [B, C]]]);
+  });
+
+  it("deletes the annotation when the erases leave nothing, also when the update waits on a busy canvas and the app closes offline", async () => {
+    const f = await fixture();
+    const { engine, left, right, id, pageId, web, strokesOf } = await open(f, [A, B]);
+    f.setOffline(true);
+    expect((await left.erase(0)).errors).toEqual([]);
+    // The left erase reaches the right pane while its canvas is busy: the update waits for the touch to end.
+    await right.run("touch");
+    expect(strokesOf((await right.deliver()).items)).toEqual([[id, [A, B]]]);
+    expect((await right.erase(1)).errors).toEqual([]);
+    await right.run("cancel");
+    for (const pane of [left, right]) {
+      const view = await pane.deliver();
+      expect(view.errors).toEqual([]);
+      expect(view.items).toEqual([]);
+    }
+    expect(engine.getSnapshot()).toMatchObject({ items: [], pending: 2, failed: 0 });
+
+    const reopened = new FileInkSync(await f.relaunch(), pageId, f.transports.annotations);
+    await reopened.load();
+    expect(reopened.getSnapshot()).toMatchObject({ items: [], pending: 2, failed: 0 });
+    f.setOffline(false);
+    await reopened.sync();
+    expect(reopened.getSnapshot()).toMatchObject({ items: [], pending: 0, failed: 0 });
+    expect(await web()).toEqual([]);
+  });
 });
 
 async function canvases(f, browser = f.browser, workspaceId = f.workspaceId, databaseId) {

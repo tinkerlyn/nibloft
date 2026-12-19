@@ -57,32 +57,99 @@ type CommandRow = { sequence: number; id: string; annotation_id: string; type: C
 
 const INK_CHANGED = "Ink changed while erasing. Retry on the latest drawing.";
 
+type FileStroke = InkAnchor["strokes"][number];
+
+function sameStroke(stroke: FileStroke, other: FileStroke) {
+  return (
+    stroke.tool === other.tool &&
+    stroke.color === other.color &&
+    stroke.width === other.width &&
+    stroke.points.length === other.points.length &&
+    stroke.points.every((point, i) => {
+      const sample = other.points[i]!;
+      return point.length === sample.length && point.every((value, j) => value === sample[j]);
+    })
+  );
+}
+
+/** Same annotation, colour, format and page: everything but the strokes. */
+function samePlace(item: FileInkItem, other: FileInkItem) {
+  const a = item.anchor;
+  const b = other.anchor;
+  return (
+    item.id === other.id &&
+    item.color === other.color &&
+    a.v === b.v &&
+    a.pages.length === b.pages.length &&
+    a.pages.every(({ page }, i) => page === b.pages[i]!.page)
+  );
+}
+
 // Swift can encode object keys in any order. Compare the portable drawing in order, including repeated
 // strokes and every sample channel. The optional native projection cache is never part of a base.
 function matchesBase(item: FileInkItem, base: FileInkItem) {
-  const a = item.anchor;
-  const b = base.anchor;
-  return (
-    item.id === base.id &&
-    item.color === base.color &&
-    a.v === b.v &&
-    a.pages.length === b.pages.length &&
-    a.pages.every(({ page }, i) => page === b.pages[i]!.page) &&
-    a.strokes.length === b.strokes.length &&
-    a.strokes.every((stroke, index) => {
-      const other = b.strokes[index]!;
-      return (
-        stroke.tool === other.tool &&
-        stroke.color === other.color &&
-        stroke.width === other.width &&
-        stroke.points.length === other.points.length &&
-        stroke.points.every((point, i) => {
-          const sample = other.points[i]!;
-          return point.length === sample.length && point.every((value, j) => value === sample[j]);
-        })
-      );
-    })
-  );
+  const a = item.anchor.strokes;
+  const b = base.anchor.strokes;
+  return samePlace(item, base) && a.length === b.length && a.every((stroke, index) => sameStroke(stroke, b[index]!));
+}
+
+/**
+ * Which of the `base` strokes `strokes` still has, when `strokes` is `base` with whole strokes erased and nothing else
+ * changed (no stroke cut, moved or added). Undefined otherwise.
+ */
+function keptStrokes(base: readonly FileStroke[], strokes: readonly FileStroke[]) {
+  const kept = base.map(() => false);
+  let next = 0;
+  for (let i = 0; i < base.length && next < strokes.length; i++)
+    if (sameStroke(base[i]!, strokes[next]!)) {
+      kept[i] = true;
+      next++;
+    }
+  return next === strokes.length ? kept : undefined;
+}
+
+/**
+ * Whether both sides erased some, but not all, of a group of identical strokes: then whether they erased the same one
+ * or two different ones cannot be told. When only one side erased from a group, the result is the same either way.
+ */
+function erasedTwins(base: readonly FileStroke[], mine: readonly boolean[], theirs: readonly boolean[]) {
+  const groups = new Map<string, number[]>();
+  for (const [i, { tool, color, width, points }] of base.entries()) {
+    const key = JSON.stringify([tool, color, width, points]);
+    groups.set(key, [...(groups.get(key) ?? []), i]);
+  }
+  const partly = (kept: readonly boolean[], group: number[]) => group.some((i) => !kept[i]) && group.some((i) => kept[i]);
+  return [...groups.values()].some((group) => group.length > 1 && partly(mine, group) && partly(theirs, group));
+}
+
+/**
+ * A File erase made on an annotation that changed since the pane saw it (`edit.base`), applied to the annotation as it
+ * is now. Two panes showing one PDF page each erase different whole strokes of the annotation they show: both erases
+ * hold, and when they leave no stroke the annotation is deleted. Undefined when the two changes cannot both be kept:
+ * anything other than erasing whole strokes on either side, a different colour or page, or a stroke both sides erased.
+ * The gesture is then refused as before.
+ *
+ * Erasing no stroke twice keeps undo safe. Each side erased at least one stroke the other kept, so the result has fewer
+ * strokes than this pane left and than the other side left. A pane undoes or redoes a step only while the annotation is
+ * exactly as that step left it (InkHistory in the native module), so neither pane can take back its erase and restore
+ * a stroke the other one erased: both undos are dropped.
+ */
+function rebaseErase(edit: InkEdit, current: FileInkItem): InkEdit | undefined {
+  const { replace, base } = edit;
+  if (replace === undefined || !base || edit.restore !== undefined || edit.items.length > 1) return undefined;
+  const result = edit.items[0];
+  if (result && (!("anchor" in result) || !samePlace(result, base))) return undefined;
+  if (!samePlace(current, base)) return undefined;
+  const mine = keptStrokes(base.anchor.strokes, result?.anchor.strokes ?? []);
+  const theirs = keptStrokes(base.anchor.strokes, current.anchor.strokes);
+  if (!mine || !theirs || erasedTwins(base.anchor.strokes, mine, theirs)) return undefined;
+  if (base.anchor.strokes.some((_, i) => !mine[i] && !theirs[i])) return undefined;
+  const strokes = base.anchor.strokes.filter((_, i) => mine[i] && theirs[i]);
+  if (strokes.length === current.anchor.strokes.length) return undefined;
+  if (!strokes.length) return { replace, base: current, items: [] };
+  // The pane's PencilKit projection cache describes its own strokes; leave it out, as an erase does.
+  const anchor: InkAnchor = { v: current.anchor.v, pages: current.anchor.pages, strokes };
+  return { replace, base: current, items: [{ id: replace, color: current.color, anchor }] };
 }
 
 export class FileInkSync {
@@ -267,20 +334,27 @@ export class FileInkSync {
     return next;
   }
 
-  private async journal(edits: readonly InkEdit[]) {
+  private async journal(gesture: readonly InkEdit[]) {
+    let edits = gesture;
     await this.load();
     this.access.check();
     if (!this.file || !this.readIncarnation) throw new Error("Open the file before editing.");
     // Check the whole gesture against the latest journal-visible drawing, including earlier queued edits
-    // from either pane. Even an identical second erase must be refused so only one pane can undo it.
+    // from either pane. An erase of whole strokes on an annotation whose other strokes were erased meanwhile is
+    // applied to the latest drawing (`rebaseErase`), so both erases hold. Anything else stale is refused, even an
+    // identical second erase, so only one pane can undo it.
     if (edits.some(({ replace, restore }) => replace !== undefined || restore !== undefined)) {
       const known = new Map(this.snapshot.items.map((item) => [item.id, item]));
-      for (const { replace, base, restore } of edits) {
+      edits = edits.map((edit) => {
+        const { replace, base, restore } = edit;
         if (restore !== undefined && known.has(restore)) throw new Error(INK_CHANGED);
-        if (replace === undefined) continue;
+        if (replace === undefined) return edit;
         const current = known.get(replace);
-        if (!current || !base || !matchesBase(current, base)) throw new Error(INK_CHANGED);
-      }
+        if (current && base && matchesBase(current, base)) return edit;
+        const rebased = current && rebaseErase(edit, current);
+        if (!rebased) throw new Error(INK_CHANGED);
+        return rebased;
+      });
     }
     const next: Omit<Command, "sequence">[] = [];
     for (const edit of edits) {
