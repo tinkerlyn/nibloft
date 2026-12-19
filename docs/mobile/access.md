@@ -33,7 +33,7 @@ config: {
 }
 ```
 
-Every URL parameter must have exactly one binding. Use `param` for the resource ID. An account route can bind to the signed-in user, a matching user parameter or an owned device. Bind an individual annotation with `annotationParam` as well as its attachment ID. When a path names both a parent and a child, bind the parent with `spaceParam`, `databaseParam` or `pageParam` as appropriate. The guard checks that the caller can see both sides and that they belong together. A mismatch returns the same 404 as an unknown ID. A flat row route can serve a row-only share. A nested database route requires access to the named database too.
+Every URL parameter must have exactly one binding. Use `param` for the resource ID. An account route can bind to the signed-in user, a matching user parameter, an owned device or one of the account's live browser sessions (`browserSessionParam`, matched by its keyed ID). Bind an individual annotation with `annotationParam` as well as its attachment ID. When a path names both a parent and a child, bind the parent with `spaceParam`, `databaseParam` or `pageParam` as appropriate. The guard checks that the caller can see both sides and that they belong together. A mismatch returns the same 404 as an unknown ID. A flat row route can serve a row-only share. A nested database route requires access to the named database too.
 
 An account route has no free path parameter. When it needs an ID that names no protected resource, such as a custom icon shared by every account, take it from the query string and validate it in the handler, as `GET /api/mobile/v1/icons/image?id=<id>` does.
 

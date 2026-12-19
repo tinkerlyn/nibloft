@@ -179,6 +179,12 @@ it("refuses invalid resource, parameter and write declarations before they can s
   expect(() =>
     register("/user", { credentials: "device", methods: ["GET"], guests: false, kind: "account", target: { userParam: "userId" }, minimum: "full" }),
   ).toThrow("parameter userId is missing");
+  const browserSession = { credentials: "device", methods: ["GET"], guests: false, kind: "account", minimum: "full" } as const;
+  expect(() => register("/browser", { ...browserSession, target: { browserSessionParam: "id" } })).toThrow("parameter id is missing");
+  expect(() => register("/browser/:id/:other", { ...browserSession, target: { browserSessionParam: "id" } })).toThrow("parameter other is unbound");
+  expect(() => register("/browser/:id", { ...browserSession, target: { browserSessionParam: "id", deviceParam: "id" } } as unknown as MobileRouteScope)).toThrow(
+    "Invalid mobile scope",
+  );
   expect(() =>
     register("/admin", { credentials: "device", methods: ["GET"], kind: "admin", minimum: "admin", guests: false } as unknown as MobileRouteScope),
   ).toThrow("Invalid mobile scope");

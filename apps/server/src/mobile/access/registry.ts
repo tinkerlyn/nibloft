@@ -35,7 +35,12 @@ const deviceScope = z.discriminatedUnion("kind", [
     kind: z.literal("account"),
     minimum: z.enum(["viewer", "editor", "full"]),
     stepUp: mobileStepUpActionClass.optional(),
-    target: z.union([z.literal("self"), z.strictObject({ userParam: name }), z.strictObject({ deviceParam: name })]),
+    target: z.union([
+      z.literal("self"),
+      z.strictObject({ userParam: name }),
+      z.strictObject({ deviceParam: name }),
+      z.strictObject({ browserSessionParam: name }),
+    ]),
   }),
   z.strictObject({ ...shared, kind: z.literal("space"), minimum: z.enum([...PAGE_ROLES, "owner"]), param: name }),
   z.strictObject({ ...shared, ...pageState, kind: z.enum(["page", "database"]) }),
@@ -171,7 +176,10 @@ export function validateMobileScope(url: string, input: unknown): MobileRouteSco
   if (scope.kind === "row") bind(scope.databaseParam);
   if (scope.kind === "surface") bind(scope.scopeParam);
   if (scope.kind === "annotation") bind(scope.annotationParam);
-  if (scope.kind === "account" && scope.target !== "self") bind("userParam" in scope.target ? scope.target.userParam : scope.target.deviceParam);
+  if (scope.kind === "account" && scope.target !== "self") {
+    const { target } = scope;
+    bind("userParam" in target ? target.userParam : "deviceParam" in target ? target.deviceParam : target.browserSessionParam);
+  }
   for (const [param, owner] of Object.entries(scope.nonResourceParams ?? {})) {
     if (owner === "timer" && (scope.kind !== "account" || scope.target !== "self" || !/^\/api\/mobile\/v1\/personal\/timer\//.test(url))) {
       invalid("Timer resource keys must use the authenticated Timer account handlers");

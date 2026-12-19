@@ -52,7 +52,7 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `GET /mcp` | No | None | — | — | MCP transport. |
 | `POST /mcp` | No | Agent token | — | — | MCP transport. |
 | `DELETE /mcp` | No | None | — | — | MCP transport. |
-| `GET /api/mobile/v1/sessions` | Yes | Account | No | Yes | The device sees only iPad sessions. Existing admission. |
+| `GET /api/mobile/v1/sessions` | Yes | Account | No | Yes | The device sees only iPad sessions. Existing admission. Browser sessions are listed by `GET /api/mobile/v1/account/browser-sessions`. |
 | `GET /api/mobile/v1/sessions/current` | Yes | Device | No | Yes | Existing admission. |
 | `DELETE /api/mobile/v1/sessions/:id` | Yes | Account | `account-security` | Yes | Only owned sessions. Revoking the current device needs no step-up. |
 | `POST /api/mobile/v1/sessions/authorize` | No | Browser cookie | — | — | Browser sign-in approval. |
@@ -64,6 +64,9 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `PUT /api/mobile/v1/account/capture-target` | Yes | Device | No | Yes | Saves the capture destination. |
 | `POST /api/mobile/v1/account/step-up/start` | Yes | Device | No | Yes | Starts the browser ceremony. |
 | `POST /api/mobile/v1/account/step-up/exchange` | Yes | Device | No | Yes | Exchanges the bound code. |
+| `GET /api/mobile/v1/account/browser-sessions` | Yes | Device | No | Yes | The account's browser sessions with the times the web shows and a stable `id`. See [Sessions](#sessions). |
+| `DELETE /api/mobile/v1/account/browser-sessions/:id` | Yes | Device | `account-security` | Yes | Ends one of the account's own browser sessions. |
+| `POST /api/mobile/v1/account/end-other-sessions` | Yes | Device | `account-security` | Yes | Ends every browser session and every other device session of the account. The calling device stays signed in. |
 | `POST /api/mobile/v1/account/step-up/browser` | No | Browser flow and fresh cookie for approval | — | — | Browser ceremony only. |
 | `GET /api/invitations/:token` | No | Invitation link | — | — | Browser enrollment. |
 | `POST /api/invitations/:token/accept` | No | Invitation link | — | — | Browser enrollment. |
@@ -180,6 +183,16 @@ Discovery at `GET /api/mobile/discovery` advertises `operatorAdmission.requestSt
 The browser needs an exact callback from the same allowlist as iPad sign-in. Only HTTPS callbacks are accepted by default. Set `MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME=true` to enable configured custom schemes. Keep the browser URL, callback code, and verifier out of logs. API tokens, TOTP secrets, recovery codes, and invitation links are returned only in the online response. The app should show them once. Command receipts and logs omit those values.
 
 The device receives a reduced account summary from the user and guest administration routes. It omits per-account authentication and preference settings. The device's audit log, actor list, and CSV omit authentication and account credential events. Membership changes retain their existing audit entries and safeguards. Changing a member's enabled state can end their sessions as part of the existing offboarding action.
+
+## Sessions
+
+Discovery advertises `operations.accountAdmin.otherSessions: true` for the three routes below. Without the flag, the app sends people to the web's security page for browser sessions.
+
+- `GET /api/mobile/v1/account/browser-sessions` returns `{ browserSessions: [{ id, createdAt, expiresAt }] }`, oldest first. It lists the same live sessions as the web's account page, with the same sign-in and end times. Browser sessions record nothing else: no name, address or last use. The `id` is a keyed digest of the stored session digest, stable for the life of the session. It cannot be used to find or present the session anywhere else. Cookies and stored digests never appear.
+- `DELETE /api/mobile/v1/account/browser-sessions/:id` ends that browser session and closes its live editing connections. The route guard matches the ID against the caller's own live sessions only, before step-up. An unknown, expired, already ended or another account's ID gets the same `404`. Success is `204`.
+- `POST /api/mobile/v1/account/end-other-sessions` takes an empty JSON object or no body. It does what the web's sign-out everywhere does, except for the calling device session: every browser session ends, every other device session is revoked with the reason `signed_out_everywhere`, and pending two-factor sign-ins and unexchanged device approvals are discarded. Personal API tokens and agent connections stay, as on the web, where they are revoked one by one. The response is `{ ok: true, ended: { browserSessions, deviceSessions } }`. Repeating it is harmless.
+
+The two writes need an `account-security` grant for the calling device session, are online-only and write one `auth.logout` audit entry each. Browser cookies, personal API tokens and agent tokens get `401 unauthorized` on all three. Guests can use them, as they can use the web's sign-out everywhere. The existing `POST /api/auth/logout-everywhere` still ends the calling device too.
 
 ## Queued preferences
 

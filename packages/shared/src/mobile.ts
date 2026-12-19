@@ -69,7 +69,7 @@ export const mobileOperationsSchema = z.object({
         .optional(),
     })
     .optional(),
-  accountAdmin: z.object({ captureTarget: flag, preferences: flag, deletion: flag, security: flag, administration: flag }).optional(),
+  accountAdmin: z.object({ captureTarget: flag, preferences: flag, deletion: flag, security: flag, administration: flag, otherSessions: flag }).optional(),
   push: z.object({ registration: flag, contractVersion: version.optional(), relayOrigin: mobileIssuerSchema.optional() }).optional(),
 });
 

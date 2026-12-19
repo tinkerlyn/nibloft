@@ -228,6 +228,7 @@ it("accounts for every registered route with a device owner or a legacy reason",
 const requiredStepUp = {
   "account-security": [
     "DELETE /api/auth/passkeys/:id",
+    "DELETE /api/mobile/v1/account/browser-sessions/:id",
     "DELETE /api/mobile/v1/sessions/:id",
     "DELETE /api/plugins/accounts/:id",
     "DELETE /api/tokens/:id",
@@ -239,6 +240,7 @@ const requiredStepUp = {
     "POST /api/auth/logout-everywhere",
     "POST /api/auth/passkeys",
     "POST /api/auth/passkeys/options",
+    "POST /api/mobile/v1/account/end-other-sessions",
     "POST /api/oauth/authorize",
     "POST /api/tokens",
   ],
@@ -288,7 +290,7 @@ it("pins the class and one-request step-up policies independently of snapshots",
       [...app.mobileScopes].flatMap(([key, entry]) => entry.credentials === "legacy" && entry.accountAdmin?.operatorRequest ? [key] : []),
     );
     expect(registeredRequestRoutes).toEqual(requestRoutes);
-    expect(expected.size).toBe(27);
+    expect(expected.size).toBe(29);
     expect(registry).toEqual(expected);
     for (const key of requestRoutes) {
       if (!expected.has(key)) expected.set(key, "operator-request");

@@ -15,6 +15,7 @@ import { readScope, surfaceHead } from "../surface-store.js";
 import { authorizeMobileOperation, mobileOperations } from "./access/operations.js";
 import { requireStepUp } from "./parity/account-admin/step-up.js";
 import { isOperatorRequest } from "./parity/account-admin/operator.js";
+import { findBrowserSession } from "./parity/account-admin/sessions.js";
 import { deviceSessions } from "./sessions/schema.js";
 import { deviceCredential, deviceRevocationRecorded, MOBILE_ACCESS_PREFIX, noteDeviceUse, type MobilePrincipal } from "./sessions/store.js";
 
@@ -144,6 +145,8 @@ function authorizeScope(db: DbLike, principal: MobilePrincipal, scope: DeviceRou
     if (target !== "self") {
       if ("userParam" in target) {
         if (params[target.userParam] !== user.id) throw notFound();
+      } else if ("browserSessionParam" in target) {
+        if (!findBrowserSession(db, req.server.config.appSecret, user.id, params[target.browserSessionParam] ?? "")) throw notFound();
       } else {
         const id = params[target.deviceParam] ?? "";
         if (!ownedDevice(db, user.id, id) && !deviceRevocationRecorded(db, user.id, id)) throw notFound();
