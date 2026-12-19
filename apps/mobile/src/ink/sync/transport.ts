@@ -79,6 +79,7 @@ export function inkTransports(connection: ConnectionClient, identity: AccountIde
       const params = new URLSearchParams({ pageId, incarnation: current });
       if (query.next) params.set("next", query.next);
       else if (query.since) params.set("since", query.since);
+      else if (query.annotationId) params.set("annotationId", query.annotationId);
       const response = await request<AnnotationReadPage>(`/annotations?${params}`, { beforeSend });
       if (response.notModified || !response.data) throw new ConnectionError("malformed");
       return response.data;
