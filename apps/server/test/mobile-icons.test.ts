@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
-import { mobileCustomIconList } from "@nibloft/shared";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mobileCustomIconLimit, mobileCustomIconList } from "@nibloft/shared";
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { customIcons } from "../src/db/schema.js";
 import { iconsDir } from "../src/routes/icons.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, ORIGIN, PATH, signInDevice } from "./mobile-session-helpers.js";
@@ -58,8 +61,23 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await app.close();
 });
+
+/** Runs `during` while the server reads the icon file named `file`, then lets the read finish. */
+function duringRead(file: string, during: () => Promise<void>) {
+  const read = fsp.readFile;
+  return vi.spyOn(fsp, "readFile").mockImplementation((async (target: Parameters<typeof read>[0], options?: Parameters<typeof read>[1]) => {
+    if (String(target).endsWith(file)) await during();
+    return read(target, options);
+  }) as typeof read);
+}
+
+async function revoke(token: string) {
+  const session = (await anon.request("GET", PATH + "/current", undefined, bearer(token))).json().session.id as string;
+  expect((await member.request("DELETE", `${PATH}/${session}`, undefined, { origin: ORIGIN })).statusCode).toBe(204);
+}
 
 describe("device custom icon library", () => {
   it("lists the browser's library, newest first, with what a device needs to cache each image", async () => {
@@ -105,7 +123,7 @@ describe("device custom icon library", () => {
     expect((await anon.request("GET", `${IMAGE}?id=${id}&extra=1`, undefined, bearer(token))).statusCode).toBe(400);
   });
 
-  it("drops icons that were deleted in the browser or whose file is missing", async () => {
+  it("drops deleted icons, and marks an icon whose file cannot be read as unavailable instead of dropping it", async () => {
     const kept = await uploaded(member, PNG, "kept.png");
     const deleted = await uploaded(member, PNG, "deleted.png");
     const lost = await uploaded(member, GIF, "lost.gif");
@@ -113,9 +131,106 @@ describe("device custom icon library", () => {
     expect((await list(token)).json().icons).toHaveLength(3);
     expect((await member.delete(`/api/icons/${deleted}`)).statusCode).toBe(200);
     fs.rmSync(path.join(iconsDir(app.config.dataDir), `${lost}.gif`));
-    expect((await list(token)).json().icons.map((icon: { id: string }) => icon.id)).toEqual([kept]);
+    const body = mobileCustomIconList.parse((await list(token)).json());
+    expect(body).toEqual({ icons: [{ id: lost, name: "lost", unavailable: true }, expect.objectContaining({ id: kept })], truncated: false });
     expect((await image(token, deleted)).statusCode).toBe(404);
     expect((await image(token, lost)).statusCode).toBe(404);
+  });
+
+  it("hashes a cold cache a few files at a time and lists a failed read as unavailable until a later list reads it", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 10; i++) ids.push(await uploaded(member, Buffer.concat([PNG, Buffer.from([i])]), `icon-${i}.png`));
+    const token = await device(member);
+    const read = fsp.readFile;
+    let reading = 0;
+    let most = 0;
+    const spy = vi.spyOn(fsp, "readFile").mockImplementation((async (target: Parameters<typeof read>[0], options?: Parameters<typeof read>[1]) => {
+      reading++;
+      most = Math.max(most, reading);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        if (String(target).endsWith(`${ids[3]}.png`)) throw Object.assign(new Error("EIO"), { code: "EIO" });
+        return await read(target, options);
+      } finally {
+        reading--;
+      }
+    }) as typeof read);
+    const first = mobileCustomIconList.parse((await list(token)).json());
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(4);
+    expect(first.icons).toHaveLength(10);
+    expect(first.icons.find((icon) => icon.id === ids[3])).toEqual({ id: ids[3], name: "icon-3", unavailable: true });
+    expect(first.icons.filter((icon) => "unavailable" in icon)).toHaveLength(1);
+    spy.mockRestore();
+    const second = mobileCustomIconList.parse((await list(token)).json());
+    expect(second.icons.find((icon) => icon.id === ids[3])).toMatchObject({ id: ids[3], mediaType: "image/png" });
+  });
+
+  it(`lists the newest ${mobileCustomIconLimit} icons and says when the library holds more`, async () => {
+    const start = Date.UTC(2026, 0, 1);
+    const rows = Array.from({ length: mobileCustomIconLimit + 1 }, (_, i) => ({
+      id: `icon-${String(i).padStart(4, "0")}`,
+      name: `Icon ${i}`,
+      file: `icon-${i}.png`,
+      createdAt: new Date(start + i * 1000),
+    }));
+    app.db.insert(customIcons).values(rows).run();
+    const token = await device(member);
+    const body = mobileCustomIconList.parse((await list(token)).json());
+    expect(body.truncated).toBe(true);
+    expect(body.icons).toHaveLength(mobileCustomIconLimit);
+    expect(body.icons[0]!.id).toBe(rows.at(-1)!.id);
+    expect(body.icons.some((icon) => icon.id === rows[0]!.id)).toBe(false);
+    app.db.delete(customIcons).where(eq(customIcons.id, rows[0]!.id)).run();
+    expect(mobileCustomIconList.parse((await list(token)).json()).truncated).toBe(false);
+  });
+
+  it("limits image downloads well under the session's allowance, so a device that used them up still syncs", async () => {
+    const id = await uploaded(member, PNG, "rocket.png");
+    const token = await device(member);
+    for (let i = 0; i < 120; i++) expect((await image(token, id)).statusCode).toBe(200);
+    const refused = await image(token, id);
+    expect(refused.statusCode).toBe(429);
+    expect(refused.json().error).toBe("too_many_requests");
+    // Other device requests of the same session still go through.
+    expect((await anon.request("GET", PATH + "/current", undefined, bearer(token))).statusCode).toBe(200);
+    expect((await list(token)).statusCode).toBe(200);
+    expect((await anon.request("GET", "/api/mobile/v1/catalog/snapshot?limit=10", undefined, bearer(token))).statusCode).toBe(200);
+  });
+
+  it("checks access again after reading files, so a device revoked meanwhile gets nothing", async () => {
+    const id = await uploaded(member, PNG, "rocket.png");
+    const forList = await device(member);
+    duringRead(`${id}.png`, () => revoke(forList));
+    const listed = await list(forList);
+    expect(listed.statusCode).toBe(401);
+    expect(listed.json().error).toBe("session_revoked");
+    expect(listed.body).not.toContain(id);
+    vi.restoreAllMocks();
+
+    const forImage = await device(member);
+    duringRead(`${id}.png`, () => revoke(forImage));
+    const served = await image(forImage, id);
+    expect(served.statusCode).toBe(401);
+    expect(served.json().error).toBe("session_revoked");
+  });
+
+  it("does not serve or list an icon deleted while its file was read", async () => {
+    const id = await uploaded(member, PNG, "rocket.png");
+    const token = await device(member);
+    const remove = async () => {
+      app.db.delete(customIcons).where(eq(customIcons.id, id)).run();
+    };
+    duringRead(`${id}.png`, remove);
+    expect((await image(token, id)).statusCode).toBe(404);
+    vi.restoreAllMocks();
+
+    const again = await uploaded(member, PNG, "again.png");
+    duringRead(`${again}.png`, async () => {
+      app.db.delete(customIcons).where(eq(customIcons.id, again)).run();
+    });
+    const body = mobileCustomIconList.parse((await list(token)).json());
+    expect(body.icons).toEqual([]);
   });
 
   it("gives administrators, members and guests the same library as their browser", async () => {

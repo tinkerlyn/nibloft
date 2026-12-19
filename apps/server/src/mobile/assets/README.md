@@ -132,12 +132,24 @@ For an attached cover, use its ID from `/api/attachments/<id>` with `GET /api/mo
 ## Custom icons
 
 When `operations.assets.customIcons` is true, `GET /api/mobile/v1/icons` lists the server's custom page icons: the
-same library the browser's icon picker shows, newest first. Each entry is `{ id, name, mediaType, size, sha256 }`
-(`mobileCustomIconList` in the shared package). A page uses one through `page.setIcon` with the value `icon:<id>`.
+same library the browser's icon picker shows, newest first. The answer is `{ icons, truncated }`
+(`mobileCustomIconList` in the shared package). Each entry is `{ id, name, mediaType, size, sha256 }`, or
+`{ id, name, unavailable: true }` when the server could not read the icon's file this time (missing, unreadable or
+not a regular file). A device keeps any copy of an unavailable icon it already has and leaves out one it never had;
+the entry is not a deletion. The list carries at most `mobileCustomIconLimit` (1000) icons, the newest ones, and sets
+`truncated` when the library holds more; a device then keeps cached images of icons missing from the list, since they
+may only be older than it reaches. A page uses an icon through `page.setIcon` with the value `icon:<id>`.
+
+The server hashes icon files for the list four at a time and remembers each digest while the file's size and
+modification time stay the same, so a cold cache never holds more than four icons (1 MiB each at most) in memory.
+
 Read the bytes with `GET` or `HEAD /api/mobile/v1/icons/image?id=<id>`. The answer carries the image's media type,
 `X-Content-Type-Options: nosniff` and the ETag `"sha256-<hash>"`. An unknown ID, an icon deleted in the browser
-and a row whose file is missing all return `404`; a malformed ID returns `400 invalid_input`. Both routes are rate
-limited per device session: 30 lists and 300 images a minute.
+and an icon whose file cannot be read all return `404`; a malformed ID returns `400 invalid_input`. Both routes are
+rate limited per device session: 30 lists and 120 images a minute. The image limit matches attachment downloads
+and stays well under the session's overall allowance, so a device that used it up can still sync. Both routes check
+the session again after reading files, and the image route checks that the icon still exists, so a device revoked or
+an icon deleted during the read gets nothing.
 
 The rule is the browser's. Every signed-in account sees every icon, page-only guests included, so the device routes
 declare an account scope with the browser's guest policy (`GET /api/icons` and `/api/icons/:id/image`). They need a
@@ -146,8 +158,12 @@ current device session: a revoked device, a disabled account and a guest after g
 route, which public pages use, the device image route needs a session. Uploading and deleting icons stay in the
 browser, where only the uploader or an administrator can delete one.
 
-Keep the list and the images for offline use. Compare `sha256` to decide whether a cached image is still current,
-and drop cached images whose IDs leave the list.
+Keep the list and the images for offline use, and fetch images only when something needs to draw them, never the
+whole library at once. Compare `sha256` to decide whether a cached image is still current, drop cached images whose
+IDs leave an untruncated list, and stop fetching at the first `429` until the time it gives. The iPad fetches the list
+when the account connects and when the picker opens, at most once a minute, and at most 50 images a minute: page
+icons on screen, recently used icons and the picker's Custom tab cells scrolled into view. Until an image is on the
+device, and offline, the picker shows a picture placeholder in its place and the icon can still be chosen.
 
 The expiry pass scans cover URLs, document bodies, database cell values and history in batches of at most 64 rows. It yields between reads and checks a 3 ms budget after each row. The existing attachment index serves file search, and the orphan sweep checks for missing attachment records. Scanning the existing fields in batches avoids the write and backfill costs of a reference index.
 

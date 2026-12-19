@@ -1,32 +1,19 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { customIcons as savedLibrary, setCustomIcons as saveLibrary } from "../../modules/shell";
 import { connection } from "../connection/runtime";
 import type { AccountIdentity } from "../connection/types";
+import { sceneAccounts } from "../scenes/policy";
 import { replicaStorage } from "../storage/expo";
-import { customIconImages, parseLibrary, refreshLibrary, withCachedImages, type CustomIcon } from "./library";
+import { acquireIconLibrary, IconLibrarySync, type LibraryState } from "./sync";
 
-type Entry = { icons?: CustomIcon[]; images: ReadonlyMap<string, string> };
-
-const noImages: ReadonlyMap<string, string> = new Map();
-const none: Entry = { images: noImages };
-const entries = new Map<string, Entry>();
-const listeners = new Set<() => void>();
-// A list read (or tried) less than a minute ago is fresh enough when the picker opens again.
-const refreshInterval = 60_000;
-
-function publish(account: string, icons: CustomIcon[] | undefined) {
-  entries.set(account, icons ? { icons, images: customIconImages(icons) } : none);
-  for (const listener of listeners) listener();
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
+const none: LibraryState = { images: new Map() };
+const subscribeNone = () => () => undefined;
+const getNone = () => none;
 
 /**
  * The server's custom icon library for the icon picker and for drawing icons: the last saved list with the images on
- * this device, brought up to date while online. Without the server's capability there is none.
+ * this device, brought up to date while online. Without the server's capability there is none. Every window of an
+ * account shares one library; it stops when the last one unmounts, signs out or loses the capability.
  */
 export function useCustomIconLibrary({
   identity,
@@ -40,73 +27,43 @@ export function useCustomIconLibrary({
   enabled: boolean;
   online: boolean;
 }) {
-  const entry = useSyncExternalStore(subscribe, () => entries.get(account) ?? none);
-  const state = useRef<{ running?: Promise<void>; lastRefresh: number; generation: number }>({ lastRefresh: 0, generation: 0 });
+  const [sync, setSync] = useState<IconLibrarySync>();
   const { issuer, instanceId, userId } = identity;
-  const open = useCallback(() => replicaStorage.open({ canonicalOrigin: issuer, instanceId, accountId: userId }), [issuer, instanceId, userId]);
 
-  // The saved list first, so the picker and offline views have something to show.
   useEffect(() => {
-    const generation = ++state.current.generation;
-    state.current.lastRefresh = 0;
     if (!enabled) {
-      publish(account, undefined);
+      setSync(undefined);
       return;
     }
-    const saved = parseLibrary(readSaved(account));
-    if (!saved) return;
-    publish(account, saved);
-    void open()
-      .then((replica) => withCachedImages(replica, saved))
-      .then((icons) => {
-        if (state.current.generation === generation) publish(account, icons);
-      })
-      .catch(() => undefined);
-  }, [account, enabled, open]);
-
-  const refresh = useCallback(
-    (force = false) => {
-      const current = state.current;
-      if (!enabled || !online || current.running || (!force && Date.now() - current.lastRefresh < refreshInterval)) return;
-      const generation = current.generation;
-      // A failed attempt waits as long as a successful one before the next.
-      current.lastRefresh = Date.now();
-      const remote = connection.forAccount(identity);
-      current.running = open()
-        .then((replica) => {
-          if (replica.restoredFromBackup) return undefined;
-          return refreshLibrary(replica, remote, { write: (json) => writeSaved(account, json) });
-        })
-        .then((icons) => {
-          if (icons && current.generation === generation) publish(account, icons);
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          current.running = undefined;
-        });
-    },
-    [account, enabled, online, identity, open],
-  );
+    const held = acquireIconLibrary(
+      account,
+      () =>
+        new IconLibrarySync({
+          replica: () => replicaStorage.open({ canonicalOrigin: issuer, instanceId, accountId: userId }),
+          remote: connection.forAccount({ ...identity, issuer, instanceId, userId }),
+          readSaved: () => savedLibrary(account),
+          writeSaved: (json) => saveLibrary(account, json),
+          // The accounts whose device preferences signing out keeps.
+          active: () => sceneAccounts(connection.getSnapshot().accounts).includes(account),
+        }),
+    );
+    setSync(held.sync);
+    return () => {
+      held.release();
+    };
+    // The identity's fields name the account; the object itself changes with every render.
+  }, [account, enabled, issuer, instanceId, userId]);
 
   useEffect(() => {
-    refresh();
-  }, [refresh]);
+    if (!sync) return;
+    sync.setOnline(online);
+    if (online) sync.refresh();
+  }, [sync, online]);
 
-  return { icons: enabled ? entry.icons : undefined, images: enabled ? entry.images : noImages, refresh };
-}
-
-function readSaved(account: string) {
-  try {
-    return savedLibrary(account);
-  } catch {
-    return null;
-  }
-}
-
-function writeSaved(account: string, json: string) {
-  try {
-    saveLibrary(account, json);
-  } catch {
-    // Without the saved list the picker waits for the next online refresh.
-  }
+  const state = useSyncExternalStore(sync ? sync.subscribe : subscribeNone, sync ? sync.getSnapshot : getNone);
+  const refresh = useCallback(() => sync?.refresh(), [sync]);
+  const want = useCallback((values: Iterable<string | null | undefined>) => sync?.want(values), [sync]);
+  const lists = useCallback((value: string) => !!sync?.lists(value), [sync]);
+  const live = enabled && sync;
+  return { icons: live ? state.icons : undefined, images: live ? state.images : none.images, refresh, want, lists };
 }

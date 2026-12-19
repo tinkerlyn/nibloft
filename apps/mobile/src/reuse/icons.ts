@@ -13,4 +13,6 @@ export {
   type EmojiEntry,
   type EmojiGroup,
   type MobileCustomIcon,
+  type MobileCustomIconEntry,
+  type MobileCustomIconList,
 } from "@nibloft/shared";

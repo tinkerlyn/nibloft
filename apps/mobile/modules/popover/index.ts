@@ -105,6 +105,8 @@ export type PopoverEvent =
   | { type: "previous" }
   | { type: "random" }
   | { type: "tab"; id: string }
+  /** Custom icon cells scrolled into view whose image is not on this device yet. */
+  | { type: "need"; ids: string[] }
   | { type: "remove" };
 
 export type NativeMenuItem = {

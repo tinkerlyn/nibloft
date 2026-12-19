@@ -21,6 +21,7 @@ export function IconPickerAnchor({
   anchor,
   custom,
   onOpen,
+  onNeed,
   onPick,
   onClose,
   style,
@@ -38,6 +39,8 @@ export function IconPickerAnchor({
   custom?: readonly CustomIcon[];
   /** Called when the picker opens, to bring the custom icon library up to date. */
   onOpen?: () => void;
+  /** Asks for custom icon images the picker shows but this device does not have yet (`icon:<id>` values). */
+  onNeed?: (values: string[]) => void;
   onPick: (icon: string | null) => void;
   onClose: () => void;
   style?: StyleProp<ViewStyle>;
@@ -54,8 +57,10 @@ export function IconPickerAnchor({
     if (!open) return;
     setQuery("");
     setTab("emoji");
-    setRecent(readRecentIcons(account));
+    const recentIcons = readRecentIcons(account);
+    setRecent(recentIcons);
     onOpen?.();
+    if (custom) onNeed?.(recentIcons.filter((value) => value.startsWith("icon:")));
     if (list) return;
     let active = true;
     void loadEmojis(locale).then(
@@ -98,6 +103,9 @@ export function IconPickerAnchor({
       }
       case "remove":
         onPick(null);
+        return;
+      case "need":
+        onNeed?.(event.ids);
         return;
       case "tab":
         // The native search field is emptied with the switch.

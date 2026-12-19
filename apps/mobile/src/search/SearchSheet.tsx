@@ -14,7 +14,7 @@ import { searchTerms, type SearchHit, type SearchResponse } from "./query";
 import { Banner, EmptyState, Skeleton } from "./states";
 import type { MatchRange } from "./text";
 import { emojiIcon } from "../icons/display";
-import { useCustomIconImages } from "../icons/images";
+import { useCustomIconImages, useWantCustomIcons } from "../icons/images";
 
 function Highlight({ text, ranges }: { text: string; ranges: MatchRange[] }) {
   let offset = 0;
@@ -82,6 +82,8 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
   const searchable = searchTerms(query).length > 0 || hasFilters;
   const visible = state?.engine === engine ? state : undefined;
   const hits = searchable ? (visible?.hits ?? noHits) : noHits;
+  // The first results' custom icons are fetched if they are not on this device; the list shows a glyph until then.
+  useWantCustomIcons(hits.slice(0, 30).map((hit) => hit.icon));
   const matches = matchActions(actions, query);
   const ids = [
     ...hits.map(({ id }) => "result:" + id),

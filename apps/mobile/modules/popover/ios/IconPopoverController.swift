@@ -15,6 +15,9 @@ final class IconPopoverController: PopoverContentController, UICollectionViewDat
   private let removeButton = UIButton(configuration: .plain())
   private let message = UILabel()
   private lazy var grid = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
+  /// Custom icon cells shown without their image, reported together once a scroll settles.
+  private var needed: [String] = []
+  private var needScheduled = false
 
   init(_ configuration: PopoverConfiguration) {
     icons = configuration.icons!
@@ -139,7 +142,8 @@ final class IconPopoverController: PopoverContentController, UICollectionViewDat
 
   override func update(_ configuration: PopoverConfiguration) {
     guard let next = configuration.icons, next != icons else { return }
-    let resultsChanged = next.sections != icons.sections
+    // An image arriving for a cell is not a new result: the grid stays where it is.
+    let resultsChanged = next.sections.map { $0.items.map(\.id) } != icons.sections.map { $0.items.map(\.id) }
     icons = next
     guard isViewLoaded else { return }
     apply()
@@ -276,6 +280,25 @@ final class IconPopoverController: PopoverContentController, UICollectionViewDat
     let header = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: IconSectionHeader.reuse, for: indexPath) as! IconSectionHeader
     header.configure(icons.sections[indexPath.section].title ?? "")
     return header
+  }
+
+  func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+    guard icons.sections.indices.contains(indexPath.section) else { return }
+    let items = icons.sections[indexPath.section].items
+    guard items.indices.contains(indexPath.item) else { return }
+    let item = items[indexPath.item]
+    guard item.custom == true, item.image == nil, !needed.contains(item.id) else { return }
+    needed.append(item.id)
+    guard !needScheduled else { return }
+    needScheduled = true
+    // One request for the cells a scroll brings into view, not one per cell.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+      guard let self else { return }
+      self.needScheduled = false
+      let ids = self.needed
+      self.needed.removeAll()
+      if !ids.isEmpty { self.send?(["type": "need", "ids": ids]) }
+    }
   }
 
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {

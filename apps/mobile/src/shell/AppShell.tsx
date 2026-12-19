@@ -186,11 +186,22 @@ function SavedSearchRefusalAnnouncement({ message }: { message: string }) {
   return null;
 }
 
-/** What the shell gives the views inside it: navigation, and the account's cached custom icon images. */
-function ShellProviders({ shell, iconImages, children }: { shell: Shell; iconImages: ReadonlyMap<string, string>; children: ReactNode }) {
+/** What the shell gives the views inside it: navigation, and the account's custom icon images. */
+function ShellProviders({
+  shell,
+  iconImages,
+  wantIcons,
+  children,
+}: {
+  shell: Shell;
+  iconImages: ReadonlyMap<string, string>;
+  wantIcons: (values: Iterable<string | null | undefined>) => void;
+  children: ReactNode;
+}) {
+  const icons = useMemo(() => ({ images: iconImages, want: wantIcons }), [iconImages, wantIcons]);
   return (
     <ShellContext.Provider value={shell}>
-      <CustomIconImagesProvider value={iconImages}>{children}</CustomIconImagesProvider>
+      <CustomIconImagesProvider value={icons}>{children}</CustomIconImagesProvider>
     </ShellContext.Provider>
   );
 }
@@ -398,11 +409,18 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     enabled: operations?.assets?.customIcons === true,
     online: replica.canPrefetch,
   });
-  // Cached custom icons first; the sidebar fetches the others while online.
+  // Cached custom icons first. A row on screen asks for its icon: the library fetches and keeps the ones it lists, the
+  // sidebar fetches any other while online.
   const rowIcons = useMemo(
     () => (iconLibrary.images.size ? new Map([...sidebarIcons.icons, ...iconLibrary.images]) : sidebarIcons.icons),
     [sidebarIcons.icons, iconLibrary.images],
   );
+  // The open page's icon is drawn in the navigation bar title.
+  const wantIcons = iconLibrary.want;
+  const titleIconValue = page?.icon;
+  useEffect(() => {
+    wantIcons([titleIconValue]);
+  }, [titleIconValue, wantIcons]);
   const gallery = useMemo(
     () => operations?.assets?.coverGallery && coverGallery(connection.forAccount(account.identity)) || undefined,
     [account.identity, operations?.assets?.coverGallery],
@@ -1048,7 +1066,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   function navigateEvent(event: ShellEvent) {
     const { action } = event;
     if (action === "pageDownload" || action === "manageDownload") return offlinePage.press(event.text, action === "manageDownload");
-    if (action === "sidebarIcon" && event.text) return sidebarIcons.load(event.text);
+    if (action === "sidebarIcon" && event.text) return iconLibrary.lists(event.text) ? iconLibrary.want([event.text]) : sidebarIcons.load(event.text);
     if (action === "renameCancel") return setRenameId(undefined);
     if (action === "bounds") {
       setSize({
@@ -2059,7 +2077,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const destinations = move ? moveDestinations(catalog, move, query, t) : [];
 
   return (
-    <ShellProviders shell={shell} iconImages={iconLibrary.images}>
+    <ShellProviders shell={shell} iconImages={iconLibrary.images} wantIcons={iconLibrary.want}>
       <NativeShell
         ref={nativeShell}
         style={styles.shell}
@@ -2083,6 +2101,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             icon={iconPage?.icon}
             custom={iconLibrary.icons}
             onOpen={iconLibrary.refresh}
+            onNeed={iconLibrary.want}
             onPick={(icon) => {
               setIconPageId(undefined);
               if (iconPage && icon !== (iconPage.icon ?? null)) changeIcon(iconPage, icon);
