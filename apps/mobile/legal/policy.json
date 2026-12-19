@@ -139,6 +139,12 @@
       "version": "49",
       "licence": "Unicode-3.0",
       "reason": "The pinned CLDR release declares Unicode License V3 for its data and includes the notice."
+    },
+    {
+      "name": "Unicode CLDR emoji annotations",
+      "version": "46",
+      "licence": "Unicode-3.0",
+      "reason": "emojibase-data 16.0.3 carries CLDR 46 emoji annotations, which CLDR licenses under Unicode License V3; the notice is included."
     }
   ]
 }

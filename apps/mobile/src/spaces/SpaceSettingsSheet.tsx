@@ -21,6 +21,8 @@ import { MembershipControls } from "./MembershipControls";
 import type { GrantDraft } from "./GrantForm";
 import { useSpaceTransition } from "./useSpaceTransition";
 import { identityDraft, identityInput, SpaceIdentityForm, type IdentityDraft } from "./SpaceIdentityForm";
+import { IconPickerAnchor } from "../icons/IconPicker";
+import { customIconId } from "../reuse/icons";
 import { useAnnounce, useSpaceAdmin } from "./useSpaceAdmin";
 
 type Draft = IdentityDraft | GrantDraft;
@@ -112,6 +114,7 @@ function AccountSpaceSettingsSheet({
   const operations = server?.descriptor.operations;
   const [selected, setSelected] = useState(initialSpace);
   const [draft, setDraft] = useState<Draft | undefined>(initialSpace ? undefined : identityDraft("create"));
+  const [choosingIcon, setChoosingIcon] = useState(false);
   const [path, setPath] = useState(true);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<OrderResult>();
@@ -254,7 +257,7 @@ function AccountSpaceSettingsSheet({
     else if (selected) void save({ kind: "identity", space: selected, ...(form.kind === "rename" ? { name: input.name } : { icon: input.icon }) });
   }
 
-  const identityForm = form && <SpaceIdentityForm key={form.kind} draft={form} update={setDraft} disabled={blocked} submit={submit} cancel={cancel} />;
+  const identityForm = form && <SpaceIdentityForm key={form.kind} account={key} draft={form} update={setDraft} disabled={blocked} submit={submit} cancel={cancel} />;
 
   const orderControls = (frame: SpaceFrame, index: number) => (
     <View style={styles.actions}>
@@ -292,22 +295,33 @@ function AccountSpaceSettingsSheet({
           <SettingsGroup>
             <View style={styles.identity}>
               {selectedSpace && (
-                <Pressable
-                  accessibilityRole={canEdit ? "button" : "image"}
-                  accessibilityLabel={t(canEdit ? "link.chooseIcon" : "library.space")}
-                  accessibilityValue={
-                    selectedSpace.icon ? { text: selectedSpace.icon.startsWith("custom:") ? t("mobileSpaces.customIcon") : selectedSpace.icon } : undefined
-                  }
-                  disabled={!canEdit || blocked || editing}
-                  style={styles.symbolButton}
-                  onPress={() => setDraft(identityDraft("icon", selectedSpace.name, selectedSpace.icon))}
+                <IconPickerAnchor
+                  open={choosingIcon && !!canEdit && !blocked && !editing}
+                  account={key}
+                  icon={selectedSpace.icon}
+                  onPick={(icon) => {
+                    setChoosingIcon(false);
+                    if (selected && icon !== selectedSpace.icon) void save({ kind: "identity", space: selected, icon });
+                  }}
+                  onClose={() => setChoosingIcon(false)}
                 >
-                  {selectedSpace.icon && !selectedSpace.icon.startsWith("custom:") ? (
-                    <SettingsText kind="header">{selectedSpace.icon}</SettingsText>
-                  ) : (
-                    <NativeShellSymbol name={selectedSpace.icon ? "photo" : "square.stack"} color={colors.tint[scheme]} style={styles.symbol} />
-                  )}
-                </Pressable>
+                  <Pressable
+                    accessibilityRole={canEdit ? "button" : "image"}
+                    accessibilityLabel={t(canEdit ? "link.chooseIcon" : "library.space")}
+                    accessibilityValue={
+                      selectedSpace.icon ? { text: customIconId(selectedSpace.icon) ? t("mobileSpaces.customIcon") : selectedSpace.icon } : undefined
+                    }
+                    disabled={!canEdit || blocked || editing}
+                    style={styles.symbolButton}
+                    onPress={() => setChoosingIcon(true)}
+                  >
+                    {selectedSpace.icon && !customIconId(selectedSpace.icon) ? (
+                      <SettingsText kind="header">{selectedSpace.icon}</SettingsText>
+                    ) : (
+                      <NativeShellSymbol name={selectedSpace.icon ? "photo" : "square.stack"} color={colors.tint[scheme]} style={styles.symbol} />
+                    )}
+                  </Pressable>
+                </IconPickerAnchor>
               )}
               <View style={styles.name}>
                 <Choices

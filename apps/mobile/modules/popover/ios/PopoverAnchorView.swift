@@ -108,6 +108,7 @@ final class PopoverAnchorView: ExpoView, UIPopoverPresentationControllerDelegate
     let content: PopoverContentController
     switch configuration.kind {
     case "date": content = DatePopoverController(configuration)
+    case "icons": content = IconPopoverController(configuration)
     default: content = ListPopoverController(configuration)
     }
     content.overrideUserInterfaceStyle = configuration.interfaceStyle
@@ -115,18 +116,55 @@ final class PopoverAnchorView: ExpoView, UIPopoverPresentationControllerDelegate
     content.finish = { [weak self, weak content] in
       guard let self, let content else { return }
       if self.presented === content { self.presented = nil }
-      content.presentingViewController?.dismiss(animated: true)
+      // Once it is leaving, a second dismiss would go to the presenter and close the sheet the anchor sits in.
+      let shown = content.navigationController ?? content
+      guard !shown.isBeingDismissed, let presenter = shown.presentingViewController else { return }
+      presenter.dismiss(animated: true)
       self.onDismiss([:])
     }
     content.modalPresentationStyle = .popover
     if let popover = content.popoverPresentationController {
-      popover.sourceView = self
-      popover.sourceRect = bounds.insetBy(dx: 0, dy: 2)
+      if configuration.anchor == "title", let title = navigationTitle() {
+        popover.sourceView = title
+        popover.sourceRect = title.bounds
+      } else {
+        popover.sourceView = self
+        popover.sourceRect = bounds.insetBy(dx: 0, dy: 2)
+      }
       popover.permittedArrowDirections = [.up, .down, .left, .right]
       popover.delegate = self
     }
     presented = content
     host.present(content, animated: true)
+  }
+
+  /// The view drawing the navigation bar title (where the page icon is) of the screen holding this anchor.
+  /// Falls back to the anchor itself when the bar draws its title some other way.
+  private func navigationTitle() -> UIView? {
+    var controller: UIViewController?
+    var responder: UIResponder? = self
+    while let current = responder {
+      if let found = current as? UIViewController, found.navigationController != nil {
+        controller = found
+        break
+      }
+      responder = current.next
+    }
+    guard let controller, let bar = controller.navigationController?.navigationBar, !bar.isHidden else { return nil }
+    let item = controller.navigationItem
+    let title = item.attributedTitle.map { String($0.characters) } ?? item.title ?? ""
+    guard !title.isEmpty else { return nil }
+    func find(_ view: UIView) -> UIView? {
+      if let label = view as? UILabel, !label.isHidden, label.window != nil,
+         let text = label.attributedText?.string ?? label.text, !text.isEmpty, title.hasPrefix(text) || text.hasPrefix(title) {
+        return label
+      }
+      for child in view.subviews {
+        if let found = find(child) { return found }
+      }
+      return nil
+    }
+    return find(bar)
   }
 
   // MARK: Popover adaptation

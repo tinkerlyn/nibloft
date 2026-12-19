@@ -6,6 +6,7 @@ import { SpaceSettingsSheet } from "../../src/spaces/SpaceSettingsSheet";
 import type { SpaceCatalog } from "../../src/sync/types";
 import { Sheet } from "../../src/design/Sheet";
 import { SpaceIdentityForm } from "../../src/spaces/SpaceIdentityForm";
+import { IconPickerAnchor } from "../../src/icons/IconPicker";
 import type { GrantDraft } from "../../src/spaces/GrantForm";
 import {
   openNotificationTarget,
@@ -72,6 +73,7 @@ vi.mock("react-native", () => ({
   useWindowDimensions: () => dimensions,
 }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: "SafeAreaView" }));
+vi.mock("../../modules/popover", () => ({ NativePopoverAnchor: "NativePopoverAnchor" }));
 vi.mock("../../modules/shell", () => ({ NativeShellSymbol: "Symbol", NativeSheetContent: "NativeSheetContent", NativeSheetBar: "NativeSheetBar" }));
 vi.mock("../../src/design/SettingsList", () => ({ SettingsList: "SettingsList", SettingsRow: "SettingsRow", SettingsSection: "SettingsSection" }));
 vi.mock("../../modules/nibloft-core", () => ({ nibloftCore: {} }));
@@ -114,7 +116,7 @@ vi.mock("../../src/spaces/MembershipControls", () => ({ MembershipControls: "Mem
 
 const catalog: SpaceCatalog = {
   spaces: [
-    { type: "space", id: "team", kind: "shared", role: "owner", name: "Team", icon: "custom:kept", order: 0 },
+    { type: "space", id: "team", kind: "shared", role: "owner", name: "Team", icon: "icon:kept", order: 0 },
     { type: "space", id: "other", name: "Other", kind: "shared", icon: null, role: "viewer", order: 1 },
   ],
   session: "session",
@@ -226,6 +228,7 @@ function render(overrides: Partial<Props> = {}) {
     sheet: sheet.props as Parameters<typeof Sheet>[0],
     modal: modal.props,
     type: (type: string) => tree.find((node) => node.type === type)?.props,
+    picker: () => tree.find((node) => node.type === IconPickerAnchor)?.props as unknown as Parameters<typeof IconPickerAnchor>[0] | undefined,
     control: (label: string) => tree.find(({ props }) => props.label === label || props.accessibilityLabel === label)?.props,
     text: (value: string) => tree.some(({ props }) => props.children === value),
   };
@@ -243,6 +246,11 @@ it("uses the grouped creation sheet directly, guards Cancel and selects a confir
   expect(create().control("workspace.name")?.value).toBe("Study");
   create().sheet.primary!.onPress();
   expect(runWrite).toHaveBeenCalledWith({ kind: "create", name: "Study", icon: null }, undefined);
+  expect(create().control("icon.add")).toBeDefined();
+  create().picker()!.onPick("🌊");
+  expect(create().control("icon.change")).toMatchObject({ accessibilityValue: "🌊" });
+  create().sheet.primary!.onPress();
+  expect(runWrite).toHaveBeenLastCalledWith({ kind: "create", name: "Study", icon: "🌊" }, undefined);
   writes.created = "other";
   create();
   effects[0]!();
@@ -307,22 +315,36 @@ it.each(["outside or swipe", "Escape", "Close", "accessibility escape", "Cancel"
   },
 );
 
-it("only submits the name for rename and stages removal of a custom icon", () => {
+it("only submits the name for rename and saves a picked icon at once", () => {
   render().control("common.rename")!.onPress();
   render().control("workspace.name")!.onChangeText("Renamed");
   render().control("common.save")!.onPress();
   expect(runWrite.mock.calls[0]![0]).toStrictEqual({ kind: "identity", name: "Renamed", space: "team" });
   state.clear();
+  expect(render().picker()).toMatchObject({ open: false, account: "account", icon: "icon:kept" });
   render().control("link.chooseIcon")!.onPress();
+  expect(render().picker()?.open).toBe(true);
   expect(render().sheet.dirty).toBe(false);
-  expect(render().control("common.save")?.disabled).toBe(true);
-  render().control("icon.remove")!.onPress();
-  expect(render().sheet.dirty).toBe(true);
-  render().control("common.cancel")!.onPress();
-  decide(1);
+  // Picking the icon the space already has changes nothing.
+  render().picker()!.onPick("icon:kept");
   expect(runWrite).toHaveBeenCalledTimes(1);
-  render().control("common.save")!.onPress();
-  expect(runWrite.mock.calls[1]![0]).toStrictEqual({ kind: "identity", space: "team", icon: null });
+  expect(render().picker()?.open).toBe(false);
+  render().control("link.chooseIcon")!.onPress();
+  render().picker()!.onPick("🌊");
+  expect(runWrite.mock.calls[1]![0]).toStrictEqual({ kind: "identity", space: "team", icon: "🌊" });
+  render().control("link.chooseIcon")!.onPress();
+  render().picker()!.onPick(null);
+  expect(runWrite.mock.calls[2]![0]).toStrictEqual({ kind: "identity", space: "team", icon: null });
+});
+
+it("offers the picker only to those who may change the icon, and not while editing", () => {
+  render().control("common.rename")!.onPress();
+  expect(render().control("link.chooseIcon")?.disabled).toBe(true);
+  render().control("link.chooseIcon")!.onPress();
+  expect(render().picker()?.open).toBe(false);
+  state.clear();
+  const viewer = render({ initialSpace: "other" });
+  expect(viewer.control("library.space")).toMatchObject({ disabled: true, accessibilityRole: "image" });
 });
 
 it.each<GrantDraft>([
@@ -406,15 +428,15 @@ it("closes cleanly and keeps cached settings read-only offline", () => {
 
 it("keeps both choices visible when UIKit hides the popover cancel button", () => {
   dimensions.width = 1024;
-  render().control("link.chooseIcon")!.onPress();
-  render().control("icon.emoji")!.onChangeText("🌊");
+  render().control("common.rename")!.onPress();
+  render().control("workspace.name")!.onChangeText("Draft");
   render().sheet.onCancel();
   expect(prompt.mock.calls[0]![0]).toMatchObject({
     options: ["mobileSpaces.discardChanges", "mobileSpaces.keepEditing", "common.cancel"],
     cancelButtonIndex: 2,
   });
   decide(2);
-  expect(render().control("icon.emoji")?.value).toBe("🌊");
+  expect(render().control("workspace.name")?.value).toBe("Draft");
   expect(close).not.toHaveBeenCalled();
   render().sheet.onCancel();
   decide(0);

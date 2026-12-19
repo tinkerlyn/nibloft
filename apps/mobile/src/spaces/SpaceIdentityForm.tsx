@@ -1,10 +1,12 @@
+import { useState } from "react";
 import { View } from "react-native";
 import { workspaceNameSchema } from "../reuse/spaces";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
-import { SettingsButton, SettingsInput, SettingsText, styles } from "../account/preferences/SettingsUI";
+import { SettingsButton, SettingsInput, styles } from "../account/preferences/SettingsUI";
+import { IconPickerAnchor } from "../icons/IconPicker";
 
 export type IdentityDraft = {
-  kind: "create" | "rename" | "icon";
+  kind: "create" | "rename";
   name: string;
   icon: string | null;
   originalName: string;
@@ -18,21 +20,20 @@ export function identityDraft(kind: IdentityDraft["kind"], name = "", icon: stri
 export function identityInput(draft: IdentityDraft) {
   const parsed = workspaceNameSchema.safeParse(draft.name);
   const icon = draft.icon?.trim() || null;
-  const validIcon = !icon || (icon.length <= 64 && !icon.startsWith("custom:") && /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(icon));
-  const valid =
-    draft.kind === "icon"
-      ? validIcon && icon !== draft.originalIcon
-      : parsed.success && (draft.kind === "create" ? validIcon : parsed.data !== draft.originalName);
-  return { name: parsed.data ?? "", icon, valid, validIcon };
+  const valid = parsed.success && (draft.kind === "create" || parsed.data !== draft.originalName);
+  return { name: parsed.data ?? "", icon, valid };
 }
 
 export function SpaceIdentityForm({
+  account,
   draft,
   update,
   disabled,
   submit,
   cancel,
 }: {
+  /** The account key, for its recently used icons. */
+  account: string;
   draft: IdentityDraft;
   update: (draft: IdentityDraft) => void;
   disabled: boolean;
@@ -40,43 +41,43 @@ export function SpaceIdentityForm({
   cancel?: () => void;
 }) {
   const { t } = useAccountPresentation();
-  const { kind, icon, originalIcon } = draft;
-  const { valid, validIcon } = identityInput(draft);
-  const custom = icon?.startsWith("custom:");
+  const [choosing, setChoosing] = useState(false);
+  const { kind, icon } = draft;
+  const { valid } = identityInput(draft);
   return (
     <>
-      {kind !== "icon" && (
-        <SettingsInput
-          label={t("workspace.name")}
-          placeholder={t("workspace.namePlaceholder")}
-          value={draft.name}
-          editable={!disabled}
-          autoFocus
-          maxLength={100}
-          onChangeText={(name) => update({ ...draft, name })}
-          onSubmitEditing={submit}
-          returnKeyType="done"
-        />
-      )}
-      {kind !== "rename" && (
-        <>
-          <SettingsInput
-            label={t("icon.emoji")}
-            value={custom ? "" : (icon ?? "")}
-            placeholder={custom ? t("mobileSpaces.customIcon") : undefined}
-            editable={!disabled}
-            autoFocus={kind === "icon"}
-            maxLength={64}
-            autoCorrect={false}
-            onChangeText={(value) => update({ ...draft, icon: value || null })}
-            onSubmitEditing={submit}
-            returnKeyType="done"
-          />
-          {!custom && !validIcon && <SettingsText kind="detail">{t("mobileSpaces.emojiInput")}</SettingsText>}
-          {kind === "icon" && originalIcon && icon && (
-            <SettingsButton label={t("icon.remove")} disabled={disabled} onPress={() => update({ ...draft, icon: null })} />
-          )}
-        </>
+      <SettingsInput
+        label={t("workspace.name")}
+        placeholder={t("workspace.namePlaceholder")}
+        value={draft.name}
+        editable={!disabled}
+        autoFocus
+        maxLength={100}
+        onChangeText={(name) => update({ ...draft, name })}
+        onSubmitEditing={submit}
+        returnKeyType="done"
+      />
+      {kind === "create" && (
+        <View style={styles.actions}>
+          <IconPickerAnchor
+            open={choosing}
+            account={account}
+            icon={icon}
+            onPick={(value) => {
+              setChoosing(false);
+              update({ ...draft, icon: value });
+            }}
+            onClose={() => setChoosing(false)}
+          >
+            <SettingsButton
+              label={icon ? icon + "  " + t("icon.change") : t("icon.add")}
+              accessibilityLabel={t(icon ? "icon.change" : "icon.add")}
+              accessibilityValue={icon ?? undefined}
+              disabled={disabled}
+              onPress={() => setChoosing(true)}
+            />
+          </IconPickerAnchor>
+        </View>
       )}
       {kind !== "create" && (
         <View style={styles.actions}>

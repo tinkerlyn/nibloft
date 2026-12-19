@@ -7,6 +7,9 @@ struct PopoverConfiguration: Decodable {
   let done: String?
   let date: DateConfiguration?
   let list: ListConfiguration?
+  let icons: IconsConfiguration?
+  /// `title` anchors the popover to the navigation bar title of the anchor's screen, where the page icon is drawn.
+  let anchor: String?
 
   var interfaceStyle: UIUserInterfaceStyle {
     scheme == "dark" ? .dark : scheme == "light" ? .light : .unspecified
@@ -77,6 +80,31 @@ struct ListConfiguration: Decodable {
   let more: String?
   let previous: String?
   let openLabel: String?
+}
+
+struct IconItem: Decodable, Equatable {
+  /// The value picked: an emoji.
+  let id: String
+  /// The name read by VoiceOver and shown as a tooltip, in the interface language.
+  let label: String
+}
+
+struct IconSection: Decodable, Equatable {
+  /// Search results have no heading.
+  let title: String?
+  let items: [IconItem]
+}
+
+struct IconsConfiguration: Decodable, Equatable {
+  let searchPrompt: String
+  let random: String
+  /// Shown only while there is an icon to remove.
+  let remove: String?
+  /// Loading or no result, shown instead of the grid.
+  let message: String?
+  /// The emoji data is not loaded yet: nothing to draw at random.
+  let loading: Bool?
+  let sections: [IconSection]
 }
 
 struct MenuItemConfiguration: Decodable {

@@ -15,6 +15,7 @@ Import workspace APIs through these entry points. Add a named export when a new 
 | `surface` | `@nibloft/surface` portable codec, geometry, base64, order and request/response contracts | Notebook and Whiteboard sync, storage and PencilKit conversion (C05, R01) |
 | `capture` | `@nibloft/shared` capture input validation | Quick capture (R05) |
 | `search` | `@nibloft/shared` search result contracts | Offline search (R05) |
+| `icons` | `@nibloft/shared` emoji groups, search with folded case and accents, random choice, recent icons, custom icon references | Icon picker |
 | `document` | Reserved for `@nibloft/document-model` | Native Document binding (C04) |
 
 When `@nibloft/document-model` lands on `main`, add `"@nibloft/document-model": "workspace:*"` to the mobile dependencies and replace `export {}` in `document.ts` with `export * from "@nibloft/document-model"`. Register the model's portable corpus and run `ios:runtime-tests`. Metro needs the same raw TypeScript `.js` fallback as shared only if that package uses `.js` specifiers in its TypeScript source.
@@ -35,3 +36,5 @@ The board's default column property in `src/database/model/board.ts` adapts `boa
 The calendar view in `src/database/model/calendar.ts` and `src/database/calendar/` adapts `useDays`, `timeOf`, `placeRow` and `moveDate` from `apps/web/src/database/Calendar.tsx`. It places rows and moves them with the shared `calendarDateProp`, `rowDays`, `shiftDate` and `daysBetween`.
 
 The timeline view in `src/database/timeline/` adapts `TimelineView` and `useDependencyArrows` from `apps/web/src/database/TimelineView.tsx`. Its rules (scales, stepping, the date a moved bar saves, the bar drawn while dragging, the labelled days and the dependency arrows) moved into the shared `packages/shared/src/timeline.ts`, which the web timeline now uses too. Sub-items and dependencies come from the shared `subItemProps`, `subItemsOf` and `dependencyProps`.
+
+The icon picker in `src/icons/` uses the web picker's rules, which moved into the shared `packages/shared/src/emoji.ts`: the groups offered and their order, the search, the random choice and the sixteen recent icons. Both apps load emojibase-data's `compact.json` in the interface language.
