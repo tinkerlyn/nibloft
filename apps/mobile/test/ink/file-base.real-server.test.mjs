@@ -653,6 +653,204 @@ for (const server of ["recoloured", "deleted"])
     expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 1 });
   });
 
+// A delete is done once the annotation is deleted, whoever deleted it. What undoes it is another matter: a restore of
+// the drawing under a new ID would bring back what someone else deleted, so it goes to recovery and the iPad says so.
+it("a delete of an annotation the web deleted first settles, and is not reported as not kept", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const drawn = item([A, B]);
+  await p.engine.commit([{ items: [drawn] }]);
+  // The create is applied with its reply lost, the drawing is erased whole offline, and the web deletes it too.
+  p.control.lose = 1;
+  await expect(p.engine.sync()).rejects.toBeInstanceOf(SurfaceUnavailable);
+  f.setOffline(true);
+  await p.engine.commit([{ replace: drawn.id, base: p.shown(drawn.id), items: [] }]);
+  await p.remove(drawn.id);
+  f.setOffline(false);
+  const settled = await settle(p.engine.sync());
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: [], iPad: [], pending: 0, failed: 0 });
+});
+
+it("an undo of an erase whose annotation the web deleted first goes to recovery instead of bringing the drawing back", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const id = randomUUID();
+  await p.put(id, [A, B]);
+  await p.engine.sync();
+  f.setOffline(true);
+  const original = p.shown(id);
+  await p.engine.commit([{ replace: id, base: original, items: [] }]);
+  const restored = { ...original, id: randomUUID() };
+  await p.engine.commit([{ items: [restored], restore: id }]);
+  await p.remove(id);
+  f.setOffline(false);
+  const settled = await settle(p.engine.sync());
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: [], iPad: [], pending: 0, failed: 1 });
+  expect(p.control.log).toEqual([{ sent: [["delete", 1]], outcomes: ["target_deleted"] }]);
+});
+
+/** The server purged its deletion records up to its head, so any older checkpoint is answered `cursor_pruned`. */
+const prune = (f, p) => f.db.$client.prepare("UPDATE mobile_annotation_heads SET floor = head WHERE attachment_id = ?").run(p.fileId);
+
+// A read that starts over (the checkpoint pruned, or from an earlier sign-in) lists only live annotations, so it cannot
+// say that an annotation created by a lost reply was deleted since. The resend is answered from the receipt.
+for (const lost of [true, false])
+  it(`a queued create missing from a read that starts over ${lost ? "is not brought back when the web deleted it after a lost reply" : "is kept when it was never sent"}`, async () => {
+    const f = await fixture();
+    const p = await pdf(f);
+    const drawn = item([A, B]);
+    if (lost) {
+      await p.engine.commit([{ items: [drawn] }]);
+      p.control.lose = 1;
+      await expect(p.engine.sync()).rejects.toBeInstanceOf(SurfaceUnavailable);
+      await p.remove(drawn.id);
+    } else {
+      f.setOffline(true);
+      await p.engine.commit([{ items: [drawn] }]);
+      f.setOffline(false);
+    }
+    // Another annotation moves the server's head past the checkpoint, then deletion records are purged.
+    const other = randomUUID();
+    await p.put(other, [C]);
+    prune(f, p);
+    const settled = await settle(p.engine.sync());
+    const shown = [...(lost ? [] : [{ id: drawn.id, color: "blue", strokes: [0.1, 0.2] }]), { id: other, color: "blue", strokes: [0.3] }];
+    const byId = (list) => [...list].sort((a, b) => a.id.localeCompare(b.id));
+    const result = await outcome(p, settled);
+    expect({ ...result, web: byId(result.web), iPad: byId(result.iPad) }, log(p)).toEqual({
+      sync: "ok",
+      web: byId(shown),
+      iPad: byId(shown),
+      pending: 0,
+      failed: 0,
+    });
+    await p.engine.sync();
+    expect(
+      p.engine
+        .getSnapshot()
+        .items.map(({ id }) => id)
+        .sort(),
+    ).toEqual(shown.map(({ id }) => id).sort());
+  });
+
+// A pull that settles a create (applied with its reply lost, deleted on the web since) while a download commit reloads
+// the page's confirmed annotations: the create leaves the queue in memory too, instead of being sent again on every
+// sync and refused as no longer queued.
+it("a create settled by a pull while the page's annotations are reloaded does not hold the queue", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const kept = item([A, B]);
+  await p.engine.commit([{ items: [kept] }]);
+  const id = randomUUID();
+  await p.put(id, [C]);
+  await p.engine.sync();
+  const drawn = item([D]);
+  await p.engine.commit([{ items: [drawn] }]);
+  p.control.lose = 1;
+  await expect(p.engine.sync()).rejects.toBeInstanceOf(SurfaceUnavailable);
+  await p.remove(drawn.id);
+  const read = p.transport.read;
+  let once = true;
+  p.transport.read = async (...args) => {
+    const page = await read(...args);
+    if (once && !args[2]?.annotationId) {
+      once = false;
+      p.engine.invalidate();
+    }
+    return page;
+  };
+  const first = await settle(p.engine.sync());
+  const second = await settle(p.engine.sync());
+  const byId = (list) => [...list].sort((a, b) => a.id.localeCompare(b.id));
+  const shown = byId([
+    { id: kept.id, color: "blue", strokes: [0.1, 0.2] },
+    { id, color: "blue", strokes: [0.3] },
+  ]);
+  const result = await outcome(p, second);
+  expect({ first: first.status, ...result, web: byId(result.web), iPad: byId(result.iPad) }, log(p)).toEqual({
+    first: "fulfilled",
+    sync: "ok",
+    web: shown,
+    iPad: shown,
+    pending: 0,
+    failed: 0,
+  });
+});
+
+// The server refuses a command ID minted more than five minutes ahead of its clock (`clock_skew`) and keeps no receipt.
+// The command was not applied, so it is sent again under an ID minted now; a clock still ahead keeps it queued.
+it("ink journalled while the iPad's clock ran ahead is kept queued until the clock is right, then sent", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  let skew = 10 * 60_000;
+  p.engine = new FileInkSync(f.replica, p.pageId, p.transport, () => Date.now() + skew);
+  await p.engine.sync();
+  const drawn = item([A, B]);
+  await p.engine.commit([{ items: [drawn] }]);
+  const ahead = await settle(p.engine.sync());
+  expect({ sync: ahead.reason?.message, ...(await outcome(p)) }, log(p)).toEqual({
+    sync: "This iPad's clock is ahead. Set the date and time automatically to sync this ink.",
+    web: [],
+    iPad: [{ id: drawn.id, color: "blue", strokes: [0.1, 0.2] }],
+    pending: 1,
+    failed: 0,
+  });
+  skew = 0;
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id: drawn.id, color: "blue", strokes: [0.1, 0.2] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+  // Sent twice while the clock was ahead, then once more under the ID minted then, before one minted now applies.
+  expect(p.control.log.map(({ outcomes }) => outcomes)).toEqual([["clock_skew"], ["clock_skew"], ["clock_skew"], ["applied"]]);
+});
+
+it("ink journalled while the iPad's clock ran ahead is sent in the first sync after the clock is set right", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  let skew = 10 * 60_000;
+  p.engine = new FileInkSync(f.replica, p.pageId, p.transport, () => Date.now() + skew);
+  await p.engine.sync();
+  const drawn = item([A, B]);
+  await p.engine.commit([{ items: [drawn] }]);
+  skew = 0;
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id: drawn.id, color: "blue", strokes: [0.1, 0.2] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+  expect(p.control.log.map(({ outcomes }) => outcomes)).toEqual([["clock_skew"], ["applied"]]);
+});
+
+// One link of a chain per request: a long chain meets the server's limit of 60 writes a minute per session. The pass
+// ends as waiting (throttled, not an error), with nothing failed and the rest queued for the next sync.
+it("a chain longer than the write limit stops as throttled with nothing failed, and the server holds its applied part", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const strokes = Array.from({ length: 72 }, (_, i) => line(0.005 + i * 0.013));
+  const id = randomUUID();
+  await p.put(id, strokes);
+  await p.engine.sync();
+  f.setOffline(true);
+  const x0 = p.shown(id);
+  for (let n = 1; n <= 70; n++) await p.engine.commit([{ replace: id, base: p.shown(id), items: [erased(x0, strokes.slice(n))] }]);
+  f.setOffline(false);
+  const settled = await settle(p.engine.sync());
+  const applied = p.control.log.filter(({ outcomes }) => outcomes?.[0] === "applied").length;
+  const { pending, failed, items } = p.engine.getSnapshot();
+  expect({
+    reason: settled.reason?.reason,
+    applied,
+    pending,
+    failed,
+    web: xs((await p.web())[0].anchor.strokes),
+    iPad: xs(items[0].anchor.strokes),
+  }).toEqual({
+    reason: "throttled",
+    applied: 60,
+    pending: 10,
+    failed: 0,
+    web: xs(strokes.slice(60)),
+    iPad: xs(strokes.slice(70)),
+  });
+});
+
 // Archive issue 382's update path. TestFlight builds up to 11 journalled `file_ink_commands` without any base. Each case
 // builds the replica such a build leaves: its migrations, its read checkpoint and confirmed rows, and its queued rows
 // with its columns only. The update runs replica migration 1401, which gives those rows a base and a chain.
@@ -660,7 +858,8 @@ const build11 = replicaMigrations.slice(0, replicaMigrations.indexOf(documentDra
 
 /**
  * A build 11 replica holding this iPad's read checkpoint and confirmed annotations as they are now, and `commands`
- * (`{annotationId, type, value}`, and the command `id` if already sent) queued in that order with build 11's columns.
+ * (`{annotationId, type, value}`, the command `id` if already sent, and `state` and `error` if refused) journalled in that
+ * order with build 11's columns.
  * `update()` updates it to today's build.
  */
 async function build11Replica(f, p, commands) {
@@ -687,8 +886,8 @@ async function build11Replica(f, p, commands) {
     for (const row of rows)
       yield* tx.run(
         { table: "file_ink_commands", key: row.id },
-        "INSERT INTO file_ink_commands(id, page_id, annotation_id, type, value, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        [row.id, p.pageId, row.annotationId, row.type, row.value ? JSON.stringify(row.value) : null, now],
+        "INSERT INTO file_ink_commands(id, page_id, annotation_id, type, value, state, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        [row.id, p.pageId, row.annotationId, row.type, row.value ? JSON.stringify(row.value) : null, row.state ?? "queued", row.error ?? null, now],
       );
   });
   return { rows, update };
@@ -863,4 +1062,142 @@ it("a queued change whose stored base is not a positive revision goes to recover
   ];
   expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 1 });
   expect(p.control.log.map(({ sent }) => sent)).toEqual([[["create", null]]]);
+});
+
+/** `value` with the keys of every object in reverse order, as Swift may encode it. */
+const reordered = (value) =>
+  Array.isArray(value)
+    ? value.map(reordered)
+    : value && typeof value === "object"
+      ? Object.fromEntries(
+          Object.entries(value)
+            .reverse()
+            .map(([k, v]) => [k, reordered(v)]),
+        )
+      : value;
+
+// Build 11 journalled the undo of an erase as a plain create of the erased drawing under a new ID. The update links it
+// to the erase it undoes once, on the engine's first load, so it is not sent when the erase is refused.
+for (const interrupted of [false, true])
+  it(`a build 11 erase and its undo, refused for a web recolour, leave the web's annotation and no duplicate${interrupted ? ", with the app killed before the first load" : ""}`, async () => {
+    const f = await fixture();
+    const p = await pdf(f);
+    const id = randomUUID();
+    await p.put(id, [A, B]);
+    await p.engine.sync();
+    const restoredId = randomUUID();
+    const { update } = await build11Replica(f, p, [
+      { annotationId: id, type: "delete", value: null },
+      { annotationId: restoredId, type: "create", value: reordered(ink([A, B])) },
+    ]);
+    await p.recolour(id, "red");
+    let replica = await update();
+    if (interrupted) replica = await f.relaunch();
+    const journal = () => replica.read('SELECT type, base_rev AS baseRev, "after" FROM file_ink_commands ORDER BY sequence');
+    expect(await journal()).toEqual([
+      { type: "delete", baseRev: 1, after: null },
+      { type: "create", baseRev: 0, after: null },
+    ]);
+    await p.relaunch(replica);
+    const [{ sequence }] = await replica.read("SELECT sequence FROM file_ink_commands WHERE type = 'delete'");
+    const linked = [
+      { type: "delete", baseRev: 1, after: null },
+      { type: "create", baseRev: null, after: sequence },
+    ];
+    expect(await journal()).toEqual(linked);
+    // Once: a later load leaves it as it is.
+    await p.relaunch((replica = await f.relaunch()));
+    expect(await journal()).toEqual(linked);
+    const settled = await settle(p.engine.sync());
+    const shown = [{ id, color: "red", strokes: [0.1, 0.2] }];
+    expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 2 });
+  });
+
+it("a build 11 erase and its undo, both accepted, restore the drawing under the new ID", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const id = randomUUID();
+  await p.put(id, [A, B]);
+  await p.engine.sync();
+  const restoredId = randomUUID();
+  const { update } = await build11Replica(f, p, [
+    { annotationId: id, type: "delete", value: null },
+    { annotationId: restoredId, type: "create", value: reordered(ink([A, B])) },
+  ]);
+  await p.relaunch(await update());
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id: restoredId, color: "blue", strokes: [0.1, 0.2] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+  expect(p.control.log.map(({ sent }) => sent)).toEqual([[["delete", 1]], [["create", null]]]);
+});
+
+// Build 11 sent the delete, the server applied it, the reply was lost, and the next sync pulled the deletion before
+// the send got through. The update drops the delete: the annotation is deleted, whoever deleted it.
+it("a build 11 delete applied with the reply lost, then its deletion pulled, is not reported as not kept", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const id = randomUUID();
+  await p.put(id, [A, B]);
+  await p.engine.sync();
+  const command = newUuid(Date.now());
+  const incarnation = await f.transports.annotations.incarnation();
+  const sent = await f.transports.annotations.write(p.pageId, incarnation, p.file, [{ id: command, annotationId: id, type: "delete", baseRev: 1 }]);
+  expect(sent.map((row) => row.outcome)).toEqual(["applied"]);
+  await p.engine.sync();
+  const { update } = await build11Replica(f, p, [{ id: command, annotationId: id, type: "delete", value: null }]);
+  await p.relaunch(await update());
+  const settled = await settle(p.engine.sync());
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: [], iPad: [], pending: 0, failed: 0 });
+  expect(p.control.log).toEqual([]);
+});
+
+// Build 11 sent two erases of one annotation in one request, the server applied both and the reply was lost; its next
+// sync pulled its own result. The update bases the first on that revision (`id_reused`); the read shows the second
+// erase's result, so both are settled.
+it("two build 11 erases applied with the reply lost, then their result pulled, are not reported as not kept", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const id = randomUUID();
+  await p.put(id, [A, B, C]);
+  await p.engine.sync();
+  const now = Date.now();
+  const [first, second] = [newUuid(now), newUuid(now + 1)];
+  const incarnation = await f.transports.annotations.incarnation();
+  const sent = await f.transports.annotations.write(p.pageId, incarnation, p.file, [
+    { id: first, annotationId: id, type: "change", baseRev: 1, value: ink([B, C]) },
+    { id: second, annotationId: id, type: "change", baseRev: 2, value: ink([C]) },
+  ]);
+  expect(sent.map((row) => row.outcome)).toEqual(["applied", "applied"]);
+  await p.engine.sync();
+  const { update } = await build11Replica(f, p, [
+    { id: first, annotationId: id, type: "change", value: ink([B, C]) },
+    { id: second, annotationId: id, type: "change", value: ink([C]) },
+  ]);
+  await p.relaunch(await update());
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id, color: "blue", strokes: [0.3] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 0 });
+  expect(p.control.log).toEqual([{ sent: [["change", 3]], outcomes: ["id_reused"] }]);
+});
+
+// Build 11 did not fail the later commands of an annotation with a refused one. Its server refused the first of two
+// queued erases (the web had recoloured the drawing) and it pulled the recolour; the second erase, made on top of the
+// first, was never sent. The update moves that erase to recovery instead of applying it over the recolour.
+it("a build 11 erase made on top of a refused one goes to recovery instead of applying over the web's change", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const id = randomUUID();
+  await p.put(id, [A, B, C]);
+  await p.engine.sync();
+  await p.recolour(id, "red");
+  await p.engine.sync();
+  const { update } = await build11Replica(f, p, [
+    { annotationId: id, type: "change", value: ink([B, C]), state: "failed", error: "stale_base" },
+    { annotationId: id, type: "change", value: ink([C]) },
+  ]);
+  await p.relaunch(await update());
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id, color: "red", strokes: [0.1, 0.2, 0.3] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 2 });
+  expect(p.control.log).toEqual([]);
 });
