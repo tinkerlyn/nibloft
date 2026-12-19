@@ -2690,6 +2690,7 @@ export const de: Catalogue = {
   "subItems.section": "Zeilen organisieren",
   "subItems.title": "Unterelemente",
   "sync.pending": { one: "{count} Änderung zu senden", other: "{count} Änderungen zu senden" },
+  "sync.refused": "Der Server lehnt einige Änderungen vorerst ab. Sie werden später gesendet.",
   "synced.choose": "Synchronisierter Block: ein neuer oder einer, der schon anderswo angezeigt wird",
   "synced.copied": "Kopiert: Füge ihn auf einer anderen Seite ein",
   "synced.copy": "Synchronisierten Block kopieren",

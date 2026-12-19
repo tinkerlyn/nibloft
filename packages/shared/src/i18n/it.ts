@@ -2684,6 +2684,7 @@ export const it: Catalogue = {
   "subItems.section": "Organizza le righe",
   "subItems.title": "Sottoelementi",
   "sync.pending": { one: "{count} modifica da inviare", other: "{count} modifiche da inviare" },
+  "sync.refused": "Il server sta rifiutando alcune modifiche per ora. Verranno inviate più tardi.",
   "synced.choose": "Blocco sincronizzato: uno nuovo, o uno già mostrato altrove",
   "synced.copied": "Copiato: incollalo in un'altra pagina",
   "synced.copy": "Copia il blocco sincronizzato",
