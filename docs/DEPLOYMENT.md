@@ -241,8 +241,10 @@ of your copy, or bind it to the host's own address (`"127.0.0.1:3000:3000"`) if 
 In that layout the app does **not** see the proxy as `127.0.0.1`: a connection from the host through a published port
 reaches the container from the Docker network's gateway, the `.1` address of its subnet (`172.30.0.1` with the
 subnet declared below; `172.17.0.1` on the default bridge; Docker Desktop on macOS and Windows may differ, so check).
-Give `TRUST_PROXY` the address the app really sees: sign in once through the proxy with `TRUST_PROXY` unset or `false`,
-and read the address on that entry in **Administration › Activity log**. Declaring the subnet, as in the example below,
+Give `TRUST_PROXY` the address the app really sees. To find it, set `TRUST_PROXY=false`, sign in once through the proxy,
+and read the address on that entry in **Administration › Activity log** (with the default setting the log would show
+the visitor's address instead). `false` is only for finding the address: while it is set, all visitors share one
+address for the limits, so put the address you found in its place straight away. Declaring the subnet, as in the example below,
 keeps that gateway address the same after a restart.
 Put the app and the proxy on a network of their own, and give the proxy a fixed address so that `TRUST_PROXY` keeps
 matching after a restart (Docker otherwise hands out addresses in any order). Every container on that network is
