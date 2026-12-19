@@ -164,6 +164,35 @@ func ids(_ items: [InkItem]) -> [String] { items.map(\.id) }
     check(f.host.refreshes == refreshes + 1, "the canvases are redrawn")
     check(!f.model.canUndo, "nothing to undo")
   } catch { check(false, "refused erase: \(error)") }
+
+  // Archive issue 389: another pane's erase of the same PDF annotation arrives while this canvas is busy. This view's
+  // erase still goes to the page with the annotation it changed as its base: the journal keeps both erases, or refuses.
+  // A packed stroke changed meanwhile is still refused here, as before.
+  do {
+    let two = FileInkAnchor(pages: [.init(page: 1)], strokes: [pdf("x", 0.1).anchor!.strokes[0], pdf("x", 0.5).anchor!.strokes[0]])
+    let x = InkItem(id: "x", anchor: two, color: "blue")
+    var others = x, mine = x
+    others.anchor!.strokes.removeFirst()
+    mine.anchor!.strokes.removeLast()
+    let f = Fixture(items: [x])
+    f.host.inkBusy = true
+    f.receive(InkUpdate(id: "other", seq: f.next(), clear: true, edits: [InkEdit(items: [others])]))
+    check(f.model.items == [x], "the update waits for the touch")
+    try f.model.edit(InkCommit(endedAtMs: 0, kind: .erase, edits: [InkEdit(replace: "x", items: [mine])]))
+    check(f.host.sent.last?.commit.edits.first?.base == x, "the erase is sent with the annotation it changed")
+    f.host.inkBusy = false
+    f.model.idle()
+    check(f.model.items == [mine], "the view shows its own erase until the page answers")
+  } catch { check(false, "File erase while an update waits: \(error)") }
+  do {
+    let f = Fixture(items: [stroke("a")])
+    f.host.inkBusy = true
+    f.receive(InkUpdate(id: "other", seq: f.next(), clear: true, edits: [InkEdit(items: [stroke("a", x: 20)])]))
+    do {
+      try f.model.edit(InkCommit(endedAtMs: 0, kind: .erase, edits: [InkEdit(replace: "a", items: [])]))
+      check(false, "a stale packed erase should throw")
+    } catch { check(error.localizedDescription.contains("Ink changed") && f.host.sent.isEmpty, "the stale packed erase is refused") }
+  }
 }
 
 MainActor.assumeIsolated { checks() }

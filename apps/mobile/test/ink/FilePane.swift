@@ -52,7 +52,8 @@ struct Output: Encodable {
         } else { result.remove(at: i) }
       }
       let edits = try space.erase(model.items, projection: projection, result: result, partial: partial)
-      try model.edit(InkCommit(endedAtMs: 0, kind: .erase, edits: edits))
+      // The view refuses a stale erase itself and the page shows the message (StudyInkView reports it).
+      do { try model.edit(InkCommit(endedAtMs: 0, kind: .erase, edits: edits)) } catch { errors.append(error.localizedDescription) }
     }
     switch input.action {
     case "undo": model.undo()

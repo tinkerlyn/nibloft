@@ -95,8 +95,12 @@ import Foundation
 
   /// A canvas finished a gesture. Only a waiting update that changes these very items makes the gesture stale.
   /// Anything else (a stroke from another device) is applied afterwards with this commit rebased on top.
+  /// File annotations are left to the page: each replacement carries the annotation it changed (`withFileBases`), and
+  /// the journal keeps an erase made on a stale annotation together with the change it missed, or refuses it.
   func edit(_ commit: InkCommit) throws {
-    if state.conflicts(Set(commit.edits.compactMap(\.replace)), pending: pending) {
+    let shown = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let replaced = commit.edits.compactMap(\.replace).filter { shown[$0]?.anchor == nil }
+    if state.conflicts(Set(replaced), pending: pending) {
       throw InkFailure("Ink changed while erasing. Retry on the latest drawing.")
     }
     try emit(commit, role: .edit)
