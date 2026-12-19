@@ -155,6 +155,34 @@ describe("custom icon library", () => {
     expect(remote.getSmallAsset).toHaveBeenCalledTimes(2);
   });
 
+  it("does not fetch again an image already on this device when an icon on screen asks for it at launch", async () => {
+    const replica = await openReplica();
+    const rocket = icon(uuid(1), "rocket bytes");
+    const { remote } = server([rocket]);
+    const saved: { json?: string | null } = {};
+    const first = await connected(replica, remote, saved);
+    first.sync.want([value(rocket)]);
+    await first.sync.settled();
+    expect(remote.getSmallAsset).toHaveBeenCalledTimes(1);
+    first.sync.stop();
+
+    // The next launch: the sidebar asks for the icon as soon as the saved list is shown, while matching the saved list
+    // with the images on disk still takes a moment, as it does on a device.
+    const methods = ["write", "createStaging", "appendStaging", "discardStaging", "publishBlob", "originalPath", "collectBlob"] as const;
+    const slow = Object.fromEntries(methods.map((name) => [name, replica[name].bind(replica)])) as unknown as Replica;
+    slow.read = (async (sql: string, args?: unknown[]) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return replica.read(sql, args as never);
+    }) as Replica["read"];
+    const next = library(slow, remote, saved);
+    next.sync.start();
+    next.sync.setOnline(true);
+    next.sync.want([value(rocket)]);
+    await next.sync.settled();
+    await vi.waitFor(() => expect(next.sync.getSnapshot().icons![0]!.uri).toBeDefined());
+    expect(remote.getSmallAsset).toHaveBeenCalledTimes(1);
+  });
+
   it("stops at the first refusal for too many requests and resumes once the server allows it", async () => {
     const replica = await openReplica();
     const icons = Array.from({ length: 5 }, (_, i) => icon(uuid(i + 1), `bytes ${i}`));

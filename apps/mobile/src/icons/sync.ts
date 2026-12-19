@@ -62,6 +62,7 @@ export class IconLibrarySync {
   private listed = false;
   private lastList = -Infinity;
   private downloading?: Promise<void>;
+  private again = false;
   /** Icon ids something asked to draw that are not on this device yet. */
   private readonly wanted = new Set<string>();
   /** Ids whose image failed since the last list: tried again after the next one. */
@@ -70,6 +71,8 @@ export class IconLibrarySync {
   private started: number[] = [];
   private pausedUntil = 0;
   private wake?: () => void;
+  /** Settles once the saved list has been matched with the images already on this device. */
+  private cached: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: LibrarySyncDeps) {
     this.now = deps.now ?? Date.now;
@@ -94,7 +97,7 @@ export class IconLibrarySync {
     const saved = parseLibrary(this.read());
     if (!saved) return;
     this.publish(saved.icons);
-    void this.deps
+    this.cached = this.deps
       .replica()
       .then((replica) => withCachedImages(replica, saved.icons))
       .then((icons) => {
@@ -196,11 +199,18 @@ export class IconLibrarySync {
   }
 
   private pump() {
-    if (this.downloading || this.stopped || !this.online || this.wake) return;
+    if (this.stopped || !this.online || this.wake) return;
+    if (this.downloading) {
+      // Asked while the loop may already be past its last check: run it once more when it ends.
+      this.again = true;
+      return;
+    }
+    this.again = false;
     this.downloading = this.drain()
       .catch(() => undefined)
       .finally(() => {
         this.downloading = undefined;
+        if (this.again) this.pump();
       });
   }
 
@@ -220,6 +230,8 @@ export class IconLibrarySync {
 
   private async drain() {
     const signal = this.controller.signal;
+    // Icons drawn at launch ask before the saved list knows which images are already here: never fetch those again.
+    await this.cached;
     if (!this.next()) return;
     const replica = await this.deps.replica();
     if (replica.restoredFromBackup) return;

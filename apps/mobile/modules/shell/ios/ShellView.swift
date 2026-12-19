@@ -352,8 +352,9 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
   private func setTitle(_ item: UINavigationItem, image: UIImage, title: String, sized: Bool = false) {
     let attachment = NSTextAttachment(image: image)
     if sized {
-      // A picture, unlike a symbol, has no text size of its own: one line of the title's font.
-      let side = UIFont.preferredFont(forTextStyle: .headline).lineHeight
+      // A picture, unlike a symbol, has no text size of its own: one line of the title's font. Navigation bar titles
+      // keep their size whatever the text size setting, so the default size is the right one.
+      let side = UIFont.preferredFont(forTextStyle: .headline, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)).lineHeight
       attachment.bounds = CGRect(x: 0, y: -side * 0.2, width: side, height: side)
     }
     let text = NSMutableAttributedString(attachment: attachment)
