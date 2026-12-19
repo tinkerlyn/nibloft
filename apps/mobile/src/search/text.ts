@@ -3,18 +3,6 @@ export type MatchRange = { from: number; to: number };
 const marks = /\p{M}/gu;
 export const fold = (text: string) => text.normalize("NFD").replace(marks, "").toLowerCase();
 
-// Only a necessary condition for a match. Hash collisions still go through the substring check.
-export function searchMask(text: string): number {
-  let mask = 0;
-  for (const point of text) {
-    const code = point.codePointAt(0)!;
-    // Keep Latin prose from saturating the buckets shared by non-ASCII scripts.
-    const bucket = code < 128 ? code % 26 : 26 + (code % 5);
-    mask |= 1 << bucket;
-  }
-  return mask;
-}
-
 // See the web's SearchResult snippet markers. Ranges are UTF-16 offsets for native Text.
 export function matchRanges(text: string, terms: readonly string[]): MatchRange[] {
   const starts: number[] = [];
@@ -47,24 +35,13 @@ export function matchRanges(text: string, terms: readonly string[]): MatchRange[
   return result;
 }
 
-export function extract(text: string, ranges: MatchRange[]) {
-  let start = Math.max(0, (ranges[0]?.from ?? 0) - 48);
-  let end = Math.min(text.length, Math.max(start + 160, ranges[0]?.to ?? 0));
-  if (/[\uDC00-\uDFFF]/u.test(text[start] ?? "")) start--;
-  if (/[\uD800-\uDBFF]/u.test(text[end - 1] ?? "")) end++;
-  const prefix = start ? "…" : "";
-  const visible = prefix + text.slice(start, end) + (end < text.length ? "…" : "");
-  const matches = ranges
-    .filter(({ to, from }) => to > start && from < end)
-    .map(({ from, to }) => ({
-      from: Math.max(from, start) - start + prefix.length,
-      to: Math.min(to, end) - start + prefix.length,
-    }));
-  let marked = "";
-  let offset = 0;
-  for (const { from, to } of matches) {
-    marked += visible.slice(offset, from) + "\u0001" + visible.slice(from, to) + "\u0002";
-    offset = to;
+/** Text and UTF-16 ranges of an FTS5 snippet or highlight, whose matched words are between \u0001 and \u0002. */
+export function markedText(marked: string): { text: string; matches: MatchRange[] } {
+  let text = "";
+  const matches: MatchRange[] = [];
+  for (const [i, part] of marked.split(/[\u0001\u0002]/).entries()) {
+    if (i % 2 && part) matches.push({ from: text.length, to: text.length + part.length });
+    text += part;
   }
-  return { text: visible, matches, marked: marked + visible.slice(offset) };
+  return { text, matches };
 }

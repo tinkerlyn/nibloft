@@ -151,7 +151,7 @@ it("agrees with browser search for a member, viewer and guest, then purges a gra
     expect(await guestEngine.signedIn()).toEqual({ phase: "idle" });
     expect(await guestEngine.search("Straße")).toEqual([]);
     expect(await guestDevice.replica.read("SELECT id FROM replica_search_entries WHERE page_id = ?", [ids[1]])).toEqual([]);
-    expect(await guestDevice.replica.read("SELECT rowid FROM replica_search WHERE replica_search MATCH 'stra'")).toEqual([]);
+    expect(await guestDevice.replica.read("SELECT rowid FROM replica_search WHERE replica_search MATCH 'straße OR brilliance'")).toEqual([]);
   } finally {
     for (const device of devices) await device.close();
     await app.close();

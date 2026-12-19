@@ -90,6 +90,6 @@ it("short term bound in Document passages", async () => {
     });
   }
   const hits = (await searchReplica(replica, "qx")).map(({ id }) => id);
-  expect((await querySearch(replica, "qx")).shortScanLimited).toBe(false);
+  expect((await querySearch(replica, "qx")).rebuilding).toBe(false);
   expect(hits, "a two-letter body term past 24,000 passages is not found").toContain("d0399");
 }, 120_000);

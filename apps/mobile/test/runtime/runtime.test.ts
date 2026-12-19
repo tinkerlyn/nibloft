@@ -5,15 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, test } from "vitest";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
+import { searchParityCorpus } from "../search/parity.corpus";
 import { storageCorpus } from "../storage/storage.corpus";
 import { corpora } from "./corpora";
 import { runCase, type RuntimeResult } from "./suite";
 
 const results: RuntimeResult[] = [];
-const storage = storageCorpus(async () => {
+const nodeFixture = async () => {
   const root = await mkdtemp(join(tmpdir(), "nibloft-storage-"));
   return { files: nodeFiles(root), sql: nodeSql, cleanup: () => removeTestTempDir(root) };
-});
+};
+const storage = [...storageCorpus(nodeFixture), ...searchParityCorpus(nodeFixture)];
 for (const runtimeCase of [...corpora, ...storage]) {
   // The upgrade case opens a separate replica for each released migration prefix.
   const timeout = runtimeCase.name === "storage / all earlier migration versions upgrade in release order" ? 120_000 : 30_000;

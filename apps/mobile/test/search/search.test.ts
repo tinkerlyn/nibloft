@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { CaptureQueue, pendingCaptureWork } from "../../src/capture/queue";
 import { removePage } from "../../src/downloads/purge";
-import { indexEntries, resumeSearchIndex } from "../../src/search/indexing";
+import { finishSearchPurges, indexEntries, resumeSearchIndex } from "../../src/search/indexing";
 import { searchReplica, maxResults } from "../../src/search/query";
 import { matchRanges } from "../../src/search/text";
 import { purgeReplicaDerivedData } from "../../src/storage";
@@ -26,7 +26,7 @@ async function open(...args: Parameters<typeof searchFixture>) {
   return fixture;
 }
 
-it("matches folded substrings, ranks titles and opens a Document block with original UTF-16 ranges", async () => {
+it("matches word prefixes with case and accents folded, ranks by BM25 and opens a Document block with original UTF-16 ranges", async () => {
   const { replica } = await open();
   await catalog(replica, [
     page("Reading room"),
@@ -37,19 +37,27 @@ it("matches folded substrings, ranks titles and opens a Document block with orig
     page("passage"),
   ]);
   await replica.write((tx) => saveBody(tx, "passage", body("A line", "🌿 Späte Kaffeehäuser, Straße, 京都国立博物館.")));
-  expect((await searchReplica(replica, "CAFÉ")).map(({ id }) => id)).toEqual(["c", "b", "a"]);
-  expect((await searchReplica(replica, "afE")).find(({ id }) => id === "b")).toMatchObject({
+  // Equal scores keep the order the pages were made in (here: no date, so by ID). Favorites don't rank.
+  expect((await searchReplica(replica, "CAFÉ")).map(({ id }) => id)).toEqual(["b", "c", "a"]);
+  expect((await searchReplica(replica, "caf")).find(({ id }) => id === "b")).toMatchObject({
     id: "b",
     path: ["Reading room"],
-    titleMatches: [{ from: 1, to: 4 }],
+    match: "title",
+    titleMatches: [{ from: 0, to: 4 }],
   });
-  expect((await searchReplica(replica, "ehauser"))[0]).toMatchObject({
+  expect((await searchReplica(replica, "kaffeehau"))[0]).toMatchObject({
     id: "passage",
+    match: "content",
     locator: { pageId: "passage", block: "block-1", find: "Kaffeehäuser" },
-    snippet: expect.stringContaining("\u0001ehäuser\u0002"),
+    snippet: expect.stringContaining("\u0001Kaffeehäuser\u0002"),
+    excerpt: "A line\n🌿 Späte Kaffeehäuser, Straße, 京都国立博物館.",
+    excerptMatches: [{ from: 16, to: 28 }],
   });
+  // Inside a word, as the web: no match.
+  expect(await searchReplica(replica, "ehauser")).toEqual([]);
+  // A run of CJK characters is one word.
   expect((await searchReplica(replica, "京都"))[0]?.locator.find).toBe("京都国立博物館");
-  expect(await searchReplica(replica, "都国立")).toHaveLength(1);
+  expect(await searchReplica(replica, "都国立")).toEqual([]);
   expect(await searchReplica(replica, "strasse")).toEqual([]);
   expect(matchRanges("🌿 e\u0301", ["e"])).toEqual([{ from: 3, to: 5 }]);
 });
@@ -70,7 +78,7 @@ it("limits results, accepts cancellation and ignores rows without an authorized 
     Array.from({ length: 60 }, (_, i) => ({ ...page(String(i)), title: "Exactly" })),
   );
   await replica.write((tx) => saveBody(tx, "inaccessible", body("forbidden-syllable")));
-  expect(await searchReplica(replica, "x", { limit: 900 })).toHaveLength(maxResults);
+  expect(await searchReplica(replica, "exa", { limit: 900 })).toHaveLength(maxResults);
   expect(await searchReplica(replica, "forbidden")).toEqual([]);
   const controller = new AbortController();
   const search = searchReplica(replica, "exact", { signal: controller.signal });
@@ -86,11 +94,14 @@ it("rejects indexed text for a catalog page whose body is missing", async () => 
 });
 
 async function assertTextPurged(replica: Awaited<ReturnType<typeof open>>["replica"], pageId: string, term: string) {
+  // The removal worker rewrites the FTS index without the removed words.
+  await finishSearchPurges(replica);
   expect(await replica.read("SELECT id FROM replica_search_entries WHERE page_id = ? AND source = 'document'", [pageId])).toEqual([]);
   expect(await replica.read("SELECT rowid FROM replica_search WHERE replica_search MATCH ?", [term])).toEqual([]);
-  // The token is ASCII, so check the FTS data blocks themselves as well as MATCH.
-  const trigram = Buffer.from(term.slice(0, 3)).toString("hex").toUpperCase();
-  expect(await replica.read("SELECT id FROM replica_search_data WHERE instr(hex(block), ?) > 0", [trigram])).toEqual([]);
+  // The token is ASCII, so check the FTS data blocks (secure-delete) and the stored body themselves as well as MATCH.
+  const hex = Buffer.from(term).toString("hex").toUpperCase();
+  expect(await replica.read("SELECT id FROM replica_search_data WHERE instr(hex(block), ?) > 0", [hex])).toEqual([]);
+  expect(await replica.read("SELECT id FROM search_pages WHERE instr(body, ?) > 0", [term])).toEqual([]);
   expect(await searchReplica(replica, term)).toEqual([]);
 }
 
@@ -184,7 +195,7 @@ it.each(["search only", "search and capture"] as const)(
         yield* seedHistoricalCatalog(tx, [{ ...sidebar, hidden: [] }, { ...page("p"), title: "Development title" }], generation, now);
         yield* saveBody(tx, "p", body("Development passage"));
       });
-      expect(await searchReplica(old, "Development")).toHaveLength(1);
+      expect(await old.read("SELECT original FROM replica_search_entries WHERE source = 'document'")).toEqual([{ original: "Development passage" }]);
       if (layout === "search and capture") await new CaptureQueue(old).confirm({ text: "Development capture" }, "legacy");
     } finally {
       await old.close();
@@ -212,7 +223,9 @@ it.each(["search only", "search and capture"] as const)(
   },
 );
 
-it.each([1, 2, 3, 4, 5])("recovers a consistent Document and index after interruption at write %s", async (step) => {
+// The body write takes six statements: the download, the passages (removed, added), their links, the page's row in
+// the index, then the commit, whose response is lost.
+it.each([1, 2, 3, 4, 5, 6])("recovers a consistent Document and index after interruption at write %s", async (step) => {
   const fault = writeFault();
   const f = await open(fault.driver);
   await catalog(f.replica, [page("p")]);
@@ -221,5 +234,5 @@ it.each([1, 2, 3, 4, 5])("recovers a consistent Document and index after interru
   await expect(f.replica.write((tx) => saveBody(tx, "p", body("newervalue")))).rejects.toThrow();
   const reopened = await f.reopen();
   const [before, after] = await Promise.all([searchReplica(reopened, "earliervalue"), searchReplica(reopened, "newervalue")]);
-  expect([before.length, after.length]).toEqual(step === 5 ? [0, 1] : [1, 0]);
+  expect([before.length, after.length]).toEqual(step === 6 ? [0, 1] : [1, 0]);
 });

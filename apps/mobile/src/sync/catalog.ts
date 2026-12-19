@@ -299,11 +299,9 @@ export async function replaceCatalog(
     if (lost.length || lostSpaces.length) yield* fenceLibraryScope(tx);
     yield* pruneSpaceMembership(tx, session, watermark.incarnation);
     yield* pruneTrashRevisions(tx);
-    const priorTitles = new Map(before.map(({ id, title }) => [id, title]));
-    yield* refreshLinkedDocuments(tx, [
-      ...lost.map(({ id }) => id),
-      ...after.filter(({ id, title }) => hidden.has(id) || priorTitles.get(id) !== title).map(({ id }) => id),
-    ]);
+    // Indexed passages show a link's saved title while its target is readable, so only access changes rebuild them.
+    const prior = new Set(before.map(({ id }) => id));
+    yield* refreshLinkedDocuments(tx, [...lost.map(({ id }) => id), ...after.filter(({ id }) => hidden.has(id) || !prior.has(id)).map(({ id }) => id)]);
     yield* saveCatalogState(tx, session, watermark, null, now);
     yield* clearVisibleReceipts(tx);
     if (reauthenticated) {
@@ -417,7 +415,7 @@ export async function applyChanges(
       yield* clearLibraryLinks(tx);
       yield* fencePersonal(tx);
     }
-    const titlesChanged: string[] = [];
+    const accessChanged: string[] = [];
     for (const [key, frame] of removed) {
       const replacement = upserts.get(key);
       if (replacement) {
@@ -427,7 +425,7 @@ export async function applyChanges(
       yield* tx.run({ table: "sync_frames", key }, "DELETE FROM sync_frames WHERE key = ?", [key]);
       if (frame.type === "page") {
         yield* purgePage(tx, frame.id, true, now, toPurge > 1, omittedRowSource(frame, kept));
-        titlesChanged.push(frame.id);
+        accessChanged.push(frame.id);
       }
       if (frame.type === "space") yield* removeSavedSearchAuthority(tx, "workspaceId", frame.id);
       if (frame.type === "page" || frame.type === "space") verifyGrants = true;
@@ -436,14 +434,15 @@ export async function applyChanges(
       if (frame.type === "page") {
         const old = removed.get(key);
         if (old?.type === "page" && old.pageType !== frame.pageType) yield* purgeInk(tx, frame.id);
-        if (old?.type !== "page" || old.title !== frame.title) titlesChanged.push(frame.id);
+        // A rename leaves indexed passages alone: they hold a link's saved title, as the server's index does.
+        if (old?.type !== "page") accessChanged.push(frame.id);
       }
       yield* putFrame(tx, frame, read);
     }
     for (const [key, frame] of removed)
       if (frame.type === "page" && frame.kind === "database" && !upserts.has(key)) yield* purgeSourceInk(tx, frame.id);
     yield* pruneSpaceMembership(tx, session, batch.watermark.incarnation);
-    yield* refreshLinkedDocuments(tx, titlesChanged);
+    yield* refreshLinkedDocuments(tx, accessChanged);
     yield* saveCatalogState(tx, session, batch.watermark, batch.cursor, now);
     yield* saveDeltaRevisions(tx, batch, session);
     if (upserts.has("sidebar")) yield* pruneTrashRevisions(tx);

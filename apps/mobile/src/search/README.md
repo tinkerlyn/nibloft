@@ -1,13 +1,73 @@
 # Replica search
 
-Catalog frames update their title entry in the catalog transaction. Downloads project verified Yjs bytes and update the index in the body transaction. Search uses the Document model's Yjs field and block references. The projection of mentions, links, code and other container text follows `prosemirrorToText` in `apps/server/src/collab.ts` (AGPL-3.0-only). A page link borrows its title from the readable catalog. The dependency table records which passages need to be rebuilt after a linked page is granted, renamed or revoked. Synced block references stay out of the index. The current File downloader stores binary originals.
+The web's search is the standard: for the same account and query, the iPad's offline search returns the same pages in the same order, as far as the device holds their content. `test/search/parity.ts` decides it. It holds one corpus, queries with their expected ordered results recorded from the real server, and the named exceptions below. `test/search/parity-real-server.test.mjs` runs it against the server's `/api/search` and the iPad's search on the same account. `test/search/parity.corpus.ts` runs it on the platform's SQLite: Node in `test/runtime/runtime.test.ts`, the simulator's Expo SQLite in `pnpm ios:runtime-tests`. Record new expectations with `NIBLOFT_PARITY_RECORD=1`.
 
-Use `indexEntries(tx, { pageId, kind }, entries)` to replace one source's entries and `removeEntries(tx, source)` to clear them. The caller owns authorization and must use the same transaction as the underlying update. Give each entry a key stable within its source. Unchanged entries keep their row IDs and postings. An annotation adapter must enforce attachment grants and remove its entries on attachment-level revocation. Migration 400 seeds jobs for existing catalog titles and bodies. Jobs commit with their index changes and resume when the account can be read.
+## The web's rule
 
-Small removals delete the search rows in the content-removal transaction. Large removals mark rows as retired in that transaction. Retired entries cannot match any search source, and retain their FTS row IDs for secure deletion. The removal worker commits at most 64 entries from one page per write, then yields. A new download or grant uses new keys even if a prior deletion is still pending. Startup resumes removal. Terminal recovery scrubs active and retired rows, dependencies and backfill jobs.
+`apps/server/src/routes/search.ts`, with its pure parts in `packages/shared/src/search.ts`:
 
-Search reads one replica snapshot and joins hits to the current catalog. Backup restore and account recovery close search. A catalog reset displays the updating state. Long terms use the external-content trigram index with separate title and passage columns. Short terms use covering scans with a character mask and a literal substring check, at most 32,000 entries per section. The search sheet shows when that bound can omit hits. Candidates and result counts are bounded. Titles rank ahead of passages. Exact matches receive a separate candidate window. Favorites and recents only rank those candidates. In-flight native reads are interrupted on cancellation. Node's synchronous SQLite driver checks cancellation between statements.
+1. **Words.** The first 200 characters of the input (`SEARCH_INPUT_MAX`), in NFC, split at anything that is not a letter or digit (`\p{L}\p{N}`). At most 12 words (`SEARCH_WORDS_MAX`). Every word is required. The last word matches as a prefix; earlier words must match a whole word (`ftsQuery`). Input without words finds nothing, unless filters are set: then the most recently updated pages come first.
+2. **Index.** One row per page: its title, its body (the Document's text from `prosemirrorToText`, with the title saved in each page link) and its cells (a database row's values). The tokenizer is `unicode61 remove_diacritics 2` (`SEARCH_TOKENIZER`), with prefix indexes for 2 and 3 characters. So:
+   - case and Latin accents don't matter: `ECOLE` finds École and `istanbul` finds İstanbul;
+   - `ß` is not `ss`: `strasse` doesn't find Straße. Greek accents stay: `ελληνικα` doesn't find Ελληνικά;
+   - words match from their start only. `dampf` doesn't find Wasserdampf, and `art` finds art and artists but not started;
+   - a run of CJK or kana without spaces is one word: `東京` finds 東京国立博物館 by its start, `博物` doesn't find it;
+   - hyphens and punctuation separate words: `re-use` finds re-use, `reuse` doesn't;
+   - emoji are not letters: `🎉` finds nothing and `🎉party` is `party`.
+3. **Order.** BM25 over the whole index with column weights title 8, body 1, cells 2 (`SEARCH_WEIGHTS`). Pages with equal scores come out in the order they were added to the index, which is when they were created. Recency, favourites and visits do not rank.
+4. **Extracts.** `snippet()` of 14 tokens (`SEARCH_SNIPPET_TOKENS`), matched words between `\u0001` and `\u0002`. `searchExtract` decides the extract and whether the match was in the content, the cells or only the title. The web opens a Document at the first matched word of the extract (`findHash` in `apps/web/src/editor/blockAttrs.ts`).
+5. **Count.** 20 results unless asked; at most 50.
 
-The server's `/api/search` uses Unicode word tokens, with a prefix for the last term and BM25 ordering. The iPad uses substrings and local activity for ranking. A title hit with body matches still opens the passage. The locator carries the web's `find` value and the native block ID. Until the full native Document reader ships, the shell displays the authorized cached passage when opened from search. Browser result markers and the passage-link convention come from `apps/web/src/components/SearchDialog.tsx` and `apps/web/src/editor/blockAttrs.ts` (AGPL-3.0-only).
+## What the iPad does
 
-Run the Node benchmark from the workspace with `NIBLOFT_SEARCH_BENCH=1 pnpm --filter @nibloft/mobile exec vitest run test/search/benchmark.test.ts --no-file-parallelism`. Use `10` for the larger visited fixture. Set `NIBLOFT_SEARCH_RESULT` to an absolute path to save the JSON report.
+The same pieces, from `packages/shared` through `src/reuse/search.ts`: `ftsQuery`, the tokenizer, the weights, the snippet length and `searchExtract`. The index `replica_search` has one row per page, in `search_pages`: the catalog title, and the downloaded Document's body as `prosemirrorToText` projects it. Equal scores are ordered by the page's creation time from its catalog frame (`search_pages.created`, then its row in the space), read once when the page is added, as the server hands out a page's index row when the page is created. The block a result opens is the first indexed passage holding the matched word (`replica_search_entries`, source `document`). Expo's SQLite (3.53.3) and Node's (3.54.1) both bundle FTS5 with the `unicode61` tokenizer and `bm25`, `snippet` and `highlight`; the runtime corpus records the version and options on the device.
+
+## Named exceptions
+
+Each is a difference the device can't avoid with what it holds. Those marked † are in the fixture (`parityExceptions`), with the results of both sides.
+
+- **Database row values.** † The device has no cells text. The web finds a row by a value in its cells; the device finds it only by its title.
+- **Bodies not downloaded.** † Only the title of a page whose Document isn't on the device can match.
+- **Attached files and annotations.** † The web also searches the names of attached files, the text read from them and their annotations (`attachments_fts`, `annotations_fts`). The device holds none of these: a file's download keeps its bytes, not its name or text. A File page's title is in the catalog, and both sides find it like any title (`paritySeparateCases`). So:
+  - an ordinary search doesn't find a page by the name or text of a file attached to it;
+  - a Files search (the `file` kind) with words finds nothing on the device. The response says so (`filesNotOnDevice`) and the search sheet explains it instead of showing a bare empty result. Before the page index, a Files search found nothing either: nothing on the device writes annotation entries yet.
+- **Synced blocks.** The web finds the text of a synced block and leads to the page holding it. The device indexes a Document without the content of synced blocks.
+- **Links to pages the reader can't open.** The server counts the title saved in such a link in the score and blanks it in the extract. The device writes a space instead, so the score can differ slightly.
+- **Index statistics.** The server's BM25 counts every page on the instance, including other people's, trash and templates. The device counts only its replica. Results with the same matches keep their order. When results match in different places or with different frequencies, the order can differ. The fixture holds exactly when the instance holds only the account's pages.
+- **Other page types.** The server indexes the text of surface pages (notebooks, whiteboards); the device indexes only Document bodies.
+- **Equal scores.** Creation order on the device stands in for the server's index rows. Pages that existed before the server's migration 0060 were numbered in table order.
+- **Unsent edits.** The device indexes the downloaded Document, not local edits that are still waiting to be sent, as before.
+
+## Index, rebuild and removal
+
+Catalog frames update a page's title row in the catalog transaction. Downloads project verified Yjs bytes and write the body and passages in the body transaction. The dependency table (`search_links`) records which Documents to project again after a linked page is granted or lost. Renames don't: like the server, a link keeps the title it was saved with. Use `indexEntries(tx, { pageId, kind }, entries)` to replace one source's passages and `removeEntries(tx, source)` to clear them, in the transaction of the underlying change; the caller owns authorization.
+
+Migration 402 (`searchPagesMigration`) replaces the trigram index of migration 400. It is part of the shared `replicaMigrations` list. It drops the trigram table, its triggers and two entry indexes. It creates `search_pages`, the `replica_search` FTS5 table over it, `search_scrub` and their triggers, and copies titles while it runs. Then `search_backfill` projects Document bodies again in the background after the app has opened, 24 pages per write. The search sheet says it is updating while that runs. Each write of the migration and of the rebuild commits whole: an install interrupted at any write reopens, resumes the rebuild and ends with the same index (`test/search/consistency.test.ts`, "migrations 400 to 402"). It writes only search tables: never the outbox, unsent Document edits, captures or other queued work (`test/search/migration-scope.test.ts`).
+
+### Removed words and FTS5 secure-delete
+
+FTS5's `secure-delete` option is meant to remove a deleted row's words from the index at once. In SQLite 3.53 (Expo) and 3.54 (Node), with it on, some sequences of edits and deletes of rows with many repeated words leave the index wrong. A deleted row still matches, and FTS5's own `integrity-check` fails. `test/search/fts5.test.ts` replays random histories of such edits: with secure-delete, 23 of 24 go wrong; without it, none do. The trigram index of migration 400, used before the page index, had secure-delete on, so it was exposed to this defect. The runtime corpus records whether the device's SQLite shows it.
+
+The page index doesn't use secure-delete. Without it, FTS5 removes a row from the index by adding a delete marker, and a deleted row's words stay in older index segments until FTS5 merges them. So:
+
+- **Removing a page and losing access** delete the page's row (or clear its body) in the transaction of the change, and mark the index (`search_scrub`). The removal worker then runs an FTS5 `optimize`, which rewrites the index without the removed words. Download eviction and a body becoming unavailable do the same.
+- **Signing out and account recovery** empty the index in their own transaction with FTS5 `delete-all` (`purgeReplicaDerivedData`). Nothing is left for a later scrub.
+- **Older versions of pages the account can still read** stay: a renamed page's earlier title and a body's earlier text remain in old segments, unreachable by search, until FTS5 merges them. This is the accepted trade-off.
+
+SQLite's own `secure_delete` pragma is on for the replica, so pages freed by a scrub are overwritten in the file.
+
+### Other removal rules
+
+Large removals retire their passages in the removal transaction and delete them at most 64 per write. Search reads one replica snapshot and joins hits to the current catalog. Backup restore and account recovery close search, and a catalog reset shows the updating state. In-flight native reads are interrupted on cancellation; Node's synchronous driver checks between statements.
+
+Benchmark at 1× (20,000 catalog titles, 2,000 Documents of eight passages; Apple M3 Pro under Node, 12 runs of 16 queries; every search table and index counted):
+
+| | trigram index (before) | page index (after) |
+| --- | --- | --- |
+| index size | 34.5 MB | 22.4 MB |
+| query p50 / p95 / worst | 4.5 / 8.4 / 11.4 ms | 5.2 / 15.4 / 19.1 ms |
+| slowest queries | `zq` 11.4 ms | `c` 19.1 ms, `lesson` 14.2 ms (all 20,000 titles match) |
+| large removal, longest write | 84 ms | 123 ms (the `optimize`) |
+| 100-page revocation, all writes | 3,846 ms | 1,388 ms |
+
+Run it from the workspace with `NIBLOFT_SEARCH_BENCH=1 pnpm --filter @nibloft/mobile exec vitest run test/search/benchmark.test.ts --no-file-parallelism`. Use `10` for the larger fixture, and set `NIBLOFT_SEARCH_RESULT` to an absolute path to save the JSON report.

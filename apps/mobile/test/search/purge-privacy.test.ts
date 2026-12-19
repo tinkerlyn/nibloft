@@ -43,13 +43,15 @@ async function filesWith(root: string, marker: string) {
   return hits;
 }
 
-/** Index tables holding the marker (FTS shadow tables checked by trigram hex). */
+/** Index tables holding the marker (FTS shadow tables checked by the word's bytes, after the removal worker ran). */
 async function indexHolding(replica: Replica, marker: string) {
-  const hex = Buffer.from(marker.slice(0, 3)).toString("hex").toUpperCase();
+  await finishSearchPurges(replica);
+  const hex = Buffer.from(marker).toString("hex").toUpperCase();
   const found: string[] = [];
   const tables: [string, string][] = [
     ["replica_search_entries.text", "SELECT 1 FROM replica_search_entries WHERE instr(text, ?) > 0"],
     ["replica_search_entries.original", "SELECT 1 FROM replica_search_entries WHERE instr(lower(original), ?) > 0"],
+    ["search_pages", "SELECT 1 FROM search_pages WHERE instr(lower(title || ' ' || body), ?) > 0"],
     ["replica_search MATCH", "SELECT 1 FROM replica_search WHERE replica_search MATCH '\"' || ? || '\"'"],
   ];
   for (const [name, sql] of tables) if ((await replica.read(sql, [marker])).length) found.push(name);
@@ -198,7 +200,7 @@ it("leak: account deletion removes every file holding indexed text", async () =>
   f.replica.close = async () => undefined;
 });
 
-it("rename: old title does not linger in the index or the database file", async () => {
+it("rename: old title stops matching and leaves the stored index text", async () => {
   const f = await seeded();
   await catalog(f.replica, [
     { ...page("parent"), title: "Parent" },
@@ -206,7 +208,9 @@ it("rename: old title does not linger in the index or the database file", async 
     { ...page("other"), title: "Unrelated" },
   ]);
   expect(await searchReplica(f.replica, titleWord)).toEqual([]);
-  expect(await indexHolding(f.replica, titleWord)).toEqual([]);
+  // The page is still readable: its old title leaves the index's segments when FTS5 next merges them (no scrub).
+  expect(await indexHolding(f.replica, titleWord)).not.toContain("search_pages");
+  expect(await indexHolding(f.replica, titleWord)).not.toContain("replica_search MATCH");
   await f.replica.checkpoint();
   console.info("RENAME files", await filesWith(f.root, titleWord));
 });

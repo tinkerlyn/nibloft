@@ -1,1 +1,17 @@
-export { editedSinceTime, hasSearchFilters, savedSearchInput, searchFiltersSchema, type SearchFilters, type SearchResult } from "@nibloft/shared";
+export {
+  documentPageReferenceIds,
+  editedSinceTime,
+  ftsQuery,
+  hasSearchFilters,
+  prosemirrorToText,
+  savedSearchInput,
+  SEARCH_INPUT_MAX,
+  SEARCH_SNIPPET_TOKENS,
+  SEARCH_TOKENIZER,
+  SEARCH_WEIGHTS,
+  searchExtract,
+  searchFiltersSchema,
+  type ProseMirrorNode,
+  type SearchFilters,
+  type SearchResult,
+} from "@nibloft/shared";

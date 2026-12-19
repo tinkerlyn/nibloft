@@ -44,8 +44,9 @@ it.runIf(scale === 1 || scale === 10)(
         ]);
       });
       const [size] = await replica.read<{ bytes: number }>(
-        `SELECT sum(pgsize) AS bytes FROM dbstat WHERE name GLOB 'replica_search*' OR name IN ('search_entries_source', 'search_entries_exact')
-       OR name = 'sqlite_autoindex_replica_search_entries_1'`,
+        // Every search table and index: the FTS index, its content tables and the entries with their indexes.
+        `SELECT sum(pgsize) AS bytes FROM dbstat WHERE name GLOB 'replica_search*' OR name GLOB 'search_entries_*' OR name GLOB 'search_pages*'
+       OR name GLOB 'sqlite_autoindex_replica_search_entries_*' OR name GLOB 'sqlite_autoindex_search_pages_*'`,
       );
       const keys = [
         "c",

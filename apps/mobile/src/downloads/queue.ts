@@ -1253,7 +1253,7 @@ export class DownloadQueue {
         missing_adapter = 0, attempts = 0, retry_at = 0, reason = NULL WHERE page_id = ?`,
         [result.version, result.bytes, result.version, size, size, JSON.stringify(result.dependencies), JSON.stringify(result.requiredAssets), input.pageId],
       );
-      if (entries) yield* indexDocumentEntries(tx, input.pageId, entries.passages, entries.targets);
+      if (entries) yield* indexDocumentEntries(tx, input.pageId, entries);
     }
     return { write, staged: !!stage, size, replacement };
   }

@@ -2,10 +2,10 @@ import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 // Rebuild comparison and fault coverage from the independent review of R05.
 import { afterEach, expect, it } from "vitest";
 import { removePage } from "../../src/downloads/purge";
-import { documentEntries } from "../../src/search/document";
+import { indexableDocument } from "../../src/search/document";
 import { finishSearchPurges, resumeSearchIndex } from "../../src/search/indexing";
 import { searchReplica } from "../../src/search/query";
-import { fold, searchMask } from "../../src/search/text";
+import { prosemirrorToText } from "../../src/reuse/search";
 import { hasDocumentBody } from "../../src/reuse/sidebar";
 import type { Replica } from "../../src/storage";
 import { ReplicaManager } from "../../src/storage/manager";
@@ -22,27 +22,27 @@ afterEach(async () => {
 });
 
 type Entry = { page_id: string; source: string; entry_key: string; text: string; original: string; locator: string | null; search_mask: number };
+/** A page's row in the FTS index, keyed by page. */
+type PageRow = { page_id: string; source: "page"; entry_key: "index"; title: string; body: string; cells: string };
+type Row = Entry | PageRow;
 const clean = (t: string) => t.normalize("NFC").replace(/[\x00-\x02]/g, " ");
+const raw = (t: string) => t.replace(/[\x00-\x02]/g, " ");
 
 /** What the index should hold, rebuilt from frames and downloaded bodies only. */
-export async function expectedIndex(replica: Replica): Promise<Entry[]> {
+export async function expectedIndex(replica: Replica): Promise<Row[]> {
   const frames = await replica.read<{ frame: string }>("SELECT frame FROM sync_frames WHERE key >= 'page:' AND key < ('page' || char(59))");
   const [cat] = await replica.read<{ inc: string | null }>("SELECT watermark ->> 'incarnation' AS inc FROM sync_catalog");
-  const out: Entry[] = [];
+  const out: Row[] = [];
   const pages = new Map<string, PageFrame>();
+  const rows = new Map<string, PageRow>();
   for (const { frame } of frames) {
     const f = JSON.parse(frame) as PageFrame;
     pages.set(f.id, f);
-    const text = clean(f.title);
-    out.push({
-      page_id: f.id,
-      source: "catalog",
-      entry_key: "catalog:title",
-      text: fold(text),
-      original: text,
-      locator: null,
-      search_mask: searchMask(fold(text)),
-    });
+    const text = raw(f.title);
+    out.push({ page_id: f.id, source: "catalog", entry_key: "catalog:title", text: "", original: text, locator: null, search_mask: 0 });
+    const row: PageRow = { page_id: f.id, source: "page", entry_key: "index", title: text, body: "", cells: "" };
+    rows.set(f.id, row);
+    out.push(row);
   }
   const bodies = await replica.read<{ page_id: string; body: Uint8Array; generation: string }>(
     "SELECT page_id, body, generation FROM download_pages WHERE kind = 'document' AND body IS NOT NULL AND reason IS NOT 'body_unavailable'",
@@ -50,12 +50,15 @@ export async function expectedIndex(replica: Replica): Promise<Entry[]> {
   for (const { page_id, body: bytes, generation: g } of bodies) {
     const f = pages.get(page_id);
     if (!f || g !== cat?.inc || !hasDocumentBody(f)) continue;
-    for (const e of documentEntries(bytes)) {
+    const { passages, doc } = indexableDocument(bytes);
+    let indexed = false;
+    for (const e of passages) {
       const parts = e.parts
-        .map((part) => (typeof part === "string" ? part : (pages.get(part.pageId)?.title ?? " ")))
+        .map((part) => (typeof part === "string" ? part : pages.has(part.pageId) ? part.title : " "))
         .join("")
         .replace(/\n{2,}/g, "\n");
       if (!parts.trim()) continue;
+      indexed = true;
       const chars = Array.from(parts);
       for (let from = 0; from < chars.length; from += 1000) {
         const c = clean(chars.slice(from, from + 1200).join(""));
@@ -63,42 +66,49 @@ export async function expectedIndex(replica: Replica): Promise<Entry[]> {
           page_id,
           source: "document",
           entry_key: "document:" + JSON.stringify([e.key, from]),
-          text: fold(c),
+          text: "",
           original: c,
           locator: JSON.stringify(e.locator),
-          search_mask: searchMask(fold(c)),
+          search_mask: 0,
         });
         if (from + 1200 >= chars.length) break;
       }
     }
+    if (indexed) rows.get(page_id)!.body = raw(prosemirrorToText(doc, (id) => pages.has(id)).trim());
   }
   return out.sort((a, b) => (a.page_id + a.entry_key).localeCompare(b.page_id + b.entry_key));
 }
 
-export async function actualIndex(replica: Replica): Promise<Entry[]> {
-  const rows = await replica.read<Entry>(
+export async function actualIndex(replica: Replica): Promise<Row[]> {
+  const entries = await replica.read<Entry>(
     "SELECT page_id, source, entry_key, text, original, locator, search_mask FROM replica_search_entries WHERE source <> ''",
   );
+  // Every row of the FTS index belongs to a page's title entry: a row without one would be a leak.
+  const pages = await replica.read<{ page_id: string | null; title: string; body: string; cells: string }>(
+    `SELECT e.page_id, s.title, s.body, s.cells FROM replica_search s
+     LEFT JOIN replica_search_entries e ON e.id = s.rowid AND e.source = 'catalog'`,
+  );
+  const rows: Row[] = [
+    ...entries,
+    ...pages.map(({ page_id, title, body, cells }): PageRow => ({ page_id: page_id ?? "orphan", source: "page", entry_key: "index", title, body, cells })),
+  ];
   return rows.sort((a, b) => (a.page_id + a.entry_key).localeCompare(b.page_id + b.entry_key));
 }
 
 /** Index equals a rebuild, and FTS agrees with its content table. */
 export async function assertIndexInStep(replica: Replica, label: string) {
   await finishSearchPurges(replica);
-  // FTS5 external-content integrity check (rank 1 = compare with content table).
   await replica.write(function* (tx) {
-    yield* storageTransaction(tx).runInternal(
-      { table: "replica_search_entries" },
-      "INSERT INTO replica_search(replica_search, rank) VALUES ('integrity-check', 1)",
-    );
+    yield* storageTransaction(tx).runInternal({ table: "replica_search_entries" }, "INSERT INTO replica_search(replica_search, rank) VALUES ('integrity-check', 1)");
   });
   const [actual, expected] = [await actualIndex(replica), await expectedIndex(replica)];
-  const key = (e: Entry) => e.page_id + "|" + e.entry_key;
+  const key = (e: Row) => e.page_id + "|" + e.entry_key;
   const a = new Map(actual.map((e) => [key(e), e]));
   const x = new Map(expected.map((e) => [key(e), e]));
   const extra = [...a.keys()].filter((k) => !x.has(k));
   const missing = [...x.keys()].filter((k) => !a.has(k));
   const changed = [...a.keys()].filter((k) => x.has(k) && JSON.stringify(a.get(k)) !== JSON.stringify(x.get(k)));
+  if (actual.length !== a.size) extra.push("duplicate keys");
   return { label, extra, missing, changed };
 }
 
@@ -247,7 +257,7 @@ async function oldReplicaWithData(root: string, docs = 60) {
   return files;
 }
 
-it("migrations 400/401: kill at every write of the upgrade and of the backfill, reopen, and converge", async () => {
+it("migrations 400 to 402: kill at every write of the upgrade and of the backfill, reopen, and converge", async () => {
   const { mkdtemp } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join } = await import("node:path");
@@ -275,7 +285,7 @@ it("migrations 400/401: kill at every write of the upgrade and of the backfill, 
         expect(await replica.read("SELECT * FROM search_backfill")).toEqual([]);
         const check = await assertIndexInStep(replica, "migration " + step);
         expect(check).toEqual({ label: "migration " + step, extra: [], missing: [], changed: [] });
-        expect(await searchReplica(replica, "upgrade passage 7")).not.toEqual([]);
+        expect((await searchReplica(replica, "upgrade passage 7")).map(({ id }) => id)).toEqual(["d007"]);
       } finally {
         await replica.close();
       }
