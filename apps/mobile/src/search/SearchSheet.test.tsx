@@ -27,6 +27,7 @@ vi.mock("react", async (load) => ({
 }));
 vi.mock("react-native", () => ({
   AccessibilityInfo: {},
+  Image: "Image",
   Modal: "Modal",
   Pressable: "Pressable",
   ScrollView: "ScrollView",
@@ -38,6 +39,7 @@ vi.mock("react-native", () => ({
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: "SafeAreaView" }));
 vi.mock("../../modules/shell", () => ({ NativeSearchField: "SearchField", NativeSearchGlyph: "SearchGlyph", NativeSheetContent: "Sheet" }));
 vi.mock("../account/preferences/AccountProvider", () => ({ useAccountPresentation: () => ({ scheme: "light", t: (key: string) => key }) }));
+vi.mock("../icons/images", () => ({ useCustomIconImages: () => new Map() }));
 
 it("clears the parent on swipe even when only the request-close event arrives", () => {
   const close = vi.fn();

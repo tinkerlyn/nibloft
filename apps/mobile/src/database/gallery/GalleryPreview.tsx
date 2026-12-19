@@ -4,12 +4,15 @@ import { NativeShellSymbol } from "../../../modules/shell";
 import { useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors } from "../../design/tokens";
 import { useDownloadQueue, useDownloadView } from "../../downloads/context";
+import { useCustomIconImage } from "../../icons/images";
 import type { DatabaseRow } from "../../reuse/database";
 import { coverFrame, firstEmbeddedImage, galleryCover, galleryIcon } from "./cover";
 
 export function GalleryIcon({ row, size }: { row: DatabaseRow; size: number }) {
   const { scheme } = useAccountPresentation();
+  const image = useCustomIconImage(typeof row.icon === "string" ? row.icon : undefined);
   const icon = galleryIcon(row);
+  if (image) return <Image accessible={false} source={{ uri: image }} resizeMode="contain" style={{ width: size, height: size, borderRadius: size / 8 }} />;
   return icon.symbol ? (
     <NativeShellSymbol name={icon.symbol} color={colors.labelTertiary[scheme]} style={{ width: size, height: size }} />
   ) : (

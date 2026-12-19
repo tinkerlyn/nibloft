@@ -137,7 +137,8 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
   const menus = new Map<string, RowAction[]>();
   const favoriteIds = tree.favorites.map(({ id }) => id);
   const favorites = new Set(favoriteIds);
-  const displayIcon = (icon: string | null) => icon && (options.icons?.get(icon) ?? icon);
+  // Local images come only from the app's own cache (`icons`), never from a page's stored icon.
+  const displayIcon = (icon: string | null) => icon && (options.icons?.get(icon) ?? (/^file:/i.test(icon) ? null : icon));
   const append = (row: Pick<SidebarRow, "id" | "kind" | "title"> & Partial<SidebarRow>) =>
     rows.push({
       depth: 0,

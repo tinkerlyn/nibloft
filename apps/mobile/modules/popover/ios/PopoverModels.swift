@@ -83,10 +83,18 @@ struct ListConfiguration: Decodable {
 }
 
 struct IconItem: Decodable, Equatable {
-  /// The value picked: an emoji.
+  /// The value picked: an emoji, or `icon:<id>` for a custom icon.
   let id: String
   /// The name read by VoiceOver and shown as a tooltip, in the interface language.
   let label: String
+  /// A custom icon, drawn from `image` (a `file://` URL of its cached copy) or as a placeholder until there is one.
+  let custom: Bool?
+  let image: String?
+}
+
+struct IconTab: Decodable, Equatable {
+  let id: String
+  let title: String
 }
 
 struct IconSection: Decodable, Equatable {
@@ -96,8 +104,12 @@ struct IconSection: Decodable, Equatable {
 }
 
 struct IconsConfiguration: Decodable, Equatable {
+  /// Emoji and custom icons, when the server has a custom icon library; `tab` is the selected one.
+  let tabs: [IconTab]?
+  let tab: String?
   let searchPrompt: String
-  let random: String
+  /// No random choice when absent (custom icons).
+  let random: String?
   /// Shown only while there is an icon to remove.
   let remove: String?
   /// Loading or no result, shown instead of the grid.

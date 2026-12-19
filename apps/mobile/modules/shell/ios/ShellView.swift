@@ -77,6 +77,7 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
   private lazy var back = button("back", symbol: "chevron.left", label: "back")
   private lazy var forward = button("forward", symbol: "chevron.right", label: "forward")
   private var config: ShellConfiguration?
+  private var titleIconTask: Task<Void, Never>?
   private var reactChildren: [UIView] = []
   private var lastBounds: [CGFloat] = []
   private var pendingBounds = false
@@ -300,15 +301,24 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
   private func updateToolbar(_ config: ShellConfiguration, previous: ShellConfiguration?) {
     let item = page.navigationItem
     item.style = .browser
+    titleIconTask?.cancel()
+    titleIconTask = nil
     if let icon = config.icon, !icon.contains("/") && URL(string: icon)?.scheme == nil {
       item.attributedTitle = AttributedString(icon + " " + config.title)
     } else if let image = UIImage(systemName: config.symbol) {
-      let title = NSMutableAttributedString(attachment: NSTextAttachment(image: image))
-      title.append(NSAttributedString(string: " " + config.title))
-      item.attributedTitle = try? AttributedString(title, including: \.uiKit)
+      setTitle(item, image: image, title: config.title)
     } else {
       item.attributedTitle = nil
       item.title = config.title
+    }
+    // A custom icon cached on this device replaces the page-type symbol once its image is read.
+    if case .inline(let url)? = SidebarIcon(config.icon) {
+      let icon = config.icon, title = config.title
+      titleIconTask = Task { @MainActor [weak self] in
+        guard let image = await SidebarIconCache.shared.image(at: url), !Task.isCancelled, let self,
+              self.config?.icon == icon, self.config?.title == title else { return }
+        self.setTitle(self.page.navigationItem, image: image, title: title, sized: true)
+      }
     }
     item.subtitle = config.subtitle.isEmpty ? nil : config.subtitle
     if !config.titleActions.isEmpty {
@@ -337,6 +347,18 @@ final class ShellView: ExpoView, UISplitViewControllerDelegate, UIDropInteractio
       groups.filter { $0.placement == "trailing" }.map(makeToolbarGroup)
     inspector.navigationItem.title = config.labels["inspector"]
     inspector.navigationItem.rightBarButtonItem = button("inspector", symbol: "xmark", config: config)
+  }
+
+  private func setTitle(_ item: UINavigationItem, image: UIImage, title: String, sized: Bool = false) {
+    let attachment = NSTextAttachment(image: image)
+    if sized {
+      // A picture, unlike a symbol, has no text size of its own: one line of the title's font.
+      let side = UIFont.preferredFont(forTextStyle: .headline).lineHeight
+      attachment.bounds = CGRect(x: 0, y: -side * 0.2, width: side, height: side)
+    }
+    let text = NSMutableAttributedString(attachment: attachment)
+    text.append(NSAttributedString(string: " " + title))
+    item.attributedTitle = try? AttributedString(text, including: \.uiKit)
   }
 
   private func updateHistory(
