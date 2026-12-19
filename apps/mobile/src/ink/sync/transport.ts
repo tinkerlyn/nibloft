@@ -13,7 +13,13 @@ function surfaceError(error: unknown): never {
     if (error.code === "forbidden" || error.code === "locked") throw new SurfaceUnavailable("read_only");
     if (error.code === "throttled") throw new SurfaceUnavailable("throttled", error.details.retryAfterMs);
     if (canRetry(error)) throw new SurfaceUnavailable("offline", error.details.retryAfterMs);
-    if (error.details.status === 400) throw new SurfaceUnavailable("rejected");
+    // A whole-request refusal is a verdict on what was sent only in the server's own words: its body limit
+    // (app.ts) or its request validation (invalidSurfaceInput, parseBody). Anything else answering 400 or 413
+    // (a proxy's page, another JSON shape, no body) may be passing or may refuse less than the server would.
+    const { status, serverCode } = error.details;
+    if (status === 413 && serverCode === "payload_too_large") throw new SurfaceUnavailable("too_large");
+    if (status === 400 && serverCode === "invalid_input") throw new SurfaceUnavailable("rejected");
+    if (status === 400 || status === 413) throw new SurfaceUnavailable("proxy");
   }
   throw error;
 }
