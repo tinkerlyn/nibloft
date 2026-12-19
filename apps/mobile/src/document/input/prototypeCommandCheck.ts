@@ -1,12 +1,7 @@
 import type { CheckState } from "./DocumentInput";
 import type { FixtureDocument } from "./fixtureModel";
-import { atom, blockText, hardBreak, type Block, type InputEvent, type Selection } from "./protocol";
-
-const selection = (block: string, from: number, to = from): Selection => ({ from: { block, offset: from }, to: { block, offset: to } });
-
-function check(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(message);
-}
+import { check, selection } from "./prototypeCheckTools";
+import { atom, blockText, hardBreak, type Block, type InputEvent } from "./protocol";
 
 export interface CommandCheck {
   model: FixtureDocument;
@@ -48,7 +43,7 @@ export async function runCommandCheck({ model, events, step, drain, remote, setR
   await remote("intro", 0, text("intro")!.length, "alpha beta gamma");
   await step("focus");
   await step("select", { selection: selection("intro", 0, 5) });
-  const state = await step("inspect");
+  const state = await step("controls");
   const shortcuts = ["bold", "italic", "underline", "strike", "code", "highlight", "link", "paragraph", "heading1", "heading2", "heading3"];
   for (const name of [...shortcuts, "bullet", "ordered", "task", "undo", "redo", "softBreak", "forward"]) {
     check(state.shortcuts.includes(name), `No ${name} shortcut`);
@@ -69,7 +64,7 @@ export async function runCommandCheck({ model, events, step, drain, remote, setR
   await step("linkSubmit", { text: "example.com" });
   await drain(() => block("intro")?.runs[0]?.marks?.some((mark) => mark.type === "link" && mark.href === "https://example.com") === true);
   await step("select", { selection: selection("intro", 2) });
-  check((await step("inspect")).menu.includes("openLink"), "No Open Link inside a link");
+  check((await step("controls")).menu.includes("openLink"), "No Open Link inside a link");
   const opening = events.length;
   await step("menu", { name: "openLink" });
   await drain(() => since(opening).some((event) => event.type === "openLink" && event.href === "https://example.com"));
@@ -197,7 +192,7 @@ export async function runCommandCheck({ model, events, step, drain, remote, setR
   check(model.project().revision === revision && !since(readOnlyEvents).some((event) => event.type === "edits"), "A read-only view sent an edit");
   check(copiedReadOnly === "alpha", `Copy in read-only wrote ${JSON.stringify(copiedReadOnly)}`);
   check(
-    (await step("inspect")).shortcuts.every((name) => name !== "bold"),
+    (await step("controls")).shortcuts.every((name) => name !== "bold"),
     "Formatting shortcuts stayed on in read-only",
   );
   await setReadOnly(false);

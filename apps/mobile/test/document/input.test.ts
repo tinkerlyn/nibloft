@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FixtureDocument, listMarkers, scriptedRemote } from "../../src/document/input/fixtureModel";
+import { longNote, longNoteMiddle } from "../../src/document/input/longNote";
 import { sampleNote } from "../../src/document/input/sampleNote";
 import {
   applyPatch,
@@ -318,6 +319,29 @@ describe("presentation and commands", () => {
     ]);
     expect(model.project().blocks.map((block) => block.marker)).toEqual(["1.", "2.", "3."]);
     expect(display.current).toEqual(model.project());
+  });
+
+  it("keeps markers and undo when an edit only changes text, and numbers the long check Document", () => {
+    const { model, edit, display, texts } = fixture([item("a", "ordered", "first"), item("b", "ordered", "second")]);
+    const typed = edit({ type: "insert", at: point("b", 6), text: "!" });
+    if (typed.status !== "applied" || !typed.patch) throw new Error("typing was refused");
+    expect(typed.patch.operations.map((operation) => operation.type)).toEqual(["replaceRuns"]);
+    expect(model.project().blocks.map((block) => block.marker)).toEqual(["1.", "2."]);
+    expect(model.state()).toEqual({ canUndo: true, canRedo: false });
+    edit({ type: "undo" });
+    expect(texts()).toEqual(["first", "second"]);
+    expect(display.current).toEqual(model.project());
+
+    const long = new FixtureDocument(longNote()).project().blocks;
+    expect(long).toHaveLength(5_015);
+    expect(new Set(long.map((block) => block.ref)).size).toBe(long.length);
+    const byRef = new Map(long.map((block) => [block.ref, block]));
+    expect(byRef.get(longNoteMiddle)).toMatchObject({ kind: "ordered", depth: 1 });
+    expect([byRef.get("item-2497")?.marker, byRef.get("item-2498")?.marker]).toEqual(["1.", "2."]);
+    expect(byRef.get("item-3")).toMatchObject({ kind: "task", checked: false });
+    expect(byRef.get("item-3")?.marker).toBeUndefined();
+    expect(long.filter((block) => block.kind === "card")).toHaveLength(4);
+    expect(long.filter((block) => block.quote === 2)).toHaveLength(4);
   });
 
   it("deletes a divider as a unit, refuses deleting a card, and adds a paragraph after either on Enter", () => {

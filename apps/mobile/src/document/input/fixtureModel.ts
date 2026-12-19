@@ -108,6 +108,12 @@ export class FixtureDocument {
 
   /** Commits operations as one patch, adding the attribute changes of markers whose number moved. */
   private commit(operations: Operation[], undoSelection?: Selection): Patch {
+    // Markers follow kinds, depths and order, so a change of text or marks leaves them alone.
+    if (!operations.some((op) => op.type === "replaceBlocks" || (op.type === "attributes" && op.style))) {
+      this.undoStack.push({ blocks: this.snapshot.blocks, selection: undoSelection });
+      this.redoStack = [];
+      return this.advance(...operations);
+    }
     let blocks = this.snapshot.blocks;
     for (const op of operations) blocks = applyOperation(blocks, op);
     const markers = listMarkers(blocks);

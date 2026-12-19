@@ -36,8 +36,17 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   let onInputEvent = EventDispatcher()
   let input = DocumentTextView(usingTextLayoutManager: true)
   private var appearance: InputAppearance?
-  private(set) var projection = InputSnapshot(revision: -1, blocks: [])
-  var coordinates: DocumentCoordinates { DocumentCoordinates(projection.blocks) }
+  private(set) var projection = InputSnapshot(revision: -1, blocks: []) {
+    didSet { cachedCoordinates = nil }
+  }
+  private var cachedCoordinates: DocumentCoordinates?
+  /// The displayed projection's offsets, built once per revision.
+  var coordinates: DocumentCoordinates {
+    if let cachedCoordinates { return cachedCoordinates }
+    let built = DocumentCoordinates(projection.blocks)
+    cachedCoordinates = built
+    return built
+  }
   var renderer: InputRenderer {
     InputRenderer(appearance: appearance, traits: traitCollection, width: max(1, bounds.width - input.textContainerInset.left - input.textContainerInset.right),
                   labels: labels, open: { [weak self] ref in self?.emit(NativeEvent(type: "open", block: ref)) })
@@ -50,6 +59,9 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   /// The open link prompt and the range selected when it opened.
   var linkPrompt: (alert: UIAlertController, range: NSRange)?
   private var markerViews: [String: UIView] = [:]
+  private var spareBars: [UIView] = []
+  private var spareLabels: [MarkerLabel] = []
+  private var spareBoxes: [CheckboxButton] = []
   /// Set when colours, fonts, labels or width change, so the card views are made again.
   private var cardsStale = false
   private var lastWidth: CGFloat = 0
@@ -286,11 +298,16 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         try op.apply(to: &next)
         steps.append((op, before, next))
       }
-      guard !next.isEmpty, Set(next.map(\.ref)).count == next.count else { return false }
+      // Only a structural splice can repeat a ref.
+      let structural = patch.operations.contains { $0.type == .replaceBlocks }
+      guard !next.isEmpty, !structural || Set(next.map(\.ref)).count == next.count else { return false }
     } catch { return false }
 
     var retained = selection
     let viewport = input.contentOffset
+    // Coordinates follow the patch operation by operation: one that only changes a block's text or style shifts the
+    // offsets after it and keeps the ref index; only a structural splice walks the blocks again.
+    var current = coordinates
     write { storage in
       for (op, before, next) in steps {
         if let selected = retained { retained = mapSelection(selected, through: op, before: before, next: next, mode: .selection) }
@@ -304,9 +321,12 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
           }
           pending = members
         }
-        render(op, before: before, next: next, storage: storage)
+        render(op, old: current, before: before, next: next, storage: storage)
+        let changed = op.type == .replaceBlocks ? nil : op.block.flatMap(current.index(of:))
+        current = changed.flatMap { current.updating(next, changed: [$0]) } ?? DocumentCoordinates(next)
       }
       projection = InputSnapshot(revision: patch.revision, blocks: next)
+      cachedCoordinates = current
     }
     setSelection(retained)
     input.setContentOffset(viewport, animated: false)
@@ -314,8 +334,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     return true
   }
 
-  private func render(_ op: InputOperation, before: [InputBlock], next: [InputBlock], storage: NSTextStorage) {
-    let old = DocumentCoordinates(before)
+  private func render(_ op: InputOperation, old: DocumentCoordinates, before: [InputBlock], next: [InputBlock], storage: NSTextStorage) {
     switch op.type {
     case .replaceBlocks:
       guard let index = op.index, let count = op.count, let inserted = op.blocks, count > 0 || !inserted.isEmpty else { return }
@@ -330,7 +349,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       contents.append(renderer.blocks(inserted[...], trailingSeparator: hasSuffix && !inserted.isEmpty))
       storage.replaceCharacters(in: NSRange(location: start, length: end - start), with: contents)
     case .replaceRuns, .attributes:
-      guard let index = before.firstIndex(where: { $0.ref == op.block }), let span = op.range, let runs = op.runs else { return }
+      guard let ref = op.block, let index = old.index(of: ref), let span = op.range, let runs = op.runs else { return }
       let entry = old.entries[index]
       let block = next[index]
       var target = NSRange(location: entry.range.location + span.from, length: span.to - span.from)
@@ -366,8 +385,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     guard let selection, let range = coordinates.range(selection) else { return }
     mutating = true
     input.selectedRange = range
-    if let block = projection.blocks.first(where: { $0.ref == selection.from.block }) {
-      input.typingAttributes = renderer.attributes(block)
+    if let index = coordinates.index(of: selection.from.block) {
+      input.typingAttributes = renderer.attributes(projection.blocks[index])
     }
     mutating = false
     reportSelection()
@@ -471,8 +490,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     let point = target.from
     if request.action == .undo { return InputEdit(type: .undo) }
     if request.action == .redo { return InputEdit(type: .redo) }
-    let coordinates = DocumentCoordinates(blocks)
-    guard let index = blocks.firstIndex(where: { $0.ref == point.block }) else { throw InputRefusal.invalidRange }
+    let coordinates = BlockRefusals(coordinates: self.coordinates, blocks: blocks)
+    guard let index = coordinates.index(of: point.block) else { throw InputRefusal.invalidRange }
     let block = blocks[index]
     if let edit = try blockEdit(request, block: block, index: index, in: blocks) { return edit }
     if let reason = coordinates.refuses(target) { throw reason }
@@ -610,7 +629,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   var composing: Bool { markedOverlay != nil }
 
   fileprivate var inList: Bool {
-    projection.blocks.first(where: { $0.ref == selection?.from.block })?.kind.list == true
+    selection.flatMap { coordinates.index(of: $0.from.block) }.map { projection.blocks[$0].kind.list } == true
   }
 
   fileprivate func updateMarked(text: String?, change: () -> Void) {
@@ -697,110 +716,151 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     }
   }
 
-  /// Draws what sits beside the text: list markers, to-do checkboxes and one bar per enclosing quote.
+  /// Draws what sits beside the text: list markers, to-do checkboxes, one bar per enclosing quote, and cards over their
+  /// characters. Only for the blocks TextKit 2 has laid out in its viewport (the visible area and its overdraw): the views
+  /// of blocks that leave it are recycled, and nothing here asks TextKit to lay out text outside it.
+  /// The displayed offsets TextKit 2 has laid out as its viewport.
+  var viewportOffsets: [Int] {
+    guard let layout = input.textLayoutManager, let content = layout.textContentManager,
+          let viewport = layout.textViewportLayoutController.viewportRange else { return [] }
+    return [content.offset(from: content.documentRange.location, to: viewport.location),
+            content.offset(from: content.documentRange.location, to: viewport.endLocation)]
+  }
+
+  func refreshDecorations() { layoutMarkers() }
+
   fileprivate func layoutMarkers() {
-    guard markedOverlay == nil, !mutating else { return }
+    guard markedOverlay == nil, !mutating, let layout = input.textLayoutManager, let content = layout.textContentManager else { return }
     var keep = Set<String>()
+    defer { recycleDecorations(keeping: keep) }
+    // UIKit lays the viewport out in a subview's layout pass, after this one: lay it out now so a jump does not leave the
+    // gutter one pass behind. It lays out only the viewport, and nothing when the viewport is current.
+    layout.textViewportLayoutController.layoutViewport()
+    guard let viewport = layout.textViewportLayoutController.viewportRange else { return }
+    let coordinates = coordinates
+    var visible: [(index: Int, fragment: NSTextLayoutFragment)] = []
+    layout.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
+      guard fragment.rangeInElement.location.compare(viewport.endLocation) == .orderedAscending else { return false }
+      let offset = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+      if let index = coordinates.entryIndex(at: offset) { visible.append((index, fragment)) }
+      return true
+    }
     let renderer = renderer
-    let entries = coordinates.entries
-    layoutCards(entries, keep: &keep, renderer: renderer)
-    for (index, entry) in entries.enumerated() where entry.block.listIndented || (entry.block.quote ?? 0) > 0 {
+    let stale = cardsStale
+    cardsStale = false
+    let left = input.textContainerInset.left
+    let font = renderer.font(appearance?.body)
+    for (position, item) in visible.enumerated() {
+      let entry = coordinates.entries[item.index]
       let block = entry.block
-      guard let start = input.position(from: input.beginningOfDocument, offset: entry.range.location),
-            let end = input.position(from: input.beginningOfDocument, offset: NSMaxRange(entry.range)) else { continue }
-      let first = input.convert(input.caretRect(for: start), from: input.textInputView)
-      let last = input.convert(input.caretRect(for: end), from: input.textInputView)
-      let left = input.textContainerInset.left
-      // The glyphs sit at the bottom of a line taller than the font: centre markers on the glyphs, not on the line.
-      let font = renderer.font(appearance?.body)
-      let glyphMiddle = (baseline(entry.range.location) ?? (first.maxY + font.descender)) - (font.ascender + font.descender) / 2
+      let lines = item.fragment.textLineFragments
+      guard let firstLine = lines.first, let lastLine = lines.last else { continue }
+      // Layout fragments are placed in text container coordinates, which the inset moves within the text view.
+      let top = input.textContainerInset.top + item.fragment.layoutFragmentFrame.minY
+      let baseline = top + firstLine.typographicBounds.minY + firstLine.glyphOrigin.y
+      if block.kind == .card {
+        let key = "\(block.ref)#card"
+        keep.insert(key)
+        var card = markerViews[key] as? CardView
+        if card == nil || stale || card?.block != block {
+          card = CardView(block: block, renderer: renderer)
+          markerViews[key]?.removeFromSuperview()
+          markerViews[key] = card
+          input.addSubview(card!)
+        }
+        let width = max(1, renderer.width - 2)
+        let height = CardView.height(block, renderer: renderer, width: width)
+        card!.frame = CGRect(x: left, y: baseline - height, width: width, height: height)
+        continue
+      }
       let quotes = block.quote ?? 0
       for level in 0..<quotes {
         let key = "\(block.ref)#bar\(level)"
         keep.insert(key)
-        let bar = markerViews[key] ?? UIView()
-        if bar.superview == nil { replaceMarker(bar, at: key) }
+        let bar = decoration(key, spare: &spareBars) { UIView() }
         bar.backgroundColor = renderer.quoteBar
         bar.isAccessibilityElement = false
         // Bridge the paragraph spacing to the next line of the same quote, so the bar reads as one.
-        let continues = index + 1 < entries.count && (entries[index + 1].block.quote ?? 0) > level
-        let bottom = last.maxY + (continues ? (appearance?.paragraphSpacing ?? 4) : 0)
-        bar.frame = CGRect(x: left + renderer.quoteIndent * CGFloat(level), y: first.minY, width: 4, height: max(1, bottom - first.minY))
+        let continues = item.index + 1 < coordinates.entries.count && (coordinates.entries[item.index + 1].block.quote ?? 0) > level
+        let below = position + 1 < visible.count && visible[position + 1].index == item.index + 1
+          ? input.textContainerInset.top + visible[position + 1].fragment.layoutFragmentFrame.minY
+          : top + item.fragment.layoutFragmentFrame.height
+        let bottom = continues ? below : top + lastLine.typographicBounds.maxY
+        bar.frame = CGRect(x: left + renderer.quoteIndent * CGFloat(level), y: top, width: 4, height: max(1, bottom - top))
       }
       guard block.kind.list else { continue }
       let key = "\(block.ref)#marker"
       keep.insert(key)
+      // The glyphs sit at the bottom of a line taller than the font: centre markers on the glyphs, not on the line.
+      let glyphMiddle = baseline - (font.ascender + font.descender) / 2
       let column = left + renderer.quoteIndent * CGFloat(quotes) + renderer.indent * CGFloat(block.depth ?? 0)
       let textStart = left + renderer.leading(block)
       if block.kind == .task {
-        let button = (markerViews[key] as? UIButton) ?? UIButton(type: .system)
-        if button.superview == nil {
-          button.addAction(UIAction { [weak self] _ in self?.toggleTask(block.ref) }, for: .touchUpInside)
-          replaceMarker(button, at: key)
+        if markerViews[key] != nil && !(markerViews[key] is CheckboxButton) { markerViews.removeValue(forKey: key)?.removeFromSuperview() }
+        let button = decoration(key, spare: &spareBoxes) {
+          let button = CheckboxButton(type: .system)
+          button.addAction(UIAction { [weak self, weak button] _ in
+            guard let ref = button?.ref else { return }
+            self?.toggleTask(ref)
+          }, for: .touchUpInside)
+          return button
         }
+        button.ref = block.ref
         let checked = block.checked == true
-        let symbol = UIImage.SymbolConfiguration(pointSize: renderer.font(appearance?.body).pointSize + 2, weight: .regular)
+        let symbol = UIImage.SymbolConfiguration(pointSize: font.pointSize + 2, weight: .regular)
         button.setImage(UIImage(systemName: checked ? "checkmark.square.fill" : "square", withConfiguration: symbol), for: .normal)
         button.tintColor = checked ? renderer.checkbox : renderer.done
         button.contentHorizontalAlignment = .leading
         button.isEnabled = !readOnly
-        button.accessibilityLabel = entry.block.plainText(0, entry.range.length)
+        button.accessibilityLabel = block.plainText(0, entry.range.length)
         button.accessibilityValue = checked ? labels["checked"] : labels["unchecked"]
         button.accessibilityHint = readOnly ? nil : labels["toggleTodoHint"]
         button.accessibilityTraits = readOnly ? [.button, .notEnabled] : .button
         button.frame = CGRect(x: column, y: glyphMiddle - 22, width: max(44, textStart - column), height: 44)
-        button.contentEdgeInsets = .zero
       } else {
-        let label = (markerViews[key] as? UILabel) ?? UILabel()
-        if label.superview == nil { replaceMarker(label, at: key) }
-        label.font = renderer.font(appearance?.body).withMonospacedDigits()
+        if markerViews[key] != nil && !(markerViews[key] is MarkerLabel) { markerViews.removeValue(forKey: key)?.removeFromSuperview() }
+        let label = decoration(key, spare: &spareLabels) {
+          let label = MarkerLabel()
+          label.textAlignment = .right
+          label.adjustsFontSizeToFitWidth = true
+          label.minimumScaleFactor = 0.6
+          label.isAccessibilityElement = false
+          return label
+        }
+        label.font = font.withMonospacedDigits()
         label.textColor = renderer.textColor(block)
-        label.textAlignment = .right
         label.text = block.marker ?? "•"
-        label.adjustsFontSizeToFitWidth = true
-        label.minimumScaleFactor = 0.6
         label.frame = CGRect(x: column, y: glyphMiddle - font.lineHeight / 2, width: max(1, textStart - column - 6), height: ceil(font.lineHeight))
-        label.isAccessibilityElement = false
       }
     }
-    for key in markerViews.keys.filter({ !keep.contains($0) }) { markerViews.removeValue(forKey: key)?.removeFromSuperview() }
   }
 
-  /// Lays each card's view over its one character, where TextKit put the character's placeholder.
-  private func layoutCards(_ entries: [DocumentCoordinates.Entry], keep: inout Set<String>, renderer: InputRenderer) {
-    let stale = cardsStale
-    cardsStale = false
-    for entry in entries where entry.block.kind == .card {
-      let key = "\(entry.block.ref)#card"
-      guard let bottom = baseline(entry.range.location) else { continue }
-      keep.insert(key)
-      var card = markerViews[key] as? CardView
-      if card == nil || stale || card?.block != entry.block {
-        card = CardView(block: entry.block, renderer: renderer)
-        replaceMarker(card!, at: key)
-      }
-      let width = max(1, renderer.width - 2)
-      let height = CardView.height(entry.block, renderer: renderer, width: width)
-      card!.frame = CGRect(x: input.textContainerInset.left, y: bottom - height, width: width, height: height)
-    }
-  }
-
-  /// The baseline of the first line at a display offset, in the text view's coordinates.
-  private func baseline(_ offset: Int) -> CGFloat? {
-    guard let layout = input.textLayoutManager, let content = layout.textContentManager,
-          let location = content.location(content.documentRange.location, offsetBy: offset),
-          let fragment = layout.textLayoutFragment(for: location) else { return nil }
-    // Blocks start paragraphs, and a paragraph is one layout fragment: its first line is the block's.
-    guard let line = fragment.textLineFragments.first else { return nil }
-    // Layout fragments are placed in text container coordinates, which the inset moves within the text view.
-    return input.textContainerInset.top + fragment.layoutFragmentFrame.minY + line.typographicBounds.minY + line.glyphOrigin.y
-  }
-
-  private func replaceMarker(_ view: UIView, at key: String) {
-    markerViews[key]?.removeFromSuperview()
+  /// The view drawn for a key, taken from the spare views of its kind when the key has none yet.
+  private func decoration<View: UIView>(_ key: String, spare: inout [View], make: () -> View) -> View {
+    if let existing = markerViews[key] as? View { return existing }
+    let view = spare.popLast() ?? make()
     markerViews[key] = view
     input.addSubview(view)
+    return view
   }
+
+  /// Takes the views of blocks that left the viewport off the text view, keeping markers, bars and checkboxes for reuse.
+  private func recycleDecorations(keeping keep: Set<String>) {
+    for key in markerViews.keys where !keep.contains(key) {
+      guard let view = markerViews.removeValue(forKey: key) else { continue }
+      view.removeFromSuperview()
+      switch view {
+      case let box as CheckboxButton: spareBoxes.append(box)
+      case let label as MarkerLabel: spareLabels.append(label)
+      case is CardView: break
+      default: spareBars.append(view)
+      }
+    }
+  }
+
+  /// The number of decoration views alive, for the scripted check: bounded by the viewport, not the Document.
+  var decorationCount: Int { markerViews.count }
+  func checkDecoration(_ key: String) -> Bool { markerViews[key] != nil }
 
   func toggleTask(_ ref: String) {
     let target = InputSelection(InputPoint(block: ref, offset: 0))
@@ -811,6 +871,14 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   /// The checkbox drawn for a to-do, for the scripted check.
   func checkbox(_ ref: String) -> UIButton? { markerViews["\(ref)#marker"] as? UIButton }
 }
+
+/// A to-do's checkbox, reused for whichever to-do comes into view.
+final class CheckboxButton: UIButton {
+  var ref = ""
+}
+
+/// A list item's bullet or number.
+final class MarkerLabel: UILabel {}
 
 private extension UIFont {
   func withMonospacedDigits() -> UIFont {

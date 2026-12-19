@@ -243,7 +243,9 @@ export function applyPatch(snapshot: Snapshot, patch: Patch): Snapshot {
       runs: [...sliceRuns(block.runs, 0, from), ...op.runs, ...sliceRuns(block.runs, to, text.length)],
     };
   }
-  if (!blocks.length || new Set(blocks.map((block) => block.ref)).size !== blocks.length) throw new RangeError("Invalid block refs");
+  // Only a block splice can repeat a ref or empty the Document.
+  if (patch.operations.some((op) => op.type === "replaceBlocks") && (!blocks.length || new Set(blocks.map((block) => block.ref)).size !== blocks.length))
+    throw new RangeError("Invalid block refs");
   return { revision: patch.revision, blocks };
 }
 

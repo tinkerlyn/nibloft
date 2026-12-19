@@ -9,7 +9,7 @@ import { DocumentInput, type DocumentInputHandle } from "./DocumentInput";
 import { FixtureDocument, scriptedRemote } from "./fixtureModel";
 import { runPrototypeCheck } from "./prototypeCheck";
 import { sampleNote } from "./sampleNote";
-import type { Delivery, InputEvent, Patch, Point } from "./protocol";
+import type { Block, Delivery, InputEvent, Patch, Point } from "./protocol";
 
 export function useDocumentInputPrototype() {
   return documentInputPrototypeEnabled();
@@ -17,9 +17,18 @@ export function useDocumentInputPrototype() {
 
 export { documentInputCheckRequested, documentInputPrototypeEnabled };
 
+function fixture(blocks: readonly Block[], key = 0) {
+  const model = new FixtureDocument(blocks);
+  return { model, initial: model.project(), key };
+}
+
 export function DocumentInputPrototypeScreen() {
-  const [model] = useState(() => new FixtureDocument(sampleNote));
-  const [initial] = useState(() => model.project());
+  const [current, setCurrent] = useState(() => fixture(sampleNote));
+  const { model, initial } = current;
+  const modelRef = useRef(model);
+  modelRef.current = model;
+  const loaded = useRef<(() => void) | null>(null);
+  const checkStarted = useRef(false);
   const [lines, setLines] = useState<string[]>([]);
   const [timing, setTiming] = useState<number>();
   const [showLog, setShowLog] = useState(false);
@@ -56,6 +65,9 @@ export function DocumentInputPrototypeScreen() {
     },
     [log, model],
   );
+
+  const deliverRef = useRef(deliver);
+  deliverRef.current = deliver;
 
   const onEvent = useCallback(
     (event: InputEvent) => {
@@ -124,24 +136,41 @@ export function DocumentInputPrototypeScreen() {
     return () => clearInterval(timer);
   }, [inject, remoteRunning]);
 
+  // A new Document mounts a new view with its own snapshot; the check waits for it.
   useEffect(() => {
-    if (!documentInputCheckRequested()) return;
+    loaded.current?.();
+    loaded.current = null;
+  }, [current]);
+
+  useEffect(() => {
+    if (!documentInputCheckRequested() || checkStarted.current) return;
     const frame = requestAnimationFrame(() => {
-      if (!input.current) return;
-      void runPrototypeCheck(
-        input.current,
-        model,
-        (patch) => deliver({ type: "remote", patch }),
-        allEvents.current,
-        (next) => {
+      if (checkStarted.current) return;
+      checkStarted.current = true;
+      void runPrototypeCheck({
+        input: () => {
+          if (!input.current) throw new Error("The Document input is not mounted");
+          return input.current;
+        },
+        model: () => modelRef.current,
+        deliver: (patch) => deliverRef.current({ type: "remote", patch }),
+        events: allEvents.current,
+        onNextEdit: (next) => {
           nextRemote.current = next;
         },
-        async (value) => {
-          model.readOnly = value;
+        setReadOnly: async (value) => {
+          modelRef.current.readOnly = value;
           setReadOnly(value);
           await new Promise((resolve) => setTimeout(resolve, 100));
         },
-      ).then(
+        load: (blocks) =>
+          new Promise<void>((resolve) => {
+            loaded.current = resolve;
+            lastState.current = { canUndo: false, canRedo: false };
+            setReadOnly(false);
+            setCurrent((prior) => fixture(blocks, prior.key + 1));
+          }),
+      }).then(
         (result) => documentInputModule.writeCheckResult(JSON.stringify(result)),
         (error: unknown) => {
           const message = error instanceof Error ? error.message : String(error);
@@ -151,7 +180,7 @@ export function DocumentInputPrototypeScreen() {
       );
     });
     return () => cancelAnimationFrame(frame);
-  }, [deliver, model]);
+  }, []);
 
   const control = (label: string, press: () => void, accessibilityLabel?: string) => (
     <Pressable
@@ -191,7 +220,7 @@ export function DocumentInputPrototypeScreen() {
         <Text style={[styles.status, { color: colors.labelSecondary[theme] }]}>
           {status ?? (timing === undefined ? "Type to measure input to display." : `Last input to display · ${timing.toFixed(1)} ms`)}
         </Text>
-        <DocumentInput ref={input} initial={initial} onEvent={onEvent} readOnly={readOnly} style={styles.editor} />
+        <DocumentInput key={current.key} ref={input} initial={initial} onEvent={onEvent} readOnly={readOnly} style={styles.editor} />
         {showLog && (
           <ScrollView style={[styles.log, { backgroundColor: colors.fillSecondary[theme] }]} keyboardShouldPersistTaps="always">
             {lines.length ? (

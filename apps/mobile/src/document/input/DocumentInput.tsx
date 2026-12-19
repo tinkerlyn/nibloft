@@ -74,6 +74,16 @@ export interface CheckState {
   shortcuts: string[];
   canUndo: boolean;
   canRedo: boolean;
+  /** Marker, checkbox, quote bar and card views alive. */
+  decorations: number;
+  matchesBlockText: boolean;
+  blockDecorated: boolean;
+  contentHeight: number;
+  contentOffset: number;
+  /** The text view's height: zero until UIKit has laid the view out. */
+  height: number;
+  viewport: number[];
+  blockRange: number[];
 }
 
 interface Props {

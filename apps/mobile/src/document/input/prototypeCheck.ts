@@ -1,26 +1,26 @@
 import type { DocumentInputHandle } from "./DocumentInput";
 import type { FixtureDocument } from "./fixtureModel";
+import { longNote } from "./longNote";
 import { runCommandCheck } from "./prototypeCommandCheck";
-import { at, blockText, type BatchMember, type InputEvent, type Patch, type Selection } from "./protocol";
+import { batches, check, members, selection, sleep, timingStats } from "./prototypeCheckTools";
+import { runLongCheck } from "./prototypeLongCheck";
+import { at, blockText, type Block, type InputEvent, type Patch } from "./protocol";
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-const selection = (block: string, from: number, to = from): Selection => ({ from: { block, offset: from }, to: { block, offset: to } });
-
-function check(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(message);
+/** What the prototype screen gives the scripted check. Input and model are read again after `load` mounts a new Document. */
+export interface CheckHarness {
+  input(): DocumentInputHandle;
+  model(): FixtureDocument;
+  deliver(patch: Patch): Promise<void>;
+  events: InputEvent[];
+  onNextEdit(patch: () => Patch | undefined): void;
+  setReadOnly(value: boolean): Promise<void>;
+  load(blocks: readonly Block[]): Promise<void>;
 }
 
-const batches = (events: readonly InputEvent[]) => events.flatMap((event) => (event.type === "edits" ? [event.edits] : []));
-const members = (events: readonly InputEvent[]): BatchMember[] => batches(events).flat();
-
-export async function runPrototypeCheck(
-  input: DocumentInputHandle,
-  model: FixtureDocument,
-  deliver: (patch: Patch) => Promise<void>,
-  events: InputEvent[],
-  onNextEdit: (patch: () => Patch | undefined) => void,
-  setReadOnly: (value: boolean) => Promise<void>,
-) {
+export async function runPrototypeCheck(harness: CheckHarness) {
+  const input = harness.input();
+  const model = harness.model();
+  const { deliver, events, onNextEdit, setReadOnly } = harness;
   const cases: string[] = [];
   const step = (type: string, other = {}) => input.checkStep({ type, ...other });
   const inspect = (extra = {}) => step("inspect", { expectedText: model.project().blocks.map(blockText).join("\n"), ...extra });
@@ -41,7 +41,8 @@ export async function runPrototypeCheck(
     );
   };
   const intro = () => blockText(model.project().blocks.find((block) => block.ref === "intro")!);
-  await drain(() => true);
+  // The check can start before UIKit gives the view its frame, and the gutter is drawn only for what fits in it.
+  await drain((current) => current.height > 0);
   await step("focus");
   const state = await step("mapping");
   check(state.textKit2, "UITextView fell back from TextKit 2");
@@ -149,15 +150,12 @@ export async function runPrototypeCheck(
     await step("type", { text: letter });
     await drain(() => intro() === target && events.slice(since).some((event) => event.type === "timing"));
   }
+  const paced = timingStats(events.slice(pacedEvents));
   cases.push(...(await runCommandCheck({ model, events, step, drain, remote, setReadOnly })));
   await step("blur");
-  return { cases, latency: { paced: timingStats(events.slice(pacedEvents)), burst } };
-}
 
-function timingStats(events: readonly InputEvent[]) {
-  const inOrderMs = events.flatMap((event) => (event.type === "timing" ? [event.milliseconds] : []));
-  const samplesMs = [...inOrderMs].sort((a, b) => a - b);
-  const count = samplesMs.length;
-  check(count > 0 && samplesMs.every((ms) => Number.isFinite(ms) && ms > 0), "Invalid display timing sample");
-  return { count, p50Ms: samplesMs[Math.ceil(count / 2) - 1], p95Ms: samplesMs[Math.ceil(count * 0.95) - 1], samplesMs, inOrderMs };
+  await harness.load(longNote());
+  const long = await runLongCheck(harness);
+  cases.push(...long.cases);
+  return { cases, latency: { paced, burst, long: long.latency }, decorations: long.decorations };
 }

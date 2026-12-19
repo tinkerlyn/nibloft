@@ -63,8 +63,8 @@ extension DocumentInputView: UITextPasteDelegate {
 
   /// The href of the link at the start of the range, or just before a caret.
   func linkHref(at range: NSRange) -> String? {
-    guard let point = coordinates.point(range.location),
-          let block = projection.blocks.first(where: { $0.ref == point.block }) else { return nil }
+    guard let point = coordinates.point(range.location), let index = coordinates.index(of: point.block) else { return nil }
+    let block = projection.blocks[index]
     let run = block.run(at: point.offset) ?? (range.length == 0 && point.offset > 0 ? block.run(at: point.offset - 1) : nil)
     return run?.marks?.first(where: { $0.type == .link })?.href
   }
@@ -104,7 +104,7 @@ extension DocumentInputView: UITextPasteDelegate {
     linkPrompt = (alert, range)
     presenter?.present(alert, animated: true) { [weak self, weak alert] in
       guard let alert, self?.linkPrompt?.alert !== alert else { return }
-      alert.dismiss(animated: false)
+      Self.dismissWhenSettled(alert)
     }
   }
 
@@ -112,12 +112,20 @@ extension DocumentInputView: UITextPasteDelegate {
   func finishLinkPrompt(_ text: String?) {
     guard let prompt = linkPrompt else { return }
     linkPrompt = nil
-    // A button tap dismisses the alert itself; an answer given while it is still appearing is dismissed when it has appeared.
-    if !prompt.alert.isBeingPresented, prompt.alert.presentingViewController != nil, !prompt.alert.isBeingDismissed {
-      prompt.alert.dismiss(animated: false)
-    }
+    // A button tap dismisses the alert itself; an answer given otherwise closes it once its transition has settled.
+    Self.dismissWhenSettled(prompt.alert)
     let href = text?.trimmingCharacters(in: .whitespacesAndNewlines)
     submit(.link(href?.isEmpty == false ? href : nil), range: prompt.range)
+  }
+
+  /// Dismisses an alert that is on screen once no transition is under way; a dismissal asked for mid-transition is dropped.
+  private static func dismissWhenSettled(_ alert: UIAlertController, attempts: Int = 40) {
+    guard alert.presentingViewController != nil, attempts > 0 else { return }
+    if alert.isBeingPresented || alert.isBeingDismissed || alert.transitionCoordinator != nil {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { dismissWhenSettled(alert, attempts: attempts - 1) }
+    } else {
+      alert.dismiss(animated: false)
+    }
   }
 
   /// Plain text of a displayed range for the pasteboard: atom labels and card previews in place of U+FFFC.
