@@ -1,5 +1,5 @@
 import { captureFromRow, readCaptures } from "../../capture/queue";
-import { isReauthentication, type AccountRecoveryReason } from "../../connection/types";
+import { isReauthentication, type AccountRecoveryReason, type ConnectionState } from "../../connection/types";
 import type { FileIntent } from "../../file/create";
 import { purgeInk } from "../../ink/sync/cache";
 import { countInk, readInkExport, salvageInkExport } from "../../ink/sync/recovery";
@@ -20,6 +20,8 @@ export type RecoveryIntent = {
   deferred?: true;
   expiredSession?: string | null;
   unfinishedImports?: number;
+  /** The connection retired the ended session's credential. A later credential belongs to a new sign-in. */
+  credentialRetired?: true;
 };
 
 export interface RecoveryJournal {
@@ -104,6 +106,21 @@ export class AccountRecovery {
         );
       });
     }
+  }
+
+  /**
+   * Return true when a purge was interrupted before the connection retired the ended
+   * session's credential, so that credential must be signed out now. Once the account has
+   * been seen signed out, a credential found later comes from a new sign-in and is kept.
+   */
+  async credentialToRetire(state: ConnectionState): Promise<boolean> {
+    const intent = await this.journal.load();
+    if (intent?.phase !== "purge" || intent.credentialRetired) return false;
+    if (state === "signed_out" || state === "needs_sign_in") {
+      await this.journal.save({ ...intent, credentialRetired: true });
+      return false;
+    }
+    return true;
   }
 
   /** Return true once this account's new session and authorized snapshot are ready. */

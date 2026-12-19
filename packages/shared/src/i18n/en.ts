@@ -2662,6 +2662,7 @@ export const en = {
   "subItems.section": "Organise rows",
   "subItems.title": "Sub-items",
   "sync.pending": { one: "{count} change to send", other: "{count} changes to send" },
+  "sync.refused": { one: "{count} change waiting: the server refused it", other: "{count} changes waiting: the server refused them" },
   "synced.choose": "Synced block: a new one, or one already shown elsewhere",
   "synced.copied": "Copied: paste it in another page",
   "synced.copy": "Copy synced block",

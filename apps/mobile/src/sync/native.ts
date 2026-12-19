@@ -299,10 +299,8 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
             }
           }
         } else {
-          if (intent.phase === "purge" && state !== "signed_out" && state !== "needs_sign_in") {
-            // Recover a restart before the credential was retired.
-            await connection.signOut(identity);
-          }
+          // Recover a restart before the credential was retired, but keep a session signed in since.
+          if (await recovery.credentialToRetire(state)) await connection.signOut(identity);
           if (await recovery.finish()) {
             slot.engine = undefined;
             slot.database = undefined;

@@ -90,6 +90,7 @@ import {
   restoreRejectedDispatch,
   rowAccessProbe,
   hasEarlierBacklink,
+  limitProofExpiry,
   supersedeHeldCells,
   targetId,
   type Entry,
@@ -103,6 +104,7 @@ import type {
   CommandContext,
   CommandDraft,
   CompleteChanges,
+  JournalCommand,
   LocalEffect,
   RevisionObservation,
   RowCommandWrite,
@@ -118,7 +120,17 @@ function contentFailure(error: ConnectionError): string | undefined {
   const { status, serverCode } = error.details;
   if (status === 413) return "content_too_large";
   if (status === 422) return "invalid_content";
-  if (status === 400 && (serverCode === "invalid_input" || serverCode === "validation")) return serverCode;
+  // A 400 makes no edit. Isolate the command that causes an unknown one
+  // instead of retrying the same bytes, and the rest of the queue, forever.
+  if (status === 400 && error.code === "api_error") return serverCode === "invalid_input" || serverCode === "validation" ? serverCode : "request_refused";
+}
+
+type CommandRoute = "gallery" | "timer" | "personal" | "commands";
+
+function commandRoute(command: JournalCommand): CommandRoute {
+  if (command.type === "gallery.create") return "gallery";
+  if (isTimerCommand(command)) return "timer";
+  return isPersonalCommand(command) ? "personal" : "commands";
 }
 
 function sameWatermark(a: MobileCatalogWatermark, b: MobileCatalogWatermark) {
@@ -152,6 +164,7 @@ export class SyncEngine {
   private checkingSpaces?: Promise<SpaceCatalog>;
   private removingSpace?: Promise<void>;
   private attempts = 0;
+  private proofExpiryLimited = false;
   private retryStartedAt = 0;
   private frozen = false;
   readonly capture: CaptureQueue;
@@ -467,9 +480,9 @@ export class SyncEngine {
     } = {},
   ): Promise<string | null> {
     if (this.frozen) throw new Error("Finish account recovery before editing.");
-    const { entries, frames } = await this.replica.readSnapshot(function* (tx) {
+    const { entries, frames, catalog } = await this.replica.readSnapshot(function* (tx) {
       if (yield* recoveryLocked(tx)) throw new Error("Finish account recovery before editing.");
-      return { entries: yield* readOutbox(tx, true), frames: yield* readFrames(tx) };
+      return { entries: yield* readOutbox(tx, true), frames: yield* readFrames(tx), catalog: yield* readCatalogState(tx) };
     });
     const entry = entries.find((candidate) => candidate.id === id && candidate.state === "not_sent");
     if (!entry) throw new Error("The edit is no longer available for review.");
@@ -626,7 +639,22 @@ export class SyncEngine {
     const { id: _oldId, ...draft } = command;
     const effect = entry.effect.personal ? { ...entry.effect, personal: { ...entry.effect.personal, replyId: undefined, awaitBody: undefined } } : entry.effect;
     if (replaceCells) effect.rowEditSequence ??= entry.sequence;
-    return enqueue(this.replica, this.services, { ...draft, base, dependsOn: [] }, effect, observation ?? discussionContext, id, undefined, replaceCells);
+    // A new page, row or move into a parent created on this iPad still waits for that creation.
+    const parentId =
+      command.type === "page.create" || command.type === "page.move" ? command.payload.parentId : command.type === "row.create" ? command.payload.databaseId : null;
+    const parent =
+      parentId && catalog
+        ? entries.findLast(
+            (candidate) =>
+              (candidate.state === "queued" || candidate.state === "sent") &&
+              candidate.generation === catalog.watermark.incarnation &&
+              candidate.session === catalog.session &&
+              (candidate.command.type === "page.create" || candidate.command.type === "row.create") &&
+              candidate.command.payload.id === parentId,
+          )
+        : undefined;
+    const dependsOn = parent ? [parent.id] : [];
+    return enqueue(this.replica, this.services, { ...draft, base, dependsOn }, effect, observation ?? discussionContext, id, undefined, replaceCells);
   }
 
   enqueue(
@@ -1590,6 +1618,10 @@ export class SyncEngine {
       const deferred = new Set<string>();
       const confirmedFiles = await this.filePages.confirmed();
       let delay = await this.pull(session);
+      if (!this.proofExpiryLimited && !this.frozen) {
+        await this.replica.write(limitProofExpiry);
+        this.proofExpiryLimited = true;
+      }
       if (!delay && !this.frozen) {
         const catalog = await this.replica.readSnapshot(readCatalogState);
         if (catalog) this.libraryLinks?.start({ session, generation: catalog.watermark.incarnation });
@@ -1603,6 +1635,9 @@ export class SyncEngine {
       let taskWriteSincePull = false;
       let otherPersonalWriteSincePull = false;
       let taskPullFailure: { error: unknown } | undefined;
+      // A route the server refuses as a whole keeps its commands queued for the next pass.
+      const refusedRoutes = new Set<CommandRoute>();
+      let routeFailure: { error: ConnectionError } | undefined;
       for (; batches < (singles ? MOBILE_COMMAND_BATCH_MAX + 4 : 4) && !this.frozen; batches++) {
         const state = await this.replica.readSnapshot(readCatalogState);
         const context = { session, generation: state!.watermark.incarnation };
@@ -1664,6 +1699,7 @@ export class SyncEngine {
           readyTasks,
           0,
           (request) => this.prepareNextCover(context, request),
+          refusedRoutes.size ? (command) => refusedRoutes.has(commandRoute(command)) : undefined,
         );
         if (!batch.length || this.frozen) break;
         this.publish({ phase: "sending" });
@@ -1742,6 +1778,13 @@ export class SyncEngine {
           if (changedGeneration || stopping.has(error.code) || ["unauthorized", "forbidden", "upgrade_required"].includes(error.code)) {
             await restoreRejectedDispatch(this.replica, batch, error.details.delivery === "unsent");
           }
+          if (error.code === "forbidden" && !changedGeneration) {
+            // A refused route (for example mobile_route_not_allowed) made no edit.
+            // Send the other routes now and report the refusal when the pass ends.
+            refusedRoutes.add(commandRoute(batch[0]!.command));
+            routeFailure ??= { error };
+            continue;
+          }
           if (!changedGeneration) throw error;
           await this.reset("generation_changed");
           singles = false;
@@ -1780,6 +1823,7 @@ export class SyncEngine {
         );
       }
       if (taskPullFailure) throw taskPullFailure.error;
+      if (routeFailure) throw routeFailure.error;
       this.attempts = 0;
       const coverRetry = await nextCoverRetry(this.replica, this.now());
       if (delay) this.publish({ phase: "retry", reason: "snapshot_only", retryAt: this.now() + delay });

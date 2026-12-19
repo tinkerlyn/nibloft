@@ -18,7 +18,7 @@ import { appendDocumentUpdate, compactDocument, putCursor, putSearchEntry } from
 import type { SqlDriver } from "../../src/storage/driver";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine, linkPageStaging, type CommandDraft, type SyncTransport } from "../../src/sync";
-import { targetId } from "../../src/sync/outbox";
+import { targetId, uuid7 } from "../../src/sync/outbox";
 import { base64url } from "../../src/sync/catalog";
 import type { PageFrame } from "../../src/sync/types";
 import { follow, makeWindow, shownEntry, updatePane } from "../../src/tabs/model";
@@ -1089,6 +1089,75 @@ describe("sync journal", () => {
     expect(await replica.read("SELECT id, state FROM sync_outbox")).toEqual([{ id, state: "queued" }]);
   });
 
+  it("never rebuilds an unconfirmed envelope under a new ID unless the server reported it blocked", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    const target = randomUUID();
+    const prerequisite = await engine.enqueue(create(target));
+    const dependent = await engine.enqueue({
+      type: "page.rename",
+      payload: { id: target, title: "Renamed" },
+      base: { title: { commandId: prerequisite } },
+      dependsOn: [prerequisite],
+    });
+    f.failCommand(() => {
+      throw new ConnectionError("timeout", { delivery: "unknown" });
+    });
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+    // The envelope that may have reached the server no longer matches the command the planner would build now.
+    const other = uuid7(randomBytes(16), f.now());
+    const [{ wire }] = await replica.read<{ wire: string }>("SELECT wire_command AS wire FROM sync_outbox WHERE id = ?", [dependent]);
+    const forged = { ...JSON.parse(wire), base: { title: { commandId: other } }, dependsOn: [other] };
+    await replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET wire_command = ? WHERE id = ?", [JSON.stringify(forged), dependent]));
+    f.failCommand();
+    f.advance(60_000);
+    await engine.sync();
+    // A fresh ID could apply the rename twice if the first envelope was applied, so it waits for review instead.
+    expect(f.submissions.slice(1).map((body) => JSON.parse(body).map(({ id }: MobileCommand) => id))).toEqual([[prerequisite]]);
+    expect((await engine.readNotSent()).map(({ command, reason }) => [command.id, reason])).toEqual([[dependent, "edit_base_requires_review"]]);
+  });
+
+  it("holds a replayed dependant the server blocks on a prerequisite that is still retrying outside its batch", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await engine.sync();
+    f.transport.supportsSidebarCommands = () => true;
+    const target = randomUUID();
+    const prerequisite = await engine.enqueue(create(target));
+    const favorite = await engine.enqueue({ type: "favorite.add", payload: { id: target }, base: {}, dependsOn: [prerequisite] });
+    // The first request may or may not have arrived, so both commands are replayed with their original bytes.
+    f.failCommand(() => {
+      throw new ConnectionError("timeout", { delivery: "unknown" });
+    });
+    expect(await engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
+    // A later command with bad content makes the next pass send one command per request.
+    const bad = await engine.enqueue(create());
+    f.failCommand((commands) => {
+      if (commands.some(({ id }) => id === bad)) throw apiError(400, { error: "validation" });
+    });
+    f.outcomes((command) =>
+      command.id === prerequisite
+        ? { id: command.id, outcome: "refused", reason: "clock_skew", message: "Check the clock" }
+        : command.id === favorite
+          ? { id: command.id, outcome: "blocked", reason: "dependency_failed", dependencyId: prerequisite }
+          : undefined,
+    );
+    f.advance(60_000);
+    await engine.sync();
+    expect(f.submissions.slice(1).map((body) => JSON.parse(body).map(({ id }: MobileCommand) => id))).toEqual([
+      [prerequisite, favorite, bad],
+      [prerequisite],
+      [favorite],
+      [bad],
+    ]);
+    // The prerequisite only waits for a clock correction, so its dependant must wait with it instead of failing.
+    expect(await replica.read("SELECT id, state FROM sync_outbox WHERE id IN (?, ?) ORDER BY sequence", [prerequisite, favorite])).toEqual([
+      { id: prerequisite, state: "sent" },
+      { id: favorite, state: "sent" },
+    ]);
+  });
+
   it.each(["session", "generation"] as const)("rejects an otherwise live prerequisite proof from another %s", async (field) => {
     const f = await fixture();
     const { engine, replica } = await f.open();
@@ -1106,7 +1175,10 @@ describe("sync journal", () => {
     });
     expect(await engine.sync()).toEqual({ phase: "idle" });
     expect(f.writes.has(dependent)).toBe(false);
-    expect(await engine.readNotSent()).toMatchObject([{ reason: "dependency_failed", command: { id: dependent } }]);
+    // A prerequisite confirmed in another generation (before a restore) asks for review of the edit against the live value.
+    expect(await engine.readNotSent()).toMatchObject([
+      { reason: field === "generation" ? "edit_base_requires_review" : "dependency_failed", command: { id: dependent } },
+    ]);
   });
 
   it("fences enqueue for an engine that reopened while the durable recovery row exists", async () => {
@@ -1356,6 +1428,10 @@ describe("sync journal", () => {
       if ("watermark" in input) return f.reply();
       return f.reply([{ type: "remove", mask: base64url(Uint8Array.of(1)) }]);
     });
+    // The server no longer shows the page to this account either.
+    f.transport.revisions = async () => {
+      throw apiError(404, { error: "not_found" });
+    };
     expect(await engine.sync()).toEqual({ phase: "idle" });
     expect(f.submissions).toHaveLength(0);
     expect((await engine.readNotSent())[0]?.reason).toBe("access_changed");

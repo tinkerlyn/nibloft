@@ -184,6 +184,8 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     },
     readPendingPageCommands: async () => [],
     readNotSent: async () => [],
+    subscribe: () => () => {},
+    getSnapshot: () => ({ phase: "idle" }),
     subscribeSidebar: (update: () => void) =>
       f.replica.subscribe(({ changes }) => {
         if (changes.some(({ table }) => table === "sync_catalog" || table === "sync_frames")) update();

@@ -29,6 +29,7 @@ export async function fixture(cleanup, { legacy = false } = {}) {
   cleanup.push(() => removeTestTempDir(root));
   const calls = [];
   let beforeSend,
+    intercept,
     onReply,
     exactBases = true,
     offset = 0;
@@ -58,6 +59,10 @@ export async function fixture(cleanup, { legacy = false } = {}) {
           const hook = beforeSend;
           beforeSend = undefined;
           await hook(JSON.parse(request.body));
+        }
+        if (intercept) {
+          const replaced = await intercept(new URL(request.url).pathname, request.body);
+          if (replaced) return replaced;
         }
         const discovery = request.url.endsWith("/api/mobile/discovery");
         // A simulated downgrade has a different descriptor and ETag.
@@ -127,6 +132,10 @@ export async function fixture(cleanup, { legacy = false } = {}) {
     },
     beforeSend: (hook) => {
       beforeSend = hook;
+    },
+    /** Answer any matching request instead of the server until cleared. Return nothing to pass it through. */
+    intercept: (hook) => {
+      intercept = hook;
     },
     onReply: (hook) => {
       onReply = hook;
