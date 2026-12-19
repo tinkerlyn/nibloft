@@ -678,9 +678,13 @@ export class FileInkSync {
     this.publish();
   }
 
-  /** Move `command` to recovery, with the later queued commands that rely on it (`dependents`). */
+  /**
+   * Move `command` to recovery, with the later queued commands that rely on it (`dependents`). Not after `id_reused`
+   * or `session_mismatch`: the server holds a receipt under that command ID, so the command was most likely applied
+   * (a reply was lost) and later edits built on it are sent as usual.
+   */
   private async fail(command: Command, reason: string) {
-    const dependents = this.dependents(command);
+    const dependents = reason === "id_reused" || reason === "session_mismatch" ? [] : this.dependents(command);
     const all = [command, ...dependents];
     await this.access.write(
       function* (tx) {

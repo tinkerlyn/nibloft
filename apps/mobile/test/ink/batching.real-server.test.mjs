@@ -141,6 +141,12 @@ async function fixture() {
     setOffline(value) {
       offline = value;
     },
+    /** Sign in to the same account again, as after a lost session: ink requests from then on use a new device session. */
+    async signInAgain() {
+      const again = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
+      await client.completeAuthorization(again.handle, await instance.approve(again.authorizeUrl));
+      return inkTransports(client, identity, async () => mobileGeneration(db));
+    },
     /** Put a proxy in front of the server: it answers a request itself when it returns a response. */
     setProxy(value) {
       proxy = value;
@@ -786,4 +792,100 @@ it("waits behind a proxy limit lower than the server's: what fits goes, the rest
   await sync.sync();
   expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
   expect((await web()).map(({ id }) => id).sort()).toEqual([small, ...big, after].map(({ id }) => id).sort());
+});
+
+it("still sends a later edit of a PDF annotation whose earlier command was applied but answered id_reused", async () => {
+  const f = await fixture();
+  const { sync, fileId } = await pdfPage(f);
+  const drawn = fileInk(3);
+  await sync.commit([{ items: [drawn] }]);
+  await sync.sync();
+  const shown = sync.getSnapshot().items.find(({ id }) => id === drawn.id);
+  await sync.commit([{ replace: drawn.id, base: shown, items: [{ ...shown, anchor: { ...shown.anchor, strokes: shown.anchor.strokes.slice(0, 2) } }] }]);
+  // The server applies the erase but its reply is lost.
+  const real = f.transports.annotations.write;
+  vi.spyOn(f.transports.annotations, "write").mockImplementationOnce(async (...args) => {
+    await real(...args);
+    throw new SurfaceUnavailable("offline");
+  });
+  await expect(sync.sync()).rejects.toBeInstanceOf(SurfaceUnavailable);
+  vi.restoreAllMocks();
+  // Offline: 15 other drawings, then a second erase on the same annotation, in a later request than the re-sent first.
+  f.setOffline(true);
+  const others = Array.from({ length: 15 }, () => fileInk());
+  for (const item of others) await sync.commit([{ items: [item] }]);
+  const shown2 = sync.getSnapshot().items.find(({ id }) => id === drawn.id);
+  await sync.commit([{ replace: drawn.id, base: shown2, items: [{ ...shown2, anchor: { ...shown2.anchor, strokes: shown2.anchor.strokes.slice(0, 1) } }] }]);
+  f.setOffline(false);
+  await sync.sync();
+  // The re-sent first erase is answered id_reused (its base revision is worked out again after the read; the next
+  // change to PDF sync keeps it). It was applied, so the second erase is not failed with it, and it arrives.
+  const journal = await f.replica.read("SELECT type, state, error FROM file_ink_commands ORDER BY sequence");
+  expect(journal).toEqual([{ type: "change", state: "failed", error: "id_reused" }]);
+  const remote = f.ok(await f.browser.get(`/api/attachments/${fileId}/annotations`)).annotations;
+  expect(remote).toHaveLength(16);
+  expect(remote.find(({ id }) => id === drawn.id).anchor.strokes).toHaveLength(1);
+});
+
+it("still sends a later edit of a PDF annotation whose create was applied but is re-sent from a new session", async () => {
+  const f = await fixture();
+  const { pageId, sync, fileId } = await pdfPage(f);
+  const drawn = fileInk(3);
+  await sync.commit([{ items: [drawn] }]);
+  // The server applies the create but its reply is lost; then the iPad signs in again.
+  const real = f.transports.annotations.write;
+  vi.spyOn(f.transports.annotations, "write").mockImplementationOnce(async (...args) => {
+    await real(...args);
+    throw new SurfaceUnavailable("offline");
+  });
+  await expect(sync.sync()).rejects.toBeInstanceOf(SurfaceUnavailable);
+  vi.restoreAllMocks();
+  f.setOffline(true);
+  const others = Array.from({ length: 16 }, () => fileInk());
+  for (const item of others) await sync.commit([{ items: [item] }]);
+  const shown = sync.getSnapshot().items.find(({ id }) => id === drawn.id);
+  await sync.commit([{ replace: drawn.id, base: shown, items: [{ ...shown, anchor: { ...shown.anchor, strokes: shown.anchor.strokes.slice(0, 1) } }] }]);
+  f.setOffline(false);
+  const transports = await f.signInAgain();
+  // The read cursor belongs to the old session (the server answers 400 invalid_cursor); start the read over.
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "file_ink_reads" }, "UPDATE file_ink_reads SET cursor = '' WHERE page_id = ?", [pageId]);
+  });
+  const reopened = new FileInkSync(await f.relaunch(), pageId, transports.annotations);
+  await reopened.sync();
+  const journal = await f.replica.read("SELECT type, state, error FROM file_ink_commands ORDER BY sequence");
+  expect(journal).toEqual([{ type: "create", state: "failed", error: "session_mismatch" }]);
+  const remote = f.ok(await f.browser.get(`/api/attachments/${fileId}/annotations`)).annotations;
+  expect(remote).toHaveLength(17);
+  expect(remote.find(({ id }) => id === drawn.id).anchor.strokes).toHaveLength(1);
+});
+
+it("still sends what relies on a surface operation that was applied but answered operation_id_reused", async () => {
+  const f = await fixture();
+  const { pageId, sync, board, web } = await whiteboard(f);
+  const drawn = stroke();
+  const opId = await sync.commit(board.id, [{ items: [drawn] }]);
+  // The server applies the stroke but its reply is lost.
+  const real = f.transports.surfaces.ops;
+  vi.spyOn(f.transports.surfaces, "ops").mockImplementationOnce(async (...args) => {
+    await real(...args);
+    throw new SurfaceUnavailable("offline");
+  });
+  await expect(sync.sync()).rejects.toBeInstanceOf(SurfaceUnavailable);
+  vi.restoreAllMocks();
+  f.setOffline(true);
+  const piece = stroke(5);
+  await sync.commit(board.id, [{ replace: drawn.id, items: [piece] }]);
+  // The journalled operation no longer matches its receipt (as a bug would leave it): the server answers
+  // operation_id_reused, which still means it holds a receipt for that ID, so the stroke is there.
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "surface_ink_ops" }, "UPDATE surface_ink_ops SET mutations = replace(mutations, '200]', '201]') WHERE op_id = ?", [opId]);
+  });
+  const reopened = new SurfaceInkSync(await f.relaunch(), pageId, f.transports.surfaces);
+  f.setOffline(false);
+  await reopened.sync();
+  const failed = await f.replica.read("SELECT op_id, error FROM surface_ink_ops WHERE state = 'failed'");
+  expect(failed).toEqual([{ op_id: opId, error: "operation_id_reused" }]);
+  expect(reopened.getSnapshot()).toMatchObject({ pending: 0, failed: 1 });
+  expect((await web()).map(({ id }) => id)).toEqual([piece.id]);
 });

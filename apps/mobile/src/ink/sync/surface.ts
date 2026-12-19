@@ -834,9 +834,13 @@ export class SurfaceInkSync {
     }
   }
 
-  /** Move `ops` to recovery, with the later queued operations that rely on them (`dependents`). */
+  /**
+   * Move `ops` to recovery, with the later queued operations that rely on them (`dependents`). Not after
+   * `operation_id_reused`: the server holds a receipt under that ID, so the operation was applied and what was built
+   * on it is sent as usual.
+   */
   private async fail(ops: PendingOp[], reason: string) {
-    const dependents = this.dependents(ops);
+    const dependents = reason === "operation_id_reused" ? [] : this.dependents(ops);
     const all = [...ops, ...dependents];
     await this.access.write(
       function* (tx) {
