@@ -232,12 +232,18 @@ whatever address it likes**, and the limits then see a new visitor every time. S
 - Have the proxy *replace* `X-Forwarded-For` with the address it saw (as in the Nginx example above) rather than
   pass on what the visitor sent. Nibloft keeps the first address, counting from the right, that is not a trusted
   proxy, so an appended header also works, but a replaced one leaves nothing to doubt. Caddy replaces what visitors
-  send unless the request comes from an address listed in its `trusted_proxies`; give it that list only when Caddy
-  itself sits behind a CDN or load balancer.
+  send unless the request comes from an address listed in its `trusted_proxies` (the global `servers > trusted_proxies`
+  option); give it that list only when Caddy itself sits behind a CDN or load balancer.
 
 **With Docker Compose**, [`docker-compose.yml`](../docker-compose.yml) publishes the app's port (`3000:3000`, on every
 interface of the host) so that a first start works without a proxy. Behind a proxy, take that line out
 of your copy, or bind it to the host's own address (`"127.0.0.1:3000:3000"`) if the proxy runs on the host, not in a container.
+In that layout the app does **not** see the proxy as `127.0.0.1`: a connection from the host through a published port
+reaches the container from the Docker network's gateway, the `.1` address of its subnet (`172.30.0.1` with the
+subnet declared below; `172.17.0.1` on the default bridge; Docker Desktop on macOS and Windows may differ, so check).
+Give `TRUST_PROXY` the address the app really sees: sign in once through the proxy with `TRUST_PROXY` unset or `false`,
+and read the address on that entry in **Administration › Activity log**. Declaring the subnet, as in the example below,
+keeps that gateway address the same after a restart.
 Put the app and the proxy on a network of their own, and give the proxy a fixed address so that `TRUST_PROXY` keeps
 matching after a restart (Docker otherwise hands out addresses in any order). Every container on that network is
 believed by the default setting, so keep it to the proxy and the app. In `docker-compose.yml`, next to `nibloft`:
