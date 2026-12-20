@@ -154,8 +154,9 @@ export function prepareRow(db: DbLike, input: NewRow) {
   const valuesById = valuesByIds(properties, input.values, input.pageType === "file");
   if (input.links) Object.assign(valuesById, linkedByTitle(db, input, properties, valuesById, input.links));
   checkRelationAccess(db, input.userId, properties, valuesById);
+  // Before validateValues: an unknown account is refused exactly like one without access (no way to tell them apart).
+  assertChoosablePeople(db, input.userId, database.id, properties, valuesById, null);
   const { values, title } = validateValues(db, properties, null, valuesById);
-  assertChoosablePeople(db, input.userId, properties, values, null);
   checkRoleLinks(db, database.id, properties, input.id, values);
   return { database, properties, values, title };
 }
@@ -210,9 +211,9 @@ export function prepareRowEdit(
   const properties = listProperties(db, databaseId);
   const byId = valuesByIds(properties, input.values, idsOnly);
   checkRelationAccess(db, userId, properties, byId);
-  const { values, title } = validateValues(db, properties, rowId, byId);
   const current = db.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get();
-  assertChoosablePeople(db, userId, properties, values, (current?.props ?? null) as Record<string, CellValue> | null);
+  assertChoosablePeople(db, userId, databaseId, properties, byId, (current?.props ?? null) as Record<string, CellValue> | null);
+  const { values, title } = validateValues(db, properties, rowId, byId);
   checkRoleLinks(db, databaseId, properties, rowId, values);
   return { properties, values, title: title ?? input.title };
 }

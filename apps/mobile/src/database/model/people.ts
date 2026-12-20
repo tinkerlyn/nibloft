@@ -20,11 +20,10 @@ function target(selection: DatabaseSelection): { kind: DirectoryKind; pageId: st
 /**
  * The person picker's directory for each followed database: kept in the account's replica beside the projection so
  * it works offline after a relaunch, revalidated with its revision when online. The replica removes it with the
- * selection, the page or the account (see people/store.ts). Without the table it lasts for this app session.
+ * selection, the page or the account (see people/store.ts). Nothing is held in memory, so whatever the replica
+ * removes (account recovery, sign-out, lost access) is gone from the picker at once.
  */
 export class PeopleDirectories {
-  readonly #session = new Map<string, { revision: string; users: DirectoryEntry[] }>();
-
   constructor(
     private readonly replica: Replica,
     private readonly transport: DatabaseTransport,
@@ -43,11 +42,9 @@ export class PeopleDirectories {
     const key = selectionKey(selection);
     const kept = await this.replica.readSnapshot(function* (tx) {
       if (!(yield* readableProjection(tx, key))) return null;
-      return (yield* readKeptDirectory(tx, kind, pageId)) ?? undefined;
+      return (yield* readKeptDirectory(tx, kind, pageId)) ?? null;
     });
-    if (kept === null || !this.canRead()) return null;
-    const users = kept?.users ?? this.#session.get(kind + ":" + pageId)?.users;
-    return users ? { users } : null;
+    return kept && this.canRead() ? { users: kept.users } : null;
   }
 
   /** Read the directory again when the server says it changed. A refusal removes the kept copy. */
@@ -55,23 +52,21 @@ export class PeopleDirectories {
     const people = this.transport.people;
     if (!people || !this.supported() || !this.canRead() || this.replica.restoredFromBackup) return;
     const { kind, pageId } = target(selection);
-    const memory = kind + ":" + pageId;
     const kept = await this.replica.readSnapshot((tx) => readKeptDirectory(tx, kind, pageId));
-    const revision = kept?.revision ?? this.#session.get(memory)?.revision;
+    const revision = kept?.revision;
     const session = await this.transport.session(signal);
     let answer: Awaited<ReturnType<typeof people>>;
     try {
       answer = await people({ databaseId: selection.databaseId, rowId: selection.rowId }, session, revision, signal);
     } catch (error) {
       if (error instanceof ConnectionError && (error.details.status === 403 || error.details.status === 404)) {
-        this.#session.delete(memory);
         await this.replica.write((tx) => forgetDirectories(tx, pageId, kind));
       }
       throw error;
     }
     const { canRead, now } = this;
     const key = selectionKey(selection);
-    const kept2 = await this.replica.write(function* (tx) {
+    await this.replica.write(function* (tx) {
       // The projection may have been purged while the request ran: keep nothing for a page the device lost.
       if (!canRead() || !(yield* readableProjection(tx, key))) return false;
       if ("notModified" in answer) {
@@ -80,19 +75,11 @@ export class PeopleDirectories {
       }
       return yield* keepDirectory(tx, kind, pageId, answer, now());
     });
-    if ("notModified" in answer) return;
-    if (kept2) this.#session.delete(memory);
-    else if (this.canRead()) this.#session.set(memory, { revision: answer.revision, users: answer.users });
   }
 
   subscribe(listener: () => void) {
     return this.replica.subscribe(({ changes }) => {
       if (changes.some(({ table }) => [directoryTable, "database_selections", "sync_catalog", "sync_recovery"].includes(table))) listener();
     });
-  }
-
-  /** Forget the copies held for this app session (sign-out and account recovery). */
-  clear() {
-    this.#session.clear();
   }
 }

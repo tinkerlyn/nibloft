@@ -9,6 +9,7 @@ import { inviteUser } from "../../../server/test/helpers.ts";
 import { personChoices } from "../../src/database/cells/advanced/people";
 import { collectDatabaseFailures, describeDatabaseFailure } from "../../src/database/notSent";
 import { tIn } from "../../src/reuse/i18n";
+import { purgeReplicaDerivedData } from "../../src/storage";
 import { withPersonDirectories } from "../people/migrations";
 import { fixture, follow, ok } from "../sync/cell-edit-fixture.mjs";
 
@@ -49,6 +50,7 @@ async function world({ olderServer = false } = {}) {
   const theirs = ok(await outsider.client.post("/api/databases", { workspaceId: elsewhere, parentId: null, title: "Their tasks" })).database;
 
   const peopleRequests = [];
+  const peopleRoute = { unavailable: false };
   if (olderServer) {
     // The discovery and routes of a server from before the directory.
     f.intercept(async (path) => {
@@ -64,7 +66,10 @@ async function world({ olderServer = false } = {}) {
     });
   } else {
     f.intercept(async (path) => {
-      if (path.endsWith("/database/people")) peopleRequests.push(path);
+      if (!path.endsWith("/database/people")) return;
+      peopleRequests.push(path);
+      if (peopleRoute.unavailable)
+        return { status: 503, headers: { "content-type": "application/json" }, body: '{"error":"server_error","message":"Unavailable"}' };
     });
   }
 
@@ -82,7 +87,7 @@ async function world({ olderServer = false } = {}) {
       },
     };
   }
-  return { f, app, admin, editor, recruit, guest, outsider, colleague, team, database, db, owner, row, theirs, device, peopleRequests };
+  return { f, app, admin, editor, recruit, guest, outsider, colleague, team, database, db, owner, row, theirs, device, peopleRequests, peopleRoute };
 }
 
 async function offered(device, selection) {
@@ -138,6 +143,25 @@ it("removes the kept copy when access to the database or the shared row ends", a
   await expect(guest.model.people.refresh(single), "a refusal removes it at once").rejects.toThrow();
   expect(await kept(guest.replica)).toEqual([]);
   expect(await guest.model.people.read(single)).toBeNull();
+}, 120_000);
+
+it("offers nothing from memory after account recovery's purge, even when a read answered while the purge ran", async () => {
+  const w = await world();
+  const editor = await w.device(w.editor, "editor");
+  const selection = { databaseId: w.database.id };
+  expect((await offered(editor, selection))?.users).toEqual(await browserPicker(w.editor.client));
+  // Recovery clears the replica's derived data; a read whose answer arrives afterwards has no projection to go with.
+  await editor.replica.write((tx) => purgeReplicaDerivedData(tx));
+  await editor.model.people.refresh(selection);
+  expect(await kept(editor.replica)).toEqual([]);
+  // Followed again while the directory cannot be read: no list until the server answers.
+  w.peopleRoute.unavailable = true;
+  expect(await editor.engine.sync()).toEqual({ phase: "idle" });
+  await follow(editor.model, selection);
+  await expect(editor.model.people.refresh(selection)).rejects.toThrow();
+  expect(await editor.model.people.read(selection)).toBeNull();
+  w.peopleRoute.unavailable = false;
+  expect((await offered(editor, selection))?.users).toEqual(await browserPicker(w.editor.client));
 }, 120_000);
 
 it("queues a person from the kept directory offline, refuses someone outside it, and shows the edit in Changes not sent once the person is disabled meanwhile", async () => {

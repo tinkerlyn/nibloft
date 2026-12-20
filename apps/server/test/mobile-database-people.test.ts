@@ -1,5 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { mobileCommandResultsSchema, mobileCommandRevisionSchema, mobileDatabasePeopleSchema, type MobileCommandTarget } from "@nibloft/shared";
+import {
+  mobileCommandResultsSchema,
+  mobileCommandRevisionSchema,
+  mobileDatabasePeopleSchema,
+  moveToGroup,
+  newRowValues,
+  type DatabaseProperty,
+  type MobileCommandTarget,
+} from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -234,6 +242,48 @@ describe("a person cell takes only people the picker offers", () => {
     const refusedRow = await editor.post(web("/rows"), { title: "New", values: { [person]: [ids.viewer] } });
     expect(refusedRow.statusCode).toBe(400);
     expect(refusedRow.json()).toMatchObject({ error: "person_unavailable" });
+  });
+
+  it("for a guest editing the whole database: a board card added to or moved into a member's column, and a row of a view filtered on a member, are taken", async () => {
+    const guest = people.guest;
+    ok(await admin.put(`/api/pages/${database}/shares`, { userId: ids.guest, role: "editor" }));
+    // A guest's picker lists the database's grants and who shared it, never the space's members.
+    const picker = ok(await guest.get("/api/users")).users.map(({ id }: { id: string }) => id);
+    for (const member of [ids.editor, ids.crew, ids.viewer]) expect(picker).not.toContain(member);
+    const properties = ok(await guest.get(web("/properties"))).properties as DatabaseProperty[];
+    const owner = properties.find(({ id }) => id === person)!;
+    const ctx = { properties, rows: [], me: ids.guest, weekStartsOn: 1 as const, timeZone: "UTC" };
+
+    // The board, grouped by Owner: a new card in Ada's column, then the card dragged into Gus's column (group member).
+    const card = newRowValues(ctx, {}, { prop: owner, key: ids.editor });
+    const added = ok(await guest.post(web("/rows"), { title: "Card", values: card.values })).row.id as string;
+    ok(await guest.patch(web(`/rows/${added}`), { values: { [person]: moveToGroup(owner, [ids.editor], ids.editor, ids.crew) } }));
+    // Into a viewer's column, and from no one's column into Ada's.
+    ok(await guest.patch(web(`/rows/${secondRow}`), { values: { [person]: moveToGroup(owner, null, "", ids.viewer) } }));
+    // A view filtered "Owner contains Ada".
+    const filtered = newRowValues(ctx, { filters: [{ propertyId: person, operator: "contains", value: ids.editor }] });
+    ok(await guest.post(web("/rows"), { title: "Filtered", values: filtered.values }));
+    expect(ok(await admin.get(web(`/rows/${added}`))).row.values[person]).toEqual([ids.crew]);
+
+    // Refused alike: a member who left the space, a disabled account, someone of another space and an unknown id.
+    app.db.$client.prepare("DELETE FROM workspace_members WHERE workspace_id = ? AND user_id = ?").run(team, ids.viewer);
+    const refusals = [];
+    for (const [userId, label] of [
+      [ids.viewer, "left the space"],
+      [ids.disabled, "disabled"],
+      [ids.colleague, "another space"],
+      ["00000000-0000-7000-8000-000000000000", "unknown"],
+    ] as const) {
+      const refused = await guest.patch(web(`/rows/${added}`), { values: { [person]: moveToGroup(owner, [ids.crew], ids.crew, userId) } });
+      expect(refused.statusCode, label).toBe(400);
+      refusals.push(refused.body);
+      const created = await guest.post(web("/rows"), { title: "Card", values: newRowValues(ctx, {}, { prop: owner, key: userId }).values });
+      expect(created.statusCode, label).toBe(400);
+      refusals.push(created.body);
+    }
+    // The same answer whether the account is missing or exists without access.
+    expect([...new Set(refusals)]).toEqual([refusals[0]]);
+    expect(JSON.parse(refusals[0]!)).toMatchObject({ error: "person_unavailable" });
   });
 
   it("from a device: a queued edit naming someone disabled or removed meanwhile is refused with the cell named", async () => {
