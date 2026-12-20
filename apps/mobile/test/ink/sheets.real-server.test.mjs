@@ -11,8 +11,8 @@ import { Client } from "../../../server/test/helpers.ts";
 import { ConnectionClient } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
 import { pendingFileInk, pendingSurfaceInk } from "../../src/ink/sync/migration";
-import { discardRefusedInk, readRefusedInk } from "../../src/ink/sync/refused";
-import { SheetRefused, strokeItems, SurfaceInkSync, SurfaceUnavailable } from "../../src/ink/sync/surface";
+import { discardRefusedInk, discardSetAsideInk, groupRefusedInk, readRefusedInk } from "../../src/ink/sync/refused";
+import { quietSyncError, SheetRefused, strokeItems, SurfaceInkSync, SurfaceUnavailable } from "../../src/ink/sync/surface";
 import { inkTransports } from "../../src/ink/sync/transport";
 import { keyBetween } from "../../src/reuse/surface";
 import { replaceCatalog } from "../../src/sync/catalog";
@@ -235,6 +235,34 @@ it("adds, inserts, moves, re-papers, deletes and undoes online; the browser read
   expect(sync.getSnapshot().scopes.map(({ id }) => id)).toEqual([second, first, middle]);
 });
 
+it("copies the whole paper to an inserted sheet, fields this app does not know included", async () => {
+  const f = await fixture();
+  const { pageId, sync, first } = await notebook(f);
+  const rev = (await webScope(f, pageId, first)).rev;
+  const paper = { kind: "grid", spacing: 20, texture: "linen" };
+  expect((await fromBrowser(f, pageId, { op: "updateScope", id: first, baseRev: rev, paper })).outcome).toBe("applied");
+  await sync.sync();
+  const inserted = await sync.addSheet(first);
+  const appended = await sync.addSheet();
+  await sync.sync();
+  expect((await webScope(f, pageId, inserted)).paper).toEqual(paper);
+  expect((await webScope(f, pageId, appended)).paper).toEqual(paper);
+});
+
+it("adds a sheet at the end after a last sheet whose order key the generator did not make", async () => {
+  const f = await fixture();
+  const { pageId, sync, first } = await notebook(f);
+  const odd = randomUUID();
+  expect((await fromBrowser(f, pageId, { op: "addScope", scope: { id: odd, kind: "sheet", order: "z", height: 1414.2, paper: { kind: "ruled" } } })).outcome).toBe(
+    "applied",
+  );
+  await sync.sync();
+  const appended = await sync.addSheet();
+  await sync.sync();
+  expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+  expect(liveIds(f, pageId)).toEqual([first, odd, appended]);
+});
+
 it("queues every sheet operation offline, shows it at once, keeps it through a force quit and sends each once", async () => {
   const f = await fixture();
   const { pageId, sync, first } = await notebook(f);
@@ -294,6 +322,15 @@ it("applies sheet operations and strokes exactly once when the app is killed bet
   const undo = await sync.deleteSheet(undone);
   await sync.undoDelete(undone, undo);
   f.ipad.setOffline(false);
+  const journalText = async () =>
+    new Map((await f.ipad.replica.read("SELECT op_id, mutations FROM surface_ink_ops WHERE page_id = ?", [pageId])).map((row) => [row.op_id, row.mutations]));
+  // Rows written in another, equivalent JSON form (as another build might): freezing must not rewrite them.
+  await f.ipad.replica.write(function* (tx) {
+    const rows = yield* tx.all("SELECT op_id, mutations FROM surface_ink_ops WHERE page_id = ?", [pageId]);
+    for (const row of rows)
+      yield* tx.run({ table: "surface_ink_ops" }, "UPDATE surface_ink_ops SET mutations = ? WHERE op_id = ?", [JSON.stringify(JSON.parse(row.mutations), null, 1), row.op_id]);
+  });
+  const textBefore = await journalText();
 
   // Every request reaches the server and is applied; every reply is lost; the app is killed.
   const real = f.ipad.transports.surfaces.ops;
@@ -308,6 +345,13 @@ it("applies sheet operations and strokes exactly once when the app is killed bet
   expect(delivered.length).toBeGreaterThan(0);
   const applied = stored(f, pageId);
   const appliedReceipts = receipts(f, pageId);
+  // Freezing leaves every row's stored mutations text as it was, except a delete's, which gains its checked itemSeq.
+  const textAfter = await journalText();
+  for (const op of delivered) {
+    if (!textAfter.has(op.opId)) continue;
+    if (op.mutations.some(({ op: kind }) => kind === "deleteScope")) expect(textAfter.get(op.opId)).not.toBe(textBefore.get(op.opId));
+    else expect(textAfter.get(op.opId)).toBe(textBefore.get(op.opId));
+  }
 
   await f.ipad.relaunch();
   const reopened = f.ipad.open(pageId);
@@ -431,6 +475,28 @@ it("converges when two iPads reorder the same notebook offline", async () => {
   expect(order.at(-1)).toBe(first);
   expect(sync.getSnapshot().failed + syncB.getSnapshot().failed).toBe(1);
   expect((await other.refused()).map(({ error }) => error)).toEqual(["rev_mismatch"]);
+});
+
+it("says a notebook keeps one sheet when two iPads delete the last two sheets", async () => {
+  const f = await fixture();
+  const { pageId, sync, first } = await notebook(f);
+  const second = await sync.addSheet();
+  await sync.sync();
+  const other = await f.device("b");
+  await other.grant(pageId);
+  const syncB = other.open(pageId);
+  await syncB.sync();
+  f.ipad.setOffline(true);
+  other.setOffline(true);
+  await sync.deleteSheet(first);
+  await syncB.deleteSheet(second);
+  f.ipad.setOffline(false);
+  other.setOffline(false);
+  await sync.sync();
+  await syncB.sync();
+  expect(liveIds(f, pageId)).toEqual([second]);
+  expect((await other.refused()).map(({ ops, error }) => [ops, error])).toEqual([[["deleteScope"], "invalid_input"]]);
+  expect(syncB.getSnapshot().scopes.map(({ id }) => id)).toEqual([second]);
 });
 
 it("sends unsent strokes before deleting their sheet, so Undo brings the sheet back with them", async () => {
@@ -605,13 +671,19 @@ it("sets queued sheet work aside when the notebook was restored to an earlier ve
     [["addScope"], true],
     [["create"], true],
   ]);
+  // Changes not sent shows the page once, with the count.
+  expect(groupRefusedInk(refused)).toEqual([{ pageId, count: 2 }]);
   // A fresh open reads the restored notebook and sends nothing.
   const fresh = f.ipad.open(pageId);
   await fresh.sync();
   expect(fresh.getSnapshot().pending).toBe(0);
   expect(fresh.getSnapshot().scopes.map(({ id }) => id)).toEqual(before.map(({ id }) => id));
-  for (const entry of refused) await discardRefusedInk(f.ipad.replica, entry.sequence, pageId);
+  // One Discard removes the page's set-aside work, and nothing else.
+  await fresh.commit(fresh.scopes()[0].id, [{ items: [stroke(9)] }]);
+  await discardSetAsideInk(f.ipad.replica, pageId);
   expect(await f.ipad.refused()).toEqual([]);
+  expect(fresh.getSnapshot().pending).toBe(1);
+  expect(await f.ipad.replica.read("SELECT count(*) AS n FROM surface_ink_ops WHERE page_id = ?", [pageId])).toEqual([{ n: 1 }]);
   expect(await f.ipad.replica.read("SELECT * FROM ink_recovery")).toEqual([]);
 });
 
@@ -656,24 +728,37 @@ it("never writes to a notebook the server keeps in a newer version; it shows it 
   const beforeReceipts = receipts(f, pageId);
   f.ipad.setOffline(false);
   const ops = vi.spyOn(f.ipad.transports.surfaces, "ops");
-  await expect(sync.sync()).rejects.toMatchObject({ reason: "unsupported" });
+  const refusal = await sync.sync().catch((error) => error);
+  expect(refusal).toMatchObject({ reason: "unsupported" });
+  // The page shows the localized read-only line, not this error's English text.
+  expect(quietSyncError(refusal)).toBe(true);
   expect(ops).not.toHaveBeenCalled();
   expect(sync.getSnapshot()).toMatchObject({ unsupported: true, editable: false, pending: 2, failed: 0 });
   await expect(sync.addSheet()).rejects.toMatchObject({ reason: "unsupported" });
   await expect(sync.setPaper(first, "grid")).rejects.toMatchObject({ reason: "unsupported" });
-  await expect(sync.commit(first, [{ items: [stroke()] }])).rejects.toMatchObject({ reason: "unsupported" });
+  // A gesture under way when the 409 arrived is journalled and waits with the rest; nothing is sent.
+  const late = stroke(7);
+  await sync.commit(first, [{ items: [late] }]);
+  expect(sync.getSnapshot().pending).toBe(3);
+  await expect(sync.sync()).rejects.toMatchObject({ reason: "unsupported" });
+  expect(ops).not.toHaveBeenCalled();
   expect(stored(f, pageId)).toEqual(before);
   expect(receipts(f, pageId)).toBe(beforeReceipts);
   expect(await f.ipad.refused()).toEqual([]);
   // Discard never removes queued work, even when asked for it.
   const [queued] = await f.ipad.replica.read("SELECT sequence FROM surface_ink_ops WHERE page_id = ? ORDER BY sequence", [pageId]);
   await discardRefusedInk(f.ipad.replica, queued.sequence, pageId);
-  expect(await f.ipad.replica.read("SELECT count(*) AS n FROM surface_ink_ops WHERE page_id = ?", [pageId])).toEqual([{ n: 2 }]);
+  expect(await f.ipad.replica.read("SELECT count(*) AS n FROM surface_ink_ops WHERE page_id = ?", [pageId])).toEqual([{ n: 3 }]);
 
   // Once the server speaks version 1 again (an update of the body, say), the queue goes out as it was.
   f.db.$client.prepare("UPDATE surface_heads SET schema_version = 1 WHERE page_id = ?").run(pageId);
   vi.restoreAllMocks();
+  const requests = recordOps(f.ipad);
   await sync.sync();
   expect(sync.getSnapshot()).toMatchObject({ unsupported: false, editable: true, pending: 0, failed: 0 });
   expect(liveIds(f, pageId)).toEqual([first, second]);
+  const sent = requests.flatMap(({ operations }) => operations).flatMap(({ mutations }) => mutations);
+  expect(sent.map((mutation) => mutation.op)).toEqual(["addScope", "create", "create"]);
+  expect(sent[2].item.id).toBe(late.id);
+  expect(live(f, pageId).find(({ id }) => id === first)).toMatchObject({ items: 2 });
 });

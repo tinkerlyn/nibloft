@@ -4459,5 +4459,8 @@ export const de: Catalogue = {
   "mobileNotebook.refusedGone": "Nicht gesendet: Das ist nicht mehr auf der Seite.",
   "mobileNotebook.refusedStale": "Nicht gesendet: Das Notizbuch hat sich zu sehr geändert, bevor dies gesendet werden konnte.",
   "mobileNotebook.refusedDetached": "Nicht gesendet: Diese Seite wurde aus einer Sicherung wiederhergestellt, in den Papierkorb verschoben oder wird nicht mehr mit dir geteilt.",
-  "mobileNotebook.discardConfirm": "Diese Änderung von diesem iPad verwerfen? Sie lässt sich nicht zurückholen.",
+  "mobileNotebook.discardHandwriting": "Die Handschrift in dieser Änderung wird von diesem iPad gelöscht. Sie lässt sich nicht zurückholen.",
+  "mobileNotebook.discardSheet": "Diese Blattänderung („{change}“) wird von diesem iPad gelöscht. Sie lässt sich nicht zurückholen.",
+  "mobileNotebook.discardPage": { one: "{count} Änderung an „{page}“ samt enthaltener Handschrift wird von diesem iPad gelöscht. Sie lässt sich nicht zurückholen.", other: "{count} Änderungen an „{page}“ samt enthaltener Handschrift werden von diesem iPad gelöscht. Sie lassen sich nicht zurückholen." },
+  "mobileNotebook.setAside": { one: "{count} Änderung", other: "{count} Änderungen" },
 };

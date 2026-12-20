@@ -26,6 +26,7 @@ import { advertised, canonicalJson, nextRequest } from "./requests";
 import {
   applyScopeMutations,
   chosenPaper,
+  DEFAULT_PAPER,
   insertOrder,
   liveSheets,
   moveOrder,
@@ -89,6 +90,14 @@ export interface SurfaceTransport {
 }
 
 /** A sheet operation this app refuses before journalling it, with the reason the person is shown. */
+/**
+ * A failed sync the page does not show as an error: no connection, the server asked to wait, or a body in a newer
+ * version, which the page's read-only line explains in the person's language.
+ */
+export function quietSyncError(error: unknown): boolean {
+  return error instanceof SurfaceUnavailable && (error.reason === "offline" || error.reason === "throttled" || error.reason === "unsupported");
+}
+
 export class SheetRefused extends Error {
   constructor(readonly reason: "last_sheet" | "full" | "not_loaded" | "missing") {
     super(`Sheet operation refused: ${reason}`);
@@ -410,14 +419,10 @@ export class SurfaceInkSync {
         throw new SheetRefused("full");
       const before = sheets[index];
       const id = newUuid(this.now());
-      const { kind = "ruled", spacing, margin, color } = before?.paper ?? { kind: "ruled", spacing: 33.33 };
-      const paper = {
-        kind,
-        ...(spacing !== undefined ? { spacing } : {}),
-        ...(margin !== undefined ? { margin } : {}),
-        ...(color !== undefined ? { color } : {}),
-      };
-      const order = afterId === undefined ? keyBetween(before?.order ?? null, null) : insertOrder(sheets, index);
+      // The whole paper, fields this app does not know included, as the browser's "Insert a sheet after" copies it.
+      const paper = structuredClone(before?.paper ?? DEFAULT_PAPER);
+      // The loose key, as the browser's: the last sheet's key may not be one this generator made.
+      const order = insertOrder(sheets, index);
       await this.enqueue([{ op: "addScope", scope: { id, kind: "sheet", order, height: before?.height ?? 1414.2, paper } }]);
       return id;
     });
@@ -549,8 +554,9 @@ export class SurfaceInkSync {
   /** Journal one gesture. Resolves once the operation is durable on this iPad. */
   commit(scopeId: string, edits: readonly InkEdit[]): Promise<string | undefined> {
     const next = this.commits.then(async () => {
+      // On a body in a newer version `editable` is false, so no new gesture starts; one already under way is journalled
+      // and waits with the rest of the queue, which is never sent to that body.
       await this.load();
-      if (this.unsupported) throw new SurfaceUnavailable("unsupported");
       if (this.manifest?.incompleteSheets?.includes(scopeId)) throw new SurfaceUnavailable("read_only");
       const mutations = gestureMutations(this.view(), scopeId, edits);
       if (!mutations.length) return undefined;
@@ -897,13 +903,16 @@ export class SurfaceInkSync {
       if (freeze.length) {
         // A prepared delete carries the itemSeq of the read it was checked against: saved with the freeze, so a
         // resend after a relaunch is byte for byte the operation the server may already hold a receipt for.
+        // Only a delete changes its mutations; every other row keeps its stored text untouched.
         await this.access.write(function* (tx) {
           for (const op of freeze)
-            yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET frozen = ?, mutations = ? WHERE op_id = ?", [
-              JSON.stringify(frozen),
-              JSON.stringify(op.mutations),
-              op.opId,
-            ]);
+            if (op.mutations.some((mutation) => mutation.op === "deleteScope"))
+              yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET frozen = ?, mutations = ? WHERE op_id = ?", [
+                JSON.stringify(frozen),
+                JSON.stringify(op.mutations),
+                op.opId,
+              ]);
+            else yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET frozen = ? WHERE op_id = ?", [JSON.stringify(frozen), op.opId]);
         }, ids);
         for (const op of freeze) op.frozen = frozen;
       }

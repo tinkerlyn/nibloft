@@ -57,5 +57,43 @@ export function discardRefusedInk(replica: Replica, sequence: number, pageId: st
   });
 }
 
+/** Work set aside because its whole page changed (restored, trashed, no longer shared): one entry for the page. */
+export type SetAsideInk = { pageId: string; count: number };
+
+/**
+ * The entries Changes not sent shows: each operation the server refused on its own (the reasons differ), and one
+ * entry per page for work set aside as a whole, in the order of the page's first operation.
+ */
+export function groupRefusedInk(entries: readonly RefusedInk[]): (RefusedInk | SetAsideInk)[] {
+  const out: (RefusedInk | SetAsideInk)[] = [];
+  const pages = new Map<string, SetAsideInk>();
+  for (const entry of entries) {
+    if (!entry.detached) {
+      out.push(entry);
+      continue;
+    }
+    const page = pages.get(entry.pageId);
+    if (page) page.count++;
+    else {
+      const group = { pageId: entry.pageId, count: 1 };
+      pages.set(entry.pageId, group);
+      out.push(group);
+    }
+  }
+  return out;
+}
+
+/** Remove every operation of a page that was set aside as a whole. Refused and queued work stays. */
+export function discardSetAsideInk(replica: Replica, pageId: string) {
+  return replica.write(function* (tx) {
+    const result = yield* tx.run(
+      { table: "surface_ink_ops", key: discardedInk(pageId) },
+      "DELETE FROM surface_ink_ops WHERE page_id = ? AND sequence IN (SELECT sequence FROM ink_recovery WHERE kind = 'surface' AND page_id = ?)",
+      [pageId, pageId],
+    );
+    if (result.changes) yield* tx.run({ table: "ink_recovery", key: pageId }, "DELETE FROM ink_recovery WHERE kind = 'surface' AND page_id = ?", [pageId]);
+  });
+}
+
 /** The change key a discard publishes on `surface_ink_ops`, so an open page recounts its refused work. */
 export const discardedInk = (pageId: string) => "discarded:" + pageId;

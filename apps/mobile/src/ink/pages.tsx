@@ -16,8 +16,8 @@ import { claimInkCommit, useInkChannel, type RetainInkChannel } from "./channel"
 import { InkUpdateQueue, NativeFeed } from "./feed";
 import type { InkCommit, InkItem, InkUpdate } from "./store";
 import type { FileInkSync } from "./sync/annotations";
-import { fileInkSync, INK_POLL_MS, isTransient, surfaceSync } from "./sync/runtime";
-import { strokeItems, type SurfaceInkSync } from "./sync/surface";
+import { fileInkSync, INK_POLL_MS, surfaceSync } from "./sync/runtime";
+import { quietSyncError, strokeItems, type SurfaceInkSync } from "./sync/surface";
 import { PDFInkView, SurfaceInkView, type StudyTool } from "./views";
 import { NotebookSheets } from "./NotebookSheets";
 import type { NativePDFReaderProps } from "../../modules/study-ink";
@@ -111,7 +111,7 @@ function useSyncLoop(engine: InkEngine, kind: "file" | "notebook" | "whiteboard"
     if (AppState.currentState !== "active" || queue?.foregroundPause() === "offline" || !engine.getSnapshot().pending) return;
     void engine.sync().then(
       () => setError(undefined),
-      (error: unknown) => setError(isTransient(error) ? undefined : message(error)),
+      (error: unknown) => setError(quietSyncError(error) ? undefined : message(error)),
     );
   }, [engine, queue]);
 

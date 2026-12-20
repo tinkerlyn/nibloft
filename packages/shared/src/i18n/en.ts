@@ -4420,5 +4420,8 @@ export const en = {
   "mobileNotebook.refusedGone": "Not sent: this is no longer on the page.",
   "mobileNotebook.refusedStale": "Not sent: the notebook changed too much before this could be sent.",
   "mobileNotebook.refusedDetached": "Not sent: this page was restored from a backup, moved to the trash or is no longer shared with you.",
-  "mobileNotebook.discardConfirm": "Discard this change from this iPad? It can’t be brought back.",
+  "mobileNotebook.discardHandwriting": "The handwriting in this change is deleted from this iPad. It can’t be brought back.",
+  "mobileNotebook.discardSheet": "This sheet change (“{change}”) is deleted from this iPad. It can’t be brought back.",
+  "mobileNotebook.discardPage": { one: "{count} change to “{page}”, with any handwriting in it, is deleted from this iPad. It can’t be brought back.", other: "{count} changes to “{page}”, with any handwriting in them, are deleted from this iPad. They can’t be brought back." },
+  "mobileNotebook.setAside": { one: "{count} change", other: "{count} changes" },
 } as const;

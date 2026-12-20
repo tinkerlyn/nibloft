@@ -4459,5 +4459,8 @@ export const fr: Messages = {
   "mobileNotebook.refusedGone": "Non envoyé : cet élément n’est plus sur la page.",
   "mobileNotebook.refusedStale": "Non envoyé : le carnet a trop changé avant que cela puisse être envoyé.",
   "mobileNotebook.refusedDetached": "Non envoyé : cette page a été restaurée depuis une sauvegarde, placée dans la corbeille ou n’est plus partagée avec vous.",
-  "mobileNotebook.discardConfirm": "Supprimer cette modification de cet iPad ? Elle ne pourra pas être récupérée.",
+  "mobileNotebook.discardHandwriting": "L’écriture manuscrite de cette modification est supprimée de cet iPad. Elle ne pourra pas être récupérée.",
+  "mobileNotebook.discardSheet": "Cette modification de feuille (« {change} ») est supprimée de cet iPad. Elle ne pourra pas être récupérée.",
+  "mobileNotebook.discardPage": { one: "{count} modification de « {page} », avec l’écriture manuscrite éventuelle, est supprimée de cet iPad. Elle ne pourra pas être récupérée.", other: "{count} modifications de « {page} », avec l’écriture manuscrite éventuelle, sont supprimées de cet iPad. Elles ne pourront pas être récupérées." },
+  "mobileNotebook.setAside": { one: "{count} modification", other: "{count} modifications" },
 };

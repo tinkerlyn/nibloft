@@ -6,7 +6,7 @@ import type { Replica } from "../../storage";
 import { openAccountSync } from "../../sync/native";
 import { FileInkSync } from "./annotations";
 import { activeFileInk, activeSurfaceInk } from "./cache";
-import { SurfaceInkSync, SurfaceUnavailable } from "./surface";
+import { SurfaceInkSync } from "./surface";
 import { inkTransports } from "./transport";
 
 /** Foreground page refresh without server hints (SURFACE_SYNC.md "Change notification"). */
@@ -88,10 +88,6 @@ export async function fileInkSync(identity: AccountIdentity, pageId: string): Pr
   return sync;
 }
 
-/** True when a failure only means "try again later": offline, throttled or a server hiccup. */
-export function isTransient(error: unknown) {
-  return error instanceof SurfaceUnavailable && (error.reason === "offline" || error.reason === "throttled");
-}
 
 /**
  * Send ink journalled on this iPad for pages that are not open, e.g. after a relaunch or reconnecting. Each page's

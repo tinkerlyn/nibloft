@@ -7,7 +7,7 @@ import type { Replica } from "../storage";
 import { replicaStorage } from "../storage/expo";
 import { pageTitle, type Translate } from "../sidebar/model";
 import { PAPER_KINDS, type PaperKind } from "./sync/sheets";
-import { discardRefusedInk, readRefusedInk, type RefusedInk } from "./sync/refused";
+import { discardRefusedInk, discardSetAsideInk, groupRefusedInk, readRefusedInk, type RefusedInk, type SetAsideInk } from "./sync/refused";
 
 /**
  * Notebook and Whiteboard work this iPad could not send, for Changes not sent: gestures and sheet operations the
@@ -48,7 +48,13 @@ export function useRefusedInk(identity: AccountIdentity) {
   }, [identity]);
   return {
     entries: state.entries,
-    discard: (entry: RefusedInk) => (state.replica ? discardRefusedInk(state.replica, entry.sequence, entry.pageId) : Promise.resolve()),
+    /** One refused operation, or all the work of a page set aside as a whole. */
+    discard: (entry: RefusedInk | SetAsideInk) =>
+      !state.replica
+        ? Promise.resolve()
+        : "sequence" in entry
+          ? discardRefusedInk(state.replica, entry.sequence, entry.pageId)
+          : discardSetAsideInk(state.replica, entry.pageId),
   };
 }
 
@@ -75,7 +81,10 @@ export function refusedMessage(entry: RefusedInk, t: Translate): string {
   const sheet = entry.ops.some((op) => sheetOps.has(op));
   const key: MessageKey = entry.detached
     ? "mobileNotebook.refusedDetached"
-    : entry.error === "scope_changed"
+    : entry.error === "invalid_input" && entry.ops.includes("deleteScope")
+      ? // Another device deleted the other sheets first: the server keeps the last one.
+        "notebook.lastSheet"
+      : entry.error === "scope_changed"
       ? entry.ops.includes("deleteScope")
         ? "mobileNotebook.refusedWritten"
         : "mobileNotebook.refusedRestored"
@@ -103,7 +112,18 @@ export function refusedMessage(entry: RefusedInk, t: Translate): string {
   return t(key);
 }
 
-/** The entries of Changes not sent, one per refused operation, each with Discard. */
+/** What Discard deletes from this iPad, for its confirmation. */
+export function discardMessage(entry: RefusedInk | SetAsideInk, page: string, t: Translate): string {
+  if (!("sequence" in entry)) return t("mobileNotebook.discardPage", { count: entry.count, page });
+  return entry.ops.some((op) => sheetOps.has(op))
+    ? t("mobileNotebook.discardSheet", { change: refusedLabel(entry, t) })
+    : t("mobileNotebook.discardHandwriting");
+}
+
+/**
+ * The entries of Changes not sent: each operation the server refused, and one entry per page for work set aside
+ * because the whole page changed, each with Discard.
+ */
 export function InkRefusals({
   entries,
   pages,
@@ -121,17 +141,19 @@ export function InkRefusals({
   style: StyleProp<ViewStyle>;
   titleStyle: StyleProp<TextStyle>;
   textStyle: StyleProp<TextStyle>;
-  onDiscard(entry: RefusedInk): Promise<unknown>;
+  onDiscard(entry: RefusedInk | SetAsideInk): Promise<unknown>;
 }) {
-  return entries.map((entry) => {
+  return groupRefusedInk(entries).map((entry) => {
     const page = pages.get(entry.pageId);
+    const title = page ? pageTitle(page, t) : t("common.untitled");
+    const single = "sequence" in entry;
     return (
-      <View key={entry.sequence} style={style}>
-        <Text style={titleStyle}>{page ? pageTitle(page, t) : t("common.untitled")}</Text>
-        <Text style={textStyle}>{refusedLabel(entry, t)}</Text>
-        <Text style={textStyle}>{refusedMessage(entry, t)}</Text>
+      <View key={single ? entry.sequence : "page:" + entry.pageId} style={style}>
+        <Text style={titleStyle}>{title}</Text>
+        <Text style={textStyle}>{single ? refusedLabel(entry, t) : t("mobileNotebook.setAside", { count: entry.count })}</Text>
+        <Text style={textStyle}>{single ? refusedMessage(entry, t) : t("mobileNotebook.refusedDetached")}</Text>
         {button(t("mobileSidebar.discard"), () =>
-          Alert.alert(t("mobileSidebar.discard"), t("mobileNotebook.discardConfirm"), [
+          Alert.alert(t("mobileSidebar.discard"), discardMessage(entry, title, t), [
             { text: t("common.cancel"), style: "cancel" },
             { text: t("mobileSidebar.discard"), style: "destructive", onPress: () => void onDiscard(entry).catch(() => undefined) },
           ]),

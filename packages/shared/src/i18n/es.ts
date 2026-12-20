@@ -4455,5 +4455,8 @@ export const es: Catalogue = {
   "mobileNotebook.refusedGone": "No enviado: esto ya no está en la página.",
   "mobileNotebook.refusedStale": "No enviado: el cuaderno cambió demasiado antes de poder enviarlo.",
   "mobileNotebook.refusedDetached": "No enviado: esta página se restauró desde una copia de seguridad, se movió a la papelera o ya no se comparte contigo.",
-  "mobileNotebook.discardConfirm": "¿Descartar este cambio de este iPad? No se podrá recuperar.",
+  "mobileNotebook.discardHandwriting": "La escritura a mano de este cambio se elimina de este iPad. No se podrá recuperar.",
+  "mobileNotebook.discardSheet": "Este cambio de hoja («{change}») se elimina de este iPad. No se podrá recuperar.",
+  "mobileNotebook.discardPage": { one: "{count} cambio en «{page}», con la escritura a mano que haya, se elimina de este iPad. No se podrá recuperar.", other: "{count} cambios en «{page}», con la escritura a mano que haya, se eliminan de este iPad. No se podrán recuperar." },
+  "mobileNotebook.setAside": { one: "{count} cambio", other: "{count} cambios" },
 };
