@@ -1,6 +1,8 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { AccessibilityInfo, Alert, KeyboardAvoidingView, Modal, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { nibloftCore } from "../../modules/nibloft-core";
+import type { NativeMenuItem } from "../../modules/popover";
+import { PageMenu } from "../design/PageAction";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { SettingsButton, SettingsText, styles as controlStyles } from "../account/preferences/SettingsUI";
 import { colors, layout, radius, space, typeScale, typography } from "../design/tokens";
@@ -51,9 +53,35 @@ export function SectionStatus({ online, loading, failed, refresh }: { online: bo
   return loading ? <SettingsText kind="detail">{t("common.loading")}</SettingsText> : null;
 }
 
-export function SecurityRow({ children }: { children: ReactNode }) {
+/** A group of sections ("Sign-in", "Devices & sessions"), read as a heading. */
+export function SecurityGroup({ title, children }: { title: string; children: ReactNode }) {
   const { scheme } = useAccountPresentation();
-  return <View style={[styles.row, styles.divider, { borderColor: colors.separator[scheme] }]}>{children}</View>;
+  return (
+    <View style={styles.group}>
+      <Text accessibilityRole="header" dynamicTypeRamp={typography.heading3.textStyle} style={[styles.groupTitle, { color: colors.labelPrimary[scheme] }]}>
+        {title}
+      </Text>
+      {children}
+    </View>
+  );
+}
+
+/** The trailing actions of a list row: a native menu behind an ellipsis, named for VoiceOver after the row. */
+export function RowMenu({ label, items, onPick }: { label: string; items: NativeMenuItem[]; onPick: (id: string) => void }) {
+  const { scheme } = useAccountPresentation();
+  return <PageMenu scheme={scheme} label={label} symbol="ellipsis" menu={JSON.stringify(items)} onPick={onPick} />;
+}
+
+/** A short status shown after a row's title, such as "This iPad". */
+export function RowBadge({ label }: { label: string }) {
+  const { scheme } = useAccountPresentation();
+  return (
+    <View style={[styles.badge, { backgroundColor: colors.fillSecondary[scheme] }]}>
+      <Text dynamicTypeRamp={typography.chip.textStyle} style={[styles.badgeText, { color: colors.labelSecondary[scheme] }]}>
+        {label}
+      </Text>
+    </View>
+  );
 }
 
 export function SecuritySheet({
@@ -136,8 +164,11 @@ export function useSecurityDate(includeTime = false) {
 }
 
 const styles = StyleSheet.create({
+  group: { gap: space[4] },
+  groupTitle: { fontSize: typography.heading3.size, fontWeight: typography.heading3.weight, paddingHorizontal: space[1] },
+  badge: { borderRadius: radius.capsule, paddingHorizontal: space[2], paddingVertical: space[0.5], flexShrink: 1 },
+  badgeText: { fontSize: typography.chip.size, fontWeight: typography.chip.weight },
   row: { gap: space[2] },
-  divider: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: space[3] },
   sheet: { flex: 1 },
   sheetHeader: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-start", gap: space[2] },
   stackedSheetHeader: { flexDirection: "column", flexWrap: "nowrap", alignItems: "stretch" },

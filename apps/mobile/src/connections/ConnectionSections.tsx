@@ -2,18 +2,10 @@ import { useState } from "react";
 import { View } from "react-native";
 import type { ApiToken } from "../reuse/security";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
-import { Choices, SettingsButton, SettingsGroup, SettingsInput, SettingsSwitch, SettingsText, styles } from "../account/preferences/SettingsUI";
+import { Choices, SettingsButton, SettingsInput, SettingsSwitch, SettingsText, styles } from "../account/preferences/SettingsUI";
+import { SettingsCell, SettingsRow, SettingsSection } from "../design/SettingsList";
 import { useSection, useSecurityAction } from "../security/controls";
-import {
-  ActionStatus,
-  CopySecret,
-  SecretText,
-  SectionStatus,
-  SecurityRow,
-  SecuritySheet,
-  useDestructiveConfirmation,
-  useSecurityDate,
-} from "../security/SecurityUI";
+import { ActionStatus, CopySecret, SecretText, SectionStatus, SecuritySheet, useDestructiveConfirmation, useSecurityDate } from "../security/SecurityUI";
 import type { SecurityActions } from "../security/SecuritySections";
 import { refreshAfterWrite } from "../security/online";
 import { dismissSheet, revealSheet, sheetPresentation, type SheetState } from "../security/sheetState";
@@ -21,75 +13,144 @@ import { connectionsApi, type ConnectionsApi, type TokenSpace } from "./api";
 
 const expiration = [30, 90, 365, null] as const;
 
+/** API tokens and agent connections as two lists; a row opens its details, where it can be revoked. */
 export function ConnectionSections({ api, access, catalog }: { api: ConnectionsApi; access: SecurityActions; catalog: boolean }) {
-  const { t } = useAccountPresentation();
+  const { t, scheme } = useAccountPresentation();
   const date = useSecurityDate();
   const confirm = useDestructiveConfirmation();
   const tokens = useSection(api.list, access.online);
   const spaces = useSection(api.spaces, access.online, catalog);
   const task = useSecurityAction();
   const [creating, setCreating] = useState<SheetState<string>>({ kind: "closed" });
+  const [opened, setOpened] = useState<string>();
   const sheet = sheetPresentation(creating, access.online && catalog);
-  const disabled = !access.online || !!task.busy || tokens.failed;
+  const disabled = !access.online || !!task.busy || !!tokens.failed;
   const names = new Map(spaces.data?.map((space) => [space.id, space.name]));
+  const lastUsed = (token: ApiToken) => (token.lastUsedAt ? t("tokens.lastUsed", { date: date(token.lastUsedAt) }) : t("tokens.neverUsed"));
 
-  const row = (token: ApiToken) => {
-    const { id, name, prefix, workspaceIds, readOnly, app, expiresAt, lastUsedAt } = token;
+  const row = (token: ApiToken) => (
+    <SettingsRow
+      key={token.id}
+      scheme={scheme}
+      label={token.name}
+      detail={[t(token.readOnly ? "tokens.readOnly" : "tokens.readWrite"), lastUsed(token)].join(" · ")}
+      accessibilityLabel={token.name}
+      accessibilityHint={t("mobileSecurity.connectionDetails", { name: token.name })}
+      onPress={() => setOpened(token.id)}
+    />
+  );
+
+  // A revoked or vanished token closes its details.
+  const shown = opened === undefined ? undefined : tokens.data?.find((token) => token.id === opened);
+  if (shown) {
+    const { id, name, prefix, workspaceIds, readOnly, app, expiresAt, createdAt, lastUsedAt } = shown;
     const expired = !!expiresAt && Date.parse(expiresAt) < Date.now();
     const label = t(app ? "mobileSecurity.disconnect" : "tokens.revoke");
     return (
-      <SecurityRow key={id}>
-        <SettingsText>{name}</SettingsText>
-        {!app && <SettingsText kind="detail">{prefix}…</SettingsText>}
-        <SettingsText kind="detail">{t(readOnly ? "tokens.readOnly" : "tokens.readWrite")}</SettingsText>
-        <SettingsText kind="detail">{workspaceIds.map((id) => names.get(id) ?? t("mobileSecurity.unknownSpace")).join(", ")}</SettingsText>
-        <SettingsText kind="detail">{lastUsedAt ? t("tokens.lastUsed", { date: date(lastUsedAt) }) : t("tokens.neverUsed")}</SettingsText>
-        {!app && expiresAt && <SettingsText kind="detail">{expired ? t("tokens.expired") : t("tokens.expiresOn", { date: date(expiresAt) })}</SettingsText>}
-        <View style={styles.actions}>
-          <SettingsButton
+      <>
+        <SettingsSection scheme={scheme}>
+          <SettingsRow
+            scheme={scheme}
+            tinted
+            chevron={false}
+            symbol="chevron.left"
+            label={t("common.back")}
+            accessibilityLabel={t("common.back")}
+            onPress={() => setOpened(undefined)}
+          />
+        </SettingsSection>
+        <SettingsSection scheme={scheme} header={name}>
+          {!app && <SettingsRow scheme={scheme} label={t("mobileSecurity.tokenPrefix")} value={`${prefix}…`} />}
+          <SettingsRow scheme={scheme} label={t("tokens.access")} value={t(readOnly ? "tokens.readOnly" : "tokens.readWrite")} />
+          <SettingsRow
+            scheme={scheme}
+            label={t("tokens.spaces")}
+            detail={workspaceIds.map((space) => names.get(space) ?? t("mobileSecurity.unknownSpace")).join(", ")}
+          />
+          <SettingsRow scheme={scheme} label={t("mobileSecurity.created")} value={date(createdAt)} />
+          <SettingsRow scheme={scheme} label={t("mobileSecurity.lastUsedLabel")} value={lastUsedAt ? date(lastUsedAt) : t("tokens.neverUsed")} />
+          {!app && (
+            <SettingsRow scheme={scheme} label={t("tokens.expires")} value={!expiresAt ? t("tokens.never") : expired ? t("tokens.expired") : date(expiresAt)} />
+          )}
+        </SettingsSection>
+        <SettingsSection scheme={scheme}>
+          <SettingsRow
+            scheme={scheme}
+            destructive
+            chevron={false}
             label={label}
             accessibilityLabel={t(app ? "mobileSecurity.revokeAgent" : "mobileSecurity.revokeToken", { name })}
-            destructive
             disabled={disabled}
             onPress={() =>
               confirm(
-                label,
+                t(app ? "mobileSecurity.revokeAgent" : "mobileSecurity.revokeToken", { name }),
                 `${t(app ? "mobileSecurity.confirmAgent" : "tokens.confirmRevoke", { name })} ${t("mobileSecurity.cannotUndo")}`,
-                () => void task.run((owner) => access.perform((request, signal) => connectionsApi(request).revoke(id, signal), owner), tokens.refresh),
+                () =>
+                  void task.run(
+                    (owner) => access.perform((request, signal) => connectionsApi(request).revoke(id, signal), owner),
+                    () => {
+                      setOpened(undefined);
+                      tokens.refresh();
+                    },
+                  ),
+                label,
               )
             }
           />
-        </View>
-      </SecurityRow>
+        </SettingsSection>
+        <ActionStatus action={task} />
+      </>
     );
-  };
+  }
 
   const apiTokens = tokens.data?.filter((token) => !token.app);
   const agents = tokens.data?.filter((token) => token.app);
+  const spaceNote = !access.online
+    ? undefined
+    : !catalog
+      ? t("mobileSecurity.noSpaceCatalog")
+      : spaces.data?.length === 0
+        ? t("mobileSecurity.noTokenSpaces")
+        : undefined;
+  const status = (tokens.loading || tokens.failed) && (
+    <SettingsCell>
+      <SectionStatus online={access.online} {...tokens} />
+    </SettingsCell>
+  );
   return (
     <>
-      <SettingsGroup title={t("tokens.title")}>
-        <SectionStatus online={access.online} {...tokens} />
-        {apiTokens?.length === 0 && <SettingsText kind="detail">{t("tokens.empty")}</SettingsText>}
+      <SettingsSection scheme={scheme} header={t("tokens.title")} footer={spaceNote}>
+        {status}
+        {apiTokens?.length === 0 && (
+          <SettingsCell>
+            <SettingsText kind="detail">{t("tokens.empty")}</SettingsText>
+          </SettingsCell>
+        )}
         {apiTokens?.map(row)}
-        {access.online && catalog && <SectionStatus online {...spaces} />}
-        {access.online && !catalog && <SettingsText kind="detail">{t("mobileSecurity.noSpaceCatalog")}</SettingsText>}
-        {access.online && spaces.data?.length === 0 && <SettingsText kind="detail">{t("mobileSecurity.noTokenSpaces")}</SettingsText>}
-        <View style={styles.actions}>
-          <SettingsButton
-            label={t("tokens.new")}
-            disabled={disabled || !catalog || spaces.failed || !spaces.data?.length}
-            onPress={() => setCreating({ kind: "form" })}
-          />
-        </View>
-        <ActionStatus action={task} />
-      </SettingsGroup>
-      <SettingsGroup title={t("mobileSecurity.agentConnections")}>
-        <SectionStatus online={access.online} {...tokens} />
-        {agents?.length === 0 && <SettingsText kind="detail">{t("mobileSecurity.noAgents")}</SettingsText>}
+        {access.online && catalog && (spaces.loading || spaces.failed) && (
+          <SettingsCell>
+            <SectionStatus online {...spaces} />
+          </SettingsCell>
+        )}
+        <SettingsRow
+          scheme={scheme}
+          tinted
+          chevron={false}
+          label={t("tokens.new")}
+          disabled={disabled || !catalog || !!spaces.failed || !spaces.data?.length}
+          onPress={() => setCreating({ kind: "form" })}
+        />
+      </SettingsSection>
+      <SettingsSection scheme={scheme} header={t("mobileSecurity.agentConnections")}>
+        {status}
+        {agents?.length === 0 && (
+          <SettingsCell>
+            <SettingsText kind="detail">{t("mobileSecurity.noAgents")}</SettingsText>
+          </SettingsCell>
+        )}
         {agents?.map(row)}
-        <ActionStatus action={task} />
-      </SettingsGroup>
+      </SettingsSection>
+      <ActionStatus action={task} />
       {sheet.mounted && (
         <TokenSheet
           access={access}

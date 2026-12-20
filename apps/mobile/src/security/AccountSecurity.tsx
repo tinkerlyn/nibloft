@@ -12,11 +12,11 @@ import { requestAddress } from "../connection/urls";
 import { ConnectionSections } from "../connections/ConnectionSections";
 import { connectionsApi } from "../connections/api";
 import { space } from "../design/tokens";
-import { securityApi } from "./api";
+import { securityApi, supportsOtherSessions } from "./api";
 import { anchoredSecurityBrowser } from "./browser";
 import { OnlineMutations, securityConnection, securityNotice } from "./online";
 import { countUnfinishedImports } from "../import/native";
-import { CodesSection, PasskeysSection, SessionsSection, type SecurityActions } from "./SecuritySections";
+import { SecuritySections, type SecurityActions } from "./SecuritySections";
 import { withStepUp } from "./stepUp";
 
 /** Which settings of the panel to show: sign-in and security, or the API tokens and agent connections (the web's "AI agents and API"). */
@@ -146,6 +146,7 @@ function SecurityPanel({
   const access: SecurityActions = {
     online,
     canUseBrowser: !!redirect,
+    otherSessions: supportsOtherSessions(profile.descriptor.operations),
     perform: (action, owner) =>
       scope.run(async (signal) => {
         const { request } = await connection.pinAccount(account);
@@ -192,14 +193,10 @@ function SecurityPanel({
           )}
         </View>
       )}
-      {part === "security" && (
-        <>
-          <SessionsSection api={security} access={access} />
-          <PasskeysSection api={security} access={access} />
-          <CodesSection api={security} access={access} />
-        </>
+      {part === "security" && <SecuritySections api={security} access={access} />}
+      {part === "agents" && member && (
+        <ConnectionSections api={connections} access={access} catalog={profile.descriptor.operations.catalog?.snapshot === true} />
       )}
-      {part === "agents" && member && <ConnectionSections api={connections} access={access} catalog={profile.descriptor.operations.catalog?.snapshot === true} />}
     </View>
   );
 }

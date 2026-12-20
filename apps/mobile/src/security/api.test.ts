@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { connectionsApi } from "../connections/api";
-import { securityApi } from "./api";
+import { securityApi, supportsOtherSessions } from "./api";
 import type { AccountRequest } from "./request";
 
 const signal = new AbortController().signal;
@@ -76,4 +76,36 @@ it("does not offer scopes from malformed or partial catalog pages", async () => 
   );
   await expect(connections.spaces(signal)).rejects.toMatchObject({ code: "malformed" });
   expect(mock.mock.calls.map(([path]) => path)).toEqual(["/api/mobile/v1/catalog/snapshot", "/api/mobile/v1/catalog/snapshot?cursor=" + cursor]);
+});
+
+it("lists browser sessions with only their id and dates, and ends one or every other session at the advertised routes", async () => {
+  const session = { id: "b".repeat(32), createdAt: "2026-12-10T12:00:00.000Z", expiresAt: "2027-01-09T12:00:00.000Z" };
+  const { mock, security } = requests(
+    ok({ browserSessions: [{ ...session, tokenHash: "fixture-value", userId: "user" }] }),
+    { status: 204, notModified: false, data: undefined },
+    ok({ ok: true, ended: { browserSessions: 0, deviceSessions: 1 } }),
+  );
+  expect(await security.browserSessions(signal)).toEqual([session]);
+  await security.endBrowserSession("a/b", signal);
+  await security.endOtherSessions(signal);
+  expect(mock.mock.calls.map(([path, init]) => [path, init.method, init.body])).toEqual([
+    ["/api/mobile/v1/account/browser-sessions", undefined, undefined],
+    ["/api/mobile/v1/account/browser-sessions/a%2Fb", "DELETE", undefined],
+    ["/api/mobile/v1/account/end-other-sessions", "POST", {}],
+  ]);
+});
+
+it.each([
+  { browserSessions: null },
+  { browserSessions: [{ id: "", createdAt: "x", expiresAt: "x" }] },
+  { browserSessions: [{ id: "id", createdAt: 1, expiresAt: "x" }] },
+])("rejects a malformed browser-session list", async (data) => {
+  const { security } = requests(ok(data));
+  await expect(security.browserSessions(signal)).rejects.toMatchObject({ code: "malformed" });
+});
+
+it("offers native browser sessions only when the server advertises them", () => {
+  expect(supportsOtherSessions(undefined)).toBe(false);
+  expect(supportsOtherSessions({ accountAdmin: {} })).toBe(false);
+  expect(supportsOtherSessions({ accountAdmin: { otherSessions: true } })).toBe(true);
 });

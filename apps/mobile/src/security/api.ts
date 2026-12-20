@@ -4,12 +4,21 @@ import { ConnectionError } from "../connection/errors";
 import { credentialValue, readSecurityJson, type AccountRequest } from "./request";
 
 const sessionsPath = `${mobileApiPrefix}/sessions`;
+const browserSessionsPath = `${mobileApiPrefix}/account/browser-sessions`;
+const endOthersPath = `${mobileApiPrefix}/account/end-other-sessions`;
 const passkeysPath = "/api/auth/passkeys";
 const codesPath = "/api/auth/2fa";
 
 export function supportsSecurity(operations: { accountAdmin?: { security?: boolean } } | undefined): boolean {
   return operations?.accountAdmin?.security === true;
 }
+
+/** The server lists and ends browser sessions for this iPad, and ends every other session while keeping this one. */
+export function supportsOtherSessions(operations: { accountAdmin?: { otherSessions?: boolean } } | undefined): boolean {
+  return operations?.accountAdmin?.otherSessions === true;
+}
+
+export type BrowserSession = { id: string; createdAt: string; expiresAt: string };
 
 function recoveryValues(recoveryCodes: unknown): string[] {
   if (!Array.isArray(recoveryCodes) || !recoveryCodes.length) throw new ConnectionError("malformed");
@@ -28,6 +37,20 @@ export function securityApi(request: AccountRequest) {
     },
     endSession: async (id: string, signal: AbortSignal) => {
       await request(`${sessionsPath}/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+    },
+    browserSessions: async (signal: AbortSignal): Promise<BrowserSession[]> => {
+      const { browserSessions } = await readSecurityJson<{ browserSessions: BrowserSession[] }>(request, browserSessionsPath, { signal });
+      if (!Array.isArray(browserSessions)) throw new ConnectionError("malformed");
+      return browserSessions.map(({ id, createdAt, expiresAt }) => {
+        if (typeof createdAt !== "string" || typeof expiresAt !== "string") throw new ConnectionError("malformed");
+        return { id: credentialValue(id), createdAt, expiresAt };
+      });
+    },
+    endBrowserSession: async (id: string, signal: AbortSignal) => {
+      await request(`${browserSessionsPath}/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+    },
+    endOtherSessions: async (signal: AbortSignal) => {
+      await request(endOthersPath, { method: "POST", body: {}, signal });
     },
     passkeys: async (signal: AbortSignal): Promise<PasskeysStatus> => {
       const { available, origin, passkeys } = await readSecurityJson<PasskeysStatus>(request, passkeysPath, { signal });
