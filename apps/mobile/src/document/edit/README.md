@@ -572,13 +572,13 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   generation. While there are any, none of the page's rows is sent or merged. The rows are measured against the base,
   what the iPad knows the server holds of the page in the catalog's generation:
   - after signing in again (the session changed, the generation did not), the downloaded body together with the
-    page's remote and acknowledged rows: the server took them in this generation. For a catalog page none is of an
-    earlier one, because a generation change deletes them from the replica; a database row's body has no such purge
-    yet (see [Not yet supported](#not-yet-supported)). A body downloaded before a row was acknowledged lacks that row, and
-    a row typed on top of it can only be placed on top of it;
+    page's remote and acknowledged rows: the server took them in this generation. None is of an earlier one, because
+    the catalog's write that sees a new generation deletes them from the replica: a catalog page's in its purge, a
+    database row's body's in `endRowBodyGeneration` (`rows.ts`). A body downloaded before a row was acknowledged lacks
+    that row, and a row typed on top of it can only be placed on top of it;
   - after a restore (the generation changed), the new generation's downloaded body alone: what the server took in the
     old generation, the old acknowledged and remote rows included, is not known to be in the body it was restored to.
-    For a catalog page the catalog's purge has deleted those rows already;
+    The catalog's write has deleted those rows already;
   - a snapshot from the server (inside the request budget) when nothing is downloaded, when the downloaded copy is
     incomplete, or when it cannot place every row: the editing session may have received server content the stored
     copy lacks (a web edit after the download), so no row becomes recovery text before the server's own copy has been
@@ -609,7 +609,10 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
     placed on a snapshot from the server.
 
   The head is deleted. After signing in again the remote and acknowledged rows stay, as the server's copy they are,
-  until a body covers them; after a restore they are deleted. A page created on this iPad whose draft is of an earlier
+  until a body covers them. After a restore, those the new generation's downloaded body holds are deleted
+  (`coveredRows`); the others are rows the server took in the new generation, stored after that body was downloaded
+  (the old generation's went in the catalog's write), and stay. Without a downloaded body of the new generation, all
+  stay. A page created on this iPad whose draft is of an earlier
   restore generation keeps the drafts' rule and is not reconciled: its text is offered with Copy and Discard. Its
   draft of an earlier session in the same generation is reconciled like editor rows (see
   [Drafts made on the iPad](#drafts-made-on-the-ipad)). A base that is itself incomplete changes nothing. Why this is safe against the server's receipts: the
@@ -646,25 +649,143 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   acknowledged rows, snapshot and search entries as before. The write removes the page's row from the search index.
   When it ends access to one page, its search entries are deleted in it (unless the page has more entries than one
   purge batch); when it ends access to several, it retires them instead (`purgeSearchPage`), and their text stays in
-  `replica_search_entries` until `finishSearchPurges` deletes them, one page per write. Either way the index has no
+  `replica_search_entries` until `finishSearchPurges` deletes them, one page per write. Each of those writes owes a log
+  scrub too (below), which the worker pays once, at its end. Either way the index has no
   secure-delete, so the page's words stay in older index segments until `finishSearchPurges` rewrites the index
   (`optimize`, see [the search README](../../search/README.md)). The sync engine runs it right after the catalog's
   write commits and at its start; after a kill in between, at the next sync or launch. No query matches a removed row
-  or a retired entry, and a hit needs the page in the catalog, so search never returns them. Even after the cleanup,
-  earlier versions of the database pages that held the text stay in the replica's write-ahead log
-  (`replica.sqlite-wal`) through passive checkpoints, until the truncating checkpoint when the replica is closed.
-  Nothing in the app reads them, and search never returns them. This is how every revoked page has been treated since
-  the page search index (migration 402); a truncating checkpoint after the cleanup is a follow-up. The account
-  recovery scrub leaves nothing on disk. A page created on this iPad ends the same way, in the same write
+  or a retired entry, and a hit needs the page in the catalog, so search never returns them.
+  **The write-ahead log.** Deleting a row leaves earlier versions of the database pages that held it in the replica's
+  write-ahead log (`replica.sqlite-wal`): passive checkpoints copy pages into the database file but do not empty the
+  log, and SQLite keeps up to 8 MiB of it. So every write that deletes a page's text owes a log scrub (`oweLogScrub`
+  in `storage/base/log.ts`, marker `replica_log_scrub`, storage migration 4): the purge (`purgePageData`), the account
+  recovery scrub (`purgeReplicaDerivedData`), removing or evicting a download (`removePages`) and the search index
+  rewrite. The commit queues the scrub (`Replica.scrubLog`) behind the writes already queued: on the writer, outside
+  any transaction, a truncating checkpoint that folds the log into the database file, whose freed pages secure-delete
+  has overwritten, and cuts the log to zero bytes. A reader holding a snapshot keeps the log from being cut: the
+  checkpoint then returns busy at once, nothing fails or waits, and the scrub stays owed until the next try: the end
+  of the replica's own read that held it off (its lane held meanwhile, as after WAL pressure), the next write that owes
+  one, the search removal worker (which calls it after its `optimize` has committed), opening the replica (after a
+  kill) and closing it. A database row's body is indexed like a page's when the download queue stores it, but only
+  in `replica_search_entries`: it has no `search_pages` row, so the FTS index never holds its words and needs no
+  `optimize`; deleting its entries, in the purge's write or retired and deleted later by the worker, is all that
+  removes them, and the log scrub owed by each of those writes cuts the log after them. So no file holds the text of a
+  page, a draft or a row body once its access has ended and the worker has run. `scanFiles` in
+  `test/document/edit/replica-scan.ts` reads the files themselves. On the 2,000-Document search benchmark (M3 Pro,
+  under load) the scrub right after the index rewrite took 7 to 9 ms with 6.4 to 7.4 MB in the log, and the removal
+  worker as a whole 30 to 50 ms longer than without it. A page created on this iPad ends the same way, in the same write
   (`endDraftAccess`): its unsent draft rows and its plain-text buffer become recovery text holding what each save
   typed, the rows, their typed text and the buffer are deleted, and the draft retires (see
   [Drafts made on the iPad](#drafts-made-on-the-ipad)).
   `DocumentDrafts.watchAccess(id, { session, generation }, ended)` calls `ended` once when the page stops being a
   Document this account may read in that session and generation; the editing session will use it to close and destroy
-  its document. All of this covers catalog pages only. A database row's Document body (a row that is no catalog page)
-  gets none of it: when its database leaves the catalog or the row leaves its selection, `purgeDatabasePage` clears
-  the database's projections but never touches `document_updates`, so its editor rows, remote and acknowledged rows
-  stay, nothing becomes recovery text and nothing is offered (see [Not yet supported](#not-yet-supported)).
+  its document.
+- **A database row's Document body** (a row that is no catalog page; `rows.ts`). The iPad may read it while
+  `readableDocument` (`downloads/store.ts`) holds: a Document body of the catalog's generation, and the row's frame in
+  its database's source projection (`readableRows`: the selection of the whole database, current, in the catalog's
+  session and generation, the database in the catalog). A row-scoped selection never grants it. The writes that end
+  it, each in the same write that stops the row being readable:
+  - the catalog loses the database (`replaceCatalog`, `applyChanges`), or deletes its space (`removeConfirmedSpace`);
+    leaving a space ends it at the next catalog that does not list the database;
+  - the database is deleted for good from this iPad (`purgeConfirmedPermanentDelete`);
+  - a source projection batch no longer lists the row, deleted, moved out or trashed (`publishProjection` in
+    `database/model/replica.ts`, at every batch of the database's source selection, with or without changes), for a
+    row with no unsent work; a row with an unretired draft or unsent editor rows is held instead, below;
+  - the projection is refused for the row or the database (`invalidateProjection`, `403`);
+  - the account recovery scrub (`endAccountDocumentAccess`, `purgeReplicaDerivedData`).
+
+  Dropping a projection ends nothing: unfollowing, trimming, a new session, `grants_changed` and
+  `generation_changed` clear projections that come back, and the next batch that does not list the row decides. So
+  that a frame deleted by any of these still names the row's database, migration 606 keeps it
+  (`document_row_sources`: a trigger on deleting a row frame of a row with Document rows, a body, a snapshot or a
+  draft; 10,000 row frames deleted at once took 41 to 59 ms with it, 39 to 41 ms without). The migration also
+  records the rows that already had such data when it ran, from their frames and row-scoped selections; a row whose
+  frame went before the upgrade (a dropped projection, a trimmed one) is not recorded, and its Document state stays
+  until the account recovery scrub or a restore generation. When access ends
+  (`endRowBodies`, `endRowBody`) the row is treated as a catalog page removed: editor rows become recovery text
+  (`endDocumentAccess`), a row created on this iPad keeps only what was typed (`endDraftAccess`; its draft stays while
+  its database is listed, since the catalog does not list the row), and the body, remote and acknowledged rows, head,
+  snapshot, search entries and the association go (`purgePageData`). A row the sidebar's trash lists, or whose
+  database or a parent of it the trash lists, keeps its unsent rows as a catalog page in the trash does
+  (`document_trash`, with the row's database in `database_id`, migration 606). Every catalog write settles such a hold
+  against that database (`settleHeldRow` in `settleTrash`) and never with the purge of a catalog page, which would
+  clear the database's projections; a row body's hold with nothing left to keep is never left behind (below).
+
+  **A source batch alone never ends a row with unsent work.** A row trashed on the web leaves its database's source
+  projection before the catalog's trash shows it, and the build before this one would have sent such a row's draft
+  rows once it was restored. So a batch that drops a row with an unretired draft or unsent editor rows, which no trash
+  in the stored catalog shows, holds it as the trash does (`holdDroppedRow`): in the batch's write, the body, remote
+  and acknowledged rows (but a draft's), snapshot and search entries go, the unsent rows stay with their IDs, an editor
+  head is blocked as `gone`, and the row is not readable, so nothing is sent and the reader shows nothing of the body.
+  The hold names the row itself as its trashed page and records what decides it next (`document_trash.pending`).
+
+  The sidebar's trash lists the pages the account has full access to in the spaces it is a member of, and only the
+  first 50 (`more`). A row of a database the catalog lists can be in the trash only by itself, so a catalog's trash
+  would show it when the account is a member of the database's space with full access to the database and the list
+  is complete (`trashShowsRows`). Otherwise (edit access only, a database shared from another space, more than 50
+  pages in the trash) the catalog cannot tell a row in the trash from one restored or deleted for good, and no batch
+  may end the row.
+
+  Every state and event of a row body with unsent work (an unretired draft or unsent editor rows):
+
+  | Event | Not held | `batch` | Trash hold (`null`) | `catalog` | `unresolved` |
+  | --- | --- | --- | --- | --- | --- |
+  | A batch lists the row as a Document | Nothing changes | Released | Released | Released | Released |
+  | A batch lists it as another page type | Nothing changes (see Not yet supported) | Access ends | Access ends | Access ends | Access ends |
+  | A batch omits it, the stored trash shows it, its database or a parent | Trash hold | Trash hold | Trash hold (root moved) | Trash hold | Trash hold |
+  | A watched batch fetched after the hold's last move omits it, no stored trash shows it | `batch` | `batch` | `batch` | Access ends | `unresolved` |
+  | Any other batch omits it (fetched while the hold moved, or the download queue's) | `batch` | `batch` | `batch` | `catalog` | `unresolved` |
+  | A catalog: its trash shows the row, its database or a parent | Nothing until a batch omits it; a trash hold if its database left the catalog | Trash hold | Trash hold (root moved) | Trash hold | Trash hold |
+  | A catalog: its database is not listed and its trash shows nothing above the row | Access ends | Access ends | Access ends | Access ends | Access ends |
+  | A catalog: neither, and its trash would show the row | Nothing changes | `catalog`\* | `catalog` | `catalog` | `catalog` |
+  | A catalog: neither, and its trash could not show it | Nothing changes | `unresolved`\* | `unresolved` | `unresolved` | `unresolved` |
+  | The database's or the row's projection refused | Access ends, or a trash hold if the stored trash shows it | Same | Same | Same | Same |
+  | Discard; the draft retiring otherwise; its last unsent row sent or deleted | — | Released | Released | Released | Released |
+  | The account recovery scrub | Access ends | Access ends | Access ends | Access ends | Access ends |
+
+  \* A catalog fetched while the batch's write committed may predate the trash: the hold stays `batch` for the next
+  one. "Released": the hold goes, and the unsent rows are sent under their IDs once a newer catalog lets them. "Access
+  ends": unsent editor rows and the draft's typing become recovery text, offered once; the draft retires, and the
+  row's source is forgotten. A row with no unsent work is never held: a batch that omits it ends its body.
+
+  "Fetched after a write": no write that changed the hold committed while the catalog or the batch was being fetched.
+  The sync engine's catalog fetch (`withCatalogRead`, `CatalogRead.rowHolds`) and the database model's refresh
+  (`DatabaseReplica.refresh`) watch the replica's commits for the hold's changes (`observeRowHolds`), from before the
+  request until their own write; a fetch that saw one decides only the positive outcomes. A catalog written without
+  that watch counts as newer (the tests' catalogs); a batch written without it counts as older, so it only releases.
+  The download queue's projection pulls are such batches, and for a pinned database the queue owns the source pulls
+  (`queueOwnsSources` in `database/model/replica.ts`): a held row there is decided by the refresh when the person
+  opens the database or a cell edit or file upload refreshes it. The hold is in the replica, so it survives a kill,
+  and every fetch after a relaunch is newer. With no catalog for days the row stays held: its text stays unsent and
+  unreadable as a Document.
+
+  A row body's hold is released in the write in which nothing is left to keep, as `holdTrashedDocument` decides what
+  to keep: the `document_row_hold_*` triggers of migration 606 delete it when the draft retires (Discard, an end of
+  access, rows that cannot be placed) and no unsent row is left, and when the last unsent row is acknowledged or
+  deleted and no draft is left. A catalog page's hold with nothing left stays until the catalog's purge of that page,
+  which is its rule. A row body's hold found with nothing to keep anyway (no write leaves one) is ended by the next
+  catalog write, the row's own body only.
+
+  While a row is held, a draft's unsent text shows in the sidebar's recovery list, and the reader shows
+  `documentReader.draft.forbidden` with Retry, Copy and Discard, and only the text typed into the draft: a plain-text
+  buffer (`recovery_text`, which holds the whole text the person saw, other people's included) is shown only as the
+  typed text the draft records (`shownBuffer` with `heldRowBody`, as for a page out of reach). Nothing stored changes:
+  the buffer's bytes stay in the replica while the row is held, and show again once it is released. An `unresolved`
+  hold of a row deleted for good keeps them until its database goes or is refused, or the person discards the draft;
+  Discard ends it at once. Unsent editor rows of a held row body show nowhere, as row bodies are not editable yet.
+
+  Known gap: a row restored on the web (a catalog whose trash would show it shows it outside the trash: `catalog`) and
+  trashed again before its database's next watched batch is fetched ends at that batch: its typing becomes recovery
+  text, offered once with Copy and Discard, instead of being sent under its IDs after a later restore. Asking one more
+  catalog before ending only moves the gap (trashed, then restored again before that catalog, the row ends the same
+  way), and every further alternation of catalog and batch can be outrun by one more trash and restore. Telling a row
+  in the trash from one deleted for good needs a server answer that says which in one reply; no route the app calls
+  gives one today.
+  Recovery text of a row shows like any page's: in the sidebar's recovery list, and, since the row has no catalog
+  entry, in the reader with `documentReader.draft.gone`, Copy and Discard; the account recovery export offers it too.
+  On a restore generation, the catalog's write deletes the downloaded body, snapshot, search entries and acknowledged
+  and remote rows of every page the previous catalog did not list that holds any (`endRowBodyGeneration`), as its
+  purge does for the catalog's own pages, and keeps unsent rows for reconciliation.
 - **Recovery text.** A page's recovery update is its row of `sync_detached_updates` with operation ID
   `recovered-text`: a fresh Yjs document whose plain paragraphs hold the recovered rows' typed text, joined in
   sequence order as merging joins it. Text recovered later for the same page follows on a new line; the text never
@@ -682,10 +803,10 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   draft row written before migration 604 does (see [Drafts made on the iPad](#drafts-made-on-the-ipad)), and nothing
   otherwise. Without a readable `document_drafts`, no row set aside in `sync_detached_updates` gives text, since any
   of them could be a plain-text buffer. A replica whose migration ledger shows it never applied migration 602 has no
-  journal, and nothing of it is unreadable. The recovery update is unsent work through the sync feature's registration
-  (`pendingSyncWork` counts every `sync_detached_updates` row), which `sync/native.ts` registers at startup: without
-  it, the storage layer would delete a replica that holds nothing else unsent. Tests of these flows register it as the
-  app does.
+  journal, and nothing of it is unreadable. The storage layer itself counts the recovery update as unsent work
+  (`hasPendingRows` in `storage/recovery.ts`), as it counts unsent Document rows, whatever the features registered, so
+  it never deletes a replica that holds either without the person's choice. A replica opened with a migration list
+  that lacks the sync feature holds none. The quarantine salvage reads the recovery updates too.
 
 Draft rules that differ from the old draft sender:
 
@@ -721,10 +842,10 @@ built from the new body. Each row that integrates without pending structs or del
 generation and keeps its bytes and sequence. From the first row that does not integrate, the rows move to recovery as
 typed text. A row that carries server state of the old generation (what the server lost, or the sender's repair) is
 deleted, not placed: the restore went back from that state. The session then reopens. A new catalog session for the
-same account, after signing in again, is reconciled the same way, except that the base also holds the acknowledged and remote rows, which stay (see Restore
-reconciliation under As built). This covers catalog pages. A database row's Document body is not purged when the
-generation changes: its acknowledged and remote rows of the old generation stay, and the base of a later sign-in would
-count them as the new generation's (see [Not yet supported](#not-yet-supported)).
+same account, after signing in again, is reconciled the same way, except that the base also holds the acknowledged and
+remote rows, which stay (see Restore reconciliation under As built). A database row's Document body is treated the
+same: the catalog's write that shows the new generation deletes its old acknowledged and remote rows, and the sender
+reconciles its unsent rows.
 
 ### Access ends
 
@@ -737,7 +858,9 @@ rows' typed text. Their bytes are not kept, because a structural edit's update c
 text. The body, remote rows,
 acknowledged rows, head and search entries are deleted, and an open session closes and destroys its document. The
 recovered text appears in the sidebar's recovery list and in the account recovery export, with Copy and Discard. A
-database row's Document body is not covered yet (see [Not yet supported](#not-yet-supported)).
+database row's Document body ends the same way when its database leaves the catalog, the row leaves its database's
+projection or the projection is refused, and a trashed row is held like a trashed page. The write-ahead log is then
+truncated, so no file keeps the text either (see As built).
 
 ### Kill, relaunch and lost replies
 
@@ -1136,7 +1259,7 @@ access ended on an earlier build (`accessEndedEarlier`) ends as this build's pur
 | Access ended on build 11 and granted again before the upgrade | Listed: rows set aside become text, and what was typed since is sent | As listed |
 | Access ended on build 11, then granted again after the upgrade | Ended in the first write; the reader then shows the text with `documentReader.draft.ended` above the body | As access ended |
 | Draft of an earlier catalog session or restore generation | Ends when access ended as above, otherwise as its other state | Its rows were never sent on build 11 either |
-| A database row's draft | Rows set aside become text; nothing else | The catalog does not decide its access |
+| A database row's draft | Rows set aside become text; nothing else | Its database's catalog entry and projection decide its access (`endRowBodies`); a batch that drops it holds it until a newer catalog and batch decide (the state table under As built), so it is sent after a restore as before |
 
 A kill inside the write leaves everything as it was, and the next catalog write ends the draft once.
 
@@ -1148,6 +1271,9 @@ What the reader shows of such drafts:
   command waits, the buffer's text and bytes stay in the replica (`document_drafts.recovery_text` and its row in
   `sync_detached_updates`) until the command is sent or discarded and a catalog write ends the draft. Discard, offered
   with that text, ends the draft at once and deletes them. A page never listed has no buffer and reads as before.
+- **A held row's buffer.** For a database row's draft the trash holds while the row is not readable (`heldRowBody`),
+  the reader shows a buffer the same way, only as the typed text the draft records. Its bytes stay in the replica
+  while the row is held and show again once it is released; Discard ends the draft and deletes them.
 - **Before the first catalog write after the upgrade**, a draft whose access ended on build 11 reads as that write will
   keep it (`endedDraftText`), with `documentReader.draft.gone`, and as nothing when nothing would be kept. The sidebar's
   recovery list still offers such a draft until that write even when nothing would be kept, and opening it then shows
@@ -1292,12 +1418,28 @@ The simulator check and the hardware run must keep the 100 ms p95 target while t
 - Wrapping existing text in a quote and changing a list's type. The model has no intent for either.
 - Search of unsent edits: offline search follows the acknowledged body.
 - Editing a database row's Document body: the editing session refuses it (`unsupported`).
-- Access end and restore generation for a database row's Document body. When the row's database leaves the catalog
-  or the row leaves its selection, nothing ends access for its body: `purgeDatabasePage` does not touch
-  `document_updates`, so its editor rows and the server's text stay, nothing becomes recovery text and nothing is
-  offered. When the restore generation changes, its acknowledged and remote rows of the old generation stay, and the
-  base of reconciliation (`knownServerState`) would count them as the new generation's. Both must exist before
-  Documents become editable.
+- Database rows' bodies are not editable on the iPad yet, but a row created on this iPad has a draft, and a draft's
+  row leaving its database is held today (the state table in [As built](#as-built)). What a person with such a draft
+  meets now:
+  - the row is unreadable and its draft unsent from the batch that drops it until a catalog and then a watched batch
+    of its database's source projection decide. Only watched batches decide: the refresh when the person opens the
+    database, a cell edit or file upload refreshes it, and the database model's periodic refresh. For a pinned
+    database the download queue owns the source pulls, and its batches only release a listed row: a held row there
+    waits until the person opens or edits the database;
+  - a row trashed where the catalog's trash cannot show it (edit access only to its database, a database shared from
+    another space, more than 50 pages in the trash) stays held until it is listed again, its database goes or is
+    refused, a later catalog's trash would show it, the account recovery scrub, or Discard. Deleted for good, its
+    draft stays unsent, and a plain-text buffer's bytes stay in the replica, until one of those;
+  - restored and trashed again before its database's next watched batch, the row's access ends at that batch, and
+    its typing becomes recovery text instead of being sent after a later restore (the known gap in As built);
+  - while held, the reader shows the draft only as its typed text, never a plain-text buffer's other text, with Retry,
+    Copy and Discard.
+- A row body that stops being a Document while the row stays in its database keeps its Document rows until its access
+  ends otherwise.
+- Before a database row's body becomes editable on the iPad:
+  - rows written in a race after their frame was deleted (an editor row saved as the batch that drops the row
+    commits) are not recorded in `document_row_sources`, so no later write ends their access;
+  - unsent editor rows of a held row body are listed nowhere while held.
 - Paragraphs with two text nodes. This is a change to `packages/document-model` that must land before real Documents
   become editable. The smallest sequence that loses text, checked against the model:
   1. An empty paragraph is on the server and on iPads A and B.

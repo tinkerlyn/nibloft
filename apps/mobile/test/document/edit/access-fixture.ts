@@ -84,15 +84,18 @@ export const trashed = (id: string) => ({ id, workspaceId: "w", pageType: null, 
 
 /**
  * One iPad replica with its drafts and sender, a fake update route, and a catalog the test publishes: its session,
- * restore generation, pages and trash list.
+ * restore generation, pages and trash list. `register: false` leaves out the app's unsent-work registrations, as the
+ * storage layer's own tests do.
  */
-export async function device(pages: PageFrame[] = [page("p")]) {
+export async function device(pages: PageFrame[] = [page("p")], options: { register?: boolean } = {}) {
   const root = makeTestTempDir("nibloft-access-");
   cleanup.push(() => removeTestTempDir(root));
   const manager = new ReplicaManager(nodeSql, nodeFiles(root));
-  // As sync/native.ts registers them: they keep a replica holding unsent rows or recovery text from deletion.
-  manager.registerUnsentWork(pendingSyncWork);
-  manager.registerUnsentWork(pendingDocumentEdits);
+  if (options.register !== false) {
+    // As sync/native.ts registers them.
+    manager.registerUnsentWork(pendingSyncWork);
+    manager.registerUnsentWork(pendingDocumentEdits);
+  }
   const replica = await manager.open(identity);
   cleanup.push(() => replica.close().catch(() => undefined));
   let real = START;
@@ -131,9 +134,12 @@ export async function device(pages: PageFrame[] = [page("p")]) {
     () => mono,
   );
   const requests: { pageId: string; generation: string; ids: string[] }[] = [];
+  /** The pages whose snapshot was asked for, in order. */
+  const snapshots: string[] = [];
   let lost = 0;
   let refuse: (pageId: string) => Error | undefined = () => undefined;
   let refresh = async () => {};
+  let snapshotFailure: (pageId: string) => Error | undefined = () => undefined;
   const context: SendContext = {
     wire: {
       send: async (pageId, wireGeneration, updates, beforeSend) => {
@@ -150,7 +156,12 @@ export async function device(pages: PageFrame[] = [page("p")]) {
         };
         await (guard ? guard(start) : start());
       },
-      snapshot: async (pageId) => server.snapshot(pageId),
+      snapshot: async (pageId) => {
+        snapshots.push(pageId);
+        const failure = snapshotFailure(pageId);
+        if (failure) throw failure;
+        return server.snapshot(pageId);
+      },
     },
     online: () => true,
     refresh: () => refresh(),
@@ -162,6 +173,7 @@ export async function device(pages: PageFrame[] = [page("p")]) {
     server,
     drafts,
     requests,
+    snapshots,
     newId,
     publish,
     session: () => session,
@@ -184,6 +196,20 @@ export async function device(pages: PageFrame[] = [page("p")]) {
     onRefresh: (value: typeof refresh) => {
       refresh = value;
     },
+    /** Makes the snapshot route fail with the error returned, while it returns one. */
+    failSnapshots: (value: typeof snapshotFailure) => {
+      snapshotFailure = value;
+    },
+    /** Stores a downloaded body for the page, in the catalog's current restore generation unless another is given. */
+    download: (body: Uint8Array, pageId = "p", bodyGeneration = catalogGeneration) =>
+      replica.write((tx) =>
+        tx.run(
+          { table: "download_pages", key: pageId },
+          `INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES (?, 'document', ?, 'v1', ?)
+           ON CONFLICT(page_id) DO UPDATE SET body = excluded.body, generation = excluded.generation`,
+          [pageId, bodyGeneration, body],
+        ),
+      ),
     rows: (pageId = "p") => replica.readSnapshot((tx) => readPendingRows(tx, pageId)),
     recovered: (pageId = "p") => replica.readSnapshot((tx) => readRecoveredText(tx, pageId)),
     head: async (pageId = "p") =>

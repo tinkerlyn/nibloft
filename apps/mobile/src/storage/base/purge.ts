@@ -3,6 +3,7 @@ import { purgePageDownloads, purgeReplicaDownloads } from "../../downloads/purge
 import { forgetDirectories } from "../../people/store";
 import { forgetMemberships } from "../../database/model/membershipStore";
 import { storageTransaction, type Task, type WriteTransaction } from "../transaction";
+import { oweLogScrub } from "./log";
 import { purgeSearchBackfill, purgeSearchPage } from "./search";
 
 /**
@@ -33,6 +34,8 @@ export function* purgePageData(
     [pageId, keepUnsent === "local" ? 2 : keepUnsent ? 1 : 0],
   );
   yield* writer.runInternal({ table: "replica_cursors", key: pageId }, "DELETE FROM replica_cursors WHERE scope = ?", [pageId]);
+  // The log keeps earlier versions of the pages that held the body and rows deleted here.
+  yield* oweLogScrub(tx);
 
   // Page files use the page ID as their owner and a page-scoped hold.
   const hashes = yield* tx.all<{ hash: string }>(
@@ -74,4 +77,5 @@ export function* purgeReplicaDerivedData(tx: WriteTransaction): Task<void> {
   yield* writer.runInternal({ table: "replica_blob_upload_receipts" }, "DELETE FROM replica_blob_upload_receipts");
   yield* writer.runInternal({ table: "replica_blob_upload_abandonments" }, "DELETE FROM replica_blob_upload_abandonments");
   yield* writer.runInternal({ table: "replica_blobs" }, "DELETE FROM replica_blobs WHERE backed_up = 0 AND hash NOT IN (SELECT hash FROM replica_blob_holds)");
+  yield* oweLogScrub(tx);
 }

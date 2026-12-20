@@ -505,6 +505,9 @@ export class ReplicaManager {
             // Diagnostics do not control admission to the durable replica.
           }
         }
+        // A process killed after a write that deleted text, before its log scrub, left the log as it was: pay the scrub
+        // before anything reads. A failure leaves it owed, for the next try.
+        await store.scrubLog().catch(() => undefined);
         this.#open.set(key, { store, release, identity: identityKey(identity) });
         return store;
       } catch (error) {

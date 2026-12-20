@@ -22,6 +22,7 @@ import {
   recordDraftText,
   shownBuffer,
 } from "./edit/access";
+import { heldRowBody } from "./edit/rows";
 import { addedText } from "./edit/typed";
 import { DocumentRequestBudget, DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
@@ -171,6 +172,8 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
   if (!current || current.draft.retired) return yield* recovered(tx, id);
   const { draft, catalog } = current;
   const access = yield* draftAccess(tx, id);
+  // A buffer holds other people's text: out of reach, or held with its row unreadable, it shows only the typing.
+  const buffer = yield* shownBuffer(tx, id, draft.recovery_text, yield* heldRowBody(tx, id));
   const clock = draft.refusal === "clock";
   const refusal = draft.blocked && !clock ? shown(draft.refusal ?? "forbidden") : undefined;
   // Without access the rows cannot be sent, so a clock wait reads as the access state, with Copy and Discard.
@@ -184,7 +187,7 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
     }
     const text = yield* recoverText(tx, id, draft.create_id);
     if (text === undefined && draft.recovery_text === null) return;
-    return { text: (yield* shownBuffer(tx, id, draft.recovery_text)) ?? text ?? "", issue: draft.generation !== catalog.watermark.incarnation
+    return { text: buffer ?? text ?? "", issue: draft.generation !== catalog.watermark.incarnation
       ? "generation" : refusal ?? "forbidden" } satisfies DraftRead;
   }
   const { doc, pending, covered, version } = yield* localDocument(tx, id);
@@ -192,7 +195,7 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
     if (mayRetire && access.confirmed && !pending && covered && version !== undefined && draft.recovery_text === null && !refusal) return { retire: true } as const;
     const paragraphs = draftParagraphs(doc);
     return {
-      text: (yield* shownBuffer(tx, id, draft.recovery_text)) ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
+      text: buffer ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
       base: paragraphs && encodeStateAsUpdate(doc),
       issue: refusal ?? (draft.recovery_text !== null || !paragraphs ? "rich" : !supported ? "upgrade" : clock && pending ? "clock" : undefined),
     } satisfies DraftRead;

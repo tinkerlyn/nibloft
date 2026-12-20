@@ -1,5 +1,6 @@
 import type { MobileCatalogEntry } from "../reuse/contracts";
 import type { Replica, Task, WriteTransaction } from "../storage";
+import { oweLogScrub } from "../storage/base/log";
 import { storageTransaction } from "../storage/transaction";
 import { documentPageReferenceIds, prosemirrorToText } from "../reuse/search";
 import { indexableDocument, type IndexableDocument } from "./document";
@@ -202,6 +203,9 @@ export function finishSearchPurges(replica: Replica): Promise<void> {
              ) LIMIT ${purgeBatchSize}
            )`,
         );
+        // The deleted entries' text stays in the log's earlier pages, also for entries the index never held (a database
+        // row's body has no search_pages row): paid once, by the scrub at the end.
+        if (result.changes) yield* oweLogScrub(tx, { later: true });
         return result.changes > 0;
       });
       if (!changed) break;
@@ -209,15 +213,20 @@ export function finishSearchPurges(replica: Replica): Promise<void> {
     }
     // Removed pages and cleared bodies leave their words in older FTS segments: rewrite the index without them. Read
     // first, so that nothing is written when there is nothing to scrub.
-    if (!(await replica.read("SELECT 1 FROM sqlite_schema WHERE name = 'search_scrub'")).length) return;
-    if (!(await replica.read("SELECT 1 FROM search_scrub")).length) return;
-    await replica.write(function* (tx) {
-      if (!(yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'search_scrub'")).length) return;
-      if (!(yield* tx.all("SELECT 1 FROM search_scrub")).length) return;
-      const writer = storageTransaction(tx);
-      yield* writer.runInternal({ table: "replica_search_entries", key: "retired" }, "INSERT INTO replica_search(replica_search) VALUES ('optimize')");
-      yield* writer.runInternal({ table: "replica_search_entries", key: "retired" }, "DELETE FROM search_scrub");
-    });
+    if ((await replica.read("SELECT 1 FROM sqlite_schema WHERE name = 'search_scrub'")).length && (await replica.read("SELECT 1 FROM search_scrub")).length) {
+      await replica.write(function* (tx) {
+        if (!(yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'search_scrub'")).length) return;
+        if (!(yield* tx.all("SELECT 1 FROM search_scrub")).length) return;
+        const writer = storageTransaction(tx);
+        yield* writer.runInternal({ table: "replica_search_entries", key: "retired" }, "INSERT INTO replica_search(replica_search) VALUES ('optimize')");
+        yield* writer.runInternal({ table: "replica_search_entries", key: "retired" }, "DELETE FROM search_scrub");
+        // The log still holds the index's earlier segments.
+        yield* oweLogScrub(tx);
+      });
+    }
+    // After the optimize has committed, outside any write. A reader that keeps the log from being truncated leaves the
+    // scrub owed (replica_log_scrub) for the next time this runs and for closing.
+    await replica.scrubLog();
   })().finally(() => purging.delete(replica));
   purging.set(replica, work);
   return work;

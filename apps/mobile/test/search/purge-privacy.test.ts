@@ -1,6 +1,7 @@
 // Access-loss and raw-file probes from the independent review of R05.
-import { readdir, readFile, stat } from "node:fs/promises";
+import { cp, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
@@ -8,18 +9,19 @@ import { CaptureQueue, pendingCaptureWork } from "../../src/capture/queue";
 import { removePage } from "../../src/downloads/purge";
 import { finishSearchPurges, resumeSearchIndex } from "../../src/search/indexing";
 import { searchReplica } from "../../src/search/query";
-import type { Replica } from "../../src/storage";
+import { oweLogScrub, purgeReplicaDerivedData, type Replica } from "../../src/storage";
+import type { SqlDriver } from "../../src/storage/driver";
 import { ReplicaManager } from "../../src/storage/manager";
 import { applyChanges, markReset } from "../../src/sync/catalog";
-import { nodeSql } from "../storage/node-driver";
+import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { body, catalog, generation, identity, now, page, saveBody, searchFixture } from "./fixtures";
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
 });
-async function open() {
-  const f = await searchFixture();
+async function open(driver?: SqlDriver) {
+  const f = await searchFixture(driver);
   cleanup.push(f.close);
   return f;
 }
@@ -64,8 +66,8 @@ async function indexHolding(replica: Replica, marker: string) {
 const titleWord = "jqwtitlex";
 const bodyWord = "vxkbodyz";
 
-async function seeded() {
-  const f = await open();
+async function seeded(driver?: SqlDriver) {
+  const f = await open(driver);
   await catalog(f.replica, [
     { ...page("parent"), title: "Parent" },
     { ...page("child"), parentId: "parent", title: "Child " + titleWord },
@@ -159,7 +161,7 @@ for (const [name, run] of Object.entries(scenarios)) {
     ] as const) {
       const results = await searchReplica(f.replica, word);
       const tables = await indexHolding(f.replica, word);
-      await f.replica.checkpoint();
+      // As the files are: no checkpoint first, which would fold the log into the database without the scrub owed.
       const files = await filesWith(f.root, word);
       report[word] = { results: results.map(({ id }) => id), tables, files };
       if (gone) {
@@ -168,12 +170,270 @@ for (const [name, run] of Object.entries(scenarios)) {
       }
     }
     console.info("LEAK", name, JSON.stringify(report));
-    // Once the log is folded into the database (on closing), no file holds the removed body's words. An unavailable
-    // body keeps its downloaded bytes (download_pages.body, the download layer's choice); only its index entries go.
+    // Before closing too: the scrub truncated the write-ahead log after the index was rewritten, so neither the log nor
+    // the database file holds a removed word. An unavailable body keeps its downloaded bytes (download_pages.body, the
+    // download layer's choice); only its index entries go.
+    expect(await f.replica.read("SELECT 1 FROM replica_log_scrub"), name + " log scrub owed").toEqual([]);
+    for (const [word, gone] of [
+      [titleWord, titleGone],
+      [bodyWord, bodyGone && name !== "body unavailable"],
+    ] as const) {
+      if (gone) expect(await filesWith(f.root, word), name + " files before closing " + word).toEqual([]);
+    }
+    // Once the log is folded into the database (on closing), no file holds the removed body's words.
     await f.reopen();
     if (bodyGone && name !== "body unavailable") expect(await filesWith(f.root, bodyWord), name + " files").toEqual([]);
   });
 }
+
+/** The replica's database file, for a connection of another process (a reader the replica does not control). */
+async function databaseFile(root: string) {
+  return (await walk(root)).find((file) => file.endsWith("/replica.sqlite"))!;
+}
+
+/** Revokes the page that holds both words. */
+async function revoke(f: Seed) {
+  await catalog(f.replica, [
+    { ...page("parent"), title: "Parent" },
+    { ...page("other"), title: "Unrelated" },
+  ]);
+}
+
+it("leak: removing a download that has no search entries scrubs the log its deleted body left", async () => {
+  const f = await open();
+  await catalog(f.replica, [page("p")]);
+  const word = "qzxdownloadonly";
+  await f.replica.write((tx) =>
+    tx.run(
+      { table: "download_pages", key: "p" },
+      "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES ('p', 'document', ?, 'v1', ?)",
+      [generation, Buffer.from(`alpha ${word} omega`)],
+    ),
+  );
+  expect(await filesWith(f.root, word)).not.toEqual([]);
+  await f.replica.write((tx) => removePage(tx, "p"));
+  // Nothing marked the index for a rewrite: the download's own write owed the scrub.
+  expect(await f.replica.read("SELECT 1 FROM search_scrub")).toEqual([]);
+  await f.replica.write(function* () {});
+  expect(await filesWith(f.root, word)).toEqual([]);
+});
+
+it("leak: the account scrub's write owes a log scrub of its own, for a replica that holds titles and no Document", async () => {
+  const f = await open();
+  // Only the catalog and the index hold the word: no page purge in the write owes a log scrub for it.
+  await catalog(f.replica, [{ ...page("p"), title: "Only " + titleWord }]);
+  expect(await filesWith(f.root, titleWord)).not.toEqual([]);
+  // As the recovery flow's write (prepareChoice), without the truncating checkpoint that flow runs after it, which a
+  // reader makes fail: the owed scrub is what still truncates the log then.
+  await f.replica.write(function* (tx) {
+    yield* purgeReplicaDerivedData(tx);
+    yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
+  });
+  expect(await indexHolding(f.replica, titleWord)).toEqual([]);
+  await f.replica.write(function* () {});
+  expect(await filesWith(f.root, titleWord)).toEqual([]);
+});
+
+it("leak: a reader holding a snapshot keeps the log scrub owed, without failing the purge; the next scrub pays it", async () => {
+  const f = await seeded();
+  await finishSearchPurges(f.replica);
+  const reader = new DatabaseSync(await databaseFile(f.root));
+  try {
+    reader.exec("BEGIN");
+    reader.prepare("SELECT count(*) FROM sync_frames").get();
+    await revoke(f);
+    await finishSearchPurges(f.replica);
+    // The index is rewritten and nothing finds the words; the log could not be truncated past the reader: owed.
+    expect(await searchReplica(f.replica, bodyWord)).toEqual([]);
+    expect(await f.replica.read("SELECT owed FROM replica_log_scrub")).toEqual([{ owed: 1 }]);
+    expect(await f.replica.read("SELECT 1 FROM search_scrub")).toEqual([]);
+    expect(await filesWith(f.root, bodyWord)).toContain("/" + (await databaseFile(f.root)).slice(f.root.length + 1) + "-wal");
+    // A scrub with the reader still there changes nothing and fails nothing.
+    await finishSearchPurges(f.replica);
+    expect(await f.replica.read("SELECT owed FROM replica_log_scrub")).toEqual([{ owed: 1 }]);
+    reader.exec("COMMIT");
+    await finishSearchPurges(f.replica);
+    expect(await f.replica.read("SELECT owed FROM replica_log_scrub")).toEqual([]);
+    expect(await filesWith(f.root, bodyWord)).toEqual([]);
+    expect(await filesWith(f.root, titleWord)).toEqual([]);
+  } finally {
+    reader.close();
+  }
+});
+
+it("leak: a log scrub the replica's own reader held off runs as soon as that read ends", async () => {
+  const f = await seeded();
+  await finishSearchPurges(f.replica);
+  const wal = (await databaseFile(f.root)) + "-wal";
+  const observer = new DatabaseSync(await databaseFile(f.root));
+  let reading = true;
+  try {
+    // A snapshot that stays open while the test goes on: the signal makes it yield between statements.
+    const read = f.replica.readSnapshot(
+      function* (tx) {
+        yield* tx.all("SELECT count(*) FROM sync_frames");
+        while (reading) yield* tx.all("SELECT 1");
+      },
+      { signal: new AbortController().signal },
+    );
+    await revoke(f);
+    // Behind the scrub that commit queued, which found the snapshot open.
+    await f.replica.write(function* () {});
+    expect(observer.prepare("SELECT count(*) AS n FROM replica_log_scrub").get()).toEqual({ n: 1 });
+    expect((await readFile(wal)).includes(Buffer.from(bodyWord))).toBe(true);
+    reading = false;
+    await read;
+    expect(observer.prepare("SELECT count(*) AS n FROM replica_log_scrub").get()).toEqual({ n: 0 });
+    expect((await readFile(wal)).includes(Buffer.from(bodyWord))).toBe(false);
+  } finally {
+    reading = false;
+    observer.close();
+  }
+});
+
+it("leak: a log scrub that found the replica's own reader is retried even when that read ends during the scrub's last step", async () => {
+  // An asynchronous native driver: the scrub's reset of the busy timeout, after the busy checkpoint, takes a round
+  // trip, and the read ends during it.
+  let armed = false;
+  let reached!: () => void;
+  const reset = new Promise<void>((resolve) => (reached = resolve));
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const driver: SqlDriver = {
+    ...nodeSql,
+    async open(directory) {
+      const connection = await nodeSql.open(directory);
+      return {
+        ...connection,
+        async exec(sql: string) {
+          if (armed && sql === "PRAGMA busy_timeout = 2500") {
+            armed = false;
+            reached();
+            await gate;
+          }
+          return connection.exec(sql);
+        },
+      };
+    },
+  };
+  const f = await seeded(driver);
+  await finishSearchPurges(f.replica);
+  const wal = (await databaseFile(f.root)) + "-wal";
+  const observer = new DatabaseSync(await databaseFile(f.root));
+  let reading = true;
+  try {
+    const read = f.replica.readSnapshot(
+      function* (tx) {
+        yield* tx.all("SELECT count(*) FROM sync_frames");
+        while (reading) yield* tx.all("SELECT 1");
+      },
+      { signal: new AbortController().signal },
+    );
+    armed = true;
+    await revoke(f);
+    // The checkpoint returned busy; the read ends before the scrub has finished.
+    await reset;
+    reading = false;
+    await read;
+    release();
+    await f.replica.write(function* () {});
+    expect(observer.prepare("SELECT count(*) AS n FROM replica_log_scrub").get()).toEqual({ n: 1 });
+    // The next read of the replica's own retries it as it ends.
+    await f.replica.read("SELECT 1");
+    expect(observer.prepare("SELECT count(*) AS n FROM replica_log_scrub").get()).toEqual({ n: 0 });
+    expect((await readFile(wal)).includes(Buffer.from(bodyWord))).toBe(false);
+  } finally {
+    reading = false;
+    release();
+    observer.close();
+  }
+});
+
+it("leak: the next write that owes a log scrub retries one a reader kept owed", async () => {
+  const f = await seeded();
+  await finishSearchPurges(f.replica);
+  const reader = new DatabaseSync(await databaseFile(f.root));
+  try {
+    reader.exec("BEGIN");
+    reader.prepare("SELECT count(*) FROM sync_frames").get();
+    await revoke(f);
+    await finishSearchPurges(f.replica);
+    expect(await f.replica.read("SELECT owed FROM replica_log_scrub")).toEqual([{ owed: 1 }]);
+    reader.exec("COMMIT");
+    // The marker is set already, so this write changes no row; it still queues a scrub, which now truncates.
+    await f.replica.write(oweLogScrub);
+    await f.replica.write(function* () {});
+    expect(await f.replica.read("SELECT owed FROM replica_log_scrub")).toEqual([]);
+    expect(await filesWith(f.root, bodyWord)).toEqual([]);
+  } finally {
+    reader.close();
+  }
+});
+
+it("leak: a log scrub owed for later queues no scrub of its own; the caller's scrub pays it", async () => {
+  const f = await seeded();
+  await finishSearchPurges(f.replica);
+  await f.replica.write((tx) => oweLogScrub(tx, { later: true }));
+  await f.replica.write(function* () {});
+  await f.replica.read("SELECT 1");
+  // Durable meanwhile, so a kill leaves it for opening to pay (as below).
+  expect(await f.replica.read("SELECT owed FROM replica_log_scrub")).toEqual([{ owed: 1 }]);
+  expect(await f.replica.scrubLog()).toBe(true);
+  expect(await f.replica.read("SELECT owed FROM replica_log_scrub")).toEqual([]);
+});
+
+it("leak: closing pays a log scrub a reader kept owed, even with another connection still open", async () => {
+  const f = await seeded();
+  await finishSearchPurges(f.replica);
+  const reader = new DatabaseSync(await databaseFile(f.root));
+  try {
+    reader.exec("BEGIN");
+    reader.prepare("SELECT count(*) FROM sync_frames").get();
+    await revoke(f);
+    await finishSearchPurges(f.replica);
+    expect(await f.replica.read("SELECT owed FROM replica_log_scrub")).toEqual([{ owed: 1 }]);
+    // The other connection ends its snapshot but stays open, so closing the replica is not the database's last close
+    // (which would fold and remove the log by itself).
+    reader.exec("COMMIT");
+    await f.replica.close();
+    expect(await filesWith(f.root, bodyWord)).toEqual([]);
+    expect(await filesWith(f.root, titleWord)).toEqual([]);
+    expect(reader.prepare("SELECT count(*) AS n FROM replica_log_scrub").get()).toEqual({ n: 0 });
+  } finally {
+    reader.close();
+  }
+  f.replica.close = async () => undefined;
+});
+
+it("leak: killed while the log scrub is owed, the next opening pays it before anything reads", async () => {
+  const f = await seeded();
+  await finishSearchPurges(f.replica);
+  const reader = new DatabaseSync(await databaseFile(f.root));
+  const image = join(f.root, "..", f.root.split("/").pop() + "-killed");
+  cleanup.push(() => import("node:fs/promises").then(({ rm }) => rm(image, { recursive: true, force: true })));
+  try {
+    reader.exec("BEGIN");
+    reader.prepare("SELECT count(*) FROM sync_frames").get();
+    await revoke(f);
+    await finishSearchPurges(f.replica);
+    expect(await f.replica.read("SELECT owed FROM replica_log_scrub")).toEqual([{ owed: 1 }]);
+    // The files as a kill leaves them: the database file and its log, the log still holding the words.
+    await cp(f.root, image, { recursive: true, filter: (source) => !source.endsWith("-shm") });
+    expect((await filesWith(image, bodyWord)).some((file) => file.endsWith("-wal"))).toBe(true);
+  } finally {
+    reader.exec("COMMIT");
+    reader.close();
+  }
+  const relaunched = await new ReplicaManager(nodeSql, nodeFiles(image)).open(identity);
+  try {
+    expect(await relaunched.read("SELECT owed FROM replica_log_scrub")).toEqual([]);
+    expect(await filesWith(image, bodyWord)).toEqual([]);
+    expect(await filesWith(image, titleWord)).toEqual([]);
+    expect(await searchReplica(relaunched, bodyWord)).toEqual([]);
+  } finally {
+    await relaunched.close();
+  }
+});
 
 it("leak: restore from backup hides results until a snapshot, which then purges", async () => {
   const f = await seeded();

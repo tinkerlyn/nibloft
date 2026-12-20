@@ -1,5 +1,5 @@
 import { documentDraftLifecycleMigration, documentDraftMigration, documentDraftTypedMigration } from "../document/migration";
-import { documentEditMigration, documentServerStateMigration, documentTrashMigration } from "../document/edit/migration";
+import { documentEditMigration, documentRowSourceMigration, documentServerStateMigration, documentTrashMigration } from "../document/edit/migration";
 import { fileCreateMigration, fileRetryMigration } from "../file/migration";
 import { coverDraftMigration, preloadBudgetMigration } from "../page-actions/migration";
 import { discoveryMigration, libraryDeviceMigration } from "../library/migration";
@@ -22,7 +22,7 @@ import { sharingMigration } from "../sharing/migration";
 import { spaceAdminMigration, spaceReplayMigration } from "../spaces/store";
 import { sidebarRevisionMigration } from "../sidebar/migration";
 import { syncMigration, syncRecoveryMigration, syncReauthorizationMigration, syncRowReceiptMigration } from "../sync/migrations";
-import { abandonedUploadsMigration, baseMigration } from "./base/migrations";
+import { abandonedUploadsMigration, baseMigration, logScrubMigration } from "./base/migrations";
 import { inkCacheMigration } from "../ink/sync/cache";
 import { fileInkBaseMigration, fileInkMigration, legacyAuthoredSheetsMigration, surfaceInkMigration } from "../ink/sync/migration";
 import { personDirectoryMigration } from "../people/store";
@@ -108,6 +108,8 @@ export const replicaMigrations: readonly Migration[] = [
   viewMembershipMigration,
   documentDraftTypedMigration,
   documentServerStateMigration,
+  documentRowSourceMigration,
+  logScrubMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

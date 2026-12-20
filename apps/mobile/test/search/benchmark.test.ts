@@ -1,4 +1,6 @@
-import { writeFile } from "node:fs/promises";
+import { statSync } from "node:fs";
+import { readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { loadavg, cpus } from "node:os";
 import { expect, it } from "vitest";
 import { removePage } from "../../src/downloads/purge";
@@ -12,7 +14,7 @@ const scale = Number(process.env.NIBLOFT_SEARCH_BENCH ?? 0);
 it.runIf(scale === 1 || scale === 10)(
   `measures offline search at ${scale}× with visits`,
   async () => {
-    const { replica, close } = await searchFixture();
+    const { replica, close, root } = await searchFixture();
     try {
       const before = loadavg();
       const pageCount = 20_000 * scale;
@@ -93,6 +95,26 @@ it.runIf(scale === 1 || scale === 10)(
         edits.push(performance.now() - start);
       }
 
+      // The log scrub: each commit that owes one (the purge, the index rewrite) queues a truncating checkpoint behind it.
+      // Measured from the index rewrite's commit to the end of the removal worker, which waits for that checkpoint.
+      const wal = join(root, (await readdir(root, { recursive: true })).find((name) => name.endsWith("replica.sqlite"))! + "-wal");
+      const walBytes = () => {
+        try {
+          return statSync(wal).size;
+        } catch {
+          return 0;
+        }
+      };
+      const owed: { at: number; walBytes: number }[] = [];
+      const unsubscribe = replica.subscribe(({ changes }) => {
+        if (changes.some(({ table }) => table === "replica_log_scrub")) owed.push({ at: performance.now(), walBytes: walBytes() });
+      });
+      const scrub = (end: number) => {
+        const last = owed.at(-1)!;
+        const result = { owingCommits: owed.length, walBytesAtRewrite: last.walBytes, scrubMs: +(end - last.at).toFixed(2), walBytesAfter: walBytes() };
+        owed.length = 0;
+        return result;
+      };
       let start = performance.now();
       await replica.write((tx) => removePage(tx, large));
       const largePurgeCommitMs = performance.now() - start;
@@ -109,6 +131,7 @@ it.runIf(scale === 1 || scale === 10)(
       start = performance.now();
       await finishSearchPurges(replica);
       const largePurgePhysicalMs = performance.now() - start;
+      const largePurgeLogScrub = scrub(start + largePurgePhysicalMs);
       const largePurgeMaxSliceMs = Math.max(...sliceTimes);
       const frames = await replica.readSnapshot(readFrames);
       const mask = new Uint8Array(Math.ceil(frames.length / 8));
@@ -131,6 +154,8 @@ it.runIf(scale === 1 || scale === 10)(
       start = performance.now();
       await finishSearchPurges(replica);
       const revokePhysicalMs = performance.now() - start;
+      const revokeLogScrub = scrub(start + revokePhysicalMs);
+      unsubscribe();
       const revokeMaxSliceMs = Math.max(...sliceTimes);
       replica.write = write;
       const report = JSON.stringify({
@@ -146,9 +171,11 @@ it.runIf(scale === 1 || scale === 10)(
         largePurgeCommitMs,
         largePurgePhysicalMs,
         largePurgeMaxSliceMs,
+        largePurgeLogScrub,
         revokeCommitMs,
         revokePhysicalMs,
         revokeMaxSliceMs,
+        revokeLogScrub,
       });
       process.stdout.write(report + "\n");
       if (process.env.NIBLOFT_SEARCH_RESULT) await writeFile(process.env.NIBLOFT_SEARCH_RESULT, report + "\n");

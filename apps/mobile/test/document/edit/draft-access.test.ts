@@ -10,7 +10,7 @@ import { storageTransaction } from "../../../src/storage/transaction";
 import { SyncEngine, type SyncTransport } from "../../../src/sync";
 import { generation, identity, page } from "../../downloads/fixtures";
 import { author, device, exportedText, RESTORED, type Device } from "./access-fixture";
-import { scanReplica } from "./replica-scan";
+import { scanFiles, scanReplica } from "./replica-scan";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -180,6 +180,8 @@ describe("a page created on this iPad, when access to it ends", () => {
     expect(await d.sidebarRecovery()).toEqual([id]);
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
     expect(await scanReplica(d.replica, [row!.bytes])).toEqual([]);
+    // Nor in the files: the write-ahead log was truncated after the catalog's write (the log scrub it owed).
+    expect(await scanFiles(d.replica, d.root, [...BOBS_WORDS, row!.bytes])).toEqual([]);
     expect(await recordedText(d, id)).toEqual([]);
     expect(await draftState(d, id)).toMatchObject({ retired: 1 });
     const after = await exportBeforeDeletion(d);

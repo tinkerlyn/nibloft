@@ -1,5 +1,6 @@
 import { authoredStages } from "./recovery";
 import { holdBlob, type BlobHold } from "./base/blobs";
+import { laterLogScrub } from "./base/log";
 import type { FileFingerprint } from "./driver";
 import type { Binding, ReplicaFiles, Row, SqlConnection } from "./driver";
 import { classify, ReplicaError } from "./errors";
@@ -50,6 +51,12 @@ const coverSpool = /^cover-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
  */
 export const coverSpoolLifetimeMs = 20 * 60_000;
 
+/** Whether a write that deleted text left a log scrub owed (`oweLogScrub`). Older migration lists have no marker. */
+async function owesLogScrub(db: SqlConnection): Promise<boolean> {
+  if (!(await db.all("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'replica_log_scrub'")).length) return false;
+  return (await db.all("SELECT 1 FROM replica_log_scrub")).length > 0;
+}
+
 export const walLimitBytes = 8 * 1024 * 1024;
 export const walHardLimitBytes = 128 * 1024 * 1024;
 
@@ -91,6 +98,8 @@ export class Replica {
   #restoreStatus: RestoreStatus;
   #shutdown?: Promise<void>;
   #failed?: ReplicaError;
+  /** The replica's own reader held a snapshot when a log scrub was due: retry once that read ends. */
+  #scrubAfterRead = false;
 
   constructor(
     writer: SqlConnection,
@@ -254,6 +263,10 @@ export class Replica {
           /* The commit is already durable. */
         }
       }
+      // A write that deleted text owes a log scrub: pay it behind the writes already queued, outside this transaction.
+      if (committed.some(({ table, key }) => table === "replica_log_scrub" && key !== laterLogScrub) && !this.#closed && !this.#deleting) {
+        void this.#enqueue(this.#writes, () => this.#scrubLog()).catch(() => undefined);
+      }
     }
 
     // A write can cross the soft threshold itself. Signal before returning, but
@@ -307,7 +320,7 @@ export class Replica {
         throw classify(error);
       } finally {
         this.#activeReader = undefined;
-        if (reader.pressured) await this.#trimAfterReader();
+        if (reader.pressured || this.#scrubAfterRead) await this.#trimAfterReader(reader.pressured);
       }
     });
   }
@@ -401,10 +414,17 @@ export class Replica {
     }
   }
 
-  #trimAfterReader() {
+  #trimAfterReader(pressured: boolean) {
     // The reader has committed or rolled back, and its lane remains occupied
     // until the writer finishes maintenance.
     return this.#enqueue(this.#writes, async () => {
+      this.#scrubAfterRead = false;
+      // An owed log scrub truncates the log too.
+      if (await owesLogScrub(this.#writer)) {
+        await this.#scrubLog();
+        return;
+      }
+      if (!pressured) return;
       await this.#writer.exec("PRAGMA busy_timeout = 0");
       try {
         await this.#checkpoint("TRUNCATE");
@@ -417,6 +437,42 @@ export class Replica {
   async checkpoint(): Promise<{ busy: number; log: number; checkpointed: number }> {
     this.#assertOpen();
     return this.#enqueue(this.#writes, () => this.#checkpoint());
+  }
+
+  /**
+   * Pays an owed log scrub (`oweLogScrub`): folds the write-ahead log into the database and truncates it to zero bytes,
+   * so no earlier version of a page that held deleted text stays in the log file. On the writer lane, outside any
+   * write transaction. Every commit that owes one queues it; the search removal worker calls it after its scrub, and
+   * opening and closing pay what is still owed. A reader holding a snapshot keeps the log from being truncated: the
+   * checkpoint returns busy at once, and the debt stays for the next try: as soon as the replica's next read ends (holding
+   * its lane, as after WAL pressure), whichever reader made it busy. Returns whether nothing is owed any more.
+   */
+  async scrubLog(): Promise<boolean> {
+    this.#assertOpen();
+    // Most calls find nothing owed: answer from the reader, without a turn on the writer.
+    if (!(await this.#read(() => owesLogScrub(this.#reader)))) return true;
+    return this.#enqueue(this.#writes, () => this.#scrubLog());
+  }
+
+  async #scrubLog(): Promise<boolean> {
+    if (!(await owesLogScrub(this.#writer))) return true;
+    await this.#writer.exec("PRAGMA busy_timeout = 0");
+    let busy: number;
+    try {
+      ({ busy } = await this.#checkpoint("TRUNCATE"));
+    } finally {
+      await this.#writer.exec("PRAGMA busy_timeout = 2500");
+    }
+    if (busy) {
+      // Retried as the replica's next read ends, whatever reads now: the read that made it busy may have ended during
+      // the awaits above, and another connection's snapshot ends unseen.
+      this.#scrubAfterRead = true;
+      return false;
+    }
+    // Only now, and on its own: a process killed before this checkpoints again at the next try. No commit is announced
+    // for this bookkeeping row, and the frame it writes holds nothing of a page.
+    await this.#writer.exec("DELETE FROM replica_log_scrub");
+    return true;
   }
 
   async [prepareReplicaDeletion](authorize: (db: SqlConnection) => Promise<void>): Promise<void> {
@@ -448,6 +504,8 @@ export class Replica {
       await Promise.all([this.#writes.drain(), this.#reads.drain()]);
       this.#listeners.clear();
       await this.#reader.close();
+      // With the reader closed, nothing keeps an owed scrub from truncating the log; closing the writer then removes it.
+      if (!this.#failed) await this.#scrubLog().catch(() => undefined);
       await this.#writer.close();
     })();
     return this.#shutdown;

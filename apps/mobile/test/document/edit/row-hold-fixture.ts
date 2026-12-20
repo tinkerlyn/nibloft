@@ -1,0 +1,144 @@
+import { expect } from "vitest";
+import { appendDocumentUpdate, type Replica } from "../../../src/storage";
+import { replaceCatalog, withCatalogRead } from "../../../src/sync/catalog";
+import type { PageFrame } from "../../../src/sync/types";
+import { selection } from "../../database/fixture";
+import { generation, space } from "../../downloads/fixtures";
+import { author, trashed } from "./access-fixture";
+import { scanReplica } from "./replica-scan";
+import { database, DB, rowsDevice, SERVER } from "./row-fixture";
+
+/** The text typed on this iPad into row `r1`. */
+export const TYPED = "kvwtypedonipad";
+
+type Catalog = Parameters<typeof replaceCatalog>[3];
+
+/** What a row hold waits for, as `document_trash.pending` records it. */
+export type Pending = "batch" | "catalog" | "unresolved" | null;
+
+/**
+ * Rows `r1` and `r2` of database `DB`, each holding the server's text. Row `r1` has unsent work: a draft (it was created
+ * on this iPad, its create applied, and the projection lists it) with an unsent draft row, or an unsent editor row.
+ */
+export async function unsentRow(kind: "draft" | "editor") {
+  const d = await rowsDevice(["r1", "r2"]);
+  const ipad = author();
+  if (kind === "draft") {
+    const typed = ipad.append(TYPED);
+    const op = d.newId();
+    await d.replica.write(function* (tx) {
+      yield* tx.run(
+        { table: "document_drafts", key: "r1" },
+        "INSERT INTO document_drafts(page_id, create_id, session, generation, database_id) VALUES ('r1', 'create-r1', ?, ?, ?)",
+        [d.session(), generation, DB],
+      );
+      yield* appendDocumentUpdate(tx, { pageId: "r1", operationId: op, bytes: typed, origin: "local" });
+      yield* tx.run({ table: "document_draft_edits", key: "r1" }, "INSERT INTO document_draft_edits VALUES (?, 'r1', ?)", [op, TYPED]);
+    });
+  } else {
+    await d.type(ipad.append(TYPED), TYPED, "r1");
+    await d.drafts.journal.settled();
+  }
+  const unsent = () =>
+    d.replica.read<{ operation_id: string }>("SELECT operation_id FROM document_updates WHERE page_id = 'r1' AND origin = 'local' AND acknowledged = 0");
+  const before = (await unsent()).map(({ operation_id }) => operation_id);
+  expect(before).toHaveLength(1);
+  const [{ bytes }] = await d.replica.read<{ bytes: Uint8Array }>("SELECT bytes FROM document_updates WHERE operation_id = ?", [before[0]!]);
+  return {
+    ...d,
+    kind,
+    before,
+    /** The unsent row's bytes, as the update route carries them. */
+    beforeBytes: Buffer.from(bytes).toString("base64url"),
+    unsent,
+    pending: async () => (await d.replica.read<{ pending: string | null }>("SELECT pending FROM document_trash WHERE page_id = 'r1'"))[0]?.pending,
+    hold: () => d.replica.read<{ root: string; database_id: string | null; pending: string | null }>("SELECT root, database_id, pending FROM document_trash"),
+    draft: async () => (await d.replica.read<{ retired: number }>("SELECT retired FROM document_drafts WHERE page_id = 'r1'"))[0]?.retired,
+    sent: () => d.requests.filter(({ pageId }) => pageId === "r1").flatMap(({ ids }) => ids),
+    /** The rows of `r1` the server accepted, with their bytes. */
+    accepted: () => d.server.accepted.filter(({ pageId }) => pageId === "r1").map(({ id, update }) => ({ id, update })),
+    /** Whether the database's source selection still holds its projection (`purgeDatabasePage` clears it). */
+    projected: async () => (await d.replica.read("SELECT 1 FROM database_selections WHERE database_id = ? AND state IS NOT NULL", [DB])).length > 0,
+  };
+}
+export type UnsentRow = Awaited<ReturnType<typeof unsentRow>>;
+
+/** Held: nothing of the row's server state is left or readable, its unsent row stays with its ID, nothing is sent. */
+export async function expectHeld(d: UnsentRow, pending: Pending) {
+  expect(await d.pending()).toBe(pending);
+  expect(await d.readable("r1")).toBe(false);
+  expect(await scanReplica(d.replica, [SERVER + "r1"])).toEqual([]);
+  expect((await d.unsent()).map(({ operation_id }) => operation_id)).toEqual(d.before);
+  expect(await d.recovered("r1")).toBeUndefined();
+  if (d.kind === "draft") {
+    expect(await d.draft()).toBe(0);
+    // The person sees the unsent text in the recovery list and in the reader: their own typing, nothing of the body.
+    expect(await d.sidebarRecovery()).toContain("r1");
+    expect(await d.drafts.read("r1")).toEqual({ text: TYPED, issue: "forbidden" });
+  } else {
+    expect(await d.head("r1")).toBe("gone");
+  }
+  await d.flush();
+  expect(d.sent()).toEqual([]);
+}
+
+/**
+ * Restored: the projection lists the row again and a newer catalog lets it send its row once, under its own ID and with
+ * its own bytes. `frame` is the database as the catalogs list it.
+ */
+export async function expectSentAfterRestore(d: UnsentRow, frame: PageFrame = database()) {
+  await d.publish([frame]);
+  await d.upsert("r1");
+  expect(await d.pending()).toBeUndefined();
+  await d.publish([frame]);
+  await d.download(d.server.snapshot("r1").update, "r1");
+  await d.flush();
+  await d.flush();
+  expect(d.sent()).toEqual(d.before);
+  expect(d.accepted()).toEqual([{ id: d.before[0], update: d.beforeBytes }]);
+  expect(d.server.text("r1")).toContain(TYPED);
+  expect(await d.unsent()).toEqual([]);
+  expect(await d.recovered("r1")).toBeUndefined();
+}
+
+/** Deleted for good: a catalog shows it outside the trash, then a batch still does not list it; its typing is recovered. */
+export async function expectEndedAfterDelete(d: UnsentRow) {
+  await d.publish([database()]);
+  expect(await d.pending()).toBe("catalog");
+  expect(await d.unsent()).toHaveLength(1);
+  d.projection.next([]);
+  expect(await d.model.refresh(selection)).toBe("current");
+  await expectEnded(d);
+}
+
+/** Access ended: no hold, nothing unsent, the typing recovered once and offered, nothing of the body, nothing sent. */
+export async function expectEnded(d: UnsentRow) {
+  expect(await d.pending()).toBeUndefined();
+  expect(await d.unsent()).toEqual([]);
+  expect(await d.recovered("r1")).toBe(TYPED);
+  expect(await d.sidebarRecovery()).toContain("r1");
+  if (d.kind === "draft") expect(await d.draft()).toBe(1);
+  expect(await scanReplica(d.replica, [SERVER + "r1"])).toEqual([]);
+  await d.flush();
+  expect(d.sent()).toEqual([]);
+}
+
+let seq = 1_000;
+/** A catalog write on `replica`, listing database `DB`, with `trash` in the trash list. */
+export function publishOn(replica: Replica, session: string, trash: string[], read: Parameters<Parameters<typeof withCatalogRead>[1]>[0]) {
+  const list = [
+    { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null, trash: { pages: trash.map(trashed), more: false } },
+    space(),
+    database(),
+  ] as Catalog;
+  seq++;
+  return replaceCatalog(
+    replica,
+    session,
+    { incarnation: generation, seq: String(seq), frameCount: list.length, proof: "x".repeat(43) },
+    list,
+    Date.now(),
+    false,
+    read,
+  );
+}

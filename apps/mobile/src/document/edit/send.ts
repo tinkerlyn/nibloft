@@ -778,7 +778,8 @@ export class DocumentSender {
       if (!draft && !rows.some((row) => row.edit && (row.session !== target.session || row.generation !== target.generation))) return;
       const [downloaded] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [id]);
       const stored = downloaded && (yield* knownServerState(tx, id, downloaded.body, target));
-      return { target, stored, places: !!stored && !(yield* reconcilingRecovers(tx, id, stored, target)) };
+      const listed = (yield* tx.all("SELECT 1 FROM sync_frames WHERE key = 'page:' || ?", [id])).length > 0;
+      return { target, stored, listed, places: !!stored && !(yield* reconcilingRecovers(tx, id, stored, target)) };
     });
     if (!found) return;
     const { target, stored } = found;
@@ -786,7 +787,16 @@ export class DocumentSender {
     if (!base) {
       if (context.wire.snapshot) {
         if (!this.snapshotAllowed(state)) return "done";
-        base = (await context.wire.snapshot(id, target.generation)).update;
+        try {
+          base = (await context.wire.snapshot(id, target.generation)).update;
+        } catch (error) {
+          // As on the update route, a new restore generation or a page the server no longer has refreshes the catalog;
+          // the page then backs off (`thrown`) with every row kept. A database row's body is not the catalog's: its
+          // database's next source batch says whether the row is gone, so it only backs off.
+          const action = error instanceof ConnectionError && classifyRefusal(error);
+          if (action === "generation" || (action === "gone" && found.listed)) await context.refresh?.().catch(() => undefined);
+          throw error;
+        }
       } else if (stored) base = stored;
       else {
         state.due = Infinity;

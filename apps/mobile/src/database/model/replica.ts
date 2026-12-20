@@ -25,6 +25,7 @@ import { isGenerationReset, readCatalogState } from "../../sync/catalog";
 import type { CommandContext, PageFrame } from "../../sync/types";
 import { recoveryLocked } from "../../sync/outbox";
 import { fenceReferencedInk, purgeSourceInk } from "../../ink/sync/cache";
+import { endRowBodies, observeRowHolds } from "../../document/edit/rows";
 import { forgetDirectories } from "../../people/store";
 import { forgetMemberships, heldRows, pruneMemberships } from "./membershipStore";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
@@ -745,10 +746,12 @@ function* invalidateProjection(
     yield* suspendPageAssets(tx, selection.rowId);
     yield* purgeDatabasePage(tx, selection.rowId);
     if (currentSource) yield* purgeSourceInk(tx, selection.databaseId, undefined, selection.rowId);
+    if (currentSource) yield* endRowBodies(tx, Date.now(), { database: selection.databaseId, row: selection.rowId });
   } else if (denied || reason === "cursor_ahead") {
     yield* suspendSourceAssets(tx, selection);
     yield* clearSelection(tx, key);
     if (denied && currentSource) yield* purgeSourceInk(tx, selection.databaseId);
+    if (denied && currentSource) yield* endRowBodies(tx, Date.now(), { database: selection.databaseId });
     if (denied && old) yield* discardUnusedApplied(tx, selection);
   } else if (reason === "projection_unavailable" && old?.cursor && !selection.rowId && !selection.owner) {
     // An expired checkpoint no longer selects sibling downloads. Editors
@@ -815,7 +818,7 @@ function* reconcileSourceDownload(tx: WriteTransaction, old: ProjectionState, cu
 // must carry signed twin observations forward before covering any receipts.
 function* publishProjection(
   tx: WriteTransaction, selection: DatabaseSelection, old: ProjectionState, batch: Batch, receipts: SettledReceipt[],
-  pending: PendingDefinitionReceipt[], session: string,
+  pending: PendingDefinitionReceipt[], session: string, rowHolds?: ReadonlySet<string>,
 ): Task<boolean> {
   const { key } = old;
   const { watermark } = batch.environment;
@@ -844,6 +847,7 @@ function* publishProjection(
     yield* fenceReferencedInk(tx, selection.databaseId, undefined, key);
     yield* purgeSourceInk(tx, selection.databaseId, key);
   }
+  if (!selection.owner && !selection.rowId) yield* endRowBodies(tx, Date.now(), { database: selection.databaseId, selection: key }, undefined, rowHolds);
   if (!selection.owner && (batch.replace || previous?.watermark.seq !== watermark.seq) && (yield* retireMissingRows(tx, selection))) {
     return false;
   }
@@ -1454,6 +1458,18 @@ export class DatabaseReplica {
   async refresh(
     selection: DatabaseSelection, signal = new AbortController().signal, renewViewRevisions = false, guard?: RefreshGuard,
   ): Promise<"current" | "unavailable" | "superseded"> {
+    // Row holds that move on while a batch is fetched: that batch may predate them (`endRowBodies`).
+    const rowHolds = observeRowHolds(this.replica);
+    try {
+      return await this.refreshWatched(selection, signal, renewViewRevisions, guard, rowHolds.changed);
+    } finally {
+      rowHolds.stop();
+    }
+  }
+
+  private async refreshWatched(
+    selection: DatabaseSelection, signal: AbortSignal, renewViewRevisions: boolean, guard: RefreshGuard | undefined, rowHolds: ReadonlySet<string>,
+  ): Promise<"current" | "unavailable" | "superseded"> {
     const { replica, transport } = this;
     const key = selectionKey(selection);
     const beforeSend = guard?.beforeSend;
@@ -1575,7 +1591,7 @@ export class DatabaseReplica {
           if (old.environment?.watermark.incarnation === watermark.incarnation && compareDatabaseWatermark(old.environment.watermark, watermark) > 0)
             return "superseded";
           if (old.generation && old.generation !== watermark.incarnation) yield* clearDatabaseProjections(tx);
-          if (!(yield* publishProjection(tx, selection, old, batch, receipts, pending, session))) return "superseded";
+          if (!(yield* publishProjection(tx, selection, old, batch, receipts, pending, session, rowHolds))) return "superseded";
           if (nextSchema && !selection.rowId && !selection.owner && (batch.replace || old.position !== batch.cursor.position)) {
             yield* reconcileSourceDownload(tx, old, batch.cursor, nextSchema, batch.changes.size > 0);
           }

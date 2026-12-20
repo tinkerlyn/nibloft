@@ -369,7 +369,8 @@ export class AccountRecovery {
           typeof page_id === "string" && typeof operation_id === "string" && typeof typed === "string" ? [{ page_id, operation_id, typed }] : [],
         );
       const salvagedUpdates = rowsOf(recovered.documentUpdates);
-      const detached = rowsOf(recovered.featureWork.R02?.sync_detached_updates?.rows ?? []);
+      // The storage layer salvages recovery text itself, whatever the features registered.
+      const detached = rowsOf(recovered.detachedUpdates);
       const edits = typedOf(document.document_edits?.rows);
       // Draft rows are offered as the text each save typed, never as bytes, as on a readable replica.
       const drafts =

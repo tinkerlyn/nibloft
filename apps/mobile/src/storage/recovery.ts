@@ -44,14 +44,29 @@ export interface SalvagedDocumentUpdate extends Row {
   bytes: Uint8Array;
 }
 
+/** A row of `sync_detached_updates`: a page's recovery text, or a row an earlier build set aside when access ended. */
+export interface SalvagedDetachedUpdate extends Row {
+  page_id: string;
+  operation_id: string;
+  bytes: Uint8Array;
+}
+
 export interface QuarantineSalvage {
   documentUpdates: SalvagedDocumentUpdate[];
+  detachedUpdates: SalvagedDetachedUpdate[];
   authoredOriginals: { hash: string; size: number; path: string }[];
   authoredStages: { id: string; path: string }[];
   featureWork: Record<string, Record<string, SalvagedRows>>;
-  counts: { documentUpdates: SalvageCounts; blobMetadata: SalvageCounts; authoredOriginals: SalvageCounts };
-  unreadable: ("database" | "document-updates" | "authored-originals")[];
+  counts: { documentUpdates: SalvageCounts; detachedUpdates: SalvageCounts; blobMetadata: SalvageCounts; authoredOriginals: SalvageCounts };
+  unreadable: ("database" | "document-updates" | "detached-updates" | "authored-originals")[];
 }
+
+/**
+ * Document text kept as unsent work whatever a feature registered: `sync_detached_updates` holds each page's recovery
+ * text (what was typed and not sent when access ended or a restore could not place it) and rows an earlier build set
+ * aside. The sync feature's first migration (100) creates the table; a replica whose ledger lacks it never had one.
+ */
+const detachedUpdates = { table: "sync_detached_updates", columns: ["page_id", "operation_id", "bytes"], migration: 100 } as const satisfies RowidSalvageSpec;
 
 const identifier = /^[a-z_][a-z0-9_]*$/i;
 const isRowId = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
@@ -204,6 +219,7 @@ export async function hasPendingRows(db: SqlConnection, checks: readonly UnsentW
   const queries = [
     "SELECT 1 FROM document_updates WHERE origin = 'local' AND acknowledged = 0 LIMIT 1",
     "SELECT 1 FROM replica_blob_holds WHERE reason = 'pending_upload' LIMIT 1",
+    `SELECT 1 FROM ${detachedUpdates.table} LIMIT 1`,
     ...checks.map(({ query }) => query),
   ];
   for (const [index, query] of queries.entries()) {
@@ -211,8 +227,11 @@ export async function hasPendingRows(db: SqlConnection, checks: readonly UnsentW
     try {
       if ((await db.all(query)).length) return true;
     } catch (error) {
+      const missing = /no such table/i.test(String(error));
+      // A replica opened with a migration list that lacks the sync feature has no recovery text.
+      if (index === 2 && missing) continue;
       // A replica from an earlier release has no table for a feature added since, so it holds none of its work.
-      if (!olderReplica || index < 2 || !/no such table/i.test(String(error))) throw error;
+      if (!olderReplica || index < 3 || !missing) throw error;
     }
   }
   return false;
@@ -228,10 +247,11 @@ export async function salvage(
 ): Promise<QuarantineSalvage> {
   const result: QuarantineSalvage = {
     documentUpdates: [],
+    detachedUpdates: [],
     authoredOriginals: [],
     authoredStages: [],
     featureWork: Object.create(null),
-    counts: { documentUpdates: emptyCounts(false), blobMetadata: emptyCounts(false), authoredOriginals: emptyCounts() },
+    counts: { documentUpdates: emptyCounts(false), detachedUpdates: emptyCounts(false), blobMetadata: emptyCounts(false), authoredOriginals: emptyCounts() },
     unreadable: [],
   };
   const authored = new Map<string, number | undefined>();
@@ -270,6 +290,11 @@ export async function salvage(
             return undefined;
           },
         );
+        const neverDetached = applied !== undefined && !applied.has(detachedUpdates.migration);
+        const { rows: detached, ...detachedCounts } = neverDetached ? { rows: [], ...emptyCounts() } : await salvageRows<SalvagedDetachedUpdate>(db, detachedUpdates);
+        result.detachedUpdates = detached;
+        result.counts.detachedUpdates = detachedCounts;
+        if (!detachedCounts.exact) result.unreadable.push("detached-updates");
         for (const hook of work) {
           const tables: Record<string, SalvagedRows> = Object.create(null);
           for (const spec of hook.salvage) {

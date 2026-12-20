@@ -1,5 +1,6 @@
 import { storageTransaction, type Task, type WriteTransaction } from "../storage/transaction";
 import { releaseBlobOwner } from "../storage/base/blobs";
+import { oweLogScrub } from "../storage/base/log";
 import { activeFileInk } from "../ink/sync/cache";
 
 export const downloadOwner = (pageId: string) => "download:" + pageId;
@@ -60,11 +61,13 @@ export function* removePages(tx: WriteTransaction, ids: string[]): Task<void> {
     "DELETE FROM replica_blob_owners WHERE owner IN (SELECT 'download:' || value FROM json_each(?))",
     [pages],
   );
-  yield* tx.run(
+  const removed = yield* tx.run(
     { table: "download_pages", key: ids.length === 1 ? "unavailable:" + ids[0] : "unavailable" },
     "DELETE FROM download_pages WHERE page_id IN (SELECT value FROM json_each(?))",
     [pages],
   );
+  // Removed or evicted bodies, the search index aside, stay in the write-ahead log until it is truncated.
+  if (removed.changes) yield* oweLogScrub(tx);
 }
 
 // A projection refusal can leave the row's independent manifest grant
