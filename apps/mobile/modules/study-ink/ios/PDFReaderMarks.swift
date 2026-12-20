@@ -23,11 +23,18 @@ struct PDFTextMarkSpec: Decodable, Equatable {
 /// marks (PDFReaderNavigation.swift) are display-only selections and never pass through here.
 @MainActor final class PDFReaderMarks {
   static let namePrefix = "nibloft-mark:"
+  static let selectionName = "nibloft-selection"
   private weak var pdfView: PDFView?
   private(set) var marks: [PDFTextMarkSpec] = []
   /// What is drawn for each mark, with the spec it was drawn from.
   private var drawn: [String: (spec: PDFTextMarkSpec, annotations: [(PDFPage, PDFAnnotation)])] = [:]
   private weak var document: PDFDocument?
+  /// The VoiceOver elements handed out, kept while the marks and the pages on screen stay the same: VoiceOver and
+  /// the accessibility tree hold on to the elements they were given, and a new set on every read loses its place.
+  private var elements: (key: [String], list: [UIAccessibilityElement])?
+  /// The text selected with a finger, drawn in the system's selection colour: PDFKit doesn't draw its own selection
+  /// while the view is in markup mode, which the ink needs.
+  private var selectionDrawn: [(PDFPage, PDFAnnotation)] = []
 
   init(pdfView: PDFView) { self.pdfView = pdfView }
 
@@ -35,12 +42,36 @@ struct PDFTextMarkSpec: Decodable, Equatable {
   func set(_ json: String?) {
     guard let data = (json ?? "[]").data(using: .utf8), let specs = try? JSONDecoder().decode([PDFTextMarkSpec].self, from: data) else { return }
     marks = specs
+    elements = nil
     redraw()
+  }
+
+  /// Draws a selection, or none, in place of what was drawn for the last one.
+  func showSelection(_ selection: PDFSelection?) {
+    for (page, annotation) in selectionDrawn { page.removeAnnotation(annotation) }
+    selectionDrawn = []
+    guard let selection else { return }
+    let tint = UIColor.tintColor.withAlphaComponent(0.3)
+    for line in selection.selectionsByLine() {
+      for page in line.pages {
+        let bounds = line.bounds(for: page)
+        guard bounds.width > 0, bounds.height > 0 else { continue }
+        let annotation = PDFAnnotation(bounds: bounds, forType: .highlight, withProperties: nil)
+        annotation.color = tint
+        annotation.setValue(PDFReaderMarks.selectionName, forAnnotationKey: .name)
+        annotation.isReadOnly = true
+        annotation.shouldPrint = false
+        page.addAnnotation(annotation)
+        selectionDrawn.append((page, annotation))
+      }
+    }
   }
 
   /// Another document: what was drawn belongs to the old one.
   func documentChanged() {
     drawn = [:]
+    elements = nil
+    selectionDrawn = []
     redraw()
   }
 
@@ -124,7 +155,10 @@ struct PDFTextMarkSpec: Decodable, Equatable {
   func accessibilityElements(in container: UIView, activate: @escaping (String) -> Void) -> [UIAccessibilityElement] {
     guard let pdfView, let document = pdfView.document else { return [] }
     let visible = Set(pdfView.visiblePages.map { document.index(for: $0) })
-    return marks.filter { spec in spec.pages.contains { visible.contains($0.page) } }.map { spec in
+    let shown = marks.filter { spec in spec.pages.contains { visible.contains($0.page) } }
+    let key = shown.map { "\($0.id) \($0.label)" }
+    if let elements, elements.key == key { return elements.list }
+    let list = shown.map { spec in
       let element = PDFMarkAccessibilityElement(accessibilityContainer: container)
       element.accessibilityLabel = spec.label
       element.accessibilityTraits = .button
@@ -135,6 +169,8 @@ struct PDFTextMarkSpec: Decodable, Equatable {
       element.activate = { activate(spec.id) }
       return element
     }
+    elements = (key, list)
+    return list
   }
 
   /// `#rrggbb`; anything else is the browser's yellow.

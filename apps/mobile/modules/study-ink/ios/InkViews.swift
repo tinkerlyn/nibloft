@@ -241,6 +241,7 @@ import PencilKit
   private lazy var markTap: UITapGestureRecognizer = {
     let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
     tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    tap.delegate = self
     return tap
   }()
   private var selectionStart: (page: PDFPage, point: CGPoint)?
@@ -314,6 +315,7 @@ import PencilKit
 
   private func clearSelection() {
     selectionStart = nil
+    marks.showSelection(nil)
     if pdfView.currentSelection != nil { pdfView.clearSelection() }
   }
 
@@ -324,10 +326,19 @@ import PencilKit
       guard let page = pdfView.page(for: point, nearest: true) else { return }
       let start = pdfView.convert(point, to: page)
       selectionStart = (page, start)
-      pdfView.setCurrentSelection(page.selectionForWord(at: start), animate: false)
+      let word = page.selectionForWord(at: start)
+      pdfView.setCurrentSelection(word, animate: false)
+      marks.showSelection(word)
     case .changed:
       guard let start = selectionStart, let document = pdfView.document, let page = pdfView.page(for: point, nearest: true) else { return }
-      pdfView.setCurrentSelection(document.selection(from: start.page, at: start.point, to: page, at: pdfView.convert(point, to: page)), animate: false)
+      let end = pdfView.convert(point, to: page)
+      // Whole words at both ends, as text selection elsewhere on iPad.
+      let selection = document.selection(from: start.page, at: start.point, to: page, at: end)
+      for word in [start.page.selectionForWord(at: start.point), page.selectionForWord(at: end)] {
+        if let word, let string = word.string, !string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { selection?.add(word) }
+      }
+      pdfView.setCurrentSelection(selection, animate: false)
+      marks.showSelection(selection)
     case .ended:
       selectionStart = nil
       guard let selection = pdfView.currentSelection, let document = pdfView.document,
@@ -1132,5 +1143,22 @@ struct SheetPaper: Decodable, Equatable {
         context.fill(CGRect(x: x0 + margin * worldScale - line / 2, y: visible.minY, width: line, height: visible.height))
       }
     }
+  }
+}
+
+
+/// In "Select text", a tap on a mark opens the app's popover: PDFKit's own taps on the page (its menu for an annotation
+/// in markup mode: copy, highlight, remove, add note) wait until it is clear the tap isn't one. A tap elsewhere is
+/// left to PDFKit, so links still open.
+extension StudyPDFView: UIGestureRecognizerDelegate {
+  override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    guard gestureRecognizer === markTap else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
+    return marks.mark(at: gestureRecognizer.location(in: pdfView)) != nil || pdfView.currentSelection != nil
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+    guard gestureRecognizer === markTap, let view = other.view, view.isDescendant(of: pdfView) else { return false }
+    // Not the canvases': the Pencil draws on as before.
+    return !canvases.contains { view.isDescendant(of: $0) }
   }
 }
