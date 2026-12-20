@@ -207,6 +207,20 @@ describe("a view this iPad cannot order shows the server's list", () => {
     handle.close();
   });
 
+  it("shows no row the replica does not hold, even when a kept list names one", async () => {
+    const w = await world();
+    await follow(w.model);
+    const key = selectionKey(selection);
+    // A list naming a row this replica never received, written past the prune that normally keeps lists to held rows.
+    await w.replica.write((tx) =>
+      tx.run({ table: "database_view_members", key }, "UPDATE database_view_members SET row_ids = ? WHERE selection = ?", [JSON.stringify(["ghost", "charlie", "bravo"]), key]),
+    );
+    const handle = w.model.openView(selection);
+    expect(await ids(handle)).toEqual(["charlie", "bravo"]);
+    expect((await handle.read())?.info.ordering).toBe("server");
+    handle.close();
+  });
+
   it("reads again when the projection changes, with the kept revisions: unchanged costs a 304", async () => {
     const w = await world();
     await follow(w.model);

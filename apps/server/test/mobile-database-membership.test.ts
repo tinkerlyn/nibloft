@@ -12,7 +12,7 @@ import {
 } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { pages } from "../src/db/schema.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
@@ -277,9 +277,13 @@ describe("bounds and revisions", () => {
     ok(await admin.patch(`/api/databases/${tasks}/rows/${row.c}`, { values: { [prop.amount]: 2 } }));
     expect(listed(membership(await read(headers, query)), view.plugin)).toEqual([row.b]);
     expect(refiltered.views[0]!.revision).not.toBe(before.revision);
-    // Revisions are bound to the device session.
+    // Revisions are bound to the device session: the same answer to another session has other revisions.
+    const mine = membership(await read(headers, query));
     const other = membership(await read(await device(admin), query));
-    expect(other.views[0]!.revision).not.toBe(refiltered.views[0]!.revision);
+    expect(other.views.map(({ state }) => state)).toEqual(mine.views.map(({ state }) => state));
+    expect(listed(other, view.plugin)).toEqual(listed(mine, view.plugin));
+    expect(other.views[0]!.revision).not.toBe(mine.views[0]!.revision);
+    expect(other.views[1]!.revision).not.toBe(mine.views[1]!.revision);
   });
 });
 
@@ -326,11 +330,30 @@ describe("access", () => {
     expect((await read(headers, { databaseId: tasks, views: view.plugin }, `"${first.views[0]!.revision}"`)).statusCode).toBe(404);
   });
 
-  it("checks access in the same transaction as the answer", async () => {
+  it("refuses a database moved to the Trash", async () => {
     ok(await admin.put(`/api/pages/${tasks}/shares`, { userId: ids.outsider, role: "viewer" }));
     const headers = await device(people.outsider);
-    // The device session is rechecked in the read transaction: disabling the account mid-flight refuses the answer.
     app.db.update(pages).set({ deletedAt: new Date() }).where(eq(pages.id, tasks)).run();
     expect((await read(headers, { databaseId: tasks, views: view.plugin })).statusCode).toBe(404);
+  });
+
+  it("rechecks the device session in the same transaction as the answer", async () => {
+    const headers = await device(admin);
+    const sessionId = ok(await anon.request("GET", "/api/mobile/v1/sessions/current", undefined, headers)).session.id as string;
+    // The session is revoked after the request was authenticated, just before the read transaction opens.
+    const transaction = app.db.transaction.bind(app.db);
+    const revoke = vi.spyOn(app.db, "transaction").mockImplementationOnce((operation, config) => {
+      app.db.update(deviceSessions).set({ revokedAt: Date.now() }).where(eq(deviceSessions.id, sessionId)).run();
+      return transaction(operation, config);
+    });
+    try {
+      const response = await read(headers, { databaseId: tasks, views: view.plugin });
+      expect(response.statusCode).toBe(401);
+      expect(response.json()).toMatchObject({ error: "session_revoked" });
+      expect(response.body).not.toContain(row.b);
+      expect(revoke).toHaveBeenCalled();
+    } finally {
+      revoke.mockRestore();
+    }
   });
 });
