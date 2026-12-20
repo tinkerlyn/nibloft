@@ -310,6 +310,7 @@ function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageP
   const scope = scopes[index];
   const [notice, setNotice] = useState<string>();
   const dark = scheme === "dark";
+  const [overview, setOverview] = useState(false);
 
   if (!scope) {
     return (
@@ -323,35 +324,7 @@ function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageP
   const incomplete = snapshot.incompleteSheets.includes(scope.id);
   return (
     <View style={[styles.page, { backgroundColor: board ? (dark ? "#18181b" : "#ffffff") : colors.fillSecondary[scheme] }]}>
-      <SurfaceCanvas
-        key={scope.id}
-        queue={reader.queue}
-        engine={engine}
-        scope={scope}
-        board={board}
-        dark={dark}
-        focused={focused}
-        palette={paletteConfig(board ? "whiteboard" : "notebook", t, snapshot.editable && !incomplete)}
-        label={board ? t("whiteboard.label", { count }) : t("notebook.sheetOf", { index: index + 1, total: scopes.length })}
-        onJournalled={state.syncNow}
-        onError={setNotice}
-      />
-      <View style={[styles.overlay, overlayInset]} pointerEvents="box-none">
-        <InkAction state={state} scheme={scheme} t={t} missing={incomplete} />
-        <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
-        {(incomplete || !snapshot.editable) && (
-          <View style={[styles.pill, { backgroundColor: syncStatus.syncing.background[scheme] }]}>
-            <Text style={[styles.pillText, { color: syncStatus.syncing.label[scheme] }]}>
-              {t(incomplete ? "ink.incompleteSheet" : snapshot.unsupported ? "mobileNotebook.newerVersion" : board ? "whiteboard.readOnlyRole" : "notebook.readOnlyRole")}
-            </Text>
-          </View>
-        )}
-        {notice && (
-          <Pressable onPress={() => setNotice(undefined)} style={[styles.pill, { backgroundColor: syncStatus.failed.background[scheme] }]}>
-            <Text style={[styles.pillText, { color: syncStatus.failed.label[scheme] }]}>{notice}</Text>
-          </Pressable>
-        )}
-      </View>
+      {/* Above the sheet: the floating tool palette covers the bottom edge. */}
       {!board && (
         <NotebookSheets
           engine={engine}
@@ -364,8 +337,40 @@ function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageP
           onSelect={setSheetId}
           onChanged={state.syncNow}
           onError={setNotice}
+          onOverview={setOverview}
         />
       )}
+      <View style={styles.body}>
+        <SurfaceCanvas
+          key={scope.id}
+          queue={reader.queue}
+          engine={engine}
+          scope={scope}
+          board={board}
+          dark={dark}
+          focused={focused && !overview}
+          palette={paletteConfig(board ? "whiteboard" : "notebook", t, snapshot.editable && !incomplete)}
+          label={board ? t("whiteboard.label", { count }) : t("notebook.sheetOf", { index: index + 1, total: scopes.length })}
+          onJournalled={state.syncNow}
+          onError={setNotice}
+        />
+        <View style={[styles.overlay, overlayInset]} pointerEvents="box-none">
+          <InkAction state={state} scheme={scheme} t={t} missing={incomplete} />
+          <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
+          {(incomplete || !snapshot.editable) && (
+            <View style={[styles.pill, { backgroundColor: syncStatus.syncing.background[scheme] }]}>
+              <Text style={[styles.pillText, { color: syncStatus.syncing.label[scheme] }]}>
+                {t(incomplete ? "ink.incompleteSheet" : snapshot.unsupported ? "mobileNotebook.newerVersion" : board ? "whiteboard.readOnlyRole" : "notebook.readOnlyRole")}
+              </Text>
+            </View>
+          )}
+          {notice && (
+            <Pressable onPress={() => setNotice(undefined)} style={[styles.pill, { backgroundColor: syncStatus.failed.background[scheme] }]}>
+              <Text style={[styles.pillText, { color: syncStatus.failed.label[scheme] }]}>{notice}</Text>
+            </Pressable>
+          )}
+        </View>
+      </View>
     </View>
   );
 }
@@ -588,6 +593,7 @@ function FileCanvas({
 
 const styles = StyleSheet.create({
   page: { ...layout.page, flex: 1, minHeight: 0 },
+  body: { flex: 1, minHeight: 0 },
   fill: { flex: 1 },
   center: { flex: 1, minHeight: 240, alignItems: "center", justifyContent: "center", padding: 24 },
   message: { fontSize: 15, textAlign: "center" },

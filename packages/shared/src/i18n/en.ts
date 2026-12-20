@@ -4424,4 +4424,5 @@ export const en = {
   "mobileNotebook.discardSheet": "This sheet change (“{change}”) is deleted from this iPad. It can’t be brought back.",
   "mobileNotebook.discardPage": { one: "{count} change to “{page}”, with any handwriting in it, is deleted from this iPad. It can’t be brought back.", other: "{count} changes to “{page}”, with any handwriting in them, are deleted from this iPad. They can’t be brought back." },
   "mobileNotebook.setAside": { one: "{count} change", other: "{count} changes" },
+  "mobileNotebook.discardChanges": "Discard changes",
 } as const;

@@ -4459,4 +4459,5 @@ export const es: Catalogue = {
   "mobileNotebook.discardSheet": "Este cambio de hoja («{change}») se elimina de este iPad. No se podrá recuperar.",
   "mobileNotebook.discardPage": { one: "{count} cambio en «{page}», con la escritura a mano que haya, se elimina de este iPad. No se podrá recuperar.", other: "{count} cambios en «{page}», con la escritura a mano que haya, se eliminan de este iPad. No se podrán recuperar." },
   "mobileNotebook.setAside": { one: "{count} cambio", other: "{count} cambios" },
+  "mobileNotebook.discardChanges": "Descartar cambios",
 };

@@ -152,10 +152,14 @@ export function InkRefusals({
         <Text style={titleStyle}>{title}</Text>
         <Text style={textStyle}>{single ? refusedLabel(entry, t) : t("mobileNotebook.setAside", { count: entry.count })}</Text>
         <Text style={textStyle}>{single ? refusedMessage(entry, t) : t("mobileNotebook.refusedDetached")}</Text>
-        {button(t("mobileSidebar.discard"), () =>
-          Alert.alert(t("mobileSidebar.discard"), discardMessage(entry, title, t), [
+        {button(t(single ? "mobileSidebar.discard" : "mobileNotebook.discardChanges"), () =>
+          Alert.alert(t(single ? "mobileSidebar.discard" : "mobileNotebook.discardChanges"), discardMessage(entry, title, t), [
             { text: t("common.cancel"), style: "cancel" },
-            { text: t("mobileSidebar.discard"), style: "destructive", onPress: () => void onDiscard(entry).catch(() => undefined) },
+            {
+              text: t(single ? "mobileSidebar.discard" : "mobileNotebook.discardChanges"),
+              style: "destructive",
+              onPress: () => void onDiscard(entry).catch(() => undefined),
+            },
           ]),
         )}
       </View>

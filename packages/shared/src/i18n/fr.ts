@@ -4463,4 +4463,5 @@ export const fr: Messages = {
   "mobileNotebook.discardSheet": "Cette modification de feuille (« {change} ») est supprimée de cet iPad. Elle ne pourra pas être récupérée.",
   "mobileNotebook.discardPage": { one: "{count} modification de « {page} », avec l’écriture manuscrite éventuelle, est supprimée de cet iPad. Elle ne pourra pas être récupérée.", other: "{count} modifications de « {page} », avec l’écriture manuscrite éventuelle, sont supprimées de cet iPad. Elles ne pourront pas être récupérées." },
   "mobileNotebook.setAside": { one: "{count} modification", other: "{count} modifications" },
+  "mobileNotebook.discardChanges": "Abandonner les modifications",
 };

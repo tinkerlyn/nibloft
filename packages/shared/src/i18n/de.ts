@@ -4463,4 +4463,5 @@ export const de: Catalogue = {
   "mobileNotebook.discardSheet": "Diese Blattänderung („{change}“) wird von diesem iPad gelöscht. Sie lässt sich nicht zurückholen.",
   "mobileNotebook.discardPage": { one: "{count} Änderung an „{page}“ samt enthaltener Handschrift wird von diesem iPad gelöscht. Sie lässt sich nicht zurückholen.", other: "{count} Änderungen an „{page}“ samt enthaltener Handschrift werden von diesem iPad gelöscht. Sie lassen sich nicht zurückholen." },
   "mobileNotebook.setAside": { one: "{count} Änderung", other: "{count} Änderungen" },
+  "mobileNotebook.discardChanges": "Änderungen verwerfen",
 };

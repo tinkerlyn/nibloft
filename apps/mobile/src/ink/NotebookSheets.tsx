@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, Alert, FlatList, Pressable, StyleSheet, Text, View, type AccessibilityActionEvent } from "react-native";
 import type { NativeMenuItem } from "../../modules/popover";
 import { PageAction, PageMenu } from "../design/PageAction";
@@ -79,11 +79,14 @@ type Props = {
   /** A sheet operation was journalled: send it when the server is reachable. */
   onChanged(): void;
   onError(message: string): void;
+  /** The overview opened or closed: the canvas gives up the tool picker while it is open. */
+  onOverview(open: boolean): void;
 };
 
-/** The bar under a Notebook's sheet: previous, the sheet's place (opens the overview), next, the sheet menu and Add. */
-export function NotebookSheets({ engine, snapshot, sheets, index, editable, scheme, t, onSelect, onChanged, onError }: Props) {
+/** The bar above a Notebook's sheet: previous, the sheet's place (opens the overview), next, the sheet menu and Add. */
+export function NotebookSheets({ engine, snapshot, sheets, index, editable, scheme, t, onSelect, onChanged, onError, onOverview }: Props) {
   const [overview, setOverview] = useState(false);
+  useEffect(() => onOverview(overview), [overview, onOverview]);
   const [undo, setUndo] = useState<{ sheetId: string; opId: string; index: number }>();
   const sheet = sheets[index];
   const strokes = useMemo(() => {
@@ -152,7 +155,7 @@ export function NotebookSheets({ engine, snapshot, sheets, index, editable, sche
 
   const label = sheet ? t("notebook.sheetOf", { index: index + 1, total: sheets.length }) : "";
   return (
-    <View style={[styles.bar, { backgroundColor: colors.background[scheme], borderTopColor: colors.separator[scheme] }]}>
+    <View style={[styles.bar, { backgroundColor: colors.background[scheme], borderBottomColor: colors.separator[scheme] }]}>
       {undo && (
         <View style={styles.undo} accessibilityLiveRegion="polite">
           <Text dynamicTypeRamp={typography.cardBody.textStyle} style={[styles.undoText, { color: colors.labelSecondary[scheme] }]}>
@@ -397,7 +400,7 @@ function PaperGlyph({ kind, scheme }: { kind: PaperKind; scheme: Scheme }) {
 }
 
 const styles = StyleSheet.create({
-  bar: { borderTopWidth: StyleSheet.hairlineWidth, paddingVertical: space[1], paddingHorizontal: space[2] },
+  bar: { borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: space[1], paddingHorizontal: space[2] },
   row: { flexDirection: "row", alignItems: "center", justifyContent: "center", flexWrap: "wrap", gap: space[1] },
   undo: { flexDirection: "row", alignItems: "center", justifyContent: "center", flexWrap: "wrap", gap: space[2] },
   undoText: { fontSize: typography.cardBody.size, flexShrink: 1, textAlign: "center" },

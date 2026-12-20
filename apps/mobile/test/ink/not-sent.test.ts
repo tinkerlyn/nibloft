@@ -6,7 +6,7 @@ import { setLocaleResolver, t as translate } from "../../src/reuse/i18n";
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() }, Text: () => null, View: () => null }));
 vi.mock("../../src/storage/expo", () => ({ replicaStorage: {} }));
 
-const { discardMessage, refusedLabel, refusedMessage } = await import("../../src/ink/InkNotSent");
+const { InkRefusals, discardMessage, refusedLabel, refusedMessage } = await import("../../src/ink/InkNotSent");
 const { groupRefusedInk } = await import("../../src/ink/sync/refused");
 
 setLocaleResolver(() => "en");
@@ -47,5 +47,24 @@ describe("Changes not sent for ink", () => {
       entry({ sequence: 5, error: "rev_mismatch", ops: ["updateScope"] }),
     ];
     expect(groupRefusedInk(refused)).toEqual([refused[0], { pageId: "a", count: 2 }, { pageId: "b", count: 1 }, refused[4]]);
+  });
+
+  it("labels Discard for one change and Discard changes for a page's set-aside work", () => {
+    const labels: string[] = [];
+    InkRefusals({
+      entries: [entry({ sequence: 1, error: "scope_deleted" }), entry({ sequence: 2, detached: true }), entry({ sequence: 3, detached: true })],
+      pages: new Map(),
+      t,
+      button: (label) => {
+        labels.push(label);
+        return null;
+      },
+      style: undefined,
+      titleStyle: undefined,
+      textStyle: undefined,
+      onDiscard: async () => undefined,
+    });
+    expect(labels).toEqual([t("mobileSidebar.discard"), t("mobileNotebook.discardChanges")]);
+    expect(labels[1]).toBe("Discard changes");
   });
 });
