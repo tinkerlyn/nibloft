@@ -207,6 +207,25 @@ it("an iPad highlight reaches the browser with the anchor the browser makes, and
   expect(p.engine.view()).toEqual([]);
 });
 
+it("a recolour from the iPad changes only the colour on the server: anchor, quote, page, file and note stay as they were", async () => {
+  const f = await fixture();
+  const p = await shown(f, await pdfPage(f));
+  const id = randomUUID();
+  f.ok(await f.browser.put(`/api/attachments/${p.fileId}/annotations/${id}`, { kind: "highlight", color: "yellow", anchor: anchorFromSelection(selection), comment: "Keep me" }));
+  // As if made on an earlier version of the file, with the quote the browser stored then.
+  const sqlite = f.db.$client;
+  sqlite.prepare("UPDATE file_annotations SET file_sha = ?, quote = ? WHERE id = ?").run("e".repeat(64), "light into sugar (as first quoted)", id);
+  const row = () => sqlite.prepare("SELECT anchor, quote, page, file_sha, comment, kind, color, rev FROM file_annotations WHERE id = ?").get(id);
+  const before = row();
+  await p.engine.sync();
+  const requests = recordWrites(f);
+  await p.engine.commitText({ type: "recolor", id, color: "purple" });
+  await p.engine.sync();
+  expect(requests.flat().map(({ type, value }) => [type, value])).toEqual([["change", { color: "purple" }]]);
+  expect(before).toMatchObject({ file_sha: "e".repeat(64), comment: "Keep me", color: "yellow" });
+  expect(row()).toEqual({ ...before, color: "purple", rev: before.rev + 1 });
+});
+
 it("makes, recolours and deletes a highlight offline, survives a relaunch, and each reaches the browser once", async () => {
   const f = await fixture();
   const p = await shown(f, await pdfPage(f));
@@ -359,7 +378,7 @@ it("access ending: refused when the iPad doesn't know yet, set aside once it doe
   expect(refusals.map(({ annotationId, reason }) => [annotationId, reason]).sort()).toEqual(
     [
       [refusedId, "no_permission"],
-      [asideId, "page_unavailable"],
+      [asideId, "set_aside"],
     ].sort(),
   );
   for (const refusal of refusals) await discardRefusedMark(f.replica, refusal);

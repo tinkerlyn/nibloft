@@ -30,7 +30,7 @@ const stroke = { tool: "pen", color: "#2563eb", width: 0.004, points: [[0.1, 0.3
 const inkAnchor = { v: 1, pages: [{ page: 1 }], strokes: [stroke] };
 const t = (key: string, values?: Record<string, unknown>) => (values ? `${key}${JSON.stringify(values)}` : key);
 
-type Sent = { id: string; annotationId: string; type: string; baseRev?: number; value?: { kind: string; color: string } };
+type Sent = { id: string; annotationId: string; type: string; baseRev?: number; value?: { kind?: string; color: string } };
 
 /**
  * A server holding the page's annotations as the mobile write route does: a create starts at revision 1, a change or
@@ -44,11 +44,19 @@ function server(initial: StoredAnnotation[] = []) {
   let cursor = 1;
   let online = true;
   const refuse = new Map<string, string>();
+  // Applied, but answered as a command the server won't answer for (as after a lost reply from an older build).
+  const unanswered = new Set<string>();
   const transport = {
     incarnation: async () => generation,
     read: vi.fn(async (_page: string, incarnation: string, query: { since?: string }): Promise<AnnotationReadPage> => {
       if (!online) throw new Error("offline");
+      if ("annotationId" in query) {
+        const found = live.get((query as { annotationId: string }).annotationId);
+        return { status: "annotation", incarnation, file, annotation: found ? { ...found } : null };
+      }
       reads.push(query);
+      // Nothing changed since the checkpoint: an empty delta, as the real route answers.
+      if (query.since === String(cursor)) return { status: "page", incarnation, file, mode: "delta", cursor: String(cursor), next: null, deleted: [], annotations: [] };
       return { status: "page", incarnation, file, mode: "full", cursor: String(cursor), next: null, deleted: [], annotations: [...live.values()].map((a) => ({ ...a })) };
     }),
     write: vi.fn(async (_page: string, _incarnation: string, _file: unknown, commands: Sent[]): Promise<AnnotationOutcome[]> => {
@@ -56,6 +64,10 @@ function server(initial: StoredAnnotation[] = []) {
       requests.push(structuredClone(commands));
       cursor++;
       return commands.map((command): AnnotationOutcome => {
+        const outcome = answer(command);
+        return unanswered.delete(command.annotationId) && outcome.outcome === "applied" ? { id: command.id, outcome: "refused", reason: "id_reused" } : outcome;
+      });
+      function answer(command: Sent): AnnotationOutcome {
         const reason = refuse.get(command.annotationId);
         if (reason) return { id: command.id, outcome: "refused", reason };
         const current = live.get(command.annotationId);
@@ -73,7 +85,7 @@ function server(initial: StoredAnnotation[] = []) {
         // A change keeps what it does not send: the note stays (annotationPatchInput).
         live.set(command.annotationId, { ...current, ...(command.value as object), rev: current.rev + 1 });
         return { id: command.id, outcome: "applied", annotationId: command.annotationId, revision: current.rev + 1, deleted: false };
-      });
+      }
     }),
   };
   return {
@@ -82,6 +94,7 @@ function server(initial: StoredAnnotation[] = []) {
     requests,
     reads,
     refuse,
+    unanswered,
     setOnline: (value: boolean) => (online = value),
     /** The browser changes or deletes an annotation. */
     browser: {
@@ -328,8 +341,8 @@ it("lists a mark queued on a page this iPad lost, never sends it, and Discard al
   // The share ends: the catalog drops the page, and its queue is set aside (../sync/cache.ts purgeInk).
   await catalog(replica, []);
   const [refusal] = await readRefusedMarks(replica);
-  expect(refusal).toMatchObject({ annotationId: id, type: "create", reason: "page_unavailable", quote: "kept back" });
-  expect(describeMarkRefusal(refusal!, undefined, t)).toMatchObject({ where: 'reader.pageN{"page":3}', message: "reader.markRefusedGone" });
+  expect(refusal).toMatchObject({ annotationId: id, type: "create", reason: "set_aside", quote: "kept back" });
+  expect(describeMarkRefusal(refusal!, undefined, t)).toMatchObject({ where: 'reader.pageN{"page":3}', message: "reader.markRefusedNotKept" });
   remote.setOnline(true);
   await engine.sync().catch(() => undefined);
   expect(remote.requests).toEqual([]);
@@ -356,6 +369,75 @@ it("reads everything again once when text marks were stored without their note b
   expect(upgraded.getMarks()).toMatchObject([{ id: marked.id, comment: "A note" }]);
   await upgraded.sync();
   expect(remote.reads.at(-1)).toEqual({ since: expect.any(String) });
+});
+
+it("waits with the notes re-read until nothing is queued: queued ink keeps its command ID, and the re-read happens once", async () => {
+  const marked = highlight("light", { comment: "a note" });
+  const { engine, remote, replica, open } = await setup([marked]);
+  await engine.sync();
+  // As the build before text marks stored the browser's highlight: no note.
+  await replica.write(function* (tx) {
+    yield* tx.run({ table: "file_ink_annotations", key: marked.id }, "UPDATE file_ink_annotations SET value = json_remove(value, '$.comment') WHERE id = ?", [marked.id]);
+  });
+  remote.setOnline(false);
+  const drawn = randomUUID();
+  const upgraded = open();
+  await upgraded.load();
+  await upgraded.commit([{ items: [{ id: drawn, color: "blue", anchor: inkAnchor as never }] }]);
+  const [queued] = await commands(replica);
+  const journalled = (await replica.readSnapshot((tx) => tx.all<{ id: string }>("SELECT id FROM file_ink_commands")))[0]!.id;
+  expect(queued).toMatchObject({ annotation_id: drawn });
+  remote.setOnline(true);
+  remote.reads.length = 0;
+  const relaunched = open();
+  await relaunched.load();
+  await relaunched.sync();
+  expect(remote.requests.at(-1)!.map(({ id }) => id)).toEqual([journalled]);
+  expect(remote.reads[0]).toEqual({ since: expect.any(String) });
+  // The queue has drained: the next sync reads everything once for the note, then only what changed.
+  await relaunched.sync();
+  await relaunched.sync();
+  expect(remote.reads.filter((query) => !("since" in query))).toHaveLength(1);
+  expect(remote.reads.at(-1)).toEqual({ since: expect.any(String) });
+  expect(relaunched.getMarks()).toMatchObject([{ id: marked.id, comment: "a note" }]);
+});
+
+it("sends only the colour for a recolour, so nothing else about the mark changes on the server", async () => {
+  const marked = highlight("light", { comment: "kept" });
+  const { engine, remote } = await setup([marked]);
+  await engine.sync();
+  await engine.commitText({ type: "recolor", id: marked.id, color: "blue" });
+  await engine.sync();
+  expect(remote.requests).toEqual([[{ id: expect.any(String), annotationId: marked.id, type: "change", baseRev: 1, value: { color: "blue" } }]]);
+  expect(engine.getMarks()).toMatchObject([{ id: marked.id, color: "blue", anchor: marked.anchor, comment: "kept", pending: false }]);
+});
+
+it("settles a recolour applied with its reply lost by its colour alone, also when the server keeps the anchor in another form", async () => {
+  const marked = highlight("light");
+  const { engine, remote, replica } = await setup([marked]);
+  await engine.sync();
+  // The server holds the same mark with its boxes rounded differently, at the same revision.
+  remote.live.set(marked.id, { ...remote.live.get(marked.id)!, anchor: { ...anchor("light"), pages: [{ page: 2, rects: [[0.1, 0.2, 0.50001, 0.02]] }] } });
+  await engine.commitText({ type: "recolor", id: marked.id, color: "green" });
+  remote.unanswered.add(marked.id);
+  await engine.sync();
+  expect(remote.requests).toHaveLength(1);
+  expect(remote.live.get(marked.id)).toMatchObject({ color: "green", rev: 2 });
+  expect(engine.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+  expect(await commands(replica)).toEqual([]);
+});
+
+it("leaves out a stored text mark it can't read, without failing the page or offering to change it", async () => {
+  const broken = highlight("x", { anchor: { v: 1, pages: [{ page: 0, rects: [[0.1, 0.1, 0.2, 0.02]] }] } });
+  const good = highlight("fine");
+  const drawn = ink();
+  const { engine } = await setup([broken, good, drawn]);
+  await engine.sync();
+  expect(engine.getMarks().map(({ id }) => id)).toEqual([good.id]);
+  expect(engine.view().map(({ id }) => id)).toEqual([drawn.id]);
+  expect(() => nativeMarks(engine.getMarks(), t)).not.toThrow();
+  await expect(engine.commitText({ type: "recolor", id: broken.id, color: "red" })).rejects.toThrow("This highlight changed meanwhile");
+  await expect(engine.commitText({ type: "delete", id: broken.id })).rejects.toThrow("This highlight changed meanwhile");
 });
 
 it("never reads everything again for a note the server doesn't send", async () => {

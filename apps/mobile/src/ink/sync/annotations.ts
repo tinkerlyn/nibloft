@@ -7,6 +7,7 @@ import { MOBILE_ANNOTATION_BATCH_MAX, MOBILE_ANNOTATION_BODY_LIMIT } from "../..
 import type { FileInkItem, InkEdit } from "../store";
 import { InkAccess, localPdf } from "./access";
 import { activeFileInk, failedKey } from "./cache";
+import { storedValue, type StoredAnnotation } from "./stored";
 import { InkRefresh } from "./refresh";
 import { canonicalJson, nextRequest } from "./requests";
 import { SurfaceUnavailable } from "./surface";
@@ -26,8 +27,7 @@ import { newUuid } from "./uuid";
  * reply was lost is sent again byte for byte and the server answers it from its receipt.
  */
 
-/** `comment`: kept for text marks (their note); ink rows are stored without it, as before. */
-export type StoredAnnotation = { id: string; kind: string; color: AnnotationColor; anchor: unknown; rev: number; page: number; comment?: string | null };
+export type { StoredAnnotation } from "./stored";
 export type FileIdentity = { id: string; sha256: string };
 type Command = {
   sequence: number;
@@ -57,12 +57,12 @@ export type TextEdit =
   | { type: "recolor"; id: string; color: AnnotationColor }
   | { type: "delete"; id: string };
 
-/**
- * The row stored in `file_ink_annotations`: ink exactly as builds before text marks stored it, text marks with their
- * note, so that they can be shown without reading them again.
- */
-function storedValue({ id, kind, color, anchor, rev, page, comment }: StoredAnnotation) {
-  return kind === "ink" ? { id, kind, color, anchor, rev, page } : { id, kind, color, anchor, rev, page, comment: comment ?? null };
+/** Whether a confirmed text mark's anchor is one this build can draw, checked once per annotation as read. */
+const readable = new WeakMap<StoredAnnotation, boolean>();
+function readableAnchor(annotation: StoredAnnotation) {
+  let known = readable.get(annotation);
+  if (known === undefined) readable.set(annotation, (known = textAnchorSchema.safeParse(annotation.anchor).success));
+  return known;
 }
 
 /** Whether a text mark was stored by a build before text marks, without its note. */
@@ -100,7 +100,7 @@ export interface AnnotationTransport {
     pageId: string,
     incarnation: string,
     file: FileIdentity,
-    commands: { id: string; annotationId: string; type: Command["type"]; baseRev?: number; value?: AnnotationValue }[],
+    commands: { id: string; annotationId: string; type: Command["type"]; baseRev?: number; value?: AnnotationValue | { color: AnnotationColor } }[],
     beforeSend: ReturnType<InkAccess["beforeSend"]>,
   ): Promise<AnnotationOutcome[]>;
 }
@@ -143,6 +143,8 @@ const UNANSWERED = new Set(["id_reused", "session_mismatch", "expired"]);
 /** Whether the server's annotation holds the drawing `command` sends. */
 function sameDrawing(command: Command, current: StoredAnnotation) {
   const value = command.value!;
+  // A recolour of a text mark sends only the colour (`wire`): the colour is all it can have made.
+  if (command.type === "change" && value.kind !== "ink") return current.color === value.color;
   return canonicalJson({ color: current.color, anchor: current.anchor }) === canonicalJson({ color: value.color, anchor: value.anchor });
 }
 
@@ -156,7 +158,8 @@ function applied(command: Command, current: StoredAnnotation | null) {
 /** The request form of a queued command: a function of its stored row only, so a re-sent command is identical. */
 function wire({ id, annotationId, type, value, baseRev }: Command) {
   if (type === "create") return { id, annotationId, type, value: value! };
-  if (type === "change") return { id, annotationId, type, baseRev: baseRev!, value: value! };
+  // A recolour of a text mark changes only its colour on the server: no anchor, so its quote, page, file and note stay.
+  if (type === "change") return { id, annotationId, type, baseRev: baseRev!, value: value!.kind === "ink" ? value! : { color: value!.color } };
   return { id, annotationId, type, baseRev: baseRev! };
 }
 
@@ -585,8 +588,11 @@ export class FileInkSync {
   marks(): FileTextMark[] {
     if (this.access.retired) return [];
     const marks = new Map<string, FileTextMark>();
-    for (const { id, kind, color, anchor, comment } of this.confirmed.values())
-      if (isTextKind(kind)) marks.set(id, { id, kind, color, anchor: anchor as TextAnchor, comment: comment ?? null, pending: false });
+    for (const annotation of this.confirmed.values()) {
+      const { id, kind, color, comment } = annotation;
+      // One this iPad can't read is left as it is, not shown: nothing is offered to change or delete it.
+      if (isTextKind(kind) && readableAnchor(annotation)) marks.set(id, { id, kind, color, anchor: annotation.anchor as TextAnchor, comment: comment ?? null, pending: false });
+    }
     for (const command of this.commands) {
       const { annotationId: id, value } = command;
       if (command.type === "delete") marks.delete(id);
@@ -817,8 +823,10 @@ export class FileInkSync {
     let since = base.incarnation === incarnation ? (base.cursor ?? undefined) : undefined;
     // Whether the checkpoint was refused (pruned, or from another session) and everything is read again.
     let reset = false;
-    // Text marks stored without their note by an older build: read everything again once, as after a pruned checkpoint.
-    if (since !== undefined && this.notesMissing) {
+    // Text marks stored without their note by an older build: read everything again, as after a pruned checkpoint. Only
+    // with nothing queued for the page: a read that starts over gives queued creates new command IDs (`reissued` below),
+    // which only a refused checkpoint may do, and this read can wait until the queue has drained.
+    if (since !== undefined && this.notesMissing && !this.commands.length) {
       since = undefined;
       reset = true;
     }

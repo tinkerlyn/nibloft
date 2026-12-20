@@ -2284,7 +2284,7 @@ export const de: Catalogue = {
   "reader.markRefusedInvalid": "Der Server hat sie nicht angenommen.",
   "reader.markRefusedEarlier": "Eine frühere Änderung daran wurde nicht gesendet.",
   "reader.markRefusedOther": "Der Server konnte sie nicht bestätigen.",
-  "reader.markRefusedGone": "Diese Seite ist auf diesem iPad nicht mehr verfügbar, oder ihr PDF wurde ersetzt.",
+  "reader.markRefusedNotKept": "Dieses iPad konnte sie nicht mit dem Server abgleichen, deshalb wurde sie nicht gesendet.",
   "reader.selectText": "Text auswählen",
   "reader.selectTextHint": "Text gedrückt halten und ziehen, um ihn auszuwählen. Auf eine Markierung tippen, um sie zu ändern. Der Pencil zeichnet weiter.",
   "reader.markLabel": "{kind}, {color}: „{quote}“",

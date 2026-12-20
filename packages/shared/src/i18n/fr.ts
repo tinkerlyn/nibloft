@@ -2282,7 +2282,7 @@ export const fr: Messages = {
   "reader.markRefusedInvalid": "Le serveur ne l’a pas accepté.",
   "reader.markRefusedEarlier": "Une modification précédente n’a pas été envoyée.",
   "reader.markRefusedOther": "Le serveur n’a pas pu le confirmer.",
-  "reader.markRefusedGone": "Cette page n’est plus disponible sur cet iPad, ou son PDF a été remplacé.",
+  "reader.markRefusedNotKept": "Cet iPad n’a pas pu le garder synchronisé avec le serveur ; il n’a donc pas été envoyé.",
   "reader.selectText": "Sélectionner du texte",
   "reader.selectTextHint": "Touchez le texte longuement, puis faites glisser pour le sélectionner. Touchez un surlignage pour le modifier. Le Pencil dessine toujours.",
   "reader.markLabel": "{kind}, {color} : « {quote} »",

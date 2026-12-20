@@ -2259,7 +2259,7 @@ export const en = {
   "reader.markRefusedInvalid": "The server didn't accept it.",
   "reader.markRefusedEarlier": "An earlier change to it wasn't sent.",
   "reader.markRefusedOther": "The server couldn't confirm it.",
-  "reader.markRefusedGone": "This page is no longer available on this iPad, or its PDF was replaced.",
+  "reader.markRefusedNotKept": "This iPad couldn’t keep it in step with the server, so it wasn’t sent.",
   "reader.selectText": "Select text",
   "reader.selectTextHint": "Touch and hold text, then drag to select it. Tap a highlight to change it. The Pencil still draws.",
   "reader.markLabel": "{kind}, {color}: “{quote}”",

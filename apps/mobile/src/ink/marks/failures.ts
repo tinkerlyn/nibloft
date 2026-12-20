@@ -10,8 +10,8 @@ const isTextKind = (kind: unknown): kind is TextKind => (TEXT_ANNOTATION_KINDS a
 /**
  * Highlights, underlines and strike-throughs made, recoloured or deleted on this iPad that the server refused, for
  * Changes not sent. A refusal fails the command and every queued command of the same mark after it
- * (../sync/annotations.ts `failNow`); ink commands never wait for a text mark, so none is held by one. Marks queued
- * on a page this iPad lost, or whose PDF was replaced, are set aside with it and listed too. Each mark is listed
+ * (../sync/annotations.ts `failNow`); ink commands never wait for a text mark, so none is held by one. Marks set
+ * aside with their page's ink (`SET_ASIDE`) are listed too. Each mark is listed
  * once, with what was asked, where, and why, and can be discarded.
  */
 
@@ -30,15 +30,18 @@ export type MarkRefusal = {
 
 type Row = { page_id: string; annotation_id: string; type: MarkRefusal["type"]; value: string; error: string | null };
 
-/** Why a mark set aside with its page is listed. */
-const GONE = "page_unavailable";
+/**
+ * Why a mark set aside with its page's ink is listed: the page left this iPad, its PDF was replaced, or the replica was
+ * reset, restored or recovered (../sync/cache.ts `purgeInk`). The iPad doesn't record which.
+ */
+const SET_ASIDE = "set_aside";
 const kinds = TEXT_ANNOTATION_KINDS.map((kind) => `'${kind}'`).join(", ");
 
 export function* readMarkRefusals(tx: ReadTransaction): Task<MarkRefusal[]> {
   const rows = yield* tx.all<Row>(
-    // Refused by the server, or set aside because this iPad lost the page or its PDF was replaced (../sync/cache.ts
-    // `purgeInk`): those are never sent, also if the page comes back.
-    `SELECT page_id, annotation_id, type, value, CASE WHEN ${activeFileInk} THEN error ELSE coalesce(error, '${GONE}') END AS error
+    // Refused by the server, or set aside with the page's ink (`SET_ASIDE`): those are never sent, also if the page
+    // comes back.
+    `SELECT page_id, annotation_id, type, value, CASE WHEN ${activeFileInk} THEN error ELSE coalesce(error, '${SET_ASIDE}') END AS error
      FROM file_ink_commands
      WHERE (state = 'failed' OR NOT (${activeFileInk})) AND value IS NOT NULL AND json_extract(value, '$.kind') IN (${kinds})
      ORDER BY sequence`,
@@ -105,7 +108,7 @@ const REASONS: Record<string, MessageKey> = {
   rejected: "reader.markRefusedInvalid",
   no_base: "reader.markRefusedInvalid",
   dependency_failed: "reader.markRefusedEarlier",
-  [GONE]: "reader.markRefusedGone",
+  [SET_ASIDE]: "reader.markRefusedNotKept",
 };
 
 const ACTIONS = { create: "reader.markMade", change: "reader.markRecolored", delete: "reader.markDeleted" } as const;
