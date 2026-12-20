@@ -20,10 +20,52 @@ export const coverGradients = {
 export const coverImageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"] as const;
 export type StagedCover = CoverImage & { stageId: string };
 export type CoverDraft = ({ kind: "file" } & CoverImage) | { kind: "photo"; source: CoverSource; id: string; thumb?: string };
-export type PrepareCover = (pageId: string, context: CommandContext, draft: CoverDraft, file?: CoverUpload, signal?: AbortSignal) => Promise<CoverPick>;
+/**
+ * `operationId` names this preparation on the server: the ID of the queued cover command, kept with the draft. A retry
+ * after a lost reply, a restart or an app kill sends it again and gets the same pending upload back.
+ */
+export type PrepareCover = (
+  pageId: string,
+  context: CommandContext,
+  draft: CoverDraft,
+  file?: CoverUpload,
+  signal?: AbortSignal,
+  operationId?: string,
+) => Promise<CoverPick>;
 export type CoverPreparation = { id: string; pageId: string; draft: CoverDraft; readFailure?: unknown };
 export const coverDraftBudget = 2 * coverAssetLimit;
 export const coverPreparationLimit = 4;
+
+/** A picture above the server's cover upload limit (discovery `assets.coverUploadMaxBytes`), refused before upload. */
+export class CoverOverServerLimit extends Error {
+  constructor(readonly maxBytes: number) {
+    super("The image is larger than the server's cover upload limit.");
+  }
+}
+
+/** The limit in whole megabytes for the message, rounded down so the number shown is never above the real one. */
+export const coverLimitMegabytes = (maxBytes: number) => Math.max(0.1, Math.floor((maxBytes / (1024 * 1024)) * 10) / 10);
+
+/** Narrow the picker's limit to the server's ceiling, and say so when the server's ceiling is what refused the file. */
+export function withServerLimit<T extends CoverImage>(
+  pick: (path: string, limit: number) => Promise<T | null>,
+  serverMaxBytes: number | undefined,
+): (path: string, limit: number) => Promise<T | null> {
+  if (serverMaxBytes === undefined) return pick;
+  return async (path, limit) => {
+    const bounded = Math.min(limit, serverMaxBytes);
+    const serverBound = serverMaxBytes < limit;
+    let file: T | null;
+    try {
+      file = await pick(path, bounded);
+    } catch (error) {
+      if (serverBound && error instanceof ConnectionError && error.code === "request_too_large") throw new CoverOverServerLimit(serverMaxBytes);
+      throw error;
+    }
+    if (file && serverBound && file.size > serverMaxBytes) throw new CoverOverServerLimit(serverMaxBytes);
+    return file;
+  };
+}
 
 export function assertCoverImage(file: CoverImage, limit = coverAssetLimit) {
   if (!(coverImageTypes as readonly string[]).includes(file.contentType) || !/^[a-f0-9]{64}$/.test(file.hash) || !file.filename) {
@@ -86,9 +128,11 @@ export function coverPreparation(
   remote: Pick<Awaited<ReturnType<ConnectionClient["pinAccount"]>>, "request" | "postCoverImage">,
   upload: boolean,
   gallery: boolean,
+  replay = false,
 ): PrepareCover {
-  return async (pageId, { generation }, draft, file, signal) => {
-    const query = "?" + new URLSearchParams({ pageId, incarnation: generation });
+  return async (pageId, { generation }, draft, file, signal, operationId) => {
+    // An older server refuses unknown query fields, so the ID goes only where discovery announces replay.
+    const query = "?" + new URLSearchParams({ pageId, incarnation: generation, ...(replay && operationId && { operationId }) });
     if (draft.kind === "photo") {
       if (!gallery) throw new ConnectionError("api_error", { serverCode: "cover_unavailable" });
       const { source, id } = draft;
@@ -158,7 +202,9 @@ export async function uploadCoverDraft(
   if (!upload) throw new ConnectionError("api_error", { serverCode: "cover_unavailable" });
   const source = stored.hash ? await replica.authoredUploadSource(stored.hash) : undefined;
   if (draft.kind === "file" && !source) throw new ConnectionError("api_error", { serverCode: "cover_local_missing" });
-  if (!signal.aborted) return readPick(await upload(pageId, context, draft, draft.kind === "file" && source ? { ...draft, ...source } : undefined, signal));
+  if (signal.aborted) return;
+  // The command ID is stable for this draft: a replacement queues a new command, a retry keeps it.
+  return readPick(await upload(pageId, context, draft, draft.kind === "file" && source ? { ...draft, ...source } : undefined, signal, id));
 }
 
 export function coverRetryDelay(error: unknown): number | undefined {
@@ -197,6 +243,7 @@ export function coverFailure(error: unknown, kind?: CoverDraft["kind"]): string 
   if (!(error instanceof ConnectionError)) return "cover_local_missing";
   const { status, serverCode } = error.details;
   if (
+    serverCode === "cover_draft_expired" ||
     serverCode === "cover_draft_limit" ||
     serverCode === "cover_unavailable" ||
     serverCode === "cover_local_missing" ||

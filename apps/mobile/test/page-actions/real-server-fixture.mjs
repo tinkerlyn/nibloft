@@ -18,8 +18,8 @@ afterEach(async () => {
   for (const close of stop.splice(0).reverse()) await close();
 });
 
-export async function fixture() {
-  const app = await makeApp();
+export async function fixture(env = {}) {
+  const app = await makeApp(undefined, env);
   const owner = await setupAdmin(app);
   const anon = new Client(app);
   const space = await catalogSpace(owner, "Page controls");
@@ -50,6 +50,14 @@ export async function fixture() {
     const revisionRequests = [];
     const bulkRequests = [];
     const statuses = [];
+    /** One authorized request to a full path, answered as the connection client's `RequestResult`. */
+    async function call(method, path, body, extraHeaders) {
+      if (!online) throw new ConnectionError("offline");
+      const response = await anon.request(method, path, body, { ...headers, ...extraHeaders });
+      statuses.push(response.statusCode);
+      if (response.statusCode !== 200) throw apiError(response.statusCode, response.json());
+      return { status: 200, notModified: false, data: response.json() };
+    }
     async function request(method, path, body, extraHeaders) {
       if (!online) throw new ConnectionError("offline");
       const response = await anon.request(method, "/api/mobile/v1" + path, body, { ...headers, ...extraHeaders });
@@ -65,8 +73,10 @@ export async function fixture() {
         supportsPageAction: () => pageActionsAvailable,
         lifecycleRevisions: () => hooks.extended === true,
         coverRevisions: () => hooks.extended === true,
-        async prepareCover(pageId, { generation }, draft, stage, signal) {
+        async prepareCover(pageId, context, draft, stage, signal, operationId) {
           prepareCalls.push(pageId);
+          if (hooks.prepareCover) return hooks.prepareCover(call, pageId, context, draft, stage, signal, operationId);
+          const { generation } = context;
           if (hooks.beforePrepare) await hooks.beforePrepare(signal);
           if (hooks.failPrepare) throw hooks.failPrepare;
           if (draft.kind === "photo")

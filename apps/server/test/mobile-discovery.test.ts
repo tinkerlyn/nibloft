@@ -109,7 +109,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
           galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: 1, offlineNotebook: true, offlineFile: true,
         },
         documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
-        assets: { manifest: true, resumableUpload: true, coverUpload: true, coverGallery: true, customIcons: true },
+        assets: { manifest: true, resumableUpload: true, coverUpload: true, coverGallery: true, customIcons: true, coverReplay: true, coverUploadMaxBytes: 50 * 1024 * 1024 },
         annotations: { reconcile: true },
         database: { projection: true, deltas: true, people: true, membership: true },
         surfaces: { read: true, commands: true },

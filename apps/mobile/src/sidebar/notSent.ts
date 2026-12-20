@@ -485,6 +485,8 @@ function pageActionRefusal(reason: string, refused: boolean): Parameters<Transla
       return "mobilePageActions.coverPageUnavailable";
     case "cover_draft_limit":
       return "mobilePageActions.coverUploadQuota";
+    case "cover_draft_expired":
+      return "cover.draftExpired";
     case "cover_retry_exhausted":
       return "mobilePageActions.coverRetryExhausted";
     case "cover_stage_failed":

@@ -425,7 +425,9 @@ it("applies the operator migration on the current journal and on older installat
   const laterSlots = journal.slice(operatorIndex + 1);
   const stage = (name: string, excluded: string[]) => {
     const target = path.join(dir, name);
-    fs.cpSync(mobileDir, target, { recursive: true, filter: (source) => !excluded.some((slot) => path.basename(source).startsWith(slot)) });
+    // A follow-up such as 0032.01 belongs to its primary slot and leaves with it.
+    const leaves = (name: string) => excluded.some((slot) => name.startsWith(slot) || name.startsWith(`${slot.slice(0, 4)}.`));
+    fs.cpSync(mobileDir, target, { recursive: true, filter: (source) => !leaves(path.basename(source)) });
     fs.writeFileSync(path.join(target, "journal.json"), JSON.stringify(journal.filter((tag) => !excluded.includes(tag))));
     return target;
   };

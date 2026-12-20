@@ -21,7 +21,19 @@ export const mobileOperationsSchema = z.object({
   documents: z
     .object({ snapshot: flag, updates: flag, changes: flag, liveRead: flag, presence: flag, livePath: z.string().startsWith("/").optional() })
     .optional(),
-  assets: z.object({ manifest: flag, resumableUpload: flag, coverUpload: flag, coverGallery: flag, customIcons: flag }).optional(),
+  assets: z
+    .object({
+      manifest: flag,
+      resumableUpload: flag,
+      coverUpload: flag,
+      coverGallery: flag,
+      customIcons: flag,
+      /** The cover preparation routes take `operationId` and replay a committed result for it. */
+      coverReplay: flag,
+      /** The largest file, in bytes, the cover upload route takes on this instance (`MAX_UPLOAD_MB`). */
+      coverUploadMaxBytes: z.int().positive().optional(),
+    })
+    .optional(),
   annotations: z.object({ reconcile: flag }).optional(),
   database: z.object({ projection: flag, deltas: flag, people: flag, membership: flag }).optional(),
   surfaces: z.object({ read: flag, commands: flag }).optional(),

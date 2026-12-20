@@ -354,20 +354,23 @@ export async function pickPhoto(
   dataDir: string,
   maxBytes: number,
   input: { pageId: string; userId: string; source: CoverSource; id: string },
-  save = (image: Parameters<typeof attachImage>[2]) => attachImage(db, dataDir, image),
+  save: (image: Parameters<typeof attachImage>[2], credit: CoverCredit) => Promise<string> = (image) => attachImage(db, dataDir, image),
 ): Promise<CoverPick> {
   const p = await search.photo(input.source, input.id);
   let cover = p.full;
   const copied = COPIED_COVER_SOURCES.includes(p.source);
   if (copied) {
     const image = await downloadImage(p.full, maxBytes, search.allowPrivate);
-    cover = await save({
-      pageId: input.pageId,
-      userId: input.userId,
-      filename: `${p.source}-${p.id}${image.ext}`,
-      data: image.data,
-      mime: image.mime,
-    });
+    cover = await save(
+      {
+        pageId: input.pageId,
+        userId: input.userId,
+        filename: `${p.source}-${p.id}${image.ext}`,
+        data: image.data,
+        mime: image.mime,
+      },
+      p.credit as CoverCredit,
+    );
   }
   search.track(p);
   return { cover, credit: p.credit as CoverCredit, copied };

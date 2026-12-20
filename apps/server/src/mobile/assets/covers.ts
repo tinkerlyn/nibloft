@@ -6,22 +6,41 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { sql } from "drizzle-orm";
 import sharp from "sharp";
 import { z } from "zod";
-import { COVER_GRADIENTS, MOBILE_COMMAND_RETENTION_MS, coverPickInput, coverSearchQuery, mobileCatalogClockSchema, t } from "@nibloft/shared";
+import {
+  COVER_GRADIENTS,
+  MOBILE_COMMAND_RETENTION_MS,
+  coverPickInput,
+  coverSearchQuery,
+  mobileCatalogClockSchema,
+  mobileCommandIdSchema,
+  t,
+  type CoverCredit,
+  type CoverPick,
+} from "@nibloft/shared";
 import { cleanDeletedAttachments, insertAttachment } from "../../attachments.js";
 import { coverMaxBytes, discardCoverAttachment, pickPhoto } from "../../covers.js";
 import type { Db, DbLike } from "../../db/index.js";
 import { fileStore, holdFiles, streamToTemp } from "../../files.js";
 import { HttpError, notFound, parseBody } from "../../http.js";
+import { canonicalPayloadHash } from "../../page-creation.js";
 import { assertUnlocked } from "../../locks.js";
 import { requirePageRole } from "../../permissions.js";
 import { sha256OfFile } from "../../pdf.js";
 import { recheckMobileAccess, type MobileRouteScope } from "../access.js";
 import { assertMobileGeneration } from "../changes/assert-generation.js";
+import { commandTime } from "../commands/revisions.js";
 import { changedCoverReferences, referencedDrafts, startCoverReferenceTracking, stopCoverReferenceTracking } from "./cover-references.js";
 
-const target = z.strictObject({ incarnation: mobileCatalogClockSchema.shape.incarnation, pageId: z.string().min(1).max(128) });
+const target = z.strictObject({
+  incarnation: mobileCatalogClockSchema.shape.incarnation,
+  pageId: z.string().min(1).max(128),
+  // Optional: older apps send none and get a new pending upload for every request, as before.
+  operationId: mobileCommandIdSchema.optional(),
+});
 const imageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
 export const MAX_COVER_DRAFTS_PER_DEVICE = 16;
+/** The largest file the cover upload route takes. Discovery announces the same number as `assets.coverUploadMaxBytes`. */
+export const coverUploadMaxBytes = (maxUploadMb: number) => Math.floor(maxUploadMb * 1024 * 1024);
 
 function scope(method: "GET" | "POST", route: string): MobileRouteScope {
   return {
@@ -44,19 +63,63 @@ function editor(db: DbLike, req: FastifyRequest, pageId: string, incarnation: st
   return { userId: user.id, sessionId, createdAt: page.createdAt.getTime() };
 }
 
-function assertDraftCapacity(db: DbLike, sessionId: string) {
-  const full = db.get(sql`SELECT 1 FROM mobile_cover_drafts WHERE session_id = ${sessionId} LIMIT 1 OFFSET ${MAX_COVER_DRAFTS_PER_DEVICE - 1}`);
+/** A pending upload of this session with the operation ID `except` is the one being replayed and keeps its slot. */
+function assertDraftCapacity(db: DbLike, sessionId: string, except?: string) {
+  const others = except === undefined ? sql`` : sql`AND operation_id IS NOT ${except}`;
+  const full = db.get(sql`SELECT 1 FROM mobile_cover_drafts WHERE session_id = ${sessionId} ${others} LIMIT 1 OFFSET ${MAX_COVER_DRAFTS_PER_DEVICE - 1}`);
   if (full) throw new HttpError(429, "cover_draft_limit", t("error.tooManyRequests"));
 }
 
-function coverDraft(app: FastifyInstance, req: FastifyRequest, pageId: string, incarnation: string, upload = false) {
+/** A device's name for one cover preparation, and the digest of what it asked for under that name. */
+type Operation = { id: string; hash: string };
+
+function operation(id: string | undefined, route: "upload" | "photo", input: Record<string, unknown>): Operation | undefined {
+  return id === undefined ? undefined : { id, hash: canonicalPayloadHash([`covers.${route}`, input]) };
+}
+
+const draftExpired = () => new HttpError(410, "cover_draft_expired", t("cover.draftExpired"));
+
+/**
+ * The saved result of this device session's operation, or undefined when there is none and the request runs fresh.
+ * Call it after `editor()` in the same transaction, so the replay passes the checks of a fresh request first.
+ * The lookup names the session and the account: another session or account never finds the record, so it learns
+ * nothing about it and cannot block it.
+ */
+function replay(db: DbLike, req: FastifyRequest, pageId: string, { id, hash }: Operation, now = Date.now()): CoverPick | undefined {
+  const { user, sessionId } = req.mobilePrincipal!;
+  const saved = db.get<{ attachmentId: string; hash: string; result: string; expiresAt: number; pageId: string }>(sql`
+    SELECT d.attachment_id AS attachmentId, d.operation_hash AS hash, d.operation_result AS result, d.expires_at AS expiresAt, a.page_id AS pageId
+    FROM mobile_cover_drafts d JOIN attachments a ON a.id = d.attachment_id
+    WHERE d.session_id = ${sessionId} AND d.operation_id = ${id} AND a.created_by = ${user.id}
+  `);
+  if (!saved) {
+    // A draft lives for the command retention from its preparation, which is never earlier than the ID's time.
+    if (commandTime(id) <= now - MOBILE_COMMAND_RETENTION_MS) throw draftExpired();
+    return;
+  }
+  if (saved.hash !== hash) throw new HttpError(409, "id_reused", t("error.creationKeyReused"));
+  if (saved.expiresAt <= now) throw draftExpired();
+  // The page is part of the digest. A draft that moved away from it is not this operation's any more.
+  if (saved.pageId !== pageId) throw notFound();
+  assertDraftCapacity(db, sessionId, id);
+  return JSON.parse(saved.result) as CoverPick;
+}
+
+function coverDraft(app: FastifyInstance, req: FastifyRequest, pageId: string, incarnation: string, upload = false, operationId?: string) {
   const { db, config } = app;
   const store = fileStore(config.dataDir);
   const original = editor(db, req, pageId, incarnation);
-  if (upload) assertDraftCapacity(db, original.sessionId);
-  return async (filename: string, mimeType: string, size: number, sha256: string, put: (id: string) => Promise<unknown>) => {
+  if (upload) assertDraftCapacity(db, original.sessionId, operationId);
+  return async (
+    file: { filename: string; mimeType: string; size: number; sha256: string },
+    put: (id: string) => Promise<unknown>,
+    credit: CoverCredit | null,
+    named?: Operation,
+  ) => {
     const id = randomUUID();
-    assertDraftCapacity(db, original.sessionId);
+    const url = `/api/attachments/${id}`;
+    let replayed: CoverPick | undefined;
+    assertDraftCapacity(db, original.sessionId, named?.id);
     await holdFiles([id], async () => {
       try {
         await put(id);
@@ -64,10 +127,14 @@ function coverDraft(app: FastifyInstance, req: FastifyRequest, pageId: string, i
           (tx) => {
             const current = editor(tx, req, pageId, incarnation);
             if (current.createdAt !== original.createdAt) throw notFound();
+            // A concurrent request with the same operation may have committed while this one stored its bytes.
+            replayed = named && replay(tx, req, pageId, named);
+            if (replayed) return;
             assertDraftCapacity(tx, current.sessionId);
-            insertAttachment(tx, { id, pageId, filename, mimeType, size, sha256, createdBy: current.userId });
-            tx.run(sql`INSERT INTO mobile_cover_drafts(attachment_id, session_id, expires_at)
-              VALUES (${id}, ${current.sessionId}, ${Date.now() + MOBILE_COMMAND_RETENTION_MS})`);
+            insertAttachment(tx, { id, pageId, ...file, createdBy: current.userId });
+            const result = named ? JSON.stringify({ cover: url, credit, copied: true } satisfies CoverPick) : null;
+            tx.run(sql`INSERT INTO mobile_cover_drafts(attachment_id, session_id, expires_at, operation_id, operation_hash, operation_result)
+              VALUES (${id}, ${current.sessionId}, ${Date.now() + MOBILE_COMMAND_RETENTION_MS}, ${named?.id ?? null}, ${named?.hash ?? null}, ${result})`);
           },
           { behavior: "immediate" },
         );
@@ -75,10 +142,21 @@ function coverDraft(app: FastifyInstance, req: FastifyRequest, pageId: string, i
         await store.remove(id).catch((err) => app.log.warn({ err }, "Could not discard cover upload"));
         throw error;
       }
+      if (replayed) await store.remove(id).catch((err) => app.log.warn({ err }, "Could not discard cover upload"));
     });
+    if (replayed) return replayed.cover;
     app.extractor.wake();
-    return `/api/attachments/${id}`;
+    return url;
   };
+}
+
+/** Replays a committed operation before any new work, with the same checks as a fresh request. */
+function replayFirst(db: DbLike, req: FastifyRequest, pageId: string, incarnation: string, named: Operation | undefined) {
+  if (!named) return;
+  return db.transaction((tx) => {
+    editor(tx, req, pageId, incarnation);
+    return replay(tx, req, pageId, named);
+  });
 }
 
 const DRAFTS_PER_WRITE = 4;
@@ -220,9 +298,12 @@ export function registerDeviceCovers(app: FastifyInstance) {
       config: { mobileScopes: [scope("POST", "/api/pages/:id/cover/photo")], rateLimit: { max: 20, timeWindow: "1 minute" } },
     },
     async (req) => {
-      const { incarnation, pageId } = parseBody(target, req.query);
+      const { incarnation, pageId, operationId } = parseBody(target, req.query);
       const input = parseBody(coverPickInput, req.body);
-      const save = coverDraft(app, req, pageId, incarnation);
+      const named = operation(operationId, "photo", { pageId, source: input.source, id: input.id });
+      const save = coverDraft(app, req, pageId, incarnation, false, operationId);
+      const saved = replayFirst(app.db, req, pageId, incarnation, named);
+      if (saved) return saved;
       const maxBytes = coverMaxBytes(config.maxUploadMb);
       const result = await pickPhoto(
         coverSearch,
@@ -234,8 +315,13 @@ export function registerDeviceCovers(app: FastifyInstance) {
           userId: req.mobilePrincipal!.user.id,
           ...input,
         },
-        ({ filename, mime, data }) =>
-          save(filename, mime, data.length, createHash("sha256").update(data).digest("hex"), (id) => store.putBuffer(id, data, mime)),
+        ({ filename, mime, data }, credit) =>
+          save(
+            { filename, mimeType: mime, size: data.length, sha256: createHash("sha256").update(data).digest("hex") },
+            (id) => store.putBuffer(id, data, mime),
+            credit,
+            named,
+          ),
       );
       editor(app.db, req, pageId, incarnation);
       return result;
@@ -247,13 +333,13 @@ export function registerDeviceCovers(app: FastifyInstance) {
       config: { mobileScopes: [scope("POST", "/api/pages/:id/attachments")], rateLimit: { max: 20, timeWindow: "1 minute" } },
     },
     async (req) => {
-      const { incarnation, pageId } = parseBody(target, req.query);
-      const save = coverDraft(app, req, pageId, incarnation, true);
+      const { incarnation, pageId, operationId } = parseBody(target, req.query);
+      const save = coverDraft(app, req, pageId, incarnation, true, operationId);
       const file = await req.file({ throwFileSizeLimit: false });
       if (!file) throw new HttpError(400, "no_file", t("error.noFile"));
       const maxMb = config.maxUploadMb;
       const tooLarge = () => new HttpError(413, "too_large", t("error.fileTooLarge", { max: maxMb }));
-      const { file: tmp, size } = await streamToTemp(store, file.file, maxMb * 1024 * 1024, tooLarge);
+      const { file: tmp, size } = await streamToTemp(store, file.file, coverUploadMaxBytes(maxMb), tooLarge);
       try {
         if (file.file.truncated) throw tooLarge();
         const metadata = await sharp(tmp)
@@ -262,7 +348,11 @@ export function registerDeviceCovers(app: FastifyInstance) {
         const mime = metadata?.mediaType;
         if (!mime || !imageTypes.has(mime)) throw new HttpError(415, "cover_not_image", t("cover.notImage"));
         const filename = (file.filename || "cover").replace(/[\\/\r\n]/g, "_").slice(0, 255);
-        const cover = await save(filename, mime, size, await sha256OfFile(tmp), (id) => store.putFile(id, tmp, mime));
+        const sha256 = await sha256OfFile(tmp);
+        const named = operation(operationId, "upload", { pageId, filename, mediaType: mime, size, sha256 });
+        const saved = replayFirst(app.db, req, pageId, incarnation, named);
+        if (saved) return saved;
+        const cover = await save({ filename, mimeType: mime, size, sha256 }, (id) => store.putFile(id, tmp, mime), null, named);
         return { cover, credit: null, copied: true };
       } finally {
         await rm(tmp, { force: true });

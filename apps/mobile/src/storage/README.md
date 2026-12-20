@@ -35,8 +35,8 @@ Expo SQLite SDK 58 supports an explicit directory and separate async connections
 | --- | --- |
 | SQLite DB, WAL, SHM and account identity | Included. Local Document updates and later journals share this SQLite database with derived state. |
 | Verified server originals | Excluded, including offline-pinned downloads. They can be fetched again after authorization. |
-| Published authored originals and their digest markers | Included. The file becomes eligible at publication and eligibility stays with a registered hash. |
-| Install marker, staging, probes and regenerable caches | Excluded. Bring an authored asset into backup by publishing it with a pending upload ID. |
+| Published authored originals and their digest markers | Included. The file becomes eligible at publication and eligibility stays while an authored owner or pending upload holds it. When the last one lets go and only downloads (`download:`) or custom icons (`custom-icon:`) still own the file, `collectBlob` excludes it again and removes its marker. |
+| Install marker, staging, probes and regenerable caches | Excluded. Bring an authored asset into backup by publishing it with a pending upload ID. Opening the replica removes cover upload bodies (`caches/cover-<uuid>`) older than the longest cover transfer (20 minutes), which iPadOS can leave behind when it ends the app mid-upload. |
 | Quarantine and deletion tombstones | Included to retain potentially unsent work and preserve deletion intent. The original items' backup attributes travel with a quarantine rename. |
 
 `open()` reports `restoredFromBackup` when the install marker differs from the ID inside SQLite. An unreadable or malformed marker is regenerated and existing replicas also report `installMarkerLost`. Both reports persist per account until the sync layer calls `await replica.acknowledgeRestore()` after reconciliation. Each subsequent marker change requires reconciliation again. Backups run on the operating system's schedule. R02 revalidates the original account, grants and restore generation before showing restored data or replaying writes.

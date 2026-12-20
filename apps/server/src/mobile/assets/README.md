@@ -123,11 +123,34 @@ refused even if the device has the earlier URL or ETag.
 
 ## Cover images
 
-When `operations.assets.coverUpload` is true, use `POST /api/mobile/v1/covers/upload?pageId=<id>&incarnation=<generation>` with one multipart `file` part. The page must be live and unlocked and the account needs editor access. The route uses the browser upload size limit and checks the actual bytes of PNG, JPEG, GIF, WebP or AVIF files. A successful response is `{ cover, credit: null, copied: true }`. The upload creates a pending attachment and leaves the current cover intact. Use its URL as the `cover` in [the cover command](../commands/README.md#permanent-delete-page-appearance-and-row-copies). Retrying an upload can produce a new pending attachment. Unattached and otherwise unreferenced uploads expire after 30 days, and cleanup considers up to 100 per pass. Each device can have up to 16 pending attachments. The server returns `429 cover_draft_limit` at capacity. Attaching a cover frees its slot. Attached covers follow browser cleanup when replaced or removed.
+When `operations.assets.coverUpload` is true, use `POST /api/mobile/v1/covers/upload?pageId=<id>&incarnation=<generation>` with one multipart `file` part. The page must be live and unlocked and the account needs editor access. The route uses the browser upload size limit and checks the actual bytes of PNG, JPEG, GIF, WebP or AVIF files. A successful response is `{ cover, credit: null, copied: true }`. The upload creates a pending attachment and leaves the current cover intact. Use its URL as the `cover` in [the cover command](../commands/README.md#permanent-delete-page-appearance-and-row-copies). Without an operation ID (below), retrying an upload can produce a new pending attachment. The route refuses a file above `MAX_UPLOAD_MB` with `413 too_large`; discovery announces that limit in bytes as `operations.assets.coverUploadMaxBytes`. Unattached and otherwise unreferenced uploads expire after 30 days, and cleanup considers up to 100 per pass. Each device can have up to 16 pending attachments. The server returns `429 cover_draft_limit` at capacity. Attaching a cover frees its slot. Attached covers follow browser cleanup when replaced or removed.
 
 When `operations.assets.coverGallery` is true, read `GET /api/mobile/v1/covers/sources` for enabled libraries and built-in gradients. Search with `GET /api/mobile/v1/covers/search?source=<library>&q=<term>&page=<number>`. Choose a library image through `POST /api/mobile/v1/covers/photo?pageId=<id>&incarnation=<generation>` with `{ source, id }`. This uses the browser's library settings, copy rules, image checks and size cap. Apply the result through `page.setCover`. A copied photo has the same pending lifetime as an upload. A linked photo retains the library URL. Gradients only need the `gradient:<name>` value.
 
 For an attached cover, use its ID from `/api/attachments/<id>` with `GET /api/mobile/v1/assets/download?id=<id>&incarnation=<generation>`. The asset manifest for the page also lists the cover when attached. Save it alongside the authorized page for offline display and remove it when the page or grant is removed. Download requires current read access to the attachment's page. A gradient renders locally. A linked photo uses the library URL and depends on the client or library cache for offline display.
+
+### Replaying a cover preparation
+
+When `operations.assets.coverReplay` is true, both preparation routes take an optional `operationId` query field, a
+lowercase UUIDv7. The iPad uses the ID of the queued cover command, which it keeps with the draft. Send the same ID
+with the same input after a lost reply, a restart or an app kill:
+
+- An exact replay (same device session, same page and the same bytes, or the same library photo) returns the original
+  `{ cover, credit, copied }` without a second attachment or pending slot. The bytes are uploaded again, since the
+  route compares their SHA-256.
+- The same ID with changed input returns `409 id_reused`.
+- Once the draft expired before it was attached, or when the ID itself is older than the 30-day draft lifetime and
+  no draft has it, the route returns `410 cover_draft_expired`. Choose the picture again under a new ID.
+- After the draft was attached or deleted, the ID is no longer known and a request with it runs as a fresh one.
+
+The record is three columns of the pending draft row (`operation_id`, `operation_hash`, `operation_result`, migration
+`0032.01_s19_cover_operations`), so it lives exactly as long as the draft: the attach trigger, the attachment's
+deletion and the expiry pass remove it, and the 16-drafts-per-device limit bounds it. The lookup names the device
+session and the account, so another device or account never finds it, learns nothing about it and cannot block it;
+the same ID there is a different operation. Before answering, a replay passes the checks of a fresh request in the
+same transaction: the session and account (`recheckMobileAccess`), the catalog generation, editor access to the page,
+its lock, and the pending limit, where the replayed draft keeps its own slot. A copied library photo is replayed
+without asking the library again; a linked photo creates no draft and is simply chosen again.
 
 ## Custom icons
 
