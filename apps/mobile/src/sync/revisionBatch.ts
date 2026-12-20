@@ -11,9 +11,10 @@ type Answers = Map<string, Revision | ConnectionError>;
 type Reader = Pick<SyncTransport, "revisions">;
 
 /**
- * The queue as a planning pass meets it, one slot per queued command: the row or page whose base it may read, `""`
- * for a command that reads none, or `null` where a command batch must end before it (another route, a timer
- * command, a gallery creation, or a reciprocal relation edit that may wait for an earlier write).
+ * The queue as a planning pass meets it, one slot per queued command: the row or page whose base it may read, or
+ * `""` for a command that reads none. A `null` marks where a command batch must end: before a command of another
+ * route, and on both sides of a timer command, a gallery creation, or a reciprocal relation edit that may wait for an
+ * earlier write.
  */
 export type RevisionSlots = readonly (string | null)[];
 
@@ -31,17 +32,18 @@ const route = ({ command }: Entry) => (isPersonalCommand(command) ? "personal" :
 export function* revisionCandidates(tx: ReadTransaction, context: CommandContext): Task<RevisionSlots> {
   const entries = (yield* readOutbox(tx)).filter(pending);
   const created = new Set(entries.flatMap(({ command }) => (command.type === "row.create" || command.type === "page.create" ? [command.payload.id] : [])));
-  return entries.map((entry, index): string | null => {
+  return entries.flatMap((entry, index): (string | null)[] => {
     const { command } = entry;
     const previous = entries[index - 1];
-    if ((previous && route(previous) !== route(entry)) || isTimerCommand(command) || command.type === "gallery.create" || !!entry.effect.twinFields?.length)
-      return null;
+    const alone = isTimerCommand(command) || command.type === "gallery.create" || !!entry.effect.twinFields?.length;
     const lineageChanged = entry.session !== context.session || entry.generation !== context.generation;
     const edit =
       command.type === "row.setCells" ||
       (lineageChanged && /^(page|row)\./.test(command.type) && command.type !== "row.create" && command.type !== "page.create");
     const id = edit ? targetId(command) : undefined;
-    return id && !created.has(id) ? id : "";
+    const slot = id && !created.has(id) ? id : "";
+    if (alone) return [null, slot, null];
+    return previous && route(previous) !== route(entry) ? [null, slot] : [slot];
   });
 }
 
