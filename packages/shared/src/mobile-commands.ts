@@ -162,6 +162,8 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
       sidebarHidden: sidebarInput.shape.hidden.optional(),
       email: emailPrefsInput.strict().optional(),
       reader: readerPreferencesInput.optional(),
+      // Only an exact base applies; an out-of-date one is a conflict instead of being settled by the edit's time.
+      exactBases: z.literal(true).optional(),
     }),
   ),
   command("history.restore", z.object({ id }).passthrough()),

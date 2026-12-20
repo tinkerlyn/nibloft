@@ -7,6 +7,7 @@ import {
   fields,
   fieldValue,
   parsePreferenceCommand,
+  localReader,
   readerEdits,
   readerFromValues,
   readServerField,
@@ -132,6 +133,11 @@ function* rebase(
       continue;
     }
     const field = observed?.target.fields[edit.field];
+    // A carried-over setting fills only a value the account never chose; once it has one, the carried value goes.
+    if (edit.command.payload.exactBases && field && field.value !== null) {
+      yield* tx.run(queueTable, "DELETE FROM preference_commands WHERE sequence = ?", [edit.sequence]);
+      continue;
+    }
     const payload = edit.sidebarItem ? { ...edit.command.payload, sidebarHidden: hidden } : edit.command.payload;
     const command = newCommand(edit.incarnation ? nextId() : edit.command.id, edit.field, payload, field?.revision, previous.get(edit.field));
     yield* tx.run(queueTable, "UPDATE preference_commands SET id = ?, lineage = ?, incarnation = ?, command = ? WHERE sequence = ?", [
@@ -177,11 +183,13 @@ function* insertEdit(
   field: Field,
   edit: (previous: PreferenceCommand | undefined, observed: unknown) => PreferenceEdit,
   item?: SidebarItem,
+  exact = false,
 ) {
   const { observed, notices } = yield* readState(tx);
   const base = observed?.target.fields[field];
   const [old] = yield* tx.all<CommandRow>("SELECT * FROM preference_commands WHERE field = ? ORDER BY sequence DESC LIMIT 1", [field]);
-  const payload = editPayload(edit(old && decode(old).command, base?.value));
+  const edited = editPayload(edit(old && decode(old).command, base?.value));
+  const payload = exact ? { ...edited, exactBases: true as const } : edited;
   // A new choice replaces an edit that the user already knows the server could not save.
   if (notices[field] === "parked") yield* tx.run(queueTable, "DELETE FROM preference_commands WHERE field = ?", [field]);
   const previous = old?.incarnation && notices[field] !== "parked" ? old.id : undefined;
@@ -245,7 +253,7 @@ export class SqlitePreferences implements PreferenceQueue {
         catalogGuest: catalog?.guest,
         shortcutOrder: shortcutOrder(JSON.parse(state.shortcut_order)),
         theme,
-        reader: readerSynced ? readerFromValues(values) : (readerSettingsInput.safeParse(JSON.parse(state.reader)).data ?? {}),
+        reader: readerSynced ? readerFromValues(values) : localReader(state.reader),
         readerSynced,
         ready: true,
         reset: state.notice === "reset",
@@ -287,11 +295,11 @@ export class SqlitePreferences implements PreferenceQueue {
     return this.replica.write(function* (tx) {
       const { observed, reader } = yield* readState(tx);
       if (!syncsReader(observed) || reader === "{}") return;
-      const stored = readerSettingsInput.safeParse(JSON.parse(reader)).data ?? {};
-      for (const edit of readerEdits(stored)) {
+      // Each carried value applies only on its exact "never chosen" base: a value someone chose meanwhile stays.
+      for (const edit of readerEdits(localReader(reader))) {
         if (observed!.target.fields[edit.field]?.value !== null) continue;
         const [waiting] = yield* tx.all<{ id: string }>("SELECT id FROM preference_commands WHERE field = ? LIMIT 1", [edit.field]);
-        if (!waiting) yield* insertEdit(tx, nextId(), edit.field, () => edit);
+        if (!waiting) yield* insertEdit(tx, nextId(), edit.field, () => edit, undefined, true);
       }
       yield* tx.run(stateTable, "UPDATE account_preferences SET reader = '{}' WHERE singleton = 1");
     });
@@ -380,7 +388,10 @@ export class SqlitePreferences implements PreferenceQueue {
         ]);
       }
       if (outcome.outcome !== "applied" || !current) yield* rebaseDependents(tx, item, observed, nextId);
-      if (outcome.outcome !== "applied") {
+      // A carried-over setting that conflicts gives way to the account's value without a notice: nobody chose it here just now.
+      if (outcome.outcome === "conflicted" && item.command.payload.exactBases) {
+        if (notices[item.field] === "clock" || notices[item.field] === "parked") yield* noticeFor(tx, item.field);
+      } else if (outcome.outcome !== "applied") {
         yield* noticeFor(tx, item.field, outcome.outcome === "conflicted" ? "conflict" : "refused");
       } else if (notices[item.field] === "clock" || notices[item.field] === "parked") yield* noticeFor(tx, item.field);
       yield* tx.run(stateTable, "UPDATE account_preferences SET observed = ? WHERE singleton = 1", [JSON.stringify(observed)]);
@@ -425,7 +436,7 @@ export class SqlitePreferences implements PreferenceQueue {
   setReader(input: ReaderSettingsInput) {
     return this.replica.write(function* (tx) {
       const { reader } = yield* readState(tx);
-      const stored = readerSettingsInput.safeParse(JSON.parse(reader)).data ?? {};
+      const stored = localReader(reader);
       const next = readerSettingsInput.parse({ ...stored, ...input, colorLabels: { ...stored.colorLabels, ...input.colorLabels } });
       yield* tx.run(stateTable, "UPDATE account_preferences SET reader = ? WHERE singleton = 1", [JSON.stringify(next)]);
     });

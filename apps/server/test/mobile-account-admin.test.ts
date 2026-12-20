@@ -567,6 +567,62 @@ it("queues reader settings as preference fields with the same receipts and confl
   }
 });
 
+it("applies a carried-over reader setting only on an exact base, so a value chosen meanwhile stays", async () => {
+  const first = await signInDevice(anon, admin);
+  const second = await signInDevice(anon, admin);
+  const commands = "/api/mobile/v1/commands";
+  const revise = async (on: TokenPair) => expectStatus(await device(on, "GET", ACCOUNT + "/preferences"), 200).json();
+  const uuid = (time: number) => {
+    const hex = time.toString(16).padStart(12, "0");
+    const id = randomUUID();
+    return `${hex.slice(0, 8)}-${hex.slice(8)}-7${id.slice(15)}`;
+  };
+  type Revisions = { incarnation: string; fields: Record<string, { revision: string }> };
+  const carry = (bases: Revisions, reader: Record<string, unknown>, field: string, extra: Record<string, unknown> = { exactBases: true }) => ({
+    id: uuid(Date.now()),
+    type: "preferences.set",
+    dependsOn: [],
+    payload: { id: "preferences", reader, ...extra },
+    base: { [field]: bases.fields[field]!.revision },
+  });
+  const send = async (on: TokenPair, bases: Revisions, body: object) =>
+    expectStatus(await device(on, "POST", commands, { incarnation: bases.incarnation, commands: [body] }), 200).json().outcomes[0];
+  const settings = async () => expectStatus(await admin.get("/api/me/reader-settings"), 200).json().settings;
+
+  // The iPad read "never chosen"; the browser chooses before the carried value arrives, which is newer than the browser's change.
+  const read = await revise(first);
+  expectStatus(await admin.put("/api/me/reader-settings", { quoteTarget: "ask" }), 200);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(await send(first, read, carry(read, { quoteTarget: "side-pane" }, "reader.quoteTarget"))).toMatchObject({
+    outcome: "conflicted",
+    current: { fields: { "reader.quoteTarget": { value: "ask" } } },
+  });
+  expect((await settings()).quoteTarget).toBe("ask");
+
+  // Two iPads carry over different values one after the other: the first fills the setting, the second conflicts.
+  const [firstBase, secondBase] = [await revise(first), await revise(second)];
+  const firstCarry = carry(firstBase, { defaultZoom: 1.25 }, "reader.defaultZoom");
+  const applied = await send(first, firstBase, firstCarry);
+  expect(applied).toMatchObject({ outcome: "applied", target: { fields: { "reader.defaultZoom": { value: 1.25 } } } });
+  expect(await send(second, secondBase, carry(secondBase, { defaultZoom: 1.5 }, "reader.defaultZoom"))).toMatchObject({ outcome: "conflicted" });
+  expect((await settings()).defaultZoom).toBe(1.25);
+  // An exact replay returns the same receipt; the same ID with a changed payload is refused and changes nothing.
+  expect(await send(first, firstBase, firstCarry)).toEqual(applied);
+  expect(await send(first, firstBase, { ...firstCarry, payload: { ...firstCarry.payload, reader: { defaultZoom: 2 } } })).toMatchObject({
+    outcome: "refused",
+    reason: "id_reused",
+  });
+  expect((await settings()).defaultZoom).toBe(1.25);
+
+  // An ordinary edit, as queued before this option existed, keeps the time rule: newer than the browser's change, it applies.
+  const before = await revise(first);
+  expectStatus(await admin.put("/api/me/reader-settings", { defaultColor: "red" }), 200);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  expect(await send(first, before, carry(before, { defaultColor: "blue" }, "reader.defaultColor", {}))).toMatchObject({ outcome: "applied" });
+  expect((await settings()).defaultColor).toBe("blue");
+  expect(mobileCommandSchema.safeParse(carry(before, { defaultColor: "blue" }, "reader.defaultColor", { exactBases: false })).success).toBe(false);
+});
+
 it("creates and revokes an agent connection for the same account and signs it out everywhere", async () => {
   const token = await signInDevice(anon, admin);
   const second = await signInDevice(anon, admin);

@@ -319,7 +319,9 @@ export function createRevisions(actor: Actor, secret: string) {
       const needsExactBase =
         command.type === "page.rename" ||
         command.type === "page.move" ||
-        (command.type === "row.setCells" && (command.payload.exactBases || reciprocalFields?.has(field) || typeof command.base[field] === "object"));
+        (command.type === "row.setCells" && (command.payload.exactBases || reciprocalFields?.has(field) || typeof command.base[field] === "object")) ||
+        // An iPad carrying over settings it kept on its own fills only values the account never chose.
+        (command.type === "preferences.set" && command.payload.exactBases === true);
       if ((!fresh && needsExactBase) || !newerSyncClock(incoming, current)) lost.push(field);
       else changed.set(field, incoming);
     }

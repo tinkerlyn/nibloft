@@ -99,6 +99,32 @@ export function readerFromValues(values: ServerPreferences): ReaderSettingsInput
   return Object.keys(colorLabels).length ? { ...settings, colorLabels } : settings;
 }
 
+/**
+ * The reader settings kept on this iPad, read setting by setting: a value this version cannot use is left out, and the
+ * others are kept.
+ */
+export function localReader(raw: string): ReaderSettingsInput {
+  let stored: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    stored = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+  const settings: ReaderSettingsInput = {};
+  for (const key of READER_PREFERENCE_KEYS) {
+    const value = readerPreferencesInput.shape[key].safeParse(stored[key]).data;
+    if (value !== undefined) Object.assign(settings, { [key]: value });
+  }
+  const labels = stored.colorLabels && typeof stored.colorLabels === "object" ? (stored.colorLabels as Record<string, unknown>) : {};
+  const colorLabels: Partial<Record<AnnotationColor, string>> = {};
+  for (const [color, label] of Object.entries(labels)) {
+    const value = readerPreferencesInput.shape.colorLabels.unwrap().safeParse({ [color]: label }).data?.[color as AnnotationColor];
+    if (value !== undefined) colorLabels[color as AnnotationColor] = value;
+  }
+  return Object.keys(colorLabels).length ? { ...settings, colorLabels } : settings;
+}
+
 /** One queued edit for each reader setting a change sets, a color label each. */
 export function readerEdits(input: ReaderSettingsInput): PreferenceEdit[] {
   const edits: PreferenceEdit[] = [];

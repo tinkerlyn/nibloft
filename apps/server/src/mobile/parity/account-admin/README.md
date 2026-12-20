@@ -209,4 +209,6 @@ Read the preference revisions from `GET /api/mobile/v1/account/preferences`. Its
 
 Reader settings are advertised by `operations.accountAdmin.readerPreferences: true`. Their field values are what the account stored, or `null` when it never chose one; the reader then uses its default, with color labels in the reader's language. Only the known settings can be sent. Settings that newer browser clients store stay as they are. The theme stays on each device.
 
+`preferences.set` takes an optional `exactBases: true`. With it, an out-of-date base is a conflict instead of being settled by the edit's time. The iPad sets it only when it carries over reader settings it kept on its own, so a carried value fills only a setting the account never chose, even if someone chose one moments before the carried edit was made. Ordinary edits keep the time rule.
+
 The command uses the same signed bases, replay receipts, and field comparison as page and row commands. Concurrent writes to different preferences merge. A browser write to the same preference advances that field's clock. Account and credential actions have no command type.
