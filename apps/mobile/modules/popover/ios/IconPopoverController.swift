@@ -1,17 +1,23 @@
 import GameController
+import ImageIO
 import UIKit
 
 /// The icon picker: a search field, a random choice, removing the icon, and emojis in sections
-/// (recently used, then Unicode's groups, or the search results). JavaScript owns the data and the search;
-/// this view draws what it is given and reports what the person does.
+/// (recently used, then Unicode's groups, or the search results). With the server's custom icon library, a
+/// segmented control switches to its images. JavaScript owns the data and the search; this view draws what it
+/// is given and reports what the person does.
 final class IconPopoverController: PopoverContentController, UICollectionViewDataSource, UICollectionViewDelegate, UITextFieldDelegate {
   private var icons: IconsConfiguration
   private var chosen = false
   private let search = UISearchTextField()
+  private let tabControl = UISegmentedControl()
   private let randomButton = UIButton(configuration: .plain())
   private let removeButton = UIButton(configuration: .plain())
   private let message = UILabel()
   private lazy var grid = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
+  /// Custom icon cells shown without their image, reported together once a scroll settles.
+  private var needed: [String] = []
+  private var needScheduled = false
 
   init(_ configuration: PopoverConfiguration) {
     icons = configuration.icons!
@@ -57,10 +63,14 @@ final class IconPopoverController: PopoverContentController, UICollectionViewDat
     removeButton.isPointerInteractionEnabled = true
     removeButton.addAction(UIAction { [weak self] _ in self?.pickRemove() }, for: .primaryActionTriggered)
 
+    tabControl.addAction(UIAction { [weak self] _ in self?.switchTab() }, for: .valueChanged)
+    // The spacer beside it takes the free width.
+    tabControl.setContentHuggingPriority(.required, for: .horizontal)
+
     let searchRow = UIStackView(arrangedSubviews: [search, randomButton])
     searchRow.spacing = 4
     searchRow.alignment = .center
-    let removeRow = UIStackView(arrangedSubviews: [UIView(), removeButton])
+    let removeRow = UIStackView(arrangedSubviews: [tabControl, UIView(), removeButton])
     removeRow.alignment = .center
     let header = UIStackView(arrangedSubviews: [removeRow, searchRow])
     header.axis = .vertical
@@ -132,7 +142,8 @@ final class IconPopoverController: PopoverContentController, UICollectionViewDat
 
   override func update(_ configuration: PopoverConfiguration) {
     guard let next = configuration.icons, next != icons else { return }
-    let resultsChanged = next.sections != icons.sections
+    // An image arriving for a cell is not a new result: the grid stays where it is.
+    let resultsChanged = next.sections.map { $0.items.map(\.id) } != icons.sections.map { $0.items.map(\.id) }
     icons = next
     guard isViewLoaded else { return }
     apply()
@@ -144,7 +155,13 @@ final class IconPopoverController: PopoverContentController, UICollectionViewDat
   private func apply() {
     removeButton.configuration?.title = icons.remove
     removeButton.isHidden = icons.remove == nil
-    removeButton.superview?.isHidden = icons.remove == nil
+    applyTabs()
+    removeButton.superview?.isHidden = icons.remove == nil && icons.tabs == nil
+    search.placeholder = icons.searchPrompt
+    search.accessibilityLabel = icons.searchPrompt
+    randomButton.isHidden = icons.random == nil
+    randomButton.accessibilityLabel = icons.random
+    randomButton.toolTip = icons.random
     randomButton.isEnabled = icons.loading != true
     if let text = icons.message, icons.sections.allSatisfy({ $0.items.isEmpty }) {
       message.text = text
@@ -192,7 +209,25 @@ final class IconPopoverController: PopoverContentController, UICollectionViewDat
     }
   }
 
+  private func applyTabs() {
+    let tabs = icons.tabs ?? []
+    tabControl.isHidden = tabs.isEmpty
+    let titles = (0..<tabControl.numberOfSegments).map { tabControl.titleForSegment(at: $0) }
+    if titles != tabs.map(\.title) {
+      tabControl.removeAllSegments()
+      for (index, tab) in tabs.enumerated() { tabControl.insertSegment(withTitle: tab.title, at: index, animated: false) }
+    }
+    tabControl.selectedSegmentIndex = tabs.firstIndex { $0.id == icons.tab } ?? (tabs.isEmpty ? UISegmentedControl.noSegment : 0)
+  }
+
   // MARK: Actions
+
+  private func switchTab() {
+    guard let tabs = icons.tabs, tabs.indices.contains(tabControl.selectedSegmentIndex) else { return }
+    // Each tab searches its own names: start empty.
+    search.text = ""
+    send?(["type": "tab", "id": tabs[tabControl.selectedSegmentIndex].id])
+  }
 
   @objc private func searched() {
     send?(["type": "query", "text": search.text ?? ""])
@@ -247,6 +282,25 @@ final class IconPopoverController: PopoverContentController, UICollectionViewDat
     return header
   }
 
+  func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+    guard icons.sections.indices.contains(indexPath.section) else { return }
+    let items = icons.sections[indexPath.section].items
+    guard items.indices.contains(indexPath.item) else { return }
+    let item = items[indexPath.item]
+    guard item.custom == true, item.image == nil, !needed.contains(item.id) else { return }
+    needed.append(item.id)
+    guard !needScheduled else { return }
+    needScheduled = true
+    // One request for the cells a scroll brings into view, not one per cell.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+      guard let self else { return }
+      self.needScheduled = false
+      let ids = self.needed
+      self.needed.removeAll()
+      if !ids.isEmpty { self.send?(["type": "need", "ids": ids]) }
+    }
+  }
+
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
     collectionView.deselectItem(at: indexPath, animated: false)
     pick(icons.sections[indexPath.section].items[indexPath.item].id)
@@ -260,6 +314,8 @@ final class IconPopoverController: PopoverContentController, UICollectionViewDat
 private final class EmojiCell: UICollectionViewCell {
   static let reuse = "emoji"
   private let glyph = UILabel()
+  private let picture = UIImageView()
+  private var pictureURL: URL?
   private let tip = UIToolTipInteraction()
 
   override init(frame: CGRect) {
@@ -268,9 +324,20 @@ private final class EmojiCell: UICollectionViewCell {
     glyph.isAccessibilityElement = false
     glyph.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(glyph)
+    picture.contentMode = .scaleAspectFit
+    picture.tintColor = .tertiaryLabel
+    picture.layer.cornerRadius = 4
+    picture.clipsToBounds = true
+    picture.isAccessibilityElement = false
+    picture.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(picture)
     NSLayoutConstraint.activate([
       glyph.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-      glyph.centerYAnchor.constraint(equalTo: contentView.centerYAnchor)
+      glyph.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      picture.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+      picture.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      picture.widthAnchor.constraint(equalTo: contentView.widthAnchor, multiplier: 0.64),
+      picture.heightAnchor.constraint(equalTo: picture.widthAnchor)
     ])
     isAccessibilityElement = true
     accessibilityTraits = .button
@@ -291,10 +358,32 @@ private final class EmojiCell: UICollectionViewCell {
   }
 
   func configure(_ item: IconItem, side: CGFloat) {
-    glyph.font = .systemFont(ofSize: side * 0.62)
-    glyph.text = item.id
     accessibilityLabel = item.label
     tip.defaultToolTip = item.label
+    let custom = item.custom == true
+    glyph.isHidden = custom
+    picture.isHidden = !custom
+    guard custom else {
+      pictureURL = nil
+      glyph.font = .systemFont(ofSize: side * 0.62)
+      glyph.text = item.id
+      return
+    }
+    glyph.text = nil
+    let url = item.image.flatMap(URL.init(string:)).flatMap { $0.isFileURL ? $0 : nil }
+    pictureURL = url
+    let pixels = side * 0.64 * traitCollection.displayScale
+    if let url, let image = IconImages.cached(url, pixels: pixels) {
+      picture.image = image
+      return
+    }
+    // Until the image is on this device: a picture placeholder.
+    picture.image = UIImage(systemName: "photo")
+    guard let url else { return }
+    IconImages.load(url, pixels: pixels) { [weak self] image in
+      guard let self, self.pictureURL == url, let image else { return }
+      self.picture.image = image
+    }
   }
 }
 
@@ -335,5 +424,33 @@ private final class IconSectionHeader: UICollectionReusableView {
   func configure(_ title: String) {
     label.text = title
     accessibilityLabel = title
+  }
+}
+
+/// Thumbnails of cached custom icon images, decoded off the main thread. Only local files are read.
+private enum IconImages {
+  private static let images = NSCache<NSString, UIImage>()
+  private static let queue = DispatchQueue(label: "nibloft.popover.icons", qos: .userInitiated)
+
+  private static func key(_ url: URL, _ pixels: CGFloat) -> NSString { "\(Int(pixels.rounded()))|\(url.path)" as NSString }
+
+  static func cached(_ url: URL, pixels: CGFloat) -> UIImage? { images.object(forKey: key(url, pixels)) }
+
+  static func load(_ url: URL, pixels: CGFloat, done: @escaping (UIImage?) -> Void) {
+    let cacheKey = key(url, pixels)
+    queue.async {
+      let options = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: max(1, pixels),
+      ] as CFDictionary
+      let image = url.isFileURL
+        ? CGImageSourceCreateWithURL(url as CFURL, nil)
+          .flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, options) }
+          .map { UIImage(cgImage: $0) }
+        : nil
+      if let image { images.setObject(image, forKey: cacheKey) }
+      DispatchQueue.main.async { done(image) }
+    }
   }
 }

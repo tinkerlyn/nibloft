@@ -20,10 +20,13 @@ export type PopoverListItem = {
 };
 
 export type PopoverIconItem = {
-  /** The value picked: an emoji. */
+  /** The value picked: an emoji, or `icon:<id>` for a custom icon. */
   id: string;
   /** Read by VoiceOver and shown as a tooltip, in the interface language. */
   label: string;
+  /** A custom icon: drawn from `image`, a `file://` URL of its cached image, or as a placeholder until there is one. */
+  custom?: boolean;
+  image?: string;
 };
 
 export type PopoverConfiguration = {
@@ -76,8 +79,12 @@ export type PopoverConfiguration = {
   | {
       kind: "icons";
       icons: {
+        /** Emoji and custom icons, when the server has a custom icon library; the selected one is `tab`. */
+        tabs?: { id: string; title: string }[];
+        tab?: string;
         searchPrompt: string;
-        random: string;
+        /** No random choice when absent (custom icons). */
+        random?: string;
         /** Shown only while there is an icon to remove. */
         remove?: string;
         /** Loading or no result, shown instead of the grid. */
@@ -97,6 +104,9 @@ export type PopoverEvent =
   | { type: "more" }
   | { type: "previous" }
   | { type: "random" }
+  | { type: "tab"; id: string }
+  /** Custom icon cells scrolled into view whose image is not on this device yet. */
+  | { type: "need"; ids: string[] }
   | { type: "remove" };
 
 export type NativeMenuItem = {

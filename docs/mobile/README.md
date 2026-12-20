@@ -19,7 +19,8 @@ app's minimum, the app asks the administrator to update the server. An app can u
 with reduced functionality as long as that contract includes its required connection operations.
 
 After negotiating, enable each known feature only when its required operation flags are `true`. For example,
-a server without resumable uploads can still offer the rest of the app. If a required connection operation is
+a server without resumable uploads can still offer the rest of the app. Likewise, the iPad's custom icon tab needs
+`operations.assets.customIcons`, and a server without it still offers emoji. If a required connection operation is
 missing, show that mobile sign-in is unavailable and ask the administrator to update or enable it. A server with S02 and without S03 advertises sign-in and refresh while scoped application requests remain unavailable.
 
 Offer native first-admin setup only when discovery has `operations.spaceAdmin.bootstrap: true` and

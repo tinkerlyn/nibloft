@@ -69,6 +69,14 @@ public final class NibloftShellModule: Module {
       SidebarPreferences().setRecentIcons(icons, account: account)
     }
 
+    Function("customIcons") { (account: String) -> String? in
+      SidebarPreferences().customIcons(account)
+    }
+
+    Function("setCustomIcons") { (account: String, json: String?) in
+      SidebarPreferences().setCustomIcons(json, account: account)
+    }
+
     AsyncFunction("retainSceneAccounts") { (accounts: [String]) in
       MainActor.assumeIsolated { WorkspaceSceneState.retain(accounts) }
     }.runOnQueue(.main)

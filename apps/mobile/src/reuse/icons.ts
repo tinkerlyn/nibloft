@@ -2,6 +2,7 @@ export {
   CUSTOM_ICON_PREFIX,
   EMOJI_GROUPS,
   customIconId,
+  mobileCustomIconList,
   emojiGroups,
   emojiList,
   parseRecentIcons,
@@ -11,4 +12,7 @@ export {
   type Emoji,
   type EmojiEntry,
   type EmojiGroup,
+  type MobileCustomIcon,
+  type MobileCustomIconEntry,
+  type MobileCustomIconList,
 } from "@nibloft/shared";

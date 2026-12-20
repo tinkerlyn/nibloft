@@ -1,14 +1,15 @@
 import CryptoKit
 import Foundation
 
-/// Scene activities disappear with their window. Keep opaque space IDs, sidebar appearance choices and the
-/// recently used icons here, keyed by the same server, instance and user tuple as the account replica.
+/// Scene activities disappear with their window. Keep opaque space IDs, sidebar appearance choices, the
+/// recently used icons and the last list of the server's custom icons here, keyed by the same server, instance and user tuple as the account replica.
 /// They go when the account leaves the device.
 struct SidebarPreferences {
   private static let prefix = "nibloft.collapsedSpaces."
   private static let hiddenBrand = "nibloft.sidebarBrandHidden."
   private static let fullWidth = "nibloft.sidebarShortcutsFullWidth."
   private static let recentIcons = "nibloft.recentIcons."
+  private static let customIcons = "nibloft.customIcons."
   private static let lock = NSLock()
   private let defaults: UserDefaults
 
@@ -48,6 +49,17 @@ struct SidebarPreferences {
     else { defaults.set(icons, forKey: key) }
   }
 
+  /// JSON of the server's custom icon list, as the app last read it.
+  func customIcons(_ account: String) -> String? {
+    defaults.string(forKey: key(account, prefix: Self.customIcons))
+  }
+
+  func setCustomIcons(_ json: String?, account: String) {
+    let key = key(account, prefix: Self.customIcons)
+    if let json { defaults.set(json, forKey: key) }
+    else { defaults.removeObject(forKey: key) }
+  }
+
   func collapsed(_ account: String) -> [String] {
     defaults.stringArray(forKey: key(account)) ?? []
   }
@@ -64,7 +76,7 @@ struct SidebarPreferences {
   }
 
   func retain(_ accounts: [String]) {
-    let prefixes = [Self.prefix, Self.hiddenBrand, Self.fullWidth, Self.recentIcons]
+    let prefixes = [Self.prefix, Self.hiddenBrand, Self.fullWidth, Self.recentIcons, Self.customIcons]
     let keep = Set(accounts.flatMap { account in prefixes.map { key(account, prefix: $0) } })
     Self.lock.withLock {
       for key in defaults.dictionaryRepresentation().keys where !keep.contains(key) && prefixes.contains(where: key.hasPrefix) {

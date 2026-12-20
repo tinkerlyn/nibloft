@@ -37,7 +37,9 @@ You need Node.js 22 and pnpm (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
    `LOCALE_NAMES`, the catalogue to `CATALOGUES` and the Intl locale (`pl-PL`) to `INTL`. If
    [Zod](https://zod.dev) has the language, add it to `i18n/zod.ts`; if
    [emojibase-data](https://github.com/milesj/emojibase) has it, add it to `EMOJI_DATA` in
-   `apps/web/src/components/IconPicker.tsx`.
+   `apps/web/src/components/IconPicker.tsx` and, for the iPad app, to `EMOJI_LOCALES` in
+   `apps/mobile/scripts/emoji-data.mjs` and `DATA` in `apps/mobile/src/icons/emojiData.ts`, then run
+   `node scripts/emoji-data.mjs` in `apps/mobile`.
 
 3. Check it:
 

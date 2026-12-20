@@ -66,7 +66,7 @@ import { sharingClient } from "../sharing/client";
 import { canReadShares, pageShareDestination, supportsSharing } from "../sharing/model";
 import { SharingSheet } from "../sharing/SharingSheet";
 import { SpaceSettingsSheet } from "../spaces/SpaceSettingsSheet";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, ActionSheetIOS, Alert, FlatList, Modal, Share, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { useIsFocused } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -118,6 +118,8 @@ import { importActions } from "../import/entries";
 import { useImports } from "../import/useImports";
 import { canEditPageTitle, canMovePage, hasDocumentBody, iconSchema, PAGE_TYPES } from "../reuse/sidebar";
 import { IconPickerAnchor } from "../icons/IconPicker";
+import { CustomIconImagesProvider } from "../icons/images";
+import { useCustomIconLibrary } from "../icons/useCustomIcons";
 import type { PageFrame } from "../sync/types";
 import { nativePageId, openAccountDatabaseModel } from "../sync/native";
 import { RetryParentFirst } from "../sync/engine";
@@ -182,6 +184,32 @@ function SavedSearchRefusalAnnouncement({ message }: { message: string }) {
     if (message) AccessibilityInfo.announceForAccessibility(message);
   }, [message]);
   return null;
+}
+
+/** What the shell gives the views inside it: navigation, and the account's custom icon images. */
+function ShellProviders({
+  shell,
+  iconImages,
+  wantIcons,
+  children,
+}: {
+  shell: Shell;
+  iconImages: ReadonlyMap<string, string>;
+  wantIcons: (values: Iterable<string | null | undefined>) => void;
+  children: ReactNode;
+}) {
+  const icons = useMemo(() => ({ images: iconImages, want: wantIcons }), [iconImages, wantIcons]);
+  return (
+    <ShellContext.Provider value={shell}>
+      <CustomIconImagesProvider value={icons}>{children}</CustomIconImagesProvider>
+    </ShellContext.Provider>
+  );
+}
+
+/** The title's icon: an emoji, or the image of a custom icon once it is cached or fetched; never a file a page names. */
+function titleIcon(icon: string | null | undefined, images: ReadonlyMap<string, string | null>) {
+  if (!icon) return icon;
+  return images.get(icon) ?? (/^file:/i.test(icon) ? undefined : icon);
 }
 
 export function AppShell({ account, server, hidden, openAccount, openOffline }: Props) {
@@ -375,6 +403,24 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const tasksSupported = server?.descriptor.operations.personal?.tasks === true;
   const pageEdits = replica.engine && PageActions.for(replica.engine);
   const operations = server?.descriptor.operations;
+  const iconLibrary = useCustomIconLibrary({
+    identity: account.identity,
+    account: sceneKey,
+    enabled: operations?.assets?.customIcons === true,
+    online: replica.canPrefetch,
+  });
+  // Cached custom icons first. A row on screen asks for its icon: the library fetches and keeps the ones it lists, the
+  // sidebar fetches any other while online.
+  const rowIcons = useMemo(
+    () => (iconLibrary.images.size ? new Map([...sidebarIcons.icons, ...iconLibrary.images]) : sidebarIcons.icons),
+    [sidebarIcons.icons, iconLibrary.images],
+  );
+  // The open page's icon is drawn in the navigation bar title.
+  const wantIcons = iconLibrary.want;
+  const titleIconValue = page?.icon;
+  useEffect(() => {
+    wantIcons([titleIconValue]);
+  }, [titleIconValue, wantIcons]);
   const gallery = useMemo(
     () => operations?.assets?.coverGallery && coverGallery(connection.forAccount(account.identity)) || undefined,
     [account.identity, operations?.assets?.coverGallery],
@@ -452,7 +498,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         readable,
         account: replica.profile?.name ?? account.displayName ?? t("account.title"),
         avatar: replica.avatar,
-        icons: sidebarIcons.icons,
+        icons: rowIcons,
         version: server?.descriptor.version,
         status,
         timer: timer.enabled,
@@ -472,7 +518,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       replica.profile,
       account.displayName,
       replica.avatar,
-      sidebarIcons.icons,
+      rowIcons,
       server,
       status,
       timer.enabled,
@@ -1020,7 +1066,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   function navigateEvent(event: ShellEvent) {
     const { action } = event;
     if (action === "pageDownload" || action === "manageDownload") return offlinePage.press(event.text, action === "manageDownload");
-    if (action === "sidebarIcon" && event.text) return sidebarIcons.load(event.text);
+    if (action === "sidebarIcon" && event.text) return iconLibrary.lists(event.text) ? iconLibrary.want([event.text]) : sidebarIcons.load(event.text);
     if (action === "renameCancel") return setRenameId(undefined);
     if (action === "bounds") {
       setSize({
@@ -1393,7 +1439,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     title: targetTitle(selected),
     subtitle,
     symbol: pageRow?.pageType ? (pageTypeGlyph[pageRow.pageType as keyof typeof pageTypeGlyph]?.sfSymbol ?? pageTypeGlyph.unknown.sfSymbol) : "",
-    icon: page?.icon,
+    icon: titleIcon(page?.icon, rowIcons),
     compactPage: compact.page,
     compactVersion: compact.version,
     renameId,
@@ -2031,7 +2077,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   const destinations = move ? moveDestinations(catalog, move, query, t) : [];
 
   return (
-    <ShellContext.Provider value={shell}>
+    <ShellProviders shell={shell} iconImages={iconLibrary.images} wantIcons={iconLibrary.want}>
       <NativeShell
         ref={nativeShell}
         style={styles.shell}
@@ -2053,6 +2099,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             open={!!iconPage}
             account={sceneKey}
             icon={iconPage?.icon}
+            custom={iconLibrary.icons}
+            onOpen={iconLibrary.refresh}
+            onNeed={iconLibrary.want}
             onPick={(icon) => {
               setIconPageId(undefined);
               if (iconPage && icon !== (iconPage.icon ?? null)) changeIcon(iconPage, icon);
@@ -2259,7 +2308,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           {button(t("common.cancel"), () => setMove(undefined))}
         </SafeAreaView>
       </Modal>
-    </ShellContext.Provider>
+    </ShellProviders>
   );
 }
 

@@ -3,7 +3,7 @@ import { hasSearchFilters, type SearchFilters } from "../reuse/search";
 import { SavedSearchMenu, useSavedSearchList } from "../library/SavedSearchMenu";
 import { matchActions, type PaletteAction } from "../reuse/palette";
 import { type ComponentRef, useEffect, useRef, useState } from "react";
-import { AccessibilityInfo, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { AccessibilityInfo, Image, Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { NativeSearchField, NativeSearchGlyph, NativeSheetContent } from "../../modules/shell";
 import { paletteShortcut } from "../commands/actions";
@@ -13,6 +13,8 @@ import type { SyncEngine } from "../sync";
 import { searchTerms, type SearchHit, type SearchResponse } from "./query";
 import { Banner, EmptyState, Skeleton } from "./states";
 import type { MatchRange } from "./text";
+import { emojiIcon } from "../icons/display";
+import { useCustomIconImages, useWantCustomIcons } from "../icons/images";
 
 function Highlight({ text, ranges }: { text: string; ranges: MatchRange[] }) {
   let offset = 0;
@@ -47,6 +49,7 @@ type Props = {
 export function SearchSheet({ engine, offline, actions, run, open, close }: Props) {
   const { scheme, t } = useAccountPresentation();
   const { fontScale } = useWindowDimensions();
+  const images = useCustomIconImages();
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<SearchFilters>({});
   const savedEnabled = engine?.savedSearches?.supported() === true;
@@ -79,6 +82,8 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
   const searchable = searchTerms(query).length > 0 || hasFilters;
   const visible = state?.engine === engine ? state : undefined;
   const hits = searchable ? (visible?.hits ?? noHits) : noHits;
+  // The first results' custom icons are fetched if they are not on this device; the list shows a glyph until then.
+  useWantCustomIcons(hits.slice(0, 30).map((hit) => hit.icon));
   const matches = matchActions(actions, query);
   const ids = [
     ...hits.map(({ id }) => "result:" + id),
@@ -252,7 +257,14 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
                     style={[styles.row, selected === row && { backgroundColor: colors.fillSelected[scheme] }]}
                     onPress={() => choose(row)}
                   >
-                    {hit.icon ? (
+                    {images.get(hit.icon ?? "") ? (
+                      <Image
+                        accessible={false}
+                        source={{ uri: images.get(hit.icon ?? "") }}
+                        resizeMode="contain"
+                        style={[styles.glyph, { width: 21 * fontScale, height: 21 * fontScale, borderRadius: 3 }]}
+                      />
+                    ) : emojiIcon(hit.icon) ? (
                       <Text
                         accessible={false}
                         style={[styles.glyph, styles.emoji, { width: 21 * fontScale, fontSize: 17 * fontScale, lineHeight: 21 * fontScale }]}

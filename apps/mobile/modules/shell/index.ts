@@ -57,6 +57,9 @@ const shell = requireNativeModule<{
   retainSceneAccounts(accounts: string[]): Promise<void>;
   recentIcons(account: string): string[];
   setRecentIcons(account: string, icons: string[]): void;
+  /** JSON of the server's custom icon list, as last read; null when none was saved. */
+  customIcons(account: string): string | null;
+  setCustomIcons(account: string, json: string | null): void;
   copyLink(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
   smokeWidth(): number;
@@ -73,6 +76,8 @@ export const setSpaceCollapsed = shell.setSpaceCollapsed;
 export const retainSceneAccounts = shell.retainSceneAccounts;
 export const recentIcons = shell.recentIcons;
 export const setRecentIcons = shell.setRecentIcons;
+export const customIcons = shell.customIcons;
+export const setCustomIcons = shell.setCustomIcons;
 export const copyShellLink = shell.copyLink;
 export const copyShellText = shell.copyText;
 export const shellTextScales = shell.textScales;

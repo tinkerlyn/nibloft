@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Image, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { NativeShellSymbol } from "../../modules/shell";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
@@ -18,6 +18,8 @@ import type { TaskRow } from "../tasks/model";
 import { taskToday } from "../tasks/replica";
 import { homeTasks, today as localToday, upcomingEvents, type UpcomingSource } from "./model";
 import { useDatabaseWindow, useHomeTasks } from "./useHomeData";
+import { emojiIcon } from "../icons/display";
+import { useCustomIconImage } from "../icons/images";
 
 /** Frame of a widget: a small title with an icon, optional tools at the trailing end (web `Widget`). */
 export function Widget({ symbol, title, tools, children }: { symbol: string; title: ReactNode; tools?: ReactNode; children: ReactNode }) {
@@ -70,10 +72,12 @@ function ToolLink({ label, onPress }: { label: string; onPress(): void }) {
   );
 }
 
-/** A page's own icon (an emoji) or its type's symbol. */
+/** A page's own icon (an emoji, or a custom icon's cached image) or its type's symbol. */
 export function PageGlyph({ page, size }: { page: Pick<PageFrame, "icon" | "kind" | "pageType">; size: number }) {
   const { scheme } = useAccountPresentation();
-  if (page.icon && !page.icon.startsWith("custom:") && !page.icon.startsWith("/"))
+  const image = useCustomIconImage(page.icon);
+  if (image) return <Image accessible={false} source={{ uri: image }} resizeMode="contain" style={{ width: size, height: size, borderRadius: size / 8 }} />;
+  if (emojiIcon(page.icon))
     return (
       <Text style={{ fontSize: size, lineHeight: size * 1.2 }} accessible={false}>
         {page.icon}
@@ -327,7 +331,7 @@ export function UpcomingWidget({ identity, online, offline, sources, days }: Dat
                         dynamicTypeRamp={typography.cardBody.textStyle}
                         style={[styles.eventTitle, { color: colors.labelPrimary[scheme] }]}
                       >
-                        {event.row.icon && !event.row.icon.startsWith("custom:") ? event.row.icon + " " : ""}
+                        {emojiIcon(event.row.icon)?.concat(" ")}
                         {event.row.title.trim() || t("common.untitled")}
                       </Text>
                       <Text dynamicTypeRamp={typography.cardMeta.textStyle} style={[styles.eventMeta, { color: colors.labelTertiary[scheme] }]}>
@@ -390,7 +394,7 @@ function DatabaseRows({
   const canTick = !!check && !!info?.canEditCells;
   const title = info ? (
     <>
-      {database?.icon && !database.icon.startsWith("custom:") ? database.icon + " " : ""}
+      {emojiIcon(database?.icon)?.concat(" ")}
       {database?.title.trim() || t("common.untitled")}
       {info.view && info.views.length > 1 ? ` · ${info.view.name}` : ""}
     </>
@@ -442,7 +446,7 @@ function DatabaseRows({
                     dynamicTypeRamp={typography.cardBody.textStyle}
                     style={[styles.eventTitle, { color: (done ? colors.labelTertiary : colors.labelPrimary)[scheme] }, done && styles.struck]}
                   >
-                    {row.icon && !row.icon.startsWith("custom:") ? row.icon + " " : ""}
+                    {emojiIcon(row.icon)?.concat(" ")}
                     {row.title.trim() || t("common.untitled")}
                   </Text>
                 </Pressable>

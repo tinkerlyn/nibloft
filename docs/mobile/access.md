@@ -35,6 +35,8 @@ config: {
 
 Every URL parameter must have exactly one binding. Use `param` for the resource ID. An account route can bind to the signed-in user, a matching user parameter or an owned device. Bind an individual annotation with `annotationParam` as well as its attachment ID. When a path names both a parent and a child, bind the parent with `spaceParam`, `databaseParam` or `pageParam` as appropriate. The guard checks that the caller can see both sides and that they belong together. A mismatch returns the same 404 as an unknown ID. A flat row route can serve a row-only share. A nested database route requires access to the named database too.
 
+An account route has no free path parameter. When it needs an ID that names no protected resource, such as a custom icon shared by every account, take it from the query string and validate it in the handler, as `GET /api/mobile/v1/icons/image?id=<id>` does.
+
 A parameter that carries no resource ID must be listed under `nonResourceParams`. The supported types are `cursor` for a decimal sequence number of up to 16 digits and `format` for `json`, `csv` or `tsv`. The guard rejects values outside the declared type. Resource scopes require named parameters and reject wildcards. When a handler takes additional resource references in its body or returns a collection, it must authorize those references too.
 
 Custom instance and space scopes must set `guests: false`. For other resource scopes, set `guests: false` or name the registered browser path and the same HTTP method as the mobile route. The mobile guard runs the browser's guest restriction helper even when the versioned URL is different. A new guest-enabled custom resource handler must include a browser-versus-device guest parity test for its operation.

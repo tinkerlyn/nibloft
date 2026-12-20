@@ -66,6 +66,17 @@ export const mobileAssetStageResponse = z.object({ stageId, offset: size, size, 
 export const mobileAssetFinalizeResponse = z.object({ pageId, asset: mobileAssetSchema });
 export const mobileAssetStartResponse = z.union([mobileAssetStageResponse, z.object({ status: z.literal("complete"), result: mobileAssetFinalizeResponse })]);
 
+/** The server's custom page icons, as a device lists them: the same library the browser's icon picker shows. */
+export const mobileCustomIconMediaTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+/** The most icons one list carries: the newest ones, with `truncated` set when the library holds more. */
+export const mobileCustomIconLimit = 1000;
+export const mobileCustomIconSchema = z.object({ id, name: z.string(), mediaType: z.enum(mobileCustomIconMediaTypes), size, sha256 });
+/** An icon whose file the server could not read this time: a device keeps any copy it already has. */
+export const mobileUnavailableCustomIconSchema = z.object({ id, name: z.string(), unavailable: z.literal(true) });
+export const mobileCustomIconEntrySchema = z.union([mobileCustomIconSchema, mobileUnavailableCustomIconSchema]);
+export const mobileCustomIconList = z.object({ icons: z.array(mobileCustomIconEntrySchema).max(mobileCustomIconLimit), truncated: z.boolean() });
+export const mobileCustomIconImageQuery = z.strictObject({ id });
+
 export type MobileAssetIdentity = z.infer<typeof mobileAssetIdentitySchema>;
 export type MobileAsset = z.infer<typeof mobileAssetSchema>;
 export type MobileAssetManifestPage = z.infer<typeof mobileAssetManifestPage>;
@@ -74,3 +85,6 @@ export type MobileAssetStage = z.infer<typeof mobileAssetStageResponse>;
 export type MobileAssetStart = z.infer<typeof mobileAssetStartResponse>;
 export type MobileAssetFinalizeInput = z.infer<typeof mobileAssetFinalizeInput>;
 export type MobileAssetFinalized = z.infer<typeof mobileAssetFinalizeResponse>;
+export type MobileCustomIcon = z.infer<typeof mobileCustomIconSchema>;
+export type MobileCustomIconEntry = z.infer<typeof mobileCustomIconEntrySchema>;
+export type MobileCustomIconList = z.infer<typeof mobileCustomIconList>;

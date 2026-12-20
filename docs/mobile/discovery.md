@@ -53,6 +53,10 @@ required for members, the app goes straight to the browser.
 Quick capture uses `operations.commands.inboxCapture`. Show the offline capture queue only when this flag
 is true. The flag is optional within contract 2.
 
+`operations.assets.customIcons` means the device can list the server's custom page icons and read their images,
+as described in [assets](../../apps/server/src/mobile/assets/README.md#custom-icons). Without it, the app offers
+only emoji and keeps showing custom icons that pages already use.
+
 Native first-admin setup requires both `operations.spaceAdmin.bootstrap: true` and `needsSetup: true`
 from `GET /api/setup`. The discovery flag becomes false after the initial setup, even if the last
 account is later deleted. Clients use the browser setup flow for that empty instance.

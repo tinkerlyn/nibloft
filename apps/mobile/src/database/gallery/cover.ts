@@ -37,7 +37,7 @@ export function firstEmbeddedImage(bytes: Uint8Array): string | undefined {
 
 export function galleryIcon({ icon, pageType }: Pick<DatabaseRow, "icon" | "pageType">) {
   const type = pageType ?? "document";
-  if (type === "document" && typeof icon === "string" && icon && !icon.startsWith("custom:") && !icon.startsWith("/") && !icon.includes("://"))
+  if (type === "document" && typeof icon === "string" && icon && !/^(custom|icon):/.test(icon) && !icon.startsWith("/") && !icon.includes("://"))
     return { emoji: icon };
   const glyph = Object.hasOwn(pageTypeGlyph, type) ? pageTypeGlyph[type as keyof typeof pageTypeGlyph] : pageTypeGlyph.unknown;
   return { symbol: glyph.sfSymbol };

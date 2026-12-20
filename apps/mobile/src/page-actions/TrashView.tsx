@@ -9,6 +9,7 @@ import type { Translate } from "../sidebar/model";
 import type { PageTree } from "../sync";
 import type { CancelPermanentDelete } from "../sync/outbox";
 import { readTrashExtent, type LoadTrash } from "./trashPaging";
+import { emojiIcon } from "../icons/display";
 
 type Props = {
   stamp: string;
@@ -133,7 +134,7 @@ export function TrashView({
         return (
           <View key={page.id} style={[styles.row, { borderColor: colors.separator[scheme] }]}>
             <Text dynamicTypeRamp="headline" style={[styles.title, { color: primary }]}>
-              {page.icon ? page.icon + " " : ""}
+              {emojiIcon(page.icon)?.concat(" ")}
               {title}
             </Text>
             {spaces.has(page.workspaceId) && (

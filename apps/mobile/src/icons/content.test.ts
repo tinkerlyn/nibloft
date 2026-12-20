@@ -25,8 +25,14 @@ describe("icon picker content", () => {
     const { sections, remove, loading } = icons(config);
     expect(remove).toBeUndefined();
     expect(loading).toBeUndefined();
-    // A custom icon is not offered among the emojis; an emoji the data lacks keeps its glyph as its name.
-    expect(sections[0]).toEqual({ title: "icon.recent", items: [{ id: "☕", label: "hot beverage" }, { id: "🦄", label: "🦄" }] });
+    // Without a custom icon library, a custom icon is left out; an emoji the data lacks keeps its glyph as its name.
+    expect(sections[0]).toEqual({
+      title: "icon.recent",
+      items: [
+        { id: "☕", label: "hot beverage" },
+        { id: "🦄", label: "🦄" },
+      ],
+    });
     expect(sections.slice(1).map(({ title }) => title)).toEqual([0, 1, 3, 4, 5, 6, 7, 8, 9].map((g) => `icon.group.${g}`));
     expect(sections[1]!.items).toEqual([{ id: "😀", label: "grinning face" }]);
   });
@@ -43,6 +49,66 @@ describe("icon picker content", () => {
     const config = iconPickerContent({ emojis: undefined, query: "", recent: ["☕"], hasIcon: true, anchor: "title", scheme: "light", t });
     expect(config).toMatchObject({ title: "icon.change", anchor: "title" });
     expect(icons(config)).toMatchObject({ loading: true, message: "common.loading", sections: [], remove: "icon.remove" });
+  });
+});
+
+describe("custom icon tab", () => {
+  const rocket = {
+    id: "11111111-1111-4111-8111-111111111111",
+    name: "Fusée",
+    mediaType: "image/png" as const,
+    size: 4,
+    sha256: "a".repeat(64),
+    uri: "file:///r",
+  };
+  const star = { id: "22222222-2222-4222-8222-222222222222", name: "Star", mediaType: "image/gif" as const, size: 4, sha256: "b".repeat(64) };
+
+  it("offers the tabs only with a library, and keeps emoji first", () => {
+    expect(icons(iconPickerContent({ emojis, query: "", recent: [], hasIcon: false, scheme: "light", t })).tabs).toBeUndefined();
+    const emoji = icons(iconPickerContent({ emojis, query: "", recent: [], hasIcon: false, scheme: "light", t, custom: [] }));
+    expect(emoji).toMatchObject({
+      tabs: [
+        { id: "emoji", title: "icon.emoji" },
+        { id: "custom", title: "icon.customTab" },
+      ],
+      tab: "emoji",
+      random: "icon.random",
+      searchPrompt: "icon.search",
+    });
+  });
+
+  it("lists the library with its images or a placeholder, searches names and offers no random choice", () => {
+    const all = icons(iconPickerContent({ emojis, query: "", recent: [], hasIcon: true, scheme: "light", t, custom: [rocket, star], tab: "custom" }));
+    expect(all).toMatchObject({ tab: "custom", searchPrompt: "icon.searchCustom", remove: "icon.remove" });
+    expect(all.random).toBeUndefined();
+    expect(all.message).toBeUndefined();
+    expect(all.sections).toEqual([
+      {
+        items: [
+          { id: "icon:" + rocket.id, label: "Fusée", custom: true, image: "file:///r" },
+          { id: "icon:" + star.id, label: "Star", custom: true },
+        ],
+      },
+    ]);
+    // Case and accents are ignored, as in the emoji search.
+    const found = icons(iconPickerContent({ emojis, query: " fusee", recent: [], hasIcon: false, scheme: "light", t, custom: [rocket, star], tab: "custom" }));
+    expect(found.sections[0]!.items.map((item) => item.label)).toEqual(["Fusée"]);
+    const none = icons(iconPickerContent({ emojis, query: "zebra", recent: [], hasIcon: false, scheme: "light", t, custom: [rocket], tab: "custom" }));
+    expect(none).toMatchObject({ sections: [], message: "icon.noCustomFound" });
+    const empty = icons(iconPickerContent({ emojis, query: "", recent: [], hasIcon: false, scheme: "light", t, custom: [], tab: "custom" }));
+    expect(empty).toMatchObject({ sections: [], message: "icon.noCustom\nicon.uploadInBrowser" });
+  });
+
+  it("shows recently used custom icons among the recent emojis while the library has them", () => {
+    const recent = ["icon:" + star.id, "☕", "icon:33333333-3333-4333-8333-333333333333"];
+    const config = icons(iconPickerContent({ emojis, query: "", recent, hasIcon: false, scheme: "light", t, custom: [rocket, star] }));
+    expect(config.sections[0]).toEqual({
+      title: "icon.recent",
+      items: [
+        { id: "icon:" + star.id, label: "Star", custom: true },
+        { id: "☕", label: "hot beverage" },
+      ],
+    });
   });
 });
 
