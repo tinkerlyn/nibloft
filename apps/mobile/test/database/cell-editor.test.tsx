@@ -954,3 +954,132 @@ describe("file cell editor", () => {
     await second.unmount();
   });
 });
+
+describe("file cell draft", () => {
+  const files = property("files", "file", "Files");
+  // Attachment IDs are UUIDs; the letter names the file.
+  const uuid = (letter: string) => "00000000-0000-4000-8000-00000000000" + letter;
+  const file = (letter: string) => ({ id: uuid(letter), name: letter + ".txt" });
+  const queued = (id: string): KeptFile => ({
+    id: "kept-" + id,
+    databaseId: selection.databaseId,
+    rowId: "row-0",
+    propertyId: "files",
+    rowTitle: "Morning log",
+    propertyName: "Files",
+    filename: id + ".txt",
+    size: 12,
+    mediaType: "text/plain",
+    hash: "0".repeat(64),
+    queued: true,
+    attachmentId: uuid(id),
+    state: "saving",
+  });
+
+  /** An open file cell editor whose cell value and kept files change as the parent renders it again. */
+  async function open(initial: CellValue) {
+    native.interpolate = true;
+    const removeFromCell = vi.fn(async () => true);
+    const remove = vi.fn(async (_id: string) => "queued");
+    native.fileCells = { supported: true, runtime: { pick: vi.fn(), run: vi.fn(), uploads: { remove, removeFromCell, localFile: vi.fn() } }, kept: [] };
+    const root = createRoot(container);
+    const temp = makeTestTempDir("nibloft-file-draft-");
+    const slot = slotAt(join(temp, "checkpoint"));
+    const format = cellFormat("en", "mdy", { people: {}, related: {}, rollupTargets: {} });
+    const commit = vi.fn(async (_value: CellValue) => {});
+    const cancel = vi.fn();
+    const render = (value: CellValue, kept: KeptFile[] = []) => {
+      native.fileCells.kept = kept;
+      return act(async () =>
+        root.render(
+          <AdvancedCellContext.Provider value={{ model: undefined as never, selection, online: true, weekStartsOn: 1 }}>
+            <DraftCellEditor
+              prop={files}
+              value={value}
+              rowId="row-0"
+              rowTitle="Morning log"
+              format={format}
+              draftSlot={slot}
+              commit={commit}
+              cancel={cancel}
+              returnKey={() => {}}
+            />
+          </AdvancedCellContext.Provider>,
+        ),
+      );
+    };
+    await render(initial);
+    const shown = (name: string) => [...native.buttons.keys()].some((label) => label.startsWith(`mobileDatabase.openItem{"name":"${name}"}`));
+    return {
+      render,
+      slot,
+      commit,
+      cancel,
+      remove,
+      removeFromCell,
+      shown,
+      press: (label: string) => act(async () => native.buttons.get(label)!()),
+      removeItem: (name: string) => act(async () => native.buttons.get(`mobileDatabase.removeItem{"name":"${name}"}`)!()),
+      close: async () => {
+        await act(async () => root.unmount());
+        await removeTestTempDir(temp);
+      },
+    };
+  }
+
+  it("keeps a file queued while the editor is open, and saves the person's removal against the cell as it is now", async () => {
+    const f = await open([file("a"), file("b")]);
+    try {
+      await f.removeItem("a.txt");
+      // The draft keeps the value it started from, so the removal can be applied to a cell that changed meanwhile.
+      expect(f.slot.read()?.base).toBe(JSON.stringify([file("a"), file("b")]));
+      expect(native.buttons.has("mobileDatabase.invalidValue")).toBe(false);
+      // The file added in this editor finished uploading and its cell edit was queued: it is in the cell, not in the draft.
+      native.buttons.clear();
+      await f.render([file("a"), file("b"), file("n")], [queued("n")]);
+      expect(f.shown("n.txt")).toBe(true);
+      expect(f.shown("a.txt")).toBe(false);
+      await f.press("common.save");
+      expect(f.commit).toHaveBeenCalledExactlyOnceWith([file("b"), file("n")]);
+      expect(native.alert).not.toHaveBeenCalled();
+      expect(f.cancel).toHaveBeenCalledOnce();
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("removes a file added in the editor once it is queued from the cell itself, then saves the draft's own removal", async () => {
+    const f = await open([file("a"), file("b")]);
+    try {
+      await f.removeItem("a.txt");
+      native.buttons.clear();
+      await f.render([file("a"), file("b"), file("n")], [queued("n")]);
+      await f.removeItem("n.txt");
+      expect(f.remove).toHaveBeenCalledWith("kept-n");
+      expect(f.removeFromCell).toHaveBeenCalledWith("kept-n");
+      // The removal reached the cell; the kept row stays until its edits settle, and is no longer shown.
+      native.buttons.clear();
+      await f.render([file("a"), file("b")], [queued("n")]);
+      expect(f.shown("n.txt")).toBe(false);
+      await f.press("common.save");
+      expect(f.commit).toHaveBeenCalledExactlyOnceWith([file("b")]);
+      expect(native.alert).not.toHaveBeenCalled();
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("applies the person's removal to a browser's change that arrived while the editor was open, without a conflict", async () => {
+    const f = await open([file("a"), file("b")]);
+    try {
+      await f.removeItem("a.txt");
+      // A browser added a file and removed another meanwhile.
+      await f.render([file("a"), file("w")]);
+      await f.press("common.save");
+      expect(f.commit).toHaveBeenCalledExactlyOnceWith([file("w")]);
+      expect(native.alert).not.toHaveBeenCalled();
+    } finally {
+      await f.close();
+    }
+  });
+});

@@ -11,6 +11,16 @@ export class DraftRefusal extends Error {
   }
 }
 
+/** The value a merged draft started from, or undefined for a draft saved before drafts kept it (a fingerprint). */
+function draftBase(base: string): CellValue | undefined {
+  try {
+    const value = JSON.parse(base) as unknown;
+    return value === null || Array.isArray(value) ? (value as CellValue) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function useCellDraftEditor({
   value,
   initialInput,
@@ -25,6 +35,7 @@ export function useCellDraftEditor({
   protectRecoveredInput,
   requiresExplicitSave,
   canReplace = true,
+  merge,
 }: {
   value: CellValue;
   initialInput: (value: CellValue) => DraftInput;
@@ -39,6 +50,12 @@ export function useCellDraftEditor({
   protectRecoveredInput?: (input: DraftInput) => boolean;
   requiresExplicitSave?: (input: DraftInput) => boolean;
   canReplace?: boolean;
+  /**
+   * Saves the draft as a change against the cell's current value instead of a whole value: given the value the draft
+   * started from, the draft and the current value, returns what to write. The draft then keeps its base as JSON, and
+   * a cell changed meanwhile is not a conflict.
+   */
+  merge?: (base: CellValue, draft: CellValue, current: CellValue) => CellValue;
 }) {
   const { t } = useAccountPresentation();
   const [slot] = useState(draftSlot);
@@ -53,7 +70,7 @@ export function useCellDraftEditor({
     }
   });
   const [error, setError] = useState<MessageKey | undefined>(() => (recovery.failed ? "mobileSidebar.editFailed" : undefined));
-  const [session] = useState(() => createEditSession(initial, slot?.fingerprint, recovery.draft?.base));
+  const [session] = useState(() => createEditSession(initial, merge ? JSON.stringify : slot?.fingerprint, recovery.draft?.base));
   const [input, setInput] = useState<DraftInput>(recovery.draft?.input ?? defaultInput);
   const [unparsed] = useState(() => (recovery.draft && protectRecoveredInput?.(recovery.draft.input) ? recovery.draft.input : undefined));
   const inputRef = useRef(input);
@@ -137,10 +154,13 @@ export function useCellDraftEditor({
     // The journal can finish before the view delivers its optimistic value as a prop.
     const justSaved = savedWhileTyping.current;
     const current = justSaved && JSON.stringify(value) === JSON.stringify(justSaved.before) ? justSaved.after : value;
+    // A merged draft already contains the current value, so it is written over it.
+    const base = merge && candidate !== undefined ? draftBase(session.base) : undefined;
+    const next = base !== undefined ? merge!(base, candidate!, current) : candidate;
     let refusal: MessageKey | undefined;
     const outcome = await session.submit(
       current,
-      candidate,
+      next,
       async (next) => {
         try {
           await commit(next, reason === "replace", input);
@@ -149,11 +169,11 @@ export function useCellDraftEditor({
           throw error;
         }
       },
-      reason === "replace",
+      reason === "replace" || base !== undefined,
     );
     if (outcome === "saved" || outcome === "unchanged") {
       if (inputRef.current !== input) {
-        const nextBase = outcome === "saved" ? candidate! : current;
+        const nextBase = outcome === "saved" ? next! : current;
         if (outcome === "saved") savedWhileTyping.current = { before: value, after: nextBase };
         session.continueFrom(nextBase);
         persist(inputRef.current);
@@ -162,7 +182,7 @@ export function useCellDraftEditor({
       clearDraft();
       dirty.current = false;
       if (reason === "blur" && keepOpenOnBlur) {
-        const nextBase = outcome === "saved" ? candidate! : current;
+        const nextBase = outcome === "saved" ? next! : current;
         if (outcome === "saved") savedWhileTyping.current = { before: value, after: nextBase };
         session.continueFrom(nextBase);
       }

@@ -31,8 +31,13 @@ export function describeHeldFile(file: KeptFile, t: Translate) {
 }
 
 /** Held edits other than those that add a kept file, which Changes not sent lists with the file instead. */
-export function withoutHeldFileEdits<T extends { command: { id: string } }>(records: readonly T[], held: readonly KeptFile[]): T[] {
-  const files = new Set(held.map(({ commandId }) => commandId));
+export function withoutHeldFileEdits<T extends { command: { id: string; type: string } }>(
+  records: readonly T[],
+  held: { files: readonly KeptFile[]; loaded: boolean },
+): T[] {
+  // Until the held files are read, any cell edit could add a kept file: leave them all out rather than offer Replace.
+  if (!held.loaded) return records.filter(({ command }) => command.type !== "row.setCells");
+  const files = new Set(held.files.map(({ commandId }) => commandId));
   return records.filter(({ command }) => !files.has(command.id));
 }
 

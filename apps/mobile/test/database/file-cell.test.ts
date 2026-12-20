@@ -107,8 +107,14 @@ it("names a file whose cell edit the server refused by why it was refused", () =
 });
 
 it("leaves held edits that add a kept file out of the generic list, where they would offer Replace", () => {
-  const records = [{ command: { id: "file edit" } }, { command: { id: "other edit" } }];
+  const records = [
+    { command: { id: "file edit", type: "row.setCells" } },
+    { command: { id: "other edit", type: "row.setCells" } },
+    { command: { id: "rename", type: "page.update" } },
+  ];
   const held: KeptFile = { ...file(undefined), state: "held", queued: true, commandId: "file edit", heldReason: "conflicted" };
-  expect(withoutHeldFileEdits(records, [held])).toEqual([{ command: { id: "other edit" } }]);
-  expect(withoutHeldFileEdits(records, [])).toEqual(records);
+  expect(withoutHeldFileEdits(records, { files: [held], loaded: true })).toEqual([records[1], records[2]]);
+  expect(withoutHeldFileEdits(records, { files: [], loaded: true })).toEqual(records);
+  // Before the held files are read, any cell edit might be one: none of them offers Replace yet.
+  expect(withoutHeldFileEdits(records, { files: [], loaded: false })).toEqual([records[2]]);
 });

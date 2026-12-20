@@ -8,7 +8,7 @@ import { usePluginCatalog } from "../../plugins/usePluginCatalog";
 import type { CellValue, DatabaseProperty, MessageKey } from "../../reuse/database";
 import { AdvancedCellEditor } from "./advanced/AdvancedCellEditor";
 import { AdvancedCellContext } from "./advanced/context";
-import { encodeAdvancedDraft, parseAdvancedDraft, readDateDraft, readRelationDraft } from "./advanced/draft";
+import { encodeAdvancedDraft, mergeFileDraft, parseAdvancedDraft, readDateDraft, readRelationDraft } from "./advanced/draft";
 import { advancedCells } from "./advanced/registry";
 import { popoverCells } from "./popover/content";
 import { PopoverCellEditor } from "./popover/PopoverCellEditor";
@@ -132,6 +132,8 @@ export function DraftCellEditor({ prop, value, format, editorRef, rowId, rowTitl
     keepOpenOnBlur: advanced,
     protectRecoveredInput: prop.type === "date" ? (input) => !readDateDraft(input, prop, dateOrder) : undefined,
     requiresExplicitSave: prop.type === "relation" ? (input) => !!readRelationDraft(input)?.relatedRows.length : undefined,
+    // Files added on this iPad reach the cell while its editor is open, and the browser can add files too.
+    merge: prop.type === "file" ? mergeFileDraft : undefined,
     invalid: ["number", "currency", "percent"].includes(prop.type) ? "cell.invalidNumber" : "mobileDatabase.invalidValue",
     initialInput(initial) {
       if (advanced) return encodeAdvancedDraft(prop, initial);

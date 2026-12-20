@@ -182,6 +182,53 @@ export function bindFailure(error: unknown): { retry: true } | { refuse: FileCel
   return { retry: true };
 }
 
+/**
+ * Files whose cell edit the server refused after it was queued. Read from the replica alone, so Changes not sent can
+ * list them, and keep them out of the generic list that offers Replace, before the upload runtime opens and on a
+ * server without resumable uploads.
+ */
+export async function readHeldFiles(replica: Replica): Promise<KeptFile[]> {
+  const rows = await replica.read<Row & { command_state: string; command_reason: string | null }>(
+    `SELECT d.*, o.state AS command_state, o.reason AS command_reason FROM database_file_uploads AS d
+     JOIN sync_outbox AS o ON o.id = d.command_id WHERE o.state = 'not_sent' ORDER BY d.rowid`,
+  );
+  return rows.map((row) => toKept(row));
+}
+
+/**
+ * Add again: in one transaction the kept file lets go of its refused edit and the edit is discarded, so the next upload
+ * pass queues a new addition to the cell as it is now, with the same checks.
+ */
+export async function addHeldFileAgain(replica: Replica, id: string): Promise<boolean> {
+  return replica.write(function* (tx) {
+    if (yield* recoveryLocked(tx)) return false;
+    const [row] = yield* tx.all<{ command_id: string }>(
+      `SELECT d.command_id FROM database_file_uploads AS d JOIN sync_outbox AS o ON o.id = d.command_id
+       WHERE d.id = ? AND o.state = 'not_sent'`,
+      [id],
+    );
+    if (!row) return false;
+    yield* tx.run({ table, key: id }, "UPDATE database_file_uploads SET command_id = NULL, attempts = 0, retry_at = 0 WHERE id = ?", [id]);
+    if (!(yield* discardNotSent(tx, row.command_id))) throw new Error("The edit is no longer available for review.");
+    return true;
+  });
+}
+
+/** Discards a held file's refused edit; the kept row and its bytes go with it. */
+export async function discardHeldFile(replica: Replica, id: string): Promise<boolean> {
+  const discarded = await replica.write(function* (tx) {
+    if (yield* recoveryLocked(tx)) return false;
+    const [row] = yield* tx.all<{ command_id: string }>(
+      `SELECT d.command_id FROM database_file_uploads AS d JOIN sync_outbox AS o ON o.id = d.command_id
+       WHERE d.id = ? AND o.state = 'not_sent'`,
+      [id],
+    );
+    return !!row && (yield* discardNotSent(tx, row.command_id));
+  });
+  if (discarded) await finishFilePurges(replica);
+  return discarded;
+}
+
 function* creationPending(tx: Parameters<Parameters<Replica["readSnapshot"]>[0]>[0], rowId: string) {
   const rows = yield* tx.all(
     `SELECT 1 FROM sync_outbox WHERE json_extract(command, '$.type') = 'row.create' AND json_extract(command, '$.payload.id') = ?
@@ -247,48 +294,20 @@ export class FileCellUploads {
    * Files whose cell edit the server refused (a conflict, a lock), for Changes not sent. They are offered Add again
    * and Discard, never the generic Replace, which would write this iPad's older list over someone else's change.
    */
-  async held(): Promise<KeptFile[]> {
-    const rows = await this.replica.read<Row & { command_state: string; command_reason: string | null }>(
-      `SELECT d.*, o.state AS command_state, o.reason AS command_reason FROM database_file_uploads AS d
-       JOIN sync_outbox AS o ON o.id = d.command_id WHERE o.state = 'not_sent' ORDER BY d.rowid`,
-    );
-    return rows.map((row) => toKept(row));
+  held(): Promise<KeptFile[]> {
+    return readHeldFiles(this.replica);
   }
 
-  /**
-   * Changes not sent: add a held file again, to the cell as it is now. In one transaction the kept file lets go of
-   * its refused edit and the edit is discarded, so the next pass queues a new addition with the same checks.
-   */
+  /** Changes not sent: add a held file again, to the cell as it is now (`addHeldFileAgain`), then send it. */
   async addAgain(id: string): Promise<boolean> {
-    const added = await this.replica.write(function* (tx) {
-      if (yield* recoveryLocked(tx)) return false;
-      const [row] = yield* tx.all<{ command_id: string }>(
-        `SELECT d.command_id FROM database_file_uploads AS d JOIN sync_outbox AS o ON o.id = d.command_id
-         WHERE d.id = ? AND o.state = 'not_sent'`,
-        [id],
-      );
-      if (!row) return false;
-      yield* tx.run({ table, key: id }, "UPDATE database_file_uploads SET command_id = NULL, attempts = 0, retry_at = 0 WHERE id = ?", [id]);
-      if (!(yield* discardNotSent(tx, row.command_id))) throw new Error("The edit is no longer available for review.");
-      return true;
-    });
+    const added = await addHeldFileAgain(this.replica, id);
     if (added) void this.run();
     return added;
   }
 
   /** Changes not sent: discard a held file. Discarding its edit releases the kept bytes. */
-  async discardHeld(id: string): Promise<boolean> {
-    const discarded = await this.replica.write(function* (tx) {
-      if (yield* recoveryLocked(tx)) return false;
-      const [row] = yield* tx.all<{ command_id: string }>(
-        `SELECT d.command_id FROM database_file_uploads AS d JOIN sync_outbox AS o ON o.id = d.command_id
-         WHERE d.id = ? AND o.state = 'not_sent'`,
-        [id],
-      );
-      return !!row && (yield* discardNotSent(tx, row.command_id));
-    });
-    if (discarded) await finishFilePurges(this.replica);
-    return discarded;
+  discardHeld(id: string): Promise<boolean> {
+    return discardHeldFile(this.replica, id);
   }
 
   /** Kept bytes for a cell entry, for preview before the attachment is downloaded. */
@@ -361,6 +380,37 @@ export class FileCellUploads {
     // Removing the bytes also ends an upload in progress: its next slice cannot be read.
     if (result === "removed") await finishFilePurges(this.replica);
     return result;
+  }
+
+  /**
+   * Removes a file whose cell edit is already queued from the cell as it is now, as a cell edit of its own. An open
+   * editor whose draft started before the file reached the cell removes it this way.
+   */
+  async removeFromCell(id: string): Promise<boolean> {
+    const { model } = this.deps;
+    const [row] = await this.replica.read<Row>("SELECT * FROM database_file_uploads WHERE id = ?", [id]);
+    if (!row?.attachment_id || !row.command_id) return false;
+    const attachmentId = row.attachment_id;
+    const selection = JSON.parse(row.selection) as DatabaseSelection;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const live = (await model.readLiveRow(selection, row.row_id)).row;
+      const current = (live?.values[row.property_id] ?? null) as FileValue[] | null;
+      if (!current?.some((file) => file.id === attachmentId)) return true;
+      const rest = current.filter((file) => file.id !== attachmentId);
+      try {
+        await model.setCells(
+          selection,
+          row.row_id,
+          { [row.property_id]: rest.length ? rest : null },
+          { checkAdvancedChoices: true, live: { [row.property_id]: current } },
+        );
+        this.deps.send();
+        return true;
+      } catch (error) {
+        if (!(error instanceof CellChanged)) throw error;
+      }
+    }
+    throw new CellChanged();
   }
 
   /** Changes not sent: forget a refused file and its kept bytes. */
@@ -466,7 +516,8 @@ export class FileCellUploads {
         if (signal.aborted) return;
         const recorded = await this.recordAttachment(current, asset);
         if (!recorded) return;
-        current = { ...current, attachment_id: asset.id, filename: asset.filename };
+        // Recording the attachment reset the attempts, which counted upload tries: the cell edit starts its own count.
+        current = { ...current, attachment_id: asset.id, filename: asset.filename || current.filename, attempts: 0, retry_at: 0 };
       } catch (error) {
         if (signal.aborted) return;
         const outcome = uploadFailure(error);

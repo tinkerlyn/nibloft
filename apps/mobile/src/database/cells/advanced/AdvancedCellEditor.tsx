@@ -128,7 +128,16 @@ export function AdvancedCellEditor({
                   submit={returnKey}
                 />
               )}
-              {prop.type === "file" && <FileFields prop={prop} rowId={rowId} rowTitle={rowTitle} value={draft as FileValue[] | null} setValue={setValue} />}
+              {prop.type === "file" && (
+                <FileFields
+                  prop={prop}
+                  rowId={rowId}
+                  rowTitle={rowTitle}
+                  value={draft as FileValue[] | null}
+                  cell={value as FileValue[] | null}
+                  setValue={setValue}
+                />
+              )}
               {recovered && <EditorText tone="secondary">{t("mobileDatabase.recoveredDraft")}</EditorText>}
               {error && <EditorButton label={t(error)} onPress={() => (error === "mobileSidebar.syncConflicted" ? save() : showError(error, input))} />}
             </ScrollView>

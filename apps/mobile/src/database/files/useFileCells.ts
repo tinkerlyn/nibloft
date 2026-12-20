@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { connection } from "../../connection/runtime";
 import type { AccountIdentity } from "../../connection/types";
+import type { Replica } from "../../storage";
+import { replicaStorage } from "../../storage/expo";
 import { openFileCellUploads, type FileCellRuntime } from "./native";
-import type { KeptFile } from "./uploads";
+import { addHeldFileAgain, discardHeldFile, readHeldFiles, type KeptFile } from "./uploads";
 
 /** Adding files needs the server's resumable upload routes. An older server keeps today's list without Add. */
 export function useFileCellsSupported(identity: AccountIdentity | undefined) {
@@ -81,7 +83,51 @@ export function useRefusedFiles(runtime: FileCellRuntime | undefined) {
   return useKept(runtime, (opened) => opened.uploads.refused(), "refused");
 }
 
-/** Files whose cell edit the server refused, for Changes not sent with Add again. */
-export function useHeldFiles(runtime: FileCellRuntime | undefined) {
-  return useKept(runtime, (opened) => opened.uploads.held(), "held");
+/**
+ * Files whose cell edit the server refused, for Changes not sent with Add again and Discard. Read from the account's
+ * replica, not the upload runtime, so it works before the runtime opens and on a server without resumable uploads.
+ * `loaded` stays false until the first read, so the generic list can leave cell edits out until then.
+ */
+export function useHeldFileEdits(identity: AccountIdentity, runtime: FileCellRuntime | undefined) {
+  const [state, setState] = useState<{ replica?: Replica; files: KeptFile[]; loaded: boolean }>({ files: [], loaded: false });
+  useEffect(() => {
+    setState({ files: [], loaded: false });
+    let current = true;
+    let detach: (() => void) | undefined;
+    void replicaStorage.open({ canonicalOrigin: identity.issuer, instanceId: identity.instanceId, accountId: identity.userId }).then(
+      (replica) => {
+        if (!current) return;
+        let version = 0;
+        const refresh = () => {
+          const mine = ++version;
+          void readHeldFiles(replica).then(
+            (files) => {
+              if (current && mine === version) setState({ replica, files, loaded: true });
+            },
+            () => undefined,
+          );
+        };
+        detach = replica.subscribe(({ changes }) => {
+          if (changes.some((change) => change.table === "database_file_uploads" || change.table === "sync_outbox")) refresh();
+        });
+        refresh();
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+      detach?.();
+    };
+  }, [identity]);
+  const { replica, files, loaded } = state;
+  return {
+    files,
+    loaded,
+    async addAgain(id: string) {
+      if (replica && (await addHeldFileAgain(replica, id))) runtime?.run();
+    },
+    async discard(id: string) {
+      if (replica) await discardHeldFile(replica, id);
+    },
+  };
 }

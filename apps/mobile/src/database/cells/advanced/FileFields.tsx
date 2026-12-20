@@ -17,12 +17,15 @@ export function FileFields({
   rowId,
   rowTitle,
   value,
+  cell,
   setValue,
 }: {
   prop?: Pick<DatabaseProperty, "id" | "name">;
   rowId?: string;
   rowTitle?: string;
   value: FileValue[] | null;
+  /** The cell's current value, when `value` is a draft that may have started before files reached the cell. */
+  cell?: FileValue[] | null;
   setValue?: (next: FileValue[] | null) => void;
 }) {
   const { t, locale } = useAccountPresentation();
@@ -75,7 +78,12 @@ export function FileFields({
   }, [database, databaseDownload, downloads, rowDownload, rowId, value]);
 
   const queued = new Map(kept.flatMap((file) => (file.queued && file.attachmentId ? [[file.attachmentId, file] as const] : [])));
-  const waiting = kept.filter((file) => !file.queued);
+  const inDraft = new Set(value?.map(({ id }) => id));
+  const inCell = cell === undefined ? undefined : new Set(cell?.map(({ id }) => id));
+  // A file queued while the editor is open is in the cell but not in the draft: keep showing it with its state.
+  const waiting = kept.filter(
+    (file) => !file.queued || (!!file.attachmentId && !inDraft.has(file.attachmentId) && (inCell === undefined || inCell.has(file.attachmentId))),
+  );
   const count = (value?.length ?? 0) + waiting.length;
 
   async function open(id: string, name: string) {
@@ -126,10 +134,13 @@ export function FileFields({
     setNotice(undefined);
     try {
       const result = await runtime.uploads.remove(file.id);
-      // Queued meanwhile: it is now part of the cell, so remove it like any other attachment.
-      if (result === "queued" && setValue && value && file.attachmentId) {
-        const rest = value.filter(({ id }) => id !== file.attachmentId);
-        setValue(rest.length ? rest : null);
+      // Queued meanwhile: it is now part of the cell. Remove it from the draft if the draft holds it, otherwise from the
+      // cell itself, since the draft only removes what it started with.
+      if (result === "queued" && file.attachmentId) {
+        if (value?.some(({ id }) => id === file.attachmentId)) {
+          const rest = value.filter(({ id }) => id !== file.attachmentId);
+          setValue?.(rest.length ? rest : null);
+        } else await runtime.uploads.removeFromCell(file.id);
       }
     } catch {
       if (live.current) setNotice("removeFailed");

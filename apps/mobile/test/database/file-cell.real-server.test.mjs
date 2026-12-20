@@ -52,13 +52,19 @@ function uploader({ replica, engine, model, credentials, state }) {
   return uploads;
 }
 
-/** Kills the app: the replica closes without warning and opens again with a new uploader. */
-async function relaunch(account) {
+/**
+ * Kills the app: the replica closes without warning and opens again with a new uploader. With new credentials, the
+ * account comes back under a new device session.
+ */
+async function relaunch(account, credentials = account.credentials) {
   account.uploads.cancel();
   await account.uploads.drain();
   await account.replica.close();
-  const reopened = await account.f.open(account.credentials);
-  Object.assign(account, reopened);
+  const reopened = await account.f.open(credentials);
+  const newSession = credentials !== account.credentials;
+  Object.assign(account, reopened, { credentials });
+  // A new session catches up before the database is followed again.
+  if (newSession) await account.engine.sync();
   await follow(account.model, account.selection);
   account.uploads = uploader(account);
   return account;
@@ -231,6 +237,35 @@ it.each(["finalize", "start"])(
   60_000,
 );
 
+it("puts the file in the cell once when a lost finalize reply is followed by a new device session", async () => {
+  const account = await setup();
+  const { f } = account;
+  await keep(account, "session.txt");
+  f.uploads(async (request, forward) => {
+    const response = await forward();
+    if (request.path.endsWith("/finalize")) throw lost();
+    return response;
+  });
+  await account.uploads.run();
+  f.uploads(undefined);
+  expect((await keptRows(account))[0]).toMatchObject({ attachment_id: null, stage_id: expect.any(String) });
+  // Signed in again on the same replica: receipts and stages belong to the old session, so the file is uploaded again.
+  await relaunch(account, await f.connect());
+  for (const clock of [60_000, 20 * 60_000]) {
+    account.state.clock = clock;
+    await account.uploads.run();
+  }
+  await settle(account);
+  // Known limit: the server keeps both uploads as attachments of the row; the cell names one of them, once.
+  expect(serverAttachments(account)).toHaveLength(2);
+  const cell = await serverCell(account);
+  expect(cell).toHaveLength(1);
+  expect(serverAttachments(account).map(({ id }) => id)).toContain(cell[0].id);
+  expect(cellCommands(f)).toHaveLength(1);
+  expect(await keptRows(account)).toEqual([]);
+  expect(await account.uploads.refused()).toEqual([]);
+}, 90_000);
+
 it("queues the cell edit once when the app is killed after the attachment is recorded", async () => {
   const account = await setup();
   await keep(account, "recorded.txt");
@@ -329,6 +364,42 @@ it.each(["queued edit first", "upload first"])(
   },
   60_000,
 );
+
+it("gives the cell edit its own tries after an upload that needed several: one hiccup does not refuse the file", async () => {
+  const account = await setup();
+  await keep(account, "patient.txt");
+  // Four lost starts: the kept file has used four of its tries by the time the upload succeeds.
+  let lostStarts = 4;
+  account.f.uploads((request, forward) => {
+    if (request.method === "POST" && !request.path.endsWith("/finalize") && lostStarts > 0) {
+      lostStarts--;
+      throw lost();
+    }
+    return forward();
+  });
+  for (let pass = 0; pass < 4; pass++) {
+    await account.uploads.run();
+    account.state.clock += 3_600_000;
+  }
+  expect((await keptRows(account))[0]).toMatchObject({ attempts: 4, attachment_id: null, failure: null });
+  account.f.uploads(undefined);
+  // The upload succeeds, then queuing the cell edit fails once in a way trying again can help.
+  const setCells = account.model.setCells.bind(account.model);
+  let hiccups = 1;
+  account.model.setCells = async (...args) => {
+    if (hiccups-- > 0) throw new Error("The disk is busy.");
+    return setCells(...args);
+  };
+  await account.uploads.run();
+  const [row] = await keptRows(account);
+  expect(row).toMatchObject({ failure: null, command_id: null, attempts: 1 });
+  expect(row.attachment_id).toBeTruthy();
+  account.state.clock += 3_600_000;
+  await account.uploads.run();
+  await settle(account);
+  expect(await serverCell(account)).toHaveLength(1);
+  expect(await account.uploads.refused()).toEqual([]);
+}, 60_000);
 
 it("adds two files to the same cell in the order they were chosen", async () => {
   const account = await setup();
@@ -793,6 +864,73 @@ it.each([
   },
   60_000,
 );
+
+it("exports waiting files with their row, property, name and bytes when the account leaves the iPad, and counts them", async () => {
+  const account = await setup();
+  account.manager.registerUnsentWork(pendingSyncWork);
+  account.manager.registerUnsentWork(pendingFileCellWork);
+  // One file uploaded with its cell edit queued, one still waiting offline.
+  const { chosen: queued } = await keep(account, "queued.txt");
+  await account.uploads.run();
+  account.state.online = false;
+  const { chosen: waiting } = await keep(account, "waiting.pdf");
+  const rows = await keptRows(account);
+  expect(rows.map(({ command_id }) => command_id !== null)).toEqual([true, false]);
+  const paths = [await account.replica.originalPath(queued[0].hash), await account.replica.originalPath(waiting[0].hash)];
+  const { recovery } = recoveryOf(account);
+  await recovery.begin("sign_out", account.replica);
+  expect(await recovery.finish()).toBe(false);
+  let manifest, separate;
+  const counts = [];
+  const shared = await recovery.export(
+    async (content, files) => {
+      manifest = JSON.parse(content.slice(content.indexOf("{")));
+      separate = files;
+      return true;
+    },
+    (count) => {
+      counts.push(count);
+      return "Unsaved work";
+    },
+  );
+  expect(shared).toBe(true);
+  // The queued file is counted with its command, the waiting file on its own.
+  expect(manifest.commands.map(({ command }) => command.id)).toEqual([rows[0].command_id]);
+  expect(counts).toEqual([2]);
+  const fileName = (hash, extension) => `FileCell-${hash}.${extension}`;
+  expect(manifest.fileCells).toEqual([
+    expect.objectContaining({
+      keptId: rows[0].id,
+      commandId: rows[0].command_id,
+      rowId: account.row.id,
+      propertyId: account.evidence.id,
+      rowTitle: "Morning log",
+      propertyName: "Evidence",
+      filename: "queued.txt",
+      size: queued[0].size,
+      contentType: "text/plain",
+      hash: queued[0].hash,
+      separateFile: fileName(queued[0].hash, "txt"),
+    }),
+    expect.objectContaining({
+      keptId: rows[1].id,
+      commandId: null,
+      rowTitle: "Morning log",
+      propertyName: "Evidence",
+      filename: "waiting.pdf",
+      hash: waiting[0].hash,
+      separateFile: fileName(waiting[0].hash, "pdf"),
+    }),
+  ]);
+  expect(separate).toEqual([
+    { name: fileName(queued[0].hash, "txt"), path: paths[0] },
+    { name: fileName(waiting[0].hash, "pdf"), path: paths[1] },
+  ]);
+  // A copy is not permission to discard: the waiting file and its bytes stay until the person discards them.
+  expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
+  await expect(access(paths[1])).resolves.toBeUndefined();
+  expect(await keptRows(account)).toHaveLength(2);
+}, 60_000);
 
 it("would delete an uploaded file whose cell edit is not queued without asking, if the file cell check were not registered", async () => {
   const account = await setup();

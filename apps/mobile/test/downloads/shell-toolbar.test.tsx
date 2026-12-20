@@ -96,7 +96,7 @@ vi.mock("../../src/database/files/useFileCells", () => ({
   useFileCellsSupported: () => false,
   useFileCellRuntime: () => undefined,
   useRefusedFiles: () => [],
-  useHeldFiles: () => [],
+  useHeldFileEdits: () => ({ files: [], loaded: true, addAgain: async () => undefined, discard: async () => undefined }),
   useKeptFiles: () => [],
 }));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => [] }));
@@ -158,7 +158,10 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
   const server = galleryStatus
     ? ({
         ...account.identity,
-        descriptor: { operations: { commands: { pages: true, galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: 1 } }, pageTypes: { creatable: ["document"] } },
+        descriptor: {
+          operations: { commands: { pages: true, galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: 1 } },
+          pageTypes: { creatable: ["document"] },
+        },
       } as unknown as ServerProfile)
     : undefined;
   if (offline) f.network("offline");

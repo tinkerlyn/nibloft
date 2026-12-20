@@ -2,7 +2,8 @@
 
 A file cell's editor adds files from Files or Photos, up to ten per choice, with the browser's limits: at most 50
 attachments per cell (the shared cell schema) and the server's upload limit (`MAX_UPLOAD_MB`, 50 MB unless the
-administrator changes it). The server allows any media type for attachments, as in the browser. Adding needs a server
+administrator changes it). Discovery does not advertise the upload limit, so the iPad learns it from the server's
+`413 { maxBytes }` answer to the start request. The server allows any media type for attachments, as in the browser. Adding needs a server
 that advertises `operations.assets.resumableUpload`. An older server keeps the list without the Add buttons and says
 where to add files.
 
@@ -29,33 +30,45 @@ rows and properties. A file for a row created offline waits until the row's crea
 
 ## Interruptions
 
-| Killed or cut off                              | What the next pass does                                                                 |
-| ---------------------------------------------- | --------------------------------------------------------------------------------------- |
-| before the upload starts                       | starts with the saved request ID                                                        |
-| after the start, before its reply was saved    | repeats the start request; the server returns the same stage                            |
-| in the middle of the upload                    | asks for the stage's status and continues at the server's offset                        |
-| after finalize, reply lost                     | the stage is gone, so it repeats the start request, which answers with the attachment |
-| after the attachment was recorded              | queues the cell edit                                                                    |
-| after the cell edit was queued, reply lost     | the outbox replays the edit; the server's receipt recognises it                         |
-| the server's stage expired (24 hours)          | starts a new upload with new request IDs                                                |
+| Killed or cut off                           | What the next pass does                                                               |
+| ------------------------------------------- | ------------------------------------------------------------------------------------- |
+| before the upload starts                    | starts with the saved request ID                                                      |
+| after the start, before its reply was saved | repeats the start request; the server returns the same stage                          |
+| in the middle of the upload                 | asks for the stage's status and continues at the server's offset                      |
+| after finalize, reply lost                  | the stage is gone, so it repeats the start request, which answers with the attachment |
+| after the attachment was recorded           | queues the cell edit                                                                  |
+| after the cell edit was queued, reply lost  | the outbox replays the edit; the server's receipt recognises it                       |
+| the server's stage expired (24 hours)       | starts a new upload with new request IDs                                              |
+
+Receipts and stages belong to the device session. If a finalize reply is lost and the account comes back under a new
+device session (signed in again), the file is uploaded again: the cell gets it once, and the server keeps the first
+upload as an unused attachment of the row.
 
 Lost replies and unreachable servers wait 5 seconds, doubling up to 10 minutes, or as long as the server asks.
+
+## The editor while files upload
+
+The editor stays open while files upload, and its Done applies only the person's own changes. A file cell's draft keeps
+its starting value, and saving applies the difference to the cell's live value (`mergeFileDraft`): files removed in the
+editor are removed, files the draft added are added, and a file that reached the cell meanwhile, from this iPad's upload
+or from a browser, stays. A queued file stays listed in the open editor until the draft or the cell holds it; removing
+it edits the cell directly.
 
 ## Refusals
 
 A refused file is not shown in the cell. **Changes not sent** lists it with the row's title, the property's name and what
 to do. Retry starts again with new request IDs; Discard removes the kept bytes.
 
-| Reason                 | When                                                                                       |
-| ---------------------- | ------------------------------------------------------------------------------------------ |
-| `too_large`            | larger than the server's limit (only Discard)                                              |
-| `no_permission`        | the person can no longer edit the database                                                 |
-| `row_unavailable`      | the row was deleted or is no longer shared                                                 |
-| `property_unavailable` | the property was deleted or no longer holds files                                          |
-| `too_many_files`       | the cell already holds 50 attachments (only Discard)                                       |
-| `damaged_copy`         | the kept copy is missing or changed (only Discard)                                         |
-| `locked`               | the local model knows the row is locked                                                    |
-| `refused`              | any other refusal, or five failed attempts to queue the cell edit                          |
+| Reason                 | When                                                              |
+| ---------------------- | ----------------------------------------------------------------- |
+| `too_large`            | larger than the server's limit (only Discard)                     |
+| `no_permission`        | the person can no longer edit the database                        |
+| `row_unavailable`      | the row was deleted or is no longer shared                        |
+| `property_unavailable` | the property was deleted or no longer holds files                 |
+| `too_many_files`       | the cell already holds 50 attachments (only Discard)              |
+| `damaged_copy`         | the kept copy is missing or changed (only Discard)                |
+| `locked`               | the local model knows the row is locked                           |
+| `refused`              | any other refusal, or five failed attempts to queue the cell edit |
 
 The server answers 404 both for a deleted row and for one the person may no longer edit, so a 404 refreshes the database
 and uses what it shows. A lock is checked when the cell edit is sent, as in the browser: a row locked after the file was
@@ -69,14 +82,18 @@ its file, not in the generic list of refused edits, and never offers Replace. **
 the refused edit, discards the edit, and queues a new one against the cell as it is now, with the same `live` check:
 files a browser added stay, files it removed stay removed, and a cell that filled up meanwhile refuses the file as
 `too_many_files`. **Discard** discards the edit, and its kept bytes go with it. Neither runs while the account is leaving
-the iPad.
+the iPad. Held files are read from the replica alone (`readHeldFiles`, `useHeldFileEdits`), so they are listed this way
+before the upload runtime opens and on a server without resumable uploads; until that first read, no cell edit is listed
+with Replace.
 
 ## Private data
 
 Kept bytes live only in the account's replica file store. They are removed when the refusal or the unsent cell edit is
 discarded, when the file is removed before it is queued, when the cell edit settles, and with the account's replica when
 the account leaves the iPad. Sign-out and account deletion count kept files that are not queued yet as unsent work
-(`pendingFileCellWork`, registered in `sync/native.ts`); queued ones are counted with the outbox. A row with a kept file,
+(`pendingFileCellWork`, registered in `sync/native.ts`); queued ones are counted with the outbox. Sharing the unsent work
+(`account/recovery/flow.ts`) lists every kept file with its name, row title and property name and adds its bytes as
+`FileCell-<hash>.<ext>`. A row with a kept file,
 and its database, are not evicted under storage pressure until the file is sent or discarded.
 
 Whatever deletes a kept file's outbox row frees its bytes: the foreign key removes the kept row and the trigger queues

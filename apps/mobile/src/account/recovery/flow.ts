@@ -48,6 +48,51 @@ function coverAttachmentExport(rows: readonly CoverExportRow[], paths: ReadonlyM
   return { metadata, files: [...files.values()] };
 }
 
+type FileCellExportRow = {
+  id: string;
+  command_id: string | null;
+  database_id: string;
+  row_id: string;
+  property_id: string;
+  row_title: string;
+  property_name: string;
+  hash: string;
+  size: number;
+  filename: string;
+  media_type: string;
+};
+const fileCellColumns = "id, command_id, database_id, row_id, property_id, row_title, property_name, hash, size, filename, media_type";
+
+/**
+ * Files waiting to be added to a database file cell, each with its row, property and name, and its kept bytes as a
+ * separate file. Those whose cell edit is queued are also in the commands, under the same command id.
+ */
+function fileCellExport(rows: readonly FileCellExportRow[], paths: ReadonlyMap<string, string>) {
+  const files = new Map<string, RecoveryFile>();
+  const metadata = rows.map((row) => {
+    const path = paths.get(row.hash);
+    const extension = /\.([A-Za-z0-9]{1,10})$/.exec(row.filename)?.[1];
+    const name = /^[a-f0-9]{64}$/.test(row.hash) ? `FileCell-${row.hash}${extension ? "." + extension.toLowerCase() : ""}` : undefined;
+    if (path && name) files.set(row.hash, { name, path });
+    return {
+      keptId: row.id,
+      commandId: row.command_id,
+      databaseId: row.database_id,
+      rowId: row.row_id,
+      propertyId: row.property_id,
+      rowTitle: row.row_title,
+      propertyName: row.property_name,
+      filename: row.filename,
+      size: row.size,
+      contentType: row.media_type,
+      hash: row.hash,
+      separateFile: path && name ? name : null,
+    };
+  });
+  // A file whose cell edit is queued is counted with the commands.
+  return { metadata, files: [...files.values()], count: rows.filter(({ command_id }) => command_id === null).length };
+}
+
 function fileIntents(rows: readonly { intent?: unknown }[]) {
   return rows.flatMap(({ intent }) => {
     if (typeof intent !== "string") return [];
@@ -261,17 +306,19 @@ export class AccountRecovery {
     let data;
     let coverExport: ReturnType<typeof coverAttachmentExport>;
     let pdfExport: ReturnType<typeof pdfAttachmentExport>;
+    let fileCells: ReturnType<typeof fileCellExport>;
     let replica: Replica;
     try {
       replica = await this.manager.open(this.identity);
       data = await readPendingWork(replica, readInkExport, true);
       const paths = new Map<string, string>();
-      for (const { hash } of [...data.coverDrafts, ...data.filePages.map(({ file }) => file)]) {
+      for (const { hash } of [...data.coverDrafts, ...data.filePages.map(({ file }) => file), ...data.fileCells]) {
         const path = await replica.originalPath(hash);
         if (path) paths.set(hash, path);
       }
       coverExport = coverAttachmentExport(data.coverDrafts, paths);
       pdfExport = pdfAttachmentExport(data.filePages, paths);
+      fileCells = fileCellExport(data.fileCells, paths);
     } catch (error) {
       if (!(error instanceof ReplicaError) || error.code !== "corrupt") throw error;
       const recovered = await this.manager.salvageQuarantined(this.identity);
@@ -312,27 +359,43 @@ export class AccountRecovery {
           typeof page_id === "string" && typeof operation_id === "string" && typeof typed === "string" ? [{ page_id, operation_id, typed }] : [],
         ),
       );
+      const cells = fileCellExport(
+        (recovered.featureWork.D02?.database_file_uploads?.rows ?? []).flatMap((row) =>
+          ["id", "database_id", "row_id", "property_id", "row_title", "property_name", "hash", "filename", "media_type"].every(
+            (key) => typeof row[key] === "string",
+          ) &&
+          typeof row.size === "number" &&
+          (row.command_id === null || typeof row.command_id === "string")
+            ? [row as FileCellExportRow]
+            : [],
+        ),
+        paths,
+      );
       const shared = await share(
-        formatExport(summary(commands.length + ink.count + captures.length + pdfs.metadata.length + (includeUpdatesInCount ? updates.length : 0)), {
-          commands,
-          ...ink.fields,
-          documentUpdates: updates.flatMap(({ page_id, operation_id, bytes }) =>
-            bytes instanceof Uint8Array
-              ? [
-                  {
-                    pageId: page_id,
-                    operationId: operation_id,
-                    updateBase64url: base64url(bytes),
-                  },
-                ]
-              : [],
-          ),
-          ...(captures.length && { captures }),
-          ...(covers.metadata.length && { coverDrafts: covers.metadata }),
-          ...(pdfs.metadata.length && { filePages: pdfs.metadata }),
-          unreadable,
-        }),
-        [...covers.files, ...pdfs.files],
+        formatExport(
+          summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count + (includeUpdatesInCount ? updates.length : 0)),
+          {
+            commands,
+            ...ink.fields,
+            documentUpdates: updates.flatMap(({ page_id, operation_id, bytes }) =>
+              bytes instanceof Uint8Array
+                ? [
+                    {
+                      pageId: page_id,
+                      operationId: operation_id,
+                      updateBase64url: base64url(bytes),
+                    },
+                  ]
+                : [],
+            ),
+            ...(captures.length && { captures }),
+            ...(covers.metadata.length && { coverDrafts: covers.metadata }),
+            ...(pdfs.metadata.length && { filePages: pdfs.metadata }),
+            ...(cells.metadata.length && { fileCells: cells.metadata }),
+            unreadable,
+          },
+        ),
+        [...covers.files, ...pdfs.files, ...cells.files],
       );
       return { shared: shared && !unreadable.length, canPurge: false };
     }
@@ -346,16 +409,22 @@ export class AccountRecovery {
     const unreadable = [...ink.unreadable];
     if (await this.manager.hasQuarantine(this.identity)) unreadable.push("quarantine");
     const shared = await share(
-      formatExport(summary(commands.length + ink.count + captures.length + pdfExport.metadata.length + (includeUpdatesInCount ? documentUpdates.length : 0)), {
-        commands,
-        ...ink.fields,
-        ...(unreadable.length && { unreadable }),
-        documentUpdates,
-        ...(captures.length && { captures }),
-        ...(coverExport.metadata.length && { coverDrafts: coverExport.metadata }),
-        ...(pdfExport.metadata.length && { filePages: pdfExport.metadata }),
-      }),
-      [...coverExport.files, ...pdfExport.files],
+      formatExport(
+        summary(
+          commands.length + ink.count + captures.length + pdfExport.metadata.length + fileCells.count + (includeUpdatesInCount ? documentUpdates.length : 0),
+        ),
+        {
+          commands,
+          ...ink.fields,
+          ...(unreadable.length && { unreadable }),
+          documentUpdates,
+          ...(captures.length && { captures }),
+          ...(coverExport.metadata.length && { coverDrafts: coverExport.metadata }),
+          ...(pdfExport.metadata.length && { filePages: pdfExport.metadata }),
+          ...(fileCells.metadata.length && { fileCells: fileCells.metadata }),
+        },
+      ),
+      [...coverExport.files, ...pdfExport.files, ...fileCells.files],
     );
     // A copy of ink isn't permission to discard it. Also check the live
     // guards after the share sheet closes, in case more work arrived.
@@ -392,8 +461,9 @@ function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => 
       ? yield* tx.all<CoverExportRow>("SELECT command_id, hash, size, filename, content_type FROM page_cover_drafts WHERE hash IS NOT NULL")
       : [];
     const filePages = includeFiles ? fileIntents(yield* tx.all<{ intent: string }>("SELECT intent FROM file_page_outbox ORDER BY sequence")) : [];
+    const fileCells = includeFiles ? yield* tx.all<FileCellExportRow>(`SELECT ${fileCellColumns} FROM database_file_uploads ORDER BY rowid`) : [];
     const ink = yield* readInk(tx);
-    return { entries, updates, ink, captures: yield* readCaptures(tx), pendingUploads: assets!.count, coverDrafts, filePages };
+    return { entries, updates, ink, captures: yield* readCaptures(tx), pendingUploads: assets!.count, coverDrafts, filePages, fileCells };
   });
 }
 
