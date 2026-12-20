@@ -4149,6 +4149,8 @@ export const it: Catalogue = {
   "mobileSecurity.confirmEndOthers": "Tutti i browser e tutti gli altri iPad connessi a questo account verranno disconnessi. Questo iPad resta connesso. I token API e le connessioni degli agenti continuano a funzionare.",
   "mobileSecurity.endOthersHelp": "Disconnette tutti i browser e tutti gli altri iPad. Questo iPad resta connesso.",
   "mobileSecurity.othersEnded": "Tutte le altre sessioni sono state terminate.",
+  "mobileSecurity.othersEndedCount": { one: "{count} altra sessione è stata terminata.", other: "{count} altre sessioni sono state terminate." },
+  "mobileSecurity.noOthersEnded": "Non c’erano altre sessioni da terminare.",
   "mobileSecurity.created": "Creato",
   "mobileSecurity.lastUsedLabel": "Ultimo utilizzo",
   "mobileSecurity.tokenPrefix": "Inizia con",

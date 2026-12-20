@@ -4156,6 +4156,8 @@ export const fr: Messages = {
   "mobileSecurity.confirmEndOthers": "Tous les navigateurs et tous les autres iPad connectés à ce compte seront déconnectés. Cet iPad reste connecté. Les jetons d’API et les connexions d’agents continuent de fonctionner.",
   "mobileSecurity.endOthersHelp": "Déconnecte tous les navigateurs et tous les autres iPad. Cet iPad reste connecté.",
   "mobileSecurity.othersEnded": "Toutes les autres sessions ont pris fin.",
+  "mobileSecurity.othersEndedCount": { one: "{count} autre session a pris fin.", other: "{count} autres sessions ont pris fin." },
+  "mobileSecurity.noOthersEnded": "Il n’y avait aucune autre session à fermer.",
   "mobileSecurity.created": "Créé",
   "mobileSecurity.lastUsedLabel": "Dernière utilisation",
   "mobileSecurity.tokenPrefix": "Commence par",

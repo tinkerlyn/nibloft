@@ -4152,6 +4152,8 @@ export const es: Catalogue = {
   "mobileSecurity.confirmEndOthers": "Todos los navegadores y todos los demás iPad con la sesión iniciada en esta cuenta cerrarán la sesión. Este iPad mantiene la sesión. Los tokens de API y las conexiones de agentes siguen funcionando.",
   "mobileSecurity.endOthersHelp": "Cierra la sesión en todos los navegadores y en todos los demás iPad. Este iPad mantiene la sesión.",
   "mobileSecurity.othersEnded": "Se cerraron todas las demás sesiones.",
+  "mobileSecurity.othersEndedCount": { one: "Se cerró {count} otra sesión.", other: "Se cerraron {count} otras sesiones." },
+  "mobileSecurity.noOthersEnded": "No había otras sesiones que cerrar.",
   "mobileSecurity.created": "Creado",
   "mobileSecurity.lastUsedLabel": "Último uso",
   "mobileSecurity.tokenPrefix": "Empieza por",

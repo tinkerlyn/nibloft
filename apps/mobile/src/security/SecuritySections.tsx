@@ -3,7 +3,7 @@ import { AccessibilityInfo, View } from "react-native";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { SettingsButton, SettingsInput, SettingsText, styles } from "../account/preferences/SettingsUI";
 import { SettingsCell, SettingsRow, SettingsSection } from "../design/SettingsList";
-import { securityApi, type SecurityApi } from "./api";
+import { securityApi, type EndedSessions, type SecurityApi } from "./api";
 import type { AccountRequest } from "./request";
 import { useSection, useSecurityAction } from "./controls";
 import {
@@ -49,6 +49,13 @@ export function SecuritySections({ api, access }: { api: SecurityApi; access: Se
 }
 
 const END = "end";
+
+/** Says how many other sessions End All Other Sessions ended, counting only the live browser sessions the list showed. */
+export function endedMessage(t: ReturnType<typeof useAccountPresentation>["t"], ended: EndedSessions | null): string {
+  if (!ended) return t("mobileSecurity.othersEnded");
+  const count = ended.browserSessions + ended.deviceSessions;
+  return count ? t("mobileSecurity.othersEndedCount", { count }) : t("mobileSecurity.noOthersEnded");
+}
 
 export function SessionsSection({ api, access }: { api: SecurityApi; access: SecurityActions }) {
   const { t, scheme } = useAccountPresentation();
@@ -213,8 +220,8 @@ export function SessionsSection({ api, access }: { api: SecurityApi; access: Sec
                 () =>
                   void task.run(
                     (owner) => access.perform((request, signal) => securityApi(request).endOtherSessions(signal), owner),
-                    () => {
-                      AccessibilityInfo.announceForAccessibility(t("mobileSecurity.othersEnded"));
+                    (ended) => {
+                      AccessibilityInfo.announceForAccessibility(endedMessage(t, ended));
                       refreshAll();
                     },
                   ),

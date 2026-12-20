@@ -300,12 +300,16 @@ it("lists and ends the account's browser sessions and signs out everywhere else,
     expect(a.open).toHaveBeenCalledTimes(1);
     expect((await instance.browser("GET", "/api/auth/me")).status).toBe(401);
     expect((await a.security.browserSessions(signal)).map(({ id }) => id)).not.toContain(listed[0].id);
-    await expect(a.mutate((security, _connections, signal) => security.endBrowserSession(listed[0].id, signal))).rejects.toMatchObject({
-      details: { status: 404 },
-    });
+    // The server answers 404 for a session it no longer lists, which the app reads as already ended.
+    const endAgain = { url: `${instance.issuer}${mobileApiPrefix}/account/browser-sessions/${listed[0].id}`, method: "DELETE" };
+    expect((await fixture.transport({ ...endAgain, headers: { authorization: `Bearer ${a.credentials().accessToken}` } })).status).toBe(404);
+    expect(await a.mutate((security, _connections, signal) => security.endBrowserSession(listed[0].id, signal))).toBe(false);
 
-    // Ending every other session keeps this iPad and ends the other iPad and every browser session.
-    await a.mutate((security, _connections, signal) => security.endOtherSessions(signal));
+    // Ending every other session keeps this iPad and ends the other iPad and every browser session, and says how many.
+    // The step-up approvals above signed a browser in, so there is a live browser session to count.
+    const live = (await a.security.browserSessions(signal)).length;
+    expect(live).toBeGreaterThan(0);
+    expect(await a.mutate((security, _connections, signal) => security.endOtherSessions(signal))).toEqual({ browserSessions: live, deviceSessions: 1 });
     expect(await a.security.browserSessions(signal)).toEqual([]);
     expect((await probe(otherAccess)).status).toBe(401);
     expect((await a.security.sessions(signal)).map(({ deviceName, current }) => ({ deviceName, current }))).toEqual([

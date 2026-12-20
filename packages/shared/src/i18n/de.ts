@@ -4157,6 +4157,8 @@ export const de: Catalogue = {
   "mobileSecurity.confirmEndOthers": "Alle Browser und alle anderen iPads, die mit diesem Konto angemeldet sind, werden abgemeldet. Dieses iPad bleibt angemeldet. API-Tokens und Agent-Verbindungen funktionieren weiter.",
   "mobileSecurity.endOthersHelp": "Meldet alle Browser und alle anderen iPads ab. Dieses iPad bleibt angemeldet.",
   "mobileSecurity.othersEnded": "Alle anderen Sitzungen wurden beendet.",
+  "mobileSecurity.othersEndedCount": { one: "{count} andere Sitzung wurde beendet.", other: "{count} andere Sitzungen wurden beendet." },
+  "mobileSecurity.noOthersEnded": "Es gab keine anderen Sitzungen zu beenden.",
   "mobileSecurity.created": "Erstellt",
   "mobileSecurity.lastUsedLabel": "Zuletzt verwendet",
   "mobileSecurity.tokenPrefix": "Beginnt mit",

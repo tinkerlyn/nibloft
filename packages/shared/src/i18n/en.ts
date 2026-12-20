@@ -4119,6 +4119,8 @@ export const en = {
   "mobileSecurity.confirmEndOthers": "Every browser and every other iPad signed in to this account will be signed out. This iPad stays signed in. API tokens and agent connections keep working.",
   "mobileSecurity.endOthersHelp": "Signs out every browser and every other iPad. This iPad stays signed in.",
   "mobileSecurity.othersEnded": "All other sessions were ended.",
+  "mobileSecurity.othersEndedCount": { one: "{count} other session was ended.", other: "{count} other sessions were ended." },
+  "mobileSecurity.noOthersEnded": "There were no other sessions to end.",
   "mobileSecurity.created": "Created",
   "mobileSecurity.lastUsedLabel": "Last used",
   "mobileSecurity.tokenPrefix": "Starts with",

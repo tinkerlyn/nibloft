@@ -2,7 +2,7 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { tIn } from "../../src/reuse/i18n";
 import type { SecurityApi } from "../../src/security/api";
-import { SessionsSection, type SecurityActions } from "../../src/security/SecuritySections";
+import { endedMessage, SessionsSection, type SecurityActions } from "../../src/security/SecuritySections";
 
 const ui = vi.hoisted(() => ({
   sections: new Map<unknown, { data?: unknown; loading?: boolean; failed?: boolean; refresh: () => void }>(),
@@ -133,6 +133,18 @@ it("asks before ending every other session, says what ends, and never ends this 
   (ui.confirm.mock.calls[0][2] as () => void)();
   expect(actions.endCurrent).not.toHaveBeenCalled();
   expect(ui.run).toHaveBeenCalledTimes(1);
+  // Once ended, it says how many sessions the server ended and reloads both lists.
+  (ui.run.mock.calls[0][1] as (ended: unknown) => void)({ browserSessions: 2, deviceSessions: 1 });
+  expect(ui.announce).toHaveBeenCalledWith("3 other sessions were ended.");
+  expect(ui.sections.get(api.sessions)?.refresh).toHaveBeenCalledTimes(1);
+  expect(ui.sections.get(api.browserSessions)?.refresh).toHaveBeenCalledTimes(1);
+});
+
+it("counts what End All Other Sessions ended, and falls back to plain words when the server gave no counts", () => {
+  expect(endedMessage(t, { browserSessions: 1, deviceSessions: 0 })).toBe("1 other session was ended.");
+  expect(endedMessage(t, { browserSessions: 0, deviceSessions: 0 })).toBe("There were no other sessions to end.");
+  expect(endedMessage(t, null)).toBe(t("mobileSecurity.othersEnded"));
+  expect(endedMessage(tIn.bind(null, "de"), { browserSessions: 1, deviceSessions: 1 })).toBe("2 andere Sitzungen wurden beendet.");
 });
 
 it("keeps session actions unavailable offline instead of queueing them", () => {
