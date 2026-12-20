@@ -1,7 +1,7 @@
 import * as Y from "yjs";
 import { indexableDocument } from "../../src/search/document";
-import { indexDocumentEntries } from "../../src/search/indexing";
-import { querySearch } from "../../src/search/query";
+import { indexDocumentEntries, resumeSearchIndex } from "../../src/search/indexing";
+import { maxResults, querySearch } from "../../src/search/query";
 import type { Replica } from "../../src/storage";
 import { ReplicaManager } from "../../src/storage/manager";
 import { storageTransaction } from "../../src/storage/transaction";
@@ -136,6 +136,154 @@ function* history(tx: WriteTransaction, secureDelete: boolean, seed: number): Ta
   yield* sql.runInternal(change, "DROP TABLE temp.history");
   yield* sql.runInternal(change, "DROP TABLE temp.history_pages");
   return { wrong };
+}
+
+const clock = () => globalThis.performance?.now() ?? Date.now();
+const round = (ms: number) => Math.round(ms * 10) / 10;
+function timings(samples: number[]) {
+  // Hermes has no Array.prototype.toSorted.
+  const sorted = [...samples].sort((a, b) => a - b);
+  const at = (fraction: number) => round(sorted[Math.ceil(sorted.length * fraction) - 1]!);
+  return { p50: at(0.5), p95: at(0.95), worst: round(sorted[sorted.length - 1]!) };
+}
+const benchmarkQueries = ["c", "ca", "caf", "cafe", "lesson", "京都", "京都国", "atlas", "plants", "nohit", "straße", "édition", "zq", "climbing plants", "ca pl", "notes 1"];
+
+/**
+ * Query times on the corpus of test/search/benchmark.test.ts at 1× (20,000 pages, 2,000 Documents of 8 passages), plus
+ * the slow case: 20 Documents of 500 blocks with the word only in the last block. Built with SQL rather than through
+ * downloads, so that it fits in the device check's time; the rows are the ones the downloads would write.
+ */
+async function queryTimes(replica: Replica) {
+  const frames: MobileCatalogEntry[] = [
+    { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null },
+    { type: "space", id: "w", name: "Benchmark", kind: "shared", icon: null, role: "owner", order: 0 },
+  ];
+  await replaceCatalog(replica, "session", { incarnation, seq: "1", frameCount: frames.length, proof: "x".repeat(43) }, frames, now);
+  const started = clock();
+  const frame = (id: string, title: string, i: string) =>
+    `json_object('type', 'page', 'id', ${id}, 'workspaceId', 'w', 'parentId', NULL, 'kind', 'page', 'pageType', NULL, 'title', ${title},
+      'icon', NULL, 'position', ${i}, 'role', 'full',
+      'tree', json_object('section', 'space', 'parentId', NULL, 'createdAt', ${now} + ${i} * 3, 'spaceRow', ${i} + 1, 'sharedGrant', NULL))`;
+  await replica.write(function* (tx) {
+    const sql = storageTransaction(tx);
+    const entries = { table: "replica_search_entries" };
+    yield* sql.runInternal(
+      { table: "sync_frames" },
+      `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19999)
+       INSERT INTO sync_frames(key, frame) SELECT 'page:' || id, ${frame("id", "title", "i")} FROM (
+         SELECT i, 'p' || printf('%06d', i) AS id, CASE WHEN i = 10000 THEN 'Unique atlas document'
+           ELSE 'Catalog lesson ' || CASE WHEN i % 8 THEN 'Field notes' ELSE 'Café resource' END || ' ' || i END AS title FROM n)`,
+    );
+    yield* sql.runInternal(
+      { table: "sync_frames" },
+      `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19)
+       INSERT INTO sync_frames(key, frame) SELECT 'page:' || id, ${frame("id", "'Long document ' || i", "20000 + i")} FROM (SELECT i, 'long' || i AS id FROM n)`,
+    );
+    // The catalog's title entries; their triggers add the pages to the index.
+    yield* sql.runInternal(
+      entries,
+      `INSERT INTO replica_search_entries(page_id, source, is_title, entry_key, text, original, search_mask)
+       SELECT substr(key, 6), 'catalog', 1, 'catalog:title', '', frame ->> 'title', 0 FROM sync_frames WHERE key GLOB 'page:*' ORDER BY key`,
+    );
+    // Passages as indexDocumentEntries writes them: the text folded as fold() does for these words.
+    yield* sql.runInternal(
+      entries,
+      `WITH RECURSIVE d(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM d WHERE i < 1999), b(j) AS (SELECT 0 UNION ALL SELECT j + 1 FROM b WHERE j < 7)
+       INSERT INTO replica_search_entries(page_id, source, is_title, entry_key, text, original, locator, search_mask)
+       SELECT id, 'document', 0, 'block:' || j, replace(lower(original), 'é', 'e'), original, json_object('block', 'block-' || j), 0 FROM (
+         SELECT 'p' || printf('%06d', i) AS id, j, 'Passage ' || j || ' from Document ' || i || '. '
+           || CASE WHEN i = 1999 THEN 'Unique Kyoto 京都国立博物館.' ELSE 'Straße Café édition.' END || ' '
+           || 'A comparison of climbing plants and natural history, with practical questions for collecting samples. '
+           || 'A comparison of climbing plants and natural history, with practical questions for collecting samples. ' AS original
+         FROM d, b)`,
+    );
+    yield* sql.runInternal(
+      entries,
+      `WITH RECURSIVE d(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM d WHERE i < 19), b(j) AS (SELECT 0 UNION ALL SELECT j + 1 FROM b WHERE j < 499)
+       INSERT INTO replica_search_entries(page_id, source, is_title, entry_key, text, original, locator, search_mask)
+       SELECT id, 'document', 0, 'block:' || j, lower(original), original, json_object('block', 'block-' || j), 0 FROM (
+         SELECT 'long' || i AS id, j, 'Block ' || j || ' of a long Document about field notes and river crossings'
+           || CASE WHEN j = 499 THEN ', with zqfinalword at the end.' ELSE '.' END AS original FROM d, b)`,
+    );
+    yield* tx.run(
+      { table: "download_pages" },
+      `INSERT INTO download_pages(page_id, kind, generation, version, body)
+       SELECT DISTINCT page_id, 'document', ?, '1', x'00' FROM replica_search_entries WHERE source = 'document'`,
+      [incarnation],
+    );
+    yield* sql.runInternal(
+      entries,
+      `UPDATE search_pages SET body = (SELECT group_concat(original, char(10)) FROM (
+         SELECT original FROM replica_search_entries e WHERE e.page_id = search_pages.page_id AND e.source = 'document' ORDER BY e.id))
+       WHERE page_id IN (SELECT page_id FROM download_pages)`,
+    );
+  });
+  const built = clock() - started;
+  const samples = new Map(benchmarkQueries.map((query) => [query, [] as number[]]));
+  const slow: number[] = [];
+  const found: Record<string, number> = {};
+  for (let run = 0; run < 12; run++) {
+    for (const [query, times] of samples) {
+      const start = clock();
+      const { hits } = await querySearch(replica, query, { limit: maxResults });
+      times.push(clock() - start);
+      found[query] = hits.length;
+    }
+    const start = clock();
+    const { hits } = await querySearch(replica, "zqfinalword", { limit: maxResults });
+    slow.push(clock() - start);
+    found.zqfinalword = hits.length;
+    if (hits[0]?.locator.block !== "block-499") throw new Error(`The slow case opened ${JSON.stringify(hits[0]?.locator)}`);
+  }
+  const all = [...samples.values()].flat();
+  return {
+    pages: 20_020,
+    built: round(built),
+    all: timings(all),
+    slowCase: timings(slow),
+    byQuery: Object.fromEntries([...samples].map(([query, times]) => [query, { ...timings(times), hits: found[query]! }])),
+    slowHits: found.zqfinalword!,
+  };
+}
+
+/** The background rebuild's pace: Documents of 40 paragraphs projected from their Yjs bytes, as after migration 402. */
+async function rebuildPace(replica: Replica) {
+  const count = 120;
+  const frames: MobileCatalogEntry[] = [
+    { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null },
+    { type: "space", id: "w", name: "Rebuild", kind: "shared", icon: null, role: "owner", order: 0 },
+    ...Array.from({ length: count }, (_, i): MobileCatalogEntry => ({
+      type: "page",
+      id: `r${i}`,
+      workspaceId: "w",
+      parentId: null,
+      kind: "page",
+      pageType: null,
+      title: `Rebuilt ${i}`,
+      icon: null,
+      position: i,
+      role: "full",
+      tree: { section: "space", parentId: null, createdAt: now + i, spaceRow: i + 1, sharedGrant: null },
+    })),
+  ];
+  await replaceCatalog(replica, "session", { incarnation, seq: "1", frameCount: frames.length, proof: "x".repeat(43) }, frames, now);
+  await replica.write(function* (tx) {
+    for (let i = 0; i < count; i++) {
+      const text = Array.from({ length: 40 }, (_, j) => `Paragraph ${j} of rebuilt Document ${i}: notes on climbing plants, rivers and café édition samples.`);
+      yield* tx.run({ table: "download_pages", key: `r${i}` }, "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES (?, 'document', ?, '1', ?)", [
+        `r${i}`,
+        incarnation,
+        documentBody(`r${i}`, text),
+      ]);
+    }
+    yield* tx.run({ table: "search_backfill" }, "INSERT OR IGNORE INTO search_backfill SELECT 'document', page_id FROM download_pages");
+  });
+  const start = clock();
+  await resumeSearchIndex(replica, () => true);
+  const elapsed = clock() - start;
+  const [left] = await replica.read<{ n: number }>("SELECT count(*) AS n FROM search_backfill");
+  const hits = (await querySearch(replica, "paragraph 39", { limit: maxResults })).hits.length;
+  return { documents: count, paragraphs: 40, ms: round(elapsed), perDocument: round(elapsed / count), left: left?.n ?? -1, hits };
 }
 
 export function searchParityCorpus(createFixture: () => Promise<StorageFixture>) {
@@ -281,6 +429,8 @@ export function searchParityCorpus(createFixture: () => Promise<StorageFixture>)
         return { historiesWrong: results.filter(({ wrong }) => wrong > 0).length, of: results.length, wrongSteps: results.map(({ wrong }) => wrong) };
       }),
     );
+    fact("query times at the benchmark's scale", () => withReplica(queryTimes));
+    fact("background rebuild pace", () => withReplica(rebuildPace));
     fact("SQLite version and FTS5 options", () =>
       withReplica(async (replica) => {
         const [row] = await replica.read<{ version: string; options: string }>(
