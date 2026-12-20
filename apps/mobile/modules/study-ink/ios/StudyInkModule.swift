@@ -62,7 +62,7 @@ public final class StudyInkModule: Module {
 
     View(StudyPDFView.self) {
       ViewName("PDFInk")
-      Events("onCommit", "onInkError", "onReady", "onFind", "onPage", "onReaderKey")
+      Events("onCommit", "onInkError", "onReady", "onFind", "onPage", "onReaderKey", "onSelection", "onMarkTap")
       Prop("tool") { (view: StudyPDFView, value: String?) in view.setTool(value) }
       Prop("update") { (view: StudyPDFView, value: String?) in view.setUpdate(value) }
       Prop("localFile") { (view: StudyPDFView, value: String?) in view.setPDF(value) }
@@ -76,6 +76,9 @@ public final class StudyInkModule: Module {
       Prop("find") { (view: StudyPDFView, value: String?) in view.setFind(value) }
       Prop("findFocus") { (view: StudyPDFView, value: String?) in view.navigation.setFocus(value) }
       Prop("goTo") { (view: StudyPDFView, value: String?) in view.navigation.goTo(value) }
+      Prop("marks") { (view: StudyPDFView, value: String?) in view.setMarks(value) }
+      Prop("selecting", false) { (view: StudyPDFView, value: Bool) in view.selecting = value }
+      Prop("selectionReset") { (view: StudyPDFView, value: Int?) in view.resetSelection(value) }
     }
 
     View(StudySurfaceView.self) {

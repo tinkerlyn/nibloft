@@ -1,3 +1,5 @@
+import type { ComponentProps } from "react";
+import { NativePopoverAnchor } from "../../modules/popover";
 import { type NativeInkViewProps, type NativePDFReaderProps, NativePDFInk, NativeSurfaceInk } from "../../modules/study-ink";
 import { type StudyColor } from "../design/tokens";
 import { type InkCommit, type InkUpdate } from "./store";
@@ -33,7 +35,22 @@ function nativeProps({ tool, update, onGestureCommit, onError, ...props }: InkPr
   };
 }
 
-export function PDFInkView({ localFile, page, find, findFocus, goTo, onFind, onPage, onReaderKey, ...props }: InkProps & NativePDFReaderProps) {
+export function PDFInkView({
+  localFile,
+  page,
+  find,
+  findFocus,
+  goTo,
+  onFind,
+  onPage,
+  onReaderKey,
+  marks,
+  selecting,
+  selectionReset,
+  onSelection,
+  onMarkTap,
+  ...props
+}: InkProps & NativePDFReaderProps) {
   return (
     <NativePDFInk
       {...nativeProps(props)}
@@ -45,10 +62,20 @@ export function PDFInkView({ localFile, page, find, findFocus, goTo, onFind, onP
       onFind={onFind}
       onPage={onPage}
       onReaderKey={onReaderKey}
+      marks={marks}
+      selecting={selecting}
+      selectionReset={selectionReset}
+      onSelection={onSelection}
+      onMarkTap={onMarkTap}
     />
   );
 }
 
 export function SurfaceInkView({ board, sheet, ...props }: InkProps & { board: boolean; sheet?: string }) {
   return <NativeSurfaceInk {...nativeProps(props)} board={board} sheet={sheet} />;
+}
+
+/** The app's list popover, pointing at a text mark or the text selected in a File page's PDF (./marks/TextMarks.tsx). */
+export function MarkPopoverAnchor(props: ComponentProps<typeof NativePopoverAnchor>) {
+  return <NativePopoverAnchor {...props} />;
 }

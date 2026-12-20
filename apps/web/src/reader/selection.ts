@@ -1,7 +1,6 @@
-import type { FileAnnotation, InkAnchor, NoteAnchor, RegionAnchor, TextAnchor } from "@nibloft/shared";
-import { inRect, mergeLineRects, normalizeRect, rectToShown, rectToStored, roundRect, toShown, type Point, type Rect, type Rotation } from "./geometry";
+import { textAnchorFromSelection, type FileAnnotation, type InkAnchor, type NoteAnchor, type RegionAnchor, type TextAnchor } from "@nibloft/shared";
+import { inRect, normalizeRect, rectToShown, rectToStored, toShown, type Point, type Rect, type Rotation } from "./geometry";
 import { strokeNear } from "./ink";
-import { cleanQuote, quoteContext } from "./text";
 
 /** The pages drawn now, with where they are on screen. */
 export function pageBoxes(root: ParentNode) {
@@ -29,8 +28,7 @@ export function readSelection(root: HTMLElement, rotations: Rotation[]): { ancho
   const startLayer = layerOf(range.startContainer);
   const endLayer = layerOf(range.endContainer);
   if (!startLayer && !endLayer) return null;
-  const quote = cleanQuote(rangeText(range));
-  if (!quote) return null;
+  const text = rangeText(range);
 
   const pages = pageBoxes(root);
   const byPage = new Map<number, Rect[]>();
@@ -41,14 +39,9 @@ export function readSelection(root: HTMLElement, rotations: Rotation[]): { ancho
     const p = pages.find(({ box }) => cx >= box.left && cx <= box.right && cy >= box.top && cy <= box.bottom);
     if (!p) continue;
     const r = normalizeRect(c, p.box);
-    // Not the invisible block that ends the text (a whole page high).
-    if (!r || r[3] > 0.25 || r[2] > 0.98) continue;
+    if (!r) continue;
     byPage.set(p.index, [...(byPage.get(p.index) ?? []), r]);
   }
-  if (!byPage.size) return null;
-  const anchorPages = [...byPage.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([page, rects]) => ({ page, rects: mergeLineRects(rects).map((r) => roundRect(rectToStored(r, rotations[page] ?? 0))) }));
 
   const before = document.createRange();
   const after = document.createRange();
@@ -64,10 +57,16 @@ export function readSelection(root: HTMLElement, rotations: Rotation[]): { ancho
     after.setEndAfter(endLayer.lastChild ?? endLayer);
     suffix = rangeText(after);
   }
-  return {
-    anchor: { v: 1, pages: anchorPages.slice(0, 50), text: { quote, ...quoteContext(prefix, suffix) } },
-    rect: range.getBoundingClientRect(),
-  };
+  // The boxes of each line in fractions of the unrotated page, and the quote with a little context (shared with the
+  // iPad). Not the invisible block that ends the text (a whole page high).
+  const anchor = textAnchorFromSelection({
+    pages: [...byPage].map(([page, rects]) => ({ page, rotation: rotations[page] ?? 0, rects })),
+    text,
+    before: prefix,
+    after: suffix,
+  });
+  if (!anchor) return null;
+  return { anchor, rect: range.getBoundingClientRect() };
 }
 
 /**

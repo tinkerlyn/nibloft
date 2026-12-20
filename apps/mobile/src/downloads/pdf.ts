@@ -2,7 +2,8 @@ import { mobileApiPrefix, type ConnectionClient } from "../connection/client";
 import { ConnectionError } from "../connection/errors";
 import type { AccountIdentity } from "../connection/types";
 import { fileCheckpoint, type FileCheckpoint, type FileRead } from "../ink/sync/fileCheckpoint";
-import type { FileIdentity, StoredAnnotation } from "../ink/sync/annotations";
+import type { FileIdentity } from "../ink/sync/annotations";
+import { storedValue } from "../ink/sync/stored";
 import { activeFileInk, inkGrant } from "../ink/sync/cache";
 import { annotationIdSchema, annotationInput } from "../reuse/content";
 import { MOBILE_ANNOTATION_PAGE_MAX, mobileAssetIdentitySchema, type MobileAnnotationRead } from "../reuse/contracts";
@@ -185,8 +186,10 @@ export function pdfDownloader(replica: Replica, connection: Pick<ConnectionClien
             if (!parsed.success || Math.min(...parsed.data.anchor.pages.map(({ page }) => page)) !== entry.page) throw new DownloadFailure("integrity");
             const { id, kind, color, rev, page: first } = entry;
             // Keep the validated wire key order, as FileInkSync does. The
-            // schema reorders stroke keys even on the very same GET.
-            const value = JSON.stringify({ id, kind, color, anchor: entry.anchor, rev, page: first } satisfies StoredAnnotation);
+            // schema reorders stroke keys even on the very same GET. The
+            // same stored form as FileInkSync: ink as before, text marks with
+            // their note.
+            const value = JSON.stringify(storedValue({ id, kind, color, anchor: entry.anchor, rev, page: first, comment: entry.comment ?? null }));
             const size = cost(pageId) + cost(id) + 8 + cost(value);
             processedBytes += size;
             if (processedBytes > maxSnapshotBytes) throw new DownloadFailure("integrity");

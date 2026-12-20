@@ -6,7 +6,7 @@ Import workspace APIs through these entry points. Add a named export when a new 
 | --- | --- | --- |
 | `contracts` | `@nibloft/shared` page types, instance settings and plugin manifest schemas, server discovery, contract negotiation and their types | Server connection, sign-in, replica storage (R01), page shell |
 | `database` | `@nibloft/shared` formula parsing, reference discovery, evaluation and result conversion, mobile database projection frames and ordering, view filtering/sorting/grouping, sub-items, calculations, date order and week preferences, recurrence and task repetition | Offline database replica and evaluation (D01/D02), database views, date and task editors |
-| `content` | `@nibloft/shared` annotation input and File quotes, legacy drawing sanitization/geometry, link target rules and video source mapping | Document renderer, File reader and PencilKit conversion (C05) |
+| `content` | `@nibloft/shared` annotation input and File quotes, the reader's text anchors (`textAnchorFromSelection`, shared with the browser's `readSelection`), legacy drawing sanitization/geometry, link target rules and video source mapping | Document renderer, File reader and PencilKit conversion (C05) |
 | `i18n` | `@nibloft/shared` locale resolver, translation functions and Intl formatters. Loading the shared barrel also installs its localized Zod error map. | App shell, validation and account preferences |
 | `personal` | `@nibloft/shared` personal replica and command schemas, comment types and mention text | Personal replica and page discussion |
 | `sharing` | `@nibloft/shared` page roles, page and group grant contracts, guest invitation validation | Private page sharing (A05a) |

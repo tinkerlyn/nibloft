@@ -4,46 +4,24 @@
  * tested in test/reader.test.ts.
  */
 
-/** [x, y, width, height] */
-export type Rect = [number, number, number, number];
-export type Point = [number, number];
-
-/** A rotation of the page as shown, clockwise. */
-export type Rotation = 0 | 90 | 180 | 270;
+// Shared with the iPad, so that an anchor made on either is found again by the other.
+export {
+  type PageRect as Rect,
+  type PagePoint as Point,
+  type PageRotation as Rotation,
+  roundFraction as round,
+  pointToShown as toShown,
+  pointToStored as toStored,
+  rectToShown,
+  rectToStored,
+  mergeLineRects,
+  roundRect,
+} from "@nibloft/shared";
+import type { PagePoint as Point, PageRect as Rect, PageRotation as Rotation } from "@nibloft/shared";
 
 export const asRotation = (deg: number): Rotation => ((((Math.round(deg / 90) * 90) % 360) + 360) % 360) as Rotation;
 
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
-/** Short numbers, so that anchors stay small. */
-export const round = (n: number, digits = 5) => {
-  const f = 10 ** digits;
-  return Math.round(n * f) / f;
-};
-
-/** A point of the page as stored → where it is on the page as shown (fractions of the shown box). */
-export function toShown([u, v]: Point, rotation: Rotation): Point {
-  if (rotation === 90) return [1 - v, u];
-  if (rotation === 180) return [1 - u, 1 - v];
-  if (rotation === 270) return [v, 1 - u];
-  return [u, v];
-}
-
-/** A point of the page as shown → as stored. */
-export function toStored([x, y]: Point, rotation: Rotation): Point {
-  if (rotation === 90) return [y, 1 - x];
-  if (rotation === 180) return [1 - x, 1 - y];
-  if (rotation === 270) return [1 - y, x];
-  return [x, y];
-}
-
-function mapRect([x, y, w, h]: Rect, map: (p: Point) => Point): Rect {
-  const [ax, ay] = map([x, y]);
-  const [bx, by] = map([x + w, y + h]);
-  return [Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)];
-}
-
-export const rectToShown = (r: Rect, rotation: Rotation) => mapRect(r, (p) => toShown(p, rotation));
-export const rectToStored = (r: Rect, rotation: Rotation) => mapRect(r, (p) => toStored(p, rotation));
 
 /** A rectangle of the screen (CSS pixels) as fractions of a page's box on screen, clipped to the page. */
 export function normalizeRect(
@@ -57,37 +35,6 @@ export function normalizeRect(
   if (x1 - x0 <= 0 || y1 - y0 <= 0) return null;
   return [x0, y0, x1 - x0, y1 - y0];
 }
-
-/**
- * The boxes of a selection, cleaned: the browser gives one per piece of text (often overlapping, sometimes empty);
- * those of one line become one box. Works on the page as shown (fractions), top to bottom.
- */
-export function mergeLineRects(rects: Rect[]): Rect[] {
-  const sorted = rects.filter((r) => r[2] > 0.0005 && r[3] > 0.0005).sort((a, b) => a[1] + a[3] / 2 - (b[1] + b[3] / 2) || a[0] - b[0]);
-  const lines: Rect[] = [];
-  for (const r of sorted) {
-    const last = lines[lines.length - 1];
-    if (last) {
-      const lastMid = last[1] + last[3] / 2;
-      const mid = r[1] + r[3] / 2;
-      const sameLine = Math.abs(mid - lastMid) < Math.min(last[3], r[3]) * 0.6;
-      // A small gap (a space between words) joins them; a column further right doesn't.
-      const near = r[0] <= last[0] + last[2] + Math.max(last[3], r[3]) * 1.5;
-      if (sameLine && near) {
-        const x0 = Math.min(last[0], r[0]);
-        const y0 = Math.min(last[1], r[1]);
-        const x1 = Math.max(last[0] + last[2], r[0] + r[2]);
-        const y1 = Math.max(last[1] + last[3], r[1] + r[3]);
-        lines[lines.length - 1] = [x0, y0, x1 - x0, y1 - y0];
-        continue;
-      }
-    }
-    lines.push([...r]);
-  }
-  return lines;
-}
-
-export const roundRect = (r: Rect): Rect => [round(r[0]), round(r[1]), round(r[2]), round(r[3])];
 
 /** A rectangle drawn from one corner to the other, in any direction. */
 export function rectFromCorners(a: Point, b: Point): Rect {

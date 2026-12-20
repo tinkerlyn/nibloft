@@ -244,8 +244,13 @@ import UIKit
     return became
   }
 
+  /// While the File page selects text with a finger, only the Pencil draws (StudyPDFView `selecting`).
+  var fingerDrawingBlocked = false {
+    didSet { if oldValue != fingerDrawingBlocked { updateDrawingPolicy() } }
+  }
+
   /// A finger draws when the picker's accessory says so; otherwise the system's "Only Draw with Apple Pencil" decides.
-  var fingerDraws: Bool { currentTool.fingerDrawing ?? !UIPencilInteraction.prefersPencilOnlyDrawing }
+  var fingerDraws: Bool { !fingerDrawingBlocked && (currentTool.fingerDrawing ?? !UIPencilInteraction.prefersPencilOnlyDrawing) }
 
   private func updateDrawingPolicy() {
     let policy: PKCanvasViewDrawingPolicy = fingerDraws ? .anyInput : .pencilOnly

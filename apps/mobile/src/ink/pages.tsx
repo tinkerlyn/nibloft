@@ -23,6 +23,7 @@ import type { NativePDFReaderProps } from "../../modules/study-ink";
 import { PdfFindBar } from "./navigation/PdfFindBar";
 import { PdfOutlineSheet } from "./navigation/PdfOutlineSheet";
 import { usePdfNavigation } from "./navigation/usePdfNavigation";
+import { TextMarkPopover, useTextMarks } from "./marks/TextMarks";
 
 /**
  * Notebook, Whiteboard and File pages on iPad: the native PencilKit views with Apple's tool picker, fed by the
@@ -462,6 +463,8 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
   const path = local && local.queue === queue && local.file === file ? local.path : null;
   const localFile = path ? "file://" + encodeURI(path) : null;
   const navigation = usePdfNavigation(localFile);
+  const textMarks = useSyncExternalStore(engine.subscribe, engine.getMarks);
+  const marks = useTextMarks(engine, textMarks, t, setNotice);
   // The find bar's lower edge over the PDF view (both start at the page's top), for scrolling matches out from under it.
   const [overlayTop, setOverlayTop] = useState(0);
   const [findBottom, setFindBottom] = useState(0);
@@ -499,10 +502,11 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
         // The outline sheet covers the page: the canvas lets go of the tool picker, which would sit over the sheet.
         focused={focused && !navigation.outlineOpen}
         palette={paletteConfig("file", t, true)}
-        reader={navigation.viewProps}
+        reader={{ ...navigation.viewProps, ...marks.viewProps }}
         onJournalled={state.syncNow}
         onError={setNotice}
       />
+      <TextMarkPopover state={marks} scheme={scheme} t={t} />
       <View style={[styles.overlay, overlayInset]} pointerEvents="box-none" onLayout={({ nativeEvent }) => setOverlayTop(nativeEvent.layout.y)}>
         <View style={styles.fileTools} pointerEvents="box-none">
           {/* Outline and Find read the local PDF only, so they work offline. */}
@@ -516,6 +520,14 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
               label={t("reader.find")}
               selected={navigation.find.open}
               onPress={navigation.find.open ? navigation.closeFind : navigation.openFind}
+            />
+            <PageAction
+              scheme={scheme}
+              symbol="character.cursor.ibeam"
+              label={t("reader.selectText")}
+              hint={t("reader.selectTextHint")}
+              selected={marks.selecting}
+              onPress={marks.toggle}
             />
           </View>
           <InkAction state={state} scheme={scheme} t={t} />
