@@ -7,7 +7,7 @@ import { ConnectionError } from "../../src/connection/errors";
 import { personChoices, personName } from "../../src/database/cells/advanced/people";
 import { clearDatabaseProjections, clearSelection } from "../../src/database/model/purge";
 import { describeDatabaseFailure } from "../../src/database/notSent";
-import { forgetDirectories, keepDirectory, readKeptDirectory } from "../../src/people/store";
+import { forgetDirectories, keepDirectory, personDirectoryMigration, readKeptDirectory } from "../../src/people/store";
 import { tIn, type DatabaseProperty } from "../../src/reuse/database";
 import { purgePageData, purgeReplicaDerivedData, type Replica } from "../../src/storage";
 import { ReplicaManager } from "../../src/storage/manager";
@@ -81,8 +81,9 @@ describe("the kept directory", () => {
     expect(await fresh.read("SELECT * FROM person_directories")).toEqual([]);
   });
 
-  it("does nothing on a replica without the table, so purges keep working before the migration is registered", async () => {
-    const store = await replica(replicaMigrations);
+  it("does nothing on a replica without the table, so purges keep working there", async () => {
+    // The ledger of a build from before migration D02 504.
+    const store = await replica(replicaMigrations.filter((migration) => migration !== personDirectoryMigration));
     expect(await store.write((tx) => keepDirectory(tx, "database", "db", directory, 1))).toBe(false);
     expect(await kept(store, "database", "db")).toBeUndefined();
     await store.write((tx) => purgePageData(tx, "db", false, 1, false));

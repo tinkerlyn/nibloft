@@ -10,7 +10,7 @@ D03 opens the model with `openAccountDatabaseModel(identity)` from `src/sync/nat
 
 ## Person picker directory
 
-`model.people` keeps the person picker's directory per followed database or shared row (`src/people/store.ts`). When the server advertises `operations.database.people`, the picker shows the kept copy at once and reads `GET /database/people` again while online, with the kept revision as `If-None-Match`. The list is the browser picker's, for this account, names only. Against an older server the picker offers the signed-in account, as before. The copy goes with the selection when it is unfollowed, denied or cleared, when the catalog purges the page, on a grant reset, in account recovery and with the replica at sign-out. A refusal of the directory route removes it at once. Until migration D02 504 is registered the table is absent and the directory lasts for the app session only.
+`model.people` keeps the person picker's directory per followed database or shared row (`src/people/store.ts`). When the server advertises `operations.database.people`, the picker shows the kept copy at once and reads `GET /database/people` again while online, with the kept revision as `If-None-Match`. The list is the browser picker's, for this account, names only. Against an older server the picker offers the signed-in account, as before. The copy goes with the selection when it is unfollowed, denied or cleared, when the catalog purges the page, on a grant reset, in account recovery and with the replica at sign-out. A refusal of the directory route removes it at once. Migration **504** adds the `person_directories` table and nothing else; on a replica without it the directory lasts for the app session only.
 
 ## What the device computes
 

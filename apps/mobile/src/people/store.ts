@@ -8,8 +8,8 @@ import type { ReadTransaction, Task, WriteTransaction } from "../storage/transac
  * purged (its access ended), on a grant reset, in account recovery and with the replica when the account leaves the
  * device.
  *
- * Proposed registration: D02 504 (after D02 503). Until it is registered the table is absent and every function here
- * does nothing, so pickers keep the directory for the app session only.
+ * Migration D02 504 only adds the table and its index. A replica without the table (an app with an older ledger
+ * reading a newer database is refused by the version probe) makes every function here do nothing.
  */
 export const personDirectoryMigration: Migration = {
   owner: "D02",
