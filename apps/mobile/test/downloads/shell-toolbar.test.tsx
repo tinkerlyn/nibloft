@@ -96,6 +96,7 @@ vi.mock("../../src/database/files/useFileCells", () => ({
   useFileCellsSupported: () => false,
   useFileCellRuntime: () => undefined,
   useRefusedFiles: () => [],
+  useHeldFiles: () => [],
   useKeptFiles: () => [],
 }));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => [] }));

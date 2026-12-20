@@ -4,12 +4,16 @@ import { useAccountPresentation } from "../../account/preferences/AccountProvide
 import { intlLocale } from "../../reuse/database";
 import type { Translate } from "../../sidebar/model";
 import type { FileCellRuntime } from "./native";
-import { describeFileRefusal } from "./refusals";
+import { describeFileRefusal, describeHeldFile } from "./refusals";
 import type { KeptFile } from "./uploads";
 
-/** Refused attachments in Changes not sent: the row, the property, why, and Retry or Discard. */
+/**
+ * Refused attachments in Changes not sent: the row, the property, why, and Retry or Discard. A file whose cell edit
+ * the server refused (`held`) offers Add again, which adds it to the cell as it is now, never Replace.
+ */
 export function FileCellRefusals({
   files,
+  held = [],
   runtime,
   t,
   button,
@@ -19,6 +23,7 @@ export function FileCellRefusals({
   failed,
 }: {
   files: readonly KeptFile[];
+  held?: readonly KeptFile[];
   runtime: FileCellRuntime | undefined;
   t: Translate;
   button: (label: string, press: () => void) => ReactNode;
@@ -30,7 +35,19 @@ export function FileCellRefusals({
   const { locale } = useAccountPresentation();
   const bytes = (value: number) =>
     new Intl.NumberFormat(intlLocale(locale, null), { style: "unit", unit: "megabyte", maximumFractionDigits: 0 }).format(value / 1048576);
-  return files.map((file) => {
+  const heldEntries = held.map((file) => {
+    const { title, label, message } = describeHeldFile(file, t);
+    return (
+      <View key={file.id} style={style}>
+        <Text style={titleStyle}>{title}</Text>
+        <Text style={textStyle}>{label}</Text>
+        <Text style={textStyle}>{message}</Text>
+        {runtime && button(t("mobileDatabase.addAgain"), () => void runtime.uploads.addAgain(file.id).catch(failed))}
+        {runtime && button(t("mobileSidebar.discard"), () => void runtime.uploads.discardHeld(file.id).catch(failed))}
+      </View>
+    );
+  });
+  const refusedEntries = files.map((file) => {
     const { title, label, message, canRetry } = describeFileRefusal(file, t, bytes);
     return (
       <View key={file.id} style={style}>
@@ -42,4 +59,5 @@ export function FileCellRefusals({
       </View>
     );
   });
+  return [...heldEntries, ...refusedEntries];
 }

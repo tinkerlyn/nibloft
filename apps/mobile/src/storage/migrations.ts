@@ -6,6 +6,7 @@ import { discoveryMigration, libraryDeviceMigration } from "../library/migration
 import { captureMigration } from "../capture/migration";
 import { databaseMigration, databaseViewingMigration, rowPropertiesMigration } from "../database/model/migration";
 import { searchMigration, searchPagesMigration } from "../search/migration";
+import { fileCellUploadMigration } from "../database/files/migration";
 import { personalMigration } from "../sync/personal/migration";
 import { downloadCompletionMigration } from "../downloads/completion-migration";
 import { surfaceDownloadMigration } from "../downloads/surface-migration";
@@ -100,6 +101,7 @@ export const replicaMigrations: readonly Migration[] = [
   searchPagesMigration,
   fileInkBaseMigration,
   documentTrashMigration,
+  fileCellUploadMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

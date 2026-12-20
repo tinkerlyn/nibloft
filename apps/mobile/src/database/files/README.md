@@ -52,7 +52,7 @@ to do. Retry starts again with new request IDs; Discard removes the kept bytes.
 | `no_permission`        | the person can no longer edit the database                                                 |
 | `row_unavailable`      | the row was deleted or is no longer shared                                                 |
 | `property_unavailable` | the property was deleted or no longer holds files                                          |
-| `too_many_files`       | the cell already holds 50 attachments                                                      |
+| `too_many_files`       | the cell already holds 50 attachments (only Discard)                                       |
 | `damaged_copy`         | the kept copy is missing or changed (only Discard)                                         |
 | `locked`               | the local model knows the row is locked                                                    |
 | `refused`              | any other refusal, or five failed attempts to queue the cell edit                          |
@@ -60,12 +60,25 @@ to do. Retry starts again with new request IDs; Discard removes the kept bytes.
 The server answers 404 both for a deleted row and for one the person may no longer edit, so a 404 refreshes the database
 and uses what it shows. A lock is checked when the cell edit is sent, as in the browser: a row locked after the file was
 added shows the cell edit in Changes not sent with the lock reason, and discarding it releases the kept bytes. A locked
-database locks its structure, not its cells. A browser edit of the same cell made after the iPad queued its edit is a
-conflict: the browser's value stays, and the iPad's edit waits in Changes not sent with Replace or Discard.
+database locks its structure, not its cells.
+
+## Refused cell edits
+
+A cell edit the server refused after it was queued (a browser changed the cell later, the row was locked) is listed with
+its file, not in the generic list of refused edits, and never offers Replace. **Add again** detaches the kept file from
+the refused edit, discards the edit, and queues a new one against the cell as it is now, with the same `live` check:
+files a browser added stay, files it removed stay removed, and a cell that filled up meanwhile refuses the file as
+`too_many_files`. **Discard** discards the edit, and its kept bytes go with it. Neither runs while the account is leaving
+the iPad.
 
 ## Private data
 
 Kept bytes live only in the account's replica file store. They are removed when the refusal or the unsent cell edit is
 discarded, when the file is removed before it is queued, when the cell edit settles, and with the account's replica when
 the account leaves the iPad. Sign-out and account deletion count kept files that are not queued yet as unsent work
-(`pendingFileCellWork`).
+(`pendingFileCellWork`, registered in `sync/native.ts`); queued ones are counted with the outbox. A row with a kept file,
+and its database, are not evicted under storage pressure until the file is sent or discarded.
+
+Whatever deletes a kept file's outbox row frees its bytes: the foreign key removes the kept row and the trigger queues
+the purge. Account recovery's scrub is the exception in timing: it clears the purge queue in the same write, so the bytes
+of a file whose edit was already applied stay until recovery finishes and removes the replica.

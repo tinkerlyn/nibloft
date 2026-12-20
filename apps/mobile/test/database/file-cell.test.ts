@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { keptCopyChanged } from "../../src/connection/assets";
 import { ConnectionError } from "../../src/connection/errors";
-import { canRetryFile, describeFileRefusal } from "../../src/database/files/refusals";
+import { canRetryFile, describeFileRefusal, describeHeldFile, withoutHeldFileEdits } from "../../src/database/files/refusals";
 import { bindFailure, FileCellRefusal, uploadFailure, type KeptFile } from "../../src/database/files/uploads";
 
 const http = (status: number, serverCode?: string, extra: object = {}) =>
@@ -92,5 +92,23 @@ it("offers Retry only where trying again can help", () => {
     ["too_large", "no_permission", "row_unavailable", "property_unavailable", "locked", "too_many_files", "damaged_copy", "refused"].filter((reason) =>
       canRetryFile(reason as never),
     ),
-  ).toEqual(["no_permission", "row_unavailable", "property_unavailable", "locked", "too_many_files", "refused"]);
+  ).toEqual(["no_permission", "row_unavailable", "property_unavailable", "locked", "refused"]);
+});
+
+it("names a file whose cell edit the server refused by why it was refused", () => {
+  const held = (heldReason: string): KeptFile => ({ ...file(undefined), state: "held", queued: true, commandId: "edit", heldReason });
+  expect(describeHeldFile(held("conflicted"), t)).toEqual({
+    title: "Morning log",
+    label: 'mobileDatabase.fileRefusedLabel {"name":"notes.txt","property":"Evidence"}',
+    message: "mobileDatabase.fileCellChanged",
+  });
+  expect(describeHeldFile(held("locked"), t).message).toBe("error.pageLocked");
+  expect(describeHeldFile(held("refused"), t).message).toBe("mobileDatabase.fileCellRefused");
+});
+
+it("leaves held edits that add a kept file out of the generic list, where they would offer Replace", () => {
+  const records = [{ command: { id: "file edit" } }, { command: { id: "other edit" } }];
+  const held: KeptFile = { ...file(undefined), state: "held", queued: true, commandId: "file edit", heldReason: "conflicted" };
+  expect(withoutHeldFileEdits(records, [held])).toEqual([{ command: { id: "other edit" } }]);
+  expect(withoutHeldFileEdits(records, [])).toEqual(records);
 });

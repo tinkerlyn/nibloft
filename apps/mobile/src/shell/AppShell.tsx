@@ -1,6 +1,7 @@
 import { useFilePages } from "../file/useFilePages";
 import { FileCellRefusals } from "../database/files/FileCellRefusals";
-import { useFileCellRuntime, useFileCellsSupported, useRefusedFiles } from "../database/files/useFileCells";
+import { withoutHeldFileEdits } from "../database/files/refusals";
+import { useFileCellRuntime, useFileCellsSupported, useHeldFiles, useRefusedFiles } from "../database/files/useFileCells";
 import { LocalDocument } from "../document/LocalDocument";
 import { writableParent } from "../file/create";
 import { connectionKeychain } from "../../modules/connection-keychain";
@@ -472,6 +473,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   // Opening the runtime also resumes attachments kept on this iPad after a relaunch.
   const fileCells = useFileCellRuntime(account.identity, useFileCellsSupported(account.identity));
   const refusedFiles = useRefusedFiles(fileCells);
+  // Refused cell edits that add a kept file are listed with the file, offering Add again instead of Replace.
+  const heldFiles = useHeldFiles(fileCells);
   const failed = replica.held.length + documentRecovery.size + refusedFiles.length;
   const statusStyle = failed ? syncStatus.failed : replica.offline ? syncStatus.offline : syncStatus.syncing;
   const status = failed
@@ -1645,6 +1648,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           ))}
           <FileCellRefusals
             files={refusedFiles}
+            held={heldFiles}
             runtime={fileCells}
             t={t}
             button={button}
@@ -1659,7 +1663,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               {button(t("documentReader.recoverDraft"), () => go({ type: "page", id }))}
             </View>
           ))}
-          {replica.held.map((record) => {
+          {withoutHeldFileEdits(replica.held, heldFiles).map((record) => {
             const { command } = record;
             if (command.type === "gallery.create") return (
               <View key={command.id} style={styles.held}>

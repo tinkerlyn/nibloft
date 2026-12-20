@@ -1,15 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 import { access, writeFile } from "node:fs/promises";
 import { afterEach, expect, it } from "vitest";
+import { AccountRecovery } from "../../src/account/recovery/flow";
 import { ConnectionError } from "../../src/connection/errors";
 import { fileCellUploadMigration } from "../../src/database/files/migration";
+import { canRetryFile } from "../../src/database/files/refusals";
 import { uploadTransport } from "../../src/database/files/transport";
 import { FileCellUploads, pendingFileCellWork } from "../../src/database/files/uploads";
 import { uuid7 } from "../../src/import/jobs";
+import { purgeDatabasePage, revokeDatabaseGrants } from "../../src/database/model/purge";
 import { replicaMigrations } from "../../src/storage/migrations";
+import { finishFilePurges } from "../../src/sync/catalog";
+import { pendingSyncWork } from "../../src/sync/outbox";
 import { cells, follow, ok, upload } from "../sync/cell-edit-fixture.mjs";
 
-const migrations = [...replicaMigrations, fileCellUploadMigration];
+const migrations = replicaMigrations;
+const beforeFileCells = replicaMigrations.filter((migration) => migration !== fileCellUploadMigration);
 const cleanup = [];
 afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
@@ -117,6 +123,8 @@ it("attaches a file online: the cell shows it at once, the server gets it once, 
   expect(await uploads.forCell(account.selection.databaseId, row.id, evidence.id)).toMatchObject([
     { attachmentId: attachment.id, state: "saving", queued: true },
   ]);
+  // Changes not sent lists only edits the server refused.
+  expect(await uploads.held()).toEqual([]);
 
   await settle(account);
   expect(await serverCell(account)).toEqual([{ id: attachment.id, name: "notes.txt" }]);
@@ -396,22 +404,143 @@ it("keeps a file a browser added to the same cell while the iPad was uploading",
   expect(await account.engine.readNotSent()).toEqual([]);
 }, 60_000);
 
-it("lists a browser's later edit of the cell as a conflict and keeps the browser's value", async () => {
-  const account = await setup();
-  const { f, route, row, evidence } = account;
-  await keep(account, "ipad.txt");
+/**
+ * The iPad queues its cell edit, then a browser edits the same cell later: the server refuses the iPad's edit as a
+ * conflict and keeps the browser's value. Changes not sent lists the file with Add again and Discard.
+ */
+async function heldByBrowser(account, browserValue) {
+  const { chosen } = await keep(account, "ipad.txt");
   await account.uploads.run();
-  const browserFile = await upload(f.browser, row.id, "browser.txt");
-  f.skew(30_000);
-  ok(await f.browser.patch(route, { values: { [evidence.id]: [browserFile] } }));
+  account.f.skew(30_000);
+  ok(await account.f.browser.patch(account.route, { values: { [account.evidence.id]: browserValue } }));
+  await settle(account);
+  // The server stores an emptied cell as no value.
+  expect(await serverCell(account)).toEqual(browserValue.length ? browserValue : null);
+  const held = await account.uploads.held();
+  expect(held).toEqual([
+    expect.objectContaining({ filename: "ipad.txt", rowTitle: "Morning log", propertyName: "Evidence", state: "held", heldReason: "conflicted" }),
+  ]);
+  const [entry] = await account.engine.readNotSent();
+  expect(entry).toMatchObject({ reason: "conflicted", command: { id: held[0].commandId, type: "row.setCells" } });
+  // The kept copy stays with the refused edit until the person adds it again or discards it.
+  expect(await account.replica.originalPath(chosen[0].hash)).toBeTruthy();
+  return { held: held[0], chosen };
+}
+
+/** Add again: the file goes into the cell as it is now, uploaded once, and the kept copy is released. */
+async function addAgain(account, held, chosen) {
+  expect(await account.uploads.addAgain(held.id)).toBe(true);
+  await account.uploads.drain();
+  await settle(account);
+  const ipad = serverAttachments(account).filter(({ filename }) => filename === "ipad.txt");
+  expect(ipad).toHaveLength(1);
+  expect(await account.uploads.held()).toEqual([]);
+  expect(await account.engine.readNotSent()).toEqual([]);
+  expect(await keptRows(account)).toEqual([]);
+  expect(await account.replica.originalPath(chosen[0].hash)).toBeNull();
+  return { id: ipad[0].id, name: "ipad.txt" };
+}
+
+it("adds a file again after a browser added another to the cell: both files are in the cell once", async () => {
+  const account = await setup();
+  const browserFile = await upload(account.f.browser, account.row.id, "browser.txt");
+  const { held, chosen } = await heldByBrowser(account, [browserFile]);
+  const seen = countUploads(account.f);
+  const ipad = await addAgain(account, held, chosen);
+  expect(seen).toEqual([]);
+  expect(await serverCell(account)).toEqual([browserFile, ipad]);
+  expect(await localCell(account)).toEqual([browserFile, ipad]);
+}, 60_000);
+
+it("adds a file again after a browser removed a different file: that file stays removed", async () => {
+  const account = await setup();
+  const first = await upload(account.f.browser, account.row.id, "first.txt");
+  const second = await upload(account.f.browser, account.row.id, "second.txt");
+  ok(await account.f.browser.patch(account.route, { values: { [account.evidence.id]: [first, second] } }));
+  expect(await account.model.refresh(account.selection)).toBe("current");
+  const { held, chosen } = await heldByBrowser(account, [second]);
+  const ipad = await addAgain(account, held, chosen);
+  expect(await serverCell(account)).toEqual([second, ipad]);
+}, 60_000);
+
+it("adds a file again after a browser emptied the cell: the file goes into the empty cell", async () => {
+  const account = await setup();
+  const first = await upload(account.f.browser, account.row.id, "first.txt");
+  ok(await account.f.browser.patch(account.route, { values: { [account.evidence.id]: [first] } }));
+  expect(await account.model.refresh(account.selection)).toBe("current");
+  const { held, chosen } = await heldByBrowser(account, []);
+  const ipad = await addAgain(account, held, chosen);
+  expect(await serverCell(account)).toEqual([ipad]);
+}, 60_000);
+
+it("discards a file whose cell edit was refused, with its kept bytes, and keeps the browser's value", async () => {
+  const account = await setup();
+  const browserFile = await upload(account.f.browser, account.row.id, "browser.txt");
+  const { held, chosen } = await heldByBrowser(account, [browserFile]);
+  expect(await account.uploads.discardHeld(held.id)).toBe(true);
+  expect(await account.uploads.held()).toEqual([]);
+  expect(await account.engine.readNotSent()).toEqual([]);
+  expect(await keptRows(account)).toEqual([]);
+  expect(await account.replica.originalPath(chosen[0].hash)).toBeNull();
+  expect(await account.uploads.addAgain(held.id)).toBe(false);
   await settle(account);
   expect(await serverCell(account)).toEqual([browserFile]);
-  const [entry] = await account.engine.readNotSent();
-  expect(entry).toMatchObject({ reason: "conflicted", command: { type: "row.setCells" } });
-  // The kept copy stays with the unsent edit until the person replaces or discards it.
-  expect(await keptRows(account)).toHaveLength(1);
-  expect(await account.engine.discardNotSent(entry.command.id)).toBe(true);
+}, 60_000);
+
+it("offers neither Add again nor Discard while the account is leaving the iPad", async () => {
+  const account = await setup();
+  const browserFile = await upload(account.f.browser, account.row.id, "browser.txt");
+  const { held, chosen } = await heldByBrowser(account, [browserFile]);
+  const { recovery } = recoveryOf(account);
+  await recovery.begin("sign_out", account.replica);
+  expect(await account.uploads.addAgain(held.id)).toBe(false);
+  expect(await account.uploads.discardHeld(held.id)).toBe(false);
+  expect(await account.uploads.held()).toEqual([expect.objectContaining({ id: held.id, state: "held" })]);
+  await expect(access(await account.replica.originalPath(chosen[0].hash))).resolves.toBeUndefined();
+}, 60_000);
+
+it("refuses a file added again to a cell the browser filled meanwhile, offering Discard only", async () => {
+  const account = await setup();
+  const full = [];
+  for (let index = 0; index < 50; index++) full.push(await upload(account.f.browser, account.row.id, "file-" + index + ".txt"));
+  ok(await account.f.browser.patch(account.route, { values: { [account.evidence.id]: full.slice(0, 49) } }));
+  expect(await account.model.refresh(account.selection)).toBe("current");
+  const { held, chosen } = await heldByBrowser(account, full);
+  expect(await account.uploads.addAgain(held.id)).toBe(true);
+  await account.uploads.drain();
+  const [refused] = await account.uploads.refused();
+  expect(refused).toMatchObject({ rowTitle: "Morning log", propertyName: "Evidence", state: "failed", failure: { reason: "too_many_files" } });
+  expect(await localCell(account)).toEqual(full);
+  expect(canRetryFile(refused.failure.reason)).toBe(false);
+  expect(await account.uploads.held()).toEqual([]);
+  expect(await account.engine.readNotSent()).toEqual([]);
+  await account.uploads.discard(refused.id);
   expect(await keptRows(account)).toEqual([]);
+  expect(await account.replica.originalPath(chosen[0].hash)).toBeNull();
+  expect(await serverCell(account)).toEqual(full);
+}, 120_000);
+
+it("removes one waiting file while another is uploading: the other finishes and is attached once", async () => {
+  const account = await setup();
+  const bytes = Buffer.alloc(2.5 * 1024 * 1024, 3);
+  const { kept, chosen } = await keep(account, await picked(account.replica, "big.bin", bytes), "removed.txt");
+  let removal;
+  account.f.uploads(async (request, forward) => {
+    const response = await forward();
+    if (request.method === "PATCH" && !removal) removal = account.uploads.remove(kept[1]);
+    return response;
+  });
+  await account.uploads.run();
+  expect(await removal).toBe("removed");
+  await account.uploads.drain();
+  await settle(account);
+  const attachments = serverAttachments(account);
+  expect(attachments.map(({ filename }) => filename)).toEqual(["big.bin"]);
+  expect(await serverCell(account)).toEqual([{ id: attachments[0].id, name: "big.bin" }]);
+  expect(cellCommands(account.f)).toHaveLength(1);
+  expect(await keptRows(account)).toEqual([]);
+  expect(await account.replica.originalPath(chosen[0].hash)).toBeNull();
+  expect(await account.replica.originalPath(chosen[1].hash)).toBeNull();
 }, 60_000);
 
 /** The cell shows no entry for a refused file; Changes not sent lists it with the row and property names. */
@@ -512,7 +641,8 @@ it("attaches a file to a row of a locked database: the lock covers the database'
 
 it("lists the cell edit as not sent when the row is locked", async () => {
   const account = await setup();
-  await keep(account, "locked.txt");
+  const { chosen } = await keep(account, "locked.txt");
+  const path = await account.replica.originalPath(chosen[0].hash);
   // Like the browser, the upload itself is not refused by a lock: the cell edit is.
   ok(await account.f.browser.patch("/api/pages/" + account.row.id, { locked: true }));
   await account.uploads.run();
@@ -523,8 +653,9 @@ it("lists the cell edit as not sent when the row is locked", async () => {
   // The overlay leaves refused edits out, so the cell shows no dead entry.
   expect(await localCell(account)).toBeNull();
   expect(await account.uploads.forCell(account.selection.databaseId, account.row.id, account.evidence.id)).toEqual([]);
+  // Discarding the edit from Changes not sent, as for any refused edit, releases the kept copy.
   expect(await account.engine.discardNotSent(entry.command.id)).toBe(true);
-  expect(await keptRows(account)).toEqual([]);
+  await released(account, path);
 }, 60_000);
 
 it.each(["before the upload", "during the upload"])(
@@ -583,7 +714,7 @@ it("refuses a kept file whose bytes no longer match", async () => {
 }, 60_000);
 
 it("sends a cell edit queued by the previous app version once after the file cell table is added", async () => {
-  const s = await cells(cleanup, { migrations: replicaMigrations });
+  const s = await cells(cleanup, { migrations: beforeFileCells });
   const { f, model, selection, row, kinds, replica, credentials, route } = s;
   const amount = kinds.number[0].id;
   f.instance.setOffline(true);
@@ -598,18 +729,153 @@ it("sends a cell edit queued by the previous app version once after the file cel
   expect(await upgraded.engine.readNotSent()).toEqual([]);
 }, 60_000);
 
-it("counts kept files as unsent work when the account leaves the iPad, and removes their bytes with it", async () => {
-  const account = await setup();
-  account.manager.registerUnsentWork(pendingFileCellWork);
-  account.state.online = false;
-  const { chosen } = await keep(account, "unsent.txt");
-  const path = await account.replica.originalPath(chosen[0].hash);
-  await expect(access(path)).resolves.toBeUndefined();
+/** The account's recovery flow, as the app runs it when the account leaves the iPad, with its journal in memory. */
+function recoveryOf(account) {
   const { identity } = account.credentials;
   const replicaIdentity = { canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId };
-  await expect(account.manager.delete(replicaIdentity)).rejects.toMatchObject({ code: "pending-work" });
-  await account.manager.delete(replicaIdentity, { discardUnsent: true });
+  let intent = null;
+  const journal = {
+    load: async () => intent,
+    save: async (value) => {
+      intent = value;
+    },
+    remove: async () => {
+      intent = null;
+    },
+  };
+  return { recovery: new AccountRecovery(account.manager, replicaIdentity, journal), replicaIdentity };
+}
+
+/** A kept file in one of two unsent states: still waiting to upload, or uploaded with its cell edit not queued yet. */
+async function unsentFile(account, state) {
+  if (state === "waiting") account.state.online = false;
+  const { chosen } = await keep(account, "unsent.txt");
+  if (state === "uploaded") {
+    // The server has the bytes, so the replica no longer holds them as a pending upload; the cell edit is not queued.
+    const readLiveRow = account.model.readLiveRow;
+    account.model.readLiveRow = async () => {
+      throw new Error("not readable yet");
+    };
+    await account.uploads.run();
+    account.model.readLiveRow = readLiveRow;
+    expect(await keptRows(account)).toEqual([expect.objectContaining({ command_id: null, attachment_id: expect.any(String) })]);
+  }
+  return account.replica.originalPath(chosen[0].hash);
+}
+
+it.each([
+  ["sign_out", "waiting"],
+  ["sign_out", "uploaded"],
+  ["account_deleted_recovered", "waiting"],
+  ["account_deleted_recovered", "uploaded"],
+])(
+  "offers unsent work when the account leaves the iPad (%s) with a file %s, and removes its bytes and rows with it",
+  async (reason, state) => {
+    const account = await setup();
+    // What the app registers in sync/native.ts.
+    account.manager.registerUnsentWork(pendingSyncWork);
+    account.manager.registerUnsentWork(pendingFileCellWork);
+    const path = await unsentFile(account, state);
+    const { recovery, replicaIdentity } = recoveryOf(account);
+    await recovery.begin(reason, account.replica);
+    // The account is not deleted: the person is offered their unsent work first.
+    expect(await recovery.finish()).toBe(false);
+    expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
+    expect(await recovery.deletionCounts()).toMatchObject({ otherWork: true });
+    await expect(access(path)).resolves.toBeUndefined();
+    expect(await keptRows(account)).toHaveLength(1);
+    await recovery.confirmation(true);
+    expect(await recovery.discard()).toBe(true);
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+    // The replica is gone with its table: opening the account again starts empty.
+    const reopened = await account.manager.open(replicaIdentity);
+    expect(await reopened.read("SELECT count(*) AS count FROM database_file_uploads")).toEqual([{ count: 0 }]);
+  },
+  60_000,
+);
+
+it("would delete an uploaded file whose cell edit is not queued without asking, if the file cell check were not registered", async () => {
+  const account = await setup();
+  account.manager.registerUnsentWork(pendingSyncWork);
+  const path = await unsentFile(account, "uploaded");
+  const { recovery } = recoveryOf(account);
+  await recovery.begin("sign_out", account.replica);
+  expect(await recovery.finish()).toBe(true);
   await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+}, 60_000);
+
+/** A file whose cell edit the server applied before the iPad's projection caught up: the kept copy waits for that. */
+async function appliedNotCaughtUp(account, filename = "applied.txt") {
+  const { chosen } = await keep(account, filename);
+  await account.uploads.run();
+  expect(await account.engine.sync()).toEqual({ phase: "idle" });
+  const [row] = await keptRows(account);
+  expect(await account.replica.read("SELECT state FROM sync_outbox WHERE id = ?", [row.command_id])).toEqual([{ state: "applied" }]);
+  const path = await account.replica.originalPath(chosen[0].hash);
+  await expect(access(path)).resolves.toBeUndefined();
+  return path;
+}
+
+/** The outbox row went another way: its kept file's row went with it, and its bytes are gone. */
+async function released(account, path) {
+  expect(await keptRows(account)).toEqual([]);
+  await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+}
+
+it.each([
+  ["access to the account's databases changed", (tx) => revokeDatabaseGrants(tx)],
+  ["the database left the iPad", (tx, account) => purgeDatabasePage(tx, account.selection.databaseId)],
+  ["the row left the iPad", (tx, account) => purgeDatabasePage(tx, account.row.id)],
+])(
+  "releases a kept file when its applied cell edit is cleared because %s",
+  async (_when, clear) => {
+    const account = await setup();
+    const path = await appliedNotCaughtUp(account);
+    await account.replica.write(function* (tx) {
+      yield* clear(tx, account);
+    });
+    await finishFilePurges(account.replica);
+    await released(account, path);
+  },
+  60_000,
+);
+
+it("releases a kept file when the server is reset after its cell edit was applied", async () => {
+  const account = await setup();
+  const path = await appliedNotCaughtUp(account);
+  account.f.rotate();
+  await account.engine.sync();
+  await released(account, path);
+}, 60_000);
+
+it("releases a kept file when the database is deleted on the server after its cell edit was applied", async () => {
+  const account = await setup();
+  const path = await appliedNotCaughtUp(account);
+  ok(await account.f.browser.delete("/api/pages/" + account.selection.databaseId));
+  expect(await account.engine.sync()).toEqual({ phase: "idle" });
+  await released(account, path);
+}, 60_000);
+
+it("removes a kept file whose cell edit was applied with the replica when the account's recovery is finished", async () => {
+  const account = await setup();
+  account.manager.registerUnsentWork(pendingSyncWork);
+  account.manager.registerUnsentWork(pendingFileCellWork);
+  const path = await appliedNotCaughtUp(account);
+  // A second file still waiting keeps the account on the iPad until the person decides.
+  account.state.online = false;
+  const { chosen } = await keep(account, "waiting.txt");
+  const waiting = await account.replica.originalPath(chosen[0].hash);
+  const { recovery } = recoveryOf(account);
+  await recovery.begin("sign_out", account.replica);
+  expect(await recovery.finish()).toBe(false);
+  // The scrub deletes the applied edit, and with it the kept file's row. Its bytes stay until the person decides:
+  // the scrub clears the purge queue and keeps files the app authored (open question in the pull request).
+  expect(await keptRows(account)).toEqual([expect.objectContaining({ filename: "waiting.txt" })]);
+  await expect(access(path)).resolves.toBeUndefined();
+  await recovery.confirmation(true);
+  expect(await recovery.discard()).toBe(true);
+  await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(access(waiting)).rejects.toMatchObject({ code: "ENOENT" });
 }, 60_000);
 
 it("waits for a row created offline to reach the server before uploading its file", async () => {

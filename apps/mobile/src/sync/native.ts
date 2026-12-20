@@ -3,6 +3,7 @@ import { documentUpdateWire } from "../document/edit/send";
 import { newUuid } from "../ink/sync/uuid";
 import { pendingFileInk, pendingSurfaceInk } from "../ink/sync/migration";
 import { pendingFileWork } from "../file/queue";
+import { pendingFileCellWork } from "../database/files/uploads";
 import { pendingCaptureWork } from "../capture/queue";
 import { CryptoDigestAlgorithm, digest, getRandomValues, randomUUID } from "expo-crypto";
 import { AppState } from "react-native";
@@ -29,6 +30,7 @@ import { nibloftCore } from "../../modules/nibloft-core";
 replicaStorage.registerUnsentWork(pendingSyncWork);
 replicaStorage.registerUnsentWork(pendingDocumentEdits);
 replicaStorage.registerUnsentWork(pendingFileWork);
+replicaStorage.registerUnsentWork(pendingFileCellWork);
 replicaStorage.registerUnsentWork(pendingCaptureWork);
 // Sign-out can resume on launch before any ink view has loaded.
 replicaStorage.registerUnsentWork(pendingSurfaceInk);

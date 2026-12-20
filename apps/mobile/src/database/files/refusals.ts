@@ -12,8 +12,29 @@ const messages = {
   refused: "mobileDatabase.fileRefused",
 } as const satisfies Record<FileCellReason, string>;
 
-/** Retrying cannot help a file that is too large or whose kept copy is damaged: only Discard is offered. */
-export const canRetryFile = (reason: FileCellReason) => reason !== "too_large" && reason !== "damaged_copy";
+/** Retrying cannot help a file that is too large, a full cell or a damaged kept copy: only Discard is offered. */
+export const canRetryFile = (reason: FileCellReason) => reason !== "too_large" && reason !== "damaged_copy" && reason !== "too_many_files";
+
+/** How Changes not sent names a file whose cell edit the server refused. Add again adds it to the cell as it is now. */
+export function describeHeldFile(file: KeptFile, t: Translate) {
+  return {
+    title: file.rowTitle || t("common.untitled"),
+    label: t("mobileDatabase.fileRefusedLabel", { name: file.filename, property: file.propertyName }),
+    message: t(
+      file.heldReason === "conflicted"
+        ? "mobileDatabase.fileCellChanged"
+        : file.heldReason === "locked"
+          ? "error.pageLocked"
+          : "mobileDatabase.fileCellRefused",
+    ),
+  };
+}
+
+/** Held edits other than those that add a kept file, which Changes not sent lists with the file instead. */
+export function withoutHeldFileEdits<T extends { command: { id: string } }>(records: readonly T[], held: readonly KeptFile[]): T[] {
+  const files = new Set(held.map(({ commandId }) => commandId));
+  return records.filter(({ command }) => !files.has(command.id));
+}
 
 /** How Changes not sent names a refused file: the row, the property and what to do about it. */
 export function describeFileRefusal(file: KeptFile, t: Translate, formatBytes?: (bytes: number) => string) {

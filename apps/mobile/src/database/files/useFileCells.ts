@@ -80,3 +80,8 @@ export function useKeptFiles(runtime: FileCellRuntime | undefined, databaseId: s
 export function useRefusedFiles(runtime: FileCellRuntime | undefined) {
   return useKept(runtime, (opened) => opened.uploads.refused(), "refused");
 }
+
+/** Files whose cell edit the server refused, for Changes not sent with Add again. */
+export function useHeldFiles(runtime: FileCellRuntime | undefined) {
+  return useKept(runtime, (opened) => opened.uploads.held(), "held");
+}
