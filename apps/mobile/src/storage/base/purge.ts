@@ -46,6 +46,14 @@ export function* purgeReplicaDerivedData(tx: WriteTransaction): Task<void> {
   yield* writer.runInternal({ table: "document_snapshots" }, "DELETE FROM document_snapshots");
   yield* writer.runInternal({ table: "document_updates" }, "DELETE FROM document_updates WHERE acknowledged = 1");
   yield* writer.runInternal({ table: "replica_cursors" }, "DELETE FROM replica_cursors");
+  // Empty the page index first (its triggers delete each FTS row) so that the entry triggers find nothing left to do.
+  // The index doesn't use FTS5 secure-delete: 'delete-all' then drops its segments, words included, in this
+  // transaction, and nothing is left for the removal worker to scrub (src/search/README.md).
+  if ((yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'search_pages'")).length) {
+    yield* writer.runInternal({ table: "search_pages" }, "DELETE FROM search_pages");
+    yield* writer.runInternal({ table: "search_pages" }, "INSERT INTO replica_search(replica_search) VALUES ('delete-all')");
+    yield* writer.runInternal({ table: "search_pages" }, "DELETE FROM search_scrub");
+  }
   yield* writer.runInternal({ table: "replica_search_entries" }, "DELETE FROM replica_search_entries");
   if ((yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'search_links'")).length) yield* tx.run({ table: "search_links" }, "DELETE FROM search_links");
   yield* purgeSearchBackfill(tx);

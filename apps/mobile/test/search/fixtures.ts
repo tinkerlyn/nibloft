@@ -3,7 +3,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Y from "yjs";
-import { documentEntries } from "../../src/search/document";
+import { indexableDocument } from "../../src/search/document";
 import { indexDocumentEntries } from "../../src/search/indexing";
 import type { Replica, Task, WriteTransaction } from "../../src/storage";
 import type { SqlDriver } from "../../src/storage/driver";
@@ -67,7 +67,8 @@ export function* saveBody(tx: WriteTransaction, id: string, bytes: Uint8Array, i
      ON CONFLICT(page_id) DO UPDATE SET generation = excluded.generation, body = excluded.body, reason = NULL`,
     [id, incarnation, bytes],
   );
-  yield* indexDocumentEntries(tx, id, documentEntries(bytes));
+  // Discovery links are left to their own tests (older replica layouts have no table for them).
+  yield* indexDocumentEntries(tx, id, { ...indexableDocument(bytes), targets: undefined });
 }
 
 /** Fail after the Nth writer statement, including a lost response after COMMIT. */

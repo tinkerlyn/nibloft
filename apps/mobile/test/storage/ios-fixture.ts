@@ -1,8 +1,9 @@
 import { expoReplicaFiles, expoSql } from "../../src/storage/expo";
 import { child } from "../../src/storage/layout";
+import { searchParityCorpus } from "../search/parity.corpus";
 import { storageCorpus } from "./storage.corpus";
 
-export const iosStorageCorpus = storageCorpus(async () => {
+async function expoFixture() {
   const files = expoReplicaFiles;
   const parent = await files.root();
   await files.mkdir(parent, false);
@@ -12,4 +13,6 @@ export const iosStorageCorpus = storageCorpus(async () => {
     files: { ...files, root: async () => root },
     cleanup: () => files.remove(root),
   };
-});
+}
+
+export const iosStorageCorpus = [...storageCorpus(expoFixture), ...searchParityCorpus(expoFixture)];

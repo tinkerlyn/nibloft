@@ -15,6 +15,7 @@ import { accountKey } from "../../src/connection/types";
 import { catalogNavigation, encodeScene, prepareSceneRestore, sceneActivity, type SceneState } from "../../src/scenes/state";
 import { buildSidebar, indexCatalog } from "../../src/sidebar/model";
 import { appendDocumentUpdate, compactDocument, putCursor, putSearchEntry } from "../../src/storage";
+import { putSearchPage } from "../storage/search-pages";
 import type { SqlDriver } from "../../src/storage/driver";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine, linkPageStaging, type CommandDraft, type SyncTransport } from "../../src/sync";
@@ -1664,7 +1665,7 @@ describe("account recovery", () => {
       yield* tx.run({ table: "personal_frames" }, "INSERT INTO personal_frames VALUES ('event', 'mention', ?, ?)", [pageId, "{}"]);
       yield* tx.run({ table: "personal_comment_pages" }, "INSERT INTO personal_comment_pages(page_id, retained) VALUES (?, 1)", [pageId]);
       yield* tx.run({ table: "personal_comment_threads" }, "INSERT INTO personal_comment_threads VALUES (?, 'thread', ?)", [pageId, "Private comment text"]);
-      yield* putSearchEntry(tx, pageId, "title", "Private projection");
+      yield* putSearchPage(tx, pageId, "Private projection");
       yield* appendDocumentUpdate(tx, { pageId, operationId: "remote", bytes: Uint8Array.of(0, 0), origin: "remote" });
       yield* compactDocument(tx, pageId);
       yield* appendDocumentUpdate(tx, { pageId, operationId: "local", bytes: Uint8Array.of(0, 0), origin: "local" });
@@ -1680,7 +1681,7 @@ describe("account recovery", () => {
         saved = null;
       },
     });
-    expect(await replica.read("SELECT text FROM replica_search WHERE replica_search MATCH ?", ["projection"])).toEqual([{ text: "Private projection" }]);
+    expect(await replica.read("SELECT title FROM replica_search WHERE replica_search MATCH ?", ["projection"])).toEqual([{ title: "Private projection" }]);
     await recovery.begin("session_revoked", replica);
     expect(await recovery.finish()).toBe(false);
     expect(await recovery.getIntent()).toMatchObject({ phase: "choice", scrubbed: true });
@@ -1690,7 +1691,7 @@ describe("account recovery", () => {
       expect(await replica.read("SELECT * FROM " + table), table).toEqual([]);
     }
     expect(await replica.read("SELECT * FROM replica_search_entries")).toEqual([]);
-    expect(await replica.read("SELECT text FROM replica_search WHERE replica_search MATCH ?", ["projection"])).toEqual([]);
+    expect(await replica.read("SELECT title FROM replica_search WHERE replica_search MATCH ?", ["projection"])).toEqual([]);
     expect(await replica.read("SELECT * FROM document_snapshots")).toEqual([]);
     expect(await replica.read("SELECT * FROM replica_cursors")).toEqual([]);
     expect(await replica.read("SELECT id FROM sync_outbox ORDER BY sequence")).toEqual([{ id: pending }, { id: reply }]);

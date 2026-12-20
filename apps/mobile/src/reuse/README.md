@@ -14,7 +14,7 @@ Import workspace APIs through these entry points. Add a named export when a new 
 | `fileImport` | `@nibloft/shared` supported document extensions and file-job types | File import (A06a) |
 | `surface` | `@nibloft/surface` portable codec, geometry, base64, order and request/response contracts | Notebook and Whiteboard sync, storage and PencilKit conversion (C05, R01) |
 | `capture` | `@nibloft/shared` capture input validation | Quick capture (R05) |
-| `search` | `@nibloft/shared` search result contracts | Offline search (R05) |
+| `search` | `@nibloft/shared` search result contracts, the search rule shared with `/api/search` (FTS5 query, tokenizer, BM25 weights, extract) and the document text it indexes (`prosemirrorToText`) | Offline search (R05) |
 | `icons` | `@nibloft/shared` emoji groups, search with folded case and accents, random choice, recent icons, custom icon references and the device custom icon library | Icon picker, custom icon cache |
 | `document` | Reserved for `@nibloft/document-model` | Native Document binding (C04) |
 

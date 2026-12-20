@@ -10,7 +10,7 @@ import { paletteShortcut } from "../commands/actions";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { colors, hitTarget, pageGutter, pageTypeGlyph, radius, space, typography } from "../design/tokens";
 import type { SyncEngine } from "../sync";
-import { searchTerms, type SearchHit, type SearchResponse } from "./query";
+import { hasSearchWords, type SearchHit, type SearchResponse } from "./query";
 import { Banner, EmptyState, Skeleton } from "./states";
 import type { MatchRange } from "./text";
 import { emojiIcon } from "../icons/display";
@@ -79,7 +79,7 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
   const offsets = useRef(new Map<string, number>());
   const spokenCount = useRef<number>(undefined);
   const hasFilters = hasSearchFilters(filters);
-  const searchable = searchTerms(query).length > 0 || hasFilters;
+  const searchable = hasSearchWords(query) || hasFilters;
   const visible = state?.engine === engine ? state : undefined;
   const hits = searchable ? (visible?.hits ?? noHits) : noHits;
   // The first results' custom icons are fetched if they are not on this device; the list shows a glyph until then.
@@ -122,7 +122,7 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
     function refresh(change?: "reset" | "hide" | ReadonlySet<string>) {
       task?.abort();
       if (change === "hide") setState(undefined);
-      else if (change === "reset") setState({ engine, status: "updating", hits: [], shortScanLimited: false });
+      else if (change === "reset") setState({ engine, status: "updating", hits: [], rebuilding: false });
       else if (change) {
         setState((last) => last && { ...last, hits: last.hits.filter(({ id, match }) => (!hasFilters && match === "title") || !change.has(id)) });
       }
@@ -135,7 +135,7 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
           if (!controller.signal.aborted) setState({ ...result, engine });
         },
         () => {
-          if (!controller.signal.aborted) setState({ engine, status: "unavailable", hits: [], shortScanLimited: false, error: true });
+          if (!controller.signal.aborted) setState({ engine, status: "unavailable", hits: [], rebuilding: false, error: true });
         },
       );
     }
@@ -212,7 +212,8 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
             </Pressable>
           </View>
           {offline && visible?.status !== "updating" && <Banner glyph="icloud.slash" message={t("mobileSearch.offline")} />}
-          {searchable && visible?.shortScanLimited && <Text style={[styles.hint, secondary]}>{t("mobileSearch.shortScanLimited")}</Text>}
+          {searchable && visible?.status === "ready" && visible.rebuilding && <Text style={[styles.hint, secondary]}>{t("mobileSearch.updating")}</Text>}
+          {visible?.status === "ready" && visible.filesNotOnDevice && <Banner glyph="doc.text.magnifyingglass" message={t("mobileSearch.filesNotOnDevice")} />}
           {loading && <Skeleton />}
           {searchable && visible?.status === "updating" && <EmptyState glyph="arrow.trianglehead.clockwise" title={t("mobileSearch.updating")} />}
           {!loading && searchable && !hits.length && !matches.length && visible?.status !== "updating" && (

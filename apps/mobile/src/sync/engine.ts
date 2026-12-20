@@ -257,7 +257,7 @@ export class SyncEngine {
 
   resumeSearch = () => resumeSearchIndex(this.replica, () => !this.frozen);
   querySearch = async (input: string, signal?: AbortSignal, filters?: SearchFilters): Promise<SearchResponse> => {
-    const unavailable: SearchResponse = { status: "unavailable", hits: [], shortScanLimited: false };
+    const unavailable: SearchResponse = { status: "unavailable", hits: [], rebuilding: false };
     if (this.frozen) return unavailable;
     let invalidated = false;
     const stop = this.subscribeSearch((change) => {

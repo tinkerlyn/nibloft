@@ -1,12 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { removePage } from "../../src/downloads/purge";
-import { LOCALES, tIn } from "../../src/reuse/i18n";
 import { finishSearchPurges, indexEntries, resumeSearchIndex } from "../../src/search/indexing";
-import { querySearch, readSearchPassage, searchReplica, searchTerms } from "../../src/search/query";
+import { hasSearchWords, querySearch, readSearchPassage, searchReplica } from "../../src/search/query";
 import { purgeReplicaDerivedData } from "../../src/storage";
 import type { SqlDriver } from "../../src/storage/driver";
-import { storageTransaction } from "../../src/storage/transaction";
 import { SyncEngine } from "../../src/sync";
 import { applyChanges, base64url, markReset, readFrames } from "../../src/sync/catalog";
 import { nodeSql } from "../storage/node-driver";
@@ -61,10 +59,15 @@ function readObserver() {
 }
 
 it("bounds input length and the number of literal FTS terms", async () => {
-  expect(searchTerms("n".repeat(220))).toEqual(["n".repeat(200)]);
-  expect(searchTerms("a b c d e f g h i j k l m")).toEqual("a b c d e f g h i j k l".split(" "));
+  expect([hasSearchWords("🎉 -- …"), hasSearchWords("x".repeat(200) + " "), hasSearchWords(" ".repeat(200) + "late")]).toEqual([false, true, false]);
   const { replica } = await open();
-  await catalog(replica, [{ ...page("p"), title: 'NEAR "AND" OR NOT title:café' }]);
+  await catalog(replica, [
+    { ...page("p"), title: 'NEAR "AND" OR NOT title:café' },
+    { ...page("q"), title: "a b c d e f g h i j k l" },
+  ]);
+  // The thirteenth word and anything past 200 characters are ignored, as on the web.
+  expect((await searchReplica(replica, "a b c d e f g h i j k l missing")).map(({ id }) => id)).toEqual(["q"]);
+  expect((await searchReplica(replica, "b".padEnd(200, " ") + "missing")).map(({ id }) => id)).toEqual(["q"]);
   for (const input of ["NEAR", "OR", "AND", "NOT", '"title:CAFÉ"']) expect(await searchReplica(replica, input)).toMatchObject([{ id: "p" }]);
 });
 
@@ -311,7 +314,7 @@ it("rejects queries on a restored backup before reading and after a read started
   }
 });
 
-it.each(["BEGIN", "WITH ordinary", "WITH RECURSIVE lineage"])("stops a superseded query after %s and leaves the next read usable", async (boundary) => {
+it.each(["BEGIN", "SELECT p.page_id, s.rowid", "SELECT j.value AS page_id, f.frame", "SELECT j.value AS page_id FROM json_each(?) j\n  JOIN download_pages", "SELECT p.id FROM json_each", "SELECT rowid, snippet", "WITH RECURSIVE lineage"])("stops a superseded query after %s and leaves the next read usable", async (boundary) => {
   const probe = readObserver();
   const { replica } = await open(probe.driver);
   await catalog(replica, [{ ...page("p"), title: "Atlas" }]);
@@ -361,38 +364,29 @@ it("lets a timer cancel a snapshot between synchronous Node SQLite statements", 
   }
 });
 
-it("short scans report omitted catalog and body entries in all supported languages", async () => {
+it("says while the index is being rebuilt, and shows what it already finds", async () => {
   const { replica } = await open();
-  await catalog(replica, [page("p")]);
+  await catalog(replica, [{ ...page("p"), title: "Quartet" }]);
   await replica.write(function* (tx) {
-    yield* storageTransaction(tx).runInternal(
-      { table: "replica_search_entries" },
-      `INSERT INTO replica_search_entries(page_id, entry_key, source, text, search_mask)
-       SELECT 'p', 'synthetic:' || value, 'document', '', 0 FROM json_each(?)`,
-      [JSON.stringify(Array.from({ length: 32_001 }, (_, i) => i))],
-    );
+    yield* tx.run({ table: "search_backfill" }, "INSERT INTO search_backfill VALUES ('document', 'p')");
   });
-  expect(await querySearch(replica, "qx")).toEqual({ status: "ready", hits: [], shortScanLimited: true });
-  expect(await querySearch(replica, "quartet")).toEqual({ status: "ready", hits: [], shortScanLimited: false });
-  expect(LOCALES.map((locale) => tIn(locale, "mobileSearch.shortScanLimited"))).toEqual([
-    "Type three or more characters to search everything.",
-    "Saisissez au moins trois caractères pour rechercher partout.",
-    "Gib mindestens drei Zeichen ein, um alles zu durchsuchen.",
-    "Escribe al menos tres caracteres para buscar en todo el contenido.",
-    "Digita almeno tre caratteri per cercare in tutti i contenuti.",
-  ]);
+  expect(await querySearch(replica, "quartet")).toMatchObject({ status: "ready", hits: [{ id: "p" }], rebuilding: true });
+  await resumeSearchIndex(replica, () => true);
+  expect(await querySearch(replica, "quartet")).toMatchObject({ status: "ready", hits: [{ id: "p" }], rebuilding: false });
 });
 
-it("uses the covering character mask and bounded title, body, and cross-block windows", async () => {
+it("ranks inside the index with the shared BM25 weights and reads extracts for the kept results only", async () => {
   const probe = readObserver();
   const { replica } = await open(probe.driver);
-  await catalog(replica, [page("p")]);
+  await catalog(replica, [{ ...page("p"), title: "qx yz" }]);
   probe.observe(() => undefined);
   await querySearch(replica, "qx yz");
   const sql = probe.statements.join("\n");
-  expect(sql.match(/search_mask & \? = \?/g)).toHaveLength(2);
-  expect(sql.match(/LIMIT 32000/g)).toHaveLength(4);
-  expect(sql.match(/LIMIT 1024/g)).toHaveLength(5);
+  expect(sql).toContain("FROM replica_search s CROSS JOIN search_pages p ON p.id = s.rowid");
+  expect(sql).toContain("p.created, p.space_row, p.page_id");
+  expect(sql).toContain("ORDER BY bm25(replica_search, 8, 1, 2)");
+  expect(sql).toMatch(/snippet\(replica_search, 1, char\(1\), char\(2\), '…', 14\)/);
+  expect(sql).not.toContain("instr(");
 });
 
 it("caps path traversal and does not let duplicate pages consume result slots", async () => {
@@ -419,18 +413,22 @@ it("caps path traversal and does not let duplicate pages consume result slots", 
 function linkBody(pageId: string) {
   const doc = new Y.Doc();
   const block = new Y.XmlElement("paragraph");
+  const other = new Y.XmlElement("paragraph");
   const link = new Y.XmlElement("pageLink");
-  doc.getXmlFragment("default").insert(0, [block]);
+  doc.getXmlFragment("default").insert(0, [block, other]);
   block.setAttribute("blockId", "linked");
   block.insert(0, [new Y.XmlText("Read "), link]);
   link.setAttribute("pageId", pageId);
   link.setAttribute("title", "Untrusted copied title");
+  // A second block: the page keeps a passage when the linked one is retired.
+  other.setAttribute("blockId", "other");
+  other.insert(0, [new Y.XmlText("Margin notes")]);
   const bytes = Y.encodeStateAsUpdate(doc);
   doc.destroy();
   return bytes;
 }
 
-it("rebuilds dependent passages on link grant, rename and revocation without leaking embedded titles", async () => {
+it("shows a link's saved title only while its target is readable, as the server's reader text", async () => {
   const { replica } = await open();
   const parent = page("p");
   const child = { ...page("q"), title: "Amberchild", parentId: "p" };
@@ -440,17 +438,21 @@ it("rebuilds dependent passages on link grant, rename and revocation without lea
   expect(await searchReplica(replica, "amberchild")).toEqual([]);
   await catalog(replica, [parent, child]);
   await resumeSearchIndex(replica, () => true);
-  expect((await searchReplica(replica, "amberchild")).map(({ id }) => id)).toEqual(["q", "p"]);
+  // The server indexes the title saved in the link, not the target's current title.
+  expect((await searchReplica(replica, "untrusted")).map(({ id }) => id)).toEqual(["p"]);
+  expect((await searchReplica(replica, "amberchild")).map(({ id }) => id)).toEqual(["q"]);
   await catalog(replica, [parent, { ...child, title: "Willowchild" }]);
-  expect(await searchReplica(replica, "amberchild")).toEqual([]);
-  await resumeSearchIndex(replica, () => true);
-  expect((await searchReplica(replica, "willowchild")).map(({ id }) => id)).toEqual(["q", "p"]);
+  expect((await searchReplica(replica, "untrusted")).map(({ id }) => id)).toEqual(["p"]);
+  expect((await searchReplica(replica, "willowchild")).map(({ id }) => id)).toEqual(["q"]);
   await catalog(replica, [parent]);
-  expect(await searchReplica(replica, "willowchild")).toEqual([]);
+  // Revocation hides the saved title in the same commit, before the passage is rebuilt.
+  expect(await searchReplica(replica, "untrusted")).toEqual([]);
   expect(await readSearchPassage(replica, { pageId: "p", block: "linked" })).toBeUndefined();
   await resumeSearchIndex(replica, () => true);
+  expect(await searchReplica(replica, "untrusted")).toEqual([]);
+  expect(await searchReplica(replica, "read")).toMatchObject([{ id: "p" }]);
   expect(await readSearchPassage(replica, { pageId: "p", block: "linked" })).toBe("Read  ");
-  expect(await replica.read("SELECT rowid FROM replica_search WHERE replica_search MATCH 'willowchild'")).toEqual([]);
+  expect(await replica.read("SELECT id FROM search_pages WHERE instr(body, 'Untrusted') > 0")).toEqual([]);
 });
 
 it("clears old jobs when a page is purged and when recovery scrubs the account", async () => {
@@ -571,4 +573,67 @@ it("indexes the local Document without including synced content or comment field
   expect(await searchReplica(replica, "ownparagraph")).toHaveLength(1);
   expect(await searchReplica(replica, "remoteparagraph")).toEqual([]);
   expect(await searchReplica(replica, "privatecomment")).toEqual([]);
+});
+
+it("finds the block to open with one lookup per result, however deep in the Document the word is", async () => {
+  const probe = readObserver();
+  const { replica } = await open(probe.driver);
+  const pages = Array.from({ length: 20 }, (_, i) => ({ ...page("d" + i), title: "Doc " + i }));
+  await catalog(replica, pages);
+  const paragraphs = Array.from({ length: 500 }, (_, i) => `Block ${i}: ordinary words about streets and houses`);
+  paragraphs[499] = "zebrafinch appears only here";
+  for (const { id } of pages) await replica.write((tx) => saveBody(tx, id, body(...paragraphs)));
+  probe.observe(() => undefined);
+  const hits = await searchReplica(replica, "zebrafinch");
+  expect(hits).toHaveLength(20);
+  expect(hits.every(({ locator }) => locator.block === "block-499" && locator.find === "zebrafinch")).toBe(true);
+  // Reading passages page by page until one holds the word took 8 statements a result here (500 blocks, 64 at a time).
+  expect(probe.statements.filter((sql) => sql.includes("FROM replica_search_entries"))).toHaveLength(20);
+});
+
+it("opens the first block holding the word without case or accents, as the web's findText does", async () => {
+  const { replica } = await open();
+  await catalog(replica, [{ ...page("case"), title: "Fruit" }, { ...page("accent"), title: "Pastry" }]);
+  const filler = Array.from({ length: 40 }, (_, i) => "filler" + i).join(" ");
+  // The extract shows the later, lower-case word; an earlier block holds it capitalized or accented.
+  await replica.write((tx) => saveBody(tx, "case", body("Apple pie first", filler, "an apple later")));
+  await replica.write((tx) => saveBody(tx, "accent", body("Éclair recipe", filler, "an eclair later")));
+  expect((await searchReplica(replica, "apple later"))[0]).toMatchObject({ id: "case", locator: { pageId: "case", block: "block-0", find: "apple" } });
+  expect((await searchReplica(replica, "eclair later"))[0]).toMatchObject({ id: "accent", locator: { pageId: "accent", block: "block-0", find: "eclair" } });
+});
+
+it("finds the block in one lookup for text beyond ASCII too, and stops after it when superseded", async () => {
+  const probe = readObserver();
+  const { replica } = await open(probe.driver);
+  await catalog(replica, [{ ...page("p"), title: "Notes" }]);
+  const paragraphs = Array.from({ length: 300 }, (_, i) => `Blöck ${i}: Ähnliche Wörter über Straßen`);
+  paragraphs[299] = "Zébrafinch here";
+  await replica.write((tx) => saveBody(tx, "p", body(...paragraphs)));
+  probe.observe(() => undefined);
+  expect((await searchReplica(replica, "zebrafinch"))[0]?.locator).toEqual({ pageId: "p", block: "block-299", find: "Zébrafinch" });
+  expect(probe.statements.filter((sql) => sql.includes("FROM replica_search_entries"))).toHaveLength(1);
+  const controller = new AbortController();
+  probe.observe((sql) => {
+    if (sql.startsWith("SELECT locator FROM replica_search_entries")) controller.abort();
+  });
+  expect(await searchReplica(replica, "zebrafinch", { signal: controller.signal })).toEqual([]);
+  const target = probe.statements.findIndex((sql) => sql.startsWith("SELECT locator FROM replica_search_entries"));
+  expect(target).toBeGreaterThanOrEqual(0);
+  expect(probe.statements.slice(target + 1).filter((sql) => !["COMMIT", "ROLLBACK"].includes(sql))).toEqual([]);
+});
+
+it("never shows a body hit from a download that is no longer current, even if its indexed body was not cleared", async () => {
+  const { replica } = await open();
+  await catalog(replica, [{ ...page("p"), title: "Atlas" }]);
+  await replica.write((tx) => saveBody(tx, "p", body("zebrafinch in the body")));
+  expect((await searchReplica(replica, "zebrafinch")).map(({ id }) => id)).toEqual(["p"]);
+  // A stale download whose indexed body was left behind, as a path that forgot to clear it would leave it.
+  await replica.write(function* (tx) {
+    yield* tx.run({ table: "download_pages", key: "p" }, "UPDATE download_pages SET generation = ? WHERE page_id = 'p'", ["f".repeat(32)]);
+  });
+  expect(await replica.read("SELECT body FROM search_pages WHERE page_id = 'p'")).toEqual([{ body: "zebrafinch in the body" }]);
+  expect(await searchReplica(replica, "zebrafinch")).toEqual([]);
+  expect(await searchReplica(replica, "atlas zebrafinch")).toEqual([]);
+  // The title still matches, without the stale body's extract or a block to open.
+  expect(await searchReplica(replica, "atlas")).toMatchObject([{ id: "p", match: "title", excerpt: "", locator: { pageId: "p" } }]);
 });

@@ -2,9 +2,31 @@ import * as Y from "yjs";
 import { documentTargets } from "../library/document";
 import { drawingText, linkCards } from "../reuse/content";
 import { DOCUMENT_FIELD } from "../reuse/document";
+import type { ProseMirrorNode } from "../reuse/search";
 
-type Part = string | { pageId: string };
+/** A page link: its saved title, the text the server indexes, shown only while the target is readable. */
+type Part = string | { pageId: string; title: string };
 export type DocumentPassage = { key: string; locator: { block: string }; parts: readonly Part[] };
+/** The passages that locate a match, the linked pages, and the body as ProseMirror JSON for the page's indexed text. */
+export type IndexableDocument = { passages: readonly DocumentPassage[]; targets?: readonly string[]; doc: ProseMirrorNode };
+
+/** Yjs to ProseMirror JSON as y-prosemirror writes it. Adapted from yToJson in apps/server/src/collab.ts (AGPL-3.0-only). */
+function toJson(item: Y.XmlElement | Y.XmlText | Y.XmlFragment): ProseMirrorNode[] {
+  if (item instanceof Y.XmlText) {
+    return (item.toDelta() as { insert: unknown }[]).flatMap(({ insert }) =>
+      typeof insert === "string" && insert.length > 0 ? [{ type: "text", text: insert }] : [],
+    );
+  }
+  // A synced block is an atom: the server's copy of the page holds none of its content (it lives in its own page).
+  const atom = item instanceof Y.XmlElement && item.nodeName === "syncedBlock";
+  const content = atom ? [] : item.toArray().flatMap((child) => (child instanceof Y.XmlElement || child instanceof Y.XmlText ? toJson(child) : []));
+  if (!(item instanceof Y.XmlElement)) return content;
+  const node: ProseMirrorNode = { type: item.nodeName };
+  const attrs = item.getAttributes();
+  if (Object.keys(attrs).length) node.attrs = attrs;
+  if (content.length) node.content = content;
+  return [node];
+}
 
 const inlineContent = new Set([
   "paragraph",
@@ -29,13 +51,13 @@ export function documentEntries(bytes: Uint8Array): DocumentPassage[] {
   return indexableDocument(bytes).passages;
 }
 
-export function indexableDocument(bytes: Uint8Array): { passages: DocumentPassage[]; targets: string[] } {
+export function indexableDocument(bytes: Uint8Array): IndexableDocument & { passages: DocumentPassage[]; targets: string[] } {
   const doc = new Y.Doc();
   try {
     try {
       Y.applyUpdate(doc, bytes);
     } catch {
-      return { passages: [], targets: [] };
+      return { passages: [], targets: [], doc: { type: "doc" } };
     }
     const passages: DocumentPassage[] = [];
     const keys = new Set<string>();
@@ -62,7 +84,7 @@ export function indexableDocument(bytes: Uint8Array): { passages: DocumentPassag
         case "pageLink":
         case "pageMention": {
           const pageId = attr("pageId");
-          return typeof pageId === "string" && pageId ? [{ pageId }] : [];
+          return typeof pageId === "string" && pageId ? [{ pageId, title: text("title") }] : [];
         }
         case "linkChip":
           return [text("title")];
@@ -104,7 +126,8 @@ export function indexableDocument(bytes: Uint8Array): { passages: DocumentPassag
     for (const node of doc.getXmlFragment(DOCUMENT_FIELD).toArray()) {
       if (node instanceof Y.XmlElement) passage(node);
     }
-    return { passages: passages.filter(({ parts }) => parts.length), targets: documentTargets(doc) };
+    const fragment = doc.getXmlFragment(DOCUMENT_FIELD);
+    return { passages: passages.filter(({ parts }) => parts.length), targets: documentTargets(doc), doc: { type: "doc", content: toJson(fragment) } };
   } finally {
     doc.destroy();
   }

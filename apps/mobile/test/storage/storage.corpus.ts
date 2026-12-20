@@ -8,6 +8,7 @@ import { accountLayout, child } from "../../src/storage/layout";
 import { ReplicaManager } from "../../src/storage/manager";
 import { replicaMigrations, validateMigrations, type AccountIdentity, type Migration } from "../../src/storage/migrations";
 import { walLimitBytes, type Commit, type Replica } from "../../src/storage/replica";
+import { putSearchPage } from "./search-pages";
 import { documentEdit, documentKeys } from "./yjs-fixture";
 import { defineCorpus, type Value } from "../runtime/suite";
 
@@ -20,7 +21,7 @@ const nextIdentity = { ...testIdentity, accountId: "account-b" };
 const thirdIdentity = { ...testIdentity, canonicalOrigin: "https://clone.example.test" };
 const fourthIdentity = { ...testIdentity, instanceId: "0123456789abcdef0123456789abcdee" };
 const base = replicaMigrations[0]!;
-const feature: Migration = { owner: "R05", id: 402, statements: ["CREATE TABLE search_feature(id TEXT PRIMARY KEY)"] };
+const feature: Migration = { owner: "R05", id: 403, statements: ["CREATE TABLE search_feature(id TEXT PRIMARY KEY)"] };
 const other: Migration = { owner: "R02", id: 104, statements: ["CREATE TABLE journal_feature(id TEXT PRIMARY KEY)"] };
 
 const expectedMigrationOrder = [
@@ -67,6 +68,7 @@ const expectedMigrationOrder = [
   600,
   601,
   602,
+  402,
   feature.id,
   other.id,
 ];
@@ -411,13 +413,13 @@ export function storageCorpus(createFixture: () => Promise<StorageFixture>) {
           usingReplica(manager, async (store) => {
             const count = async (term: string) => (await store.read("SELECT rowid FROM replica_search WHERE replica_search MATCH ?", [term])).length;
             await store.write(function* (tx) {
-              yield* putSearchEntry(tx, "one", "title", "RÉSUMÉ Häuser español italiano 中文測試");
-              yield* putSearchEntry(tx, "one", "body", "body example");
-              yield* putSearchEntry(tx, "two", "title", "unrelated");
+              yield* putSearchPage(tx, "one", "RÉSUMÉ Häuser español italiano 中文測試", "body example");
+              yield* putSearchPage(tx, "two", "unrelated");
             });
             const langs = [];
-            for (const term of ["resume", "hauser", "espanol", "italiano", "中文測"]) langs.push(await count(term));
-            await store.write((tx) => putSearchEntry(tx, "one", "title", "replacement"));
+            // A run of CJK characters is one Unicode word: its start matches as a prefix.
+            for (const term of ["resume", "hauser", "espanol", "italiano", "中文測*"]) langs.push(await count(term));
+            await store.write((tx) => putSearchPage(tx, "one", "replacement", "body example"));
             const old = await count("resume");
             await store.write((tx) => purgeSearchPage(tx, "one"));
             return [...langs, old, await count("replacement"), await count("example"), await count("unrelated")];

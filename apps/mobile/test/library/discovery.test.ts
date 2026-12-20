@@ -262,7 +262,7 @@ it("excludes Home, rows and other non-Library graph endpoints, and refuses an un
         body,
       ]);
       const projected = indexableDocument(body);
-      yield* indexDocumentEntries(tx, source.id, projected.passages, projected.targets);
+      yield* indexDocumentEntries(tx, source.id, projected);
     });
     const discovery = new DiscoveryReplica(
       f.replica,
@@ -462,7 +462,7 @@ it("uses published recency for downloaded backlinks even without the link stream
           generation,
           body,
         ]);
-        yield* indexDocumentEntries(tx, id, projected.passages, projected.targets);
+        yield* indexDocumentEntries(tx, id, projected);
       }
     });
     const discovery = new DiscoveryReplica(

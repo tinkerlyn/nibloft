@@ -1,9 +1,10 @@
 import type { MobileCatalogEntry } from "../reuse/contracts";
 import type { Replica, Task, WriteTransaction } from "../storage";
 import { storageTransaction } from "../storage/transaction";
-import { indexableDocument, type DocumentPassage } from "./document";
+import { documentPageReferenceIds, prosemirrorToText } from "../reuse/search";
+import { indexableDocument, type IndexableDocument } from "./document";
 import { purgeBatchSize } from "./migration";
-import { fold, searchMask } from "./text";
+import { fold } from "./text";
 
 export type EntrySource = { pageId: string; kind: "catalog" | "document" | "row" | "annotation" };
 export type IndexEntry = { key: string; text: string; locator?: { block?: string; file?: string; annotation?: string } };
@@ -27,6 +28,9 @@ export function* removeEntries(tx: WriteTransaction, source: EntrySource): Task<
 }
 
 const cleanText = (text: string) => text.normalize("NFC").replace(/[\x00-\x02]/g, " ");
+// The page index holds the text as the server's pages_fts does (no normalization: the tokenizer folds it). NUL and
+// the extract markers are separators to the tokenizer either way.
+const indexedText = (text: string) => text.replace(/[\x00-\x02]/g, " ");
 
 /** Replace one source on an authorized page, inside the write that publishes it. */
 export function* indexEntries(tx: WriteTransaction, source: EntrySource, entries: readonly IndexEntry[]): Task<void> {
@@ -34,8 +38,8 @@ export function* indexEntries(tx: WriteTransaction, source: EntrySource, entries
   const writer = storageTransaction(tx);
   const change = { table: "replica_search_entries", key: pageId };
   const existing = new Map(
-    (yield* tx.all<{ entry_key: string; original: string; locator: string | null }>(
-      "SELECT entry_key, original, locator FROM replica_search_entries WHERE page_id = ? AND source = ?",
+    (yield* tx.all<{ entry_key: string; original: string; locator: string | null; text: string }>(
+      "SELECT entry_key, original, locator, text FROM replica_search_entries WHERE page_id = ? AND source = ?",
       [pageId, kind],
     )).map((entry) => [entry.entry_key, entry]),
   );
@@ -46,16 +50,14 @@ export function* indexEntries(tx: WriteTransaction, source: EntrySource, entries
     const location = locator ? JSON.stringify(locator) : null;
     const previous = existing.get(entryKey);
     existing.delete(entryKey);
-    if (previous?.original === original && previous.locator === location) continue;
+    // A passage locates a match: its text folded as the web's findText compares a block's text (query.ts, passageOf).
+    // The trigram index stored the same, so rows written before the page index are kept.
     const folded = fold(original);
-    changed.push([entryKey, folded, original, location, searchMask(folded)]);
+    if (previous?.original === original && previous.locator === location && previous.text === folded) continue;
+    changed.push([entryKey, folded, original, location, 0]);
   }
-  if (existing.size) {
-    yield* writer.runInternal(change, "DELETE FROM replica_search_entries WHERE page_id = ? AND entry_key IN (SELECT value FROM json_each(?))", [
-      pageId,
-      JSON.stringify([...existing.keys()]),
-    ]);
-  }
+  // New passages first, then the stale ones: a page keeps at least one passage while it has text, so its indexed
+  // body is not cleared (and the index not rewritten) by an ordinary edit.
   for (let i = 0; i < changed.length; i += 100) {
     yield* writer.runInternal(
       change,
@@ -66,29 +68,39 @@ export function* indexEntries(tx: WriteTransaction, source: EntrySource, entries
       [pageId, kind, kind === "catalog" ? 1 : 0, JSON.stringify(changed.slice(i, i + 100))],
     );
   }
+  if (existing.size) {
+    yield* writer.runInternal(change, "DELETE FROM replica_search_entries WHERE page_id = ? AND entry_key IN (SELECT value FROM json_each(?))", [
+      pageId,
+      JSON.stringify([...existing.keys()]),
+    ]);
+  }
   yield* clearBackfill(tx, source);
 }
 
-export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, passages: readonly DocumentPassage[], targets?: readonly string[]): Task<void> {
+export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, { passages, targets, doc }: IndexableDocument): Task<void> {
   if (targets) {
-    yield* tx.run({ table: "discovery_links", key: pageId }, "DELETE FROM discovery_links WHERE page_id = ?", [pageId]);
-    if (targets.length) {
-      yield* tx.run(
-        { table: "discovery_links", key: pageId },
-        `INSERT INTO discovery_links SELECT ?, j.value FROM json_each(?) j
-         JOIN sync_frames f ON f.key = 'page:' || j.value`,
-        [pageId, JSON.stringify(targets)],
-      );
+    // The readable targets. Rewritten only when they changed: a write to the table refreshes the library's links.
+    const readableTargets = "SELECT j.value FROM json_each(?) j JOIN sync_frames f ON f.key = 'page:' || j.value";
+    const existing = "SELECT target_id FROM discovery_links WHERE page_id = ?";
+    const ids = JSON.stringify(targets);
+    const [{ same }] = yield* tx.all<{ same: number }>(
+      `SELECT NOT EXISTS (${existing} EXCEPT ${readableTargets}) AND NOT EXISTS (${readableTargets} EXCEPT ${existing}) AS same`,
+      [pageId, ids, ids, pageId],
+    );
+    if (!same) {
+      yield* tx.run({ table: "discovery_links", key: pageId }, "DELETE FROM discovery_links WHERE page_id = ?", [pageId]);
+      if (targets.length) yield* tx.run({ table: "discovery_links", key: pageId }, `INSERT INTO discovery_links SELECT ?, value FROM (${readableTargets})`, [pageId, ids]);
     }
   }
-  const ids = new Set(passages.flatMap(({ parts }) => parts.flatMap((part) => (typeof part === "string" ? [] : [part.pageId]))));
-  const readable = new Map(
+  const ids = new Set([
+    ...passages.flatMap(({ parts }) => parts.flatMap((part) => (typeof part === "string" ? [] : [part.pageId]))),
+    ...documentPageReferenceIds(doc),
+  ]);
+  const readable = new Set(
     ids.size
-      ? (yield* tx.all<{ id: string; title: string }>(
-          `SELECT j.value AS id, f.frame ->> 'title' AS title
-         FROM json_each(?) j JOIN sync_frames f ON f.key = 'page:' || j.value`,
-          [JSON.stringify([...ids])],
-        )).map(({ id, title }) => [id, title])
+      ? (yield* tx.all<{ id: string }>("SELECT j.value AS id FROM json_each(?) j JOIN sync_frames f ON f.key = 'page:' || j.value", [
+          JSON.stringify([...ids]),
+        ])).map(({ id }) => id)
       : [],
   );
   const entries: IndexEntry[] = [];
@@ -101,7 +113,8 @@ export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, pass
       .map((part) => {
         if (typeof part === "string") return part;
         targets.add(part.pageId);
-        return readable.get(part.pageId) ?? " ";
+        // As the server's reader text: the saved title while the target is readable, a space otherwise.
+        return readable.has(part.pageId) ? part.title : " ";
       })
       .join("")
       .replace(/\n{2,}/g, "\n");
@@ -126,6 +139,33 @@ export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, pass
       JSON.stringify(links),
     ]);
   }
+  // The page's row in the index gets the text the server indexes for it (content_text): the whole body, with the
+  // readable links' saved titles. Removing the passages clears it again (triggers of the search migration).
+  const body = entries.length ? indexedText(prosemirrorToText(doc, (id) => readable.has(id)).trim()) : "";
+  yield* setPageBody(tx, pageId, body);
+}
+
+function* hasPageIndex(tx: WriteTransaction): Task<boolean> {
+  return (yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'search_pages'")).length > 0;
+}
+
+/** The body column of a page's row in the index. The row itself follows the page's catalog title (search migration). */
+function* setPageBody(tx: WriteTransaction, pageId: string, body: string): Task<void> {
+  if (!(yield* hasPageIndex(tx))) return;
+  const writer = storageTransaction(tx);
+  const change = { table: "replica_search_entries", key: pageId };
+  // The same fence as search's documentScope: a current Document download of a page whose body is a Document.
+  const [current] = body
+    ? yield* tx.all(
+        `SELECT 1 FROM download_pages d JOIN sync_catalog c ON c.singleton = 1 AND d.generation = c.watermark ->> 'incarnation'
+         JOIN sync_frames f ON f.key = 'page:' || d.page_id
+         WHERE d.page_id = ? AND d.kind = 'document' AND d.body IS NOT NULL AND d.reason IS NOT 'body_unavailable'
+           AND coalesce(f.frame ->> 'pageType', 'document') = 'document' AND f.frame ->> 'kind' <> 'database'`,
+        [pageId],
+      )
+    : [];
+  if (current) yield* writer.runInternal(change, "UPDATE search_pages SET body = ? WHERE page_id = ? AND body IS NOT ?", [body, pageId, body]);
+  else yield* writer.runInternal(change, "UPDATE search_pages SET body = '' WHERE page_id = ? AND length(body) > 0", [pageId]);
 }
 
 /** Close passages that borrowed a catalog title before publishing the new grant or title. */
@@ -144,7 +184,10 @@ export function* refreshLinkedDocuments(tx: WriteTransaction, targets: readonly 
 
 const purging = new WeakMap<Replica, Promise<void>>();
 
-/** The retired source is the durable deletion ledger. Each write deletes at most one page's slice. */
+/**
+ * The retired source is the durable deletion ledger. Each write deletes at most one page's slice. Then, if a page's row
+ * was removed or its body cleared, the FTS index is rewritten without their words.
+ */
 export function finishSearchPurges(replica: Replica): Promise<void> {
   const existing = purging.get(replica);
   if (existing) return existing;
@@ -161,24 +204,35 @@ export function finishSearchPurges(replica: Replica): Promise<void> {
         );
         return result.changes > 0;
       });
-      if (!changed) return;
+      if (!changed) break;
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
+    // Removed pages and cleared bodies leave their words in older FTS segments: rewrite the index without them. Read
+    // first, so that nothing is written when there is nothing to scrub.
+    if (!(await replica.read("SELECT 1 FROM sqlite_schema WHERE name = 'search_scrub'")).length) return;
+    if (!(await replica.read("SELECT 1 FROM search_scrub")).length) return;
+    await replica.write(function* (tx) {
+      if (!(yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'search_scrub'")).length) return;
+      if (!(yield* tx.all("SELECT 1 FROM search_scrub")).length) return;
+      const writer = storageTransaction(tx);
+      yield* writer.runInternal({ table: "replica_search_entries", key: "retired" }, "INSERT INTO replica_search(replica_search) VALUES ('optimize')");
+      yield* writer.runInternal({ table: "replica_search_entries", key: "retired" }, "DELETE FROM search_scrub");
+    });
   })().finally(() => purging.delete(replica));
   purging.set(replica, work);
   return work;
 }
 
 export function* indexCatalogTitle(tx: WriteTransaction, frame: Extract<MobileCatalogEntry, { type: "page" }>): Task<void> {
-  const text = cleanText(frame.title);
-  const folded = fold(text);
+  // The title row is the page's row in the index (same rowid), kept by the search migration's triggers.
+  const text = indexedText(frame.title);
   yield* storageTransaction(tx).runInternal(
     { table: "replica_search_entries", key: frame.id },
-    `INSERT INTO replica_search_entries(page_id, source, is_title, entry_key, text, original, search_mask) VALUES (?, 'catalog', 1, 'catalog:title', ?, ?, ?)
+    `INSERT INTO replica_search_entries(page_id, source, is_title, entry_key, text, original, search_mask) VALUES (?, 'catalog', 1, 'catalog:title', '', ?, 0)
      ON CONFLICT(page_id, entry_key) DO UPDATE SET source = excluded.source, is_title = excluded.is_title,
        text = excluded.text, original = excluded.original, search_mask = excluded.search_mask
-     WHERE original <> excluded.original OR source <> excluded.source`,
-    [frame.id, folded, text, searchMask(folded)],
+     WHERE original <> excluded.original OR source <> excluded.source OR text <> ''`,
+    [frame.id, text],
   );
 }
 
@@ -212,8 +266,7 @@ export function resumeSearchIndex(replica: Replica, active: () => boolean): Prom
             );
             if (!active() || replica.restoredFromBackup) return false;
             if (download) {
-              const { passages, targets } = indexableDocument(download.body);
-              yield* indexDocumentEntries(tx, pageId, passages, targets);
+              yield* indexDocumentEntries(tx, pageId, indexableDocument(download.body));
             }
           }
           yield* tx.run({ table: "search_backfill", key: pageId }, "DELETE FROM search_backfill WHERE source = ? AND page_id = ?", [source, pageId]);

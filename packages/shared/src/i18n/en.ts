@@ -3636,7 +3636,7 @@ export const en = {
   // iPad sidebar
   "mobileSearch.offline": "Offline. Full-text results are limited to content downloaded to this iPad.",
   "mobileSearch.failed": "Couldn’t search this iPad.",
-  "mobileSearch.shortScanLimited": "Type three or more characters to search everything.",
+  "mobileSearch.filesNotOnDevice": "File names and the text inside files aren’t on this iPad, so a Files search finds nothing here. Search on the web to find files.",
   "mobileSearch.updating": "Search is updating",
   "mobileSearch.resultCount": { one: "One result", other: "{count} results" },
   "mobileCapture.discardTitle": "Discard changes?",

@@ -5,6 +5,7 @@ import {
   atLeast,
   documentPageReferenceIds,
   editedSinceTime,
+  ftsQuery,
   hasSearchFilters,
   normalizeSearchText,
   savedSearchInput,
@@ -14,6 +15,11 @@ import {
   type SearchFilters,
   type SearchResult,
   resolvePageType,
+  SEARCH_INPUT_MAX,
+  SEARCH_SNIPPET_TOKENS,
+  SEARCH_TOKENIZER,
+  SEARCH_WEIGHTS,
+  searchExtract,
   updateSavedSearchInput,
 } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
@@ -25,24 +31,12 @@ import type { Db } from "../db/index.js";
 import { refreshCellsText } from "../search-index.js";
 import { prosemirrorToText, type ProseMirrorNode } from "../collab.js";
 
-/** FTS5 query from what the user typed: every word must appear, the last one may be unfinished. */
-export function ftsQuery(input: string, rowTitles = false): string | null {
-  const words = input
-    .normalize("NFC")
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean)
-    .slice(0, 12);
-  if (!words.length) return null;
-  // For @ suggestions every word may be partial. Rank title matches before applying the candidate limit.
-  if (rowTitles) return `title : (${words.map((w) => `"${w}"*`).join(" ")})`;
-  return words.map((w, i) => `"${w}"${i === words.length - 1 ? "*" : ""}`).join(" ");
-}
+// The query and the extract follow the rule shared with the iPad's offline search (packages/shared/src/search.ts).
+export { ftsQuery };
 
 const CANDIDATES = 300;
 /** Up to this many pages in reach, full-text matches are checked against their list first (see reach). */
 const FEW_PAGES = 5000;
-
-const MARK = /\u0001/;
 
 /** Reads the filters from the query string; unknown values are refused (400). */
 function readFilters(query: Record<string, unknown>): SearchFilters {
@@ -184,7 +178,7 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
         .prepare(
           `${scope.cte}
            SELECT 'pages' AS fts, f.rowid AS ftsRowid, f.page_id AS id, p.title, p.icon, p.kind, p.page_type AS pageType, p.parent_id AS parentId,
-                  p.updated_at AS updatedAt, bm25(pages_fts, 0, 8, 1, 2) AS score
+                  p.updated_at AS updatedAt, bm25(pages_fts, 0, ${SEARCH_WEIGHTS.title}, ${SEARCH_WEIGHTS.body}, ${SEARCH_WEIGHTS.cells}) AS score
              FROM pages_fts f CROSS JOIN pages p ON p.id = f.page_id
             WHERE pages_fts MATCH ? ${scope.early("f.page_id")} AND ${c.where} AND ${scope.where}
             ORDER BY ${order}
@@ -262,12 +256,12 @@ function findCandidates(db: Db, query: string | null, filters: SearchFilters, sc
 // The extracts of the results kept, read in one pass over the matches of each table: "+rowid" keeps SQLite from looking
 // up the rows one by one, each lookup going through all the matches of a word's prefix again.
 const EXTRACTS = {
-  pages: `SELECT rowid AS ftsRowid, snippet(pages_fts, 1, char(1), char(2), '…', 14) AS titleSnippet,
-                 snippet(pages_fts, 2, char(1), char(2), '…', 14) AS body, snippet(pages_fts, 3, char(1), char(2), '…', 14) AS cells
+  pages: `SELECT rowid AS ftsRowid, snippet(pages_fts, 1, char(1), char(2), '…', ${SEARCH_SNIPPET_TOKENS}) AS titleSnippet,
+                 snippet(pages_fts, 2, char(1), char(2), '…', ${SEARCH_SNIPPET_TOKENS}) AS body, snippet(pages_fts, 3, char(1), char(2), '…', ${SEARCH_SNIPPET_TOKENS}) AS cells
             FROM pages_fts WHERE pages_fts MATCH ? AND +rowid IN (SELECT value FROM json_each(?))`,
-  files: `SELECT rowid AS ftsRowid, snippet(attachments_fts, 3, char(1), char(2), '…', 14) AS snippet
+  files: `SELECT rowid AS ftsRowid, snippet(attachments_fts, 3, char(1), char(2), '…', ${SEARCH_SNIPPET_TOKENS}) AS snippet
             FROM attachments_fts WHERE attachments_fts MATCH ? AND +rowid IN (SELECT value FROM json_each(?))`,
-  notes: `SELECT rowid AS ftsRowid, snippet(annotations_fts, 2, char(1), char(2), '…', 14) AS snippet
+  notes: `SELECT rowid AS ftsRowid, snippet(annotations_fts, 2, char(1), char(2), '…', ${SEARCH_SNIPPET_TOKENS}) AS snippet
             FROM annotations_fts WHERE annotations_fts MATCH ? AND +rowid IN (SELECT value FROM json_each(?))`,
 };
 
@@ -305,15 +299,15 @@ function readerExtracts(db: Db, userId: string, query: string | null, candidates
 
   if (query && redacted.length) {
     // One scratch index per batch, with the tokenizer and snippet settings of pages_fts.
-    client.exec("CREATE VIRTUAL TABLE IF NOT EXISTS temp.reader_extract_fts USING fts5(id UNINDEXED, title, body, cells, tokenize = 'unicode61 remove_diacritics 2')");
+    client.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS temp.reader_extract_fts USING fts5(id UNINDEXED, title, body, cells, tokenize = '${SEARCH_TOKENIZER}')`);
     try {
       const placeholders = redacted.map(() => "(?, ?, ?, ?)").join(", ");
       client.prepare(`INSERT INTO temp.reader_extract_fts (id, title, body, cells) VALUES ${placeholders}`)
         .run(...redacted.flatMap(({ id, title, body, cells }) => [id, title, body, cells]));
       for (const { id, ...extract } of client.prepare<[string], Partial<Row> & { id: string }>(`
-        SELECT id, snippet(reader_extract_fts, 1, char(1), char(2), '…', 14) AS titleSnippet,
-               snippet(reader_extract_fts, 2, char(1), char(2), '…', 14) AS body,
-               snippet(reader_extract_fts, 3, char(1), char(2), '…', 14) AS cells
+        SELECT id, snippet(reader_extract_fts, 1, char(1), char(2), '…', ${SEARCH_SNIPPET_TOKENS}) AS titleSnippet,
+               snippet(reader_extract_fts, 2, char(1), char(2), '…', ${SEARCH_SNIPPET_TOKENS}) AS body,
+               snippet(reader_extract_fts, 3, char(1), char(2), '…', ${SEARCH_SNIPPET_TOKENS}) AS cells
         FROM temp.reader_extract_fts WHERE reader_extract_fts MATCH ?
       `).all(query)) extracts.set(id, extract);
     } finally {
@@ -333,12 +327,7 @@ function readerExtracts(db: Db, userId: string, query: string | null, candidates
 /** The extract shown under a result, and where the words were found. */
 function describe(r: Row): Pick<SearchResult, "snippet" | "match"> {
   if (r.fileId) return { snippet: r.snippet ?? "" };
-  const body = r.body ?? "";
-  const cells = r.cells ?? "";
-  if (MARK.test(body)) return { snippet: body, match: "content" };
-  if (MARK.test(cells)) return { snippet: cells, match: "cells" };
-  // Found in the title (or no words): a row shows its values, a page the start of its content.
-  return { snippet: r.kind === "row" ? cells || body : body || cells, ...(r.titleSnippet && MARK.test(r.titleSnippet) ? { match: "title" as const } : {}) };
+  return searchExtract(r);
 }
 
 export const searchRoutes: FastifyPluginAsync = async (app) => {
@@ -352,7 +341,7 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const filters = readFilters(req.query);
     const rowTitles = filters.kind === "row" && req.query.rowTitles === "1";
-    const input = String(req.query.q ?? "").slice(0, 200);
+    const input = String(req.query.q ?? "").slice(0, SEARCH_INPUT_MAX);
     const query = ftsQuery(input, rowTitles);
     if (!query && (rowTitles || !hasSearchFilters(filters))) return { results: [] };
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));

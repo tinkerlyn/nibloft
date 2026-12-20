@@ -3662,7 +3662,7 @@ export const it: Catalogue = {
   // iPad sidebar
   "mobileSearch.offline": "Offline. La ricerca nel testo è limitata ai contenuti scaricati su questo iPad.",
   "mobileSearch.failed": "Impossibile eseguire la ricerca su questo iPad.",
-  "mobileSearch.shortScanLimited": "Digita almeno tre caratteri per cercare in tutti i contenuti.",
+  "mobileSearch.filesNotOnDevice": "I nomi dei file e il testo dei file non sono su questo iPad, quindi una ricerca di file qui non trova nulla. Cerca sul web per trovare i file.",
   "mobileSearch.updating": "La ricerca si sta aggiornando",
   "mobileSearch.resultCount": { one: "Un risultato", other: "{count} risultati" },
   "mobileCapture.discardTitle": "Scartare le modifiche?",
