@@ -1282,6 +1282,7 @@ export const en = {
   "error.unknownFile": "Unknown file: upload it to this row first.",
   "error.unknownOption": "Unknown option for “{name}”.",
   "error.unknownPerson": "Unknown person for “{name}”.",
+  "error.personUnavailable": "Someone chosen for “{name}” can no longer be chosen here. Choose another person.",
   "error.unknownProperty": "Unknown column.",
   "error.unknownRow": "Unknown row for “{name}”.",
   "error.unknownSetting": "Unknown setting: {key}.",

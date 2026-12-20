@@ -5,7 +5,7 @@ import { t, type UserDirectoryEntry } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import { users } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { avatarsDir, avatarUrl, findUserByEmail, knownUserIds, userLookupInput } from "../users.js";
+import { avatarsDir, avatarUrl, findUserByEmail, pickablePeople, userLookupInput } from "../users.js";
 import { IMAGE_MIME } from "../images.js";
 
 export const userRoutes: FastifyPluginAsync = async (app) => {
@@ -17,15 +17,7 @@ export const userRoutes: FastifyPluginAsync = async (app) => {
   // The people the user works with, to share with, mention or put in a "person" column: see knownUserIds.
   app.get("/", async (req) => {
     const user = requireUser(req);
-    const known = knownUserIds(app.db, user);
-    const list: UserDirectoryEntry[] = app.db
-      .select({ id: users.id, name: users.name, email: users.email, avatar: users.avatar })
-      .from(users)
-      .where(eq(users.disabled, false))
-      .orderBy(users.name)
-      .all()
-      .filter((u) => !known || known.has(u.id))
-      .map(({ avatar, ...u }) => ({ ...u, avatarUrl: avatarUrl({ id: u.id, avatar }) }));
+    const list: UserDirectoryEntry[] = pickablePeople(app.db, user).map(({ avatar, ...u }) => ({ ...u, avatarUrl: avatarUrl({ id: u.id, avatar }) }));
     return { users: list };
   });
 

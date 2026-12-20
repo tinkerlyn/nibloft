@@ -1295,6 +1295,7 @@ export const de: Catalogue = {
   "error.unknownFile": "Unbekannte Datei: Lade sie zuerst in diese Zeile hoch.",
   "error.unknownOption": "Unbekannte Option für „{name}“.",
   "error.unknownPerson": "Unbekannte Person für „{name}“.",
+  "error.personUnavailable": "Eine für „{name}“ gewählte Person kann hier nicht mehr gewählt werden. Wähle eine andere Person.",
   "error.unknownProperty": "Unbekannte Spalte.",
   "error.unknownRow": "Unbekannte Zeile für „{name}“.",
   "error.unknownSetting": "Unbekannte Einstellung: {key}.",

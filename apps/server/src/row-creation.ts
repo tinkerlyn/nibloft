@@ -5,6 +5,7 @@ import { pages } from "./db/schema.js";
 import { assignUniqueIds, listProperties, listRowPages, optionValueById, syncTwin, validateValues } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
 import { assertUnlocked } from "./locks.js";
+import { assertChoosablePeople } from "./person-cells.js";
 import { nextPosition } from "./pages.js";
 import { catalogReorder } from "./mobile/catalog/reorder.js";
 import { requirePageRole } from "./permissions.js";
@@ -154,6 +155,7 @@ export function prepareRow(db: DbLike, input: NewRow) {
   if (input.links) Object.assign(valuesById, linkedByTitle(db, input, properties, valuesById, input.links));
   checkRelationAccess(db, input.userId, properties, valuesById);
   const { values, title } = validateValues(db, properties, null, valuesById);
+  assertChoosablePeople(db, input.userId, properties, values, null);
   checkRoleLinks(db, database.id, properties, input.id, values);
   return { database, properties, values, title };
 }
@@ -209,6 +211,8 @@ export function prepareRowEdit(
   const byId = valuesByIds(properties, input.values, idsOnly);
   checkRelationAccess(db, userId, properties, byId);
   const { values, title } = validateValues(db, properties, rowId, byId);
+  const current = db.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get();
+  assertChoosablePeople(db, userId, properties, values, (current?.props ?? null) as Record<string, CellValue> | null);
   checkRoleLinks(db, databaseId, properties, rowId, values);
   return { properties, values, title: title ?? input.title };
 }

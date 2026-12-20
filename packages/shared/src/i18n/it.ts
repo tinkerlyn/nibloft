@@ -1289,6 +1289,7 @@ export const it: Catalogue = {
   "error.unknownFile": "File sconosciuto: caricalo prima in questa riga.",
   "error.unknownOption": "Opzione sconosciuta per «{name}».",
   "error.unknownPerson": "Persona sconosciuta per «{name}».",
+  "error.personUnavailable": "Una persona scelta per «{name}» non può più essere scelta qui. Scegli un'altra persona.",
   "error.unknownProperty": "Colonna sconosciuta.",
   "error.unknownRow": "Riga sconosciuta per «{name}».",
   "error.unknownSetting": "Impostazione sconosciuta: {key}.",

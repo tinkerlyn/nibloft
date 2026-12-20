@@ -23,7 +23,7 @@ export const mobileOperationsSchema = z.object({
     .optional(),
   assets: z.object({ manifest: flag, resumableUpload: flag, coverUpload: flag, coverGallery: flag, customIcons: flag }).optional(),
   annotations: z.object({ reconcile: flag }).optional(),
-  database: z.object({ projection: flag, deltas: flag }).optional(),
+  database: z.object({ projection: flag, deltas: flag, people: flag }).optional(),
   surfaces: z.object({ read: flag, commands: flag }).optional(),
   personal: z
     .object({

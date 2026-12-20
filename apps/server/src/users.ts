@@ -129,3 +129,18 @@ export function knownUserIds(db: DbLike, user: Pick<UserRow, "id" | "role">): Se
   );
   return known;
 }
+
+/**
+ * The people a user can choose in a person picker (a "person" column, a share, a mention): the active accounts of
+ * their directory (knownUserIds), by name. The browser reads it from GET /api/users; devices read the same list.
+ */
+export function pickablePeople(db: DbLike, user: Pick<UserRow, "id" | "role">) {
+  const known = knownUserIds(db, user);
+  return db
+    .select({ id: users.id, name: users.name, email: users.email, avatar: users.avatar })
+    .from(users)
+    .where(eq(users.disabled, false))
+    .orderBy(users.name, users.id)
+    .all()
+    .filter((u) => !known || known.has(u.id));
+}

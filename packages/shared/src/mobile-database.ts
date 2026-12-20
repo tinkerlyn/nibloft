@@ -21,6 +21,18 @@ export const mobileDatabaseResetSchema = z.strictObject({
 });
 export type MobileDatabaseReset = z.infer<typeof mobileDatabaseResetSchema>;
 
+/**
+ * The people a device may offer in a person cell of one database: those the browser's person picker offers the same
+ * account (`GET /api/users`), read only by an account that can edit the database or the shared row.
+ */
+const personDirectoryId = z.string().min(1).max(128);
+export const mobileDatabasePeopleQuery = z.strictObject({ databaseId: personDirectoryId, rowId: personDirectoryId.optional() });
+export const mobileDatabasePeopleSchema = z.object({
+  revision: z.string().min(1).max(128),
+  users: z.array(z.object({ id: personDirectoryId, name: z.string().max(1000) })),
+});
+export type MobileDatabasePeople = z.infer<typeof mobileDatabasePeopleSchema>;
+
 export interface MobileDatabaseWatermark {
   incarnation: string;
   seq: string;

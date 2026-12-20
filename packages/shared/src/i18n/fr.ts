@@ -1292,6 +1292,7 @@ export const fr: Messages = {
   "error.unknownFile": "Fichier inconnu : envoyez-le d'abord sur cette ligne.",
   "error.unknownOption": "Option inconnue pour « {name} ».",
   "error.unknownPerson": "Personne inconnue pour « {name} ».",
+  "error.personUnavailable": "Une personne choisie pour « {name} » ne peut plus être choisie ici. Choisissez une autre personne.",
   "error.unknownProperty": "Colonne inconnue.",
   "error.unknownRow": "Ligne inconnue pour « {name} ».",
   "error.unknownSetting": "Réglage inconnu : {key}.",
