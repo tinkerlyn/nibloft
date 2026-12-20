@@ -1,0 +1,993 @@
+import {
+  type Block as ModelBlock,
+  type DocumentProjection,
+  type EditIntent,
+  type EditResult,
+  type RefusalReason,
+  type RelativeSelection,
+  type TextRange,
+} from "../../reuse/document";
+import { normalizeHref } from "../../reuse/content";
+import { linkTarget } from "../read/model";
+import {
+  characters,
+  hardBreak,
+  isAtom,
+  scalarBoundary,
+  textEditBlock,
+  validText,
+  type Acknowledgment,
+  type BatchMember,
+  type Delivery,
+  type Edit,
+  type EditBatch,
+  type InputEvent,
+  type Mark,
+  type Point,
+  type Refusal,
+  type Selection,
+  type Snapshot,
+  type TextBlockType,
+} from "../input/protocol";
+import { DisplayAdapter, PLACEHOLDER_REF, type Describe, type Entry } from "./adapter";
+import { UPDATE_LIMIT, type EditingContext, type UndoHistory } from "./context";
+import { documentDescriber } from "./describe";
+
+/** The most UTF-16 units one edit may insert, and the most lines one paste may hold. */
+export const INSERT_LIMIT = 24_000;
+export const PASTE_LINE_LIMIT = 200;
+/**
+ * What a paste costs the model in Hermes, in milliseconds, as measured on the simulator (see the README's "Paste"). Every
+ * line and every hard break is two model intents, and each intent costs about `piece`, plus `perBlock` for each block
+ * of the Document, which the model and the display walk once, plus `perRootBlock` for each block in the root block the
+ * paste lands in, which the model reads again: blocks of the model, containers such as lists and list items included.
+ * A new line in a top-level block adds a top-level block, and the model reads the list of them again: `perTopLevelBlock`
+ * for each. A hard break also makes its text block be read again, whose inline parts grow by two with every break:
+ * `perPart` for each part the block holds.
+ */
+export const PASTE_COST = { piece: 1, perBlock: 0.0035, perRootBlock: 0.0025, perTopLevelBlock: 0.001, perPart: 0.044 } as const;
+/** The estimated model time one paste may take, in milliseconds. */
+export const PASTE_TIME_LIMIT = 500;
+
+/** The size of a Document as the paste budget counts it, in blocks of the model, containers included. */
+export interface PasteSize {
+  readonly blocks: number;
+  /** The blocks of the root block the paste lands in, itself included. */
+  readonly rootBlocks: number;
+  /** The Document's top-level blocks when the paste lands in one of them; 0 otherwise. */
+  readonly topLevel: number;
+}
+
+/**
+ * The estimated model time, in milliseconds, of pasting lines holding `breaks[i]` hard breaks each into a text block
+ * of `parts` inline parts. Every new line adds up to two blocks to the Document and its root block, which the intents
+ * after it walk too.
+ */
+export function pasteEstimate({ blocks, rootBlocks, topLevel }: PasteSize, breaks: readonly number[], parts: number) {
+  const lines = breaks.length;
+  const pieces = breaks.reduce((total, count) => total + count, lines);
+  const { piece, perBlock, perRootBlock, perTopLevelBlock, perPart } = PASTE_COST;
+  let estimate = pieces * (piece + perBlock * blocks + perRootBlock * rootBlocks) + (lines - 1) * perTopLevelBlock * topLevel;
+  estimate += (perBlock + perRootBlock) * lines * lines;
+  for (const count of breaks) estimate += perPart * count * (parts + count);
+  return estimate;
+}
+
+/**
+ * Whether lines holding `breaks[i]` hard breaks each fit the paste budget (see `pasteEstimate`). Two pieces, two lines
+ * or one line with one hard break, always fit, as Enter or Shift-Return with text after it would.
+ */
+export function pasteFits(size: PasteSize, breaks: readonly number[], parts: number) {
+  return breaks.reduce((total, count) => total + count, breaks.length) <= 2 || pasteEstimate(size, breaks, parts) <= PASTE_TIME_LIMIT;
+}
+
+/**
+ * What a structural edit may copy, in UTF-16 units of text plus a fixed allowance per block, mark run and atom, so that
+ * one update stays under the server's 128 KiB limit even for text of three UTF-8 bytes per unit.
+ */
+export const COPY_LIMIT = 24_000;
+export const COPY_ALLOWANCE = { block: 64, run: 32, atom: 64 } as const;
+/** The most bytes one edit's updates may add up to: a paste stops and is refused past it, as an undo step is. */
+export { UPDATE_LIMIT };
+/** Card previews follow remote changes at most this often. */
+export const CARD_REFRESH_MS = 1_000;
+
+const refusals: Record<RefusalReason, Refusal> = {
+  "protected-content": "protected",
+  "missing-block": "invalid-range",
+  "invalid-range": "invalid-range",
+  "invalid-text": "invalid-text",
+  "invalid-attribute": "unsupported",
+  "invalid-mark": "unsupported",
+  "unsupported-structure": "unsupported",
+  "stale-projection": "stale",
+  "active-transaction": "stale",
+};
+
+export interface ControllerOptions {
+  /** The input view's ordered channel: acknowledgments, remote patches, snapshots and undo state. */
+  send(delivery: Delivery): void;
+  describe?: Describe;
+  readOnly?: boolean;
+  /** Runs a callback later; returns a cancel function. Defaults to `setTimeout`. */
+  schedule?(run: () => void, ms: number): () => void;
+}
+
+type Outcome = { ok: true; landing?: () => Selection | undefined } | { ok: false; reason: Refusal };
+
+const refused = (reason: Refusal): Outcome => ({ ok: false, reason });
+const done: Outcome = { ok: true };
+
+/** Applies model intents to the editing document, and resolves the selections they return. */
+interface Runner {
+  apply(intent: EditIntent): EditResult;
+  resolve(selection: RelativeSelection | null): TextRange | null;
+}
+
+const point = (block: string, offset: number) => ({ block, offset });
+const caretAt = (block: string, offset: number): TextRange => ({ from: point(block, offset), to: point(block, offset) });
+
+/**
+ * One controller per input view. It owns the view's display and turns the view's edits into model intents, replying
+ * with acknowledgments; every other change to the Document goes to the view as a remote patch on the same channel.
+ */
+export class DocumentController {
+  private readonly adapter: DisplayAdapter;
+  private readonly history: UndoHistory;
+  private readonly cleanup: (() => void)[] = [];
+  private local = 0;
+  private expected: number | undefined;
+  private diverged = false;
+  private destroyed = false;
+  private published = { canUndo: false, canRedo: false };
+  private cardTimer: (() => void) | undefined;
+  /** While a batch runs: remote patches that must follow its acknowledgments (see `applyBatch`). */
+  private deferred: Delivery[] | undefined;
+  private readonly weights = new WeakMap<ModelBlock, number>();
+  private readonly counts = new WeakMap<ModelBlock, number>();
+  private readonly trees = new WeakMap<DocumentProjection, Map<string, { block: ModelBlock; parent: ModelBlock | null; index: number }>>();
+  readOnly: boolean;
+
+  constructor(
+    private readonly context: EditingContext,
+    private readonly options: ControllerOptions,
+  ) {
+    this.readOnly = options.readOnly ?? false;
+    this.adapter = new DisplayAdapter(context.binding.project(), { describe: options.describe ?? documentDescriber(() => context.doc) });
+    this.history = context.history;
+    this.cleanup.push(
+      context.subscribe((projection, changes) => {
+        // Every change set, including those of this controller's own edits: the next patch places text with them.
+        this.adapter.record(changes.text);
+        this.changed(projection);
+      }),
+      context.onStack(() => {
+        if (!this.local) this.publishState();
+      }),
+      // An undo step another pane made was released: the projections held back while it ran can show.
+      context.onSettled(() => this.changed(context.binding.project())),
+      // The editing document was rebuilt as it was before a refused step or attempt; the display never showed it.
+      // Rebinding can still change the display (a card described again): inside a batch, that patch builds on the
+      // patches of the members before, and so follows their acknowledgments.
+      context.onReplace(() => {
+        const patch = this.adapter.rebind(context.binding.project());
+        if (!patch || this.destroyed) return;
+        if (this.deferred) this.deferred.push({ type: "remote", patch });
+        else this.options.send({ type: "remote", patch });
+      }),
+    );
+  }
+
+  /** Text blocks whose change came without splices, patched as a whole: none in a sound run. */
+  get unplacedTextChanges() {
+    return this.adapter.unplacedTextChanges;
+  }
+
+  /** The display to mount the view with. Undo availability starts unknown to the view: publish it after mounting. */
+  snapshot(): Snapshot {
+    this.published = { canUndo: false, canRedo: false };
+    return this.adapter.snapshot();
+  }
+
+  get revision() {
+    return this.adapter.revision;
+  }
+
+  /** The model revision the display shows. */
+  get modelRevision() {
+    return this.adapter.modelRevision;
+  }
+
+  /** The display block for a ref, with its place in the model. */
+  entry(ref: string): Entry | undefined {
+    return this.adapter.entry(ref);
+  }
+
+  /** The display blocks, in order. */
+  blocks() {
+    return this.adapter.blocks();
+  }
+
+  /** The display block before (-1) or after (1) a ref. */
+  neighbor(ref: string, direction: 1 | -1): Entry | undefined {
+    return this.adapter.neighbor(ref, direction);
+  }
+
+  state() {
+    return { canUndo: this.history.canUndo(), canRedo: this.history.canRedo() };
+  }
+
+  /** Sends `state` when undo or redo availability changed since the view last heard. */
+  publishState() {
+    if (this.destroyed) return;
+    const state = this.state();
+    if (state.canUndo === this.published.canUndo && state.canRedo === this.published.canRedo) return;
+    this.published = state;
+    this.options.send({ type: "state", ...state });
+  }
+
+  receive(event: InputEvent) {
+    if (this.destroyed) return;
+    if (event.type === "edits") this.applyBatch(event);
+    else if (event.type === "resync") this.options.send({ type: "snapshot", snapshot: this.adapter.snapshot() });
+  }
+
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.cardTimer?.();
+    for (const release of this.cleanup.splice(0)) release();
+  }
+
+  /** A projection published outside this controller's own edits: a remote change or another pane's edit. */
+  private changed(projection: DocumentProjection) {
+    if (this.local || this.destroyed || this.context.stepping) return;
+    const patch = this.adapter.update(projection);
+    if (patch) this.options.send({ type: "remote", patch });
+    this.scheduleCards();
+    this.publishState();
+  }
+
+  /**
+   * Shows atom labels again if what they depend on changed while nothing else did: the day (relative dates) or the
+   * describer's `version` (page titles, plugin names). Any other change to the display checks this too; the session
+   * calls this when the day turns or the catalog changes.
+   */
+  refreshLabels() {
+    if (this.local || this.destroyed || this.context.stepping) return;
+    const patch = this.adapter.update(this.context.binding.project());
+    if (patch) this.options.send({ type: "remote", patch });
+  }
+
+  private scheduleCards() {
+    if (this.cardTimer || !this.adapter.hasCards()) return;
+    const schedule =
+      this.options.schedule ??
+      ((run: () => void, ms: number) => {
+        const timer = setTimeout(run, ms);
+        return () => clearTimeout(timer);
+      });
+    this.cardTimer = schedule(() => {
+      this.cardTimer = undefined;
+      if (this.destroyed) return;
+      if (this.local || this.context.doc._transaction) return this.scheduleCards();
+      const patch = this.adapter.refreshCards(this.context.binding.project());
+      if (patch) this.options.send({ type: "remote", patch });
+    }, CARD_REFRESH_MS);
+  }
+
+  /**
+   * Applies a batch in one turn and replies with one acknowledgment per member. Deliveries leave in the order of the
+   * display revisions they build on: the acknowledgments carry the patches of the members, and a patch that a rebuild
+   * of the editing document makes during the batch (always its last member, the one refused) follows them.
+   */
+  applyBatch(batch: EditBatch): Acknowledgment[] {
+    const deferred: Delivery[] = [];
+    this.deferred = deferred;
+    let acks: Acknowledgment[];
+    try {
+      acks = this.acknowledge(batch);
+    } finally {
+      this.deferred = undefined;
+    }
+    this.options.send({ type: "acks", acks });
+    for (const delivery of deferred) if (!this.destroyed) this.options.send(delivery);
+    this.publishState();
+    return acks;
+  }
+
+  private acknowledge({ revision, edits }: EditBatch): Acknowledgment[] {
+    const acks: Acknowledgment[] = [];
+    const refuseRest = (from: number) => {
+      for (const { sequence } of edits.slice(from)) acks.push({ sequence, status: "refused", reason: "stale" });
+    };
+    const { doc, binding } = this.context;
+    if (this.destroyed || doc._transaction || doc._transactionCleanups.length) {
+      refuseRest(0);
+      return acks;
+    }
+    // The display must show the model's latest revision before an edit can target it.
+    if (binding.project().revision !== this.adapter.modelRevision) this.changed(binding.project());
+    if (revision !== this.adapter.revision) {
+      refuseRest(0);
+      return acks;
+    }
+    this.diverged = false;
+    const block = edits[0] && textEditBlock(edits[0].edit);
+    for (let index = 0; index < edits.length;) {
+      const member = edits[index];
+      const textual = textEditBlock(member.edit);
+      if ((index < edits.length - 1 && textual === undefined) || (textual !== undefined && textual !== block)) {
+        acks.push({ sequence: member.sequence, status: "refused", reason: "unsupported" });
+        refuseRest(index + 1);
+        return acks;
+      }
+      const group = coalescedGroup(edits, index);
+      if (group.length > 1) {
+        const combined = coalesce(group);
+        const ack = this.execute(combined, group.at(-1)!.sequence);
+        if (ack.status === "applied") {
+          for (const { sequence } of group.slice(0, -1)) acks.push({ sequence, status: "applied" });
+          acks.push(ack);
+          index += group.length;
+          if (this.diverged) {
+            refuseRest(index);
+            return acks;
+          }
+          continue;
+        }
+        // A refused group is applied member by member, so the refusal names the member that caused it.
+      }
+      for (const item of group) {
+        const ack = this.execute(item.edit, item.sequence);
+        acks.push(ack);
+        index++;
+        if (ack.status === "refused" || this.diverged) {
+          refuseRest(index);
+          return acks;
+        }
+      }
+    }
+    return acks;
+  }
+
+  /** One display edit: its model intents, then the patch that shows their result. */
+  private execute(edit: Edit, sequence: number): Acknowledgment {
+    if (this.readOnly) return { sequence, status: "refused", reason: "read-only" };
+    const target = textEditBlock(edit) ?? undefined;
+    const before = target !== undefined ? this.adapter.entry(target) : undefined;
+    const predicted = before && !isAtom(before.block) && target !== PLACEHOLDER_REF ? predictText(characters(before.block.runs), edit) : undefined;
+    this.expected = this.adapter.modelRevision;
+    let outcome: Outcome;
+    this.local++;
+    try {
+      const range = editRange(edit);
+      this.history.before = range ? this.context.binding.createSelection(range) : null;
+      outcome = this.perform(edit);
+    } catch {
+      outcome = refused("unsupported");
+    } finally {
+      this.local--;
+      this.expected = undefined;
+      this.history.before = null;
+    }
+    let patch = this.adapter.update(this.context.binding.project()) ?? undefined;
+    // After a rebuild during this member, the rebind patch waits for the batch's acknowledgments: anything shown since
+    // goes after it. The rebuilt document holds what the display showed before the member, so this is no change of its.
+    if (patch && this.deferred?.length) {
+      this.deferred.push({ type: "remote", patch });
+      patch = undefined;
+    }
+    if (!outcome.ok) {
+      // A refusal never leaves a change behind; if one did, the view must see it, and the rest of the batch waits.
+      if (patch) {
+        this.diverged = true;
+        return { sequence, status: "applied", patch };
+      }
+      return { sequence, status: "refused", reason: outcome.reason };
+    }
+    if (predicted !== undefined && target !== undefined) {
+      const after = this.adapter.entry(target);
+      // Later members were computed against the text Swift predicted; if the model's differs, they wait.
+      if (!after || characters(after.block.runs) !== predicted) this.diverged = true;
+    }
+    const selection = outcome.landing?.();
+    return { sequence, status: "applied", ...(patch ? { patch } : {}), ...(selection ? { selection } : {}) };
+  }
+
+  // Edits
+
+  private perform(edit: Edit): Outcome {
+    switch (edit.type) {
+      case "undo":
+      case "redo":
+        return this.undo(edit.type);
+      case "insert":
+        return this.replace({ from: edit.at, to: edit.at }, edit.text);
+      case "replace":
+        return this.replace(edit.range, edit.text);
+      case "delete":
+        return this.replace(edit.range, "");
+      case "paste":
+        return this.paste(edit.range, edit.text);
+      case "split":
+        return this.split(edit.at);
+      case "joinBackward":
+        return this.joinBackward(edit.at);
+      case "joinForward":
+        return this.joinForward(edit.at);
+      case "indent":
+      case "outdent":
+        return this.indent(edit.at, edit.type === "indent");
+      case "toggleTask":
+        return this.toggleTask(edit.at);
+      case "toggleMark":
+        return this.toggleMark(edit.range, edit.mark);
+      case "setLink":
+        return this.setLink(edit.range, edit.href ?? null);
+      case "setBlockType":
+        return this.setBlockType(edit.at, edit.blockType);
+      case "insertBlock":
+        return this.insertBlock(edit.at, edit.blockType);
+      case "deleteBlock":
+        return this.deleteBlock(edit.block);
+    }
+  }
+
+  /** The editing document's runner: the first intent of an edit targets the revision the display shows. */
+  private runner(): Runner {
+    const { binding } = this.context;
+    return {
+      apply: (intent) => {
+        const revision = this.expected ?? binding.project().revision;
+        this.expected = undefined;
+        return binding.apply(intent, revision);
+      },
+      resolve: (selection) => (selection ? binding.resolveSelection(selection) : null),
+    };
+  }
+
+  /** The outcome of a model result: its selection, resolved once the display shows the result. */
+  private outcome(result: EditResult, adjust?: (range: TextRange) => Selection | undefined): Outcome {
+    if (!result.ok) return refused(refusals[result.reason]);
+    const { selection } = result;
+    if (!selection) return done;
+    return {
+      ok: true,
+      landing: () => {
+        const range = this.context.binding.resolveSelection(selection);
+        if (!range || !this.adapter.entry(range.from.block) || !this.adapter.entry(range.to.block)) return undefined;
+        return adjust?.(range) ?? range;
+      },
+    };
+  }
+
+  /** A text block of the display at a valid offset, or the refusal for it. */
+  private locate(at: Point): { entry: Entry; text: string } | Refusal {
+    const entry = this.adapter.entry(at.block);
+    if (!entry) return "invalid-range";
+    const text = isAtom(entry.block) ? "\uFFFC" : characters(entry.block.runs);
+    if (!Number.isInteger(at.offset) || !scalarBoundary(text, at.offset)) return "invalid-range";
+    return { entry, text };
+  }
+
+  /** Several model intents as one undo step. */
+  private program(run: (runner: Runner) => EditResult): EditResult {
+    return this.history.group(() => run(this.runner()));
+  }
+
+  /**
+   * A program run all or nothing: its updates are held until it ends, and released only if the model accepted every
+   * intent and they add up to no more than `UPDATE_LIMIT` bytes; otherwise the editing document is rebuilt as it was
+   * (see `EditingContext.attempt`). The run stops at the first intent past the limit.
+   */
+  private tried(run: (runner: Runner) => EditResult): Outcome {
+    const runner = this.runner();
+    const { result, kept, bytes } = this.context.attempt(
+      () =>
+        this.program(() =>
+          run({
+            apply: (intent) => (this.context.heldBytes > UPDATE_LIMIT ? { ok: false, reason: "unsupported-structure" } : runner.apply(intent)),
+            resolve: runner.resolve,
+          }),
+        ),
+      (result, bytes) => result.ok && bytes <= UPDATE_LIMIT,
+    );
+    if (kept) return this.outcome(result);
+    return refused(bytes > UPDATE_LIMIT ? "too-large" : result.ok ? "unsupported" : refusals[result.reason]);
+  }
+
+  private replace(range: Selection, text: string): Outcome {
+    if (!validText(text)) return refused("invalid-text");
+    if (text.length > INSERT_LIMIT) return refused("too-large");
+    const pieces = text.split(hardBreak);
+    const breaks = pieces.length - 1;
+    if (range.from.block === PLACEHOLDER_REF || range.to.block === PLACEHOLDER_REF) {
+      return this.fits([breaks]) ? this.intoPlaceholder(range, [text]) : refused("too-large");
+    }
+    if (!breaks) return this.outcome(this.runner().apply({ type: "replaceText", range, text }));
+    const located = this.locate(range.from);
+    if (typeof located === "string") return refused(located);
+    // A hard break is an element the model inserts in a clean block only: refuse before the text goes in.
+    if (located.entry.block.protected?.length) return refused("protected");
+    // The last hard break copies the text after it in its run once (see `insertText`), as Enter copies its block.
+    if (!this.fits([breaks], located.entry) || this.weight(located.entry.model) + text.length + breaks * COPY_ALLOWANCE.atom > COPY_LIMIT) {
+      return refused("too-large");
+    }
+    return this.outcome(this.program((runner) => insertText(runner, range, text)));
+  }
+
+  private paste(range: Selection, text: string): Outcome {
+    const lines = text.split(/\r\n|\r|\n/u);
+    // Every line and hard break is two model intents: `fits` bounds the model's time, `tried` the update's size.
+    if (text.length > INSERT_LIMIT || lines.length > PASTE_LINE_LIMIT) return refused("too-large");
+    if (!lines.every(validText)) return refused("invalid-text");
+    const breaks = lines.map((line) => line.split(hardBreak).length - 1);
+    if (range.from.block === PLACEHOLDER_REF || range.to.block === PLACEHOLDER_REF) {
+      return this.fits(breaks) ? this.intoPlaceholder(range, lines) : refused("too-large");
+    }
+    if (lines.length === 1) return this.replace(range, lines[0]);
+    const located = this.locate(range.from);
+    if (typeof located === "string") return refused(located);
+    if (located.entry.block.protected?.length || isAtom(located.entry.block)) return refused("protected");
+    if (!this.fits(breaks, located.entry)) return refused("too-large");
+    if (this.splitWeight(located.entry) + text.length + lines.length * COPY_ALLOWANCE.block > COPY_LIMIT) return refused("too-large");
+    return this.tried((runner) => pasteLines(runner, range, lines));
+  }
+
+  /** Whether lines holding `breaks[i]` hard breaks each, pasted into `entry` (or the placeholder), fit the budget. */
+  private fits(breaks: readonly number[], entry?: Entry) {
+    const roots = this.context.binding.project().blocks;
+    const root = entry && roots.find((block) => block.ref === entry.root);
+    const size = {
+      blocks: roots.reduce((total, block) => total + this.count(block), 0),
+      rootBlocks: root ? this.count(root) : 0,
+      topLevel: entry?.parent === null ? roots.length : 0,
+    };
+    return pasteFits(size, breaks, entry?.model?.kind === "text-block" ? entry.model.inline.length : 0);
+  }
+
+  /** How many model blocks `block` is, itself and every block inside it included. */
+  private count(block: ModelBlock): number {
+    let total = this.counts.get(block);
+    if (total === undefined) {
+      total = 1;
+      if (block.kind === "block") for (const child of block.children) total += this.count(child);
+      this.counts.set(block, total);
+    }
+    return total;
+  }
+
+  /** Text typed or pasted into an empty Document's placeholder: the first paragraph, then the text. */
+  private intoPlaceholder(range: Selection, lines: readonly string[]): Outcome {
+    if (!this.adapter.entry(PLACEHOLDER_REF)) return refused("invalid-range");
+    if (range.from.block !== range.to.block || range.from.offset !== 0 || range.to.offset !== 0) return refused("invalid-range");
+    if (lines.length === 1 && !lines[0]) return done;
+    return this.tried((runner) => {
+      const created = runner.apply({ type: "insertBlock", blockType: "paragraph" });
+      if (!created.ok) return created;
+      const landing = runner.resolve(created.selection);
+      if (!landing) return { ok: false, reason: "unsupported-structure" };
+      return pasteLines(runner, landing, lines);
+    });
+  }
+
+  private split(at: Point): Outcome {
+    if (at.block === PLACEHOLDER_REF) return this.intoPlaceholder({ from: at, to: at }, ["", ""]);
+    const located = this.locate(at);
+    if (typeof located === "string") return refused(located);
+    const { entry } = located;
+    if (isAtom(entry.block)) {
+      // Enter on a root card or divider adds a paragraph after it.
+      if (entry.parent !== null) return refused("unsupported");
+      return this.outcome(this.runner().apply({ type: "insertBlock", blockType: "paragraph", before: this.nextRoot(entry.root) }));
+    }
+    if (this.splitWeight(entry) > COPY_LIMIT) return refused("too-large");
+    return this.outcome(this.runner().apply({ type: "splitBlock", block: at.block, offset: at.offset }));
+  }
+
+  private joinBackward(at: Point): Outcome {
+    const located = this.locate(at);
+    if (typeof located === "string") return refused(located);
+    if (isAtom(located.entry.block)) return refused(located.entry.block.kind === "card" ? "protected" : "unsupported");
+    if (at.offset !== 0) return refused("invalid-range");
+    if (this.backspaceWeight(located.entry) > COPY_LIMIT) return refused("too-large");
+    return this.outcome(this.runner().apply({ type: "backspaceAtBlockStart", block: at.block }));
+  }
+
+  private joinForward(at: Point): Outcome {
+    const located = this.locate(at);
+    if (typeof located === "string") return refused(located);
+    if (isAtom(located.entry.block)) return refused(located.entry.block.kind === "card" ? "protected" : "unsupported");
+    if (at.offset !== located.text.length) return refused("invalid-range");
+    const next = this.adapter.neighbor(at.block, 1);
+    if (!next) return done;
+    if (isAtom(next.block)) return refused(next.block.kind === "card" ? "protected" : "unsupported");
+    if (this.weight(located.entry.model) + this.weight(next.model) > COPY_LIMIT) return refused("too-large");
+    return this.outcome(this.runner().apply({ type: "joinBlocks", block: at.block, next: next.block.ref }));
+  }
+
+  private indent(at: Point, indent: boolean): Outcome {
+    const located = this.locate(at);
+    if (typeof located === "string") return refused(located);
+    const { entry } = located;
+    if (!entry.item || isAtom(entry.block)) return refused("unsupported");
+    const weight = indent ? this.weight(entry.item.model) : this.outdentWeight(entry.item.ref);
+    if (weight > COPY_LIMIT) return refused("too-large");
+    const keep = this.keepCaret(at, entry.item.ref);
+    const intent: EditIntent = { type: indent ? "indentListItem" : "outdentListItem", block: entry.item.ref };
+    return this.outcome(this.runner().apply(intent), keep);
+  }
+
+  private toggleTask(at: Point): Outcome {
+    const located = this.locate(at);
+    if (typeof located === "string") return refused(located);
+    const { item } = located.entry;
+    if (item?.kind !== "task") return refused("unsupported");
+    return this.outcome(this.runner().apply({ type: "setBlockAttribute", block: item.ref, key: "checked", value: !item.checked }));
+  }
+
+  private toggleMark(range: Selection, mark: Mark): Outcome {
+    if (mark.type === "link") return this.setLink(range, mark.href);
+    if (range.from.block === range.to.block && range.from.offset === range.to.offset) return refused("unsupported");
+    const intent: EditIntent =
+      mark.type === "color"
+        ? { type: "toggleMark", range, mark: "textColor", attrs: { color: mark.color } }
+        : mark.type === "highlight"
+          ? { type: "toggleMark", range, mark: "highlight", attrs: { color: mark.color } }
+          : { type: "toggleMark", range, mark: mark.type };
+    return this.outcome(this.runner().apply(intent));
+  }
+
+  /** Adds, replaces or removes a link: the old links go, then the new one is added, in one undo step. */
+  private setLink(range: Selection, href: string | null): Outcome {
+    if (range.from.block === range.to.block && range.from.offset === range.to.offset) return refused("unsupported");
+    let target: string | null = null;
+    if (href != null) {
+      target = normalizeHref(href) ?? null;
+      if (!target || !linkTarget(target)) return refused("invalid-text");
+    }
+    // Across blocks the model refuses, writing nothing.
+    if (range.from.block !== range.to.block) return this.outcome(this.runner().apply({ type: "toggleMark", range, mark: "link" }));
+    const located = this.locate(range.from);
+    if (typeof located === "string") return refused(located);
+    const { entry } = located;
+    const from = range.from.offset;
+    const to = range.to.offset;
+    if (to < from || !scalarBoundary(located.text, to)) return refused("invalid-range");
+    if (entry.model?.kind !== "text-block") return refused(isAtom(entry.block) && entry.block.kind === "card" ? "protected" : "unsupported");
+    if (entry.block.protected?.some((span) => span.from < to && from < span.to)) return refused("protected");
+    const linked = linkedStretches(entry.model, from, to);
+    const whole = linked.length === 1 && linked[0].from === from && linked[0].to === to && linked[0].hrefs.size === 1;
+    if (target && whole && linked[0].hrefs.has(target)) return done;
+    if (!target && !linked.length) return done;
+    const block = entry.block.ref;
+    return this.outcome(
+      this.program((runner) => {
+        let result: EditResult = { ok: true, inserted: [], changed: [], removed: [], selection: null };
+        for (const stretch of linked) {
+          result = runner.apply({ type: "toggleMark", range: { from: point(block, stretch.from), to: point(block, stretch.to) }, mark: "link" });
+          if (!result.ok) return result;
+        }
+        if (target) result = runner.apply({ type: "toggleMark", range, mark: "link", attrs: { href: target } });
+        return result;
+      }),
+    );
+  }
+
+  private setBlockType(at: Point, blockType: TextBlockType): Outcome {
+    const located = this.locate(at);
+    if (typeof located === "string") return refused(located);
+    const { entry } = located;
+    if (isAtom(entry.block)) return refused(entry.block.kind === "card" ? "protected" : "unsupported");
+    if (!entry.model) return refused("unsupported");
+    const list = blockType === "bullet" || blockType === "ordered" || blockType === "task";
+    if (entry.item) {
+      // Changing a list's type has no model intent.
+      if (list) return blockType === entry.item.kind ? done : refused("unsupported");
+      if (entry.first && blockType === "paragraph") {
+        // Text on a top-level item lifts it out of its list; a nested item would only move to the outer list.
+        if (entry.item.depth > 0) return refused("unsupported");
+        if (this.outdentWeight(entry.item.ref) > COPY_LIMIT) return refused("too-large");
+        return this.outcome(this.runner().apply({ type: "outdentListItem", block: entry.item.ref }), this.keepCaret(at, entry.item.ref));
+      }
+    }
+    if (this.weight(entry.model) > COPY_LIMIT) return refused("too-large");
+    const keep = this.keepCaret(at, at.block);
+    if (list) {
+      const listType = blockType === "bullet" ? "bulletList" : blockType === "ordered" ? "orderedList" : "taskList";
+      return this.outcome(this.runner().apply({ type: "convertToList", block: at.block, listType }), keep);
+    }
+    const intent: EditIntent =
+      blockType === "paragraph"
+        ? { type: "setBlockType", block: at.block, blockType: "paragraph" }
+        : { type: "setBlockType", block: at.block, blockType: "heading", level: blockType === "heading1" ? 1 : blockType === "heading2" ? 2 : 3 };
+    return this.outcome(this.runner().apply(intent), keep);
+  }
+
+  /** A divider or quote after the root block holding the caret; a page body never ends with it. */
+  private insertBlock(at: Point, blockType: "divider" | "quote"): Outcome {
+    const name = blockType === "divider" ? "horizontalRule" : "blockquote";
+    let before: string | undefined;
+    if (at.block !== PLACEHOLDER_REF) {
+      const located = this.locate(at);
+      if (typeof located === "string") return refused(located);
+      before = this.nextRoot(located.entry.root);
+    }
+    const trailing = before === undefined && this.context.trailingParagraph;
+    let inserted: EditResult | undefined;
+    const result = this.program((runner) => {
+      inserted = runner.apply({ type: "insertBlock", blockType: name, before });
+      if (!inserted.ok || !trailing) return inserted;
+      return runner.apply({ type: "insertBlock", blockType: "paragraph" });
+    });
+    return this.outcome(result.ok && inserted?.ok ? inserted : result);
+  }
+
+  private deleteBlock(ref: string): Outcome {
+    const entry = this.adapter.entry(ref);
+    if (!entry) return refused("invalid-range");
+    if (entry.block.kind === "card") return refused("protected");
+    if (entry.block.kind !== "divider") return refused("unsupported");
+    const parent = entry.parent === null ? undefined : this.tree().get(entry.parent)?.block;
+    if (parent?.kind === "block" && parent.name === "blockquote" && this.weight(parent) > COPY_LIMIT) return refused("too-large");
+    return this.outcome(this.runner().apply({ type: "deleteBlock", block: ref }));
+  }
+
+  private undo(direction: "undo" | "redo"): Outcome {
+    const { doc } = this.context;
+    if (doc._transaction || doc._transactionCleanups.length) return refused("stale");
+    const result = this.history.step(direction);
+    if (result.status === "protected") return refused("protected");
+    if (result.status === "too-large") return refused("too-large");
+    if (result.status !== "applied") return refused("undo-unavailable");
+    const { selection } = result;
+    if (!selection) return done;
+    return {
+      ok: true,
+      landing: () => {
+        const range = this.context.binding.resolveSelection(selection);
+        return range && this.adapter.entry(range.from.block) && this.adapter.entry(range.to.block) ? range : undefined;
+      },
+    };
+  }
+
+  // Places
+
+  private nextRoot(root: string): string | undefined {
+    const roots = this.context.binding.project().blocks;
+    const index = roots.findIndex((block) => block.ref === root);
+    return index < 0 ? undefined : roots[index + 1]?.ref;
+  }
+
+  private tree() {
+    const projection = this.context.binding.project();
+    let tree = this.trees.get(projection);
+    if (tree) return tree;
+    tree = new Map();
+    const visit = (blocks: readonly ModelBlock[], parent: ModelBlock | null) =>
+      blocks.forEach((block, index) => {
+        tree!.set(block.ref, { block, parent, index });
+        if (block.kind === "block") visit(block.children, block);
+      });
+    visit(projection.blocks, null);
+    this.trees.set(projection, tree);
+    return tree;
+  }
+
+  /**
+   * Retyping and moving recreate a block, and the model puts the caret at the start of the new one. Keep it where the
+   * person had it: the same offset in the block holding the same text at the same position inside the moved unit.
+   */
+  private keepCaret(at: Point, unit: string): (range: TextRange) => Selection | undefined {
+    const entries = this.adapter.blocks();
+    const leaf = entries.findIndex((block) => block.ref === at.block);
+    const first = entries.findIndex((block) => block.ref === unit || this.adapter.entry(block.ref)?.item?.ref === unit);
+    const steps = leaf >= 0 && first >= 0 && first <= leaf ? leaf - first : 0;
+    const text = leaf >= 0 ? characters(entries[leaf].runs) : undefined;
+    return (range) => {
+      if (range.from.block !== range.to.block || range.from.offset !== range.to.offset || range.from.offset !== 0 || text === undefined) return undefined;
+      const blocks = this.adapter.blocks();
+      const start = blocks.findIndex((block) => block.ref === range.from.block);
+      const target = blocks[start + steps];
+      if (start < 0 || !target || isAtom(target) || characters(target.runs) !== text) return undefined;
+      return { from: point(target.ref, at.offset), to: point(target.ref, at.offset) };
+    };
+  }
+
+  // What structural edits copy
+
+  /** Text plus allowances for a projected block and everything inside it. Protected content is never copied. */
+  private weight(block: ModelBlock | undefined): number {
+    if (!block) return 0;
+    const cached = this.weights.get(block);
+    if (cached !== undefined) return cached;
+    let total = COPY_ALLOWANCE.block;
+    if (block.kind === "text-block") {
+      total += block.length;
+      for (const part of block.inline) total += part.kind === "text" ? COPY_ALLOWANCE.run : COPY_ALLOWANCE.atom;
+    } else if (block.kind === "block") {
+      for (const child of block.children) total += this.weight(child);
+    }
+    this.weights.set(block, total);
+    return total;
+  }
+
+  private sum(blocks: readonly ModelBlock[]) {
+    return blocks.reduce((total, block) => total + this.weight(block), 0);
+  }
+
+  /** What lifting an item out of its list recreates, as the model's outdent chooses it. */
+  private outdentWeight(itemRef: string): number {
+    const tree = this.tree();
+    const item = tree.get(itemRef);
+    const list = item?.parent && tree.get(item.parent.ref);
+    if (!item || !list || list.block.kind !== "block") return this.weight(item?.block);
+    const siblings = list.block.children;
+    const following = siblings.slice(item.index + 1);
+    const holder = list.parent;
+    if (holder?.kind === "block" && (holder.name === "listItem" || holder.name === "taskItem")) {
+      return this.weight(item.block) + this.sum(following) + this.sum(holder.children.slice(list.index + 1));
+    }
+    if (item.index === 0) return this.weight(item.block);
+    const outer = holder?.kind === "block" ? holder.children : this.context.binding.project().blocks;
+    const shiftedAnchors = outer.length >= 3 && list.index + 1 < outer.length;
+    const copied = following.length > item.index && !shiftedAnchors ? siblings.slice(0, item.index) : following;
+    return this.weight(item.block) + this.sum(copied);
+  }
+
+  /** What Enter copies: the block, or in a list item the item, and the rest of the list when it lifts an empty item. */
+  private splitWeight(entry: Entry): number {
+    const tree = this.tree();
+    const leaf = tree.get(entry.block.ref);
+    const holder = leaf?.parent;
+    if (!leaf || holder?.kind !== "block" || (holder.name !== "listItem" && holder.name !== "taskItem")) return this.weight(entry.model);
+    const empty = entry.model?.kind === "text-block" && entry.model.length === 0 && leaf.index === holder.children.length - 1;
+    if (!empty) return this.weight(holder);
+    const item = tree.get(holder.ref);
+    const list = item?.parent;
+    if (!item || list?.kind !== "block") return this.weight(holder);
+    const outer = tree.get(list.ref)?.parent;
+    if (outer?.kind === "block" && outer.name === holder.name && item.index === list.children.length - 1) return this.outdentWeight(holder.ref);
+    return COPY_ALLOWANCE.block + (item.index > 0 || leaf.index > 0 ? this.sum(list.children.slice(item.index + 1)) : 0);
+  }
+
+  /** What Backspace at the start of a block copies: a lifted item, the enclosing quote, or the two joined blocks. */
+  private backspaceWeight(entry: Entry): number {
+    const tree = this.tree();
+    const leaf = tree.get(entry.block.ref);
+    const parent = leaf?.parent;
+    let total = this.weight(entry.model);
+    if (parent?.kind === "block" && (parent.name === "listItem" || parent.name === "taskItem") && leaf!.index === 0) total += this.outdentWeight(parent.ref);
+    if (parent?.kind === "block" && parent.name === "blockquote") total += this.weight(parent);
+    const previous = this.adapter.neighbor(entry.block.ref, -1);
+    return total + this.weight(previous?.model);
+  }
+}
+
+export function createDocumentController(context: EditingContext, options: ControllerOptions) {
+  return new DocumentController(context, options);
+}
+
+// Model programs: several intents run against one binding, in order, stopping at the first refusal.
+
+/**
+ * Text with hard breaks: each U+2028 is a hard break element between the text before and after it.
+ *
+ * A hard break inside a run of text moves the rest of the run into a new text node, so breaks inserted from left to
+ * right would copy the text after the caret once per break. The last break goes in first, copying it once; the others
+ * and the pieces between them go in before that break, where nothing follows them in their run. The result is the one
+ * the left-to-right order gives: text inserted after a break takes the break's (lack of) marks either way.
+ */
+function insertText(runner: Runner, range: TextRange, text: string): EditResult {
+  const pieces = text.split(hardBreak);
+  const block = range.from.block;
+  let result: EditResult = runner.apply({ type: "replaceText", range, text: pieces[0] });
+  if (!result.ok || pieces.length === 1) return result;
+  let offset = range.from.offset + pieces[0].length;
+  const last = runner.apply({ type: "insertHardBreak", block, offset });
+  if (!last.ok) return last;
+  result = last;
+  for (const piece of pieces.slice(1, -1)) {
+    result = runner.apply({ type: "insertHardBreak", block, offset });
+    if (!result.ok) return result;
+    offset++;
+    if (!piece) continue;
+    result = runner.apply({ type: "replaceText", range: caretAt(block, offset), text: piece });
+    if (!result.ok) return result;
+    offset += piece.length;
+  }
+  const final = pieces.at(-1)!;
+  // Without a last piece the caret stays after the last break: its relative position follows it.
+  if (!final) return { ...result, selection: last.selection };
+  return runner.apply({ type: "replaceText", range: caretAt(block, offset + 1), text: final });
+}
+
+/** Lines as if Enter were pressed between them: the first replaces the range, each further one starts a new block. */
+function pasteLines(runner: Runner, range: TextRange, lines: readonly string[]): EditResult {
+  let result = insertText(runner, range, lines[0]);
+  if (!result.ok) return result;
+  let block = range.from.block;
+  let caret = range.from.offset + lines[0].length;
+  for (const line of lines.slice(1)) {
+    result = runner.apply({ type: "splitBlock", block, offset: caret });
+    if (!result.ok) return result;
+    const landing = runner.resolve(result.selection);
+    if (!landing) return { ok: false, reason: "unsupported-structure" };
+    block = landing.from.block;
+    caret = landing.from.offset;
+    if (!line) continue;
+    result = insertText(runner, caretAt(block, caret), line);
+    if (!result.ok) return result;
+    caret += line.length;
+  }
+  return result;
+}
+
+/** The range of the links in [from, to) of a text block: maximal stretches of linked text, with their addresses. */
+function linkedStretches(block: Extract<ModelBlock, { kind: "text-block" }>, from: number, to: number) {
+  const stretches: { from: number; to: number; hrefs: Set<unknown> }[] = [];
+  for (const part of block.inline) {
+    const start = Math.max(from, part.from);
+    const end = Math.min(to, part.to);
+    if (start >= end) continue;
+    const link = part.kind === "text" ? part.marks.find((mark) => mark.type === "link") : undefined;
+    if (!link) continue;
+    const last = stretches.at(-1);
+    if (last && last.to === start) {
+      last.to = end;
+      last.hrefs.add(link.attrs.href);
+    } else stretches.push({ from: start, to: end, hrefs: new Set([link.attrs.href]) });
+  }
+  return stretches;
+}
+
+/** The range an edit starts from: the selection its undo step restores. */
+function editRange(edit: Edit): TextRange | undefined {
+  if ("range" in edit) return edit.range;
+  if ("at" in edit) return { from: edit.at, to: edit.at };
+}
+
+/** The block text a text edit leaves, as Swift predicted it. */
+function predictText(text: string, edit: Edit): string | undefined {
+  if (edit.type === "insert") return text.slice(0, edit.at.offset) + edit.text + text.slice(edit.at.offset);
+  if (edit.type === "replace" || edit.type === "delete") {
+    const inserted = edit.type === "replace" ? edit.text : "";
+    return text.slice(0, edit.range.from.offset) + inserted + text.slice(edit.range.to.offset);
+  }
+}
+
+function landing(edit: Edit) {
+  return edit.type === "insert" ? { block: edit.at.block, offset: edit.at.offset + edit.text.length } : undefined;
+}
+
+/** The members from `start` that can be applied as one model edit: typing at the landing point, or backspaces. */
+export function coalescedGroup(edits: readonly BatchMember[], start: number): BatchMember[] {
+  const group = [edits[start]];
+  const first = edits[start].edit;
+  if (first.type !== "insert" && first.type !== "delete") return group;
+  if (first.type === "insert" && first.text.includes(hardBreak)) return group;
+  let length = first.type === "insert" ? first.text.length : 0;
+  for (let index = start + 1; index < edits.length; index++) {
+    const previous = edits[index - 1].edit;
+    const next = edits[index].edit;
+    const continues =
+      next.type === "insert" && previous.type === "insert"
+        ? next.at.block === previous.at.block && next.at.offset === landing(previous)!.offset && !next.text.includes(hardBreak)
+        : next.type === "delete" && previous.type === "delete"
+          ? next.range.to.block === previous.range.from.block && next.range.to.offset === previous.range.from.offset && textEditBlock(next) !== undefined
+          : false;
+    if (!continues || next.type !== first.type) break;
+    if (next.type === "insert" && (length += next.text.length) > INSERT_LIMIT) break;
+    group.push(edits[index]);
+  }
+  return group;
+}
+
+export function coalesce(group: readonly BatchMember[]): Edit {
+  const first = group[0].edit;
+  const last = group.at(-1)!.edit;
+  if (first.type === "insert") return { type: "insert", at: first.at, text: group.map(({ edit }) => (edit.type === "insert" ? edit.text : "")).join("") };
+  if (first.type !== "delete" || last.type !== "delete") throw new Error("Only insertions and deletions coalesce");
+  return { type: "delete", range: { from: last.range.from, to: first.range.to } };
+}

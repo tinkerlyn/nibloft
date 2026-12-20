@@ -1,0 +1,58 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "before"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "card",
+    "label": "Table",
+    "icon": "tablecells",
+    "preview": "head · cell",
+    "runs": []
+  },
+  {
+    "ref": "#2",
+    "kind": "card",
+    "label": "Columns",
+    "icon": "rectangle.split.2x1",
+    "preview": "left\nright",
+    "runs": []
+  },
+  {
+    "ref": "#3",
+    "kind": "card",
+    "label": "Tabs",
+    "icon": "rectangle.stack",
+    "preview": "A tab\npanel",
+    "runs": []
+  },
+  {
+    "ref": "#4",
+    "kind": "card",
+    "label": "Synced block",
+    "icon": "arrow.triangle.2.circlepath",
+    "runs": []
+  },
+  {
+    "ref": "#5",
+    "kind": "card",
+    "label": "Linked database",
+    "icon": "tablecells",
+    "runs": []
+  },
+  {
+    "ref": "#6",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "after"
+      }
+    ]
+  }
+]

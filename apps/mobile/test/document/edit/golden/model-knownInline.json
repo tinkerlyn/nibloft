@@ -1,0 +1,61 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "a"
+      },
+      {
+        "text": "￼",
+        "atom": {
+          "kind": "known",
+          "label": "Chip"
+        }
+      },
+      {
+        "text": "b"
+      },
+      {
+        "text": "￼",
+        "atom": {
+          "kind": "known",
+          "label": "x^2"
+        }
+      },
+      {
+        "text": "c"
+      },
+      {
+        "text": "￼",
+        "atom": {
+          "kind": "known",
+          "label": "Page"
+        }
+      },
+      {
+        "text": "d"
+      },
+      {
+        "text": "￼",
+        "atom": {
+          "kind": "known",
+          "label": "date(2026-03-08)"
+        }
+      },
+      {
+        "text": "e"
+      },
+      {
+        "text": "￼",
+        "atom": {
+          "kind": "known",
+          "label": "@Reader"
+        }
+      },
+      {
+        "text": "f"
+      }
+    ]
+  }
+]

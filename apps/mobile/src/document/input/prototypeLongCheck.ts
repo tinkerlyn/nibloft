@@ -1,5 +1,5 @@
 import type { CheckState } from "./DocumentInput";
-import { longNoteMiddle } from "./longNote";
+import { longDocumentLast, longDocumentMiddle } from "./longDocument";
 import type { CheckHarness } from "./prototypeCheck";
 import { batches, check, selection, sleep, timingStats } from "./prototypeCheckTools";
 import { blockText, type InputEvent } from "./protocol";
@@ -19,12 +19,12 @@ export async function runLongCheck(harness: CheckHarness) {
   const { events, onNextEdit } = harness;
   const cases: string[] = [];
   const step = (type: string, other = {}) => input.checkStep({ type, ...other });
-  const ref = longNoteMiddle;
-  const text = () => blockText(model.project().blocks.find((block) => block.ref === ref)!);
+  const name = longDocumentMiddle;
+  const text = () => blockText(model.block(name)!);
   const settle = async (match: (state: CheckState) => boolean = () => true) => {
     for (let attempt = 0; attempt < 250; attempt++) {
       const expectedText = text();
-      const current = await step("inspect", { block: ref, expectedText }).catch(() => undefined);
+      const current = await step("inspect", { block: model.ref(name), expectedText }).catch(() => undefined);
       if (current && current.revision === model.project().revision && current.matchesBlockText && match(current)) return current;
       await sleep(20);
     }
@@ -53,6 +53,7 @@ export async function runLongCheck(harness: CheckHarness) {
   check(atTop.decorations > 0 && atTop.decorations <= decorationLimit, `${atTop.decorations} gutter views at the top`);
 
   await step("focus");
+  const ref = model.ref(name)!;
   await step("select", { selection: selection(ref, text().length) });
   const revealed = await until("reveal", { block: ref }, (state) => state.blockDecorated);
   check(
@@ -72,7 +73,7 @@ export async function runLongCheck(harness: CheckHarness) {
 
   const before = text();
   const burstEvents = events.length;
-  onNextEdit(() => model.remoteText(ref, { from: 0, to: 0 }, "R "));
+  onNextEdit(model.prepareRemote(name, { from: 0, to: 0 }, "R "));
   const typed = "abcde fgh";
   await step("type", { text: typed });
   await waitForEvents(() => timings(events.slice(burstEvents)) >= typed.length);
@@ -87,7 +88,7 @@ export async function runLongCheck(harness: CheckHarness) {
   for (let tenth = 0; tenth <= 10; tenth++) {
     const state =
       tenth === 10
-        ? await until("scrollTo", { fraction: 1, block: "item-5000" }, (current) => current.blockDecorated)
+        ? await until("scrollTo", { fraction: 1, block: model.ref(longDocumentLast) }, (current) => current.blockDecorated)
         : await step("scrollTo", { fraction: tenth / 10 });
     samples.push(state.decorations);
     check(state.decorations > 0, `No gutter views at ${tenth * 10} %`);

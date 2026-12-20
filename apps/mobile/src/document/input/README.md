@@ -168,15 +168,17 @@ Besides text edits, splits and joins, Swift sends `toggleMark`, `setLink
 { range, href }` (a missing or null `href` removes the link),
 `paste { range, text }`, `deleteBlock { block }` for a divider, `setBlockType
 { at, blockType }`, `insertBlock { at, blockType: "divider" | "quote" }`,
-`indent`, `outdent`, `toggleTask`, `undo` and `redo`. The fixture checks a link
+`indent`, `outdent`, `toggleTask`, `undo` and `redo`. JavaScript checks a link
 with the read view's rules (`normalizeHref`, then `linkTarget`) and refuses
 anything else as `invalid-text`.
 
 Refusals add `too-large` (an insert over 24,000 UTF-16 units or a paste over
-200 lines; Swift refuses these itself) and `read-only`. Events add
+200 lines, which Swift refuses itself, and a paste over the
+[paste budget](../edit/README.md#paste), which JavaScript refuses) and
+`read-only`. Events add
 `open { block }` from a card, `openLink { href }` from Open Link or a tap on a
 link, and `scroll { offset }` when scrolling settles. Deliveries add
-`{ type: "state", canUndo, canRedo }`; the prototype sends it only when either
+`{ type: "state", canUndo, canRedo }`; the controller sends it only when either
 changes, since each delivery is a trip to the main thread.
 
 Backspace at the start of a list item or quoted line lifts it out one level
@@ -204,8 +206,8 @@ Hardware shortcuts, the edit menu and the shortcut bar send the same intents:
 
 The text view's undo manager forwards undo and redo to JavaScript, which owns
 the history; it registers nothing itself, and `state` tells it whether undo
-and redo are available. The fixture keeps its own history and clears it on a
-remote change. UIKit's own formatting actions (`toggleBoldface` and others)
+and redo are available. The history is the editing document's `Y.UndoManager`
+([undo](../edit/README.md#undo)). UIKit's own formatting actions (`toggleBoldface` and others)
 are turned off so every format goes through JavaScript.
 
 ## Paste, copy, drop and find
@@ -220,7 +222,7 @@ replacement path as a `replace` edit.
 ## Props
 
 `readOnly` turns editing off while selection, copy and find still work; the
-commands and checkboxes are disabled, and the fixture refuses edits as
+commands and checkboxes are disabled, and the controller refuses edits as
 `read-only`. `initialScrollOffset` is applied once the content is laid out.
 Timing samples are compiled only into Debug and prototype builds.
 
@@ -228,19 +230,18 @@ See [Expo's view API](https://docs.expo.dev/modules/module-api/#view),
 [Apple's TextKit 2 storage](https://developer.apple.com/documentation/uikit/nstextcontentstorage)
 and [marked text API](https://developer.apple.com/documentation/uikit/uitextinput/setmarkedtext(_:selectedrange:)).
 
-## R06 adapter
+## Model
 
-Replace the in-memory fixture behind `DocumentInput` with a controller for
-`@nibloft/document-model`. Flatten nested list and quote projections while
-retaining each editable leaf ref and a separate mapping to its parent item;
-task and indentation commands target that parent. Map hard breaks to U+2028,
-inline atoms to atom runs and uneditable blocks to cards, preserving model offsets. Translate
-insert, delete and replace into `replaceText` and route structural commands
-to the guarded model. Use model revision and expected write origin internally,
-and translate them to the bridge revision stream. Diff the authoritative
-projection into display patches following both local and remote transactions.
-Derive the post-edit selection from the model's result or relative anchors.
-R06 owns transport, durability, undo history, rich paste and live presence.
+The prototype screen drives the input through the editor's controller
+([adapter and controller](../edit/README.md#adapter)) on an in-memory Yjs
+Document (`prototypeDocument.ts`): the web peer's content (`sampleDocument.ts`,
+`longDocument.ts`) is written as the web stores it and loaded as an update,
+edits go through `@nibloft/document-model`, and the remote edit buttons make a
+second in-memory peer edit its copy, whose Yjs update reaches the Document as a
+collaborator's would. The checks find blocks by their `blockId`, since the
+model's refs change when a block is recreated. The fixture model
+(`fixtureModel.ts`) stays: the owner sample (`src/trial/sample`) edits and saves
+its sample note with it, and its tests use it.
 
 ## Simulator
 
@@ -249,16 +250,16 @@ and then `pnpm --filter @nibloft/mobile exec node scripts/ios.mjs document-input
 Set `NIBLOFT_SIMULATOR_UDID` to select an iPadOS 26 device. The runner uses
 the embedded Debug build and writes `apps/mobile/.ios-build/document-input-result.json`.
 For manual testing, open **Document input prototype** from Home in Debug.
-The fixture is in memory. H0/C06 owns the installable sample and persistence.
+The prototype's Document is in memory and is not saved.
 
 The result lists the passed cases and, for paced typing and for the nine-key
 burst typed while a remote edit makes the first key stale, the display timing
 samples sorted (`samplesMs`) and in arrival order (`inOrderMs`). The burst also
 records the size of each batch it sent (`batches`); the check fails unless the
-queued keys went out together. The check then loads a second Document of 5,015
-blocks: one 5,000-item list of numbered items and to-dos, with a card and
-quotes two levels deep every thousand items. It types paced keys and the same
-burst at item 2,500, scrolls from top to bottom, and fails if more than 300
+queued keys went out together. The check then loads a second Document of 6,015
+blocks: 5,000 numbered items in lists of 1,000, every fifth with a nested
+to-do, with a card and quotes two levels deep between the lists. It types paced
+keys and the same burst at item 2,500, scrolls from top to bottom, and fails if more than 300
 gutter views are alive at once; the result's `decorations` lists the counts it
 saw (about 30, one screen). The polling during timed typing waits for the
 timing events before it inspects the view, because an inspection holds the
@@ -293,6 +294,47 @@ acknowledgement, the last in a burst, shows it most. Scroll offsets are
 reported when scrolling settles (end of a drag without deceleration, end of
 deceleration, scroll to top), never per frame. Simulator numbers depend on the
 load of the Mac; use them to compare.
+
+With the controller editing a real Document (one run on the same simulator,
+Debug, December 2026; median / p95, beside the last run on the fixture model):
+
+| | Fixture model | Document model |
+| --- | --- | --- |
+| Paced typing, small Document | 14.4 / 30.0 ms | 26.3 / 51.2 ms |
+| Burst, small Document | 31.5 / 71.5 ms | 67.7 / 67.8 ms |
+| Paced typing, 6,015 blocks | 31.8 / 65.5 ms | 47.9 / 99.0 ms |
+| Burst, 6,015 blocks | 31.0 / 47.6 ms | 86.1 / 102.7 ms |
+
+The burst's median depends on where a frame falls: a merged run of keys is
+acknowledged member by member and only the last acknowledgement carries the
+patch, so the earlier keys are timed at the first frame after their
+acknowledgement even when that frame comes before the patch is drawn. The last
+key's sample is the time until the whole burst shows (71.5 and 67.6 ms on the
+small Document, 47.6 and 102.7 ms on the long one). The extra time on the long
+Document is the model's: the Hermes runtime tests (Release) give 18.1 / 24.0 ms
+for a controller keystroke in the middle of a 5,000-item list, against
+16.3 / 18.5 ms for the model's own keystroke in one 5,000-item list.
+
+With guarded undo and text splices, three runs on the same simulator (Debug,
+December 2026, on a Mac busy with other work, load average 10 to 17) gave
+(median / p95):
+
+| | Run 1 | Run 2 | Run 3 |
+| --- | --- | --- | --- |
+| Paced typing, small Document | 14.9 / 53.1 ms | 15.7 / 32.0 ms | 26.2 / 53.4 ms |
+| Burst, small Document | 22.1 / 38.7 ms | 64.6 / 64.8 ms | 22.9 / 67.2 ms |
+| Paced typing, 6,015 blocks | 64.0 / 106.1 ms | 65.0 / 106.0 ms | 64.9 / 103.5 ms |
+| Burst, 6,015 blocks | 82.2 / 98.8 ms | 97.1 / 98.4 ms | 84.2 / 100.9 ms |
+
+Paced keys in the long Document show at the third or the fourth frame: their
+samples sit at about 48 ms or about 65 ms, with one slower key per run. With
+twelve samples the median is whichever group holds the sixth and seventh, and
+the p95 is the slowest key. Three earlier runs of the same code, on the
+previous `main`, gave medians of 48.5, 64.1 and 48.1 ms (the first version
+had 47.9 ms, the version before the splice rework 65 to 75 ms). The Hermes
+runtime tests show no model time added by the splices
+([performance](../edit/README.md#performance)); the hardware run in Release
+decides the 100 ms target.
 
 The scripted check uses UIKit's input and position APIs. A physical iPad is
 needed to measure hardware input latency and assess candidate providers,

@@ -1,0 +1,124 @@
+[
+  {
+    "ref": "#0",
+    "kind": "heading1",
+    "runs": [
+      {
+        "text": "Heading one"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "heading2",
+    "runs": [
+      {
+        "text": "Heading two"
+      }
+    ]
+  },
+  {
+    "ref": "#2",
+    "kind": "heading3",
+    "runs": [
+      {
+        "text": "Heading three"
+      }
+    ]
+  },
+  {
+    "ref": "#3",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "Plain paragraph with é, 😀 and 雨."
+      }
+    ]
+  },
+  {
+    "ref": "#4",
+    "kind": "paragraph",
+    "runs": []
+  },
+  {
+    "ref": "#5",
+    "kind": "paragraph",
+    "align": "center",
+    "runs": [
+      {
+        "text": "Centered"
+      }
+    ]
+  },
+  {
+    "ref": "#6",
+    "kind": "paragraph",
+    "align": "right",
+    "runs": [
+      {
+        "text": "Right"
+      }
+    ]
+  },
+  {
+    "ref": "#7",
+    "kind": "paragraph",
+    "align": "justify",
+    "runs": [
+      {
+        "text": "Justified"
+      }
+    ]
+  },
+  {
+    "ref": "#8",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "Left is the default"
+      }
+    ]
+  },
+  {
+    "ref": "#9",
+    "kind": "paragraph",
+    "color": "green",
+    "runs": [
+      {
+        "text": "Green text"
+      }
+    ]
+  },
+  {
+    "ref": "#10",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "A background colour the input does not draw"
+      }
+    ]
+  },
+  {
+    "ref": "#11",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "line one line two  after an empty line "
+      }
+    ]
+  },
+  {
+    "ref": "#12",
+    "kind": "divider",
+    "runs": []
+  },
+  {
+    "ref": "#13",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "after the divider"
+      }
+    ]
+  }
+]

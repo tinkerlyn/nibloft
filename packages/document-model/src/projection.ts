@@ -63,6 +63,22 @@ export interface MovedBlockRange {
   readonly delta: number;
 }
 
+/**
+ * One change to a text block's units, applied in order: at `offset` (after the earlier splices of the same block),
+ * `removed` units go and `inserted` new ones take their place.
+ */
+export interface TextSplice {
+  readonly offset: number;
+  readonly removed: number;
+  readonly inserted: number;
+}
+
+/** Where a text block that kept its ref changed its units, from the Yjs items of every unit. */
+export interface TextChange {
+  readonly ref: BlockRef;
+  readonly splices: readonly TextSplice[];
+}
+
 export interface ProjectionChanges {
   readonly fromRevision: number;
   readonly toRevision: number;
@@ -70,6 +86,8 @@ export interface ProjectionChanges {
   readonly removed: readonly BlockLocation[];
   readonly changed: readonly BlockLocation[];
   readonly moved: readonly MovedBlockRange[];
+  /** Text blocks in both revisions whose units changed. A block whose marks alone changed has no entry. */
+  readonly text: readonly TextChange[];
 }
 
 export type Container = Y.XmlFragment | Y.XmlElement;
@@ -447,7 +465,114 @@ export function inspect(fragment: Y.XmlFragment, revision: number, reuse?: Proje
   return { projection, roots, entries, ordered, parents, texts };
 }
 
-export function projectionChanges(before: Inspection, after: Inspection): ProjectionChanges {
+/** What the transactions behind one change set did: read in their cleanup, before Yjs collects what they deleted. */
+export interface TransactionWindow {
+  /** The state vector before the first of them. */
+  readonly before: ReadonlyMap<number, number>;
+  /** What they deleted, per client: clock ranges in order, apart from each other. */
+  readonly deleted: ReadonlyMap<number, readonly { readonly clock: number; readonly len: number }[]>;
+}
+
+/**
+ * The window of `transactions`, oldest first; undefined if there are none. Their delete sets are copied, never changed:
+ * a transaction that an observer queued during the cleanup has not sorted its own yet, and `Y.isDeleted` assumes it.
+ */
+export function transactionWindow(transactions: readonly Y.Transaction[]): TransactionWindow | undefined {
+  if (!transactions.length) return undefined;
+  const ranges = new Map<number, { clock: number; len: number }[]>();
+  for (const transaction of transactions) {
+    transaction.deleteSet.clients.forEach((list, client) => {
+      let copy = ranges.get(client);
+      if (!copy) ranges.set(client, (copy = []));
+      for (const { clock, len } of list) copy.push({ clock, len });
+    });
+  }
+  const deleted = new Map<number, readonly { readonly clock: number; readonly len: number }[]>();
+  ranges.forEach((list, client) => {
+    list.sort((a, b) => a.clock - b.clock);
+    const merged: { clock: number; len: number }[] = [];
+    for (const range of list) {
+      const last = merged.at(-1);
+      if (last && range.clock <= last.clock + last.len) last.len = Math.max(last.len, range.clock + range.len - last.clock);
+      else merged.push(range);
+    }
+    deleted.set(client, merged);
+  });
+  return { before: transactions[0].beforeState, deleted };
+}
+
+/** Whether one of the window's transactions deleted the unit at `id`. */
+function deletedIn(window: TransactionWindow, id: Y.ID) {
+  const ranges = window.deleted.get(id.client);
+  if (!ranges) return false;
+  let low = 0;
+  let high = ranges.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const { clock, len } = ranges[middle];
+    if (id.clock < clock) high = middle - 1;
+    else if (id.clock >= clock + len) low = middle + 1;
+    else return true;
+  }
+  return false;
+}
+
+/** Whether a unit's item was in the document before the window: it existed then and was not deleted yet. */
+function liveBefore(item: Y.Item, window: TransactionWindow) {
+  if (item.id.clock >= (window.before.get(item.id.client) ?? 0)) return false;
+  return !item.deleted || deletedIn(window, item.id);
+}
+
+/**
+ * Where a text block gained or lost units over the window: one unit per UTF-16 code unit of text and per inline
+ * element. Yjs keeps the items the window's transactions deleted in their place until their cleanup ends, and never
+ * reorders the items that survive, so one pass over the block's own items, in order, tells each unit apart: there
+ * before the window, there now, or both. The cost follows the block, whatever the size of the Document.
+ */
+function blockSplices(y: Y.XmlElement, window: TransactionWindow): TextSplice[] {
+  const splices: TextSplice[] = [];
+  // Units of the new text passed so far, and the removals and insertions since the last unit kept.
+  let offset = 0;
+  let removed = 0;
+  let inserted = 0;
+  const unit = (item: Y.Item, parentWas: boolean, is: boolean) => {
+    // The item's units from before the window: its clocks the state vector then already held.
+    const before = window.before.get(item.id.client) ?? 0;
+    const old = parentWas && (!item.deleted || deletedIn(window, item.id)) ? Math.min(item.length, Math.max(0, before - item.id.clock)) : 0;
+    if (!is) {
+      removed += old;
+      return;
+    }
+    if (old) {
+      if (removed || inserted) splices.push({ offset: offset - inserted, removed, inserted });
+      removed = 0;
+      inserted = 0;
+      offset += old;
+    }
+    inserted += item.length - old;
+    offset += item.length - old;
+  };
+  for (let item = y._start; item; item = item.right) {
+    if (!item.countable) continue;
+    const { content } = item;
+    if (content instanceof Y.ContentType && content.type instanceof Y.XmlText) {
+      const was = liveBefore(item, window);
+      const is = !item.deleted;
+      if (!was && !is) continue;
+      for (let part = content.type._start; part; part = part.right) if (part.countable) unit(part, was, is && !part.deleted);
+      continue;
+    }
+    unit(item, true, !item.deleted);
+  }
+  if (removed || inserted) splices.push({ offset: offset - inserted, removed, inserted });
+  return splices;
+}
+
+/**
+ * What changed between two inspections. With the window of the transactions between them, read during their cleanup,
+ * it also names where each text block that kept its ref gained or lost units.
+ */
+export function projectionChanges(before: Inspection, after: Inspection, window?: TransactionWindow): ProjectionChanges {
   const inserted: BlockLocation[] = [];
   const removed: BlockLocation[] = [];
   const changed: BlockLocation[] = [];
@@ -459,11 +584,18 @@ export function projectionChanges(before: Inspection, after: Inspection): Projec
     parent: inspection.parents.get(entry.parent)?.view.ref ?? null,
     index: entry.index,
   });
+  const text: TextChange[] = [];
   for (const entry of after.ordered) {
     const previous = before.entries.get(entry.view.ref);
     if (!previous) inserted.push(location(entry, after));
     else {
-      if (previous.view !== entry.view) changed.push(location(entry, after));
+      if (previous.view !== entry.view) {
+        changed.push(location(entry, after));
+        if (window && entry.view.kind === "text-block" && previous.view.kind === "text-block" && entry.y === previous.y && entry.y instanceof Y.XmlElement) {
+          const splices = blockSplices(entry.y, window);
+          if (splices.length) text.push({ ref: entry.view.ref, splices });
+        }
+      }
       if (previous.index !== entry.index) {
         // A Yjs child keeps its parent for the lifetime of its item. Edits
         // that relocate it across parents appear as a removal and insertion.
@@ -482,7 +614,7 @@ export function projectionChanges(before: Inspection, after: Inspection): Projec
   for (const entry of before.ordered) {
     if (!after.entries.has(entry.view.ref)) removed.push(location(entry, before));
   }
-  return { fromRevision: before.projection.revision, toRevision: after.projection.revision, inserted, removed, changed, moved };
+  return { fromRevision: before.projection.revision, toRevision: after.projection.revision, inserted, removed, changed, moved, text };
 }
 
 export function offsetIsValid(entry: Entry, offset: number): boolean {

@@ -1,33 +1,54 @@
 import type { DocumentInputHandle } from "./DocumentInput";
-import type { FixtureDocument } from "./fixtureModel";
-import { longNote } from "./longNote";
+import { longDocument } from "./longDocument";
 import { runCommandCheck } from "./prototypeCommandCheck";
 import { batches, check, members, selection, sleep, timingStats } from "./prototypeCheckTools";
+import type { ContentNode } from "./prototypeDocument";
 import { runLongCheck } from "./prototypeLongCheck";
-import { at, blockText, type Block, type InputEvent, type Patch } from "./protocol";
+import { at, blockText, type Block, type Delivery, type InputEvent, type Snapshot, type Span } from "./protocol";
+
+/**
+ * The Document the check edits. Blocks are named by their `blockId`, since the model's refs change when a block is
+ * recreated; a display ref is accepted wherever a name is.
+ */
+export interface CheckModel {
+  project(): Snapshot;
+  ref(name: string): string | undefined;
+  block(name: string): Block | undefined;
+  after(name: string): Block | undefined;
+  /** A collaborator's edit, applied by the second peer and delivered as a remote patch. */
+  remoteText(name: string, range: Span, text: string): boolean;
+  /** A collaborator's edit made now; the returned function delivers its update. */
+  prepareRemote(name: string, range: Span, text: string): () => void;
+}
 
 /** What the prototype screen gives the scripted check. Input and model are read again after `load` mounts a new Document. */
 export interface CheckHarness {
   input(): DocumentInputHandle;
-  model(): FixtureDocument;
-  deliver(patch: Patch): Promise<void>;
+  model(): CheckModel;
+  /** Resolves once the view has taken every delivery sent so far. */
+  delivered(): Promise<void>;
   events: InputEvent[];
-  onNextEdit(patch: () => Patch | undefined): void;
+  deliveries: Delivery[];
+  onNextEdit(run: () => void): void;
   setReadOnly(value: boolean): Promise<void>;
-  load(blocks: readonly Block[]): Promise<void>;
+  load(body: readonly ContentNode[]): Promise<void>;
 }
 
 export async function runPrototypeCheck(harness: CheckHarness) {
   const input = harness.input();
   const model = harness.model();
-  const { deliver, events, onNextEdit, setReadOnly } = harness;
+  const { events, deliveries, onNextEdit, setReadOnly } = harness;
   const cases: string[] = [];
   const step = (type: string, other = {}) => input.checkStep({ type, ...other });
+  const ref = (name: string) => {
+    const found = model.ref(name);
+    check(found, `No block named ${name}`);
+    return found;
+  };
   const inspect = (extra = {}) => step("inspect", { expectedText: model.project().blocks.map(blockText).join("\n"), ...extra });
   const remote = async (block: string, from: number, to: number, text: string) => {
-    const patch = model.remoteText(block, { from, to }, text);
-    check(patch, "The fixture refused the scripted remote edit");
-    await deliver(patch);
+    check(model.remoteText(block, { from, to }, text), "The peer's model refused the scripted remote edit");
+    await harness.delivered();
   };
   const drain = async (match: (state: Awaited<ReturnType<typeof step>>) => boolean) => {
     for (let attempt = 0; attempt < 120; attempt++) {
@@ -40,7 +61,7 @@ export async function runPrototypeCheck(harness: CheckHarness) {
       `The view did not converge at revision ${current.revision}/${model.project().revision} (selection ${JSON.stringify(current.selection)}, text: ${current.matchesExpectedText})`,
     );
   };
-  const intro = () => blockText(model.project().blocks.find((block) => block.ref === "intro")!);
+  const intro = () => blockText(model.block("intro")!);
   // The check can start before UIKit gives the view its frame, and the gutter is drawn only for what fits in it.
   await drain((current) => current.height > 0);
   await step("focus");
@@ -53,7 +74,7 @@ export async function runPrototypeCheck(harness: CheckHarness) {
   for (const candidate of ["👩🏽‍🚀", "日本語"]) {
     for (const where of ["before", "after", "overlap"] as const) {
       await remote("intro", 0, intro().length, "aa INPUT zz");
-      await step("select", { selection: selection("intro", 3, 8) });
+      await step("select", { selection: selection(ref("intro"), 3, 8) });
       const since = events.length;
       const partial = await step("mark", { text: candidate === "日本語" ? "にほん" : "👩" });
       check(partial.marked, "UIKit did not retain the provisional candidate");
@@ -73,22 +94,22 @@ export async function runPrototypeCheck(harness: CheckHarness) {
   }
 
   await remote("intro", 0, intro().length, "teh path");
-  await step("select", { selection: selection("intro", 3) });
-  await step("replace", { selection: selection("intro", 0, 3), text: "the" });
+  await step("select", { selection: selection(ref("intro"), 3) });
+  await step("replace", { selection: selection(ref("intro"), 0, 3), text: "the" });
   await drain(() => intro() === "the path");
   check(members(events).at(-1)?.edit.type === "replace", "Autocorrect did not send a replace intent");
   cases.push("Autocorrect-style UITextInput replacement");
 
-  const quote = model.project().blocks.find((block) => block.ref === "quote")!;
-  await step("select", { selection: at({ block: "quote", offset: blockText(quote).length }) });
+  const quote = model.block("quote")!;
+  await step("select", { selection: at({ block: quote.ref, offset: blockText(quote).length }) });
   const visited = new Set<string>();
   for (let index = 0; index < 6; index++) {
     const moved = await step("move");
     if (moved.selection) visited.add(moved.selection.from.block);
-    if (moved.selection?.from.block === "heading-small") break;
+    if (moved.selection?.from.block === ref("heading-small")) break;
   }
-  check(visited.has("heading-small"), "UIKit movement did not pass the atomic blocks");
-  await step("select", { selection: selection("heading-small", 0) });
+  check(visited.has(ref("heading-small")), "UIKit movement did not pass the atomic blocks");
+  await step("select", { selection: selection(ref("heading-small"), 0) });
   const revision = model.project().revision;
   const beforeRefusal = events.length;
   await step("backspace");
@@ -98,7 +119,7 @@ export async function runPrototypeCheck(harness: CheckHarness) {
 
   const mixed = "👩🏽‍🚀é雨";
   await remote("intro", 0, intro().length, mixed);
-  await step("select", { selection: selection("intro", mixed.length) });
+  await step("select", { selection: selection(ref("intro"), mixed.length) });
   for (const remaining of ["👩🏽‍🚀é", "👩🏽‍🚀", ""]) {
     await step("backspace");
     await drain((display) => intro() === remaining && display.selection?.from.offset === remaining.length);
@@ -106,15 +127,16 @@ export async function runPrototypeCheck(harness: CheckHarness) {
   cases.push("Backspace removes CJK, a combining-mark cluster and a ZWJ emoji one grapheme at a time");
 
   await remote("intro", 0, intro().length, "start ");
-  await step("select", { selection: selection("intro", 6) });
+  await step("select", { selection: selection(ref("intro"), 6) });
   const typingEvents = events.length;
-  onNextEdit(() => model.remoteText("intro", { from: 0, to: 0 }, "R "));
+  // The collaborator's update is made before the keys and arrives while the first key is in flight.
+  onNextEdit(model.prepareRemote("intro", { from: 0, to: 0 }, "R "));
   const typed = "abcde fgh";
   await step("type", { text: typed });
   await drain(
     (display) =>
       intro() === `R start ${typed}` &&
-      display.selection?.from.block === "intro" &&
+      display.selection?.from.block === ref("intro") &&
       display.selection.from.offset === `R start ${typed}`.length &&
       events.slice(typingEvents).filter((event) => event.type === "timing").length >= typed.length,
   );
@@ -126,13 +148,15 @@ export async function runPrototypeCheck(harness: CheckHarness) {
 
   // The first key is refused twice as stale, so the backspace that would have removed it must not remove the space.
   await remote("intro", 0, intro().length, "start ");
-  await step("select", { selection: selection("intro", 6) });
+  await step("select", { selection: selection(ref("intro"), 6) });
   const dependentEvents = events.length;
-  const rearm = (times: number) =>
+  const rearm = (times: number) => {
+    const deliver = model.prepareRemote("intro", { from: 0, to: 0 }, "R ");
     onNextEdit(() => {
+      deliver();
       if (times > 1) rearm(times - 1);
-      return model.remoteText("intro", { from: 0, to: 0 }, "R ");
     });
+  };
   rearm(2);
   await step("type", { text: "x\u0008" });
   await drain(
@@ -151,10 +175,10 @@ export async function runPrototypeCheck(harness: CheckHarness) {
     await drain(() => intro() === target && events.slice(since).some((event) => event.type === "timing"));
   }
   const paced = timingStats(events.slice(pacedEvents));
-  cases.push(...(await runCommandCheck({ model, events, step, drain, remote, setReadOnly })));
+  cases.push(...(await runCommandCheck({ model, events, deliveries, step, drain, remote, setReadOnly })));
   await step("blur");
 
-  await harness.load(longNote());
+  await harness.load(longDocument());
   const long = await runLongCheck(harness);
   cases.push(...long.cases);
   return { cases, latency: { paced, burst, long: long.latency }, decorations: long.decorations };

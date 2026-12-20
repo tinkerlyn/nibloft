@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, useColorScheme, View } from "react-native";
+import { AppState, Pressable, ScrollView, StyleSheet, Text, useColorScheme, View } from "react-native";
 import { useNavigation } from "@react-navigation/native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { documentInputModule } from "../../../modules/document-input";
 import { documentInputCheckRequested, documentInputPrototypeEnabled } from "./prototypeGate";
 import { colors, layout, radius, space, typography } from "../../design/tokens";
 import { DocumentInput, type DocumentInputHandle } from "./DocumentInput";
-import { FixtureDocument, scriptedRemote } from "./fixtureModel";
 import { runPrototypeCheck } from "./prototypeCheck";
-import { sampleNote } from "./sampleNote";
-import type { Block, Delivery, InputEvent, Patch, Point } from "./protocol";
+import { PrototypeDocument, type ContentNode } from "./prototypeDocument";
+import { sampleDocument } from "./sampleDocument";
+import type { Delivery, InputEvent, Point } from "./protocol";
 
 export function useDocumentInputPrototype() {
   return documentInputPrototypeEnabled();
@@ -17,16 +17,19 @@ export function useDocumentInputPrototype() {
 
 export { documentInputCheckRequested, documentInputPrototypeEnabled };
 
-function fixture(blocks: readonly Block[], key = 0) {
-  const model = new FixtureDocument(blocks);
-  return { model, initial: model.project(), key };
+/** An in-memory Document edited through the real model and controller; its deliveries go to the mounted view. */
+function prototype(body: readonly ContentNode[], send: (delivery: Delivery) => void, key = 0) {
+  const document = new PrototypeDocument(body, send);
+  return { document, initial: document.controller.snapshot(), key };
 }
 
 export function DocumentInputPrototypeScreen() {
-  const [current, setCurrent] = useState(() => fixture(sampleNote));
-  const { model, initial } = current;
-  const modelRef = useRef(model);
-  modelRef.current = model;
+  const deliverRef = useRef<(message: Delivery) => Promise<void>>(async () => {});
+  const send = useCallback((message: Delivery) => void deliverRef.current(message), []);
+  const [current, setCurrent] = useState(() => prototype(sampleDocument, send));
+  const { document, initial } = current;
+  const documentRef = useRef(document);
+  documentRef.current = document;
   const loaded = useRef<(() => void) | null>(null);
   const checkStarted = useRef(false);
   const [lines, setLines] = useState<string[]>([]);
@@ -35,17 +38,20 @@ export function DocumentInputPrototypeScreen() {
   const [remoteRunning, setRemoteRunning] = useState(false);
   const [status, setStatus] = useState<string>();
   const [readOnly, setReadOnly] = useState(false);
-  const lastState = useRef({ canUndo: false, canRedo: false });
   const allEvents = useRef<InputEvent[]>([]);
-  const nextRemote = useRef<(() => Patch | undefined) | null>(null);
+  const allDeliveries = useRef<Delivery[]>([]);
+  const lastDelivery = useRef<Promise<void>>(Promise.resolve());
+  const nextRemote = useRef<(() => void) | null>(null);
   const input = useRef<DocumentInputHandle>(null);
   const currentPoint = useRef<Point | undefined>(undefined);
   const navigation = useNavigation();
   const theme = useColorScheme() === "dark" ? "dark" : "light";
 
   const log = useCallback((line: string) => setLines((prior) => [line, ...prior].slice(0, 40)), []);
+  // The controller's ordered channel: acknowledgments, remote patches, snapshots and undo state, in the order sent.
   const deliver = useCallback(
     async (message: Delivery) => {
+      if (documentInputCheckRequested()) allDeliveries.current.push(message);
       const patches =
         message.type === "remote"
           ? [message.patch]
@@ -53,21 +59,25 @@ export function DocumentInputPrototypeScreen() {
             ? message.acks.flatMap((ack) => (ack.status === "applied" && ack.patch ? [ack.patch] : []))
             : [];
       for (const patch of patches) log(`${message.type} · r${patch.base} → r${patch.revision} · ${patch.operations.map((op) => op.type).join(", ")}`);
-      const sent = input.current?.deliver(message);
-      // Undo and redo availability follows edits and remote changes. Only a change is sent: every delivery is a trip to
-      // the main thread, and typing would otherwise pay for one per batch.
-      const state = model.state();
-      if (message.type !== "state" && (state.canUndo !== lastState.current.canUndo || state.canRedo !== lastState.current.canRedo)) {
-        lastState.current = state;
-        void input.current?.deliver({ type: "state", ...state });
-      }
+      if (message.type === "acks") for (const ack of message.acks) if (ack.status === "refused") log(`#${ack.sequence} · ${ack.reason}`);
+      const sent = input.current?.deliver(message) ?? Promise.resolve();
+      lastDelivery.current = sent;
       await sent;
     },
-    [log, model],
+    [log],
   );
-
-  const deliverRef = useRef(deliver);
   deliverRef.current = deliver;
+
+  // A replaced or closed Document lets go of its controller and both peers.
+  useEffect(() => () => document.destroy(), [document]);
+
+  // Relative dates ("Today") may name another day once the app returns.
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") document.controller.refreshLabels();
+    });
+    return () => subscription.remove();
+  }, [document]);
 
   const onEvent = useCallback(
     (event: InputEvent) => {
@@ -80,11 +90,8 @@ export function DocumentInputPrototypeScreen() {
           );
           const next = nextRemote.current;
           nextRemote.current = null;
-          const patch = next?.();
-          if (patch) void deliver({ type: "remote", patch });
-          const acks = model.applyBatch(event);
-          for (const ack of acks) if (ack.status === "refused") log(`#${ack.sequence} · ${ack.reason}`);
-          void deliver({ type: "acks", acks });
+          next?.();
+          document.controller.receive(event);
           break;
         }
         case "open":
@@ -110,7 +117,7 @@ export function DocumentInputPrototypeScreen() {
           break;
         case "resync":
           log("Projection refreshed");
-          void deliver({ type: "snapshot", snapshot: model.project() });
+          document.controller.receive(event);
           break;
         case "timing":
           setTiming(event.milliseconds);
@@ -118,15 +125,15 @@ export function DocumentInputPrototypeScreen() {
           break;
       }
     },
-    [deliver, log, model],
+    [document, log],
   );
 
+  // A collaborator's edit: the second peer edits its copy, and its Yjs update reaches this Document.
   const inject = useCallback(
     (where: "before" | "inside" | "after") => {
-      const patch = scriptedRemote(model, currentPoint.current, where);
-      if (patch) void deliver({ type: "remote", patch });
+      if (!document.scriptedRemote(currentPoint.current, where)) log("Remote edit found no editable block");
     },
-    [deliver, model],
+    [document, log],
   );
 
   useEffect(() => {
@@ -152,23 +159,23 @@ export function DocumentInputPrototypeScreen() {
           if (!input.current) throw new Error("The Document input is not mounted");
           return input.current;
         },
-        model: () => modelRef.current,
-        deliver: (patch) => deliverRef.current({ type: "remote", patch }),
+        model: () => documentRef.current,
+        delivered: () => lastDelivery.current,
         events: allEvents.current,
+        deliveries: allDeliveries.current,
         onNextEdit: (next) => {
           nextRemote.current = next;
         },
         setReadOnly: async (value) => {
-          modelRef.current.readOnly = value;
+          documentRef.current.readOnly = value;
           setReadOnly(value);
           await new Promise((resolve) => setTimeout(resolve, 100));
         },
-        load: (blocks) =>
+        load: (body) =>
           new Promise<void>((resolve) => {
             loaded.current = resolve;
-            lastState.current = { canUndo: false, canRedo: false };
             setReadOnly(false);
-            setCurrent((prior) => fixture(blocks, prior.key + 1));
+            setCurrent((prior) => prototype(body, send, prior.key + 1));
           }),
       }).then(
         (result) => documentInputModule.writeCheckResult(JSON.stringify(result)),
@@ -213,7 +220,7 @@ export function DocumentInputPrototypeScreen() {
           {control("I", () => void input.current?.command("italic"), "Toggle italic on selection")}
           {control("U", () => void input.current?.command("underline"), "Toggle underline on selection")}
           {control(readOnly ? "Editable" : "Read-only", () => {
-            model.readOnly = !readOnly;
+            document.readOnly = !readOnly;
             setReadOnly(!readOnly);
           })}
         </View>
