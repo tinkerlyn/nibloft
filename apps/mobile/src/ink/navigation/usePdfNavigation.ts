@@ -17,6 +17,8 @@ export function usePdfNavigation(localFile: string | null) {
   const [find, dispatch] = useReducer(findReducer, initialFind);
   const [focusKey, setFocusKey] = useState(0);
   const [outlineOpen, setOutlineOpen] = useState(false);
+  /** How far down the find bar reaches over the PDF view, in points. */
+  const [findCovers, setFindCovers] = useState(0);
   const [goTo, setGoTo] = useState<string>();
   const goToToken = useRef(0);
 
@@ -65,14 +67,14 @@ export function usePdfNavigation(localFile: string | null) {
   // An empty string, never an absent prop, closes Find and clears the current match: the native setter always runs.
   const viewProps = {
     find: findProp ?? "",
-    findFocus: nativeFocus(find) ?? "",
+    findFocus: nativeFocus(find, findCovers) ?? "",
     goTo,
     onFind: useCallback(({ nativeEvent }: NativeSyntheticEvent<NativeFindEvent>) => dispatch({ type: "native", event: nativeEvent }), []),
     onPage: useCallback(({ nativeEvent }: NativeSyntheticEvent<{ page: number }>) => setPage(nativeEvent.page), []),
     onReaderKey,
   };
 
-  return { rows, current, page, find, dispatch, focusKey, openFind, closeFind, outlineOpen, setOutlineOpen, go, viewProps };
+  return { rows, current, page, find, dispatch, focusKey, openFind, closeFind, outlineOpen, setOutlineOpen, go, setFindCovers, viewProps };
 }
 
 /** The native search follows the query once typing pauses; opening, closing and the first search are not delayed. */

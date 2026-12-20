@@ -98,6 +98,8 @@ export function nativeFind(state: FindState): string | undefined {
 }
 
 /** The current match for the native view to mark and show. */
-export function nativeFocus(state: FindState): string | undefined {
-  return state.open && state.index >= 0 ? JSON.stringify({ token: state.token, index: state.index }) : undefined;
+export function nativeFocus(state: FindState, covered = 0): string | undefined {
+  if (!state.open || state.index < 0) return undefined;
+  // `covered`: how far down the find bar reaches over the PDF view, so the current match is never scrolled under it.
+  return JSON.stringify(covered > 0 ? { token: state.token, index: state.index, covered: Math.ceil(covered) } : { token: state.token, index: state.index });
 }

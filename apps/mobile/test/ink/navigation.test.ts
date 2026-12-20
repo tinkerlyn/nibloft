@@ -108,6 +108,8 @@ describe("Find in the document", () => {
     expect(state.index).toBe(3);
     expect(countLabel(findStatus(state))).toBe("4 / 5…");
     expect(JSON.parse(nativeFocus(state)!)).toEqual({ token: 2, index: 3 });
+    // The find bar's lower edge goes along, so native scrolls the match out from under it.
+    expect(JSON.parse(nativeFocus(state, 131.4)!)).toEqual({ token: 2, index: 3, covered: 132 });
     state = native(state, { total: 7, done: true, start: 3 });
     expect(countLabel(findStatus(state))).toBe("4 / 7");
     // No match on or after the page on screen: the first one.

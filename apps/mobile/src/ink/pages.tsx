@@ -462,6 +462,11 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
   const path = local && local.queue === queue && local.file === file ? local.path : null;
   const localFile = path ? "file://" + encodeURI(path) : null;
   const navigation = usePdfNavigation(localFile);
+  // The find bar's lower edge over the PDF view (both start at the page's top), for scrolling matches out from under it.
+  const [overlayTop, setOverlayTop] = useState(0);
+  const [findBottom, setFindBottom] = useState(0);
+  const { setFindCovers } = navigation;
+  useEffect(() => setFindCovers(navigation.find.open && findBottom > 0 ? overlayTop + findBottom : 0), [setFindCovers, navigation.find.open, overlayTop, findBottom]);
   useEffect(() => {
     if (!queue || !file) return;
     let active = true;
@@ -491,13 +496,14 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
         engine={engine}
         localFile={localFile!}
         dark={scheme === "dark"}
-        focused={focused}
+        // The outline sheet covers the page: the canvas lets go of the tool picker, which would sit over the sheet.
+        focused={focused && !navigation.outlineOpen}
         palette={paletteConfig("file", t, true)}
         reader={navigation.viewProps}
         onJournalled={state.syncNow}
         onError={setNotice}
       />
-      <View style={[styles.overlay, overlayInset]} pointerEvents="box-none">
+      <View style={[styles.overlay, overlayInset]} pointerEvents="box-none" onLayout={({ nativeEvent }) => setOverlayTop(nativeEvent.layout.y)}>
         <View style={styles.fileTools} pointerEvents="box-none">
           {/* Outline and Find read the local PDF only, so they work offline. */}
           <View style={[styles.readerActions, { backgroundColor: colors.background[scheme] }]}>
@@ -514,7 +520,16 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
           </View>
           <InkAction state={state} scheme={scheme} t={t} />
         </View>
-        {navigation.find.open && <PdfFindBar state={navigation.find} dispatch={navigation.dispatch} focusKey={navigation.focusKey} scheme={scheme} t={t} />}
+        {navigation.find.open && (
+          <PdfFindBar
+            state={navigation.find}
+            dispatch={navigation.dispatch}
+            focusKey={navigation.focusKey}
+            scheme={scheme}
+            t={t}
+            onLayout={({ nativeEvent: { layout } }) => setFindBottom(layout.y + layout.height)}
+          />
+        )}
         <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
         {notice && (
           <Pressable onPress={() => setNotice(undefined)} style={[styles.pill, { backgroundColor: syncStatus.failed.background[scheme] }]}>

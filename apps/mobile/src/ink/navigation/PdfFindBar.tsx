@@ -1,5 +1,5 @@
 import { useEffect, useRef, type Dispatch } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { AccessibilityInfo, StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
 import { NativeSearchField } from "../../../modules/shell";
 import { PageAction } from "../../design/PageAction";
 import { colors, hitTarget, radius, space, typography, type Scheme } from "../../design/tokens";
@@ -35,12 +35,14 @@ export function PdfFindBar({
   focusKey,
   scheme,
   t,
+  onLayout,
 }: {
   state: FindState;
   dispatch: Dispatch<FindAction>;
   focusKey: number;
   scheme: Scheme;
   t: Translate;
+  onLayout?: (event: LayoutChangeEvent) => void;
 }) {
   const { fontScale } = useWindowDimensions();
   const status = findStatus(state);
@@ -55,7 +57,7 @@ export function PdfFindBar({
   }, [settled, spoken]);
   const stepping = status.kind === "matches";
   return (
-    <View accessibilityRole="search" style={[styles.bar, { backgroundColor: colors.background[scheme], borderColor: colors.separator[scheme] }]}>
+    <View accessibilityRole="search" onLayout={onLayout} style={[styles.bar, { backgroundColor: colors.background[scheme], borderColor: colors.separator[scheme] }]}>
       <View style={styles.field}>
         <NativeSearchField
           key={focusKey}

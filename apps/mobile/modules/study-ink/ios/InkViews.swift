@@ -52,6 +52,10 @@ import PencilKit
     }
   }
 
+  /// While a field of the page has the keyboard (the PDF's find field), a page turn or a page scrolled into view does
+  /// not take it back for the canvas.
+  var keyboardElsewhere = false
+
   func paletteConfigured() {}
   func updateDrawing() {
     for canvas in canvases { canvas.drawingAllowed = !navigating && !readOnly }
@@ -106,7 +110,7 @@ import PencilKit
     guard let picker else { return }
     let visible = !readOnly
     for canvas in canvases { picker.picker.setVisible(visible, forFirstResponder: canvas) }
-    guard visible, paneFocused, let canvas = activeCanvas, canvas.window != nil, !canvas.isFirstResponder else { return }
+    guard visible, paneFocused, !keyboardElsewhere, let canvas = activeCanvas, canvas.window != nil, !canvas.isFirstResponder else { return }
     canvas.becomeFirstResponder()
   }
 
@@ -298,7 +302,9 @@ import PencilKit
   func setFind(_ json: String?) {
     let wasOpen = navigation.isOpen
     navigation.setFind(json)
-    // Closing Find gives the canvas back the keyboard focus and the tool picker.
+    // While Find is open its field keeps the keyboard, also when a match on another page turns the page; closing Find
+    // gives the canvas back the keyboard focus and the tool picker.
+    keyboardElsewhere = navigation.isOpen
     if wasOpen && !navigation.isOpen { showPicker() }
   }
 
