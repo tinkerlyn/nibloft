@@ -3714,6 +3714,7 @@ export const de: Catalogue = {
   "mobileDiscovery.incoming": "Verweist auf diese Seite",
   "mobileDiscovery.outgoing": "Von dieser Seite verlinkt",
   "mobileDiscovery.noLinks": "Keine bekannten Links.",
+  "mobileDiscovery.loadFailed": "Diese Liste konnte nicht geladen werden. Versuche es erneut.",
   "mobileDiscovery.previous": "Vorherige Verbindungen",
   "mobileDiscovery.next": "Weitere Verbindungen",
   "mobileSidebar.discard": "Änderung verwerfen",
