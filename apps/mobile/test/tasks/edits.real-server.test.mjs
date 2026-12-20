@@ -137,6 +137,8 @@ async function setup() {
       signIn: async () => {
         token = await signInDevice(new Client(app), reader);
       },
+      /** What signing out does to the device: the account's replica is deleted. */
+      signOut: () => new ReplicaManager(nodeSql, files).delete(identity),
       async open() {
         const manager = new ReplicaManager(nodeSql, files);
         manager.registerUnsentWork(pendingSyncWork);
@@ -313,6 +315,46 @@ it("replaces assignees from the device directory and keeps a person the iPad can
   await idle(engine);
   expect(peopleOf(f.line("plan"))).toEqual([f.hiddenId]);
   expect(await engine.readNotSent()).toEqual([]);
+});
+
+it("keeps the assignee directory for a relaunch offline and forgets it when access ends and at sign-out", async () => {
+  const f = await setup();
+  const keptTask = (replica) => replica.read("SELECT page_id FROM person_directories WHERE kind = 'task'");
+  const d = await f.device();
+  const first = await d.open();
+  await idle(first.engine);
+  const directory = await first.engine.taskAssignees.load(f.pageId);
+  expect(await keptTask(first.replica)).toEqual([{ page_id: f.pageId }]);
+  await first.replica.close();
+  // A relaunch offline: the app session's memory is gone, the replica's copy is not.
+  d.online(false);
+  const relaunched = await d.open();
+  expect(relaunched.engine.taskAssignees.cached(f.pageId)).toBeUndefined();
+  expect(await relaunched.engine.taskAssignees.load(f.pageId)).toEqual(directory);
+  // Access ends: the catalog's purge removes it, and offline nothing is offered any more.
+  d.online(true);
+  json(await f.owner.request("DELETE", `/api/pages/${f.pageId}/shares/${f.readerId}`));
+  await idle(relaunched.engine);
+  expect(await keptTask(relaunched.replica)).toEqual([]);
+  await relaunched.replica.close();
+  d.online(false);
+  const after = await d.open();
+  await expect(after.engine.taskAssignees.load(f.pageId)).rejects.toThrow();
+  await after.replica.close();
+
+  // Sign-out deletes the replica with the copy.
+  json(await f.owner.put(`/api/pages/${f.pageId}/shares`, { userId: f.readerId, role: "editor" }));
+  const other = await f.device("second");
+  const signedIn = await other.open();
+  await idle(signedIn.engine);
+  await signedIn.engine.taskAssignees.load(f.pageId);
+  expect(await keptTask(signedIn.replica)).toHaveLength(1);
+  await signedIn.replica.close();
+  await other.signOut();
+  other.online(false);
+  const fresh = await other.open();
+  expect(await keptTask(fresh.replica)).toEqual([]);
+  await expect(fresh.engine.taskAssignees.load(f.pageId)).rejects.toThrow();
 });
 
 it.each(["lock", "viewer", "trash", "revoke"])("holds or drops queued due date and assignee edits after %s", async (change) => {

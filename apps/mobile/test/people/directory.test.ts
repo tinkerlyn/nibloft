@@ -12,7 +12,7 @@ import { tIn, type DatabaseProperty } from "../../src/reuse/database";
 import { purgePageData, purgeReplicaDerivedData, type Replica } from "../../src/storage";
 import { ReplicaManager } from "../../src/storage/manager";
 import { replicaMigrations } from "../../src/storage/migrations";
-import { assigneeDirectories, keptAssignees } from "../../src/tasks/assignees";
+import { assigneeDirectories } from "../../src/tasks/assignees";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { withPersonDirectories } from "./migrations";
 
@@ -143,12 +143,12 @@ describe("the task assignee directory", () => {
     const task = { revision: "t1", users: [ada], groups: [{ id: "g", name: "Crew" }] };
     let answer: () => Promise<typeof task> = async () => task;
     const read = vi.fn((_pageId: string) => answer());
-    await assigneeDirectories(read, 64, keptAssignees(store)).load("doc");
+    await assigneeDirectories(read, 64, () => store).load("doc");
     // A new app session: nothing in memory, the server unreachable.
     answer = async () => {
       throw new ConnectionError("offline");
     };
-    const relaunched = assigneeDirectories(read, 64, keptAssignees(store));
+    const relaunched = assigneeDirectories(read, 64, () => store);
     expect(relaunched.cached("doc")).toBeUndefined();
     await expect(relaunched.load("doc")).resolves.toEqual(task);
     answer = async () => {

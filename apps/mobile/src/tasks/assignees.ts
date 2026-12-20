@@ -14,27 +14,34 @@ export type KeptAssignees = {
   forget(pageId: string): Promise<void>;
 };
 
-export function keptAssignees(replica: Pick<Replica, "readSnapshot" | "write">): KeptAssignees {
+export function keptAssignees(replica: () => Pick<Replica, "readSnapshot" | "write">): KeptAssignees {
   return {
     async read(pageId) {
-      const kept = await replica.readSnapshot((tx) => readKeptDirectory(tx, "task", pageId));
+      const kept = await replica().readSnapshot((tx) => readKeptDirectory(tx, "task", pageId));
       return kept && { revision: kept.revision, users: kept.users, groups: kept.groups };
     },
     async keep(pageId, directory) {
-      await replica.write((tx) => keepDirectory(tx, "task", pageId, directory, Date.now()));
+      await replica().write((tx) => keepDirectory(tx, "task", pageId, directory, Date.now()));
     },
     async forget(pageId) {
-      await replica.write((tx) => forgetDirectories(tx, pageId, "task"));
+      await replica().write((tx) => forgetDirectories(tx, pageId, "task"));
     },
   };
 }
 
 /**
  * The device-readable @ directory of each task page, read online and kept for this app session so the picker still
- * works offline afterwards; with `kept`, also in the replica, so it works offline after a relaunch. The server
- * checks every new assignee again when the edit arrives, and a refusal of the page removes the kept copy.
+ * works offline afterwards; with `replica`, also in the account's replica (people/store.ts), so it works offline after
+ * a relaunch and goes with the page's purge and the replica at sign-out. The server checks every new assignee again
+ * when the edit arrives, and a refusal of the page removes the kept copy.
  */
-export function assigneeDirectories(read: (pageId: string, signal?: AbortSignal) => Promise<AssigneeDirectory>, limit = 64, kept?: KeptAssignees) {
+export function assigneeDirectories(
+  read: (pageId: string, signal?: AbortSignal) => Promise<AssigneeDirectory>,
+  limit = 64,
+  replica?: () => Pick<Replica, "readSnapshot" | "write">,
+) {
+  // A getter: the sync engine passes its replica before its constructor has finished.
+  const kept = replica && keptAssignees(replica);
   const cache = new Map<string, AssigneeDirectory>();
   const remember = (pageId: string, directory: AssigneeDirectory) => {
     cache.delete(pageId);
