@@ -77,6 +77,8 @@ it("upgrades a replica saved before file cells through 503 without changing a ro
   await cp(new URL("replica/", fixtureDir), join(root, "replica"), { recursive: true });
   for (const file of fixture.files.filter((name) => name.endsWith(".gz"))) await unpack(join(root, "replica", file));
   const [account] = await readdir(join(root, "replica", "accounts"));
+  // A second copy, upgraded as main does: every migration but 503, including any main added after the fixture was made.
+  await cp(join(root, "replica"), join(root, "replica-main"), { recursive: true });
   const database = join(root, "replica", "accounts", account, databaseName);
 
   // The secret the fixture's server was made with (the server test helpers' default): it signs the revisions.
@@ -94,7 +96,8 @@ it("upgrades a replica saved before file cells through 503 without changing a ro
   });
   const sqlite = app.db.$client;
 
-  // The upgrade: every table and row the older app wrote is unchanged; 503 adds its empty table and its record.
+  // The upgrade: every table and row the older app wrote is unchanged, and compared with main's upgrade of the same
+  // replica, 503 adds only its empty table, its schema entries and its record.
   const before = dump(database);
   expect(before.schema.database_file_uploads).toBeUndefined();
   const { identity } = fixture;
@@ -103,21 +106,34 @@ it("upgrades a replica saved before file cells through 503 without changing a ro
   for (const work of [pendingSyncWork, pendingFileWork, pendingFileCellWork]) manager.registerUnsentWork(work);
   await (await manager.open(replicaIdentity)).close();
   const after = dump(database);
-  const added = Object.keys(after.rows).filter((name) => !(name in before.rows));
-  expect(added).toEqual(["database_file_uploads"]);
+  await (
+    await new ReplicaManager(
+      nodeSql,
+      nodeFiles(join(root, "replica-main")),
+      replicaMigrations.filter((migration) => migration !== fileCellUploadMigration),
+    ).open(replicaIdentity)
+  ).close();
+  const onMain = dump(join(root, "replica-main", "accounts", account, databaseName));
+  expect(Object.keys(after.rows).filter((name) => !(name in onMain.rows))).toEqual(["database_file_uploads"]);
+  expect(Object.keys(onMain.rows).filter((name) => !(name in after.rows))).toEqual([]);
   expect(after.rows.database_file_uploads).toEqual([]);
   for (const [name, rows] of Object.entries(before.rows)) {
     if (name === "replica_migrations") continue;
     expect(after.rows[name], name).toEqual(rows);
   }
+  for (const [name, rows] of Object.entries(onMain.rows)) {
+    if (name === "replica_migrations") continue;
+    expect(after.rows[name], name).toEqual(rows);
+  }
   const migrationIds = (rows) => rows.map((row) => JSON.parse(row).id).sort((a, b) => a - b);
   expect(migrationIds(after.rows.replica_migrations)).toEqual(
-    [...migrationIds(before.rows.replica_migrations), fileCellUploadMigration.id].sort((a, b) => a - b),
+    [...migrationIds(onMain.rows.replica_migrations), fileCellUploadMigration.id].sort((a, b) => a - b),
   );
   for (const [name, sql] of Object.entries(before.schema)) expect(after.schema[name], name).toBe(sql);
+  for (const [name, sql] of Object.entries(onMain.schema)) expect(after.schema[name], name).toBe(sql);
   expect(
     Object.keys(after.schema)
-      .filter((name) => !(name in before.schema))
+      .filter((name) => !(name in onMain.schema))
       .sort(),
   ).toEqual(
     ["database_file_upload_cells", "database_file_uploads", "release_database_file_upload", "sqlite_autoindex_database_file_uploads_1"].filter(
