@@ -158,9 +158,15 @@ export function discardRefusedText(replica: Replica, refusal: Pick<TextRefusal, 
   });
 }
 
-/** A refused change whose typed text can be added back as a new text. */
-export const canCopyRefusedText = (refusal: Pick<TextRefusal, "action" | "text">) =>
-  (refusal.action === "create" || refusal.action === "edit") && refusal.text.trim().length > 0;
+/** A refused change that carries text the person typed (a new text or an edit). */
+const typedRefusal = (refusal: Pick<TextRefusal, "action" | "text">) => (refusal.action === "create" || refusal.action === "edit") && refusal.text.trim().length > 0;
+
+/**
+ * A refused change whose typed text can be added back as a new text: only where adding it can work (someone else
+ * changed or deleted the text first, `COPY_REASONS`). Text kept before queueing because it is too long or invalid would
+ * hit the same check again: it stays listed, selectable, with Discard.
+ */
+export const canCopyRefusedText = (refusal: Pick<TextRefusal, "action" | "text" | "reason">) => typedRefusal(refusal) && Object.hasOwn(COPY_REASONS, refusal.reason);
 
 /** Why, for a change whose text can be added back as a copy, where that is the way out. */
 const COPY_REASONS: Record<string, MessageKey> = {
@@ -225,7 +231,7 @@ export function describeTextRefusal(refusal: TextRefusal, pageTitle: string | un
     message: t((copy && COPY_REASONS[refusal.reason]) || (REASONS[refusal.reason] ?? "ink.textRefusedOther")),
     copy,
     discardTitle: t("ink.textDiscardTitle"),
-    discardMessage: copy ? t("ink.textDiscardTyped", { text: quote }) : t("ink.textDiscardChange"),
+    discardMessage: typedRefusal(refusal) ? t("ink.textDiscardTyped", { text: quote }) : t("ink.textDiscardChange"),
   };
 }
 

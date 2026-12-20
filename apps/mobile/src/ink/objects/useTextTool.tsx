@@ -9,7 +9,7 @@ import { claimInkCommit } from "../channel";
 import { SurfaceUnavailable, type SurfaceInkSync } from "../sync/surface";
 import { newUuid } from "../sync/uuid";
 import { MarkPopoverAnchor } from "../views";
-import { TextHistory } from "./history";
+import { textHistoryFor } from "./history";
 import {
   DEFAULT_TEXT_STYLE,
   isEditableText,
@@ -38,7 +38,6 @@ export type TextEditEvent = NativeSyntheticEvent<{ json: string }>;
 
 /** The style of a new text, remembered while the app runs, as the browser remembers its text tool's. */
 let lastStyle: { size: number; color: string } = { ...DEFAULT_TEXT_STYLE };
-const histories = new Map<string, TextHistory>();
 
 const COLOR_NAMES: Record<string, MessageKey> = {
   default: "ink.colorBlack",
@@ -82,12 +81,7 @@ export function useTextTool({
   const [popover, setPopover] = useState(false);
   const [reply, setReply] = useState<string>();
   const [bump, setBump] = useState(0);
-  const key = `${engine.pageId}\n${scopeId}`;
-  const history = useMemo(() => {
-    let found = histories.get(key);
-    if (!found) histories.set(key, (found = new TextHistory()));
-    return found;
-  }, [key]);
+  const history = useMemo(() => textHistoryFor(engine, scopeId), [engine, scopeId]);
   const historyVersion = useSyncExternalStore(history.subscribe, () => `${history.canUndo}:${history.canRedo}`);
   const version = useRef(0);
   /** The last payload shown of each text, where a copy goes if the text is deleted while it is edited. */

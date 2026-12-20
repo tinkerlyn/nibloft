@@ -84,3 +84,17 @@ export class TextHistory {
     }
   }
 }
+
+/**
+ * The text history of one sheet or board, kept as long as its engine: an engine belongs to one account and one
+ * page, so another account on the same page (an account switch) starts with nothing to undo and never takes back
+ * the first account's gestures under its own name.
+ */
+const histories = new WeakMap<SurfaceInkSync, Map<string, TextHistory>>();
+export function textHistoryFor(engine: SurfaceInkSync, scopeId: string): TextHistory {
+  let scopes = histories.get(engine);
+  if (!scopes) histories.set(engine, (scopes = new Map()));
+  let found = scopes.get(scopeId);
+  if (!found) scopes.set(scopeId, (found = new TextHistory()));
+  return found;
+}

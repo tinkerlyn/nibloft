@@ -30,11 +30,26 @@ export type TextIntent =
   | { type: "style"; id: string; color?: string; size?: number }
   | { type: "order"; id: string; where: "front" | "back" }
   | { type: "duplicate"; id: string; newId: string }
-  | { type: "delete"; id: string; expectRev?: number }
-  /** Undo and redo of a change: fields and order set back, only while the item is still at `expectRev`. */
-  | { type: "patch"; id: string; patch?: MergePatch; order?: string; expectRev: number }
+  | { type: "delete"; id: string; expectRev?: number; expect?: Expected }
+  /** Undo and redo of a change: fields and order set back, only while the item is still at `expectRev` and as `expect`. */
+  | { type: "patch"; id: string; patch?: MergePatch; order?: string; expectRev: number; expect?: Expected }
   /** Undo of a delete, or "Add as a copy" from Changes not sent: the saved payload again, under a fresh ID. */
   | { type: "restore"; id: string; scopeId: string; payload: Record<string, unknown>; order?: string; was?: { id: string; rev: number } };
+
+/**
+ * What a gesture set (payload fields, `null` for one it removed, and the order): its undo or redo applies only while the
+ * text still holds these values. A revision alone can alias: the iPad links the revision it expects an undo to leave
+ * before the server applied it, and if that undo is refused the browser's next change gets the same number.
+ */
+export type Expected = { payload?: Record<string, unknown>; order?: string };
+
+/** Whether the item still holds what `expect` says the gesture left. */
+function holds(current: LocalItem, expect: Expected | undefined): boolean {
+  if (!expect) return true;
+  if (expect.order !== undefined && current.order !== expect.order) return false;
+  for (const [key, value] of Object.entries(expect.payload ?? {})) if (JSON.stringify(current.payload[key] ?? null) !== JSON.stringify(value ?? null)) return false;
+  return true;
+}
 
 /** The sizes and colours the browser's text tool offers (style.ts `TEXT_SIZES`, `TEXT_COLORS`). */
 export const TEXT_SIZES = [16, 24, 36, 56] as const;
@@ -175,7 +190,7 @@ export function textMutations(view: readonly LocalItem[], scopeId: string, inten
     const order = intent.type === "restore" && intent.order ? intent.order : keyOnTop(scoped);
     return {
       mutations: [{ op: "create", item: { id: intent.id, scopeId: scope, type: "text", order, payload } }],
-      inverse: { type: "delete", id: intent.id, expectRev: 1 },
+      inverse: { type: "delete", id: intent.id, expectRev: 1, expect: { payload, order } },
       selected: intent.id,
     };
   }
@@ -195,10 +210,11 @@ export function textMutations(view: readonly LocalItem[], scopeId: string, inten
       const copy = { ...base, text, x: base.x + COPY_OFFSET, y: base.y + COPY_OFFSET };
       checkTextPayload(copy);
       const id = intent.copyId;
+      const order = keyOnTop(scoped);
       return {
-        mutations: [{ op: "create", item: { id, scopeId, type: "text", order: keyOnTop(scoped), payload: copy } }],
+        mutations: [{ op: "create", item: { id, scopeId, type: "text", order, payload: copy } }],
         notice: "whiteboard.textConflict",
-        inverse: { type: "delete", id, expectRev: 1 },
+        inverse: { type: "delete", id, expectRev: 1, expect: { payload: copy, order } },
         selected: id,
       };
     }
@@ -210,13 +226,13 @@ export function textMutations(view: readonly LocalItem[], scopeId: string, inten
     checkTextPayload(merged);
     return {
       mutations: [{ op: "update", id: current.id, baseRev: current.rev, payload: { text } }],
-      inverse: { type: "patch", id: current.id, patch: { text: current.payload.text }, expectRev: current.rev + 1 },
+      inverse: { type: "patch", id: current.id, patch: { text: current.payload.text }, expectRev: current.rev + 1, expect: { payload: { text } } },
       selected: current.id,
     };
   }
 
   if (!current) throw new TextRefused(intent.type === "patch" || intent.type === "delete" ? "changed" : "gone", intent.type === "patch" || intent.type === "delete" ? "whiteboard.undoDropped" : "ink.textGone");
-  if ((intent.type === "patch" || intent.type === "delete") && intent.expectRev !== undefined && current.rev !== intent.expectRev)
+  if ((intent.type === "patch" || intent.type === "delete") && ((intent.expectRev !== undefined && current.rev !== intent.expectRev) || !holds(current, intent.expect)))
     throw new TextRefused("changed", "whiteboard.undoDropped");
   if (intent.type === "delete") return deletion(current);
   // The iPad never sends payload patches for items it does not draw as text (docs/SURFACE_SYNC.md "Extensibility").
@@ -233,14 +249,16 @@ export function textMutations(view: readonly LocalItem[], scopeId: string, inten
     const mutation: SurfaceMutation = { op: "update", id: current.id, baseRev: current.rev };
     if (Object.keys(changed).length) mutation.payload = changed;
     if (order !== undefined) mutation.order = order;
-    return { mutations: [mutation], inverse: { type: "patch", id: current.id, ...(order !== undefined ? { order: current.order } : {}), patch: beforeOf(payload, changed), expectRev: current.rev + 1 }, selected: current.id };
+    const expect: Expected = { payload: changed, ...(order !== undefined ? { order } : {}) };
+    return { mutations: [mutation], inverse: { type: "patch", id: current.id, ...(order !== undefined ? { order: current.order } : {}), patch: beforeOf(payload, changed), expectRev: current.rev + 1, expect }, selected: current.id };
   }
   if (intent.type === "duplicate") {
     const moved = applyPatch(payload, transformTextPatch(payload, [1, 0, 0, 1, DUPLICATE_OFFSET, DUPLICATE_OFFSET]));
     checkTextPayload(moved);
+    const order = keyOnTop(scoped);
     return {
-      mutations: [{ op: "create", item: { id: intent.newId, scopeId, type: "text", order: keyOnTop(scoped), payload: moved } }],
-      inverse: { type: "delete", id: intent.newId, expectRev: 1 },
+      mutations: [{ op: "create", item: { id: intent.newId, scopeId, type: "text", order, payload: moved } }],
+      inverse: { type: "delete", id: intent.newId, expectRev: 1, expect: { payload: moved, order } },
       selected: intent.newId,
     };
   }
@@ -258,7 +276,7 @@ export function textMutations(view: readonly LocalItem[], scopeId: string, inten
   checkTextPayload(applyPatch(payload, changed));
   return {
     mutations: [{ op: "update", id: current.id, baseRev: current.rev, payload: changed }],
-    inverse: { type: "patch", id: current.id, patch: beforeOf(payload, changed), expectRev: current.rev + 1 },
+    inverse: { type: "patch", id: current.id, patch: beforeOf(payload, changed), expectRev: current.rev + 1, expect: { payload: changed } },
     selected: current.id,
   };
 }
@@ -297,7 +315,7 @@ function reorder(scoped: readonly LocalItem[], current: LocalItem, where: "front
   }
   return {
     mutations: [{ op: "update", id: current.id, baseRev: current.rev, order }],
-    inverse: { type: "patch", id: current.id, order: current.order, expectRev: current.rev + 1 },
+    inverse: { type: "patch", id: current.id, order: current.order, expectRev: current.rev + 1, expect: { order } },
     selected: current.id,
   };
 }

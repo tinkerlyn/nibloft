@@ -401,7 +401,7 @@ it("refuses an over-limit text before queueing it, with the limit named, and que
   expect(sync.getSnapshot().pending).toBe(0);
 });
 
-it("sets texts queued before the page's epoch changed (trashed and restored) aside, lists them, and adds the typed one back as a copy", async () => {
+it("sets texts queued before the page's epoch changed (trashed and restored) aside and lists them, with the typed text kept to copy by hand", async () => {
   const f = await fixture();
   const { pageId, sync, scopeId } = await f.page("notebook");
   const kept = randomUUID();
@@ -427,18 +427,15 @@ it("sets texts queued before the page's epoch changed (trashed and restored) asi
     [id, "create", "Queued before the restore", "set_aside"],
     [kept, "style", "Kept", "set_aside"],
   ]);
-  // The typed text comes back as a new text on the restored sheet; the restyle is discarded.
-  expect(await addRefusedTextAsCopy(f.replica, reopened, listed[0])).toBe(true);
-  await discardRefusedText(f.replica, listed[1]);
+  // Changes not sent shows the page as one group quoting the typed text; Add as a copy is offered only where someone
+  // changed or deleted the text first, so here it adds nothing.
+  expect(await addRefusedTextAsCopy(f.replica, reopened, listed[0])).toBe(false);
+  for (const refusal of listed) await discardRefusedText(f.replica, refusal);
   await vi.waitFor(() => expect(reopened.getSnapshot().failed).toBe(0));
   await reopened.sync();
   expect(reopened.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
   expect(await readRefusedTexts(f.replica)).toEqual([]);
-  const texts = (await web(f, pageId, scopeId)).map((entry) => [entry.payload.text, entry.payload.x]);
-  expect(texts).toEqual([
-    ["Kept", 5],
-    ["Queued before the restore", 34],
-  ]);
+  expect((await web(f, pageId, scopeId)).map((entry) => [entry.payload.text, entry.payload.size])).toEqual([["Kept", 24]]);
 });
 
 it("still sends an older stroke-only queue, and texts queued after it, in order", async () => {
@@ -836,4 +833,123 @@ it("rebases text gestures queued with strokes on a board, where sheet operations
   expect(listed).toHaveLength(1);
   expect(listed[0]).toMatchObject({ kind: "text", itemId: shared, action: "style", reason: "rebase_conflict", text: "Theirs (browser)" });
   expect(listed[0].sequences).toHaveLength(2);
+});
+
+it("never lets an undo overwrite the browser's newer change after an earlier queued undo was refused", async () => {
+  const f = await fixture();
+  const { pageId, sync, scopeId } = await f.page("whiteboard");
+  const history = new TextHistory();
+  const id = randomUUID();
+  const run = async (intent) => history.record(await gesture(sync, scopeId, intent));
+  await run({ type: "create", id, payload: payload(0, 0, "T") });
+  await run({ type: "style", id, color: "red" });
+  await run({ type: "style", id, size: 36 });
+  await sync.sync();
+  // Offline, the size is undone (queued against rev 3); the browser meanwhile sets blue: the server is at rev 4.
+  f.setOffline(true);
+  await history.undo(sync, scopeId);
+  await browserOp(f, pageId, { op: "update", id, baseRev: 3, payload: { color: "blue" } });
+  f.setOffline(false);
+  await sync.sync();
+  await sync.sync();
+  expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 1 });
+  // Undoing the red now finds rev 4, the number it expected, but not the red it set: dropped, the browser's blue stays.
+  await expect(history.undo(sync, scopeId)).rejects.toMatchObject({ key: "whiteboard.undoDropped" });
+  await sync.sync();
+  expect((await web(f, pageId, scopeId)).map((entry) => [entry.rev, entry.payload.color, entry.payload.size])).toEqual([[4, "blue", 36]]);
+});
+
+it("does not let a queued text change through a rebase when an earlier one counted as done only because the browser's change contained it", async () => {
+  const f = await fixture();
+  const { pageId, sync, scopeId } = await f.page("whiteboard");
+  const id = randomUUID();
+  await gesture(sync, scopeId, { type: "create", id, payload: payload(0, 0, "Shared") });
+  await sync.sync();
+  f.setOffline(true);
+  await gesture(sync, scopeId, { type: "style", id, color: "red" });
+  await gesture(sync, scopeId, { type: "text", id, rev: 2, initial: "Shared", text: "Mine (iPad)", copyId: randomUUID() });
+  f.setOffline(false);
+  await freezeQueue(f, sync);
+  // One browser change holds the iPad's colour and a new text: the server's rev 2 is not the iPad's rev 2.
+  await browserOp(f, pageId, { op: "update", id, baseRev: 1, payload: { color: "red", text: "Theirs (browser)" } });
+  raiseLowWater(f, pageId);
+  const requests = recordOps(f);
+  await sync.sync();
+  await sync.sync();
+  expect(requests[0].results[0]).toMatchObject({ outcome: "rejected", error: "rebase_required" });
+  expect(requests.slice(1).flatMap((r) => r.results.filter((x) => x.outcome === "applied"))).toEqual([]);
+  expect((await web(f, pageId, scopeId)).map((entry) => [entry.rev, entry.payload.text, entry.payload.color])).toEqual([[2, "Theirs (browser)", "red"]]);
+  const listed = await readRefusedTexts(f.replica);
+  expect(listed.map((r) => [r.action, r.text, r.reason])).toEqual([["edit", "Mine (iPad)", "rebase_conflict"]]);
+});
+
+for (const browserEdited of [false, true])
+  it(`treats a text create the server applied, whose reply and receipt were lost, as ${browserEdited ? "a conflict once the browser changed it" : "done, and sends the edit queued after it"}`, async () => {
+    const f = await fixture();
+    const { pageId, sync, scopeId } = await f.page("whiteboard");
+    const id = randomUUID();
+    await gesture(sync, scopeId, { type: "create", id, payload: payload(0, 0, "Made") });
+    await gesture(sync, scopeId, { type: "text", id, rev: 1, initial: "Made", text: "Made, then edited", copyId: randomUUID() });
+    const real = f.transports.surfaces.ops;
+    vi.spyOn(f.transports.surfaces, "ops").mockImplementationOnce(async (pid, operations, beforeSend) => {
+      await real(pid, operations.slice(0, 1), beforeSend);
+      throw new Error("lost");
+    });
+    await expect(sync.sync()).rejects.toThrow("lost");
+    vi.restoreAllMocks();
+    if (browserEdited) await browserOp(f, pageId, { op: "update", id, baseRev: 1, payload: { text: "Theirs (browser)" } });
+    raiseLowWater(f, pageId, { purge: true });
+    const requests = recordOps(f);
+    await sync.sync();
+    await sync.sync();
+    expect(requests[0].results[0]).toMatchObject({ outcome: "rejected", error: "rebase_required" });
+    const server = (await web(f, pageId, scopeId)).map((entry) => [entry.rev, entry.payload.text]);
+    if (!browserEdited) {
+      expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+      expect(server).toEqual([[2, "Made, then edited"]]);
+      expect(await readRefusedTexts(f.replica)).toEqual([]);
+    } else {
+      expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 2 });
+      expect(server).toEqual([[2, "Theirs (browser)"]]);
+      const listed = await readRefusedTexts(f.replica);
+      expect(listed.map((r) => [r.action, r.reason, r.sequences.length])).toEqual([["create", "rebase_conflict", 2]]);
+    }
+  });
+
+it("adds a refused text as a copy once, even when the app is ended between adding the copy and clearing the entry", async () => {
+  const f = await fixture();
+  const { pageId, sync, scopeId } = await f.page("whiteboard");
+  const id = randomUUID();
+  await gesture(sync, scopeId, { type: "create", id, payload: payload(0, 0, "Shared") });
+  await sync.sync();
+  f.setOffline(true);
+  await gesture(sync, scopeId, { type: "text", id, rev: 1, initial: "Shared", text: "Mine", copyId: randomUUID() });
+  await browserOp(f, pageId, { op: "update", id, baseRev: 1, payload: { text: "Theirs" } });
+  f.setOffline(false);
+  await sync.sync();
+  const [refusal] = await readRefusedTexts(f.replica);
+  expect(refusal).toMatchObject({ action: "edit", text: "Mine", reason: "rev_mismatch" });
+  // Ended once the copy is journalled: the discard's write never happens.
+  const replica = f.replica;
+  const write = replica.write.bind(replica);
+  const commitObjects = sync.commitObjects.bind(sync);
+  let journalled = false;
+  vi.spyOn(sync, "commitObjects").mockImplementation(async (...args) => {
+    const result = await commitObjects(...args);
+    journalled = true;
+    return result;
+  });
+  vi.spyOn(replica, "write").mockImplementation(async (...args) => {
+    if (journalled) throw new Error("ended");
+    return write(...args);
+  });
+  await expect(addRefusedTextAsCopy(replica, sync, refusal)).rejects.toThrow("ended");
+  vi.restoreAllMocks();
+  const still = await readRefusedTexts(f.replica);
+  expect(still).toHaveLength(1);
+  // Pressed again: the copy is already there, so only the entry goes.
+  expect(await addRefusedTextAsCopy(f.replica, sync, still[0])).toBe(true);
+  expect(await readRefusedTexts(f.replica)).toEqual([]);
+  await sync.sync();
+  expect((await web(f, pageId, scopeId)).map((entry) => entry.payload.text).sort()).toEqual(["Mine", "Theirs"]);
 });

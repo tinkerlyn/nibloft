@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { compareByOrder } from "../../src/reuse/surface";
 import { describeTextRefusal } from "../../src/ink/objects/refusals";
 // The browser's own text rules, the reference the iPad must match.
@@ -24,8 +24,11 @@ import {
   type Affine,
   type TextPayload,
 } from "../../src/ink/objects/text";
-import type { LocalItem } from "../../src/ink/sync/surface";
+import type { LocalItem, SurfaceInkSync } from "../../src/ink/sync/surface";
+import { textHistoryFor } from "../../src/ink/objects/history";
 import { compileSwift, hasSwift } from "./swift";
+
+vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array<ArrayBuffer>) => globalThis.crypto.getRandomValues(bytes) }));
 
 // geometry.ts reaches the web's id helpers, which the iPad's TypeScript settings do not check: loaded untyped.
 const webGeometryPath = new URL("../../../web/src/surface/whiteboard/geometry.ts", import.meta.url).href;
@@ -88,7 +91,7 @@ describe("text gestures", () => {
     expect(made.mutations).toEqual([
       { op: "create", item: { id: id(9), scopeId: SHEET, type: "text", order: "a4", payload: { x: 10.12, y: -4.57, text: "Hi", size: 24, color: "blue", width: 120 } } },
     ]);
-    expect(made.inverse).toEqual({ type: "delete", id: id(9), expectRev: 1 });
+    expect(made.inverse).toEqual({ type: "delete", id: id(9), expectRev: 1, expect: { payload: { x: 10.12, y: -4.57, text: "Hi", size: 24, color: "blue", width: 120 }, order: "a4" } });
     expect(textMutations(view, SHEET, { type: "create", id: id(9), payload: { x: 0, y: 0, text: "  \n ", size: 24, color: "default" } }).mutations).toEqual([]);
   });
 
@@ -149,10 +152,14 @@ describe("text gestures", () => {
   it("restyles only what changes, and undoes a restyle only while the text is as it was left", () => {
     const styled = textMutations(view, SHEET, { type: "style", id: id(2), color: "red", size: 24 });
     expect(styled.mutations).toEqual([{ op: "update", id: id(2), baseRev: 3, payload: { color: "red" } }]);
-    expect(styled.inverse).toEqual({ type: "patch", id: id(2), patch: { color: "default" }, expectRev: 4 });
+    expect(styled.inverse).toEqual({ type: "patch", id: id(2), patch: { color: "default" }, expectRev: 4, expect: { payload: { color: "red" } } });
     expect(() => textMutations(view, SHEET, styled.inverse!)).toThrow(/changed/);
     const after = [text(2, { color: "red" }, 4, "a2")];
     expect(textMutations(after, SHEET, styled.inverse!).mutations).toEqual([{ op: "update", id: id(2), baseRev: 4, payload: { color: "default" } }]);
+    // The revision it expects, reached by someone else's change (a refused undo's revision taken by the browser): dropped.
+    expect(() => textMutations([text(2, { color: "blue" }, 4, "a2")], SHEET, styled.inverse!)).toThrow(/changed/);
+    const created = textMutations(view, SHEET, { type: "create", id: id(9), payload: { x: 0, y: 0, text: "Hi", size: 24, color: "default" } });
+    expect(() => textMutations([text(9, { text: "Edited elsewhere" }, 1, "a4")], SHEET, created.inverse!)).toThrow(/changed/);
   });
 
   it("brings a text to the front or back with an order key and never sends a payload patch for another type", () => {
@@ -252,5 +259,29 @@ describe("Changes not sent wording for a refused text", () => {
     expect(describeTextRefusal({ ...base, reason: "item_deleted", action: "edit", text: "Mine" }, "Board", t).message).toBe("ink.textRefusedDeletedCopy");
     expect(describeTextRefusal({ ...base, reason: "item_deleted", action: "move", text: "x" }, "Board", t).message).toBe("ink.textRefusedDeleted");
     expect(describeTextRefusal({ ...base, reason: "too_long", action: "edit", text: "Mine" }, "Board", t).message).toBe("ink.textTooLong");
+  });
+
+  it("offers Add as a copy only where adding can work: never for text kept because it is too long, invalid or on a deleted sheet", () => {
+    for (const reason of ["too_long", "invalid", "too_large", "scope_deleted", "limit_exceeded", "set_aside", "dependency_failed"]) {
+      const kept = describeTextRefusal({ ...base, reason, action: "create", text: "Typed" }, "Board", t);
+      // Still quoted and named in Discard's confirmation.
+      expect(kept, reason).toMatchObject({ copy: false, quote: "“Typed”", discardMessage: "ink.textDiscardTyped(“Typed”)" });
+    }
+    for (const reason of ["rev_mismatch", "item_exists", "rebase_conflict", "item_deleted", "not_found", "gone"])
+      expect(describeTextRefusal({ ...base, reason, action: "edit", text: "Typed" }, "Board", t).copy, reason).toBe(true);
+  });
+});
+
+describe("text undo history", () => {
+  it("is kept per engine and sheet: another account's engine on the same page starts with nothing to undo", () => {
+    const first = { pageId: "p" } as unknown as SurfaceInkSync;
+    const second = { pageId: "p" } as unknown as SurfaceInkSync;
+    const history = textHistoryFor(first, "s");
+    history.record({ mutations: [], inverse: { type: "delete", id: "x", expectRev: 1 } });
+    expect(textHistoryFor(first, "s")).toBe(history);
+    expect(textHistoryFor(first, "s").canUndo).toBe(true);
+    expect(textHistoryFor(first, "other").canUndo).toBe(false);
+    expect(textHistoryFor(second, "s")).not.toBe(history);
+    expect(textHistoryFor(second, "s").canUndo).toBe(false);
   });
 });

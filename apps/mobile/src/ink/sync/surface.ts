@@ -1259,11 +1259,14 @@ export class SurfaceInkSync {
     const drop = new Map<PendingOp, string>();
     // Items other than strokes whose refused change later operations may rely on.
     const refused = new Set<string>();
+    // Items other than strokes with a change counted as done by its content: the server's revision may then be someone
+    // else's, so their later changes go by content too (`rebasedMutation`).
+    const byContent = new Set<string>();
     for (const op of this.ops) {
       for (const mutation of op.mutations) if (mutation.op === "create" && mutation.item.type !== "stroke") known.set(mutation.item.id, mutation.item.type);
       const trial = new Map(items);
       const trialScopes = new Map(scopes);
-      const rebased = op.mutations.map((mutation) => rebasedMutation(mutation, trial, known));
+      const rebased = op.mutations.map((mutation) => rebasedMutation(mutation, trial, known, byContent));
       const relying = op.mutations.some((mutation) => mutationTargets(mutation).some((id) => refused.has(id)));
       const mutations = rebased.filter((mutation): mutation is LocalMutation => mutation !== "done" && mutation !== "conflict");
       const sheetsHold = mutations.every((mutation) => {
@@ -1284,6 +1287,9 @@ export class SurfaceInkSync {
           for (const id of mutationTargets(mutation)) if (known.has(id) && known.get(id) !== "stroke") refused.add(id);
         continue;
       }
+      op.mutations.forEach((mutation, i) => {
+        if (rebased[i] === "done" && (mutation.op === "update" || mutation.op === "delete")) byContent.add(mutation.id);
+      });
       applyScopeMutations(trialScopes, mutations, new Date(0).toISOString());
       items = trial;
       scopes = trialScopes;
@@ -1324,13 +1330,38 @@ export class SurfaceInkSync {
  * item keeps the revision its gesture was made against (the earlier queued changes of the same item are already in
  * `items`): a change made over someone else's is a conflict, never a silent overwrite. A change the server already
  * has (applied, its receipt purged) is done: a patch that changes nothing, or a delete of an item that is gone.
+ *
+ * A create of an item other than a stroke whose ID the server already has is done only when the server's item is
+ * exactly that create (revision 1, same type, sheet, order and payload): the server never reuses an ID, so revision 1
+ * is then this create and the changes queued after it keep their revisions. Otherwise it is a conflict.
+ *
+ * Once a change of an item counted as done by its content (`byContent`), the server's revision may be someone else's
+ * that happens to contain it (the browser set the same colour and a new text in one change), so a later change of the
+ * item goes by content as well, whatever its revision: done when it changes nothing, otherwise a conflict. A follow-up of this iPad's own applied change can then be listed instead of sent; its text
+ * stays in Changes not sent, where a silent overwrite would lose the browser's.
  */
-function rebasedMutation<M extends SurfaceMutation>(mutation: M, items: ReadonlyMap<string, LocalItem>, known: ReadonlyMap<string, string>): M | "done" | "conflict" {
+function rebasedMutation<M extends SurfaceMutation>(
+  mutation: M,
+  items: ReadonlyMap<string, LocalItem>,
+  known: ReadonlyMap<string, string>,
+  byContent: ReadonlySet<string>,
+): M | "done" | "conflict" {
+  if (mutation.op === "create" && mutation.item.type !== "stroke") {
+    const current = items.get(mutation.item.id);
+    if (!current) return mutation;
+    const same =
+      current.rev === 1 &&
+      current.type === mutation.item.type &&
+      current.scopeId === mutation.item.scopeId &&
+      current.order === mutation.item.order &&
+      canonicalJson(current.payload) === canonicalJson(mutation.item.payload);
+    return same ? "done" : "conflict";
+  }
   if (mutation.op !== "update" && mutation.op !== "delete") return mutation;
   const current = items.get(mutation.id);
   const type = current?.type ?? known.get(mutation.id);
   if (type === undefined || type === "stroke") return { ...mutation, baseRev: current?.rev ?? -1 };
-  if (current && current.rev === mutation.baseRev) return mutation;
+  if (current && current.rev === mutation.baseRev && !byContent.has(mutation.id)) return mutation;
   if (mutation.op === "delete") return current ? "conflict" : "done";
   if (!current) return "conflict";
   const unchangedPayload = !mutation.payload || canonicalJson(mergePatch(current.payload, mutation.payload)) === canonicalJson(current.payload);
