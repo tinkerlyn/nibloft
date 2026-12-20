@@ -57,3 +57,11 @@ export function describeFileRefusal(file: KeptFile, t: Translate, formatBytes?: 
     canRetry: canRetryFile(reason),
   };
 }
+
+/** "700 bytes", "48 kB", "1.4 MB": the steps of the browser's formatSize, but whole bytes in the long form (the short English one is "byte"). */
+export function formatFileSize(bytes: number, locale: string | undefined) {
+  const format = (value: number, options: Intl.NumberFormatOptions) => new Intl.NumberFormat(locale, { style: "unit", ...options }).format(value);
+  if (bytes < 1024) return format(bytes, { unit: "byte", unitDisplay: "long" });
+  if (bytes < 1048576) return format(bytes / 1024, { unit: "kilobyte", maximumFractionDigits: 0 });
+  return format(bytes / 1048576, { unit: "megabyte", maximumFractionDigits: 1 });
+}

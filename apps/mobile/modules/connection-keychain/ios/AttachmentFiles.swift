@@ -80,10 +80,11 @@ enum AttachmentCopy {
   }
 }
 
-final class AttachmentFilePicker: NSObject, UIDocumentPickerDelegate, @unchecked Sendable {
+final class AttachmentFilePicker: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate, @unchecked Sendable {
   private let paths: [String]
   private let limit: Int
   private let complete: @Sendable ([String: Any]?) -> Void
+  private var finished = false
 
   init(paths: [String], limit: Int, complete: @escaping @Sendable ([String: Any]?) -> Void) {
     self.paths = paths
@@ -91,9 +92,28 @@ final class AttachmentFilePicker: NSObject, UIDocumentPickerDelegate, @unchecked
     self.complete = complete
   }
 
-  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { complete(nil) }
+  static func controller(multiple: Bool, delegate: AttachmentFilePicker) -> UIDocumentPickerViewController {
+    let controller = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
+    controller.allowsMultipleSelection = multiple
+    controller.delegate = delegate
+    // Like the Photos picker: a sheet dismissed some other way must still settle the request.
+    controller.presentationController?.delegate = delegate
+    return controller
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) { finish(nil) }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(nil) }
+
+  private func finish(_ result: [String: Any]?) {
+    guard !finished else { return }
+    finished = true
+    complete(result)
+  }
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    guard !finished else { return }
+    finished = true
     DispatchQueue.global(qos: .userInitiated).async {
       var outcomes: [AttachmentCopy.Outcome] = []
       for (url, path) in zip(urls.prefix(self.paths.count), self.paths) {
@@ -114,10 +134,11 @@ final class AttachmentFilePicker: NSObject, UIDocumentPickerDelegate, @unchecked
   }
 }
 
-final class AttachmentPhotoPicker: NSObject, PHPickerViewControllerDelegate, @unchecked Sendable {
+final class AttachmentPhotoPicker: NSObject, PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate, @unchecked Sendable {
   private let paths: [String]
   private let limit: Int
   private let complete: @Sendable ([String: Any]?) -> Void
+  private var finished = false
 
   init(paths: [String], limit: Int, complete: @escaping @Sendable ([String: Any]?) -> Void) {
     self.paths = paths
@@ -134,11 +155,22 @@ final class AttachmentPhotoPicker: NSObject, PHPickerViewControllerDelegate, @un
     configuration.preferredAssetRepresentationMode = .compatible
     let controller = PHPickerViewController(configuration: configuration)
     controller.delegate = delegate
+    // On iPad a tap outside the sheet dismisses it without didFinishPicking; without this the promise never settled
+    // and the Add buttons stayed disabled until the app was relaunched.
+    controller.presentationController?.delegate = delegate
     return controller
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    guard !finished else { return }
+    finished = true
+    complete(nil)
   }
 
   func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
     picker.dismiss(animated: true)
+    guard !finished else { return }
+    finished = true
     if results.isEmpty { complete(nil); return }
     DispatchQueue.global(qos: .userInitiated).async {
       var outcomes: [AttachmentCopy.Outcome] = []

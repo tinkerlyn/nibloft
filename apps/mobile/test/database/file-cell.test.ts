@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { keptCopyChanged } from "../../src/connection/assets";
 import { ConnectionError } from "../../src/connection/errors";
-import { canRetryFile, describeFileRefusal, describeHeldFile, withoutHeldFileEdits } from "../../src/database/files/refusals";
+import { canRetryFile, describeFileRefusal, describeHeldFile, formatFileSize, withoutHeldFileEdits } from "../../src/database/files/refusals";
 import { bindFailure, FileCellRefusal, uploadFailure, type KeptFile } from "../../src/database/files/uploads";
 
 const http = (status: number, serverCode?: string, extra: object = {}) =>
@@ -117,4 +117,13 @@ it("leaves held edits that add a kept file out of the generic list, where they w
   expect(withoutHeldFileEdits(records, { files: [], loaded: true })).toEqual(records);
   // Before the held files are read, any cell edit might be one: none of them offers Replace yet.
   expect(withoutHeldFileEdits(records, { files: [], loaded: false })).toEqual([records[2]]);
+});
+
+it("writes a kept file's size in bytes, kilobytes or megabytes", () => {
+  expect(formatFileSize(700, "en")).toBe("700 bytes");
+  expect(formatFileSize(1, "en")).toBe("1 byte");
+  expect(formatFileSize(700, "de")).toBe("700 Byte");
+  expect(formatFileSize(48 * 1024 + 100, "en")).toBe("48 kB");
+  expect(formatFileSize(1484524, "en")).toBe("1.4 MB");
+  expect(formatFileSize(1484524, "de")).toBe("1,4 MB");
 });

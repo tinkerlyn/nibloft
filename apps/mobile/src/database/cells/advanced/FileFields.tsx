@@ -7,6 +7,7 @@ import { intlLocale, type DatabaseProperty, type FileValue } from "../../../reus
 import { fileCellLimit, type KeptFile } from "../../files/uploads";
 import type { PickSource } from "../../files/native";
 import { useFileCellRuntime, useFileCellsSupported, useKeptFiles } from "../../files/useFileCells";
+import { formatFileSize } from "../../files/refusals";
 import { AdvancedCellContext } from "./context";
 import { ChoiceRow, EditorButton, EditorText } from "./controls";
 
@@ -159,7 +160,7 @@ export function FileFields({
 
   function details(name: string, size: number | undefined, file?: KeptFile) {
     const ext = /\.([a-z0-9]{1,12})$/i.exec(name)?.[1]?.toUpperCase();
-    const formatted = size === undefined ? undefined : number({ style: "unit", unit: "byte" }).format(size);
+    const formatted = size === undefined ? undefined : formatFileSize(size, intlLocale(locale, null));
     return [ext, formatted, file && state(file)].filter(Boolean).join(" · ");
   }
 

@@ -214,10 +214,7 @@ public final class ConnectionKeychainModule: Module {
         promise.resolve(result)
       }
       self.picker = picker
-      let controller = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
-      controller.allowsMultipleSelection = paths.count > 1
-      controller.delegate = picker
-      presenter.present(controller, animated: true)
+      presenter.present(AttachmentFilePicker.controller(multiple: paths.count > 1, delegate: picker), animated: true)
     }.runOnQueue(.main)
 
     AsyncFunction("pickAccountFile") { (mimeTypes: [String], promise: Promise) in
