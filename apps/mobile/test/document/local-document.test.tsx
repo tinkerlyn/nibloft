@@ -138,6 +138,23 @@ it("copies a refused draft and only discards it after confirmation", async () =>
   expect(h.labels.has("documentReader.continueOnWeb")).toBe(true);
 });
 
+it.each([
+  ["gone", false],
+  ["dependencies", true],
+] as const)("shows text recovered from editor rows read-only with Copy and Discard but no Retry (%s)", async (issue, pageShown) => {
+  const { Text } = await import("react-native");
+  h.store.read.mockResolvedValue({ text: "Typed", issue, recovered: true });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(<LocalDocument pageId="page"><Text>The page itself</Text></LocalDocument>));
+  expect(h.input).toMatchObject({ value: "Typed", editable: false });
+  expect(h.labels.has(`documentReader.draft.${issue}`)).toBe(true);
+  expect(h.buttons.has("mobileDiscussion.retry")).toBe(false);
+  expect(h.buttons.has("documentReader.copyDraft")).toBe(true);
+  expect(h.buttons.has("documentReader.discardDraft")).toBe(true);
+  // A restore that could not place the text leaves the page there: it shows below the text.
+  expect(h.labels.has("The page itself")).toBe(pageShown);
+});
+
 it("keeps typing while the clocks disagree, and offers Retry but neither Copy nor Discard", async () => {
   const doc = new Doc();
   editDraft(doc, [], "Unsent");

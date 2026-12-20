@@ -2,12 +2,13 @@ import { applyUpdate, Doc } from "yjs";
 import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../connection/client";
 import { ConnectionError, isTerminal } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
-import { readableRows } from "../../downloads/store";
+import { readableDocument, readableRows } from "../../downloads/store";
 import { mobileDocumentSnapshotSchema, mobileDocumentUpdatesResultSchema } from "../../reuse/contracts";
 import { renumberLocalDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
 import { base64url, readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
+import { endDocumentBody, reconcileDocumentRows } from "./access";
 import {
   acknowledgeDocumentEdits,
   deleteOrphanedEdits,
@@ -189,6 +190,7 @@ const authority = new Set([
  * - `stop`: the pass ends and the rows stay; the account flow handles the session.
  * - `gone`, `locked`, `forbidden`: block until a newer catalog grants edit rights again (see `clears`).
  * - `rejected`, `too-large`: the content is refused; block until Retry or Discard.
+ * - `unsupported`: the page is no longer a Document. Access ends for editor rows; a draft blocks as `rejected`.
  * - `generation`: wait 5 seconds, doubling, and refresh the catalog; the rows wait for the restore step.
  * - `invalid`, `id-reused`, `clock`: resend the rows one at a time from the head, then act on the one refused row.
  * - `expired`, `dependencies`: compare with a snapshot (see `expired` and `dependencies`).
@@ -205,6 +207,7 @@ type Action =
   | "locked"
   | "forbidden"
   | "rejected"
+  | "unsupported"
   | "too-large"
   | "generation"
   | "invalid"
@@ -228,7 +231,7 @@ export const UPDATE_REFUSALS: Readonly<Record<string, Action>> = {
   "401 session_revoked": "stop",
   "404 not_found": "gone",
   "423 locked": "locked",
-  "409 unsupported_page_type": "rejected",
+  "409 unsupported_page_type": "unsupported",
   "409 mobile_generation_changed": "generation",
   "400 invalid_input": "rejected",
   "400 invalid_document_update": "invalid",
@@ -287,6 +290,17 @@ function* writableDocument(tx: ReadTransaction, pageId: string): Task<boolean> {
     [pageId],
   );
   return !!row?.writable;
+}
+
+/** An ordinary Document page or row body the catalog lets this account read. */
+function* readableDocumentPage(tx: ReadTransaction, pageId: string): Task<boolean> {
+  const [page] = yield* tx.all<{ document: number }>(
+    `SELECT frame->>'kind' <> 'database' AND coalesce(frame->>'pageType','document') = 'document' AS document FROM sync_frames WHERE key = 'page:' || ?`,
+    [pageId],
+  );
+  if (page) return !!page.document;
+  const [row] = yield* tx.all(`SELECT 1 ${readableRows} AND r.subject = ? AND coalesce(r.body->>'$.row.pageType','document') = 'document' LIMIT 1`, [pageId]);
+  return !!row;
 }
 
 function* readPlan(tx: ReadTransaction, pageId: string, policy: DraftPolicy): Task<Plan | undefined> {
@@ -642,6 +656,8 @@ export class DocumentSender {
       state.firstEdit = undefined;
       state.due = Infinity;
     };
+    const reconciled = await this.reconcile(id, state, context);
+    if (reconciled) return reconciled;
     for (let round = 0; round < 64; round++) {
       if (!this.ready(context)) return "stop";
       const edits = state.edits;
@@ -698,6 +714,67 @@ export class DocumentSender {
         return "done";
       }
     }
+    return "done";
+  }
+
+  /**
+   * Editor rows of an earlier restore generation or catalog session are neither sent nor merged until this has run.
+   * Once the page's body in the current generation is at hand, from the download queue or else from the snapshot
+   * route, `reconcileDocumentRows` decides in one write which rows are sent again under new IDs, which the body
+   * already holds and which become recovery text. The server keeps receipts per session and restore generation, so
+   * none of its receipts can name a row of the earlier ones. Returns an outcome when the page must wait.
+   */
+  private async reconcile(id: string, state: PageState, context: SendContext): Promise<Outcome | undefined> {
+    const { policy, newId, available } = this.options;
+    const found = await this.replica.readSnapshot(function* (tx) {
+      const catalog = yield* readCatalogState(tx);
+      if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return;
+      // A page created on this iPad keeps the drafts' lifecycle; a page the catalog no longer shows is the purge's.
+      if ((yield* policy.read(tx, id)) || !(yield* readableDocumentPage(tx, id))) return;
+      const target = { session: catalog.session, generation: catalog.watermark.incarnation };
+      const rows = yield* readPendingRows(tx, id);
+      if (!rows.some((row) => row.edit && (row.session !== target.session || row.generation !== target.generation))) return;
+      const [downloaded] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [id]);
+      return { target, body: downloaded?.body };
+    });
+    if (!found) return;
+    const { target } = found;
+    let body = found.body;
+    if (!body) {
+      if (!context.wire.snapshot) {
+        state.due = Infinity;
+        return "done";
+      }
+      if (!this.snapshotAllowed(state)) return "done";
+      body = (await context.wire.snapshot(id, target.generation)).update;
+    }
+    const update = body;
+    await this.replica.write(function* (tx) {
+      const catalog = yield* readCatalogState(tx);
+      if (!catalog || catalog.reset || catalog.session !== target.session || catalog.watermark.incarnation !== target.generation || (yield* recoveryLocked(tx))) {
+        throw new ContextChanged();
+      }
+      guardCommit(tx, () => {
+        if (!available()) throw new ConnectionError("cancelled");
+      });
+      yield* reconcileDocumentRows(tx, id, update, target, newId);
+    });
+    return undefined;
+  }
+
+  /** The page is no longer a Document: its editor rows become recovery text, and the catalog refresh does the rest. */
+  private async endAccess(id: string, state: PageState, plan: Plan, context: SendContext): Promise<Outcome> {
+    const { policy, available } = this.options;
+    await this.replica.write(function* (tx) {
+      const current = yield* readPlan(tx, id, policy);
+      if (!sameContext(current, plan)) return;
+      guardCommit(tx, () => {
+        if (!available()) throw new ConnectionError("cancelled");
+      });
+      yield* endDocumentBody(tx, id);
+    });
+    this.reset(id);
+    await context.refresh?.().catch(() => undefined);
     return "done";
   }
 
@@ -888,6 +965,11 @@ export class DocumentSender {
         return this.block(id, state, plan, "forbidden", context);
       case "rejected":
         return this.block(id, state, plan, "rejected", context);
+      case "unsupported":
+        // A page created on this iPad keeps the drafts' rule. For an editor page access ends: its rows become recovery
+        // text, since the server can never accept them, and the catalog refresh removes the rest of the Document.
+        if (plan.draft) return this.block(id, state, plan, "rejected", context);
+        return this.endAccess(id, state, plan, context);
       case "too-large":
         return this.block(id, state, plan, "too-large", context);
       case "generation":

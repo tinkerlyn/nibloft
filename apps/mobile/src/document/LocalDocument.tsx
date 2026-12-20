@@ -153,7 +153,7 @@ function MountedDraft({ store, identity, pageId, children }: {
       {draft.issue && <Text style={secondary}>{t(`documentReader.draft.${draft.issue}`)}</Text>}
       {error && <Text style={secondary}>{t("mobileSidebar.editFailed")}</Text>}
       {(recover || error) && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space[3] }}>
-        {draft.issue !== "rich" && action(t("mobileDiscussion.retry"), () => void store.retry(pageId).then(() => {
+        {draft.issue !== "rich" && !draft.recovered && action(t("mobileDiscussion.retry"), () => void store.retry(pageId).then(() => {
           wakeAccountSync(identity);
           if (queued.current !== undefined) submit();
           else void refresh.current?.();
@@ -169,6 +169,8 @@ function MountedDraft({ store, identity, pageId, children }: {
           } },
         ]))}
       </View>}
+      {/* Text a restore could not place: the page itself is still there, below it. */}
+      {draft.recovered && draft.issue === "dependencies" && children}
     </View>
   );
 }

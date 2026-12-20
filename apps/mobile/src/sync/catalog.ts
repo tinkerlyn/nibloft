@@ -18,6 +18,8 @@ import {
 } from "../reuse/contracts";
 import { ConnectionError } from "../connection/errors";
 import { purgePageData, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
+import { endDocumentAccess, endDocumentBody, holdTrashedDocument, readTrashHolds, releaseTrashHold } from "../document/edit/access";
+import { purgePageDownloads } from "../downloads/purge";
 import type { CatalogCursor, CatalogState, CompleteChanges, PageFrame, SyncServices } from "./types";
 
 export function frameKey(frame: MobileCatalogEntry): string {
@@ -122,14 +124,66 @@ function omittedRowSource(frame: PageFrame, kept: ReadonlyMap<string, MobileCata
   if (parent?.type === "page" && parent.kind === "database" && parent.workspaceId === frame.workspaceId) return parent.id;
 }
 
-function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now: number, deferSearch: boolean, rowSource?: string): Task<void> {
-  if (removed)
+/** A page that left the catalog for the trash: the trashed page that took it along, and the catalog that showed it. */
+type TrashHold = { root: string; generation: string; stamp: string };
+
+function trashedPages(frames: Iterable<MobileCatalogEntry>): Set<string> {
+  for (const frame of frames) if (frame.type === "sidebar") return new Set(frame.trash?.pages.map(({ id }) => id));
+  return new Set();
+}
+
+/**
+ * The trashed page that took `frame` to the trash: the page itself or its nearest ancestor that the sidebar's trash
+ * lists. The trash lists the first 50 trashed pages to readers with full access, so a page it cannot confirm is
+ * treated as removed.
+ */
+function trashHold(frame: PageFrame, previous: ReadonlyMap<string, PageFrame>, trash: ReadonlySet<string>, watermark: MobileCatalogWatermark) {
+  let current: PageFrame | undefined = frame;
+  for (let depth = 0; current && depth < 1000; depth++) {
+    if (trash.has(current.id)) return { root: current.id, generation: watermark.incarnation, stamp: JSON.stringify(watermark) } satisfies TrashHold;
+    current = current.parentId ? previous.get(current.parentId) : undefined;
+  }
+}
+
+/** A page that stops being a Document: access ends for its editor rows, and its Document body goes. */
+function* endDocumentPage(tx: WriteTransaction, pageId: string, now: number): Task<void> {
+  if (yield* endDocumentBody(tx, pageId)) yield* purgePageDownloads(tx, pageId, true, now);
+}
+
+/**
+ * Pages whose unsent rows the trash holds: released once a newer catalog lists the page again, and access ends once
+ * the trashed page that holds them no longer shows in the trash (deleted for good, or out of view).
+ */
+function* settleTrash(tx: WriteTransaction, trash: ReadonlySet<string>, now: number): Task<void> {
+  const holds = yield* readTrashHolds(tx);
+  for (const { page_id, root } of holds) {
+    if ((yield* tx.all("SELECT 1 FROM sync_frames WHERE key = ?", ["page:" + page_id])).length) yield* releaseTrashHold(tx, page_id);
+    else if (!trash.has(root)) yield* purgePage(tx, page_id, true, now, holds.length > 1);
+  }
+}
+
+function* purgePage(
+  tx: WriteTransaction,
+  pageId: string,
+  removed: boolean,
+  now: number,
+  deferSearch: boolean,
+  rowSource?: string,
+  trash?: TrashHold,
+): Task<void> {
+  // A page in the trash keeps its unsent rows, with their IDs, until it is restored or deleted for good.
+  const held = removed && trash ? yield* holdTrashedDocument(tx, pageId, trash) : false;
+  if (removed && !held) {
+    // Access ends: editor rows become recovery text, and their bytes are kept nowhere. Draft rows keep their bytes
+    // for the recovery list, as they always have.
+    yield* endDocumentAccess(tx, pageId);
     yield* tx.run(
       { table: "sync_detached_updates", key: pageId },
       `INSERT OR IGNORE INTO sync_detached_updates(page_id, operation_id, bytes)
      SELECT page_id, operation_id, bytes FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0`,
       [pageId],
     );
+  }
   if (removed) {
     yield* removeLibraryPage(tx, pageId);
     yield* removeSavedSearchAuthority(tx, "databaseId", pageId);
@@ -152,7 +206,8 @@ function* purgePage(tx: WriteTransaction, pageId: string, removed: boolean, now:
       [pageId, pageId],
     );
   }
-  for (const hash of yield* purgePageData(tx, pageId, !removed, now, deferSearch, rowSource)) yield* schedulePurge(tx, "blob", hash);
+  const keepUnsent = !removed || (held === "local" ? held : !!held);
+  for (const hash of yield* purgePageData(tx, pageId, !removed, now, deferSearch, rowSource, keepUnsent)) yield* schedulePurge(tx, "blob", hash);
   const stages = yield* tx.all<{ stage_id: string }>("SELECT stage_id FROM sync_page_staging WHERE page_id = ?", [pageId]);
   for (const { stage_id } of stages) yield* schedulePurge(tx, "stage", stage_id);
   yield* tx.run({ table: "sync_page_staging", key: pageId }, "DELETE FROM sync_page_staging WHERE page_id = ?", [pageId]);
@@ -280,14 +335,19 @@ export async function replaceCatalog(
     const previousFrames = yield* readFrames(tx);
     const before = [...previousFrames, ...departed.map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry)].filter((frame) => frame.type === "page");
     const after = frames.filter((frame) => frame.type === "page");
-    const previousTypes = new Map(before.map((frame) => [frame.id, frame.pageType]));
-    for (const frame of after)
-      if (previousTypes.has(frame.id) && previousTypes.get(frame.id) !== frame.pageType) yield* purgeInk(tx, frame.id);
+    const previousPages = new Map(before.map((frame) => [frame.id, frame]));
+    for (const frame of after) {
+      const previousPage = previousPages.get(frame.id);
+      if (previousPage && previousPage.pageType !== frame.pageType) yield* purgeInk(tx, frame.id);
+      if (previousPage && hasDocumentBody(previousPage) && !hasDocumentBody(frame)) yield* endDocumentPage(tx, frame.id, now);
+    }
     const lost = before.filter((frame) => !kept.has(frameKey(frame)));
     const purge = changedGeneration || replica.restoredFromBackup ? before : lost;
+    const trash = trashedPages(frames);
     for (const frame of purge) {
       const source = changedGeneration || replica.restoredFromBackup ? undefined : omittedRowSource(frame, kept);
-      yield* purgePage(tx, frame.id, !kept.has(frameKey(frame)), now, purge.length > 1, source);
+      const removed = !kept.has(frameKey(frame));
+      yield* purgePage(tx, frame.id, removed, now, purge.length > 1, source, removed ? trashHold(frame, previousPages, trash, watermark) : undefined);
     }
     yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
     yield* tx.run({ table: "space_departed_pages" }, "DELETE FROM space_departed_pages");
@@ -302,6 +362,7 @@ export async function replaceCatalog(
     // Indexed passages show a link's saved title while its target is readable, so only access changes rebuild them.
     const prior = new Set(before.map(({ id }) => id));
     yield* refreshLinkedDocuments(tx, [...lost.map(({ id }) => id), ...after.filter(({ id }) => hidden.has(id) || !prior.has(id)).map(({ id }) => id)]);
+    yield* settleTrash(tx, trash, now);
     yield* saveCatalogState(tx, session, watermark, null, now);
     yield* clearVisibleReceipts(tx);
     if (reauthenticated) {
@@ -416,6 +477,8 @@ export async function applyChanges(
       yield* fencePersonal(tx);
     }
     const accessChanged: string[] = [];
+    const trash = trashedPages(kept.values());
+    const previousPages = new Map(frames.flatMap((frame) => (frame.type === "page" ? [[frame.id, frame] as const] : [])));
     for (const [key, frame] of removed) {
       const replacement = upserts.get(key);
       if (replacement) {
@@ -424,7 +487,7 @@ export async function applyChanges(
       }
       yield* tx.run({ table: "sync_frames", key }, "DELETE FROM sync_frames WHERE key = ?", [key]);
       if (frame.type === "page") {
-        yield* purgePage(tx, frame.id, true, now, toPurge > 1, omittedRowSource(frame, kept));
+        yield* purgePage(tx, frame.id, true, now, toPurge > 1, omittedRowSource(frame, kept), trashHold(frame, previousPages, trash, batch.watermark));
         accessChanged.push(frame.id);
       }
       if (frame.type === "space") yield* removeSavedSearchAuthority(tx, "workspaceId", frame.id);
@@ -434,6 +497,7 @@ export async function applyChanges(
       if (frame.type === "page") {
         const old = removed.get(key);
         if (old?.type === "page" && old.pageType !== frame.pageType) yield* purgeInk(tx, frame.id);
+        if (old?.type === "page" && hasDocumentBody(old) && !hasDocumentBody(frame)) yield* endDocumentPage(tx, frame.id, now);
         // A rename leaves indexed passages alone: they hold a link's saved title, as the server's index does.
         if (old?.type !== "page") accessChanged.push(frame.id);
       }
@@ -443,6 +507,7 @@ export async function applyChanges(
       if (frame.type === "page" && frame.kind === "database" && !upserts.has(key)) yield* purgeSourceInk(tx, frame.id);
     yield* pruneSpaceMembership(tx, session, batch.watermark.incarnation);
     yield* refreshLinkedDocuments(tx, accessChanged);
+    yield* settleTrash(tx, trash, now);
     yield* saveCatalogState(tx, session, batch.watermark, batch.cursor, now);
     yield* saveDeltaRevisions(tx, batch, session);
     if (upserts.has("sidebar")) yield* pruneTrashRevisions(tx);

@@ -5,11 +5,15 @@ import { applyUpdate, Doc, encodeStateAsUpdate, XmlElement, XmlText } from "yjs"
 import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
 import { startMobileGeneration } from "../../../../server/src/mobile/changes/generation.ts";
 import { Client, inviteUser } from "../../../../server/test/helpers.ts";
+import { AccountRecovery } from "../../../src/account/recovery/flow";
 import { ConnectionClient } from "../../../src/connection/client";
 import { ConnectionError } from "../../../src/connection/errors";
 import { DocumentDrafts } from "../../../src/document/drafts";
+import { readRecoveredText, RECOVERED_TEXT } from "../../../src/document/edit/access";
 import { documentUpdateWire } from "../../../src/document/edit/send";
 import { SidebarEdits } from "../../../src/sidebar/edits";
+import { DownloadQueue } from "../../../src/downloads/queue";
+import { downloadWire } from "../../../src/downloads/wire";
 import { ReplicaManager } from "../../../src/storage/manager";
 import { replicaMigrations } from "../../../src/storage/migrations";
 import { SyncEngine } from "../../../src/sync";
@@ -18,6 +22,7 @@ import { uuid7 } from "../../../src/sync/outbox";
 import { connectionTransport } from "../../../src/sync/wire";
 import { startConnectionServers } from "../../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
+import { scanReplica } from "./replica-scan";
 
 const DAY = 86_400_000;
 const cleanup = [];
@@ -105,7 +110,8 @@ async function fixture() {
   /** Opens the iPad's replica from `directory`. `kill` abandons it without closing, as a killed process would. */
   async function device(directory = join(root, "ipad"), migrations) {
     const files = nodeFiles(directory);
-    const replica = await new ReplicaManager(nodeSql, files, migrations).open({
+    const manager = new ReplicaManager(nodeSql, files, migrations);
+    const replica = await manager.open({
       canonicalOrigin: identity.issuer,
       accountId: identity.userId,
       instanceId: identity.instanceId,
@@ -137,9 +143,31 @@ async function fixture() {
     const catalogState = () => replica.readSnapshot(readCatalogState);
     return {
       replica,
+      manager,
       engine,
       drafts,
       flush: () => drafts.sender.flush(context),
+      /** Downloads the page's body, which also indexes it for search, as pinning it does. */
+      async download(pageId) {
+        const queue = new DownloadQueue(replica, {
+          wire: downloadWire(client, identity),
+          now: () => Date.now(),
+          freeBytes: async () => 8 * 1024 ** 3,
+          network: () => "online",
+          account: () => alive,
+          randomId: files.randomId,
+          digest: files.digest,
+        });
+        try {
+          await queue.pin({ kind: "page", id: pageId }, true);
+          await queue.settled();
+          expect(queue.getStatuses().get(pageId)).toBe("ready");
+        } finally {
+          queue.stop();
+          await queue.settled();
+        }
+      },
+      recovered: (pageId) => replica.readSnapshot((tx) => readRecoveredText(tx, pageId)),
       kill() {
         alive = false;
         files.invalidate();
@@ -170,8 +198,33 @@ async function fixture() {
           if (origin !== "server") updates.push(update);
         });
         const blocks = doc.getXmlFragment("default");
+        const textOf = (needle) => blocks.toArray().find((block) => block.toString().includes(needle)).get(0);
         return {
           doc,
+          /** Takes in what the server holds now, as the session does when it receives an update. */
+          async receive() {
+            applyUpdate(doc, (await wire.snapshot(pageId, generation)).update, "server");
+          },
+          /** Adds text at the end of the paragraph that holds `needle`, and returns the one update it made. */
+          extend(needle, text) {
+            const target = textOf(needle);
+            target.insert(target.length, text);
+            expect(updates).toHaveLength(1);
+            return updates.pop();
+          },
+          /** Enter after `offset` characters of the paragraph that holds `needle`: its tail moves to a new paragraph. */
+          split(needle, offset) {
+            doc.transact(() => {
+              const target = textOf(needle);
+              const tail = target.toString().slice(offset);
+              target.delete(offset, tail.length);
+              const paragraph = new XmlElement("paragraph");
+              paragraph.insert(0, [new XmlText(tail)]);
+              blocks.insert(blocks.toArray().findIndex((block) => block.get(0) === target) + 1, [paragraph]);
+            });
+            expect(updates).toHaveLength(1);
+            return updates.pop();
+          },
           /** Appends a paragraph and returns the one update it made. */
           edit(text) {
             const paragraph = new XmlElement("paragraph");
@@ -227,6 +280,21 @@ async function fixture() {
     skewIds: (ms) => {
       idSkew = ms;
     },
+    /** Signs the iPad in again as the same member: a new device session. */
+    async signInAgain() {
+      const again = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
+      return client.completeAuthorization(again.handle, await instance.approve(again.authorizeUrl, member.cookie));
+    },
+    /** Every Document receipt with the device session and restore generation it belongs to. */
+    keyedReceipts: () =>
+      sqlite
+        .prepare(
+          "SELECT substr(command_id, 10) AS id, session_id AS session, incarnation FROM mobile_command_receipts WHERE command_id LIKE 'document:%' ORDER BY issued_at, command_id",
+        )
+        .all(),
+    /** The stored body, to put back as a restore from a backup would. */
+    state: (pageId) => sqlite.prepare("SELECT content_state AS state FROM pages WHERE id = ?").get(pageId).state,
+    rollback: (pageId, state) => sqlite.prepare("UPDATE pages SET content_state = ? WHERE id = ?").run(state, pageId),
     receipts: () =>
       sqlite
         .prepare("SELECT substr(command_id, 10) AS id, payload_hash AS hash, outcome FROM mobile_command_receipts WHERE command_id LIKE 'document:%' ORDER BY issued_at, command_id")
@@ -234,9 +302,9 @@ async function fixture() {
     body: (pageId) => sqlite.prepare("SELECT hex(content_state) AS state, updated_at FROM pages WHERE id = ?").get(pageId),
     versions: (pageId) => sqlite.prepare("SELECT count(*) AS n FROM page_snapshots WHERE page_id = ?").get(pageId).n,
     /** A Document the member may edit, with text the server wrote, known to the iPad's catalog. */
-    async page(ipad, title = "Journal") {
+    async page(ipad, title = "Journal", text = "Written on the web") {
       const id = await browser.createPage(workspaceId, title);
-      const content = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Written on the web" }] }] };
+      const content = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] };
       ok(await browser.put(`/api/pages/${id}/content`, { content }));
       expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
       return id;
@@ -437,7 +505,7 @@ it("blocks a page as gone on 404, keeps its rows, and sends the same IDs once th
   expect(f.serverText(id)).toBe(editor.text());
 }, 60_000);
 
-it("on 404 for a page in the trash, stops; the catalog's purge moves the rows to recovery and the journal forgets them", async () => {
+it("on 404 for a page in the trash keeps its rows with their IDs, and sends them with the same IDs once it is restored", async () => {
   const f = await fixture();
   const ipad = await f.device();
   const id = await f.page(ipad);
@@ -446,14 +514,53 @@ it("on 404 for a page in the trash, stops; the catalog's purge moves the rows to
   ok(await f.browser.delete(`/api/pages/${id}`));
   await ipad.flush();
   expect(f.sent.map(({ status }) => status)).toEqual([404]);
+  // The 404 asked for a catalog refresh: the page left the catalog for the trash, which holds its unsent row.
   expect(await ipad.head(id)).toBe("gone");
-  // The 404 asked for a catalog refresh. Its purge keeps the unsent row for the recovery list, as for drafts.
-  expect(await ipad.rows(id)).toEqual([]);
-  expect(await ipad.replica.read("SELECT operation_id AS id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([{ id: operation }]);
+  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ id: operation, dispatched: 1, acknowledged: 0 })]);
+  expect(await ipad.replica.read("SELECT page_id, root FROM document_trash")).toEqual([{ page_id: id, root: id }]);
+  expect(await ipad.replica.read("SELECT * FROM sync_detached_updates")).toEqual([]);
+  expect(await ipad.recovered(id)).toBeUndefined();
+  f.advance(61_000);
   await ipad.flush();
-  expect(await ipad.replica.read("SELECT * FROM document_edits")).toEqual([]);
   expect(f.sent).toHaveLength(1);
-  expect(f.receipts()).toEqual([]);
+  ok(await f.browser.post(`/api/pages/${id}/restore`, {}));
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await ipad.replica.read("SELECT * FROM document_trash")).toEqual([]);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(f.sent.map(({ status }) => status)).toEqual([404, 200]);
+  expect(f.sent[1].updates).toEqual(f.sent[0].updates);
+  expect(await ipad.head(id)).toBeNull();
+  expect(f.serverText(id)).toBe(editor.text());
+  expect(f.receipts().map(({ id: value }) => value)).toEqual([operation]);
+  expect(await ipad.recovered(id)).toBeUndefined();
+}, 60_000);
+
+it("once a trashed page is deleted for good, its unsent rows become recovery text and nothing the server wrote stays", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad, "Journal", "Owner wrote qzxserverword here");
+  await ipad.download(id);
+  const editor = await ipad.editor(id);
+  const split = editor.split("qzxserverword", 6);
+  await editor.queue(split, "\n");
+  const typed = editor.edit("kvwipadword");
+  await editor.queue(typed, "kvwipadword");
+  await ipad.drafts.journal.settled();
+  ok(await f.browser.delete(`/api/pages/${id}`));
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect((await ipad.rows(id)).length).toBe(2);
+  expect(await ipad.recovered(id)).toBeUndefined();
+  ok(await f.browser.delete(`/api/pages/${id}/permanent`));
+  f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await ipad.recovered(id)).toBe("\nkvwipadword");
+  expect(await ipad.rows(id)).toEqual([]);
+  expect(await ipad.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([{ operation_id: RECOVERED_TEXT }]);
+  expect(await scanReplica(ipad.replica, ["qzxserverword", split, typed])).toEqual([]);
+  expect(await scanReplica(ipad.replica, ["kvwipadword"])).toEqual(["sync_detached_updates.bytes"]);
+  await ipad.flush();
+  expect(f.sent).toEqual([]);
 }, 60_000);
 
 it("stops on loss of edit rights without touching the rows, and sends them unchanged once the right returns", async () => {
@@ -482,27 +589,199 @@ it("stops on loss of edit rights without touching the rows, and sends them uncha
   expect(f.serverText(id)).toBe(editor.text());
 }, 60_000);
 
-it("keeps every row untouched and stops sending on 409 mobile_generation_changed", async () => {
+it("after a restore to a new generation, sends the rows the restored body lacks once under new IDs and recovers the rows that cannot integrate", async () => {
   const f = await fixture();
   const ipad = await f.device();
   const id = await f.page(ipad);
   const editor = await ipad.editor(id);
-  await editor.type("Typed before the restore");
-  await editor.type("And after it");
+  const dropReply = () =>
+    f.setHook(async (_body, forward) => {
+      f.setHook(undefined);
+      await forward();
+      throw lost();
+    });
+  const queued = [await editor.type("Accepted before the backup")];
+  await ipad.flush();
+  queued.push(await editor.type("Applied before the backup"));
+  dropReply();
+  await ipad.flush();
+  const backup = f.state(id);
+  queued.push(await editor.type("Applied after the backup"));
+  f.advance(61_000);
+  dropReply();
+  await ipad.flush();
+  // A browser adds a paragraph after the backup; this iPad receives it and types into it, then types a new paragraph.
+  ok(await f.browser.post(`/api/pages/${id}/content`, { content: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Added on the web" }] }] } }));
+  await editor.receive();
+  queued.push(await editor.queue(editor.extend("Added on the web", " and typed into"), " and typed into"));
+  queued.push(await editor.queue(editor.edit("Typed last"), "\nTyped last"));
+  expect(f.serverText(id)).toContain("Added on the web");
+  f.rollback(id, backup);
   f.rotate();
+  const sentBefore = new Set([...queued, ...f.sent.flatMap(ids)]);
+  f.advance(61_000);
   await ipad.flush();
-  expect(f.sent.map(({ code }) => code)).toEqual(["mobile_generation_changed"]);
-  const kept = await ipad.rows(id);
-  expect(kept).toEqual([expect.objectContaining({ id: f.sent[0].updates[0].id, dispatched: 1, acknowledged: 0 })]);
-  expect(await ipad.head(id)).toBeNull();
+  expect(f.sent.at(-1).code).toBe("mobile_generation_changed");
+  for (const value of ids(f.sent.at(-1))) sentBefore.add(value);
+  const refused = f.sent.length;
+  const generation = (await ipad.catalogState()).watermark.incarnation;
+  f.advance(61_000);
   await ipad.flush();
-  f.advance(120_000);
+  const after = f.sent.slice(refused);
+  expect(after.map(({ status }) => status)).toEqual([200]);
+  expect(ids(after[0])).toHaveLength(1);
+  const [renumbered] = ids(after[0]);
+  expect(sentBefore.has(renumbered)).toBe(false);
+  // The server holds receipts in the new generation for the new ID only.
+  expect(f.keyedReceipts().filter(({ incarnation }) => incarnation === generation).map(({ id: value }) => value)).toEqual([renumbered]);
+  const text = f.serverText(id);
+  for (const line of ["Written on the web", "Accepted before the backup", "Applied before the backup", "Applied after the backup"]) {
+    expect(text.split(line).length - 1, line).toBe(1);
+  }
+  expect(text).not.toContain("typed into");
+  expect(text).not.toContain("Typed last");
+  expect(await ipad.recovered(id)).toBe(" and typed into\nTyped last");
+  expect(await ipad.replica.read("SELECT * FROM document_edits")).toEqual([]);
+  expect(await ipad.replica.read("SELECT operation_id FROM document_updates WHERE page_id = ? AND acknowledged = 0", [id])).toEqual([]);
+  expect(await ipad.drafts.read(id)).toEqual({ text: " and typed into\nTyped last", issue: "dependencies", recovered: true });
+}, 90_000);
+
+it("after signing in again, reconciles the rows of the earlier session the same way", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  const applied = await editor.type("Applied before signing in again");
+  f.setHook(async (_body, forward) => {
+    f.setHook(undefined);
+    await forward();
+    throw lost();
+  });
   await ipad.flush();
-  // The catalog now holds the new generation, so the old rows wait for reconciliation.
+  const waiting = await editor.type("Typed before signing in again");
+  const earlier = (await ipad.catalogState()).session;
+  await f.signInAgain();
+  expect(await ipad.engine.resumeExpiredSession(earlier)).toMatchObject({ phase: "idle" });
+  const session = (await ipad.catalogState()).session;
+  expect(session).not.toBe(earlier);
+  const before = f.sent.length;
+  f.advance(61_000);
+  await ipad.flush();
+  const after = f.sent.slice(before);
+  expect(after.map(({ status }) => status)).toEqual([200]);
+  const [renumbered] = ids(after[0]);
+  expect(ids(after[0])).toHaveLength(1);
+  expect([applied, waiting]).not.toContain(renumbered);
+  // The row the server applied in the earlier session is in the body and was not sent again.
+  expect(f.keyedReceipts().filter(({ session: value }) => value === session).map(({ id: value }) => value)).toEqual([renumbered]);
+  const text = f.serverText(id);
+  expect(text.split("Applied before signing in again").length - 1).toBe(1);
+  expect(text.split("Typed before signing in again").length - 1).toBe(1);
+  expect(await ipad.recovered(id)).toBeUndefined();
+}, 90_000);
+
+/** A page with text only its owner wrote, downloaded and indexed on the iPad, and two unsent rows: one copies some of that text. */
+async function unsentOnServerText(f, ipad) {
+  const id = await f.page(ipad, "Private", "Owner wrote qzxserverword here");
+  await ipad.download(id);
+  expect(await scanReplica(ipad.replica, ["qzxserverword"])).not.toEqual([]);
+  const editor = await ipad.editor(id);
+  const split = editor.split("qzxserverword", 6);
+  await editor.queue(split, "\n");
+  const typed = editor.edit("kvwipadword");
+  await editor.queue(typed, "kvwipadword");
+  await ipad.drafts.journal.settled();
+  return { id, split, typed };
+}
+
+/** The account recovery export of this replica, parsed. */
+async function recoveryExport(ipad, identity) {
+  let intent = null;
+  const recovery = new AccountRecovery(ipad.manager, { canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId }, {
+    load: async () => intent,
+    save: async (value) => void (intent = value),
+    remove: async () => void (intent = null),
+  });
+  let content = "";
+  await recovery.exportBeforeDeletion(async (value) => {
+    content = value;
+    return true;
+  }, String);
+  return { recovery, content, data: JSON.parse(content.slice(content.indexOf("{"))) };
+}
+
+function expectOnlyTypedText(content, data, id, needles) {
+  for (const needle of needles) expect(content).not.toContain(typeof needle === "string" ? needle : Buffer.from(needle).toString("base64url"));
+  const entries = data.documentUpdates.filter(({ pageId }) => pageId === id);
+  expect(entries).toHaveLength(1);
+  const bytes = Buffer.from(entries[0].updateBase64url, "base64url");
+  expect(bytes.includes(Buffer.from("kvwipadword"))).toBe(true);
+  for (const needle of needles) expect(bytes.includes(Buffer.from(needle))).toBe(false);
+}
+
+it("when the grant is revoked, keeps only the typed text: no table and no export holds what the server wrote or the unsent bytes", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const { id, split, typed } = await unsentOnServerText(f, ipad);
+  ok(await f.browser.delete(`/api/workspaces/${f.workspaceId}/members/${f.memberId}`));
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await ipad.recovered(id)).toBe("\nkvwipadword");
+  expect(await scanReplica(ipad.replica, ["qzxserverword", split, typed])).toEqual([]);
+  expect(await scanReplica(ipad.replica, ["kvwipadword"])).toEqual(["sync_detached_updates.bytes"]);
+  const { content, data } = await recoveryExport(ipad, f.identity);
+  expect(data.documentUpdates.map(({ pageId, operationId }) => [pageId, operationId])).toEqual([[id, RECOVERED_TEXT]]);
+  expectOnlyTypedText(content, data, id, ["qzxserverword", split, typed]);
+  expect((await ipad.engine.readSidebarSnapshot()).tree.documentRecovery).toEqual([id]);
+  expect(await ipad.drafts.read(id)).toEqual({ text: "\nkvwipadword", issue: "gone", recovered: true });
+  await ipad.drafts.discard(id);
+  expect(await ipad.recovered(id)).toBeUndefined();
+  expect(await scanReplica(ipad.replica, ["kvwipadword"])).toEqual([]);
+}, 90_000);
+
+it("when the page stops being a Document, recovers the typed text and removes the body", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const { id, split, typed } = await unsentOnServerText(f, ipad);
+  // Only a migration or a restore could change a page's type: the API and the database refuse to, so this test lifts
+  // the database's guard on its own server.
+  f.sqlite.exec("DROP TRIGGER page_type_immutable");
+  f.sqlite.prepare("UPDATE pages SET page_type = 'whiteboard' WHERE id = ?").run(id);
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code)).toEqual(["unsupported_page_type"]);
+  expect(await ipad.recovered(id)).toBe("\nkvwipadword");
+  expect(await ipad.rows(id)).toEqual([]);
+  expect((await ipad.catalogState()).watermark).toBeDefined();
+  expect((await ipad.replica.read("SELECT frame->>'pageType' AS type FROM sync_frames WHERE key = 'page:' || ?", [id]))[0]?.type).toBe("whiteboard");
+  expect(await scanReplica(ipad.replica, ["qzxserverword", split, typed])).toEqual([]);
+  f.advance(61_000);
+  await ipad.flush();
   expect(f.sent).toHaveLength(1);
-  expect(await ipad.rows(id)).toEqual(kept);
-  expect(f.receipts()).toEqual([]);
-}, 60_000);
+}, 90_000);
+
+it("when the session ends for good, the recovery scrub and the export keep only the typed text", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const { id, split, typed } = await unsentOnServerText(f, ipad);
+  ok(await f.browser.post("/api/admin/settings/revoke-device-sessions", {}));
+  await ipad.flush();
+  expect(f.sent.map(({ status }) => status)).toEqual([401]);
+  // The two rows were merged into one before the request, and the refusal kept it.
+  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ dispatched: 1, acknowledged: 0 })]);
+  const { recovery } = await recoveryExport(ipad, f.identity);
+  await recovery.begin("session_revoked", ipad.replica);
+  expect(await recovery.finish()).toBe(false);
+  expect(await recovery.getIntent()).toMatchObject({ phase: "choice", scrubbed: true });
+  expect(await ipad.recovered(id)).toBe("\nkvwipadword");
+  expect(await scanReplica(ipad.replica, ["qzxserverword", split, typed])).toEqual([]);
+  let content = "";
+  await recovery.export(async (value) => {
+    content = value;
+    return false;
+  }, String);
+  const data = JSON.parse(content.slice(content.indexOf("{")));
+  expect(data.documentUpdates.map(({ pageId, operationId }) => [pageId, operationId])).toEqual([[id, RECOVERED_TEXT]]);
+  expectOnlyTypedText(content, data, id, ["qzxserverword", split, typed]);
+}, 90_000);
 
 it("on 409 document_dependencies_missing fetches nothing without a repair, blocks after three attempts, and sends a repair first", async () => {
   const f = await fixture();
@@ -780,8 +1059,9 @@ it("sends a draft's rows before later editor rows, in sequence order", async () 
 it("opens a replica the previous schema and the old sender wrote, and sends only what the old sender would have sent", async () => {
   const f = await fixture();
   const position = replicaMigrations.findIndex(({ id }) => id === 602);
-  // The schema before 602; the upgraded app applies 602 and every migration after it.
+  // The schema before 602; the upgraded app applies 602 and every migration after it, the trash holds (603) among them.
   expect(position).toBeGreaterThan(0);
+  expect(replicaMigrations.slice(position).map(({ id }) => id)).toEqual(expect.arrayContaining([602, 603]));
   const directory = join(f.root, "upgraded");
   const old = await f.device(directory, replicaMigrations.slice(0, position));
   expect(await old.engine.sync()).toEqual({ phase: "idle" });
@@ -818,6 +1098,7 @@ it("opens a replica the previous schema and the old sender wrote, and sends only
   const ipad = await f.device(directory);
   expect(await ipad.replica.read("SELECT * FROM document_edits")).toEqual([]);
   expect(await ipad.replica.read("SELECT * FROM document_heads")).toEqual([]);
+  expect(await ipad.replica.read("SELECT * FROM document_trash")).toEqual([]);
   const issues = async () => Object.fromEntries(await Promise.all(titles.map(async (title) => [title, (await ipad.drafts.read(pages[title]))?.issue ?? null])));
   expect(await issues()).toEqual({
     Unsent: null,

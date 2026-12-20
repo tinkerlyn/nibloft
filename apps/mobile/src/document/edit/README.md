@@ -226,6 +226,9 @@ CREATE TABLE document_heads (
 ) STRICT
 ```
 
+Migration 603 adds `document_trash (page_id TEXT PRIMARY KEY, root TEXT NOT NULL)`: the pages whose unsent rows the
+trash holds, with the trashed page that holds them (see [As built](#as-built)).
+
 The migration takes the next free ID in the Document range (600–699) and is appended at the end of
 `replicaMigrations` when its pull request is rebased for merge. IDs are allocated per owner, so parallel work in other
 ranges never collides; only the append position changes, and the release-order transcript in the
@@ -292,8 +295,9 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   compares the two. Only those responses, and the two cases at the end, can block a page: `404`, `423` and loss of
   edit rights until a newer catalog grants them (see Blocks), missing dependencies at the third refusal, and the
   content refusals, which last until Retry or Discard: `400 invalid_input`, `400 invalid_document_update` of one row,
-  `409 unsupported_page_type`, a second `409 document_update_id_reused` of a row that already got a new ID,
-  `413 document_too_large` and `413 payload_too_large` of one row. Every other failure retries the same IDs and bytes
+  a second `409 document_update_id_reused` of a row that already got a new ID, `413 document_too_large` and
+  `413 payload_too_large` of one row. `409 unsupported_page_type` ends access for an editor page (see Access ends) and
+  blocks a draft as `rejected`. Every other failure retries the same IDs and bytes
   with backoff and offers no Discard: a timeout, a lost reply, `408`, `410`, `5xx`, a `404` without the server's code,
   any status the table lacks, and a listed status with a code the table lacks; a `413` without the server's code first
   halves the rows per request. Two cases keep the drafts' earlier rule: the connection layer's `forbidden` and
@@ -348,7 +352,7 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   bytes or another page), `document_clock_skew` of that row alone (receipts are checked first), or
   `document_update_expired` when a snapshot lacks the row's items or deletions (a receipt exists only for bytes the
   body holds, and Yjs never forgets an item it integrated). Retry and Discard never give new IDs. Undispatched rows
-  get new IDs when they merge, and repair rows are new rows. The restore step, not built yet, is the only other place.
+  get new IDs when they merge, and repair rows are new rows. Restore reconciliation (below) is the only other place.
   Known limitation: a clock refusal proves that the server holds no receipt at the moment it refuses. If an earlier
   request carrying the row timed out on the iPad and the server processes it later, after its clock has moved on, the
   row exists under both IDs. Yjs ignores items it already holds, so no content is duplicated. `id_reused` and
@@ -359,7 +363,7 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   grants edit rights again. `gone` clears that way once for an editor page, because a newer catalog that lists the
   page as writable contradicts the refusal and an access refusal changes nothing on the server; a second `404` for
   the same head row lasts until Retry. A page created on the iPad keeps `gone` until Retry, as before.
-  `unsupported_page_type` blocks as `rejected` until Retry or Discard; [access ends](#access-ends) is not built.
+  A draft refused with `unsupported_page_type` blocks as `rejected` until Retry or Discard.
 - **Refusals of a batch.** `invalid_document_update`, `document_clock_skew` and `document_update_id_reused` on a
   batch of several rows resend its rows one at a time from the head, so the refusal names one row. A halved row limit
   after `413` stays for the page until Retry, Discard or the page has nothing left to send.
@@ -368,9 +372,55 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   snapshot, journals the repair's update ahead of the pending rows and sends again.
 - **Merging** joins the typed text of the merged rows. Journal rows whose update another feature deleted are removed
   at the next pass.
-- **Access ends is not built yet.** Today, when the catalog removes a page, including a move to the trash, its purge
-  copies the unacknowledged rows' bytes to `sync_detached_updates`, as for drafts, and the journal forgets them.
-  Keeping a trashed page's rows blocked as `gone`, and recovering only typed text, remain to be done.
+- **Restore reconciliation** (`reconcile` in `send.ts`, `reconcileDocumentRows` in `access.ts`). Before it sends a
+  page, the sender looks for editor rows of another catalog session or restore generation. While there are any, none
+  of the page's rows is sent or merged. Once the page's body in the catalog's generation is at hand, from the download
+  queue or else from the snapshot route (inside the request budget), one write, after rechecking the catalog's session
+  and generation, deletes the acknowledged and remote rows and the head and applies the rows in sequence order to a
+  scratch document built from the body:
+  - a row that changes nothing and leaves nothing pending is already in the body: it is deleted and never sent again;
+  - a row that integrates and adds something gets a new UUIDv7 and the catalog's session and generation, keeps its
+    bytes and sequence, and counts as never dispatched;
+  - from the first row that leaves pending structs or deletions, or cannot be applied, every row becomes recovery text;
+  - rows already of the catalog's session and generation keep their IDs.
+
+  A page with draft rows keeps the drafts' rule and is not reconciled; a body that is itself incomplete changes
+  nothing. Why this is safe against the server's receipts: the server keys them by user, device session and restore
+  generation, and checks the generation before it looks one up (`apps/server/src/mobile/documents/store.ts`). A
+  restore starts a new generation and signing in again a new session, so in the key space the iPad now sends in, the
+  server holds no receipt for any ID the iPad made before. Old IDs are never sent again and new IDs were never sent
+  before, so no ID is reused. A row whose content the new body already holds is not sent at all, so the server never
+  sees one edit under two IDs where it could compare them. A row sent under a new ID can carry items the body already
+  has; Yjs ignores items it holds, so no content is duplicated. Limits: a restore that rolls a body back to before rows
+  the server had acknowledged loses those edits, because acknowledged rows are gone from the iPad; rows merged before
+  the iPad learned of the new generation are placed or recovered as one row.
+- **Trash.** A page that leaves the catalog while the sidebar's trash lists it, or lists a trashed page above it (found
+  through the parents in the previous catalog), keeps its unacknowledged rows with their IDs and bytes. Editor rows
+  block as `gone`, and `document_trash` records the trashed page that holds them. A page created on this iPad also
+  keeps its acknowledged rows, which its draft is edited on. When a newer catalog lists the page again, the hold is
+  released and the `gone` block clears as above: the rows are sent with the same IDs, after reconciliation if the
+  generation changed meanwhile. When the trashed page no longer shows in the trash (deleted for good, or the trash
+  emptied), access ends. The trash lists the first 50 trashed pages, and only to readers with full access, so a page
+  it does not confirm counts as removed and access ends at once: the person keeps the typed text rather than rows the
+  iPad may never be able to send.
+- **Access ends** (`endDocumentAccess`, `endDocumentBody`, `endAccountDocumentAccess` in `access.ts`) runs in the same
+  write as the purge when the catalog removes a page for any reason but the trash, when its trashed page leaves the
+  trash, when a page stops being a Document (in the catalog, or on `409 unsupported_page_type`, which then refreshes
+  the catalog), and in the account recovery scrub when the session ends for good. Editor rows become recovery text;
+  the page's journal rows, head and trash hold are deleted, and the catalog's purge deletes the body, remote and
+  acknowledged rows, snapshot and search entries as before. Draft rows keep their old rule: their bytes move to
+  `sync_detached_updates` for the recovery list. `DocumentDrafts.watchAccess(id, { session, generation }, ended)`
+  calls `ended` once when the page stops being a Document this account may read in that session and generation; the
+  editing session will use it to close and destroy its document.
+- **Recovery text.** A page's recovery update is its row of `sync_detached_updates` with operation ID
+  `recovered-text`: a fresh Yjs document whose plain paragraphs hold the recovered rows' typed text, joined in sequence
+  order as merging joins it. Text recovered later for the same page follows on a new line. Rows that typed nothing
+  (formatting, deletions, moves) leave no text. The sidebar's recovery list includes these pages, and the reader shows
+  the text with Copy and Discard and no Retry: `documentReader.draft.gone` when the page left the catalog,
+  `documentReader.draft.dependencies` when it is still there. The account recovery export offers the same: each page's
+  unsent editor rows as one update with operation ID `unsent-text` that holds only their typed text, and the recovery
+  update as stored. When a damaged replica's `document_edits` cannot be read in full, the export lists it as
+  unreadable, and editor rows whose journal row was lost are exported as bytes.
 
 Draft rules that differ from the old draft sender:
 

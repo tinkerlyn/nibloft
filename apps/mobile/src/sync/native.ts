@@ -22,10 +22,12 @@ import { retireAccountNotifications } from "../notifications/cleanup";
 import { Queue } from "../storage/transaction";
 import { SyncEngine } from "./engine";
 import { pendingSyncWork } from "./outbox";
+import { pendingDocumentEdits } from "../document/edit/access";
 import { connectionTransport } from "./wire";
 import { nibloftCore } from "../../modules/nibloft-core";
 
 replicaStorage.registerUnsentWork(pendingSyncWork);
+replicaStorage.registerUnsentWork(pendingDocumentEdits);
 replicaStorage.registerUnsentWork(pendingFileWork);
 replicaStorage.registerUnsentWork(pendingCaptureWork);
 // Sign-out can resume on launch before any ink view has loaded.

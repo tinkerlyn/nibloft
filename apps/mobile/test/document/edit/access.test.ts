@@ -1,0 +1,690 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyUpdate, Doc, encodeStateAsUpdate, XmlElement, XmlText } from "yjs";
+import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
+import { AccountRecovery, type RecoveryIntent } from "../../../src/account/recovery/flow";
+import { apiError, ConnectionError } from "../../../src/connection/errors";
+import { DocumentDrafts } from "../../../src/document/drafts";
+import { readRecoveredText, reconcileDocumentRows, RECOVERED_TEXT } from "../../../src/document/edit/access";
+import { appendDocumentEdit, markDispatched, mergeUndispatched, readPendingRows } from "../../../src/document/edit/journal";
+import type { SendContext } from "../../../src/document/edit/send";
+import { SidebarEdits } from "../../../src/sidebar/edits";
+import { appendDocumentUpdate, type Replica } from "../../../src/storage";
+import { ReplicaManager } from "../../../src/storage/manager";
+import { SyncEngine, type SyncTransport } from "../../../src/sync";
+import { replaceCatalog } from "../../../src/sync/catalog";
+import { uuid7 } from "../../../src/sync/outbox";
+import type { PageFrame } from "../../../src/sync/types";
+import { readSidebarSnapshot } from "../../../src/sync/view";
+import { generation, identity, page, space } from "../../downloads/fixtures";
+import { nodeFiles, nodeSql } from "../../storage/node-driver";
+import { FakeServer } from "./fake-server";
+import { scanReplica } from "./replica-scan";
+
+vi.mock("expo-crypto", () => ({
+  getRandomValues: (bytes: Uint8Array) => {
+    bytes.set(randomBytes(bytes.length));
+    return bytes;
+  },
+}));
+
+const RESTORED = "c".repeat(32);
+const START = 1_800_000_000_000;
+const cleanup: (() => Promise<unknown>)[] = [];
+afterEach(async () => {
+  for (const stop of cleanup.splice(0).reverse()) await stop();
+});
+
+type Catalog = Parameters<typeof replaceCatalog>[3];
+
+/** A Yjs editing document that hands out the update of each change it makes itself. */
+function author() {
+  const doc = new Doc();
+  cleanup.push(async () => doc.destroy());
+  const updates: Uint8Array[] = [];
+  doc.on("update", (update: Uint8Array, origin: unknown) => {
+    if (origin !== "remote") updates.push(update);
+  });
+  const fragment = doc.getXmlFragment("default");
+  const paragraph = (text: string) => {
+    const element = new XmlElement("paragraph");
+    element.insert(0, [new XmlText(text)]);
+    return element;
+  };
+  const textAt = (index: number) => (fragment.get(index) as XmlElement).get(0) as XmlText;
+  return {
+    append(text: string) {
+      fragment.push([paragraph(text)]);
+      return updates.pop()!;
+    },
+    prepend(text: string) {
+      fragment.insert(0, [paragraph(text)]);
+      return updates.pop()!;
+    },
+    /** Adds text at the end of the paragraph at `index`. */
+    extend(index: number, text: string) {
+      const target = textAt(index);
+      target.insert(target.length, text);
+      return updates.pop()!;
+    },
+    /** Enter after `offset` characters: the tail of the paragraph moves into a new paragraph, as new items. */
+    split(index: number, offset: number) {
+      doc.transact(() => {
+        const target = textAt(index);
+        const tail = target.toString().slice(offset);
+        target.delete(offset, tail.length);
+        fragment.insert(index + 1, [paragraph(tail)]);
+      });
+      return updates.pop()!;
+    },
+    receive(update: Uint8Array) {
+      applyUpdate(doc, update, "remote");
+    },
+    state: () => encodeStateAsUpdate(doc),
+    text: () => fragment.toString(),
+  };
+}
+
+const trashed = (id: string) => ({ id, workspaceId: "w", pageType: null, title: id, icon: null, deletedAt: "2027-01-15T10:00:00.000Z" });
+
+/**
+ * One iPad replica with its drafts and sender, a fake update route, and a catalog the test publishes: its session,
+ * restore generation, pages and trash list.
+ */
+async function device(pages: PageFrame[] = [page("p")]) {
+  const root = makeTestTempDir("nibloft-access-");
+  cleanup.push(() => removeTestTempDir(root));
+  const manager = new ReplicaManager(nodeSql, nodeFiles(root));
+  const replica = await manager.open(identity);
+  cleanup.push(() => replica.close().catch(() => undefined));
+  let real = START;
+  let mono = 1_000;
+  const newId = () => uuid7(randomBytes(16), real);
+  const server = new FakeServer(() => real);
+  cleanup.push(async () => server.destroy());
+  let seq = 1;
+  let session = "session";
+  let catalogGeneration = generation;
+  async function publish(frames: PageFrame[], options: { trash?: string[]; session?: string; generation?: string; more?: boolean } = {}) {
+    session = options.session ?? session;
+    catalogGeneration = options.generation ?? catalogGeneration;
+    const list = [
+      {
+        type: "sidebar",
+        hidden: [],
+        homePageId: null,
+        inboxPageId: null,
+        captureTargetPageId: null,
+        trash: { pages: (options.trash ?? []).map(trashed), more: options.more ?? false },
+      },
+      space(),
+      ...frames,
+    ] as Catalog;
+    seq++;
+    await replaceCatalog(replica, session, { incarnation: catalogGeneration, seq: String(seq), frameCount: list.length, proof: "x".repeat(43) }, list, real);
+  }
+  await publish(pages);
+  const drafts = new DocumentDrafts(replica, () => true, newId, () => true, () => real, () => mono);
+  const requests: { pageId: string; generation: string; ids: string[] }[] = [];
+  let lost = 0;
+  let refuse: (pageId: string) => Error | undefined = () => undefined;
+  let refresh = async () => {};
+  const context: SendContext = {
+    wire: {
+      send: async (pageId, wireGeneration, updates, beforeSend) => {
+        const guard = await beforeSend();
+        const start = async () => {
+          requests.push({ pageId, generation: wireGeneration, ids: updates.map(({ id }) => id) });
+          const refusal = refuse(pageId);
+          if (refusal) throw refusal;
+          server.handle(pageId, wireGeneration, updates);
+          if (lost > 0) {
+            lost--;
+            throw new ConnectionError("timeout", { delivery: "unknown" });
+          }
+        };
+        await (guard ? guard(start) : start());
+      },
+      snapshot: async (pageId) => server.snapshot(pageId),
+    },
+    online: () => true,
+    refresh: () => refresh(),
+  };
+  return {
+    root,
+    manager,
+    replica,
+    server,
+    drafts,
+    requests,
+    newId,
+    publish,
+    session: () => session,
+    generation: () => catalogGeneration,
+    /** Queues an editor row typed into the page in the catalog's current session and generation. */
+    type: (update: Uint8Array, typed: string, pageId = "p") => drafts.journal.queue({ pageId, session, generation: catalogGeneration, update, typed }),
+    /** Lets time pass, then runs one sending pass. */
+    async flush(ms = 61_000) {
+      real += ms;
+      mono += ms;
+      await drafts.journal.settled();
+      await drafts.sender.flush(context);
+    },
+    loseReplies: (count = 1) => {
+      lost = count;
+    },
+    refuseWith: (value: typeof refuse) => {
+      refuse = value;
+    },
+    onRefresh: (value: typeof refresh) => {
+      refresh = value;
+    },
+    rows: (pageId = "p") => replica.readSnapshot((tx) => readPendingRows(tx, pageId)),
+    recovered: (pageId = "p") => replica.readSnapshot((tx) => readRecoveredText(tx, pageId)),
+    head: async (pageId = "p") =>
+      (await replica.read<{ blocked: string | null }>("SELECT blocked FROM document_heads WHERE page_id = ?", [pageId]))[0]?.blocked,
+    sidebarRecovery: async () => (await readSidebarSnapshot(replica)).tree.documentRecovery ?? [],
+  };
+}
+type Device = Awaited<ReturnType<typeof device>>;
+
+/** Every row of the tables this slice writes, for comparing the state before and after a write. */
+async function journalState(replica: Replica) {
+  const dump = async (sql: string) =>
+    (await replica.read(sql)).map((row) =>
+      Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value instanceof Uint8Array ? Buffer.from(value).toString("base64") : value])),
+    );
+  return {
+    updates: await dump("SELECT * FROM document_updates ORDER BY sequence"),
+    edits: await dump("SELECT * FROM document_edits ORDER BY operation_id"),
+    heads: await dump("SELECT * FROM document_heads ORDER BY page_id"),
+    detached: await dump("SELECT * FROM sync_detached_updates ORDER BY sequence"),
+    trash: await dump("SELECT * FROM document_trash ORDER BY page_id"),
+  };
+}
+
+/**
+ * A history on page `p` a restore cuts short. The server applied `zero` (acknowledged) and `one` (reply lost) before
+ * the backup it is restored from; a web edit after the backup is lost; this iPad then typed `two` (integrates into the
+ * restored body), `three` (into the lost web paragraph, so it cannot integrate) and `four` (after it).
+ */
+async function restoredHistory(d: Device, options: { dependent?: boolean } = {}) {
+  const server = author();
+  const ipad = author();
+  const web = author();
+  d.server.web("p", server.append("base"));
+  ipad.receive(server.state());
+  const zero = ipad.append("zero");
+  const one = ipad.append("one");
+  const ids = {
+    zero: await d.type(zero, "zero"),
+    one: "",
+    two: "",
+    three: "",
+    four: "",
+  };
+  await d.flush();
+  ids.one = await d.type(one, "one");
+  d.loseReplies();
+  await d.flush();
+  const backup = d.server.snapshot("p").update;
+  web.receive(backup);
+  const later = web.append("web");
+  d.server.web("p", later);
+  ipad.receive(later);
+  const two = ipad.prepend("two");
+  const three = ipad.extend(4, "three");
+  const four = ipad.prepend("four");
+  ids.two = await d.type(two, "two");
+  if (options.dependent !== false) {
+    ids.three = await d.type(three, "three");
+    ids.four = await d.type(four, "\nfour");
+  }
+  await d.drafts.journal.settled();
+  return { ids, backup, bytes: { zero, one, two, three, four } };
+}
+
+/** A page whose body holds text only the server-side author wrote, and an editor row that copies some of it. */
+async function withServerText(d: Device, pageId = "p") {
+  const server = author();
+  const ipad = author();
+  const base = server.append("alpha qzxserverword omega");
+  d.server.web(pageId, base);
+  ipad.receive(base);
+  await d.replica.write((tx) => appendDocumentUpdate(tx, { pageId, operationId: "server-body", bytes: base, origin: "remote" }));
+  const split = ipad.split(0, 6);
+  const typed = ipad.extend(0, "kvwipadword");
+  const splitId = await d.type(split, "\n", pageId);
+  const typedId = await d.type(typed, "kvwipadword", pageId);
+  await d.drafts.journal.settled();
+  return { split, typed, ids: [splitId, typedId] };
+}
+
+describe("reconciliation after a restore", () => {
+  it("deletes rows the restored body holds, renumbers rows that add to it, and recovers from the first row that does not integrate", async () => {
+    const d = await device();
+    const { ids, backup, bytes } = await restoredHistory(d);
+    await d.replica.write(function* (tx) {
+      yield* appendDocumentUpdate(tx, { pageId: "p", operationId: "remote-row", bytes: bytes.zero, origin: "remote" });
+      yield* tx.run(
+        { table: "document_heads", key: "p" },
+        `INSERT INTO document_heads(page_id, generation, sequence, revision, blocked) VALUES ('p', ?, '7', 'r', NULL)
+         ON CONFLICT(page_id) DO UPDATE SET sequence = '7'`,
+        [generation],
+      );
+    });
+    const before = await d.rows();
+    expect(before.map(({ operationId }) => operationId)).toEqual([ids.one, ids.two, ids.three, ids.four]);
+    const minted: string[] = [];
+    const result = await d.replica.write((tx) =>
+      reconcileDocumentRows(tx, "p", backup, { session: "session", generation: RESTORED }, () => {
+        const id = d.newId();
+        minted.push(id);
+        return id;
+      }),
+    );
+    expect(result).toEqual({ renumbered: minted, contained: 1, recovered: 2 });
+    const after = await d.rows();
+    expect(after).toHaveLength(1);
+    const [row] = after;
+    const two = before.find(({ operationId }) => operationId === ids.two)!;
+    expect(row).toMatchObject({ operationId: minted[0], sequence: two.sequence, session: "session", generation: RESTORED, dispatched: false, typed: "two" });
+    expect(Buffer.from(row!.bytes).equals(Buffer.from(bytes.two))).toBe(true);
+    expect(Object.values(ids)).not.toContain(minted[0]);
+    expect(await d.recovered()).toBe("three\nfour");
+    const state = await journalState(d.replica);
+    expect(state.updates.map(({ operation_id }) => operation_id)).toEqual([minted[0]]);
+    expect(state.edits.map(({ operation_id }) => operation_id)).toEqual([minted[0]]);
+    expect(state.heads).toEqual([]);
+    // The recovery update holds only the typed text, not the rows' bytes.
+    expect(await scanReplica(d.replica, [bytes.three, bytes.four])).toEqual([]);
+  });
+
+  it("is one write: a write interrupted before its commit changes nothing, and a committed one survives a relaunch and is not repeated", async () => {
+    const d = await device();
+    const { backup } = await restoredHistory(d);
+    const before = await journalState(d.replica);
+    await expect(
+      d.replica.write(function* (tx) {
+        yield* reconcileDocumentRows(tx, "p", backup, { session: "session", generation: RESTORED }, d.newId);
+        throw new Error("killed before the commit");
+      }),
+    ).rejects.toThrow("killed before the commit");
+    expect(await journalState(d.replica)).toEqual(before);
+
+    const result = await d.replica.write((tx) => reconcileDocumentRows(tx, "p", backup, { session: "session", generation: RESTORED }, d.newId));
+    const committed = await journalState(d.replica);
+    await d.replica.close();
+    const reopened = await d.manager.open(identity);
+    cleanup.push(() => reopened.close().catch(() => undefined));
+    expect(await journalState(reopened)).toEqual(committed);
+    expect(committed.updates.map(({ operation_id }) => operation_id)).toEqual(result!.renumbered);
+    // Every row is of the target now: nothing to do, nothing changes.
+    expect(await reopened.write((tx) => reconcileDocumentRows(tx, "p", backup, { session: "session", generation: RESTORED }, d.newId))).toBeUndefined();
+    expect(await journalState(reopened)).toEqual(committed);
+  });
+
+  it("keeps the IDs of rows already of the target, and leaves a page with draft rows to the drafts", async () => {
+    const d = await device([page("p"), page("q")]);
+    const ipad = author();
+    const stale = await d.type(ipad.append("stale"), "stale");
+    await d.publish([page("p"), page("q")], { generation: RESTORED });
+    const current = await d.type(ipad.append("current"), "current");
+    await d.replica.write(function* (tx) {
+      yield* appendDocumentUpdate(tx, { pageId: "q", operationId: "draft-row", bytes: author().append("draft"), origin: "local" });
+      yield* appendDocumentEdit(tx, { pageId: "q", operationId: "q-stale", session: "session", generation, update: author().append("q"), typed: "q" });
+    });
+    const renumbered = await d.replica.write((tx) => reconcileDocumentRows(tx, "p", new Uint8Array([0, 0]), { session: "session", generation: RESTORED }, d.newId));
+    expect(renumbered?.renumbered).toHaveLength(1);
+    expect((await d.rows()).map(({ operationId }) => operationId)).toEqual([renumbered!.renumbered[0], current]);
+    expect(renumbered!.renumbered[0]).not.toBe(stale);
+    const q = await journalState(d.replica);
+    expect(await d.replica.write((tx) => reconcileDocumentRows(tx, "q", new Uint8Array([0, 0]), { session: "session", generation: RESTORED }, d.newId))).toBeUndefined();
+    expect(await journalState(d.replica)).toEqual(q);
+  });
+
+  it("refuses a body that is itself incomplete and changes nothing", async () => {
+    const d = await device();
+    const { bytes } = await restoredHistory(d);
+    const before = await journalState(d.replica);
+    await expect(
+      d.replica.write((tx) => reconcileDocumentRows(tx, "p", bytes.three, { session: "session", generation: RESTORED }, d.newId)),
+    ).rejects.toThrow("incomplete");
+    expect(await journalState(d.replica)).toEqual(before);
+  });
+
+  it("once the catalog shows the new generation, sends only the rows the restored body lacks, once, under new IDs", async () => {
+    const d = await device();
+    const { ids, backup } = await restoredHistory(d);
+    d.server.restore("p", backup);
+    d.server.restoreGeneration(RESTORED);
+    await d.publish([page("p")], { generation: RESTORED });
+    await d.flush();
+    const restored = d.server.accepted.filter(({ generation: value }) => value === RESTORED);
+    expect(restored).toHaveLength(1);
+    expect(Object.values(ids)).not.toContain(restored[0]!.id);
+    expect(d.requests.filter(({ generation: value }) => value === RESTORED).flatMap(({ ids: sent }) => sent)).toEqual([restored[0]!.id]);
+    expect(await d.rows()).toEqual([]);
+    expect(d.server.text("p")).toBe(
+      "<paragraph>two</paragraph><paragraph>base</paragraph><paragraph>zero</paragraph><paragraph>one</paragraph>",
+    );
+    expect(await d.recovered()).toBe("three\nfour");
+    expect(await d.drafts.read("p")).toEqual({ text: "three\nfour", issue: "dependencies", recovered: true });
+    expect(await d.sidebarRecovery()).toEqual(["p"]);
+  });
+
+  it("reconciles from the downloaded body of the new generation without asking for a snapshot", async () => {
+    const d = await device();
+    const { backup } = await restoredHistory(d);
+    d.server.restore("p", backup);
+    d.server.restoreGeneration(RESTORED);
+    await d.publish([page("p")], { generation: RESTORED });
+    await d.replica.write((tx) =>
+      tx.run({ table: "download_pages", key: "p" }, "INSERT INTO download_pages(page_id, kind, generation, body) VALUES ('p', 'document', ?, ?)", [
+        RESTORED,
+        backup,
+      ]),
+    );
+    const snapshot = vi.fn();
+    d.server.snapshot = snapshot as never;
+    await d.flush();
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(d.server.accepted.filter(({ generation: value }) => value === RESTORED)).toHaveLength(1);
+    expect(await d.recovered()).toBe("three\nfour");
+  });
+
+  it("on mobile_generation_changed refreshes the catalog, then reconciles before sending anything again", async () => {
+    const d = await device();
+    const { ids, backup } = await restoredHistory(d, { dependent: false });
+    d.server.restore("p", backup);
+    d.server.restoreGeneration(RESTORED);
+    d.onRefresh(() => d.publish([page("p")], { generation: RESTORED }));
+    await d.flush();
+    // The rows went out under the generation the catalog showed, and the server refused them.
+    expect(d.requests.at(-1)).toEqual({ pageId: "p", generation, ids: [ids.one, ids.two] });
+    expect(d.generation()).toBe(RESTORED);
+    await d.flush();
+    const restored = d.server.accepted.filter(({ generation: value }) => value === RESTORED);
+    expect(restored).toHaveLength(1);
+    expect(Object.values(ids)).not.toContain(restored[0]!.id);
+    expect(d.requests.filter(({ generation: value }) => value === RESTORED).flatMap(({ ids: sent }) => sent)).toEqual([restored[0]!.id]);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBeUndefined();
+    expect(d.server.text("p")).toBe("<paragraph>two</paragraph><paragraph>base</paragraph><paragraph>zero</paragraph><paragraph>one</paragraph>");
+  });
+
+  it("on mobile_generation_changed, rows merged before the refusal are placed or recovered as one row", async () => {
+    const d = await device();
+    const { ids, backup } = await restoredHistory(d);
+    d.server.restore("p", backup);
+    d.server.restoreGeneration(RESTORED);
+    d.onRefresh(() => d.publish([page("p")], { generation: RESTORED }));
+    await d.flush();
+    // `two`, `three` and `four` were merged into one row before the request; it cannot integrate without the web edit.
+    const refused = d.requests.at(-1)!;
+    expect(refused.generation).toBe(generation);
+    expect(refused.ids[0]).toBe(ids.one);
+    expect(refused.ids).toHaveLength(2);
+    await d.flush();
+    expect(d.requests.filter(({ generation: value }) => value === RESTORED)).toEqual([]);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe("twothree\nfour");
+  });
+
+  it("reconciles a new catalog session after signing in again the same way", async () => {
+    const d = await device();
+    const { ids } = await restoredHistory(d);
+    const sentBefore = d.requests.length;
+    await d.publish([page("p")], { session: "session-2" });
+    await d.flush();
+    const sent = d.requests.slice(sentBefore).flatMap(({ ids: value }) => value);
+    // `one` is in the server's body already; the rest integrate into it, get new IDs, merge and go once.
+    expect(sent).toHaveLength(1);
+    for (const id of sent) expect(Object.values(ids)).not.toContain(id);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBeUndefined();
+    expect(d.server.text("p")).toBe(
+      "<paragraph>four</paragraph><paragraph>two</paragraph><paragraph>base</paragraph><paragraph>zero</paragraph><paragraph>one</paragraph><paragraph>webthree</paragraph>",
+    );
+  });
+});
+
+describe("access ends", () => {
+  it("when the catalog removes the page, replaces editor rows by their typed text in the purge's write; draft and raw rows keep their bytes", async () => {
+    const d = await device([page("p"), page("d")]);
+    const { split, typed } = await withServerText(d);
+    const raw = author().append("raw local row");
+    const draft = author().append("draft row");
+    await d.replica.write(function* (tx) {
+      yield* appendDocumentUpdate(tx, { pageId: "p", operationId: "raw-row", bytes: raw, origin: "local" });
+      yield* appendDocumentUpdate(tx, { pageId: "d", operationId: "draft-row", bytes: draft, origin: "local" });
+    });
+    const commits: string[][] = [];
+    d.replica.subscribe(({ changes }) => commits.push([...new Set(changes.map(({ table }) => table))]));
+    await d.publish([]);
+    // One write: the catalog, the purge and the recovery text.
+    const write = commits.find((tables) => tables.includes("sync_detached_updates"))!;
+    expect(write).toEqual(expect.arrayContaining(["sync_catalog", "document_updates", "document_edits", "sync_detached_updates"]));
+    expect(await d.recovered()).toBe("\nkvwipadword");
+    const detached = await d.replica.read<{ page_id: string; operation_id: string; bytes: Uint8Array }>(
+      "SELECT page_id, operation_id, bytes FROM sync_detached_updates ORDER BY page_id, operation_id",
+    );
+    expect(detached.map(({ page_id, operation_id }) => [page_id, operation_id])).toEqual([
+      ["d", "draft-row"],
+      ["p", "raw-row"],
+      ["p", RECOVERED_TEXT],
+    ]);
+    expect(Buffer.from(detached[0]!.bytes).equals(Buffer.from(draft))).toBe(true);
+    expect(Buffer.from(detached[1]!.bytes).equals(Buffer.from(raw))).toBe(true);
+    expect(await journalState(d.replica)).toMatchObject({ updates: [], edits: [], heads: [], trash: [] });
+    expect(await scanReplica(d.replica, ["qzxserverword", split, typed])).toEqual([]);
+    expect(await scanReplica(d.replica, ["kvwipadword"])).toEqual(["sync_detached_updates.bytes"]);
+    expect(await d.drafts.read("p")).toEqual({ text: "\nkvwipadword", issue: "gone", recovered: true });
+    expect(await d.sidebarRecovery()).toContain("p");
+  });
+
+  it("joins the typed text of merged and dispatched rows in sequence order", async () => {
+    const d = await device();
+    const ipad = author();
+    const first = await d.type(ipad.append("a"), "first ");
+    await d.replica.write((tx) => markDispatched(tx, "p", [first]));
+    await d.type(ipad.append("b"), "second ");
+    await d.type(ipad.append("c"), "third\n");
+    await d.type(ipad.append("d"), "fourth");
+    await d.drafts.journal.settled();
+    expect(await d.replica.write((tx) => mergeUndispatched(tx, "p", d.newId))).toBe(1);
+    const rows = await d.rows();
+    expect(rows.map(({ typed }) => typed)).toEqual(["first ", "second third\nfourth"]);
+    await d.publish([]);
+    expect(await d.recovered()).toBe("first second third\nfourth");
+    // Text recovered later for the same page follows, as a new paragraph.
+    await d.publish([page("p")]);
+    await d.type(ipad.append("e"), "later");
+    await d.publish([]);
+    expect(await d.recovered()).toBe("first second third\nfourth\nlater");
+  });
+
+  it("when the page stops being a Document, recovers the rows and removes the Document's body", async () => {
+    const d = await device();
+    const { split, typed } = await withServerText(d);
+    await d.publish([{ ...page("p"), pageType: "whiteboard" }]);
+    expect(await d.recovered()).toBe("\nkvwipadword");
+    expect(await journalState(d.replica)).toMatchObject({ updates: [], edits: [], heads: [] });
+    expect(await scanReplica(d.replica, ["qzxserverword", split, typed])).toEqual([]);
+    expect(await d.drafts.read("p")).toEqual({ text: "\nkvwipadword", issue: "dependencies", recovered: true });
+  });
+
+  it("on 409 unsupported_page_type, recovers the rows and refreshes the catalog", async () => {
+    const d = await device();
+    const { split, typed } = await withServerText(d);
+    let refreshed = 0;
+    d.onRefresh(async () => {
+      refreshed++;
+      await d.publish([{ ...page("p"), pageType: "whiteboard" }]);
+    });
+    d.refuseWith(() => apiError(409, { error: "unsupported_page_type" }));
+    await d.flush();
+    expect(refreshed).toBe(1);
+    expect(await d.recovered()).toBe("\nkvwipadword");
+    expect(await d.rows()).toEqual([]);
+    expect(await scanReplica(d.replica, ["qzxserverword", split, typed])).toEqual([]);
+  });
+
+  it("when the account's session ends for good, offers typed text only, in the replica and in the recovery export", async () => {
+    const d = await device();
+    const { split, typed } = await withServerText(d);
+    await d.drafts.journal.settled();
+    let intent: RecoveryIntent | null = null;
+    const recovery = new AccountRecovery(d.manager, identity, {
+      load: async () => intent,
+      save: async (value) => void (intent = value),
+      remove: async () => void (intent = null),
+    });
+    // Before the scrub, the export offered ahead of an account deletion already holds only the typed text.
+    let early = "";
+    await recovery.exportBeforeDeletion(async (content) => {
+      early = content;
+      return true;
+    }, String);
+    expect(early).not.toContain(Buffer.from(split).toString("base64url"));
+    expect(JSON.parse(early.slice(early.indexOf("{"))).documentUpdates).toEqual([
+      { pageId: "p", operationId: "unsent-text", updateBase64url: expect.any(String) },
+    ]);
+    await recovery.begin("session_revoked", d.replica);
+    expect(await recovery.finish()).toBe(false);
+    expect(intent).toMatchObject({ phase: "choice", scrubbed: true });
+    expect(await scanReplica(d.replica, ["qzxserverword", split, typed])).toEqual([]);
+    expect(await d.recovered()).toBe("\nkvwipadword");
+    let exported = "";
+    await recovery.export(async (content) => {
+      exported = content;
+      return false;
+    }, String);
+    const data = JSON.parse(exported.slice(exported.indexOf("{"))) as { documentUpdates: { pageId: string; operationId: string; updateBase64url: string }[] };
+    expect(data.documentUpdates.map(({ pageId, operationId }) => [pageId, operationId])).toEqual([["p", RECOVERED_TEXT]]);
+    const bytes = Buffer.from(data.documentUpdates[0]!.updateBase64url, "base64url");
+    expect(bytes.includes(Buffer.from("kvwipadword"))).toBe(true);
+    for (const needle of ["qzxserverword", split, typed]) expect(bytes.includes(Buffer.from(needle))).toBe(false);
+  });
+
+  it("tells an open editing session once, when its page stops being readable in its session and generation", async () => {
+    const d = await device([page("p"), page("q")]);
+    const ended = vi.fn();
+    const other = vi.fn();
+    const stop = d.drafts.watchAccess("p", { session: "session", generation }, ended);
+    const stopOther = d.drafts.watchAccess("q", { session: "session", generation }, other);
+    await d.publish([page("p"), page("q")]);
+    await vi.waitFor(() => expect(d.replica.read("SELECT 1 FROM sync_catalog")).resolves.toHaveLength(1));
+    expect(ended).not.toHaveBeenCalled();
+    await d.publish([page("q")]);
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledTimes(1));
+    await d.publish([page("q")], { generation: RESTORED });
+    await vi.waitFor(() => expect(other).toHaveBeenCalledTimes(1));
+    await d.publish([page("p"), page("q")]);
+    expect(ended).toHaveBeenCalledTimes(1);
+    stop();
+    stopOther();
+  });
+
+  it("Discard removes recovered text, and the page leaves the recovery list", async () => {
+    const d = await device();
+    await d.type(author().append("x"), "typed");
+    await d.publish([]);
+    expect(await d.sidebarRecovery()).toEqual(["p"]);
+    await d.drafts.discard("p");
+    expect(await d.recovered()).toBeUndefined();
+    expect(await d.sidebarRecovery()).toEqual([]);
+    expect(await d.drafts.read("p")).toBeUndefined();
+  });
+});
+
+describe("trash", () => {
+  it("keeps a trashed page's rows with their IDs, blocked as gone, and sends them with the same IDs once it is restored", async () => {
+    const d = await device();
+    const ipad = author();
+    d.server.web("p", ipad.append("base"));
+    const first = await d.type(ipad.append("one"), "one");
+    const second = await d.type(ipad.append("two"), "two");
+    await d.publish([], { trash: ["p"] });
+    expect((await d.rows()).map(({ operationId }) => operationId)).toEqual([first, second]);
+    expect(await d.head()).toBe("gone");
+    expect(await d.recovered()).toBeUndefined();
+    expect(await d.sidebarRecovery()).toEqual([]);
+    d.server.access.set("p", "hidden");
+    await d.flush();
+    expect(d.requests).toEqual([]);
+    d.server.access.delete("p");
+    await d.publish([page("p")]);
+    expect((await journalState(d.replica)).trash).toEqual([]);
+    await d.flush();
+    // The two rows were merged before their first request: the IDs sent are the journal's, and nothing was recovered.
+    const sent = d.requests.flatMap(({ ids }) => ids);
+    expect(sent).toHaveLength(1);
+    expect(d.server.accepted.map(({ id }) => id)).toEqual(sent);
+    expect(d.server.text("p")).toBe("<paragraph>base</paragraph><paragraph>one</paragraph><paragraph>two</paragraph>");
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBeUndefined();
+  });
+
+  it("resends dispatched rows with the same IDs after a restore from the trash", async () => {
+    const d = await device();
+    const ipad = author();
+    d.server.web("p", ipad.append("base"));
+    const id = await d.type(ipad.append("one"), "one");
+    d.loseReplies();
+    await d.flush();
+    await d.publish([], { trash: ["p"] });
+    await d.publish([page("p")]);
+    await d.flush();
+    expect(d.requests.map(({ ids }) => ids)).toEqual([[id], [id]]);
+    expect(d.server.accepted.map(({ id: value }) => value)).toEqual([id]);
+    expect(await d.rows()).toEqual([]);
+  });
+
+  it("holds a child trashed with its parent, and ends access once the parent is deleted for good", async () => {
+    const parent = page("t");
+    const child = { ...page("c"), parentId: "t" };
+    const d = await device([parent, child]);
+    const { split, typed } = await withServerText(d, "c");
+    await d.publish([], { trash: ["t"] });
+    expect((await journalState(d.replica)).trash).toEqual([{ page_id: "c", root: "t" }]);
+    expect(await d.head("c")).toBe("gone");
+    expect(await d.recovered("c")).toBeUndefined();
+    // Another page leaves the trash: the hold stays.
+    await d.publish([], { trash: ["t", "other"] });
+    expect((await d.rows("c")).length).toBe(2);
+    await d.publish([], { trash: ["other"] });
+    expect(await d.recovered("c")).toBe("\nkvwipadword");
+    expect(await journalState(d.replica)).toMatchObject({ updates: [], edits: [], heads: [], trash: [] });
+    expect(await scanReplica(d.replica, ["qzxserverword", split, typed])).toEqual([]);
+  });
+
+  it("treats a page the trash list does not show as removed", async () => {
+    const d = await device();
+    await d.type(author().append("x"), "typed");
+    await d.publish([], { trash: ["someone-else"], more: true });
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe("typed");
+  });
+
+  it("keeps a trashed draft's rows in place and sends them when it is restored", async () => {
+    const d = await device([]);
+    const edits = new SidebarEdits(
+      SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
+    );
+    const id = randomUUID();
+    await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+    await d.drafts.save(id, "Typed in Note");
+    await d.publish([page(id)]);
+    await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
+    const rows = (await d.rows(id)).map(({ operationId }) => operationId);
+    expect(rows).toHaveLength(1);
+    await d.publish([], { trash: [id] });
+    expect((await d.rows(id)).map(({ operationId }) => operationId)).toEqual(rows);
+    expect(await d.replica.read("SELECT 1 FROM sync_detached_updates")).toEqual([]);
+    await d.publish([page(id)]);
+    await d.flush();
+    expect(d.server.accepted.map(({ id: value }) => value)).toEqual(rows);
+    expect(d.server.text(id)).toContain("Typed in Note");
+  });
+});

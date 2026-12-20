@@ -9,6 +9,7 @@ import { recoveryLocked } from "../sync/outbox";
 import type { CommandContext } from "../sync/types";
 import { draftParagraphs, draftText, editDraft } from "./draftText";
 import { DocumentJournal, type Block } from "./edit/journal";
+import { RECOVERED_TEXT, readRecoveredText } from "./edit/access";
 import { DocumentRequestBudget, DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
 export function* seedDocument(tx: WriteTransaction, pageId: string, command: string, databaseId?: string): Task<void> {
@@ -29,9 +30,13 @@ type Draft = CommandContext & {
 type DraftRead = {
   text: string; base?: Uint8Array;
   issue?: Refusal | "rich" | "upgrade";
+  /** Text recovered from editor rows, offered with Copy and Discard only: nothing is left to retry. */
+  recovered?: true;
 };
 const authority = new Set(["document_drafts", "sync_catalog", "sync_outbox", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const watched = new Set([...authority, "document_updates", "sync_detached_updates", "download_pages"]);
+/** Tables whose commits can end an editing session's access to its page. */
+const access = new Set(["sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const shown = (refusal: Refusal | Block): Refusal => (refusal === "too-large" ? "rejected" : refusal);
 
 function* context(tx: ReadTransaction, id: string) {
@@ -117,9 +122,22 @@ function* recoverText(tx: ReadTransaction, id: string) {
   }
 }
 
+/**
+ * Text recovered from a page's editor rows, for a page with no draft of this session: when access ended the page is
+ * gone; when a restore or a new session could not place the rows, the page is there but lacks what they depend on.
+ */
+function* recovered(tx: ReadTransaction, id: string): Task<DraftRead | undefined> {
+  const catalog = yield* readCatalogState(tx);
+  if (!catalog || (yield* recoveryLocked(tx))) return;
+  const text = yield* readRecoveredText(tx, id);
+  if (text === undefined) return;
+  const [page] = yield* tx.all("SELECT 1 FROM sync_frames WHERE key = 'page:' || ?", [id]);
+  return { text, issue: page ? "dependencies" : "gone", recovered: true };
+}
+
 function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire: boolean) {
   const current = yield* context(tx, id);
-  if (!current || current.draft.retired) return;
+  if (!current || current.draft.retired) return yield* recovered(tx, id);
   const { draft, catalog } = current;
   const access = yield* draftAccess(tx, id);
   const clock = draft.refusal === "clock";
@@ -189,8 +207,61 @@ export class DocumentDrafts {
 
   async authored(id: string) {
     if (!this.available()) return false;
-    const current = await this.replica.readSnapshot((tx) => context(tx, id));
+    const current = await this.replica.readSnapshot(function* (tx) {
+      return (yield* context(tx, id)) ?? (yield* recovered(tx, id));
+    });
     return !!current && this.available();
+  }
+
+  /**
+   * Calls `ended` once, when the page stops being a Document this account may read in `edited`'s catalog session and
+   * restore generation: removed or moved to the trash, no longer a Document, a new generation or session, or the
+   * account's recovery. An editing session closes and destroys its document then; the purge has already turned its
+   * unsent rows into recovery text, or the sender reconciles them.
+   */
+  watchAccess(id: string, edited: { session: string; generation: string }, ended: () => void): () => void {
+    let done = false;
+    let checking = false;
+    let again = false;
+    const check = async () => {
+      if (checking) {
+        again = true;
+        return;
+      }
+      checking = true;
+      try {
+        do {
+          again = false;
+          const open = await this.replica.readSnapshot(function* (tx) {
+            const catalog = yield* readCatalogState(tx);
+            if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return false;
+            if (catalog.session !== edited.session || catalog.watermark.incarnation !== edited.generation) return false;
+            const [page] = yield* tx.all<{ document: number }>(
+              `SELECT frame->>'kind' <> 'database' AND coalesce(frame->>'pageType','document') = 'document' AS document
+               FROM sync_frames WHERE key = 'page:' || ?`, [id],
+            );
+            if (page) return !!page.document;
+            return (yield* tx.all(`SELECT 1 ${readableRows} AND r.subject = ? AND coalesce(r.body->>'$.row.pageType','document') = 'document' LIMIT 1`,
+              [id])).length > 0;
+          }).catch(() => true);
+          if (!open && !done) {
+            done = true;
+            stop();
+            ended();
+          }
+        } while (again && !done);
+      } finally {
+        checking = false;
+      }
+    };
+    const stop = this.replica.subscribe(({ changes }) => {
+      if (!done && changes.some(({ table }) => access.has(table))) void check();
+    });
+    void check();
+    return () => {
+      done = true;
+      stop();
+    };
   }
 
   subscribe = (id: string, read: () => void) => this.replica.subscribe(({ changes }) => {
@@ -296,7 +367,13 @@ export class DocumentDrafts {
     if (!available()) return;
     await this.replica.write(function* (tx) {
       const current = yield* context(tx, id);
-      if (!current || current.draft.retired) return;
+      if (!current || current.draft.retired) {
+        // Text recovered from editor rows is the only thing left for the page.
+        guardCommit(tx, () => { if (!available()) throw new ConnectionError("cancelled"); });
+        yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ? AND operation_id = ?",
+          [id, RECOVERED_TEXT]);
+        return;
+      }
       guardCommit(tx, () => { if (!available()) throw new ConnectionError("cancelled"); });
       yield* storageTransaction(tx).runInternal({ table: "document_updates", key: id },
         "DELETE FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0", [id]);
