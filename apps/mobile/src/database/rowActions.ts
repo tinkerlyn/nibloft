@@ -14,7 +14,14 @@ export type RowActions = {
   createBelow(after: string, group?: string): void;
   /** Creates a sub-item of a row, as "Add a sub-item" on the web; absent when rows can't be created. */
   addSubItem?: (row: DatabaseRow) => void;
-  commit(rowId: string, prop: DatabaseProperty, value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[]): Promise<void>;
+  commit(
+    rowId: string,
+    prop: DatabaseProperty,
+    value: CellValue,
+    expected?: CellValue,
+    relatedRows?: readonly RelatedRowDraft[],
+    live?: CellValue,
+  ): Promise<void>;
   canEdit(rowId: string): boolean;
   duplicate?: (row: DatabaseRow) => (() => void) | undefined;
   retainDraft?: () => () => void;

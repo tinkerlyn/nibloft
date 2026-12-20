@@ -1,7 +1,7 @@
 import { CryptoDigestAlgorithm, CryptoEncoding, digestStringAsync, getRandomValues } from "expo-crypto";
 import { connectionKeychain, type DisplayImage, type ImageProfile } from "../../modules/connection-keychain";
 import { nibloftCore } from "../../modules/nibloft-core";
-import type { AssetTransport } from "./assets";
+import { keptCopyChanged, type AssetTransport } from "./assets";
 import { decodeCatalog } from "./catalog";
 import { ConnectionClient } from "./client";
 import type { Credentials, CredentialVault, OwedRevocation } from "./credentials";
@@ -142,6 +142,14 @@ const assetTransport: AssetTransport = async (request) => {
       // The native upload removes the spool after completion. This also covers cancellation before it starts.
       await nibloftCore.replicaRemove(prepared.path).catch(() => undefined);
     }
+  }
+  if (asset.kind === "chunk") {
+    const { path, offset, length } = asset.upload;
+    const result = await nativeRequest<WireResponse | { copyChanged: true }>(request, (id) =>
+      connectionKeychain.requestUploadChunk(id, url, headers, path, offset, length, timeoutMs),
+    );
+    if ("copyChanged" in result) throw new ConnectionError("storage", { delivery: "unsent", serverCode: keptCopyChanged });
+    return result;
   }
   if (asset.kind === "multipart") {
     const { file, fields = {} } = asset.upload;

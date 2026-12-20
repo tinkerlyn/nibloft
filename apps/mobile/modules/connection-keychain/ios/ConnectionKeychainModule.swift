@@ -11,6 +11,7 @@ public final class ConnectionKeychainModule: Module {
   private let owner = UUID()
   private var picker: (any UIDocumentPickerDelegate)?
   private var importPicker: ImportFilePicker?
+  private var photoPicker: AttachmentPhotoPicker?
   private var monitor: NWPathMonitor?
 
   private static func downloadPath(_ path: NWPath?) -> [String: Bool] {
@@ -175,6 +176,46 @@ public final class ConnectionKeychainModule: Module {
         promise.resolve(result)
       }
     }
+
+    AsyncFunction("requestUploadChunk") { (id: String, url: String, headers: [String: String], path: String, offset: Int, length: Int,
+                                           timeoutMs: Double, promise: Promise) in
+      guard (1 ... 120_000).contains(timeoutMs),
+        var request = ConnectionHTTP.request(url, method: "PATCH", headers: headers, body: nil, timeoutMs: timeoutMs) else {
+        promise.resolve(["error": "invalid_request", "delivery": "unsent"])
+        return
+      }
+      guard let body = AttachmentCopy.slice(path, offset: offset, length: length) else {
+        promise.resolve(["copyChanged": true])
+        return
+      }
+      request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+      request.httpBody = body
+      self.http.start(id: id, request: request, limit: ConnectionHTTP.accountAssetLimit) { promise.resolve($0) }
+    }
+
+    AsyncFunction("pickAttachments") { (source: String, paths: [String], limit: Int, promise: Promise) in
+      guard (1 ... 10).contains(paths.count), (1 ... AttachmentCopy.limit).contains(limit), ["files", "photos"].contains(source),
+        self.picker == nil, self.importPicker == nil, self.photoPicker == nil,
+        let presenter = self.appContext?.utilities?.currentViewController() else {
+        promise.resolve(["error": "invalid_request"])
+        return
+      }
+      if source == "photos" {
+        let picker = AttachmentPhotoPicker(paths: paths, limit: limit) { [weak self] result in
+          self?.photoPicker = nil
+          promise.resolve(result)
+        }
+        self.photoPicker = picker
+        presenter.present(AttachmentPhotoPicker.controller(selectionLimit: paths.count, delegate: picker), animated: true)
+        return
+      }
+      let picker = AttachmentFilePicker(paths: paths, limit: limit) { [weak self] result in
+        self?.picker = nil
+        promise.resolve(result)
+      }
+      self.picker = picker
+      presenter.present(AttachmentFilePicker.controller(multiple: paths.count > 1, delegate: picker), animated: true)
+    }.runOnQueue(.main)
 
     AsyncFunction("pickAccountFile") { (mimeTypes: [String], promise: Promise) in
       let types = mimeTypes.compactMap { UTType(mimeType: $0) }

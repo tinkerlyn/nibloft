@@ -1,0 +1,60 @@
+{
+  "madeAt": 1797753600000,
+  "token": "nm_at_Muh0yfMk2Nd5SWPUFr9jrew6dRpKRKS8FWywf6wmQb4",
+  "identity": {
+    "issuer": "https://old-replica.test",
+    "userId": "3256a6d9-6e90-4b53-ac51-18251d7dcd22",
+    "instanceId": "01a6cc6471924a62b405178838f9fd8b"
+  },
+  "workspaceId": "fb680500-a124-41f7-b6e1-525c0807bc70",
+  "databaseId": "e6719b80-8b22-4987-9f53-23eb731e7f7c",
+  "rowId": "b381dd3e-fb0b-421a-8671-d1fbdf2b45e1",
+  "amountId": "da805ad2-12e2-45ba-a4ac-0f0fab00490c",
+  "pageId": "dab562fb-44c6-4230-88c8-3517493be213",
+  "filePage": "4c0aee747a314b828a107d9c6099736c",
+  "file": {
+    "filename": "Rent.pdf",
+    "contentType": "application/pdf",
+    "size": 652,
+    "hash": "ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c"
+  },
+  "cellEdit": "01a29276-f9e0-7fe9-92d9-48020f90423c",
+  "queued": {
+    "outbox": [
+      {
+        "sequence": 1,
+        "id": "01a29276-f9e0-7fe9-92d9-48020f90423c",
+        "command": "{\"id\":\"01a29276-f9e0-7fe9-92d9-48020f90423c\",\"dependsOn\":[],\"base\":{},\"type\":\"row.setCells\",\"payload\":{\"id\":\"b381dd3e-fb0b-421a-8671-d1fbdf2b45e1\",\"databaseId\":\"e6719b80-8b22-4987-9f53-23eb731e7f7c\",\"values\":{\"da805ad2-12e2-45ba-a4ac-0f0fab00490c\":7}}}",
+        "state": "queued"
+      }
+    ],
+    "documentUpdates": [
+      {
+        "operation_id": "01a29276-f9e0-75bc-a12c-a46cffe5bf39",
+        "page_id": "dab562fb-44c6-4230-88c8-3517493be213",
+        "bytes": "0103C69FCFF2050087F1BBE29D090003097061726167726170680700C69FCFF20500060400C69FCFF205011B5772697474656E206F66666C696E65206F6E20746865206950616400"
+      }
+    ],
+    "filePages": [
+      {
+        "sequence": 1,
+        "id": "4c0aee747a314b828a107d9c6099736c",
+        "generation": "3c07c68b52b2f1ff134a2540170110cb",
+        "intent": "{\"destination\":{\"workspaceId\":\"fb680500-a124-41f7-b6e1-525c0807bc70\",\"parentId\":null},\"file\":{\"filename\":\"Rent.pdf\",\"contentType\":\"application/pdf\",\"size\":652,\"hash\":\"ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c\"},\"title\":\"Rent\"}",
+        "sent_at": null,
+        "receipt": null,
+        "failure": null,
+        "attempts": 0,
+        "retry_at": null
+      }
+    ]
+  },
+  "files": [
+    "accounts/9b23a2afc820b89ffa48d96e71e724597d691b570d91f1868f402b570cd65bb7/authored/ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+    "accounts/9b23a2afc820b89ffa48d96e71e724597d691b570d91f1868f402b570cd65bb7/identity.json",
+    "accounts/9b23a2afc820b89ffa48d96e71e724597d691b570d91f1868f402b570cd65bb7/initialized",
+    "accounts/9b23a2afc820b89ffa48d96e71e724597d691b570d91f1868f402b570cd65bb7/originals/ed992cdab80f0810740fe737ac9924553553f3b06bc8945aea18bbd146e4f31c",
+    "accounts/9b23a2afc820b89ffa48d96e71e724597d691b570d91f1868f402b570cd65bb7/replica.sqlite.gz",
+    "install-id"
+  ]
+}

@@ -29,6 +29,8 @@ type Props = {
   dismissEdit: () => void;
   unparsed?: DraftInput;
   copyDraft: () => void;
+  /** The draft follows the cell's current value while the editor is open (file cells). */
+  followsCell?: boolean;
   change: (input: DraftInput) => void;
   save: () => void;
   blur: () => void;
@@ -55,6 +57,7 @@ export function AdvancedCellEditor({
   tabKey,
   unparsed,
   copyDraft,
+  followsCell,
 }: Props) {
   const { t, scheme, dateOrder } = useAccountPresentation();
   const keys = useRef<GridKeysHandle>(null);
@@ -128,7 +131,17 @@ export function AdvancedCellEditor({
                   submit={returnKey}
                 />
               )}
-              {prop.type === "file" && <FileFields rowId={rowId} value={draft as FileValue[] | null} setValue={setValue} />}
+              {prop.type === "file" && (
+                <FileFields
+                  prop={prop}
+                  rowId={rowId}
+                  rowTitle={rowTitle}
+                  value={draft as FileValue[] | null}
+                  cell={value as FileValue[] | null}
+                  followsCell={followsCell}
+                  setValue={setValue}
+                />
+              )}
               {recovered && <EditorText tone="secondary">{t("mobileDatabase.recoveredDraft")}</EditorText>}
               {error && <EditorButton label={t(error)} onPress={() => (error === "mobileSidebar.syncConflicted" ? save() : showError(error, input))} />}
             </ScrollView>

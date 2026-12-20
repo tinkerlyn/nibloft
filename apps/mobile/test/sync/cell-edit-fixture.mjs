@@ -3,6 +3,7 @@ import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-tem
 import { expect } from "vitest";
 import { startMobileGeneration } from "../../../server/src/mobile/changes/generation.ts";
 import { Client, inviteUser } from "../../../server/test/helpers.ts";
+import { keptCopyChanged } from "../../src/connection/assets";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
 import { DatabaseModel } from "../../src/database/model";
@@ -13,13 +14,14 @@ import { connectionTransport } from "../../src/sync/wire";
 import { startConnectionServers } from "../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { join } from "node:path";
+import { open as openFile } from "node:fs/promises";
 
 export function ok(response) {
   expect(response.statusCode, response.body).toBe(200);
   return response.json();
 }
 
-export async function fixture(cleanup, { legacy = false } = {}) {
+export async function fixture(cleanup, { legacy = false, migrations: replicaMigrations } = {}) {
   const local = await startConnectionServers();
   cleanup.push(local.close);
   const instance = local.instances[0];
@@ -31,8 +33,16 @@ export async function fixture(cleanup, { legacy = false } = {}) {
   let beforeSend,
     intercept,
     onReply,
+    uploads,
     exactBases = true,
     offset = 0;
+
+  /** Upload-route requests pass through the test's hook, which may forward, drop, or answer them. */
+  async function viaUploads(request, forward) {
+    if (!uploads) return forward(request);
+    const url = new URL(request.url);
+    return uploads({ method: request.method ?? "GET", path: url.pathname, query: url.searchParams, body: request.body }, () => forward(request));
+  }
 
   async function connect(cookie = instance.cookie) {
     let catalog = { profiles: [], accounts: [] };
@@ -53,7 +63,26 @@ export async function fixture(cleanup, { legacy = false } = {}) {
           tokens.delete(key);
         },
       },
+      // The native PATCH of one kept-file slice, read here from the replica's file store.
+      assetTransport: async (request) => {
+        if (request.asset.kind !== "chunk") throw new ConnectionError("invalid_request");
+        const { path, offset, length } = request.asset.upload;
+        const handle = await openFile(path, "r");
+        const body = Buffer.alloc(length);
+        try {
+          const { bytesRead } = await handle.read(body, 0, length, offset);
+          if (bytesRead !== length) throw new ConnectionError("storage", { delivery: "unsent", serverCode: keptCopyChanged });
+        } finally {
+          await handle.close();
+        }
+        const { asset: _asset, ...wire } = request;
+        return viaUploads(
+          { ...wire, headers: { ...wire.headers, "content-type": "application/octet-stream", "content-length": String(length) }, body },
+          local.transport,
+        );
+      },
       transport: async (request) => {
+        if (new URL(request.url).pathname.includes("/assets/uploads")) return viaUploads(request, local.transport);
         const commands = request.url.endsWith(mobileApiPrefix + "/commands");
         if (commands && beforeSend) {
           const hook = beforeSend;
@@ -100,7 +129,7 @@ export async function fixture(cleanup, { legacy = false } = {}) {
     return { client, identity: await signIn(), signIn };
   }
 
-  async function open({ client, identity }, directory = root, migrations) {
+  async function open({ client, identity }, directory = root, migrations = replicaMigrations) {
     const manager = new ReplicaManager(nodeSql, nodeFiles(directory), migrations);
     const replica = await manager.open({ canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId });
     cleanup.push(() => replica.close());
@@ -118,7 +147,7 @@ export async function fixture(cleanup, { legacy = false } = {}) {
       transport: databaseTransport(client, identity),
       plugins: () => [{ id: "rating", enabled: true }],
     });
-    return { replica, engine, transport, model };
+    return { replica, engine, transport, model, manager };
   }
 
   return {
@@ -139,6 +168,10 @@ export async function fixture(cleanup, { legacy = false } = {}) {
     },
     onReply: (hook) => {
       onReply = hook;
+    },
+    /** Wraps each device upload request: `(request, forward) => response`. Clear with nothing. */
+    uploads: (hook) => {
+      uploads = hook;
     },
     dropReply: () => {
       onReply = () => {

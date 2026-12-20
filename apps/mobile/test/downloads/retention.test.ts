@@ -235,6 +235,41 @@ it("rechecks budget candidates when an edit lands during a fetch and evicts the 
   expect(await f.replica.read("SELECT page_id FROM download_visits WHERE budget_evicted")).toEqual([{ page_id: "clean" }]);
 });
 
+it("keeps a row and its database while a file added to the row's file cell waits, and evicts them after it is gone", async () => {
+  const f = await open();
+  await catalog(f.replica, [space(), page("db"), page("row"), page("clean"), page("new"), page("newer")]);
+  await f.queue.settings({ budget: 6 });
+  await cacheCopy(f, "db", now - 4);
+  await cacheCopy(f, "row", now - 3);
+  await cacheCopy(f, "clean", now - 2);
+  await f.queue.settled();
+  const keep = (table: string) =>
+    f.replica.write(function* (tx) {
+      yield* tx.run(
+        { table },
+        `INSERT INTO database_file_uploads (id, selection, database_id, row_id, property_id, row_title, property_name, hash, size, filename,
+           media_type, start_request, finalize_request) VALUES ('kept', '{"databaseId":"db"}', 'db', 'row', 'files', 'Row', 'Files', ?, 1, 'a.txt',
+           'text/plain', 'start', 'finalize')`,
+        ["0".repeat(64)],
+      );
+    });
+  await keep("database_file_uploads");
+  f.queue.openReader("new").load();
+  await f.queue.settled();
+  // Under budget pressure the clean page goes; the row and the database with the waiting file stay.
+  expect(await stored(f.replica)).toEqual(["db", "new", "row"]);
+  for (const id of ["db", "row"]) await expect(f.queue.removeDownloads(selection(id))).rejects.toMatchObject({ reason: "unsent" });
+  await f.replica.write(function* (tx) {
+    yield* tx.run({ table: "database_file_uploads" }, "DELETE FROM database_file_uploads");
+  });
+  f.queue.openReader("newer").load();
+  await f.queue.settled();
+  expect(await stored(f.replica)).not.toContain("db");
+  await f.queue.removeDownloads(selection("row"));
+  await f.queue.settled();
+  expect(await stored(f.replica)).not.toContain("row");
+});
+
 // Suspend the driver after DELETE, with the real SQLite transaction still open.
 // Write and flush a checkpoint before allowing the driver to commit.
 function interceptCommit(table: string) {

@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { RecoveryIntent } from "../../src/account/recovery/flow";
 import type { AccountRecoveryReason } from "../../src/connection/client";
 import type { AccountConnection, AccountIdentity } from "../../src/connection/types";
+import { pendingFileCellWork } from "../../src/database/files/uploads";
 import type { DatabaseTransport } from "../../src/database/model";
 import { nativeCellDrafts } from "../../src/database/nativeDrafts";
 import type { Replica } from "../../src/storage";
@@ -13,6 +14,7 @@ import { testIdentity } from "../storage/storage.corpus";
 
 const mocks = vi.hoisted(() => ({
   configure: vi.fn(),
+  register: vi.fn(),
   open: vi.fn<() => Promise<Replica>>(),
   transport: vi.fn<() => DatabaseTransport>(),
   save: vi.fn<(intent: RecoveryIntent) => Promise<void>>(),
@@ -60,11 +62,18 @@ vi.mock("../../src/connection/runtime", () => ({
 }));
 vi.mock("../../src/database/model/wire", () => ({ databaseTransport: mocks.transport }));
 vi.mock("../../src/storage/expo", () => ({
-  replicaStorage: { registerUnsentWork() {}, open: mocks.open, initialize: async () => [] },
+  replicaStorage: { registerUnsentWork: mocks.register, open: mocks.open, initialize: async () => [] },
   expoReplicaFiles: { root: async () => "/replicas", remove: async () => undefined },
 }));
 vi.mock("../../src/import/native", () => ({ countUnfinishedImports: async () => 0, endImports: async () => {} }));
 vi.mock("../../src/notifications/cleanup", () => ({ retireAccountNotifications: async () => {} }));
+
+// Calls are cleared before each test, so read what importing the module registered now.
+const registered = mocks.register.mock.calls.map(([work]) => work);
+
+it("counts files kept for database file cells as unsent work before the account leaves the iPad", () => {
+  expect(registered).toContain(pendingFileCellWork);
+});
 
 const beginRecovery = mocks.configure.mock.calls[0]?.[0] as (target: AccountIdentity, reason: AccountRecoveryReason) => Promise<void>;
 

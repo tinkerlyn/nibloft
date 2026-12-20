@@ -81,22 +81,22 @@ export const Cell = memo(function Cell({
           importantForAccessibility="no"
         />
       ) : (
-      <Text
-        numberOfLines={lines}
-        style={[
-          styles.value,
-          { color: colors.labelPrimary[scheme] },
-          optionColor && {
-            color: optionColor.label[scheme],
-            backgroundColor: optionColor.fill[scheme],
-            paddingHorizontal: space[1],
-            borderRadius: radius.chip,
-          },
-          ["number", "currency", "percent"].includes(prop.type) && styles.number,
-        ]}
-      >
-        {text || (mark ? "—" : "")}
-      </Text>
+        <Text
+          numberOfLines={lines}
+          style={[
+            styles.value,
+            { color: colors.labelPrimary[scheme] },
+            optionColor && {
+              color: optionColor.label[scheme],
+              backgroundColor: optionColor.fill[scheme],
+              paddingHorizontal: space[1],
+              borderRadius: radius.chip,
+            },
+            ["number", "currency", "percent"].includes(prop.type) && styles.number,
+          ]}
+        >
+          {text || (mark ? "—" : "")}
+        </Text>
       )}
       {prop.type === "url" && typeof value === "string" && /^https?:\/\//i.test(value) && (
         <Pressable
@@ -113,7 +113,7 @@ export const Cell = memo(function Cell({
   );
 });
 
-type CoreEditorProps = Omit<ReturnType<typeof useCellDraftEditor>, "dismissEdit" | "unparsed" | "copyDraft"> & {
+type CoreEditorProps = Omit<ReturnType<typeof useCellDraftEditor>, "dismissEdit" | "unparsed" | "copyDraft" | "followsCell"> & {
   prop: DatabaseProperty;
   kind: ReturnType<typeof editKind>;
   label: string;

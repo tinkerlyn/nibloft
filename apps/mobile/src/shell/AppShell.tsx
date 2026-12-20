@@ -1,4 +1,7 @@
 import { useFilePages } from "../file/useFilePages";
+import { FileCellRefusals } from "../database/files/FileCellRefusals";
+import { withoutHeldFileEdits, writesFileCell } from "../database/files/refusals";
+import { useFileCellRuntime, useFileCellsSupported, useHeldFileEdits, useRefusedFiles } from "../database/files/useFileCells";
 import { LocalDocument } from "../document/LocalDocument";
 import { writableParent } from "../file/create";
 import { connectionKeychain } from "../../modules/connection-keychain";
@@ -467,7 +470,12 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
 
   const count = replica.pending.length;
   const sendRefused = useSendRefused(replica.engine);
-  const failed = replica.held.length + documentRecovery.size;
+  // Opening the runtime also resumes attachments kept on this iPad after a relaunch.
+  const fileCells = useFileCellRuntime(account.identity, useFileCellsSupported(account.identity));
+  const refusedFiles = useRefusedFiles(fileCells);
+  // Refused cell edits that add a kept file are listed with the file, offering Add again instead of Replace.
+  const heldFiles = useHeldFileEdits(account.identity, fileCells);
+  const failed = replica.held.length + documentRecovery.size + refusedFiles.length;
   const statusStyle = failed ? syncStatus.failed : replica.offline ? syncStatus.offline : syncStatus.syncing;
   const status = failed
     ? t("offline.failed", { count: failed })
@@ -1638,13 +1646,24 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               )}
             </View>
           ))}
+          <FileCellRefusals
+            files={refusedFiles}
+            held={heldFiles}
+            runtime={fileCells}
+            t={t}
+            button={button}
+            style={styles.held}
+            titleStyle={[styles.title, foreground]}
+            textStyle={foreground}
+            failed={editError}
+          />
           {[...documentRecovery].map((id) => (
             <View key={id} style={styles.held}>
               {catalog.pages.get(id)?.title && <Text style={[styles.title, foreground]}>{catalog.pages.get(id)?.title}</Text>}
               {button(t("documentReader.recoverDraft"), () => go({ type: "page", id }))}
             </View>
           ))}
-          {replica.held.map((record) => {
+          {withoutHeldFileEdits(replica.held, heldFiles).map((record) => {
             const { command } = record;
             if (command.type === "gallery.create") return (
               <View key={command.id} style={styles.held}>
@@ -1683,6 +1702,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 {intendedDue && <Text style={foreground}>{intendedDue}</Text>}
                 {currentDue && <Text style={foreground}>{currentDue}</Text>}
                 {canRetry &&
+                  !(heldFiles.failed && writesFileCell(command)) &&
                   (command.type !== "timer.log" || !!timerTracking) &&
                   (!write || replica.engine?.supportsCommentWrites()) &&
                   (!isViewCommand(command) || server?.descriptor.operations.commands?.views === true) &&

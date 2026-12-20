@@ -56,6 +56,14 @@ type Dependencies = {
 };
 type WriteCheck = (tx: WriteTransaction, current: ProjectionState) => Task<void> | void;
 
+/** A cell changed between reading it and queueing an edit based on it. Read it again and retry. */
+export class CellChanged extends Error {
+  constructor() {
+    super("The cell changed. Read it again.");
+    this.name = "CellChanged";
+  }
+}
+
 function writable(schema: DatabaseSchema) {
   return schema.role === "full" || schema.role === "editor";
 }
@@ -740,10 +748,16 @@ export class DatabaseModel {
       expected,
       checkAdvancedChoices,
       relatedRows,
+      live,
+      project,
     }: {
       expected?: CellEdits;
       checkAdvancedChoices?: boolean;
       relatedRows?: { propertyId: string; rows: readonly RelatedRowDraft[] };
+      /** The cells must still read these values, local edits included, when the edit is queued. */
+      live?: CellEdits;
+      /** Runs in the transaction that queues the edit, with its command ID. A throw queues nothing. */
+      project?: (tx: WriteTransaction, id: string) => Task<void>;
     } = {},
   ): Promise<string> {
     if (selection.rowId && selection.rowId !== rowId) throw new Error("This row is outside the database selection.");
@@ -869,6 +883,16 @@ export class DatabaseModel {
       });
     }
     const { plugins, accountId } = this.dependencies;
+    if (live) {
+      checks.push(function* (tx, current) {
+        const [liveFrame] = yield* frameBodies(tx, current.key, [frameKey("row", rowId)]);
+        const [overlay] = yield* rowCommands(tx, selection.databaseId, current, [rowId]);
+        const row = overlayRow(schema.properties, liveFrame?.type === "row" ? liveFrame : undefined, overlay?.entries ?? [], accountId)?.row;
+        for (const [id, value] of Object.entries(live)) {
+          if (!sameCell(row?.values[id] ?? null, value ?? null)) throw new CellChanged();
+        }
+      });
+    }
     if (pluginProperties.length) {
       checks.push(function* (tx, current) {
         const catalog = plugins?.();
@@ -889,9 +913,16 @@ export class DatabaseModel {
     const guard = this.writeGuard(state, schema, draft, checks);
     if (creates.length) {
       if (!sync.enqueueRelatedRows) throw new Error("Creating related rows is unavailable.");
+      if (project) throw new Error("Creating related rows cannot be combined with another write.");
       return sync.enqueueRelatedRows({ draft, context, guard }, effect, creates);
     }
-    return sync.enqueue(draft, effect, context, undefined, guard);
+    return sync.enqueue(draft, effect, context, project, guard);
+  }
+
+  /** A row's cells as the next edit would see them: the cached row with its queued local edits. */
+  async readLiveRow(selection: DatabaseSelection, rowId: string) {
+    const { schema, frame, entries } = await this.writeInputs(selection, rowId);
+    return { schema, row: overlayRow(schema.properties, frame, entries, this.dependencies.accountId)?.row };
   }
 
   private writeInputs(selection: DatabaseSelection, id: string) {

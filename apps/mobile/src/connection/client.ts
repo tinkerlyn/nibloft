@@ -630,6 +630,15 @@ export class ConnectionClient {
         if (result.notModified || !result.data) throw new ConnectionError("malformed");
         return result.data;
       },
+      /** Appends one slice of a kept file to a resumable upload stage. Resending the same slice is harmless. */
+      sendUploadChunk: (query: string, upload: { path: string; offset: number; length: number }, signal?: AbortSignal) =>
+        this.request<unknown>(
+          account,
+          `${mobileApiPrefix}/assets/uploads?${query}`,
+          { method: "PATCH", timeoutMs: 120_000, signal },
+          { kind: "chunk", upload },
+          revision,
+        ),
       readAssetChunk: (
         assetId: string,
         incarnation: string,

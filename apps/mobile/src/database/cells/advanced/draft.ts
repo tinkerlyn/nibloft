@@ -1,4 +1,4 @@
-import { parseNaturalDate, valueSchema, type CellValue, type DatabaseProperty, type DateOrder, type DateValue } from "../../../reuse/database";
+import { parseNaturalDate, valueSchema, type CellValue, type DatabaseProperty, type DateOrder, type DateValue, type FileValue } from "../../../reuse/database";
 import type { DraftInput } from "../core/drafts";
 import { parseCellText } from "../core/value";
 import type { RelatedRowDraft } from "../../model/types";
@@ -76,4 +76,21 @@ export function parseAdvancedDraft(prop: DatabaseProperty, input: DraftInput, or
   if (draft.withTime && [draft.startTime, ...(draft.hasEnd ? [draft.endTime] : [])].some((time) => !!time && !minute.test(time))) return;
   // Time uses wall-clock components, including minutes skipped or repeated by the device time zone.
   return dateValue({ ...draft, start, end });
+}
+
+/**
+ * A file cell's draft as a change to the cell's current value: what the person removed from the value the draft started
+ * from is removed, what they added is added, and everything else in the current value stays (files a browser added,
+ * files this iPad queued while the editor was open).
+ */
+export function mergeFileDraft(base: CellValue, draft: CellValue, current: CellValue): CellValue {
+  const files = (value: CellValue) => (Array.isArray(value) ? (value as FileValue[]) : []);
+  const ids = (value: CellValue) => new Set(files(value).map(({ id }) => id));
+  const before = ids(base);
+  const kept = ids(draft);
+  const removed = new Set([...before].filter((id) => !kept.has(id)));
+  const next = files(current).filter(({ id }) => !removed.has(id));
+  const present = new Set(next.map(({ id }) => id));
+  for (const file of files(draft)) if (!before.has(file.id) && !present.has(file.id) && !removed.has(file.id)) next.push(file);
+  return next.length ? next : null;
 }

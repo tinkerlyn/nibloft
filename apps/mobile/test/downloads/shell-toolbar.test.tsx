@@ -92,6 +92,13 @@ vi.mock("../../src/database/savedViews", () => ({ useSavedViews: () => [{}] }));
 vi.mock("../../src/database/useWeekStart", () => ({ useWeekStart: vi.fn() }));
 vi.mock("../../src/discussion/DiscussionInspector", () => ({ useDiscussionInspector: vi.fn() }));
 vi.mock("../../src/file/useFilePages", () => ({ useFilePages: vi.fn() }));
+vi.mock("../../src/database/files/useFileCells", () => ({
+  useFileCellsSupported: () => false,
+  useFileCellRuntime: () => undefined,
+  useRefusedFiles: () => [],
+  useHeldFileEdits: () => ({ files: [], loaded: true, addAgain: async () => undefined, discard: async () => undefined }),
+  useKeptFiles: () => [],
+}));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => [] }));
 vi.mock("../../src/plugins/timer/core/TimerProvider", () => ({ useTimer: () => ({ snapshot: {} }) }));
 vi.mock("../../src/plugins/timer/core/TimerPanel", () => ({ TimerSheet: () => null, SidebarTimer: () => null, TimerFeedback: () => null }));
@@ -151,7 +158,10 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
   const server = galleryStatus
     ? ({
         ...account.identity,
-        descriptor: { operations: { commands: { pages: true, galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: 1 } }, pageTypes: { creatable: ["document"] } },
+        descriptor: {
+          operations: { commands: { pages: true, galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: 1 } },
+          pageTypes: { creatable: ["document"] },
+        },
       } as unknown as ServerProfile)
     : undefined;
   if (offline) f.network("offline");
