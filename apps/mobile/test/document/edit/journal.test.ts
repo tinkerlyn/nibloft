@@ -17,15 +17,18 @@ import {
   renumberDocumentEdit,
 } from "../../../src/document/edit/journal";
 import { DocumentJournal } from "../../../src/document/edit/journal";
-import { readRecoveredText } from "../../../src/document/edit/access";
+import { readRecoveredText, serverColumn } from "../../../src/document/edit/access";
+import { documentServerStateMigration } from "../../../src/document/edit/migration";
 import { DocumentSender, SESSION_REQUESTS, UPDATE_REFUSALS, type DraftPolicy, type DraftState, type SendContext } from "../../../src/document/edit/send";
 import { appendDocumentUpdate, replaceLocalDocumentUpdates, type Replica, type Task } from "../../../src/storage";
 import { ReplicaManager } from "../../../src/storage/manager";
+import { replicaMigrations } from "../../../src/storage/migrations";
 import { readCatalogState } from "../../../src/sync/catalog";
 import { uuid7 } from "../../../src/sync/outbox";
 import { catalog, generation, identity, page, space } from "../../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { FakeServer } from "./fake-server";
+import { legacyDevice } from "./legacy-device";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -289,6 +292,65 @@ describe("journal rows", () => {
     const after = await rows(replica);
     expect(after.map(({ operationId }) => operationId)).toEqual([id, ...before.map(({ operationId }) => operationId)]);
     expect(after.slice(1).map(({ bytes }) => bytes)).toEqual(before.map(({ bytes }) => bytes));
+  });
+
+  it("marks a repair row and a lost-state row as server state, keeps the mark across renumbering, and never merges such a row", async () => {
+    const replica = await setup();
+    const e = editor();
+    const [typedFirst] = await append(replica, entry(e.edit("a"), "a"));
+    // What the server lost, journaled by the session, between rows the person typed.
+    const lost = newId();
+    await replica.write((tx) => appendDocumentEdit(tx, { ...entry(e.edit("lost"), ""), server: true, operationId: lost }));
+    await append(replica, entry(e.edit("b"), "b"), entry(e.edit("c"), "c"));
+    const repair = newId();
+    await replica.write((tx) => prependDocumentEdit(tx, { ...entry(e.edit("repair"), ""), operationId: repair }));
+    const marks = async () => (await rows(replica)).map(({ operationId, server, typed }) => [operationId, server, typed]);
+    expect((await marks()).filter(([, server]) => server).map(([id]) => id)).toEqual([repair, lost]);
+    // The run before the lost-state row has one row; the two after it merge; the marked rows stay as they are.
+    const merged = newId();
+    expect(await replica.write((tx) => mergeUndispatched(tx, "p", () => merged))).toBe(1);
+    expect(await marks()).toEqual([
+      [repair, true, ""],
+      [typedFirst, false, "a"],
+      [lost, true, ""],
+      [merged, false, "bc"],
+    ]);
+    const next = newId();
+    await replica.write((tx) => renumberDocumentEdit(tx, "p", lost, next));
+    expect((await rows(replica)).find(({ operationId }) => operationId === next)?.server).toBe(true);
+    expect(await replica.read("SELECT operation_id, server FROM document_edits WHERE server = 1 ORDER BY operation_id")).toEqual(
+      [repair, next].sort().map((operation_id) => ({ operation_id, server: 1 })),
+    );
+  });
+
+  it("journals and reads rows on a replica opened before the mark's migration, and they stay unmarked after it", async () => {
+    const before = replicaMigrations.slice(0, replicaMigrations.indexOf(documentServerStateMigration));
+    expect(replicaMigrations.at(-1)).toBe(documentServerStateMigration);
+    const device = await legacyDevice(before);
+    const e = editor();
+    const [lost, typed, repair] = [newId(), newId(), newId()];
+    // The journal's writes and reads skip the column the replica does not have yet.
+    await device.replica.write(function* (tx) {
+      expect(yield* serverColumn(tx)).toBe(false);
+      yield* appendDocumentEdit(tx, { ...entry(e.edit("lost"), ""), server: true, operationId: lost });
+      yield* appendDocumentEdit(tx, { ...entry(e.edit("a"), "a"), operationId: typed });
+      yield* prependDocumentEdit(tx, { ...entry(e.edit("repair"), ""), operationId: repair });
+    });
+    const marks = async () => (await rows(device.replica)).map(({ operationId, server, typed }) => [operationId, server, typed]);
+    const unmarked = [
+      [repair, false, ""],
+      [lost, false, ""],
+      [typed, false, "a"],
+    ];
+    expect(await marks()).toEqual(unmarked);
+    await device.upgrade();
+    expect(await device.replica.read("SELECT operation_id FROM document_edits WHERE server = 1")).toEqual([]);
+    expect(await marks()).toEqual(unmarked);
+    // After the upgrade a new row is marked and merging leaves it alone; the unmarked rows from before merge as typing.
+    const next = newId();
+    await device.replica.write((tx) => appendDocumentEdit(tx, { ...entry(e.edit("lost again"), ""), server: true, operationId: next }));
+    expect(await device.replica.write((tx) => mergeUndispatched(tx, "p", newId))).toBe(1);
+    expect((await marks()).filter(([, server]) => server).map(([id]) => id)).toEqual([next]);
   });
 
   it("deletes journal rows whose update another feature removed, with their typed text", async () => {

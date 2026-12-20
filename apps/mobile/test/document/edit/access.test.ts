@@ -464,6 +464,115 @@ describe("reconciliation after a restore", () => {
     expect(await d.recovered()).toBe(" oldcurrent");
   });
 
+  it("after signing in again, drops a server-state row it cannot place instead of recovering it, and places the rows after it on their merits", async () => {
+    const d = await device();
+    const web = author();
+    const ipad = author();
+    const base = web.append("base");
+    ipad.receive(base);
+    ipad.receive(web.append("lost web"));
+    // Server state in the earlier session (what the server lost, or a repair: the browser's) into a paragraph the base
+    // lacks, then typing.
+    await d.drafts.journal.queue({ pageId: "p", session: "session", generation, update: web.extend(1, " server"), typed: "", server: true });
+    await d.type(ipad.prepend("typed"), "typed");
+    await d.drafts.journal.settled();
+    expect((await d.rows()).map(({ server, typed }) => [server, typed])).toEqual([
+      [true, ""],
+      [false, "typed"],
+    ]);
+    await d.publish([page("p")], { session: "session-2" });
+    const minted: string[] = [];
+    const result = await d.replica.write((tx) =>
+      reconcileDocumentRows(tx, "p", base, { session: "session-2", generation }, () => {
+        const id = d.newId();
+        minted.push(id);
+        return id;
+      }),
+    );
+    expect(result).toEqual({ renumbered: minted, contained: 0, recovered: 0 });
+    expect((await d.rows()).map(({ operationId, session, server, typed }) => [operationId, session, server, typed])).toEqual([
+      [minted[0], "session-2", false, "typed"],
+    ]);
+    expect(await d.recovered()).toBeUndefined();
+  });
+
+  it("after signing in again, keeps the rows it placed before a server-state row it cannot place, for the typing that builds on them", async () => {
+    const d = await device();
+    const web = author();
+    const ipad = author();
+    const base = web.append("base");
+    ipad.receive(base);
+    ipad.receive(web.append("lost web"));
+    // Typing, then server state into a paragraph the base lacks, then typing into the first typing.
+    await d.type(ipad.prepend("typed"), "typed");
+    await d.drafts.journal.queue({ pageId: "p", session: "session", generation, update: web.extend(1, " server"), typed: "", server: true });
+    await d.type(ipad.extend("typed", " more"), " more");
+    await d.drafts.journal.settled();
+    expect((await d.rows()).map(({ server, typed }) => [server, typed])).toEqual([
+      [false, "typed"],
+      [true, ""],
+      [false, " more"],
+    ]);
+    await d.publish([page("p")], { session: "session-2" });
+    const minted: string[] = [];
+    const result = await d.replica.write((tx) =>
+      reconcileDocumentRows(tx, "p", base, { session: "session-2", generation }, () => {
+        const id = d.newId();
+        minted.push(id);
+        return id;
+      }),
+    );
+    // The rebuild after dropping the server-state row starts from the base and the rows placed before it.
+    expect(result).toEqual({ renumbered: minted, contained: 0, recovered: 0 });
+    expect((await d.rows()).map(({ operationId, server, typed }) => [operationId, server, typed])).toEqual([
+      [minted[0], false, "typed"],
+      [minted[1], false, " more"],
+    ]);
+    expect(await d.recovered()).toBeUndefined();
+  });
+
+  it("after signing in again, takes a snapshot before dropping a server-state row the downloaded body cannot place", async () => {
+    const d = await device();
+    const web = author();
+    const base = web.append("base");
+    d.server.web("p", base);
+    await d.replica.write((tx) =>
+      tx.run(
+        { table: "download_pages", key: "p" },
+        "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES ('p', 'document', ?, 'v1', ?)",
+        [generation, d.server.snapshot("p").update],
+      ),
+    );
+    // A web paragraph the downloaded body lacks and the server holds; server state into it the server lacks.
+    d.server.web("p", web.append("web"));
+    await d.drafts.journal.queue({ pageId: "p", session: "session", generation, update: web.extend(1, " server"), typed: "", server: true });
+    await d.drafts.journal.settled();
+    await d.publish([page("p")], { session: "session-2" });
+    const snapshot = vi.spyOn(d.server, "snapshot");
+    await d.flush();
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(d.server.text("p")).toBe("<paragraph>base</paragraph><paragraph>web server</paragraph>");
+    expect(await d.recovered()).toBeUndefined();
+    expect(await d.rows()).toEqual([]);
+  });
+
+  it("after signing in again, drops a server-state row that follows a row it cannot place: it is no typing to recover", async () => {
+    const d = await device();
+    const web = author();
+    const ipad = author();
+    const base = web.append("base");
+    ipad.receive(base);
+    ipad.receive(web.append("lost web"));
+    await d.type(ipad.extend(1, " typed"), " typed");
+    await d.drafts.journal.queue({ pageId: "p", session: "session", generation, update: web.prepend("server"), typed: "", server: true });
+    await d.drafts.journal.settled();
+    await d.publish([page("p")], { session: "session-2" });
+    const result = await d.replica.write((tx) => reconcileDocumentRows(tx, "p", base, { session: "session-2", generation }, d.newId));
+    expect(result).toEqual({ renumbered: [], contained: 0, recovered: 1 });
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe(" typed");
+  });
+
   it("sends a row typed into a paragraph the restored body deleted: it integrates as deleted content, and nothing is recovered", async () => {
     const d = await device();
     const web = author();

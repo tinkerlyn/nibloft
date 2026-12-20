@@ -36,3 +36,14 @@ export const documentTrashMigration: Migration = {
     ) STRICT`,
   ],
 };
+
+/**
+ * Marks the editor rows that carry server state rather than the person's typing: what the server lost and the session
+ * sends again, and the sender's repair for `document_dependencies_missing`. Such a row belongs to the restore generation
+ * it was made in: reconciliation drops it instead of sending it into a later one.
+ */
+export const documentServerStateMigration: Migration = {
+  owner: "Document",
+  id: 605,
+  statements: ["ALTER TABLE document_edits ADD COLUMN server INTEGER NOT NULL DEFAULT 0 CHECK (server IN (0, 1))"],
+};

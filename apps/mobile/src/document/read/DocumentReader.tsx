@@ -77,7 +77,7 @@ export function DocumentReader({ pageId, pages, otherwise }: Props) {
             {t(reasons[readiness.reason])}
           </Text>
         )}
-        <DocumentBody key={document!.version} blocks={document!.blocks} />
+        <DocumentBody key={document!.shown} blocks={document!.blocks} />
       </ReaderContext.Provider>
     );
   } else if (state === "loading") {

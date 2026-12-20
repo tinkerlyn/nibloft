@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector } from "yjs";
 import { apiError } from "../../../src/connection/errors";
 import { uuidTime } from "../../../src/document/edit/send";
@@ -28,6 +29,9 @@ export class FakeServer {
   access = new Map<string, Access>();
   /** Updates the server cannot decode or apply, refused with `invalid_document_update`. */
   invalid: (bytes: Buffer) => boolean = () => false;
+  /** The Document clock: each change to a body moves its page's head to the next position. */
+  private clockValue = 0n;
+  private heads = new Map<string, bigint>();
 
   constructor(private clock: () => number) {}
 
@@ -80,7 +84,51 @@ export class FakeServer {
     }
     this.doc(pageId).destroy();
     this.docs.set(pageId, doc);
+    this.advance(pageId);
   }
+
+  private advance(pageId: string) {
+    this.heads.set(pageId, ++this.clockValue);
+  }
+
+  /** The page's head on the Document clock, as a decimal string; 0 before its first change. */
+  sequence(pageId: string) {
+    return String(this.heads.get(pageId) ?? 0n);
+  }
+
+  /** The changes route: pages whose head moved from the position given, and pages this account cannot read. */
+  changes(incarnation: string, documents: readonly { id: string; sequence: string }[]) {
+    if (incarnation !== this.generation) throw refuse(409, "mobile_generation_changed");
+    const changed: { id: string; sequence: string }[] = [];
+    const unavailable: string[] = [];
+    for (const { id, sequence } of documents) {
+      if (this.access.get(id) === "hidden") unavailable.push(id);
+      else if (this.sequence(id) !== sequence) changed.push({ id, sequence: this.sequence(id) });
+    }
+    return { incarnation, changed, unavailable };
+  }
+
+  /** The snapshot route: the difference from `stateVector`, or the full state, with the page's head and revision. */
+  snapshotAt(pageId: string, incarnation: string, stateVector?: Uint8Array) {
+    if (incarnation !== this.generation) throw refuse(409, "mobile_generation_changed");
+    if (this.access.get(pageId) === "hidden") throw refuse(404, "not_found");
+    const doc = this.doc(pageId);
+    const full = encodeStateAsUpdate(doc);
+    const update = stateVector ? encodeStateAsUpdate(doc, stateVector) : full;
+    const vector = encodeStateVector(doc);
+    if (update.length + vector.length > this.replyLimit) throw refuse(413, "document_too_large");
+    return {
+      id: pageId,
+      incarnation,
+      revision: createHash("sha256").update(full).digest("hex"),
+      sequence: this.sequence(pageId),
+      stateVector: vector,
+      update,
+    };
+  }
+
+  /** Replies allow 4 MiB of decoded update and state-vector bytes. */
+  replyLimit = 4 * 1024 * 1024;
 
   private key(pageId: string, id: string) {
     return `${this.session}:${this.generation}:${pageId}:${id}`;
@@ -108,6 +156,7 @@ export class FakeServer {
   /** Applies a web client's update directly, as a browser save does. */
   web(pageId: string, update: Uint8Array) {
     applyUpdate(this.doc(pageId), update, "web");
+    this.advance(pageId);
   }
 
   /** Puts the body back to an earlier state, as a server that stopped before saving browser typing does. */
@@ -116,6 +165,7 @@ export class FakeServer {
     applyUpdate(doc, state);
     this.doc(pageId).destroy();
     this.docs.set(pageId, doc);
+    this.advance(pageId);
   }
 
   snapshot(pageId: string) {

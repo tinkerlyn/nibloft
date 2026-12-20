@@ -24,6 +24,8 @@ type EditorRow = {
   session: string | null;
   generation: string | null;
   typed: string;
+  /** The row carries server state, not typing (`JournalEntry.server`). */
+  server?: boolean;
 };
 
 /**
@@ -36,6 +38,21 @@ function* editorTables(tx: ReadTransaction): Task<boolean> {
 
 function* hasTable(tx: ReadTransaction, name: string): Task<boolean> {
   return (yield* tx.all("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", [name])).length > 0;
+}
+
+/**
+ * Whether the replica has migration 605's mark of editor rows that carry server state. One opened with an older
+ * migration list, as upgrade tests do, has not: its rows are written and read without the mark.
+ */
+export function* serverColumn(tx: ReadTransaction): Task<boolean> {
+  return (yield* tx.all("SELECT 1 FROM pragma_table_info('document_edits') WHERE name = 'server'")).length > 0;
+}
+
+/** The operation IDs of the page's editor rows that carry server state (`JournalEntry.server`). */
+export function* serverStateRows(tx: ReadTransaction, pageId: string): Task<Set<string>> {
+  if (!(yield* serverColumn(tx))) return new Set();
+  const rows = yield* tx.all<{ operation_id: string }>("SELECT operation_id FROM document_edits WHERE page_id = ? AND server = 1", [pageId]);
+  return new Set(rows.map(({ operation_id }) => operation_id));
 }
 
 /** Records the text a draft save typed for its row, in the save's write. Replicas older than migration 604 skip it. */
@@ -190,12 +207,14 @@ export function salvagedDraftTexts(
 
 /** Every unacknowledged local row of a page in sequence order; `edit` is 0 for a draft row. */
 function* pendingRows(tx: ReadTransaction, pageId: string) {
-  return yield* tx.all<EditorRow & { edit: number }>(
+  const rows = yield* tx.all<Omit<EditorRow, "server"> & { edit: number }>(
     `SELECT u.sequence, u.operation_id, u.bytes, e.operation_id IS NOT NULL AS edit, e.session, e.generation, coalesce(e.typed, '') AS typed
      FROM document_updates u LEFT JOIN document_edits e ON e.operation_id = u.operation_id AND e.page_id = u.page_id
      WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`,
     [pageId],
   );
+  const server = yield* serverStateRows(tx, pageId);
+  return rows.map((row) => ({ ...row, server: server.has(row.operation_id) }));
 }
 
 /** A fresh Yjs document whose plain paragraphs hold only `text`: no item of it comes from anyone else. */
@@ -642,17 +661,35 @@ function placeRows<T extends EditorRow>(rows: readonly T[], base: Uint8Array, ta
   const contained: string[] = [];
   const renumbered: T[] = [];
   const recovered: T[] = [];
-  const doc = new Doc();
-  try {
+  const dropped: string[] = [];
+  // Server state of the target's generation this base cannot place: a fuller copy of the server's might.
+  let unplaced = 0;
+  const placed: Uint8Array[] = [];
+  let changed = false;
+  const build = () => {
+    const doc = new Doc();
     applyUpdate(doc, base);
-    if (doc.store.pendingStructs || doc.store.pendingDs) throw new Error("The Document body is incomplete.");
-    let changed = false;
+    for (const bytes of placed) applyUpdate(doc, bytes);
     doc.on("update", () => {
       changed = true;
     });
+    return doc;
+  };
+  let doc = new Doc();
+  try {
+    applyUpdate(doc, base);
+    if (doc.store.pendingStructs || doc.store.pendingDs) throw new Error("The Document body is incomplete.");
+    doc.destroy();
+    doc = build();
     for (const row of rows) {
+      // Server state of an earlier restore generation is never placed: the server was restored to before it.
+      if (row.server && row.generation !== target.generation) {
+        dropped.push(row.operation_id);
+        continue;
+      }
       if (recovered.length) {
-        recovered.push(row);
+        if (row.server) dropped.push(row.operation_id);
+        else recovered.push(row);
         continue;
       }
       changed = false;
@@ -662,25 +699,40 @@ function placeRows<T extends EditorRow>(rows: readonly T[], base: Uint8Array, ta
       } catch {
         integrated = false;
       }
-      if (!integrated || doc.store.pendingStructs || doc.store.pendingDs) recovered.push(row);
-      else if (current(row)) continue;
+      if (!integrated || doc.store.pendingStructs || doc.store.pendingDs) {
+        if (!row.server) {
+          recovered.push(row);
+          continue;
+        }
+        // Server state that cannot be placed is dropped, not turned into recovery text: the person typed none of it.
+        dropped.push(row.operation_id);
+        if (row.generation === target.generation) unplaced++;
+        doc.destroy();
+        doc = build();
+        continue;
+      }
+      placed.push(row.bytes);
+      if (current(row)) continue;
       else if (changed) renumbered.push(row);
       else contained.push(row.operation_id);
     }
   } finally {
     doc.destroy();
   }
-  return { contained, renumbered, recovered };
+  return { contained, renumbered, recovered, dropped, unplaced };
 }
 
 /**
- * Whether reconciling with `base` would turn some of the page's rows into recovery text. What the iPad stored can lack
- * server content its editing session received since (a snapshot it opened from, a repair), so the sender asks the
- * server for its copy before any row becomes recovery text.
+ * Whether reconciling with `base` would turn some of the page's rows into recovery text, or drop server state of the
+ * target's generation it cannot place. What the iPad stored can lack server content its editing session received
+ * since (a snapshot it opened from, a repair), so the sender asks the server for its copy before any row becomes
+ * recovery text or such a row is dropped.
  */
 export function* reconcilingRecovers(tx: ReadTransaction, pageId: string, base: Uint8Array, target: Target): Task<boolean> {
   const rows = yield* staleRows(tx, pageId, target, yield* earlierDraft(tx, pageId, target));
-  return !!rows && placeRows(rows, base, target).recovered.length > 0;
+  if (!rows) return false;
+  const { recovered, unplaced } = placeRows(rows, base, target);
+  return recovered.length > 0 || unplaced > 0;
 }
 
 /**
@@ -694,6 +746,17 @@ export function* reconcilingRecovers(tx: ReadTransaction, pageId: string, base: 
  *   bytes and sequence, as a row never dispatched;
  * - from the first row that leaves pending structs or deletions, every row becomes recovery text, rows already of the
  *   target included: they come after a row that cannot be placed, so they were never dispatched.
+ *
+ * A row that carries server state (`JournalEntry.server`: what the server lost, or the sender's repair) is no typing:
+ *
+ * - of an earlier restore generation, it is deleted without being placed. It holds server state of that generation,
+ *   which the restore went back from, and sending it into this one would bring that state back: text the server lost
+ *   before the backup, deletions the backup undid. The rows after it are placed without it, on their merits;
+ * - of this generation (only the catalog session changed, after signing in again), it is placed like the person's rows:
+ *   deleted when the base holds it, otherwise renumbered and sent, as the server state of this generation it is;
+ * - it never becomes recovery text and never makes the rows after it recovery text: one that cannot be placed, or
+ *   that comes after a row that cannot, is deleted. Before one of this generation is deleted for not being placed on
+ *   what the iPad stored, the sender places it on the server's copy (`reconcilingRecovers`).
  *
  * Rows of the target before that point keep their IDs. Remote and acknowledged rows stay when every row is of the
  * target's generation, as the server's copy they are, until a body covers them; when a row is of an earlier
@@ -720,17 +783,13 @@ export function* reconcileDocumentRows(
     if (draft) yield* adoptDraft(tx, pageId, target.session);
     return draft && { renumbered: [], contained: 0, recovered: 0 };
   }
-  const { contained, renumbered, recovered } = placeRows(rows, base, target);
+  const { contained, renumbered, recovered, dropped } = placeRows(rows, base, target);
   const drafted = new Set(rows.flatMap(({ edit, operation_id }) => (edit ? [] : [operation_id])));
   const writer = storageTransaction(tx);
   if (rows.some(({ generation }) => generation !== target.generation)) {
     yield* writer.runInternal({ table: "document_updates", key: pageId }, "DELETE FROM document_updates WHERE page_id = ? AND acknowledged = 1", [pageId]);
   }
-  yield* deleteRows(
-    tx,
-    pageId,
-    contained.filter((id) => !drafted.has(id)),
-  );
+  yield* deleteRows(tx, pageId, [...contained.filter((id) => !drafted.has(id)), ...dropped]);
   for (const id of contained) {
     if (!drafted.has(id)) continue;
     yield* acknowledgeDocumentUpdate(tx, pageId, id);

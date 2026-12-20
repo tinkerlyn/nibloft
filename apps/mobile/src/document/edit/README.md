@@ -15,7 +15,7 @@ display: Swift shows an edit only after JavaScript has applied it to the model.
 | Native input | `modules/document-input` | One `UITextView` (TextKit 2) for the whole Document, one paragraph per display block. |
 | Adapter | `adapter.ts`, `describe.ts` | Flattens the model projection into display blocks and turns projection changes into display patches. `describe.ts` gives atoms and cards the read view's names. |
 | Controller | `controller.ts`, `context.ts` | One per input view. Turns input edits into model intents and replies with acknowledgments. `context.ts` holds the binding, the undo manager and the undo history the controllers share, and decides which updates may leave the device ([guarded steps](#guarded-steps)). |
-| Session | `session.ts`, `remote.ts` | One per account and page, shared by every pane showing it. Owns the editing `Y.Doc`, its binding and its undo history, merges server changes and records local updates. |
+| Session | `session.ts`, `remote.ts`, `shown.ts` | One per account and page, shared by every pane showing it. Owns the editing `Y.Doc`, its binding and its undo history, merges server changes and records local updates. `shown.ts` gives the reader the body with the page's unsent editor rows on top while it has any. |
 | Journal and sender | `journal.ts`, `send.ts`, `migration.ts` | Keeps local updates until the server acknowledges them and sends each exactly once. |
 | Screen and gate | `DocumentEditor.tsx`, `gate.ts` | Chooses the editor or the [read view](../read/README.md) for a pane. |
 
@@ -369,10 +369,14 @@ except through the journal.
   snapshot; the editing document keeps what it has.
 - **Body refresh.** When the queue publishes a newer body for an open page, the session applies the part its state
   vector lacks. Remote rows and acknowledged local rows are deleted once the body covers them (state vector and delete
-  set). When the last pane closes, the session asks the queue to refresh the body.
+  set). When the last pane closes, the body refresh becomes due at once. The next reader view of the page must not
+  show older text than the editor just showed, so while the page has unsent editor rows the reader shows the body with
+  those rows on top (see [Body refresh](#the-session-as-built) under As built).
 
 The snapshot route can include browser typing that the server has not saved yet. If the server loses it, local
-updates can depend on items it no longer has; the [refusals](#sending-and-refusals) recover from that.
+updates can depend on items it no longer has; the [refusals](#sending-and-refusals) recover from that. The session
+also notices the loss itself and sends the lost part again (see Server loss under
+[The session as built](#the-session-as-built)).
 
 ### Journal
 
@@ -405,22 +409,28 @@ trash holds, with the trashed page that holds them (see [As built](#as-built)). 
 `document_draft_edits (operation_id TEXT PRIMARY KEY, page_id TEXT NOT NULL, typed TEXT NOT NULL)`: the text each save
 of a page created on this iPad typed, by its row, or by the draft's creation ID for its plain-text buffer, and
 `document_drafts.access_ended`: whether the draft's recovery text holds text kept when access to its page ended (see
-[Drafts made on the iPad](#drafts-made-on-the-ipad)).
+[Drafts made on the iPad](#drafts-made-on-the-ipad)). Migration 605 adds `document_edits.server`
+(`INTEGER NOT NULL DEFAULT 0`, 0 or 1): the row carries server state, not typing (what the server lost, or the
+sender's repair), so that reconciliation drops it across a restore generation (see Restore reconciliation under
+[As built](#as-built)). The mark is set when the row is written and lives as long as the row; a replica whose
+migration list ends before 605 marks nothing.
 
 The migration takes the next free ID in the Document range (600–699) and is appended at the end of
 `replicaMigrations` when its pull request is rebased for merge. IDs are allocated per owner, so parallel work in other
 ranges never collides; only the append position changes, and the release-order transcript in the
 [downloads README](../../downloads/README.md) follows it.
 
-- **Queueing.** After each acknowledged batch the session writes one row: the batch's merged update, a lowercase
-  UUIDv7 made at that moment, and its typed text. The write is issued in the same JavaScript turn as the
+- **Queueing.** After each acknowledged batch the session writes its rows: the batch's merged update, a lowercase
+  UUIDv7 made at that moment, and its typed text, in as many rows of at most 128 KiB as it needs (see Recording under
+  [The session as built](#the-session-as-built)). The write is issued in the same JavaScript turn as the
   acknowledgment, so rows commit in edit order. While a write is in flight, later batches join the next write. Display
   does not wait for the commit, so a kill in the interval of one replica commit between display and commit loses that
   batch; every committed edit survives. Moving to the background waits for pending writes.
 - **Merging.** A row is marked dispatched in a committed write before its first request. Before dispatch, the sender
   may merge the undispatched rows that follow the last dispatched row into one row with a new UUIDv7, kept at the
   first row's sequence, up to 128 KiB. The server has never seen undispatched rows. Dispatched rows keep their ID and
-  bytes until acknowledged. Rows without a `document_edits` row (drafts) are never merged.
+  bytes until acknowledged. Rows without a `document_edits` row (drafts) and rows that carry server state are never
+  merged.
 - **Order and batches.** Rows are sent per page in sequence order, one request in flight per page, with 1 to 16 rows
   and at most 256 KiB per request. Acknowledgment marks the rows acknowledged and deletes their `document_edits` rows
   in one write, after rechecking the catalog session, generation and grant.
@@ -442,7 +452,7 @@ dispatch.
 | `401 session_revoked` | Stop. The account flow ends the session; [access ends](#access-ends) applies to the rows. |
 | `404 not_found` | Block as `gone`, make the editor read-only and refresh the catalog. If the page stays, retry the same IDs after the catalog changes; if it is removed, [access ends](#access-ends). |
 | `423 locked` | Block as `locked`, make the editor read-only, retry the same IDs once the catalog shows the page unlocked. |
-| `409 unsupported_page_type` | The body is no longer a Document: access ends for the editor. |
+| `409 unsupported_page_type` | The body is no longer a Document: access ends for the editor, and the page stays read-only until the catalog changes. |
 | `409 mobile_generation_changed` | Stop and follow [restore generation](#restore-generation). |
 | `400 invalid_input` | Block as `rejected`. Offer Copy and Discard. |
 | `400 invalid_document_update` | Send the batch's rows one at a time to find the first refused row, then block as `rejected` from that row on. Offer Copy and Discard. |
@@ -488,10 +498,12 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   minute. The snapshot, updates and changes routes also share 30 requests a minute per device session, recorded in
   the account's `DocumentRequestBudget` as they leave, after their last check: the sender's updates and its own
   snapshots (after `document_update_expired` and missing dependencies), and the downloads' snapshots and change
-  probes (`downloadWire`, retries included). Downloads only record; they wait for the server's `429`. The sender
-  sends only while fewer than 20 were made in the last minute, by anyone, which keeps 10 a minute for the editing
-  session's change probes (one every 10 seconds) and the snapshots they call for. The editing session is not built
-  yet; it must record its requests in the same budget and wait while it is full. Waits, schedules and both budgets run on a
+  probes (`downloadWire`, retries included). Downloads only record; they wait for the server's `429`. Each request
+  is recorded with its source. The sender sends only while fewer than 20 requests other than the editing session's
+  were made in the last minute and fewer than 30 in all; the editing session keeps to 10 a minute of its own (see
+  Budget under [The session as built](#the-session-as-built)). Counting the session's requests against the sender's
+  20, as an earlier version did, cost the sender half its pace while a page was open: 11 sends a minute instead of 20
+  while typing. Waits, schedules and both budgets run on a
   monotonic clock (`performance.now()`), so moving the iPad's clock neither stretches nor shortens them; the wall
   clock is used only for new IDs and the clock check below.
 - **Scheduling.** Drafts are scheduled like editor rows, 2 seconds after the last save or 10 seconds after the oldest
@@ -541,7 +553,12 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   grants edit rights again. `gone` clears that way once for an editor page, because a newer catalog that lists the
   page as writable contradicts the refusal and an access refusal changes nothing on the server; a second `404` for
   the same head row lasts until Retry. A page created on the iPad keeps `gone` until Retry, as before.
-  A draft refused with `unsupported_page_type` blocks as `rejected` until Retry or Discard.
+  A draft refused with `unsupported_page_type` blocks as `rejected` until Retry or Discard. A refusal blocks only while
+  the refused rows are still the page's first rows to send: a reply that arrives after access ended, after the rows
+  were acknowledged or discarded, or after the head was deleted writes nothing, so a late `404` cannot write a head
+  again for a page whose rows are gone. A page that regains access with nothing to send does not keep an old block
+  either: the editing session clears `gone`, `locked` and `forbidden` when it opens a page that the catalog lists as
+  writable and that has no unacknowledged row.
 - **Refusals of a batch.** `invalid_document_update`, `document_clock_skew` and `document_update_id_reused` on a
   batch of several rows resend its rows one at a time from the head, so the refusal names one row. A halved row limit
   after `413` stays for the page until Retry, Discard or the page has nothing left to send.
@@ -578,6 +595,19 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
     kept like the others';
   - rows of the catalog's session and generation before that point keep their IDs.
 
+  A row that carries server state rather than typing (what the server lost, or the sender's repair: marked in
+  `document_edits.server`, migration 605) follows its own rule:
+  - of an earlier restore generation, it is deleted without being placed. It holds server state of that generation,
+    which the restore went back from, and sending it into this one would bring that state back: text the server lost
+    before the backup, deletions the backup undid. The rows after it are placed without it, on their merits: typing
+    that builds on what it held becomes recovery text, other typing is sent;
+  - of the current generation (only the catalog session changed, after signing in again), it is placed like the
+    person's rows: deleted when the base holds it, otherwise renumbered and sent, as the server state of this
+    generation it is;
+  - it never becomes recovery text and never makes the rows after it recovery text: one that cannot be placed, or that
+    comes after a row that cannot, is deleted. One of the current generation that the stored copy cannot place is first
+    placed on a snapshot from the server.
+
   The head is deleted. After signing in again the remote and acknowledged rows stay, as the server's copy they are,
   until a body covers them; after a restore they are deleted. A page created on this iPad whose draft is of an earlier
   restore generation keeps the drafts' rule and is not reconciled: its text is offered with Copy and Discard. Its
@@ -593,6 +623,7 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   Yjs ignores items it holds, so no content is duplicated. Limits: a restore that rolls a body back to before rows the
   server had acknowledged loses those edits, because acknowledged rows are gone from the iPad; rows merged before the
   iPad learned of the new generation are placed or recovered as one row.
+
 - **Trash.** A page that leaves the catalog while the sidebar's trash lists it, or lists a trashed page above it
   (found through the parents in the previous catalog), keeps its unacknowledged rows with their IDs and bytes. Editor
   rows block as `gone`, and `document_trash` records the trashed page that holds them. A page created on this iPad
@@ -609,7 +640,8 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
 - **Access ends** (`endDocumentAccess`, `endDocumentBody`, `endAccountDocumentAccess` in `access.ts`) runs in the same
   write as the purge when the catalog removes a page for any reason but the trash, when its trashed page leaves the
   trash, when a page stops being a Document (in the catalog, or on `409 unsupported_page_type`, which then refreshes
-  the catalog), and in the account recovery scrub when the session ends for good. Editor rows become recovery text;
+  the catalog and records the catalog watermark it refused under: `sender.unsupportedIn(pageId)`), and in the account
+  recovery scrub when the session ends for good. Editor rows become recovery text;
   the page's journal rows, head and trash hold are deleted, and the catalog's purge deletes the body, remote and
   acknowledged rows, snapshot and search entries as before. The write removes the page's row from the search index.
   When it ends access to one page, its search entries are deleted in it (unless the page has more entries than one
@@ -687,8 +719,9 @@ pane shows the read view until the new generation's body has downloaded. The sen
 one write: acknowledged and remote rows are deleted; unacknowledged rows are applied in order to a scratch document
 built from the new body. Each row that integrates without pending structs or deletions gets a new UUIDv7 under the new
 generation and keeps its bytes and sequence. From the first row that does not integrate, the rows move to recovery as
-typed text. The session then reopens. A new catalog session for the same account, after signing in again, is
-reconciled the same way, except that the base also holds the acknowledged and remote rows, which stay (see Restore
+typed text. A row that carries server state of the old generation (what the server lost, or the sender's repair) is
+deleted, not placed: the restore went back from that state. The session then reopens. A new catalog session for the
+same account, after signing in again, is reconciled the same way, except that the base also holds the acknowledged and remote rows, which stay (see Restore
 reconciliation under As built). This covers catalog pages. A database row's Document body is not purged when the
 generation changes: its acknowledged and remote rows of the old generation stay, and the base of a later sign-in would
 count them as the new generation's (see [Not yet supported](#not-yet-supported)).
@@ -712,6 +745,279 @@ After a kill, the session rebuilds the editing document from the body and the jo
 with the same IDs and bytes, and the server answers a replay with the saved outcome; undispatched rows may be merged
 first. A lost reply is the same case without the relaunch. A replica restored from a device backup stays read-only
 until the account is reconciled.
+
+### The session as built
+
+`session.ts` and `remote.ts` implement the sections above for catalog pages and drafts. Nothing mounts them yet: no
+screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not create them.
+
+- **API.** `new DocumentSessions(options)` per account slot holds one `DocumentSession` per page; `open(pageId, send)`
+  returns a pane (`receive`, `snapshot`, `close`), and every pane of a page shares its session, its `EditingContext`
+  and one controller per pane. The last pane closing ends the session: it releases the download hold, stops watching
+  access, and flushes the sender once the journal has settled. `resume()` probes at once (connection or foreground
+  returned); `destroy()` closes every session. A session's `state` is `loading`, `waiting` (no body yet),
+  `reconciling` (rows of another catalog session or generation wait for the sender), `unsupported` (a database row's
+  body, or a page the server refused as no Document in the catalog the iPad still holds), `ended`, `closed` or `open`
+  with a `readOnly` reason: `restored`, `failed`, `incomplete`, `too-large`, a sender block other than the clock wait,
+  or `not-writable`.
+- **Opening.** The body and the rows are read in one write, through the same `readableDocument` condition as
+  `queue.readDocument` (body of the catalog's generation, page a Document) rather than through the queue, so that the
+  body and the rows belong together; the same write adds the page's head if there is none (see the next bullets). A
+  replica restored from a device backup is only read. The load first waits for every row the previous build queued.
+  Each build makes a new `Y.Doc` with a fresh client ID. Pending structs or deletions after loading open the page
+  read-only (`incomplete`) and fetch a full snapshot; a body over 4 MiB opens read-only (`too-large`) and is never
+  probed. The session holds the page in the download queue (`DownloadQueue.holdForEditing`) for as long as it is open.
+- **Recording.** The session journals exactly what `EditingContext.onUpdate` releases, never the `Y.Doc`'s own events:
+  held updates are never journaled, and releases with the session's remote origin are skipped because they were stored
+  before they were applied. The controller reports which model edits of a batch it applied and which updates each
+  released (`ControllerOptions.attempted`); each such member's updates are merged and carry the text it typed. The
+  members of a batch go into rows in order, as many to a row as fit in the journal's 128 KiB limit (`rowsOf`): a row
+  is cut only between members, a member is never split, and its typed text goes with the row that holds it. A batch
+  under 128 KiB (every keystroke, and the first keystroke's edit with its metadata stamp) is one row, as before; two
+  pastes of 70 KiB that Swift sends in one batch are two rows. One member over 128 KiB cannot happen: the controller
+  refuses an edit whose updates add up to more than 96 KiB (`UPDATE_LIMIT` in `context.ts`). A batch is therefore sent, or becomes
+  recovery text, member by member: with a row per update and the text on the first, a paste whose first row could be
+  placed after a restore and whose next could not reached the server without its second line, and that line was not
+  in the recovery text either. Rows are queued in the turn they are released, so they commit in release order, and the
+  display does not wait for the commit. The journal commits the first queued row in a write of its own and the rows
+  queued meanwhile in the next, so a kill can fall between the rows of one batch: the earlier members are committed
+  and sent, the later ones are gone, as a keystroke shown but not committed is. A member is never half stored.
+- **A write that fails** breaks the session's chain: every row queued behind it is refused too, the controllers refuse
+  edits in the same microtask (read-only `failed`), and the session rebuilds from the replica. No committed row can
+  follow a lost one; what was shown but not committed is gone, as after a kill. `retry()` reopens editable. Each row is
+  admitted inside its write (`journal.queue(entry, admit)`, the one hook added to `journal.ts`): once the catalog no
+  longer shows the page as a Document, or the page's head is gone, the row and every later one are refused, so nothing
+  typed after access ended is stored. Such text is not recovered: it was never committed. **A refused row** breaks
+  the chain the same way, but the session does not turn `failed`: whatever reaches it first, the refusal or the
+  session's own read of the purge, it rebuilds from the replica, which then shows the page `ended`, `unsupported`,
+  `waiting` or open again. `failed` is only for a write that failed, which `retry()` answers.
+- **The head marks what a build stands on.** Every write that turns a page's rows into recovery text or renumbers
+  them deletes its head in the same commit: access ending (`endDocumentAccess`), which the sender also runs on
+  `409 unsupported_page_type` while the catalog still lists the page as a Document, and restore reconciliation. The
+  editing document still holds what those rows added, and the server never received it, so a row built on it could
+  never be sent (`document_dependencies_missing` until it blocks). The session therefore writes nothing once the head
+  is gone: rows are refused, server state is not stored (a snapshot that arrives afterwards would otherwise write the
+  head again), and the session rebuilds from the replica as soon as it sees the head missing. A keystroke in the
+  moment between that write and the rebuild is refused, as after access ends. The load waits for the previous build's
+  queued rows so that the head it writes never admits one of them, even when the journal is busy with another page.
+- **Server changes.** `DocumentPoller` probes every open page with the changes route, up to 64 per request and per
+  generation, on open, every 10 seconds after the previous probe left, and at once on `resume()`; only while
+  `active()` (online and in the foreground). A changed page fetches a snapshot difference with its state vector, or a
+  full snapshot when the vector exceeds 4 KiB. A pull belongs to the build that started it: a rebuilt document never
+  joins or applies an earlier build's pull, whose difference was taken against the earlier document, and starts its
+  own. One write stores what the reply adds as a remote row, if it adds anything, and advances the head; then it is
+  applied with `SESSION_REMOTE_ORIGIN`, outside any transaction. A full snapshot is stored as `Y.diffUpdate` against
+  the editing document's state vector when the reply arrives (the delete set stays whole), so a page with a wide state vector stores the
+  change, not the whole state, at every changed probe: an earlier version stored about 254 KB for each 5-character
+  paragraph the browser added. The write happens only while the catalog still shows the session's catalog session
+  and generation, the page is a Document, its head exists and no editor row of another session or generation waits: a
+  reply that arrives after a restore generation stores nothing.
+- **Own sends.** The update route's reply carries a revision but no sequence, and the changes route compares
+  sequences, so after the sender's rows are acknowledged the session's head is behind the server and every probe
+  would report the page changed. Instead, a page whose acknowledged rows are newer than its last pull, or whose
+  rows on top of the body were never compared with the server (after a build or a body refresh), is pending: the next
+  poll fetches its snapshot difference directly, without a changes probe, and that pull brings the head up to date.
+  A pending page therefore costs what an unchanged one does, one request per 10 seconds, and an earlier version's
+  extra snapshot after every own send is gone.
+- **Budget.** Sessions draw from the account's `DocumentRequestBudget` under `SESSION_REQUESTS` and keep to 10
+  requests a minute of their own; those do not count against the sender's 20. Each request waits until both its share
+  and the account's 30 allow it, counts as it leaves, and is refused at dispatch if another took the last place
+  meanwhile. A `429` makes every session request wait for `Retry-After`; a terminal refusal stops probing until the
+  next `resume()`. An open page costs one request every 10 seconds, whether it changes or not and whether the person
+  types or not: while typing, 20 requests in 3 minutes against the sender's 60 sends, which keep the pace they keep
+  with no page open (`session.test.ts`, "request cost"). Within this contract the request after an own send cannot be
+  saved: the iPad must learn the sequence its rows reached. Saving it needs the update reply to carry the head's
+  sequence before and after the batch, or the changes route to accept a revision; neither is in the contract.
+- **Body refresh.** When the queue stores a newer body, the session applies what its state vector lacks, then deletes
+  the remote and acknowledged local rows the body covers: applied in sequence order to a document built from the body,
+  a covered row changes nothing and leaves nothing pending. Deletion stops at the first row that leaves something
+  pending, so a row the iPad cannot integrate yet is kept. A page created on this iPad keeps its rows, which the
+  drafts' lifecycle uses, and a replica restored from a device backup changes nothing. While a hold lasts the download
+  queue checks the page for nothing newer, whatever made it due (the routine refresh, a journal write, a reconnect):
+  the session probes it. Releasing the last hold makes the refresh due at once, so the body catches up if a pin or a
+  reader still selects the page, and otherwise when a reader next opens it. Meanwhile the next reader view must not show older text than the editor just
+  showed, so `queue.readDocument` reads the page through `readShownDocument` (`shown.ts`), which follows one rule:
+  - A page with no editor rows reads as its body alone, with the body's version, exactly as before the editor. Editor
+    rows are unsent local rows with a `document_edits` row of the catalog's session and restore generation; only the
+    session writes them. Rows of a page created on this iPad (drafts, which `LocalDocument` shows itself, and which
+    the server may refuse) have no `document_edits` row, and a database row's body has none because the session
+    refuses it, so every page a build without the editor can hold reads exactly as it did.
+  - A page with editor rows reads as what the editing session builds from: the body with every row of the page
+    applied in sequence order, editor rows, draft rows of a page created on this iPad, remote rows and acknowledged
+    local rows alike. Each row that throws or leaves something pending is left out. A page that also has a
+    `document_edits` row of another session or generation reads as its body alone: the session is reconciling, and
+    its rows wait for that.
+  - `version` stays the body's, so card previews, `previewAvailable` and `canPreview` compare what they compared
+    before. A separate display key, `shown` (the body's version and a 128-bit digest of the rows' IDs), names what is
+    shown, and the parsed-block caches (`loadDocument`, Home, plugin documents) and the reader's remount key use it.
+  - The queue keeps the layered result of the last eight pages, under the exact list of their rows' IDs; a read whose
+    rows did not change reads their IDs and applies nothing. It drops a page's entry when the page's rows, body or
+    access change, and every entry when it stops (sign-out), so it holds no text the replica no longer holds; a read
+    that began before a drop stores nothing. With 5,000 editor rows the first read takes about 30 ms and a cached one
+    about 4 ms (`shown.test.ts`, `NIBLOFT_SESSION_MEASURE=1`).
+
+  Once the server has acknowledged the last editor row, the reader shows the body alone again until the body refresh
+  brings it up to date: releasing the last hold makes that refresh due at once, but until it lands a reader can show
+  older text than the editor did.
+- **Server loss.** The server builds each state from the previous one within a restore generation, so its state only
+  grows. If a snapshot lacks something the iPad already knew the server held (the body, the acknowledged rows, the
+  snapshots it applied and the newer bodies the download queue gave it: items by state vector, deletions by delete
+  set), the server lost it, for example browser
+  typing in a live room that stopped before it saved. The editing document still has it and treats it like any
+  replica's own state: the session journals what the server lacks, from what the replica stored, as a local row with no
+  typed text, and the sender sends it once like any row. A newer body can replace one that held the lost part before
+  the session's next pull: the session keeps a replaced body that the newer one does not cover in memory and counts
+  it as stored for the rest of the build, since the server can get that part back from another replica and lose it
+  again, and it makes the next probe fetch a snapshot to compare even though the newer body moved its sequence. If
+  access ends before it is sent, the row is deleted with the other editor rows and adds nothing to the recovery text,
+  which holds only what the person typed; the text the server lost is then gone from the iPad too. Each rebuild compares again, so a reopened pane, or a launch after a kill
+  between journaling the row and sending it, finds the same loss; it journals nothing while the unsent local rows
+  already hold the missing part (items by their ID ranges, deletions by the server's delete set merged with the
+  rows'), so the row is stored once however often the page reopens while sends fail. A missing part over 128 KiB is
+  not sent (see [Not yet supported](#not-yet-supported)). No contract change was needed. Until the iPad learns of the
+  loss, rows it sends can depend on the lost items, and `document_dependencies_missing` with the sender's repair
+  covers that. The row, like the sender's repair, is marked as server state (`document_edits.server`, migration 605)
+  for as long as it exists: merging never joins it with the person's rows, and renumbering, dispatching and a kill
+  keep the mark. Within its restore generation it is sent once. Across a restore it is deleted unsent (see Restore
+  reconciliation under [As built](#as-built)): the server keeps what the restore gave it, and the iPad never brings back
+  text or deletions from before. After signing in again it is placed on the base like the person's rows. That base is
+  the iPad's own copy, which holds the remote row that brought the lost text, so the row is found contained there and
+  deleted, with no snapshot. With the page open in the editor, the reopened session's next probe finds the loss again
+  and journals it under the new session, which sends it once. With the editor closed, nothing sends the lost text
+  until the page is next opened in the editor. Nothing is lost: it waits in the iPad's own copy, whose remote row stays
+  also when the page's downloads are removed, until the editor opens the page or access ends (see [Known differences
+  from the web](#known-differences-from-the-web)).
+- **Access and generation.** The session watches its page with `DocumentDrafts.watchAccess`. When access ends it
+  closes and destroys its document at once and reloads: the purge has turned the rows into recovery text, so the
+  state becomes `ended`. A new restore generation or catalog session closes the document the same way; the state is
+  `reconciling` until the sender has reconciled the rows, then `waiting` until the new generation's body is
+  downloaded, then `open`. A replica restored from a device backup opens read-only (`restored`), stores nothing and is
+  not probed.
+- **Repair.** The session supplies the sender's repair for `document_dependencies_missing` from what the replica
+  stored: the body and the acknowledged and remote rows, less what the server's snapshot holds.
+- **Refused as no Document.** After `409 unsupported_page_type` the sender ends access for the page's editor rows,
+  asks for a catalog refresh and records the catalog watermark it was refused in (`sender.unsupportedIn`). While the
+  iPad still holds that catalog, the session opens the page `unsupported`, with no document and no edits, so nothing
+  typed in between is accepted only to be refused again. A newer catalog decides: it lists the page as something else
+  (access has ended) or as a Document again, and then the page opens editable. Any newer catalog watermark ends the
+  record, also one that changed nothing for this page, and the record lives in the sender's memory: after a relaunch
+  or a newer catalog the page can take edits once more until the server refuses them again, and those become recovery
+  text in the same way. That costs one refused request each time, never a loop, because each refusal records the
+  watermark again.
+- **Not covered.** A database row's Document body is refused (`unsupported`; see [Not yet supported](#not-yet-supported)).
+  A draft the catalog does not list yet ends at once, because `watchAccess` ends an unlisted page; editing a new
+  draft before the catalog lists it needs `watchAccess` to accept a draft of the current catalog session and
+  generation.
+- **Limits of the model, not the session.** Two of the model's edits replace text instead of adding to it, and Yjs
+  keeps whatever another device adds to the replaced part on the deleted copy:
+  - The model can delete a paragraph's text nodes and write their text into a new one, for example when concurrent
+    typing on two devices left a paragraph with two text nodes. Text that another device types into one of the old
+    nodes, on a copy that does not have that change yet, stays inside the deleted node: it shows nowhere and is not
+    recovery text. This must be fixed in the model before real Documents become editable (see
+    [Not yet supported](#not-yet-supported)).
+  - Enter, or a paste with a line break, moves a paragraph's tail by deleting it and inserting a copy into the new
+    paragraph. A mark or paragraph attribute that another editor adds to that text at the same time stays on the
+    deleted text: the words survive in the copy, their formatting does not.
+
+  Online the window is the time until the next probe (10 seconds) plus the send; a page edited offline on an old body,
+  or across a restore, can have a much longer one. The session journals and sends exactly what the model releases, so
+  its random test allows both, narrowly, and counts them. A token is allowed to be on the server but deleted
+  (`rewritten`) only when the first update that deleted it, or a text node or paragraph it sits in, came from an iPad
+  that had not stored the token when it journaled that deletion. The same rule covers an ordinary concurrent deletion:
+  undoing Enter deletes the paragraph the Enter made, and text another device typed into that paragraph meanwhile
+  goes with it, as it does when a paragraph is deleted on the web. A web mark or attribute is allowed to be gone only
+  when every item that carried it is deleted on the server (`carriedAway`). See [Tests](#tests-of-the-session) for
+  the counts.
+
+- **What the session needs from `reconcileDocumentRows`.** When any row of a page belongs to an earlier session or
+  generation, it deletes every acknowledged and remote row of the page and its head, rows of the current target
+  included. The session never stores a remote row while such rows wait (see Server changes), so it does not depend on
+  that; a fix that deletes only the earlier target's rows would need rows to carry their generation, and the session
+  would then stay correct unchanged.
+- **Sender scheduling.** An edit during a wait (clock refusal, back-off, write budget) never starts a pass before the
+  wait ends, and a page whose rows are gone is forgotten by the next pass, so a session that ends with a send
+  scheduled leaves the sender idle.
+
+#### Notes for the editor screen
+
+The next slice mounts the session in a screen. What the screen has to handle:
+
+- **A state change clears the view.** When the session closes its document (access ends, a new generation or catalog
+  session, the head goes, a write fails or is refused), it tears its controllers down and sends the panes nothing.
+  The screen must clear what it shows on every state change away from `open`, and take the snapshot the pane sends
+  when the session opens again.
+- **Read-only reasons and what ends them.** `failed`: only `retry()` on the session. A sender block (`rejected`,
+  `too-large` from the sender, `dependencies`): the sender's Retry or Discard (`drafts.sender.retry`, Discard in the
+  reader), after which the session opens again. `gone`, `locked`, `forbidden` and `not-writable`: a newer catalog,
+  no action (`gone` clears that way once; a second `404` for the same row needs Retry). `incomplete`: clears by itself
+  after the full snapshot. `too-large` from a body over 4 MiB: stays for that body. `restored`: lasts while the replica
+  is marked restored from a device backup; the session does not reopen when that changes, so the screen opens its
+  panes again after the account is reconciled. `unsupported`: a newer catalog, or never for a database row's body.
+- **`LocalDocument` or the editor, never both, for one page.** After typing in the editor on a page created on this
+  iPad, `drafts.read` reports the draft as `rich`, its text holding the editor's typing too ("Draft words\n and more"),
+  while the reader shows that typing on the draft's text. The screen offers one editor per page, so the same text is
+  never shown, or edited, twice.
+- **A draft the catalog does not list yet ends at once** (`watchAccess` ends an unlisted page). Until `drafts.ts`
+  accepts a draft of the current catalog session and generation, which comes after the other pull request that
+  changes it, a page created on the iPad cannot be edited in the native editor before the catalog lists it.
+- **The moment the head goes.** Between the write that deletes the head (access ends, `unsupported_page_type`,
+  reconciliation) and the session's rebuild, which starts as soon as the session sees the head missing, keystrokes
+  are refused (`read-only` acknowledgments). The screen shows the refusal like any other and then the new state.
+- **Request cost.** One open page costs one request every 10 seconds, typed in or not. Pages that do not change share
+  one changes probe (up to 64 pages per request), but a page with a send of its own fetches its snapshot directly, so
+  one typed page next to idle open pages costs two requests per 10 seconds: 12 a minute, over the session's 10, and
+  probes then wait for the budget. The screen should keep sessions open only for pages on screen.
+
+#### Tests of the session
+
+- **`session.test.ts`** (Vitest, fake server and fake catalog, the real replica, journal, sender and controller):
+  opening, recording, rows cut between batch members, kills between writes and between the rows of one batch, access
+  ending mid-write, refusals in both orders, late replies, restores, sender blocks, body refreshes, the reader after
+  the last pane closes (with the real download queue), the request budget and its cost while typing, the size of rows
+  stored from full snapshots, server loss (also of browser typing learned from a body that a later body without it
+  replaced before the next pull, and lost again after the server got it back), server state across a restore
+  generation (a lost-state row and a repair row dropped, the typing after them sent or, when it builds on them,
+  recovered, a kill between the restore's catalog write and the reconciling write, two restores in a row, signing in
+  again, a body kept before a restore), drafts, and one test for each guard a mutation run found unguarded. The epoch
+  checks in `refreshBody` and `apply` have none: each backs the other, and a body that reaches a later build adds
+  nothing that build lacks, because the body is server state the build read itself, so no test can tell either check
+  apart.
+- **`shown.test.ts`**: the reader's body. For today's draft flow (before the first acknowledgement, retired, with an
+  unsent row on a rich body, refused) and every other page a build without the editor can hold (no rows, a draft-shaped
+  row, remote and acknowledged rows only, editor rows of an earlier session or generation only, a plugin block, a
+  replica without the editor tables), `readDocument`, `loadDocument`, `previewAvailable` and `canPreview` return
+  exactly what main's read gives. A page with editor rows layers every row of the page as the session does (draft rows
+  of a page created on this iPad included), shows its body alone while a row of an earlier session or generation
+  waits, leaves out a row that does not integrate, shows a newer body under the same rows, falls back to the body when
+  layering fails, changes its display key with the set of rows but never its version, and reads 5,000 editor rows from
+  the cache once it has layered them. The queue's cache keeps the last eight pages, each under its own page, drops a
+  page when its rows change or its access ends, drops everything when the queue stops, and keeps nothing a read
+  layered across a drop.
+- **`session.random.test.ts`**: three iPads with their own replicas and a browser on one page, 160 steps a seed. What
+  it generates is listed at the top of the file; a third of the seeds hold the page through the real download queue,
+  and a quarter start from a page whose state vector is over 4 KiB. In the last eighth of the walk, from a random
+  stream of their own so that the steps before stay as they were, the server loses its latest browser saves, and an
+  iPad whose sends fail journals a lost paragraph (with a browser deletion in its delete set) before the server is
+  restored from a backup taken just before. After a restore it checks that the server never holds more of a browser
+  client from before the restore than the backup did, and that text the restore brought back is deleted again only by
+  an iPad's deletion, a deletion after the restore or a rewrite. The fake server keys the receipts of all three iPads
+  under one session, so the same bytes may be accepted once for each iPad that sent them: two iPads that showed the
+  same browser typing each send it again when the server loses it before either has. Six seeds run in the suite;
+  `NIBLOFT_SESSION_SEEDS`, `NIBLOFT_SESSION_BASE` and `NIBLOFT_SESSION_EVENTS=1` run more and print the counts. It
+  cannot generate a live room on the server (the fake server applies browser saves directly), Scribble, dictation or
+  marked text (Swift), or a damaged replica. Seeds 1–160 (`--silent=false`): 4,878 tokens typed, 2,741 on the server at
+  the end (56.2 %), 3,456 delivered (70.8 %: on the server, or until a restore took them off), 470 deleted by a writer,
+  2 hidden by a rewrite, 4 web marks carried away. Seeds 7001–7040: 1,349 typed, 707 on the server (52.4 %), 978
+  delivered (72.5 %), 119 deleted, 1 hidden by a rewrite. On the current code, with the server's losses and restores,
+  seeds 1–40: 1,223 typed, 710 on the server (58.1 %), 847 delivered (69.3 %), 114 deleted, 1 mark carried away;
+  seeds 9001–9040: 1,196 typed, 676 (56.5 %), 871 (72.8 %), 129 deleted, 2 hidden by a rewrite; seeds 12001–12040:
+  1,261 typed, 727 (57.7 %), 873 (69.2 %), 133 deleted, 1 hidden by a rewrite. The rest became recovery text, because the run ends access to the page
+  often (537 times over the 160 seeds), or was never journaled (a kill between display and commit). The counts move by
+  a few tokens between runs of the same seeds, because the order in which asynchronous work finishes can differ.
+- **`session.real-server.test.mjs`** (`--project mobile-integration`): the real server, with the session and sender
+  under Node. Browser edits are made through `POST /api/pages/:id/content` (and the page set up with `PUT`), not in a
+  live collaboration room, so a snapshot that includes unsaved room typing, and its loss, are covered only by the fake
+  server's tests.
 
 ## Drafts made on the iPad
 
@@ -865,7 +1171,9 @@ editable(page) = discovery advertises documents.snapshot, .changes and .updates
 `DOCUMENT_EDITOR_RELEASED` is a constant, `false` until the acceptance harness passes and the owner approves the
 release. Editor check builds are Debug builds and builds made with `NIBLOFT_IOS_DOCUMENT_EDITOR_CHECK=true`;
 `app.config.ts` refuses that variable for the App Store bundle identifier. No build can therefore edit a Document on a
-real server before the release switch. When `editable` is false, `DocumentReader` draws the page exactly as before.
+real server before the release switch. When `editable` is false, `DocumentReader` draws the page as before; the body
+it reads differs only for a page with editor rows of the current catalog (see [Body refresh](#the-session-as-built)),
+which only a build that can edit writes.
 Unit tests inject the gate; the Node harness drives the session directly and never consults it. `DocumentReader`
 makes the choice, so the shell mounts it unchanged. Full rows pass their properties as the editor's header; the row
 inspector's preview keeps the read view.
@@ -967,6 +1275,12 @@ The simulator check and the hardware run must keep the 100 ms p95 target while t
   only a peer's concurrent formatting can end on a different character.
 - Forward delete at the end of a block joins only with a following text block in the same parent.
 - Lines pasted into a list item become separate items.
+- What the server lost and the session sends again (see Server loss under [As built](#the-session-as-built)) is sent
+  as the iPad person's update, so page history credits a browser person's lost typing to the iPad person. Two iPads
+  that both saw it both send it; the text appears once, because both carry the same items.
+- After signing in again, text the server lost while this iPad showed it is sent again only when the page is next
+  opened in the editor, not at sign-in: the lost-state row is found contained in the iPad's own copy and deleted. The
+  text waits in that copy, so nothing is lost, but the server lacks it until then.
 
 ## Not yet supported
 
@@ -977,9 +1291,47 @@ The simulator check and the hardware run must keep the 100 ms p95 target while t
   quotes. They stay visible as cards and intact.
 - Wrapping existing text in a quote and changing a list's type. The model has no intent for either.
 - Search of unsent edits: offline search follows the acknowledged body.
+- Editing a database row's Document body: the editing session refuses it (`unsupported`).
 - Access end and restore generation for a database row's Document body. When the row's database leaves the catalog
   or the row leaves its selection, nothing ends access for its body: `purgeDatabasePage` does not touch
   `document_updates`, so its editor rows and the server's text stay, nothing becomes recovery text and nothing is
   offered. When the restore generation changes, its acknowledged and remote rows of the old generation stay, and the
   base of reconciliation (`knownServerState`) would count them as the new generation's. Both must exist before
   Documents become editable.
+- Paragraphs with two text nodes. This is a change to `packages/document-model` that must land before real Documents
+  become editable. The smallest sequence that loses text, checked against the model:
+  1. An empty paragraph is on the server and on iPads A and B.
+  2. A types `x` and B types `y` into it at the same time. Each model inserts a new text node, so once both have
+     synced the paragraph holds two text nodes, `yx`.
+  3. A presses Enter between them while B, which does not have that yet, types `w` at the end.
+  4. A's model moves the tail by deleting the whole second text node and writing a copy into the new paragraph. B's
+     `w` is inside the deleted node, so after both sync every copy and the server show `y` and `x` in two paragraphs.
+     The `w` shows nowhere, and it is not recovery text, because B's row was acknowledged.
+
+  With one text node the same Enter keeps the `w`, in the first paragraph. Other edits that rewrite a paragraph's
+  inline content through the full reconciler (`reconcileInline`) can delete a text node in the same way. The web
+  repairs such a paragraph at once: y-tiptap's `mergeNextYText`, called when the browser renders a text node, moves
+  the content of a following text node into it and deletes that node. Only the device whose client ID created the
+  second node does this, so peers never repair the same paragraph twice, and on the web the two-node state lasts one
+  render. The iPad's model never repairs: the paragraph keeps two nodes, and every later Enter or rewrite in it can
+  drop concurrent typing. A safe repair on the iPad must guarantee:
+  - one device repairs a given paragraph, decided from the document alone, so two iPads that see the same two-node
+    paragraph at the same time never both copy the second node's text into the first, which would duplicate it;
+  - the rule still picks a repairer when the second node's creator is gone. Each editing session takes a fresh client
+    ID per build, so after a relaunch no iPad is the creator of its own earlier nodes, and the web's rule as written
+    would leave the paragraph unrepaired;
+  - the repair is a journal row like any edit, sent soon.
+
+  The alternative needs no repairer: the model treats adjacent text nodes as one run and deletes characters, never a
+  whole text node, so typing that lands in either node survives.
+
+- Server state the server lost that is larger than one row (128 KiB). The session notices it but does not send it;
+  rows that depend on it reach the sender's repair for `document_dependencies_missing`, which can block the page as
+  `dependencies`.
+- A bound on the bodies the session keeps after a server loss. Each time a newer body lacks part of the one it
+  replaces, the session keeps the whole replaced body in memory for the rest of the build, with no limit on their
+  count or size. That needs the server to lose state again and again while the page stays open. Measured in Node, ten
+  such losses on a 1 MiB body keep 10.4 MiB of bodies and grow the heap by 48 MiB; on a 3 MiB body, 31 MiB kept and
+  147 MiB of heap. A bound is a later improvement, and a plain cap on the count or size is unsafe: a dropped body can
+  be the iPad's only stored copy of what the server lost, so the session could no longer send it again. A safe bound
+  keeps what the kept bodies hold beyond the stored body, for example as one merged update of only that part.

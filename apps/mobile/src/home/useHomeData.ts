@@ -13,7 +13,14 @@ import type { TasksSnapshot } from "../tasks/model";
 export function useHomeDocument(pageId: string | undefined, issuer?: string) {
   const reader = usePageReader(pageId);
   const { queue, readiness } = reader;
-  const [loaded, setLoaded] = useState<{ queue: typeof queue; pageId: string; issuer?: string; version: string; blocks: readonly HomeBlock[] }>();
+  const [loaded, setLoaded] = useState<{
+    queue: typeof queue;
+    pageId: string;
+    issuer?: string;
+    version: string;
+    shown: string;
+    blocks: readonly HomeBlock[];
+  }>();
   useEffect(() => {
     if (!queue || !pageId) return;
     let current = true;
@@ -23,9 +30,9 @@ export function useHomeDocument(pageId: string | undefined, issuer?: string) {
         if (!current) return;
         if (!snapshot) return setLoaded(undefined);
         setLoaded((previous) =>
-          previous?.queue === queue && previous.pageId === pageId && previous.issuer === issuer && previous.version === snapshot.version
+          previous?.queue === queue && previous.pageId === pageId && previous.issuer === issuer && previous.shown === snapshot.shown
             ? previous
-            : { queue, pageId, issuer, version: snapshot.version, blocks: homeBlocks(readReferenceDocument(snapshot.body), issuer) },
+            : { queue, pageId, issuer, version: snapshot.version, shown: snapshot.shown, blocks: homeBlocks(readReferenceDocument(snapshot.body), issuer) },
         );
       })
       .catch(() => {
