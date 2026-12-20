@@ -780,7 +780,8 @@ it("sends a draft's rows before later editor rows, in sequence order", async () 
 it("opens a replica the previous schema and the old sender wrote, and sends only what the old sender would have sent", async () => {
   const f = await fixture();
   const position = replicaMigrations.findIndex(({ id }) => id === 602);
-  expect(position).toBe(replicaMigrations.length - 1);
+  // The schema before 602; the upgraded app applies 602 and every migration after it.
+  expect(position).toBeGreaterThan(0);
   const directory = join(f.root, "upgraded");
   const old = await f.device(directory, replicaMigrations.slice(0, position));
   expect(await old.engine.sync()).toEqual({ phase: "idle" });
