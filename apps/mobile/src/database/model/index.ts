@@ -32,6 +32,7 @@ import type { PluginCatalog } from "../../plugins/fallback/catalog";
 import { canWritePluginCell } from "../../plugins/registry";
 import { RatingConflict } from "../../plugins/rating/conflict";
 import { DatabaseReplica, frameBodies, frameKey, readableProjection, selectionFromKey, type RefreshGuard, type ProjectionState } from "./replica";
+import { PeopleDirectories } from "./people";
 import { readRelationChoices, type RelationQuery } from "./relationChoices";
 import { selectionKey } from "./selection";
 import type { CellEdits, DatabaseSchema, DatabaseSelection, DatabaseTransport, RelatedRowDraft, RowCreate, RowFrame } from "./types";
@@ -96,6 +97,8 @@ export class DatabaseModel {
   private readonly dependencies: Dependencies;
   private readonly data: DatabaseReplica;
   readonly canRead: () => boolean;
+  /** The person picker's directory per followed database (archive issue 270). */
+  readonly people: PeopleDirectories;
   private readonly views = new Set<DatabaseView>();
   private readonly running = new Map<string, {
     controller: AbortController;
@@ -114,6 +117,7 @@ export class DatabaseModel {
       this.supportsPropertyCommands() ? dependencies.sync.propertyRevisionReader?.bind(dependencies.sync) : undefined,
     );
     this.canRead = () => dependencies.canRead?.() ?? true;
+    this.people = new PeopleDirectories(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
   }
 
   downloadAdapter() {

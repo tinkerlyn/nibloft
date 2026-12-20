@@ -137,7 +137,15 @@ const handlers: Handlers = {
     revisions.currentPage(tx, payload.databaseId, "editor");
     assertJsonPageType(tx, payload.pageType);
     const input = { ...payload, userId: actor.userId };
-    const prepared = prepareRow(tx, input);
+    const prepared = (() => {
+      try {
+        return prepareRow(tx, input);
+      } catch (error) {
+        // Name the refused cell, as for an edit, so the device can say which value to change.
+        if (error instanceof InvalidDatabaseCell) throw new InvalidCommandCell(error.message, payload.id, error.propertyId);
+        throw error;
+      }
+    })();
     const record = trackRelationBases(ctx, prepared, null);
     const row = insertRow(tx, input, prepared);
     initJsonBody(tx, row, initialSheet(payload));

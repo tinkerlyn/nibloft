@@ -1,5 +1,5 @@
 import type { MobileCommandTarget } from "../../reuse/contracts";
-import type { FilterKind, PropertyType } from "../../reuse/database";
+import type { FilterKind, MobileDatabasePeople, PropertyType } from "../../reuse/database";
 import type { ViewTarget } from "../view-config/command";
 import type {
   CalcResult,
@@ -22,6 +22,15 @@ export type BeforeSend = (() => void | Promise<void>) & { checkAtDispatch?: () =
 export type DatabaseTransport = {
   session(signal?: AbortSignal, beforeSend?: BeforeSend): Promise<string>;
   supportsViews?(): boolean;
+  /** The server advertises `operations.database.people`: the person picker's directory for a database or shared row. */
+  supportsPeople?(): boolean;
+  /** The directory, or `notModified` when `etag` still names it. Older servers have neither method. */
+  people?(
+    selection: Pick<DatabaseSelection, "databaseId" | "rowId">,
+    session: string,
+    etag: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<MobileDatabasePeople | { notModified: true }>;
   viewRevisions?(view: ViewTarget, session: string, signal: AbortSignal, beforeSend?: BeforeSend): Promise<MobileCommandTarget & { incarnation: string }>;
   page(
     selection: DatabaseSelection,

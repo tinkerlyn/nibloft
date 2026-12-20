@@ -1,27 +1,65 @@
+import { ConnectionError } from "../connection/errors";
+import { forgetDirectories, keepDirectory, readKeptDirectory } from "../people/store";
 import type { MobileTaskAssigneeDirectory } from "../reuse/personal";
+import type { Replica } from "../storage";
 import type { TaskAssignees } from "./model";
 
 export type AssigneeDirectory = MobileTaskAssigneeDirectory;
 export type AssigneeChoice = { kind: "user" | "group"; id: string; name: string; selected: boolean };
 
+/** The replica's copy of each task page's directory (people/store.ts, kind `task`), for use offline after a relaunch. */
+export type KeptAssignees = {
+  read(pageId: string): Promise<AssigneeDirectory | undefined>;
+  keep(pageId: string, directory: AssigneeDirectory): Promise<void>;
+  forget(pageId: string): Promise<void>;
+};
+
+export function keptAssignees(replica: Pick<Replica, "readSnapshot" | "write">): KeptAssignees {
+  return {
+    async read(pageId) {
+      const kept = await replica.readSnapshot((tx) => readKeptDirectory(tx, "task", pageId));
+      return kept && { revision: kept.revision, users: kept.users, groups: kept.groups };
+    },
+    async keep(pageId, directory) {
+      await replica.write((tx) => keepDirectory(tx, "task", pageId, directory, Date.now()));
+    },
+    async forget(pageId) {
+      await replica.write((tx) => forgetDirectories(tx, pageId, "task"));
+    },
+  };
+}
+
 /**
- * The device-readable @ directory of each task page, read once online and kept for this app session so the picker
- * still works offline afterwards. The server checks every new assignee again when the edit arrives.
+ * The device-readable @ directory of each task page, read online and kept for this app session so the picker still
+ * works offline afterwards; with `kept`, also in the replica, so it works offline after a relaunch. The server
+ * checks every new assignee again when the edit arrives, and a refusal of the page removes the kept copy.
  */
-export function assigneeDirectories(read: (pageId: string, signal?: AbortSignal) => Promise<AssigneeDirectory>, limit = 64) {
+export function assigneeDirectories(read: (pageId: string, signal?: AbortSignal) => Promise<AssigneeDirectory>, limit = 64, kept?: KeptAssignees) {
   const cache = new Map<string, AssigneeDirectory>();
+  const remember = (pageId: string, directory: AssigneeDirectory) => {
+    cache.delete(pageId);
+    if (cache.size >= limit) cache.delete(cache.keys().next().value!);
+    cache.set(pageId, directory);
+  };
   return {
     cached: (pageId: string) => cache.get(pageId),
     async load(pageId: string, signal?: AbortSignal): Promise<AssigneeDirectory> {
       try {
         const directory = await read(pageId, signal);
-        cache.delete(pageId);
-        if (cache.size >= limit) cache.delete(cache.keys().next().value!);
-        cache.set(pageId, directory);
+        remember(pageId, directory);
+        await kept?.keep(pageId, directory).catch(() => undefined);
         return directory;
       } catch (error) {
-        const cached = cache.get(pageId);
-        if (cached) return cached;
+        if (error instanceof ConnectionError && (error.details.status === 403 || error.details.status === 404)) {
+          cache.delete(pageId);
+          await kept?.forget(pageId).catch(() => undefined);
+          throw error;
+        }
+        const cached = cache.get(pageId) ?? (await kept?.read(pageId).catch(() => undefined));
+        if (cached) {
+          remember(pageId, cached);
+          return cached;
+        }
         throw error;
       }
     },

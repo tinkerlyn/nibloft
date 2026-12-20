@@ -1,5 +1,6 @@
 import { viewCommandSql } from "../view-config/command";
 import type { Task, WriteTransaction } from "../../storage";
+import { forgetDirectories } from "../../people/store";
 import type { DatabaseSelection } from "./types";
 
 const selectTable = { table: "database_selections" };
@@ -18,6 +19,10 @@ export function* clearSelection(tx: WriteTransaction, key: string): Task<void> {
   );
   yield* tx.run({ table: framesTable, key: JSON.stringify([key, []]) }, "DELETE FROM database_frames WHERE selection = ?", [key]);
   yield* tx.run(receiptTable, "DELETE FROM database_receipt_coverage WHERE selection = ?", [key]);
+  // The selection's person directory goes with its frames (selectionKey: [databaseId, rowId, pageId, blockId]).
+  const [databaseId, rowId, ownerPage] = JSON.parse(key) as [string, string | null, string | null];
+  if (rowId) yield* forgetDirectories(tx, rowId, "row");
+  else if (!ownerPage) yield* forgetDirectories(tx, databaseId, "database");
 }
 
 // Source manifests are independent of row and linked selectors. Keep the
@@ -37,6 +42,8 @@ export function* clearDatabaseProjections(tx: WriteTransaction, scope?: Database
   yield* tx.run(selectTable, "UPDATE database_selections SET session = NULL, generation = NULL, position = NULL, state = NULL, fence = fence + 1");
   yield* tx.run({ table: framesTable }, "DELETE FROM database_frames");
   yield* tx.run(receiptTable, "DELETE FROM database_receipt_coverage");
+  // A grant reset names no pages: every kept directory may name people the account no longer works with.
+  yield* forgetDirectories(tx);
 }
 
 /** A grant reset carries no affected IDs. Clear every potentially exposed projection and receipt. */

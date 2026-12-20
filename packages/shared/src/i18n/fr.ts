@@ -2777,6 +2777,8 @@ export const fr: Messages = {
   "mobileDatabase.openItem": "Ouvrir {name}",
   "mobileDatabase.searchPeople": "Rechercher des personnes",
   "mobileDatabase.peopleLimited": "Seul votre compte peut être sélectionné sur cet appareil.",
+  "mobileDatabase.peopleOffline": "Connectez-vous une fois au serveur pour charger les personnes que vous pouvez choisir.",
+  "mobileDatabase.personUnavailable": "Une personne choisie ici ne peut plus l’être : le compte a été désactivé ou ne travaille plus avec vous. Retirez-la ou choisissez une autre personne, puis renvoyez.",
   "mobileDatabase.searchRelated": "Rechercher des lignes liées",
   "mobileDatabase.choiceLimit": "Cette propriété a atteint sa limite.",
   "mobileDatabase.previousChoices": "Lignes précédentes",

@@ -267,13 +267,14 @@ describe("a person cell takes only people the picker offers", () => {
     // Someone the picker still offers goes through, and the cell keeps the person it named.
     expect(await send(setCells(await revise(firstRow), [ids.editor, ids.crew]))).toMatchObject({ outcome: "applied" });
     // A row created offline with a person removed meanwhile is refused too.
+    const offlineRow = uuid();
     const created = await send({
       id: uuid(),
       type: "row.create",
-      payload: { id: uuid(), databaseId: database, title: "Offline", values: { [person]: [ids.viewer] } },
+      payload: { id: offlineRow, databaseId: database, title: "Offline", values: { [person]: [ids.viewer] } },
       base: {},
       dependsOn: [],
     });
-    expect(created).toMatchObject({ outcome: "refused", reason: "validation" });
+    expect(created).toMatchObject({ outcome: "refused", reason: "validation", cell: { rowId: offlineRow, propertyId: person } });
   });
 });

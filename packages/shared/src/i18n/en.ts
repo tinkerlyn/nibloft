@@ -2752,6 +2752,8 @@ export const en = {
   "mobileDatabase.openItem": "Open {name}",
   "mobileDatabase.searchPeople": "Search people",
   "mobileDatabase.peopleLimited": "Only your account is available to pick on this device.",
+  "mobileDatabase.peopleOffline": "Connect to the server once to load the people you can choose.",
+  "mobileDatabase.personUnavailable": "Someone chosen here can no longer be chosen: the account was disabled or no longer works with you. Remove them or choose another person, then send again.",
   "mobileDatabase.searchRelated": "Search related rows",
   "mobileDatabase.choiceLimit": "This property has reached its limit.",
   "mobileDatabase.previousChoices": "Previous rows",

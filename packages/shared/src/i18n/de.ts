@@ -2780,6 +2780,8 @@ export const de: Catalogue = {
   "mobileDatabase.openItem": "{name} öffnen",
   "mobileDatabase.searchPeople": "Personen suchen",
   "mobileDatabase.peopleLimited": "Auf diesem Gerät kannst du nur dein eigenes Konto auswählen.",
+  "mobileDatabase.peopleOffline": "Verbinde dich einmal mit dem Server, um die Personen zu laden, die du wählen kannst.",
+  "mobileDatabase.personUnavailable": "Eine hier gewählte Person kann nicht mehr gewählt werden: Das Konto wurde deaktiviert oder arbeitet nicht mehr mit dir. Entferne sie oder wähle eine andere Person und sende erneut.",
   "mobileDatabase.searchRelated": "Verknüpfte Zeilen suchen",
   "mobileDatabase.choiceLimit": "Diese Eigenschaft hat ihr Limit erreicht.",
   "mobileDatabase.previousChoices": "Vorherige Zeilen",
