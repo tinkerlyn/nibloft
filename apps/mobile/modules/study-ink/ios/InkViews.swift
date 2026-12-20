@@ -226,7 +226,24 @@ import PencilKit
   let onFind = EventDispatcher()
   let onPage = EventDispatcher()
   let onReaderKey = EventDispatcher()
+  let onSelection = EventDispatcher()
+  let onMarkTap = EventDispatcher()
   private let pdfView = PDFView()
+  /// Stored highlights, underlines and strike-throughs (PDFReaderMarks.swift).
+  private lazy var marks = PDFReaderMarks(pdfView: pdfView)
+  /// Text selection with a finger, only while `selecting` (the File page's "Select text").
+  private lazy var selectPress: UILongPressGestureRecognizer = {
+    let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+    press.minimumPressDuration = 0.35
+    press.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    return press
+  }()
+  private lazy var markTap: UITapGestureRecognizer = {
+    let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+    tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    return tap
+  }()
+  private var selectionStart: (page: PDFPage, point: CGPoint)?
   /// Find marks and outline jumps (PDFReaderNavigation.swift).
   private(set) lazy var navigation: PDFReaderNavigation = {
     let navigation = PDFReaderNavigation(pdfView: pdfView)
@@ -264,6 +281,101 @@ import PencilKit
   }
 
   override var activeCanvas: InkCanvas? { pdfView.currentPage.flatMap { active[$0]?.canvas } ?? canvases.first }
+
+  // MARK: Text marks and selection
+
+  /// The marks to draw, `[PDFTextMarkSpec]` as JSON.
+  func setMarks(_ json: String?) { marks.set(json) }
+
+  /// "Select text": a finger selects text (touch and hold, then drag) and a tap opens a mark; only the Pencil draws.
+  /// Off, the page behaves exactly as before: no recognizer of this mode is attached.
+  var selecting = false {
+    didSet {
+      guard oldValue != selecting else { return }
+      for canvas in canvases { canvas.fingerDrawingBlocked = selecting }
+      if selecting {
+        addGestureRecognizer(selectPress)
+        addGestureRecognizer(markTap)
+      } else {
+        removeGestureRecognizer(selectPress)
+        removeGestureRecognizer(markTap)
+        clearSelection()
+      }
+    }
+  }
+
+  /// A new token clears the selection (a highlight was made from it, or its menu closed).
+  private var selectionResetToken: Int?
+  func resetSelection(_ token: Int?) {
+    guard token != selectionResetToken else { return }
+    selectionResetToken = token
+    clearSelection()
+  }
+
+  private func clearSelection() {
+    selectionStart = nil
+    if pdfView.currentSelection != nil { pdfView.clearSelection() }
+  }
+
+  @objc private func pressed(_ press: UILongPressGestureRecognizer) {
+    let point = press.location(in: pdfView)
+    switch press.state {
+    case .began:
+      guard let page = pdfView.page(for: point, nearest: true) else { return }
+      let start = pdfView.convert(point, to: page)
+      selectionStart = (page, start)
+      pdfView.setCurrentSelection(page.selectionForWord(at: start), animate: false)
+    case .changed:
+      guard let start = selectionStart, let document = pdfView.document, let page = pdfView.page(for: point, nearest: true) else { return }
+      pdfView.setCurrentSelection(document.selection(from: start.page, at: start.point, to: page, at: pdfView.convert(point, to: page)), animate: false)
+    case .ended:
+      selectionStart = nil
+      guard let selection = pdfView.currentSelection, let document = pdfView.document,
+            let payload = PDFTextGeometry.payload(selection, in: document), let json = PDFTextGeometry.json(payload) else {
+        clearSelection()
+        onSelection(["cleared": true])
+        return
+      }
+      onSelection(["selection": json, "rect": frameDictionary(selectionFrame(selection))])
+    default:
+      clearSelection()
+      onSelection(["cleared": true])
+    }
+  }
+
+  @objc private func tapped(_ tap: UITapGestureRecognizer) {
+    if let (id, rect) = marks.mark(at: tap.location(in: pdfView)) {
+      onMarkTap(["id": id, "rect": frameDictionary(convert(rect, from: pdfView))])
+    } else if pdfView.currentSelection != nil {
+      clearSelection()
+      onSelection(["cleared": true])
+    }
+  }
+
+  /// Where a selection is in this view: its boxes on the pages on screen.
+  private func selectionFrame(_ selection: PDFSelection) -> CGRect {
+    let rects = selection.pages.filter { pdfView.visiblePages.contains($0) }.map { convert(pdfView.convert(selection.bounds(for: $0), from: $0), from: pdfView) }
+    guard let first = rects.first else { return CGRect(x: bounds.midX, y: bounds.midY, width: 0, height: 0) }
+    return rects.dropFirst().reduce(first) { $0.union($1) }.intersection(bounds)
+  }
+
+  private func frameDictionary(_ rect: CGRect) -> [String: Double] {
+    let rect = rect.isNull ? .zero : rect
+    return ["x": rect.minX, "y": rect.minY, "width": rect.width, "height": rect.height]
+  }
+
+  /// VoiceOver reaches each mark on screen, with its kind, colour and quoted text (PDFReaderMarks).
+  override var accessibilityElements: [Any]? {
+    get {
+      guard !marks.marks.isEmpty else { return nil }
+      let elements = marks.accessibilityElements(in: self) { [weak self] id in
+        guard let self, let rect = self.marks.frame(of: id) else { return }
+        self.onMarkTap(["id": id, "rect": self.frameDictionary(self.convert(rect, from: self.pdfView))])
+      }
+      return elements.isEmpty ? nil : [pdfView] + elements
+    }
+    set {}
+  }
 
   /// The picker follows the page on screen: its canvas becomes first responder. A jump to another page can bring a page
   /// that waited for its ink on screen without scrolling the observed scroll view.
@@ -383,6 +495,8 @@ import PencilKit
     pdfView.document = document
     reportedPage = nil
     navigation.documentChanged(url)
+    marks.documentChanged()
+    clearSelection()
     widthFit = PDFWidthFit()
     goToSelectedPage()
     setNeedsLayout()
@@ -430,6 +544,7 @@ import PencilKit
       return overlay.convert(self.pdfView.bounds, from: self.pdfView)
     }
     bind(overlay.canvas)
+    overlay.canvas.fingerDrawingBlocked = selecting
     overlay.canvas.currentTool = toolState
     overlay.canvas.onLayout = { [weak self, weak page] in if let page { self?.sync(page, force: false) } }
     // A zoom that rested while the canvas was busy reaches it once it is quiet.

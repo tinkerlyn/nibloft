@@ -2,20 +2,22 @@ import type { InkReadGuard } from "../../downloads/queue";
 import type { Replica, Task, WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
 import { canDisplayPdf, fileCheckpoint, fileRead, forgetPdf, pdfCanvases } from "./fileCheckpoint";
-import type { AnnotationColor, InkAnchor } from "../../reuse/content";
+import { ANNOTATION_COLORS, TEXT_ANNOTATION_KINDS, anchorFirstPage, annotationIdSchema, textAnchorSchema, type AnnotationColor, type InkAnchor, type TextAnchor } from "../../reuse/content";
 import { MOBILE_ANNOTATION_BATCH_MAX, MOBILE_ANNOTATION_BODY_LIMIT } from "../../reuse/contracts";
 import type { FileInkItem, InkEdit } from "../store";
 import { InkAccess, localPdf } from "./access";
-import { activeFileInk } from "./cache";
+import { activeFileInk, failedKey } from "./cache";
 import { InkRefresh } from "./refresh";
 import { canonicalJson, nextRequest } from "./requests";
 import { SurfaceUnavailable } from "./surface";
 import { newUuid } from "./uuid";
 
 /**
- * File (PDF) ink for one page through the mobile annotation API (apps/server/src/mobile/annotations). Each gesture
- * becomes one or more commands written to `file_ink_commands` in one transaction before any network use. Only ink
- * annotations are shown and edited here; the reader's other kinds are kept as they are.
+ * File (PDF) ink and text marks for one page through the mobile annotation API (apps/server/src/mobile/annotations).
+ * Each gesture, and each highlight made, recoloured or deleted, becomes one or more commands written to
+ * `file_ink_commands` in one transaction before any network use. Ink annotations are shown and edited as drawings
+ * (`view`), highlights, underlines and strike-throughs as text marks (`marks`); the reader's other kinds (notes,
+ * regions) are kept as they are.
  *
  * A command records the revision of its annotation that the gesture saw (`baseRev`), or the queued command it follows
  * (`after`): the previous queued command for the same annotation, or the queued delete that a create restoring the
@@ -24,20 +26,47 @@ import { newUuid } from "./uuid";
  * reply was lost is sent again byte for byte and the server answers it from its receipt.
  */
 
-export type StoredAnnotation = { id: string; kind: string; color: AnnotationColor; anchor: unknown; rev: number; page: number };
+/** `comment`: kept for text marks (their note); ink rows are stored without it, as before. */
+export type StoredAnnotation = { id: string; kind: string; color: AnnotationColor; anchor: unknown; rev: number; page: number; comment?: string | null };
 export type FileIdentity = { id: string; sha256: string };
 type Command = {
   sequence: number;
   id: string;
   annotationId: string;
   type: "create" | "change" | "delete";
-  value: InkValue | null;
+  /** What a create or change sends; a delete of a text mark keeps the mark it deleted, to describe a refusal (never sent). */
+  value: AnnotationValue | null;
   /** The annotation's revision this change or delete was made against; null for a create and while `after` is set. */
   baseRev: number | null;
   /** The sequence of the queued command this one waits for, or null once it may be sent. */
   after: number | null;
 };
 type InkValue = { kind: "ink"; color: AnnotationColor; anchor: InkAnchor };
+export type TextKind = (typeof TEXT_ANNOTATION_KINDS)[number];
+type TextValue = { kind: TextKind; color: AnnotationColor; anchor: TextAnchor };
+type AnnotationValue = InkValue | TextValue;
+
+export const isTextKind = (kind: unknown): kind is TextKind => (TEXT_ANNOTATION_KINDS as readonly unknown[]).includes(kind);
+
+/** A highlight, underline or strike-through as shown: confirmed, with this iPad's queued commands applied (`pending`). */
+export type FileTextMark = { id: string; kind: TextKind; color: AnnotationColor; anchor: TextAnchor; comment: string | null; pending: boolean };
+
+/** A text mark made, recoloured or deleted on this iPad. */
+export type TextEdit =
+  | { type: "create"; id: string; kind: TextKind; color: AnnotationColor; anchor: TextAnchor }
+  | { type: "recolor"; id: string; color: AnnotationColor }
+  | { type: "delete"; id: string };
+
+/**
+ * The row stored in `file_ink_annotations`: ink exactly as builds before text marks stored it, text marks with their
+ * note, so that they can be shown without reading them again.
+ */
+function storedValue({ id, kind, color, anchor, rev, page, comment }: StoredAnnotation) {
+  return kind === "ink" ? { id, kind, color, anchor, rev, page } : { id, kind, color, anchor, rev, page, comment: comment ?? null };
+}
+
+/** Whether a text mark was stored by a build before text marks, without its note. */
+const notesMissing = (confirmed: Map<string, StoredAnnotation>) => [...confirmed.values()].some((annotation) => isTextKind(annotation.kind) && !("comment" in annotation));
 
 export type AnnotationReadPage =
   | {
@@ -71,12 +100,17 @@ export interface AnnotationTransport {
     pageId: string,
     incarnation: string,
     file: FileIdentity,
-    commands: { id: string; annotationId: string; type: Command["type"]; baseRev?: number; value?: InkValue }[],
+    commands: { id: string; annotationId: string; type: Command["type"]; baseRev?: number; value?: AnnotationValue }[],
     beforeSend: ReturnType<InkAccess["beforeSend"]>,
   ): Promise<AnnotationOutcome[]>;
 }
 
-export type FileInkSnapshot = { file: FileIdentity | null; items: readonly FileInkItem[]; pending: number; failed: number };
+export type FileInkSnapshot = {
+  file: FileIdentity | null;
+  items: readonly FileInkItem[];
+  pending: number;
+  failed: number;
+};
 
 type AnnotationRow = { id: string; revision: number; value: string };
 type CommandRow = {
@@ -129,6 +163,7 @@ function wire({ id, annotationId, type, value, baseRev }: Command) {
 const INK_CHANGED = "Ink changed while erasing. Retry on the latest drawing.";
 const CLOCK_AHEAD = "This iPad's clock is ahead. Set the date and time automatically to sync this ink.";
 const INK_RECHECK = "This PDF's ink changed on the server while it was being sent. It is checked again on the next sync.";
+const MARK_CHANGED = "This highlight changed meanwhile. Try again on the one shown now.";
 
 type FileStroke = InkAnchor["strokes"][number];
 
@@ -188,7 +223,7 @@ const strokeKey = ({ tool, color, width, points }: FileStroke) => JSON.stringify
 const drawing = ({ color, anchor }: { color: AnnotationColor; anchor: unknown }): FileInkItem => ({ id: "", color, anchor: anchor as InkAnchor });
 
 /** Whether `value` is the drawing `base` with whole strokes erased and nothing else changed (colour and page kept). */
-function erases(base: { color: AnnotationColor; anchor: unknown }, value: InkValue) {
+function erases(base: { color: AnnotationColor; anchor: unknown }, value: { color: AnnotationColor; anchor: unknown }) {
   const original = drawing(base);
   const result = drawing(value);
   return (
@@ -265,6 +300,13 @@ export class FileInkSync {
   private readIncarnation: string | null = null;
   private listeners = new Set<() => void>();
   private snapshot: FileInkSnapshot = { file: null, items: [], pending: 0, failed: 0 };
+  /** The text marks shown (`marks`), published with the snapshot but apart from it, which stays as ink had it. */
+  private shown: readonly FileTextMark[] = [];
+  /**
+   * Builds before text marks stored them without their note. The next pull reads every annotation again, once, as after
+   * a pruned checkpoint, so that notes show without waiting for each mark to change.
+   */
+  private notesMissing = false;
   private loading?: Promise<void>;
   private cacheRevision = 0;
   private loadedRevision = -1;
@@ -302,6 +344,8 @@ export class FileInkSync {
     // downloads publish/remove a checkpoint together with download metadata.
     // Our own foreground reads must never launch another refresh.
     const detach = replica.subscribe(({ changes }) => {
+      // A refused text mark discarded from Changes not sent (../marks/failures.ts).
+      if (changes.some(({ table, key }) => table === "file_ink_commands" && key === failedKey(pageId))) void this.recount().catch(() => undefined);
       if (!changes.some(({ table, key }) => table === "file_ink_reads" && (!key || key === pageId))) return;
       if (!changes.some(({ table }) => table === "download_pages" || table === "file_page_outbox")) return;
       if (changes.some(({ table, key }) => table === "file_page_outbox" && key === pageId)) forgetPdf(replica, pageId);
@@ -339,6 +383,8 @@ export class FileInkSync {
   };
 
   getSnapshot = () => this.snapshot;
+  /** Highlights, underlines and strike-throughs as shown, with the same subscription as `getSnapshot`. */
+  getMarks = () => this.shown;
 
   load(): Promise<void> {
     if (this.access.retired) return Promise.resolve();
@@ -379,6 +425,7 @@ export class FileInkSync {
     if (read ? read.incarnation !== this.access.generation : state.annotations.length || state.commands?.length) return this.access.replaced();
     if (read && !canDisplayPdf(this.replica, pageId, read.incarnation, read.file_id, read.file_sha256)) throw new Error("PDF identity changed");
     this.confirmed = new Map(state.annotations.map((row) => [row.id, { ...(JSON.parse(row.value) as StoredAnnotation), rev: row.revision }]));
+    this.notesMissing = notesMissing(this.confirmed);
     this.file = read ? { id: read.file_id, sha256: read.file_sha256 } : null;
     this.cursor = read?.cursor ?? null;
     this.readIncarnation = read?.incarnation ?? null;
@@ -388,7 +435,7 @@ export class FileInkSync {
         id: row.id,
         annotationId: row.annotation_id,
         type: row.type,
-        value: row.value ? (JSON.parse(row.value) as InkValue) : null,
+        value: row.value ? (JSON.parse(row.value) as AnnotationValue) : null,
         baseRev: row.base_rev,
         after: row.after,
       });
@@ -458,6 +505,8 @@ export class FileInkSync {
         shown.delete(row.annotationId);
         continue;
       }
+      // Only ink has strokes to compare; a text mark is never one of these builds' undos.
+      if (row.value?.kind !== "ink") continue;
       if (marked.has(row)) {
         const target = Math.max(-1, ...strokes(row.value!).map((key) => deletedBy.get(key) ?? -1));
         if (target >= 0 && failed.has(target)) failed.add(row.sequence);
@@ -527,15 +576,30 @@ export class FileInkSync {
     }
     for (const command of this.commands) {
       if (command.type === "delete") items.delete(command.annotationId);
-      else if (command.value) items.set(command.annotationId, { id: command.annotationId, color: command.value.color, anchor: command.value.anchor });
+      else if (command.value?.kind === "ink") items.set(command.annotationId, { id: command.annotationId, color: command.value.color, anchor: command.value.anchor });
     }
     return [...items.values()];
+  }
+
+  /** Highlights, underlines and strike-throughs with queued commands applied, in creation order. */
+  marks(): FileTextMark[] {
+    if (this.access.retired) return [];
+    const marks = new Map<string, FileTextMark>();
+    for (const { id, kind, color, anchor, comment } of this.confirmed.values())
+      if (isTextKind(kind)) marks.set(id, { id, kind, color, anchor: anchor as TextAnchor, comment: comment ?? null, pending: false });
+    for (const command of this.commands) {
+      const { annotationId: id, value } = command;
+      if (command.type === "delete") marks.delete(id);
+      else if (value && value.kind !== "ink") marks.set(id, { id, kind: value.kind, color: value.color, anchor: value.anchor, comment: marks.get(id)?.comment ?? null, pending: true });
+    }
+    return [...marks.values()];
   }
 
   private publish() {
     this.snapshot = this.access.retired
       ? { file: null, items: [], pending: 0, failed: 0 }
       : { file: this.file, items: this.view(), pending: this.commands.length, failed: this.failed };
+    this.shown = this.marks();
     for (const listener of this.listeners) listener();
   }
 
@@ -551,6 +615,75 @@ export class FileInkSync {
     const next = this.commits.then(() => this.journal(edits));
     this.commits = next.catch(() => undefined);
     return next;
+  }
+
+  /**
+   * Journal a text mark made, recoloured or deleted on this iPad, in the same order as ink gestures. Resolves once its
+   * command is durable on this iPad. It follows the latest queued command for the same mark, or names the revision
+   * of the confirmed mark, exactly as an ink command does; it never waits for an ink command.
+   */
+  commitText(edit: TextEdit): Promise<void> {
+    const next = this.commits.then(async () => {
+      await this.load();
+      await this.serial(() => this.journalText(edit));
+    });
+    this.commits = next.catch(() => undefined);
+    return next;
+  }
+
+  private async journalText(edit: TextEdit) {
+    this.access.check();
+    if (!this.file || !this.readIncarnation) throw new Error("Open the file before editing.");
+    annotationIdSchema.parse(edit.id);
+    if (edit.type !== "delete" && !(ANNOTATION_COLORS as readonly string[]).includes(edit.color)) throw new Error("Unknown highlight colour.");
+    const shown = this.shown.find((mark) => mark.id === edit.id);
+    let type: Command["type"];
+    let value: TextValue;
+    if (edit.type === "create") {
+      // A new ID: neither shown nor known to this iPad as any other annotation.
+      if (shown || this.confirmed.has(edit.id) || this.commands.some(({ annotationId }) => annotationId === edit.id)) throw new Error(MARK_CHANGED);
+      if (!isTextKind(edit.kind)) throw new Error("Unknown text mark.");
+      type = "create";
+      value = { kind: edit.kind, color: edit.color, anchor: textAnchorSchema.parse(edit.anchor) };
+    } else {
+      if (!shown) throw new Error(MARK_CHANGED);
+      if (edit.type === "recolor" && edit.color === shown.color) return;
+      type = edit.type === "recolor" ? "change" : "delete";
+      value = { kind: shown.kind, color: edit.type === "recolor" ? edit.color : shown.color, anchor: shown.anchor };
+    }
+    // The latest queued command for this mark, or the confirmed revision: the same rule as ink commands.
+    const follows = this.commands.findLast(({ annotationId }) => annotationId === edit.id);
+    const baseRev = type === "create" || follows ? null : (this.confirmed.get(edit.id)?.rev ?? null);
+    if (type !== "create" && !follows && baseRev === null) throw new Error(MARK_CHANGED);
+    const id = newUuid(this.now());
+    const pageId = this.pageId;
+    const createdAt = this.now();
+    const after = follows?.sequence ?? null;
+    const [sequence] = await this.access.journal({ incarnation: this.readIncarnation, fileId: this.file.id, sha256: this.file.sha256 }, function* (tx) {
+      const written = yield* tx.run(
+        { table: "file_ink_commands", key: id },
+        'INSERT INTO file_ink_commands(id, page_id, annotation_id, type, value, base_rev, "after", created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [id, pageId, edit.id, type, JSON.stringify(value), baseRev, after, createdAt],
+      );
+      return [Number(written.lastInsertRowId)];
+    });
+    if (this.access.retired) return;
+    this.commands.push({ sequence: sequence!, id, annotationId: edit.id, type, value, baseRev, after });
+    this.publish();
+  }
+
+  /** The number of refused commands, again: some were discarded from Changes not sent. */
+  private recount() {
+    return this.serial(async () => {
+      const pageId = this.pageId;
+      const counted = await this.access.read(function* (tx) {
+        const [row] = yield* tx.all<{ n: number }>(`SELECT count(*) AS n FROM file_ink_commands WHERE page_id = ? AND (state = 'failed' OR NOT (${activeFileInk}))`, [pageId]);
+        return row?.n ?? 0;
+      });
+      if (counted === undefined || counted === null || counted === this.failed) return;
+      this.failed = counted;
+      this.publish();
+    });
   }
 
   /** Run `work` after the queue changes before it, and before the ones after it (`ledger`). */
@@ -684,6 +817,11 @@ export class FileInkSync {
     let since = base.incarnation === incarnation ? (base.cursor ?? undefined) : undefined;
     // Whether the checkpoint was refused (pruned, or from another session) and everything is read again.
     let reset = false;
+    // Text marks stored without their note by an older build: read everything again once, as after a pruned checkpoint.
+    if (since !== undefined && this.notesMissing) {
+      since = undefined;
+      reset = true;
+    }
     for (let attempt = 0; attempt < 2; attempt++) {
       const pages: Extract<AnnotationReadPage, { status: "page" }>[] = [];
       this.access.checkRequest();
@@ -808,11 +946,11 @@ export class FileInkSync {
             yield* tx.run({ table: "file_ink_annotations", key: id }, "DELETE FROM file_ink_annotations WHERE page_id = ? AND id = ?", [pageId, id]);
       for (const annotation of next.values()) {
         if (!full && previous.get(annotation.id)?.rev === annotation.rev) continue;
-        const { id, kind, color, anchor, rev, page } = annotation;
+        const { id, rev } = annotation;
         yield* tx.run(
           { table: "file_ink_annotations", key: id },
           "INSERT OR REPLACE INTO file_ink_annotations(page_id, id, revision, value) VALUES (?, ?, ?, ?)",
-          [pageId, id, rev, JSON.stringify({ id, kind, color, anchor, rev, page })],
+          [pageId, id, rev, JSON.stringify(storedValue(annotation))],
         );
       }
       yield* tx.run(
@@ -839,6 +977,8 @@ export class FileInkSync {
       return;
     }
     this.confirmed = next;
+    // A full read has every note the server keeps: never read everything again for a note it doesn't send.
+    this.notesMissing = !full && notesMissing(this.confirmed);
     this.cursor = last.cursor;
     this.readIncarnation = incarnation;
     this.file ??= file;
@@ -1069,23 +1209,26 @@ export class FileInkSync {
     let annotation: StoredAnnotation | null | undefined;
     if (live) {
       const learned = newer(known, live);
-      annotation = !learned
-        ? undefined
-        : "deleted" in learned
-          ? null
-          : { id: learned.id, kind: learned.kind, color: learned.color, anchor: learned.anchor, rev: learned.rev, page: learned.page };
+      annotation = !learned ? undefined : "deleted" in learned ? null : (storedValue(learned) as StoredAnnotation);
     } else if (known && known.rev >= revision) annotation = undefined;
     else if (deleted) annotation = known ? null : undefined;
     else if (!known && command.type !== "create") annotation = undefined;
-    else
-      annotation = {
-        id: command.annotationId,
-        kind: "ink",
-        color: command.value!.color,
-        anchor: command.value!.anchor,
-        rev: revision,
-        page: command.value!.anchor.pages[0]!.page,
-      };
+    else {
+      const value = command.value!;
+      annotation =
+        value.kind === "ink"
+          ? { id: command.annotationId, kind: "ink", color: value.color, anchor: value.anchor, rev: revision, page: value.anchor.pages[0]!.page }
+          : {
+              id: command.annotationId,
+              kind: value.kind,
+              color: value.color,
+              anchor: value.anchor,
+              rev: revision,
+              page: anchorFirstPage(value.anchor),
+              // A change sends the colour and anchor only: the note stays as it was.
+              comment: command.type === "create" ? null : (known?.comment ?? null),
+            };
+    }
     await this.access.write(
       function* (tx) {
         if (annotation)
@@ -1143,14 +1286,12 @@ export class FileInkSync {
             pageId,
             learned.id,
           ]);
-        else {
-          const { id, kind, color, anchor, rev, page } = learned;
+        else
           yield* tx.run(
-            { table: "file_ink_annotations", key: id },
+            { table: "file_ink_annotations", key: learned.id },
             "INSERT OR REPLACE INTO file_ink_annotations(page_id, id, revision, value) VALUES (?, ?, ?, ?)",
-            [pageId, id, rev, JSON.stringify({ id, kind, color, anchor, rev, page })],
+            [pageId, learned.id, learned.rev, JSON.stringify(storedValue(learned))],
           );
-        }
       },
       all.map((entry) => entry.id),
     );

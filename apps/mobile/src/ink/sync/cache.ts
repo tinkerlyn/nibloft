@@ -90,6 +90,8 @@ export const inkCacheMigration: Migration = {
   ],
 };
 
+/** The change key that tells an open File page its refused commands changed elsewhere (Changes not sent's Discard). */
+export const failedKey = (pageId: string) => `failed:${pageId}`;
 export const activeFileInk = "sequence NOT IN (SELECT sequence FROM ink_recovery WHERE kind = 'file')";
 export const activeSurfaceInk = "sequence NOT IN (SELECT sequence FROM ink_recovery WHERE kind = 'surface')";
 

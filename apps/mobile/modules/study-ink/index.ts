@@ -36,7 +36,19 @@ export type NativePDFReaderProps = {
   onPage?: (event: NativeSyntheticEvent<{ page: number }>) => void;
   /** A hardware key while the PDF has the keyboard focus. */
   onReaderKey?: (event: NativeSyntheticEvent<{ key: NativeReaderKey }>) => void;
+  /** JSON of the stored highlights, underlines and strike-throughs to draw (src/ink/marks/TextMarks.tsx). Not Find's marks. */
+  marks?: string;
+  /** Select text mode: a finger selects text and taps marks, only the Pencil draws. */
+  selecting?: boolean;
+  /** A new value clears the text selection, once. */
+  selectionReset?: number;
+  /** Text selected (`selection`: JSON of src/ink/marks/anchor.ts `NativeSelection`, `rect` in the view), or cleared. */
+  onSelection?: (event: NativeSyntheticEvent<{ selection?: string; rect?: NativeFrame; cleared?: boolean }>) => void;
+  /** A stored mark tapped in Select text mode, or activated with VoiceOver. */
+  onMarkTap?: (event: NativeSyntheticEvent<{ id: string; rect: NativeFrame }>) => void;
 };
+
+export type NativeFrame = { x: number; y: number; width: number; height: number };
 
 export const NativePDFInk = requireNativeView<NativeInkViewProps & NativePDFReaderProps>("StudyInk", "PDFInk");
 export const NativeSurfaceInk = requireNativeView<NativeInkViewProps & { board: boolean; sheet?: string }>("StudyInk", "SurfaceInk");
