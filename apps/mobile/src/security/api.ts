@@ -4,12 +4,25 @@ import { ConnectionError } from "../connection/errors";
 import { credentialValue, readSecurityJson, type AccountRequest } from "./request";
 
 const sessionsPath = `${mobileApiPrefix}/sessions`;
+const browserSessionsPath = `${mobileApiPrefix}/account/browser-sessions`;
+const endOthersPath = `${mobileApiPrefix}/account/end-other-sessions`;
 const passkeysPath = "/api/auth/passkeys";
 const codesPath = "/api/auth/2fa";
 
 export function supportsSecurity(operations: { accountAdmin?: { security?: boolean } } | undefined): boolean {
   return operations?.accountAdmin?.security === true;
 }
+
+/** The server lists and ends browser sessions for this iPad, and ends every other session while keeping this one. */
+export function supportsOtherSessions(operations: { accountAdmin?: { otherSessions?: boolean } } | undefined): boolean {
+  return operations?.accountAdmin?.otherSessions === true;
+}
+
+export type BrowserSession = { id: string; createdAt: string; expiresAt: string };
+/** What End All Other Sessions ended: live browser sessions and other device sessions. */
+export type EndedSessions = { browserSessions: number; deviceSessions: number };
+
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 
 function recoveryValues(recoveryCodes: unknown): string[] {
   if (!Array.isArray(recoveryCodes) || !recoveryCodes.length) throw new ConnectionError("malformed");
@@ -28,6 +41,32 @@ export function securityApi(request: AccountRequest) {
     },
     endSession: async (id: string, signal: AbortSignal) => {
       await request(`${sessionsPath}/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+    },
+    browserSessions: async (signal: AbortSignal): Promise<BrowserSession[]> => {
+      const { browserSessions } = await readSecurityJson<{ browserSessions: BrowserSession[] }>(request, browserSessionsPath, { signal });
+      if (!Array.isArray(browserSessions)) throw new ConnectionError("malformed");
+      return browserSessions.map(({ id, createdAt, expiresAt }) => {
+        if (typeof createdAt !== "string" || typeof expiresAt !== "string") throw new ConnectionError("malformed");
+        return { id: credentialValue(id), createdAt, expiresAt };
+      });
+    },
+    /** Resolves false when the session had already ended: the server answers 404 for any ID it no longer lists. */
+    endBrowserSession: async (id: string, signal: AbortSignal): Promise<boolean> => {
+      try {
+        await request(`${browserSessionsPath}/${encodeURIComponent(id)}`, { method: "DELETE", signal });
+        return true;
+      } catch (error) {
+        if (error instanceof ConnectionError && error.details.status === 404) return false;
+        throw error;
+      }
+    },
+    /** The sessions are ended once the server answers, so counts it cannot read come back as null rather than as a failure. */
+    endOtherSessions: async (signal: AbortSignal): Promise<EndedSessions | null> => {
+      const result = await request<{ ended?: Partial<EndedSessions> }>(endOthersPath, { method: "POST", body: {}, signal });
+      const data = result.notModified ? undefined : result.data;
+      const browserSessions = data?.ended?.browserSessions;
+      const deviceSessions = data?.ended?.deviceSessions;
+      return isCount(browserSessions) && isCount(deviceSessions) ? { browserSessions, deviceSessions } : null;
     },
     passkeys: async (signal: AbortSignal): Promise<PasskeysStatus> => {
       const { available, origin, passkeys } = await readSecurityJson<PasskeysStatus>(request, passkeysPath, { signal });

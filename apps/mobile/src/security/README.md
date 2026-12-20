@@ -4,13 +4,14 @@ The account screen uses `operations.accountAdmin.security` from the signed-in se
 
 | Action | Where it runs |
 | --- | --- |
-| List iPad devices and end one | Native. The current-device endpoint identifies this iPad. An online request verifies the current session ID before revoking it. Signing out clears the local credentials even if the request fails. The standard sign-out queue retries remote revocation when the server is available. |
-| View browser sessions or sign out everywhere | The server's web security page. The mobile device-session list omits browser sessions. The web's sign-out-everywhere action ends every session, including this iPad. There is no route to end an individual browser session or to end all other sessions while keeping this one. |
+| List iPad devices and end one | Native. The current-device endpoint identifies this iPad, which comes first with a This iPad badge. An online request verifies the current session ID before revoking it. Signing out clears the local credentials even if the request fails. The standard sign-out queue retries remote revocation when the server is available. |
+| List and end browser sessions | Native when the server advertises `operations.accountAdmin.otherSessions`. Each row shows when the browser signed in; the list carries an opaque ID and the two dates, nothing the web page does not show. Ending one needs step-up. The server answers 404 for any session it no longer lists, which the app takes as already ended and reloads the list. A server without the flag keeps the link to its web security page. |
+| End all other sessions | Native with the same flag. Ends every browser session and every other iPad, keeps this iPad signed in, and needs step-up. VoiceOver then says how many sessions the server ended (`ended`: live browser sessions plus other device sessions), or plain words if the counts cannot be read. API tokens and agent connections stay, as with the web's sign-out everywhere; they are revoked one by one under AI agents and API. |
 | List, rename and remove passkeys | Native. |
 | Register a passkey | The server's web security page in the system browser. WebAuthn registration runs at the server's own origin. Close the browser to return to the iPad list, which reloads from the active account. |
 | Read, enable and disable two-step codes and replace recovery codes | Native. Enter the setup key into an authenticator app as a time-based key, then enter its six-digit code on iPad. The setup key is replaced by recovery codes after confirmation. |
-| List, create and revoke API tokens | Native. Choose spaces, read or write access, and an expiry. Copy the full token while its sheet is open. |
-| List and revoke agent connections | Native. These are OAuth connections with their own scopes. |
+| List, create and revoke API tokens | Native. Choose spaces, read or write access, and an expiry. Copy the full token while its sheet is open. A row opens the token's details (prefix, access, spaces, dates) with Revoke at the end. |
+| List and revoke agent connections | Native. These are OAuth connections with their own scopes. A row opens the connection's details with Disconnect at the end. |
 
 The server decides which writes need recent authentication. The app starts the matching browser ceremony only after a typed challenge. It uses the callback configured for sign-in and checks its address, issuer, state and code before exchange. The server binds the proof to the device session and action class. The same grant can cover later requests until the server expires it. The app keeps the original request in the active panel and retries it at most once. Browser dismissal, expiry, an unmatched callback or loss of the active account cancels the pending work.
 

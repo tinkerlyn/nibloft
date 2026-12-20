@@ -43,7 +43,7 @@ export function useSection<T>(read: (signal: AbortSignal) => Promise<T>, online:
 
 /** A dialog can only display results while this mounted instance owns the request. */
 export function useSecurityAction() {
-  const [status, setStatus] = useState<{ busy?: boolean; error?: ActionError }>({});
+  const [status, setStatus] = useState<{ busy?: boolean; error?: ActionError; done?: string }>({});
   const active = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => active.current?.abort(), []);
 
@@ -62,5 +62,7 @@ export function useSecurityAction() {
       if (!controller.signal.aborted) setStatus((current) => ({ ...current, busy: false }));
     }
   }
-  return { ...status, run };
+  /** Says what the last action did, until the next one starts. */
+  const notify = (done: string) => setStatus((current) => ({ ...current, done }));
+  return { ...status, run, notify };
 }
