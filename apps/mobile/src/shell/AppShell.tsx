@@ -1,4 +1,6 @@
 import { useFilePages } from "../file/useFilePages";
+import { FileCellRefusals } from "../database/files/FileCellRefusals";
+import { useFileCellRuntime, useFileCellsSupported, useRefusedFiles } from "../database/files/useFileCells";
 import { LocalDocument } from "../document/LocalDocument";
 import { writableParent } from "../file/create";
 import { connectionKeychain } from "../../modules/connection-keychain";
@@ -467,7 +469,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
 
   const count = replica.pending.length;
   const sendRefused = useSendRefused(replica.engine);
-  const failed = replica.held.length + documentRecovery.size;
+  // Opening the runtime also resumes attachments kept on this iPad after a relaunch.
+  const fileCells = useFileCellRuntime(account.identity, useFileCellsSupported(account.identity));
+  const refusedFiles = useRefusedFiles(fileCells);
+  const failed = replica.held.length + documentRecovery.size + refusedFiles.length;
   const statusStyle = failed ? syncStatus.failed : replica.offline ? syncStatus.offline : syncStatus.syncing;
   const status = failed
     ? t("offline.failed", { count: failed })
@@ -1638,6 +1643,16 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
               )}
             </View>
           ))}
+          <FileCellRefusals
+            files={refusedFiles}
+            runtime={fileCells}
+            t={t}
+            button={button}
+            style={styles.held}
+            titleStyle={[styles.title, foreground]}
+            textStyle={foreground}
+            failed={editError}
+          />
           {[...documentRecovery].map((id) => (
             <View key={id} style={styles.held}>
               {catalog.pages.get(id)?.title && <Text style={[styles.title, foreground]}>{catalog.pages.get(id)?.title}</Text>}

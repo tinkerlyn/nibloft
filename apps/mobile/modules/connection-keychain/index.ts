@@ -53,6 +53,22 @@ export const connectionKeychain = requireNativeModule<{
   prepareCoverMultipart(file: { path: string; temporaryDirectory: string; filename: string; contentType: string; size: string; hash: string }):
     Promise<{ path: string; contentType: string } | { error: "cover_local_missing" | "cover_stage_failed" }>;
   requestCoverMultipart(id: string, url: string, headers: Record<string, string>, path: string, contentType: string, timeoutMs: number): Promise<Response | Failure>;
+  /** Sends bytes [offset, offset + length) of a file as an application/octet-stream PATCH body. copyChanged: the file is shorter than that. */
+  requestUploadChunk(
+    id: string,
+    url: string,
+    headers: Record<string, string>,
+    path: string,
+    offset: number,
+    length: number,
+    timeoutMs: number,
+  ): Promise<Response | Failure | { copyChanged: true }>;
+  /** Copies chosen files into the given protected paths, one file per path, and reports each copy's digest. */
+  pickAttachments(
+    source: "files" | "photos",
+    paths: string[],
+    limit: number,
+  ): Promise<{ files: { filename: string; contentType: string; size: number; hash: string }[] } | Failure | { error: "attachment_disk_full" } | null>;
   pickCoverImage(path: string, limit: number): Promise<{ filename: string; contentType: string; size: number; hash: string } | Failure | null>;
   pickAccountFile(mimeTypes: readonly string[]): Promise<FilePart | Failure | null>;
   pickImportFiles(

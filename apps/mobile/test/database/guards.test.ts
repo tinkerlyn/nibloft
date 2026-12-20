@@ -822,6 +822,26 @@ it("rejects a related-row ID absent from the draft relation", async () => {
   expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
 });
 
+it("refuses to combine a projected write with creating related rows, which could not run it", async () => {
+  const source = fakeProjection(dataset(1, 5));
+  source.snapshot(target.databaseId, [{ type: "schema", ...target, properties: [], role: "full" }, row("target-b", null, {})]);
+  const { model, replica } = await open(source.transport);
+  await follow(model);
+  await follow(model, target);
+  const rowId = "c9d01a5a-de00-4f37-8bf2-4c064ab4e466";
+  const project = vi.fn(function* () {});
+  await expect(
+    model.setCells(
+      selection,
+      "row-0",
+      { relation: ["target-a", rowId] },
+      { checkAdvancedChoices: true, relatedRows: { propertyId: "relation", rows: [{ id: rowId, title: "New row" }] }, project },
+    ),
+  ).rejects.toThrow("Creating related rows cannot be combined with another write.");
+  expect(project).not.toHaveBeenCalled();
+  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+});
+
 it.each(["frozen", "restored"] as const)("conceals related rows when the replica is %s", async (mode) => {
   const source = fakeProjection(dataset(1, 5));
   const { replica, sync } = await open(source.transport);

@@ -92,6 +92,12 @@ vi.mock("../../src/database/savedViews", () => ({ useSavedViews: () => [{}] }));
 vi.mock("../../src/database/useWeekStart", () => ({ useWeekStart: vi.fn() }));
 vi.mock("../../src/discussion/DiscussionInspector", () => ({ useDiscussionInspector: vi.fn() }));
 vi.mock("../../src/file/useFilePages", () => ({ useFilePages: vi.fn() }));
+vi.mock("../../src/database/files/useFileCells", () => ({
+  useFileCellsSupported: () => false,
+  useFileCellRuntime: () => undefined,
+  useRefusedFiles: () => [],
+  useKeptFiles: () => [],
+}));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => [] }));
 vi.mock("../../src/plugins/timer/core/TimerProvider", () => ({ useTimer: () => ({ snapshot: {} }) }));
 vi.mock("../../src/plugins/timer/core/TimerPanel", () => ({ TimerSheet: () => null, SidebarTimer: () => null, TimerFeedback: () => null }));

@@ -3,6 +3,10 @@ import { assertActive, isRedirect, type WireRequest, type WireResponse } from ".
 
 export const accountAssetLimit = 2 * 1024 * 1024;
 export const coverAssetLimit = 50 * 1024 * 1024;
+/** The device upload routes take chunks of at most 1 MiB. */
+export const uploadChunkLimit = 1024 * 1024;
+/** The code of a chunk that could not be read in full from its kept file. */
+export const keptCopyChanged = "kept_copy_changed";
 export type AccountAsset = { base64: string; contentType: string };
 export type AssetChunk = AccountAsset & { contentRange?: string };
 export type AccountAssetFile = AccountAsset & { filename: string };
@@ -25,6 +29,8 @@ export type AssetOperation =
   | { kind: "multipart"; upload: AccountMultipart }
   | { kind: "filePage"; upload: StagedUpload; fields: Record<string, string> }
   | { kind: "cover"; upload: CoverUpload }
+  /** One slice of a kept file, sent as the raw body of a resumable upload request. */
+  | { kind: "chunk"; upload: { path: string; offset: number; length: number } }
   | { kind: "import"; upload: StagedImport };
 export type AssetRequest = WireRequest & { asset: AssetOperation };
 export type AssetResponse = WireResponse & { asset?: AssetChunk };
@@ -44,6 +50,16 @@ export async function exchangeAsset(transport: AssetTransport, request: AssetReq
   )
     throw new ConnectionError("invalid_request");
   if (request.asset.kind === "multipart" && decodedSize(request.asset.upload.file.base64) > accountAssetLimit) {
+    throw new ConnectionError("request_too_large", { delivery: "unsent" });
+  }
+  if (
+    request.asset.kind === "chunk" &&
+    (!Number.isSafeInteger(request.asset.upload.offset) ||
+      request.asset.upload.offset < 0 ||
+      !Number.isSafeInteger(request.asset.upload.length) ||
+      request.asset.upload.length < 1 ||
+      request.asset.upload.length > uploadChunkLimit)
+  ) {
     throw new ConnectionError("request_too_large", { delivery: "unsent" });
   }
   if (request.asset.kind === "cover" && (!Number.isSafeInteger(request.asset.upload.size) || request.asset.upload.size < 1 || request.asset.upload.size > coverAssetLimit)) {

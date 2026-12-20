@@ -1,0 +1,71 @@
+# Files added to database file cells
+
+A file cell's editor adds files from Files or Photos, up to ten per choice, with the browser's limits: at most 50
+attachments per cell (the shared cell schema) and the server's upload limit (`MAX_UPLOAD_MB`, 50 MB unless the
+administrator changes it). The server allows any media type for attachments, as in the browser. Adding needs a server
+that advertises `operations.assets.resumableUpload`. An older server keeps the list without the Add buttons and says
+where to add files.
+
+## What happens to a chosen file
+
+1. **Kept.** The picker copies the file into a provisional stage of the account's replica file store
+   (`AttachmentFiles.swift`). `FileCellUploads.keep` publishes the bytes and writes the `database_file_uploads` row in one
+   transaction (`publishBlob`), with both request IDs of the device upload routes generated up front. An unpublished copy
+   is only a picker copy and is removed. The cell shows the file at once as waiting, offline too.
+2. **Uploaded.** One pass at a time sends each kept file through the device upload routes
+   ([server docs](../../../../server/src/mobile/assets/README.md)): start, 1 MiB slices, finalize. The stage ID is saved
+   after the start reply so an interrupted upload continues at the server's offset.
+3. **Recorded.** The attachment ID from finalize is written with `confirmBlobUpload`. The kept copy stays for previews.
+4. **Queued.** `DatabaseModel.setCells` queues a `row.setCells` with the cell's current value (local edits included) plus
+   the attachment. Its `project` step records the command ID on the kept file in the same transaction, and only while it
+   records none, so the attachment reaches the cell once. The `live` check retries when the cell changed between reading
+   it and queueing the edit, so a removal made meanwhile is not undone.
+5. **Settled.** The outbox owns the edit from here. When the edit leaves the outbox (accepted and confirmed by the
+   projection, or discarded from Changes not sent), the foreign key removes the kept file's row and its trigger releases
+   the bytes.
+
+Before uploading, and again before queueing, the pass refreshes the database so it checks the file against the server's
+rows and properties. A file for a row created offline waits until the row's creation is no longer pending.
+
+## Interruptions
+
+| Killed or cut off                              | What the next pass does                                                                 |
+| ---------------------------------------------- | --------------------------------------------------------------------------------------- |
+| before the upload starts                       | starts with the saved request ID                                                        |
+| after the start, before its reply was saved    | repeats the start request; the server returns the same stage                            |
+| in the middle of the upload                    | asks for the stage's status and continues at the server's offset                        |
+| after finalize, reply lost                     | the stage is gone, so it repeats the start request, which answers with the attachment |
+| after the attachment was recorded              | queues the cell edit                                                                    |
+| after the cell edit was queued, reply lost     | the outbox replays the edit; the server's receipt recognises it                         |
+| the server's stage expired (24 hours)          | starts a new upload with new request IDs                                                |
+
+Lost replies and unreachable servers wait 5 seconds, doubling up to 10 minutes, or as long as the server asks.
+
+## Refusals
+
+A refused file is not shown in the cell. **Changes not sent** lists it with the row's title, the property's name and what
+to do. Retry starts again with new request IDs; Discard removes the kept bytes.
+
+| Reason                 | When                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------ |
+| `too_large`            | larger than the server's limit (only Discard)                                              |
+| `no_permission`        | the person can no longer edit the database                                                 |
+| `row_unavailable`      | the row was deleted or is no longer shared                                                 |
+| `property_unavailable` | the property was deleted or no longer holds files                                          |
+| `too_many_files`       | the cell already holds 50 attachments                                                      |
+| `damaged_copy`         | the kept copy is missing or changed (only Discard)                                         |
+| `locked`               | the local model knows the row is locked                                                    |
+| `refused`              | any other refusal, or five failed attempts to queue the cell edit                          |
+
+The server answers 404 both for a deleted row and for one the person may no longer edit, so a 404 refreshes the database
+and uses what it shows. A lock is checked when the cell edit is sent, as in the browser: a row locked after the file was
+added shows the cell edit in Changes not sent with the lock reason, and discarding it releases the kept bytes. A locked
+database locks its structure, not its cells. A browser edit of the same cell made after the iPad queued its edit is a
+conflict: the browser's value stays, and the iPad's edit waits in Changes not sent with Replace or Discard.
+
+## Private data
+
+Kept bytes live only in the account's replica file store. They are removed when the refusal or the unsent cell edit is
+discarded, when the file is removed before it is queued, when the cell edit settles, and with the account's replica when
+the account leaves the iPad. Sign-out and account deletion count kept files that are not queued yet as unsent work
+(`pendingFileCellWork`).

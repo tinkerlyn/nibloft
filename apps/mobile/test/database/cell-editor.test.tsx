@@ -3,9 +3,11 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { act, createRef, type ReactNode } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { AdvancedCellContext } from "../../src/database/cells/advanced/context";
+import { FileFields } from "../../src/database/cells/advanced/FileFields";
+import type { KeptFile } from "../../src/database/files/uploads";
 import { CellEditor, DraftCellEditor, type CellEditorHandle } from "../../src/database/cells";
 import { decodeCellDraft, type CellDraft, type CellDraftSlot } from "../../src/database/cells/core/drafts";
 import { cellFormat } from "../../src/database/cells/core/value";
@@ -29,6 +31,8 @@ const native = vi.hoisted(() => ({
   id: "00000000-0000-4000-8000-000000000001",
   state: undefined as AppListener | undefined,
   alert: vi.fn<(_title: string, _message: string | undefined, _buttons: AlertAction[]) => void>(),
+  interpolate: false,
+  fileCells: { supported: false, runtime: undefined as unknown, kept: [] as unknown[] },
 }));
 
 vi.mock("react-native", () => ({
@@ -99,7 +103,17 @@ vi.mock("../../src/sync/native", () => ({ nativePageId: () => "00000000-0000-400
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: { children: ReactNode }) => children }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
   useAccountPreferences: () => ({ account: { identity: { userId: native.id }, displayName: "Riley" } }),
-  useAccountPresentation: () => ({ scheme: "light", dateOrder: "mdy", locale: "en", t: (key: string) => key }),
+  useAccountPresentation: () => ({
+    scheme: "light",
+    dateOrder: "mdy",
+    locale: "en",
+    t: (key: string, params?: object) => (native.interpolate && params ? key + JSON.stringify(params) : key),
+  }),
+}));
+vi.mock("../../src/database/files/useFileCells", () => ({
+  useFileCellsSupported: () => native.fileCells.supported,
+  useFileCellRuntime: (_identity: unknown, enabled = true) => (enabled ? native.fileCells.runtime : undefined),
+  useKeptFiles: () => native.fileCells.kept,
 }));
 vi.mock("react", async () => {
   const { createRequire } = await import("node:module");
@@ -116,6 +130,8 @@ let container: unknown;
 
 beforeEach(() => {
   native.alert.mockClear();
+  native.interpolate = false;
+  native.fileCells = { supported: false, runtime: undefined, kept: [] };
   native.input = undefined;
   native.buttons.clear();
   native.inputs.clear();
@@ -842,4 +858,99 @@ it("offers Replace in the property form for a conflict with a live update only",
   } finally {
     await f.close();
   }
+});
+
+describe("file cell editor", () => {
+  const kept = (id: string, filename: string, extra: Partial<KeptFile> = {}): KeptFile => ({
+    id,
+    databaseId: selection.databaseId,
+    rowId: "row-0",
+    propertyId: "files",
+    rowTitle: "Morning log",
+    propertyName: "Files",
+    filename,
+    size: 12,
+    mediaType: "text/plain",
+    hash: "0".repeat(64),
+    queued: false,
+    state: "waiting",
+    ...extra,
+  });
+
+  async function render(value: { id: string; name: string }[] | null, online = true) {
+    const setValue = vi.fn();
+    const root = createRoot(container);
+    await act(async () =>
+      root.render(
+        <AdvancedCellContext.Provider value={{ model: undefined as never, selection, online, weekStartsOn: 1 }}>
+          <FileFields prop={{ id: "files", name: "Files" }} rowId="row-0" rowTitle="Morning log" value={value} setValue={setValue} />
+        </AdvancedCellContext.Provider>,
+      ),
+    );
+    return { setValue, unmount: () => act(async () => root.unmount()) };
+  }
+  const button = (prefix: string) => [...native.buttons.keys()].find((label) => label.startsWith(prefix));
+
+  it("offers no adding on a server without resumable uploads and says where to add files", async () => {
+    const { unmount } = await render(null);
+    expect(native.text.has("mobileDatabase.addFilesUnavailable")).toBe(true);
+    expect(native.buttons.has("mobileDatabase.addFromFiles")).toBe(false);
+    await unmount();
+  });
+
+  it("adds from Files and Photos, shows kept files with their state, and removes a waiting file", async () => {
+    native.interpolate = true;
+    const pick = vi.fn(async () => ({ kept: 1 }));
+    const remove = vi.fn(async () => "removed");
+    native.fileCells = {
+      supported: true,
+      runtime: { pick, run: vi.fn(), uploads: { remove, localFile: vi.fn(async () => null) } },
+      kept: [
+        kept("waiting", "waiting.txt"),
+        kept("queued", "queued.txt", { queued: true, attachmentId: "attachment-1", state: "saving" }),
+        kept("up", "photo.heic", { state: "uploading", progress: 0.5 }),
+      ],
+    };
+    const { unmount } = await render([{ id: "attachment-1", name: "queued.txt" }]);
+    expect(button('mobileDatabase.openItem{"name":"waiting.txt"}')).toContain("mobileDatabase.fileWaiting");
+    expect(button('mobileDatabase.openItem{"name":"queued.txt"}')).toContain("mobileDatabase.fileSaving");
+    expect(button('mobileDatabase.openItem{"name":"photo.heic"}')).toContain('mobileDatabase.fileUploading{"percent":"50%"}');
+    // The queued file is listed once, as the cell's own entry.
+    expect([...native.buttons.keys()].filter((label) => label.includes("queued.txt"))).toHaveLength(2);
+
+    await act(async () => native.buttons.get("mobileDatabase.addFromFiles")!());
+    expect(pick).toHaveBeenCalledWith(
+      "files",
+      { selection, rowId: "row-0", propertyId: "files", rowTitle: "Morning log", propertyName: "Files" },
+      // One attachment in the cell and two waiting files leave room for 47.
+      47,
+    );
+    await act(async () => native.buttons.get("mobileDatabase.addFromPhotos")!());
+    expect(pick).toHaveBeenLastCalledWith("photos", expect.anything(), 47);
+    await act(async () => native.buttons.get('mobileDatabase.removeItem{"name":"waiting.txt"}')!());
+    expect(remove).toHaveBeenCalledWith("waiting");
+    await unmount();
+  });
+
+  it("explains a full cell, a file too large to keep and an offline wait", async () => {
+    const pick = vi.fn(async () => ({ error: "too_large" }));
+    native.fileCells = {
+      supported: true,
+      runtime: { pick, run: vi.fn(), uploads: { remove: vi.fn(), localFile: vi.fn() } },
+      kept: [kept("waiting", "waiting.txt")],
+    };
+    const full = Array.from({ length: 49 }, (_, index) => ({ id: "a" + index, name: index + ".txt" }));
+    const first = await render(full, false);
+    expect(button("mobileDatabase.openItem")).toBeDefined();
+    expect([...native.buttons.keys()].some((label) => label.includes("mobileDatabase.fileWaitingOffline"))).toBe(true);
+    await act(async () => native.buttons.get("mobileDatabase.addFromFiles")!());
+    expect(pick).not.toHaveBeenCalled();
+    expect(native.text.has("mobileDatabase.fileLimitReached")).toBe(true);
+    await first.unmount();
+    const second = await render(full.slice(1));
+    await act(async () => native.buttons.get("mobileDatabase.addFromFiles")!());
+    expect(pick).toHaveBeenCalledWith("files", expect.anything(), 1);
+    expect(native.text.has("mobileDatabase.fileTooLargeToKeep")).toBe(true);
+    await second.unmount();
+  });
 });

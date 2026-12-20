@@ -1,0 +1,82 @@
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { connection } from "../../connection/runtime";
+import type { AccountIdentity } from "../../connection/types";
+import { openFileCellUploads, type FileCellRuntime } from "./native";
+import type { KeptFile } from "./uploads";
+
+/** Adding files needs the server's resumable upload routes. An older server keeps today's list without Add. */
+export function useFileCellsSupported(identity: AccountIdentity | undefined) {
+  const read = useCallback(
+    () =>
+      !!identity &&
+      connection
+        .getSnapshot()
+        .profiles.some(
+          ({ profile }) =>
+            profile.issuer === identity.issuer && profile.instanceId === identity.instanceId && profile.descriptor.operations.assets?.resumableUpload === true,
+        ),
+    [identity],
+  );
+  return useSyncExternalStore(connection.subscribe, read, read);
+}
+
+/** Opens the account's upload runtime, which also resumes kept files after a relaunch. */
+export function useFileCellRuntime(identity: AccountIdentity | undefined, enabled = true) {
+  const [runtime, setRuntime] = useState<FileCellRuntime>();
+  useEffect(() => {
+    setRuntime(undefined);
+    if (!identity || !enabled) return;
+    let current = true;
+    void openFileCellUploads(identity).then(
+      (opened) => {
+        if (current) setRuntime(opened);
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [identity, enabled]);
+  return runtime;
+}
+
+function useKept(runtime: FileCellRuntime | undefined, read: (runtime: FileCellRuntime) => Promise<KeptFile[]>, key: string) {
+  const [files, setFiles] = useState<KeptFile[]>([]);
+  useEffect(() => {
+    setFiles([]);
+    if (!runtime) return;
+    let current = true;
+    let version = 0;
+    const refresh = () => {
+      const mine = ++version;
+      void read(runtime).then(
+        (next) => {
+          if (current && mine === version) setFiles(next);
+        },
+        () => undefined,
+      );
+    };
+    const detach = runtime.uploads.subscribe(refresh);
+    refresh();
+    return () => {
+      current = false;
+      detach();
+    };
+    // `read` is keyed by `key`.
+  }, [runtime, key]);
+  return files;
+}
+
+/** Files kept for one cell, with their upload state. */
+export function useKeptFiles(runtime: FileCellRuntime | undefined, databaseId: string | undefined, rowId: string | undefined, propertyId: string) {
+  return useKept(
+    databaseId && rowId ? runtime : undefined,
+    (opened) => opened.uploads.forCell(databaseId!, rowId!, propertyId),
+    JSON.stringify([databaseId, rowId, propertyId]),
+  );
+}
+
+/** Refused files for Changes not sent. */
+export function useRefusedFiles(runtime: FileCellRuntime | undefined) {
+  return useKept(runtime, (opened) => opened.uploads.refused(), "refused");
+}

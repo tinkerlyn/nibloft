@@ -3,11 +3,28 @@ import { nibloftCore } from "../../../../modules/nibloft-core";
 import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
 import { accountKey } from "../../../connection/types";
 import { useDownloadQueue, useDownloadView } from "../../../downloads/context";
-import { intlLocale, type FileValue } from "../../../reuse/database";
+import { intlLocale, type DatabaseProperty, type FileValue } from "../../../reuse/database";
+import { fileCellLimit, type KeptFile } from "../../files/uploads";
+import type { PickSource } from "../../files/native";
+import { useFileCellRuntime, useFileCellsSupported, useKeptFiles } from "../../files/useFileCells";
 import { AdvancedCellContext } from "./context";
 import { ChoiceRow, EditorButton, EditorText } from "./controls";
 
-export function FileFields({ rowId, value, setValue }: { rowId?: string; value: FileValue[] | null; setValue?: (next: FileValue[] | null) => void }) {
+type Notice = "notDownloaded" | "limit" | "tooLarge" | "diskFull" | "pickFailed" | "removeFailed";
+
+export function FileFields({
+  prop,
+  rowId,
+  rowTitle,
+  value,
+  setValue,
+}: {
+  prop?: Pick<DatabaseProperty, "id" | "name">;
+  rowId?: string;
+  rowTitle?: string;
+  value: FileValue[] | null;
+  setValue?: (next: FileValue[] | null) => void;
+}) {
   const { t, locale } = useAccountPresentation();
   const { account } = useAccountPreferences();
   const context = useContext(AdvancedCellContext);
@@ -16,10 +33,17 @@ export function FileFields({ rowId, value, setValue }: { rowId?: string; value: 
   const database = context?.selection.databaseId;
   const databaseDownload = database && downloadView.pages.get(database);
   const rowDownload = rowId && downloadView.pages.get(rowId);
+  const supported = useFileCellsSupported(account?.identity);
+  // Adding needs the whole database: a shared row alone cannot edit its file cells (see scopedCellReason).
+  const canAdd = !!setValue && supported && !!prop && !!rowId && !!database && !context?.selection.rowId;
+  const runtime = useFileCellRuntime(account?.identity, !!setValue && supported);
+  const kept = useKeptFiles(runtime, database, rowId, prop?.id ?? "");
   const [sizes, setSizes] = useState<ReadonlyMap<string, number>>();
-  const [failure, setFailure] = useState(false);
+  const [notice, setNotice] = useState<Notice>();
   const [opening, setOpening] = useState<string>();
+  const [picking, setPicking] = useState(false);
   const live = useRef(true);
+  const number = (options: Intl.NumberFormatOptions) => new Intl.NumberFormat(intlLocale(locale, null), options);
 
   useEffect(() => {
     live.current = true;
@@ -50,42 +74,94 @@ export function FileFields({ rowId, value, setValue }: { rowId?: string; value: 
     };
   }, [database, databaseDownload, downloads, rowDownload, rowId, value]);
 
-  async function open(file: FileValue) {
-    if (!downloads || !rowId || !account || opening) return;
-    setOpening(file.id);
-    setFailure(false);
+  const queued = new Map(kept.flatMap((file) => (file.queued && file.attachmentId ? [[file.attachmentId, file] as const] : [])));
+  const waiting = kept.filter((file) => !file.queued);
+  const count = (value?.length ?? 0) + waiting.length;
+
+  async function open(id: string, name: string) {
+    if (!rowId || !account || opening) return;
+    setOpening(id);
+    setNotice(undefined);
     try {
-      const path = (await downloads.readAsset(rowId, file.id)) ?? (database ? await downloads.readAsset(database, file.id) : null);
+      let path = downloads ? ((await downloads.readAsset(rowId, id)) ?? (database ? await downloads.readAsset(database, id) : null)) : null;
+      // A file added on this iPad opens from its kept copy until the attachment is downloaded.
+      if (!path && runtime && database) path = await runtime.uploads.localFile(database, rowId, id);
       if (!live.current || context?.model?.canRead() === false) return;
       if (path) {
-        await nibloftCore.previewDatabaseFile(path, file.name, accountKey(account.identity));
+        await nibloftCore.previewDatabaseFile(path, name, accountKey(account.identity));
       } else {
-        if (context?.online) await downloads.recordOpen(rowId);
-        if (live.current) setFailure(true);
+        if (context?.online && downloads) await downloads.recordOpen(rowId);
+        if (live.current) setNotice("notDownloaded");
       }
     } catch {
-      if (live.current) setFailure(true);
+      if (live.current) setNotice("notDownloaded");
     } finally {
       if (live.current) setOpening(undefined);
     }
   }
 
+  async function add(source: PickSource) {
+    if (!canAdd || !runtime || picking || !prop || !rowId || !context) return;
+    const room = fileCellLimit - count;
+    setNotice(undefined);
+    if (room < 1) return setNotice("limit");
+    setPicking(true);
+    try {
+      const result = await runtime.pick(
+        source,
+        { selection: context.selection, rowId, propertyId: prop.id, rowTitle: rowTitle ?? "", propertyName: prop.name },
+        room,
+      );
+      if (live.current && result && "error" in result)
+        setNotice(result.error === "too_large" ? "tooLarge" : result.error === "disk_full" ? "diskFull" : "pickFailed");
+    } catch {
+      if (live.current) setNotice("pickFailed");
+    } finally {
+      if (live.current) setPicking(false);
+    }
+  }
+
+  async function removeKept(file: KeptFile) {
+    if (!runtime) return;
+    setNotice(undefined);
+    try {
+      const result = await runtime.uploads.remove(file.id);
+      // Queued meanwhile: it is now part of the cell, so remove it like any other attachment.
+      if (result === "queued" && setValue && value && file.attachmentId) {
+        const rest = value.filter(({ id }) => id !== file.attachmentId);
+        setValue(rest.length ? rest : null);
+      }
+    } catch {
+      if (live.current) setNotice("removeFailed");
+    }
+  }
+
+  function state(file: KeptFile) {
+    if (file.state === "uploading") return t("mobileDatabase.fileUploading", { percent: number({ style: "percent" }).format(file.progress ?? 0) });
+    if (file.state === "saving") return t("mobileDatabase.fileSaving");
+    return t(context?.online ? "mobileDatabase.fileWaiting" : "mobileDatabase.fileWaitingOffline");
+  }
+
+  function details(name: string, size: number | undefined, file?: KeptFile) {
+    const ext = /\.([a-z0-9]{1,12})$/i.exec(name)?.[1]?.toUpperCase();
+    const formatted = size === undefined ? undefined : number({ style: "unit", unit: "byte" }).format(size);
+    return [ext, formatted, file && state(file)].filter(Boolean).join(" · ");
+  }
+
   return (
     <>
-      {!value?.length && <EditorText tone="secondary">{t("cell.empty")}</EditorText>}
+      {!count && <EditorText tone="secondary">{t("cell.empty")}</EditorText>}
       {value?.map((file) => {
-        const size = sizes?.get(file.id);
-        const ext = /\.([a-z0-9]{1,12})$/i.exec(file.name)?.[1]?.toUpperCase();
-        const formatted = size === undefined ? undefined : new Intl.NumberFormat(intlLocale(locale, null), { style: "unit", unit: "byte" }).format(size);
+        const local = queued.get(file.id);
         return (
           <ChoiceRow key={file.id}>
             <EditorButton
               label={file.name}
-              detail={[ext, formatted].filter(Boolean).join(" · ")}
+              detail={details(file.name, sizes?.get(file.id) ?? local?.size, local)}
               action={t("mobileDatabase.openItem", { name: file.name })}
-              disabled={!downloads || !rowId || !account || opening !== undefined}
-              hint={!downloads || !rowId ? t("mobileSidebar.notDownloaded") : undefined}
-              onPress={() => void open(file)}
+              disabled={!rowId || !account || opening !== undefined || (!downloads && !local)}
+              hint={(!downloads && !local) || !rowId ? t("mobileSidebar.notDownloaded") : undefined}
+              onPress={() => void open(file.id, file.name)}
             />
             {setValue && (
               <EditorButton
@@ -100,8 +176,52 @@ export function FileFields({ rowId, value, setValue }: { rowId?: string; value: 
           </ChoiceRow>
         );
       })}
-      {failure && <EditorText tone="error">{t("mobileSidebar.notDownloaded")}</EditorText>}
-      {setValue && <EditorText tone="secondary">{t("mobileDatabase.addFilesUnavailable")}</EditorText>}
+      {waiting.map((file) => (
+        <ChoiceRow key={file.id}>
+          <EditorButton
+            label={file.filename}
+            detail={details(file.filename, file.size, file)}
+            action={t("mobileDatabase.openItem", { name: file.filename })}
+            disabled={!rowId || !account || opening !== undefined}
+            onPress={() => void open(file.id, file.filename)}
+          />
+          <EditorButton label={t("common.remove")} action={t("mobileDatabase.removeItem", { name: file.filename })} onPress={() => void removeKept(file)} />
+        </ChoiceRow>
+      ))}
+      {notice && (
+        <EditorText tone="error">
+          {notice === "notDownloaded"
+            ? t("mobileSidebar.notDownloaded")
+            : notice === "limit"
+              ? t("mobileDatabase.fileLimitReached", { count: fileCellLimit })
+              : notice === "tooLarge"
+                ? t("mobileDatabase.fileTooLargeToKeep")
+                : notice === "diskFull"
+                  ? t("mobileDatabase.fileDiskFull")
+                  : notice === "removeFailed"
+                    ? t("mobileSidebar.editFailed")
+                    : t("mobileImport.pickFailed")}
+        </EditorText>
+      )}
+      {canAdd && (
+        <>
+          <EditorButton
+            label={t("mobileDatabase.addFromFiles")}
+            action={t("mobileDatabase.addFromFiles")}
+            hint={context?.online ? undefined : t("mobileDatabase.addFilesOffline")}
+            disabled={!runtime || picking}
+            onPress={() => void add("files")}
+          />
+          <EditorButton
+            label={t("mobileDatabase.addFromPhotos")}
+            action={t("mobileDatabase.addFromPhotos")}
+            hint={context?.online ? undefined : t("mobileDatabase.addFilesOffline")}
+            disabled={!runtime || picking}
+            onPress={() => void add("photos")}
+          />
+        </>
+      )}
+      {setValue && !canAdd && <EditorText tone="secondary">{t("mobileDatabase.addFilesUnavailable")}</EditorText>}
     </>
   );
 }
