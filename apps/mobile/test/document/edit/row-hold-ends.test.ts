@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { selectionKey } from "../../../src/database/model/selection";
 import { applyUpdate, Doc, encodeStateAsUpdate } from "yjs";
+import { apiError } from "../../../src/connection/errors";
+import { selectionKey } from "../../../src/database/model/selection";
 import { draftParagraphs, draftText, editDraft } from "../../../src/document/draftText";
 import { endDraftAccess, recordDraftText, recoverEditorRows } from "../../../src/document/edit/access";
 import { acknowledgeDocumentEdits, appendDocumentEdit, mergeUndispatched, prependDocumentEdit } from "../../../src/document/edit/journal";
@@ -12,7 +13,7 @@ import { purgeConfirmedPermanentDelete } from "../../../src/sync/catalog";
 import type { PageFrame } from "../../../src/sync/types";
 import { selection } from "../../database/fixture";
 import { generation, page } from "../../downloads/fixtures";
-import { author, device } from "./access-fixture";
+import { author, device, RESTORED } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
 import { database, DB, rowsDevice, SERVER } from "./row-fixture";
 import { expectEnded, expectHeld, expectSentAfterRestore, type Pending, TYPED, unsentRow, type UnsentRow } from "./row-hold-fixture";
@@ -426,4 +427,45 @@ describe("a row with no unsent work never held", () => {
     expect(await d.replica.read("SELECT 1 FROM document_row_sources WHERE page_id = 'r1'")).toEqual([]);
     expect(await d.readable("r2")).toBe(true);
   });
+});
+
+// The download queue's reader cache (`ShownCache`) drops a page's layered read on every announced change to its rows
+// (`document_updates`, `document_edits`) or its body (`download_pages`, keyed by the page or `unavailable:` and the
+// page; queue.ts). A row body with editor rows can have such a read; every write that ends, holds or resets it must
+// announce both, so that no read of its text outlives what the replica holds.
+describe("the writes that end, hold or reset a row body announce its rows and body to the reader cache", () => {
+  const events: [string, (d: UnsentRow) => Promise<unknown>][] = [
+    ["a batch holds it", (d) => d.remove("r1")],
+    [
+      "a refusal holds it",
+      async (d) => {
+        d.projection.fault(() => {
+          throw apiError(404, { error: "not_found" });
+        });
+        expect(await d.model.refresh(selection)).toBe("unavailable");
+        d.projection.fault();
+      },
+    ],
+    ["a catalog ends it", (d) => d.publish([])],
+    ["a catalog holds it unresolved", (d) => d.publish([], { more: true })],
+    ["a restore generation resets it", (d) => d.publish([database()], { generation: RESTORED })],
+  ];
+  for (const [label, run] of events) {
+    it(label, async () => {
+      const d = await unsentRow("editor");
+      expect(await d.replica.read("SELECT 1 FROM download_pages WHERE page_id = 'r1'")).toHaveLength(1);
+      const announced: string[] = [];
+      const stop = d.replica.subscribe(({ changes }) => {
+        for (const { table, key } of changes) announced.push(`${table}:${key ?? ""}`);
+      });
+      try {
+        await run(d);
+      } finally {
+        stop();
+      }
+      expect(announced).toContain("document_updates:r1");
+      expect(announced.some((change) => change === "download_pages:unavailable:r1" || change === "download_pages:r1")).toBe(true);
+      expect(await d.replica.read("SELECT 1 FROM download_pages WHERE page_id = 'r1'")).toEqual([]);
+    });
+  }
 });

@@ -342,6 +342,57 @@ describe("reconciliation after a restore", () => {
     expect(d.server.text("p")).toBe("<paragraph>base</paragraph><paragraph>typed</paragraph>");
   });
 
+  // The same with the editing session's server-state row (`document_edits.server`) of this generation in a paragraph the
+  // downloaded body lacks: it alone calls for the snapshot (`reconcilingRecovers`), and a refusal keeps it too.
+  it.each([
+    ["409 mobile_generation_changed", () => apiError(409, { error: "mobile_generation_changed" }), 1],
+    ["404 not_found", () => apiError(404, { error: "not_found" }), 1],
+    ["503 catalog_checkpoint_unavailable", () => apiError(503, { error: "catalog_checkpoint_unavailable" }), 0],
+  ])(
+    "with a server-state row the stored body cannot place, a snapshot answering %s refreshes the catalog and keeps every row",
+    async (_, failure, refreshes) => {
+      const d = await device();
+      const web = author();
+      const ipad = author();
+      const base = web.append("base");
+      d.server.web("p", base);
+      ipad.receive(base);
+      await d.replica.write((tx) =>
+        tx.run(
+          { table: "download_pages", key: "p" },
+          "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES ('p', 'document', ?, 'v1', ?)",
+          [generation, d.server.snapshot("p").update],
+        ),
+      );
+      d.server.web("p", web.append("web"));
+      await d.drafts.journal.queue({ pageId: "p", session: "session", generation, update: web.extend(1, " server"), typed: "", server: true });
+      await d.type(ipad.append("typed"), "typed");
+      await d.drafts.journal.settled();
+      await d.publish([page("p")], { session: "session-2" });
+      let refreshed = 0;
+      d.onRefresh(async () => {
+        refreshed++;
+      });
+      d.failSnapshots(failure);
+      await d.flush();
+      expect(d.snapshots).toEqual(["p"]);
+      expect(refreshed).toBe(refreshes);
+      expect(d.requests).toEqual([]);
+      expect((await d.rows()).map(({ server, typed }) => [server, typed])).toEqual([
+        [true, ""],
+        [false, "typed"],
+      ]);
+      expect(await d.recovered()).toBeUndefined();
+      d.failSnapshots(() => undefined);
+      await d.flush();
+      expect(await d.rows()).toEqual([]);
+      expect(await d.recovered()).toBeUndefined();
+      const text = d.server.text("p");
+      expect(text.split("web server").length - 1).toBe(1);
+      expect(text.split("typed").length - 1).toBe(1);
+    },
+  );
+
   it("on mobile_generation_changed, rows merged before the refusal are placed or recovered as one row", async () => {
     const d = await device();
     const { ids, backup } = await restoredHistory(d);
@@ -499,6 +550,41 @@ describe("reconciliation after a restore", () => {
     expect(await d.rows()).toEqual([]);
     expect(await d.recovered()).toBeUndefined();
     // `old` and `later` both follow `base`; Yjs orders them by client.
+    expect(d.server.text("p")).toMatch(
+      /^<paragraph>base<\/paragraph>(<paragraph>later<\/paragraph><paragraph>old<\/paragraph>|<paragraph>old<\/paragraph><paragraph>later<\/paragraph>)$/,
+    );
+  });
+
+  // With the editing session's server state of the old generation among the rows: it is dropped, never sent into the
+  // new one, while the remote rows are measured against the downloaded body as above and the typing is sent once.
+  it("after a restore, drops a server-state row of the old generation and still keeps only the remote rows the body lacks", async () => {
+    const d = await device();
+    const web = author();
+    const ipad = author();
+    const base = web.append("base");
+    d.server.web("p", base);
+    ipad.receive(base);
+    // Server state the old generation lost, written by another client than the browser that edits on after the restore.
+    const lost = author();
+    lost.receive(base);
+    await d.drafts.journal.queue({ pageId: "p", session: "session", generation, update: lost.extend(0, " lost"), typed: "", server: true });
+    await d.type(ipad.append("old"), "old");
+    await d.drafts.journal.settled();
+    d.server.restoreGeneration(RESTORED, new Map([["p", d.server.snapshot("p").update]]));
+    await d.publish([page("p")], { generation: RESTORED });
+    await d.download(d.server.snapshot("p").update);
+    const later = web.append("later");
+    d.server.web("p", later);
+    await d.replica.write(function* (tx) {
+      yield* appendDocumentUpdate(tx, { pageId: "p", operationId: "held-by-body", bytes: base, origin: "remote" });
+      yield* appendDocumentUpdate(tx, { pageId: "p", operationId: "g2-remote", bytes: later, origin: "remote" });
+    });
+    await d.flush();
+    expect(await d.replica.read("SELECT operation_id FROM document_updates WHERE origin = 'remote'")).toEqual([{ operation_id: "g2-remote" }]);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBeUndefined();
+    expect(d.server.accepted.filter(({ generation: value }) => value === RESTORED)).toHaveLength(1);
+    expect(d.server.text("p")).not.toContain("lost");
     expect(d.server.text("p")).toMatch(
       /^<paragraph>base<\/paragraph>(<paragraph>later<\/paragraph><paragraph>old<\/paragraph>|<paragraph>old<\/paragraph><paragraph>later<\/paragraph>)$/,
     );
