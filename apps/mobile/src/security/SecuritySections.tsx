@@ -221,7 +221,10 @@ export function SessionsSection({ api, access }: { api: SecurityApi; access: Sec
                   void task.run(
                     (owner) => access.perform((request, signal) => securityApi(request).endOtherSessions(signal), owner),
                     (ended) => {
-                      AccessibilityInfo.announceForAccessibility(endedMessage(t, ended));
+                      // Shown under the button as well as spoken, so it does not depend on VoiceOver.
+                      const message = endedMessage(t, ended);
+                      AccessibilityInfo.announceForAccessibility(message);
+                      task.notify(message);
                       refreshAll();
                     },
                   ),

@@ -20,10 +20,10 @@ const errorText = {
 
 export function ActionStatus({ action }: { action: ReturnType<typeof useSecurityAction> }) {
   const { t } = useAccountPresentation();
-  if (!action.error && !action.busy) return null;
+  if (!action.error && !action.busy && !action.done) return null;
   return (
     <View accessibilityLiveRegion="polite">
-      <SettingsText kind="detail">{t(action.error ? errorText[action.error] : "common.loading")}</SettingsText>
+      <SettingsText kind="detail">{action.error ? t(errorText[action.error]) : action.busy ? t("common.loading") : action.done}</SettingsText>
     </View>
   );
 }

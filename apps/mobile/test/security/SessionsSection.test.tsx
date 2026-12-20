@@ -10,6 +10,7 @@ const ui = vi.hoisted(() => ({
   confirm: vi.fn(),
   run: vi.fn(),
   announce: vi.fn(),
+  notify: vi.fn(),
 }));
 
 vi.mock("react-native", () => ({
@@ -44,7 +45,7 @@ vi.mock("../../src/security/controls", () => ({
     ui.enabled.set(read, enabled);
     return ui.sections.get(read) ?? { refresh: vi.fn() };
   },
-  useSecurityAction: () => ({ run: ui.run }),
+  useSecurityAction: () => ({ run: ui.run, notify: ui.notify }),
 }));
 vi.mock("../../src/security/api", () => ({ securityApi: vi.fn() }));
 vi.mock("../../src/security/online", () => ({
@@ -136,6 +137,7 @@ it("asks before ending every other session, says what ends, and never ends this 
   // Once ended, it says how many sessions the server ended and reloads both lists.
   (ui.run.mock.calls[0][1] as (ended: unknown) => void)({ browserSessions: 2, deviceSessions: 1 });
   expect(ui.announce).toHaveBeenCalledWith("3 other sessions were ended.");
+  expect(ui.notify).toHaveBeenCalledWith("3 other sessions were ended.");
   expect(ui.sections.get(api.sessions)?.refresh).toHaveBeenCalledTimes(1);
   expect(ui.sections.get(api.browserSessions)?.refresh).toHaveBeenCalledTimes(1);
 });
