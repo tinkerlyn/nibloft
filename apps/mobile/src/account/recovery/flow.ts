@@ -1,4 +1,5 @@
 import { captureFromRow, readCaptures } from "../../capture/queue";
+import { endAccountDocumentAccess, exportedDocumentUpdates } from "../../document/edit/access";
 import { isReauthentication, type AccountRecoveryReason, type ConnectionState } from "../../connection/types";
 import type { FileIntent } from "../../file/create";
 import { purgeInk } from "../../ink/sync/cache";
@@ -179,6 +180,8 @@ export class AccountRecovery {
     await this.begin(intent.reason, replica);
     if (!intent.scrubbed) {
       await replica.write(function* (tx) {
+        // The session ended for good: editor rows become recovery text before the server's data goes.
+        yield* endAccountDocumentAccess(tx);
         yield* purgeReplicaDerivedData(tx);
         yield* tx.run({ table: "sync_catalog" }, "DELETE FROM sync_catalog");
         yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
@@ -297,7 +300,18 @@ export class AccountRecovery {
       const paths = new Map(recovered.authoredOriginals.map(({ hash, path }) => [hash, path]));
       const covers = coverAttachmentExport(coverDrafts, paths);
       const pdfs = pdfAttachmentExport(fileIntents(recovered.featureWork.R03?.file_page_outbox?.rows ?? []), paths);
-      const updates = [...recovered.documentUpdates, ...(recovered.featureWork.R02?.sync_detached_updates?.rows ?? [])];
+      const edits = recovered.featureWork.Document?.document_edits;
+      if (edits && !edits.exact && !unreadable.includes("document_edits")) unreadable.push("document_edits");
+      const updates = exportedDocumentUpdates(
+        [...recovered.documentUpdates, ...(recovered.featureWork.R02?.sync_detached_updates?.rows ?? [])].flatMap((row) =>
+          typeof row.page_id === "string" && typeof row.operation_id === "string" && row.bytes instanceof Uint8Array
+            ? [{ page_id: row.page_id, operation_id: row.operation_id, bytes: row.bytes }]
+            : [],
+        ),
+        (edits?.rows ?? []).flatMap(({ page_id, operation_id, typed }) =>
+          typeof page_id === "string" && typeof operation_id === "string" && typeof typed === "string" ? [{ page_id, operation_id, typed }] : [],
+        ),
+      );
       const shared = await share(
         formatExport(summary(commands.length + ink.count + captures.length + pdfs.metadata.length + (includeUpdatesInCount ? updates.length : 0)), {
           commands,
@@ -362,9 +376,16 @@ function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => 
     const entries = (yield* readOutbox(tx, true)).filter(
       (entry) => entry.reason !== "conflicted" || entry.command.type === "page.setCover" || entry.command.type === "page.setIcon",
     );
-    const updates = yield* tx.all<{ page_id: string; operation_id: string; bytes: Uint8Array }>(
-      `SELECT page_id, operation_id, bytes FROM document_updates WHERE origin = 'local' AND acknowledged = 0
-       UNION SELECT page_id, operation_id, bytes FROM sync_detached_updates`,
+    // Unsent editor rows are offered as the text typed into them, never as bytes.
+    const updates = exportedDocumentUpdates(
+      yield* tx.all<{ page_id: string; operation_id: string; bytes: Uint8Array }>(
+        // A row in both tables is offered once; a page's rows keep their order, which their typed text follows.
+        `SELECT page_id, operation_id, bytes FROM (
+           SELECT 0 AS source, sequence, page_id, operation_id, bytes FROM document_updates WHERE origin = 'local' AND acknowledged = 0
+           UNION ALL SELECT 1, sequence, page_id, operation_id, bytes FROM sync_detached_updates
+         ) GROUP BY page_id, operation_id, bytes ORDER BY min(source), min(sequence)`,
+      ),
+      yield* tx.all<{ page_id: string; operation_id: string; typed: string }>("SELECT page_id, operation_id, typed FROM document_edits"),
     );
     const [assets] = yield* tx.all<{ count: number }>("SELECT count(*) AS count FROM replica_blob_holds WHERE reason = 'pending_upload'");
     const coverDrafts = includeFiles

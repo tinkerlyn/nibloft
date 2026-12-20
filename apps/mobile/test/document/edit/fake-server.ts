@@ -12,16 +12,18 @@ export type Access = "hidden" | "locked" | "forbidden";
  * The Document update route's rules, in the server's order (apps/server/src/mobile/documents/store.ts): the
  * generation, the page's access and the size limits, then per update the 30-day expiry, the receipt (the same ID
  * with other bytes is refused, a replay is skipped) and the clock skew for fresh IDs; then one atomic apply that
- * refuses missing dependencies. Receipts bind the restore generation, page, ID and bytes. A fresh ID for bytes the
- * body already holds is recorded as a new receipt without changing the body, as on the server.
+ * refuses missing dependencies. Receipts bind the device session, restore generation, page, ID and bytes. A fresh ID
+ * for bytes the body already holds is recorded as a new receipt without changing the body, as on the server.
  */
 export class FakeServer {
   docs = new Map<string, Doc>();
-  /** Keyed by restore generation, page and ID. */
+  /** Keyed by device session, restore generation, page and ID. */
   receipts = new Map<string, string>();
-  /** Every fresh ID the server accepted, with its generation, page and bytes, in order. */
-  accepted: { generation: string; pageId: string; id: string; update: string }[] = [];
+  /** Every fresh ID the server accepted, with its session, generation, page and bytes, in order. */
+  accepted: { session: string; generation: string; pageId: string; id: string; update: string }[] = [];
   generation = firstGeneration;
+  /** The device session the iPad's requests are signed in with. */
+  session = "session";
   /** Pages the account cannot write to now; others are writable. */
   access = new Map<string, Access>();
   /** Updates the server cannot decode or apply, refused with `invalid_document_update`. */
@@ -74,14 +76,14 @@ export class FakeServer {
     }
     for (const row of fresh) {
       this.receipts.set(this.key(pageId, row.id), row.update);
-      this.accepted.push({ generation: this.generation, pageId, ...row });
+      this.accepted.push({ session: this.session, generation: this.generation, pageId, ...row });
     }
     this.doc(pageId).destroy();
     this.docs.set(pageId, doc);
   }
 
   private key(pageId: string, id: string) {
-    return `${this.generation}:${pageId}:${id}`;
+    return `${this.session}:${this.generation}:${pageId}:${id}`;
   }
 
   /** The bytes the current generation's receipt for this ID binds, if it holds one. */
@@ -94,9 +96,13 @@ export class FakeServer {
     this.receipts.set(this.key(pageId, id), update);
   }
 
-  /** A restore from a backup: a new generation with the same bodies and no receipts. */
-  restoreGeneration(generation: string) {
+  /**
+   * A restore from a backup: a new generation with no receipts. Pages in `backup` go back to the state it holds; the
+   * others keep their bodies.
+   */
+  restoreGeneration(generation: string, backup: ReadonlyMap<string, Uint8Array> = new Map()) {
     this.generation = generation;
+    for (const [pageId, state] of backup) this.restore(pageId, state);
   }
 
   /** Applies a web client's update directly, as a browser save does. */

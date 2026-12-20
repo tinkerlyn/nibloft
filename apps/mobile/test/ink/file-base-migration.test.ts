@@ -254,8 +254,12 @@ for (const crash of [false, true])
     await expect(new ReplicaManager(interrupted, files).open(testIdentity)).rejects.toThrow();
     expect(armed).toBe(false);
     const replica = await update(files);
+    // Every migration ran to the end, this one among them, whichever migrations come after it.
     expect(await replica.read("SELECT version, id FROM replica_migrations ORDER BY version DESC LIMIT 1")).toEqual([
-      { version: replicaMigrations.length, id: fileInkBaseMigration.id },
+      { version: replicaMigrations.length, id: replicaMigrations.at(-1)?.id },
+    ]);
+    expect(await replica.read("SELECT version FROM replica_migrations WHERE id = ?", [fileInkBaseMigration.id])).toEqual([
+      { version: replicaMigrations.indexOf(fileInkBaseMigration) + 1 },
     ]);
     expect(await journal(replica)).toEqual([
       { sequence: 1, annotation: "drawn", type: "change", state: "queued", error: null, baseRev: 4, after: null },

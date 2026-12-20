@@ -24,3 +24,15 @@ export const documentEditMigration: Migration = {
     ) STRICT`,
   ],
 };
+
+/** Pages in the trash whose unacknowledged rows are kept, with the trashed page that took them along. */
+export const documentTrashMigration: Migration = {
+  owner: "Document",
+  id: 603,
+  statements: [
+    `CREATE TABLE document_trash (
+      page_id TEXT PRIMARY KEY,
+      root TEXT NOT NULL
+    ) STRICT`,
+  ],
+};

@@ -17,6 +17,7 @@ import {
   renumberDocumentEdit,
 } from "../../../src/document/edit/journal";
 import { DocumentJournal } from "../../../src/document/edit/journal";
+import { readRecoveredText } from "../../../src/document/edit/access";
 import { DocumentSender, UPDATE_REFUSALS, type DraftPolicy, type DraftState, type SendContext } from "../../../src/document/edit/send";
 import { appendDocumentUpdate, replaceLocalDocumentUpdates, type Replica, type Task } from "../../../src/storage";
 import { ReplicaManager } from "../../../src/storage/manager";
@@ -471,7 +472,7 @@ describe("sender", () => {
     return ids;
   }
 
-  it("sends pages in order of their oldest row and leaves rows of another restore generation waiting", async () => {
+  it("sends pages in order of their oldest row and holds back a page with rows of another restore generation", async () => {
     const s = await sender();
     const e = editor();
     const f = editor();
@@ -479,11 +480,9 @@ describe("sender", () => {
     await s.journal.queue(entry(e.edit("p second")));
     await s.journal.queue(entry(e.edit("old generation"), "", { generation: "c".repeat(32) }));
     await s.flush();
-    expect(s.requests.map(({ pageId, ids }) => [pageId, ids.length])).toEqual([
-      ["q", 1],
-      ["p", 1],
-    ]);
-    expect((await rows(s.replica)).map(({ generation: value }) => value)).toEqual(["c".repeat(32)]);
+    // Without the page's body in the catalog's generation the rows cannot be reconciled, so none of them is sent or merged.
+    expect(s.requests.map(({ pageId, ids }) => [pageId, ids.length])).toEqual([["q", 1]]);
+    expect((await rows(s.replica)).map(({ generation: value }) => value)).toEqual([generation, "c".repeat(32)]);
   });
 
   it("splits a backlog into requests of at most 16 rows", async () => {
@@ -923,7 +922,6 @@ describe("sender", () => {
       ["404 not_found", () => apiError(404, { error: "not_found" }), "gone"],
       ["423 locked", () => apiError(423, { error: "locked" }), "locked"],
       ["403 from the connection layer", () => apiError(403, { error: "forbidden" }), "forbidden"],
-      ["409 unsupported_page_type", () => apiError(409, { error: "unsupported_page_type" }), "rejected"],
       ["400 invalid_input", () => apiError(400, { error: "invalid_input" }), "rejected"],
       ["400 invalid_document_update", () => apiError(400, { error: "invalid_document_update" }), "rejected"],
       ["413 document_too_large", () => apiError(413, { error: "document_too_large" }), "too-large"],
@@ -989,17 +987,21 @@ describe("sender", () => {
       expect(await rows(s.replica)).toEqual([]);
     });
 
-    it("keeps unsupported_page_type blocked through catalog changes until Retry", async () => {
+    it("on unsupported_page_type ends access for editor rows: they become recovery text and nothing is sent again", async () => {
       const s = await sender();
-      await dispatched(s, 1);
+      const e = editor();
+      await s.journal.queue(entry(e.edit("typed"), "typed"));
       s.reply(() => {
         throw apiError(409, { error: "unsupported_page_type" });
       });
       await s.flush();
+      expect(await rows(s.replica)).toEqual([]);
+      expect(await s.head()).toBeNull();
+      expect(await s.replica.readSnapshot((tx) => readRecoveredText(tx, "p"))).toBe("typed");
       await catalog(s.replica, [space(), page("p"), page("q")], "2");
+      s.advance(61_000);
       await s.flush();
       expect(s.requests).toHaveLength(1);
-      expect(await s.head()).toBe("rejected");
     });
   });
 

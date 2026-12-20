@@ -3,7 +3,11 @@ import { purgePageDownloads, purgeReplicaDownloads } from "../../downloads/purge
 import { storageTransaction, type Task, type WriteTransaction } from "../transaction";
 import { purgeSearchBackfill, purgeSearchPage } from "./search";
 
-/** File unlinks run after commit. The caller must persist the returned hashes in the same write. */
+/**
+ * File unlinks run after commit. The caller must persist the returned hashes in the same write. `keepUnsent` keeps the
+ * page's unacknowledged local Document rows, as for a page in the trash, even when its selection goes; `"local"` keeps
+ * its acknowledged local rows too, the base a page created on this iPad is edited on.
+ */
 export function* purgePageData(
   tx: WriteTransaction,
   pageId: string,
@@ -11,6 +15,7 @@ export function* purgePageData(
   now: number,
   deferSearch: boolean,
   rowSource?: string,
+  keepUnsent: boolean | "local" = keepLocal,
 ): Task<string[]> {
   const writer = storageTransaction(tx);
   if (rowSource) yield* suspendRowInk(tx, pageId, rowSource);
@@ -18,10 +23,11 @@ export function* purgePageData(
   yield* purgeSearchPage(tx, pageId, deferSearch);
   yield* purgePageDownloads(tx, pageId, keepLocal, now);
   yield* writer.runInternal({ table: "document_snapshots", key: pageId }, "DELETE FROM document_snapshots WHERE page_id = ?", [pageId]);
-  yield* writer.runInternal({ table: "document_updates", key: pageId }, "DELETE FROM document_updates WHERE page_id = ? AND (? = 0 OR acknowledged = 1)", [
-    pageId,
-    keepLocal ? 1 : 0,
-  ]);
+  yield* writer.runInternal(
+    { table: "document_updates", key: pageId },
+    "DELETE FROM document_updates WHERE page_id = ? AND CASE ? WHEN 0 THEN 1 WHEN 1 THEN acknowledged = 1 ELSE origin = 'remote' END",
+    [pageId, keepUnsent === "local" ? 2 : keepUnsent ? 1 : 0],
+  );
   yield* writer.runInternal({ table: "replica_cursors", key: pageId }, "DELETE FROM replica_cursors WHERE scope = ?", [pageId]);
 
   // Page files use the page ID as their owner and a page-scoped hold.
