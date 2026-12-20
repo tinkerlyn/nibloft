@@ -375,9 +375,9 @@ function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageP
               <View style={[styles.readerActions, { backgroundColor: colors.background[scheme] }]}>
                 <PageAction
                   scheme={scheme}
-                  symbol="textformat"
-                  label={t("whiteboard.text")}
-                  hint={t("ink.textModeHint")}
+                  symbol="square.on.circle"
+                  label={t("whiteboard.toolbar")}
+                  hint={t("ink.objectModeHint")}
                   selected={textMode}
                   onPress={() => setTextMode((on) => !on)}
                 />

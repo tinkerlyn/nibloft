@@ -76,6 +76,7 @@ export function SurfaceInkView({
   sheet,
   texts,
   textMode,
+  textTool,
   textsEditable,
   textReply,
   onTextEdit,
@@ -89,6 +90,7 @@ export function SurfaceInkView({
       sheet={sheet}
       texts={texts}
       textMode={textMode}
+      textTool={textTool}
       textsEditable={textsEditable}
       textReply={textReply}
       onTextEdit={onTextEdit}

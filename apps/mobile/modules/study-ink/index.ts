@@ -51,15 +51,17 @@ export type NativePDFReaderProps = {
 export type NativeFrame = { x: number; y: number; width: number; height: number };
 
 export const NativePDFInk = requireNativeView<NativeInkViewProps & NativePDFReaderProps>("StudyInk", "PDFInk");
-/** Texts of a Notebook sheet or a Whiteboard and Text mode (InkTextLayer.swift, src/ink/objects/useTextTool.tsx). */
+/** Texts, notes and shapes of a Notebook sheet or a Whiteboard and Text mode (InkTextLayer.swift, src/ink/objects/useTextTool.tsx). */
 export type NativeSurfaceTextProps = {
-  /** JSON `{ version, items, style, labels }`: the scope's texts in drawing order (src/ink/objects/text.ts `nativeTexts`). */
+  /** JSON `{ version, items, style, labels }`: the scope's items in drawing order (src/ink/objects/text.ts `nativeTexts`). */
   texts?: string;
-  /** Text mode: a finger places, selects, moves, resizes and edits texts; only the Pencil draws. */
+  /** Text mode: a finger places, selects, moves, resizes and edits texts, notes and shapes; only the Pencil draws. */
   textMode?: boolean;
+  /** What a finger on an empty spot makes in Text mode: "text", "sticky", or "shape:rect" (ellipse, line, arrow). */
+  textTool?: string;
   /** Whether texts can be changed at all (VoiceOver's actions included): Whiteboards only for now. */
   textsEditable?: boolean;
-  /** JSON `{ token, id?, rev?, select?, restore? }`: the answer to a text gesture. */
+  /** JSON `{ token, id?, rev?, select?, edit?, restore? }`: the answer to a gesture. */
   textReply?: string;
   /** A text gesture to journal: JSON of `TextIntent` with a `token`. */
   onTextEdit?: (event: NativeSyntheticEvent<{ json: string }>) => void;

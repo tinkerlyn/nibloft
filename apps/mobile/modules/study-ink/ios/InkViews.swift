@@ -789,7 +789,8 @@ struct SheetPaper: Decodable, Equatable {
   let onTextEdit = EventDispatcher()
   let onTextSelection = EventDispatcher()
   private let canvas = InkCanvas(frame: .zero)
-  /// The sheet's or board's texts, over the ink, and Text mode (InkTextLayer.swift).
+  /// The sheet's or board's texts, notes and shapes, over the ink (notes' colours under it), and Text mode
+  /// (InkTextLayer.swift).
   private let textLayer = InkTextLayer()
   private lazy var textTap: UITapGestureRecognizer = {
     let tap = UITapGestureRecognizer(target: self, action: #selector(textTapped(_:)))
@@ -851,6 +852,8 @@ struct SheetPaper: Decodable, Equatable {
     backgroundColor = .clear
     clipsToBounds = true
     addSubview(paper)
+    // Notes' colours lie between the paper and the ink, so every stroke stays visible (PencilKit is one layer).
+    addSubview(textLayer.underlay)
     addSubview(canvas)
     addSubview(textLayer)
     textLayer.host = self
@@ -897,7 +900,13 @@ struct SheetPaper: Decodable, Equatable {
     textLayer.reply(json)
   }
 
-  /// Text mode: a finger places, selects, moves, resizes and edits texts, and pans elsewhere; only the Pencil draws.
+  /// What a finger on an empty spot makes in Text mode: "text", "sticky", or "shape:rect" (ellipse, line, arrow).
+  var textTool = "text" {
+    didSet { textLayer.tool = textTool }
+  }
+
+  /// Text mode: a finger places, selects, moves, resizes and edits texts, notes and shapes, and pans elsewhere (two
+  /// fingers with the note and shape tools, whose one-finger drag draws a new one); only the Pencil draws.
   /// Off, the view behaves exactly as before: none of this mode's recognizers is attached.
   var textMode = false {
     didSet {
@@ -1020,6 +1029,7 @@ struct SheetPaper: Decodable, Equatable {
     guard bounds != lastBounds, !bounds.isEmpty, !canvas.busy, gestureStart == nil else { return }
     lastBounds = bounds
     textLayer.frame = bounds
+    textLayer.underlay.frame = bounds
     place()
     refresh()
     markReady()
@@ -1045,19 +1055,23 @@ struct SheetPaper: Decodable, Equatable {
                   canvasFrame: region.frame, canvasScale: region.scale)
   }
 
-  /// The paper and the ink as they are on screen, for InkCanvasCover: the paper is opaque where there is ink.
+  /// The paper, the notes' colours and the ink as they are on screen, for InkCanvasCover: the paper is opaque where
+  /// there is ink.
   private func still() -> UIView? {
     guard let paperStill = paper.snapshotView(afterScreenUpdates: false),
           let inkStill = canvas.snapshotView(afterScreenUpdates: false) else { return nil }
     let still = UIView(frame: bounds)
     still.clipsToBounds = true
     paperStill.frame = paper.frame
+    let notesStill = textLayer.underlay.subviews.isEmpty ? nil : textLayer.underlay.snapshotView(afterScreenUpdates: false)
+    notesStill?.frame = textLayer.underlay.frame
     inkStill.layer.anchorPoint = canvas.layer.anchorPoint
     inkStill.bounds = canvas.bounds
     inkStill.center = canvas.center
     inkStill.transform = canvas.transform
     inkStill.layer.compositingFilter = canvas.layer.compositingFilter
     still.addSubview(paperStill)
+    if let notesStill { still.addSubview(notesStill) }
     still.addSubview(inkStill)
     return still
   }

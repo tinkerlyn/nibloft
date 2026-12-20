@@ -96,6 +96,7 @@ public final class StudyInkModule: Module {
       Prop("sheet") { (view: StudySurfaceView, value: String?) in view.setSheet(value) }
       Prop("texts") { (view: StudySurfaceView, value: String?) in view.setTexts(value) }
       Prop("textMode", false) { (view: StudySurfaceView, value: Bool) in view.textMode = value }
+      Prop("textTool") { (view: StudySurfaceView, value: String?) in view.textTool = value ?? "text" }
       Prop("textsEditable", false) { (view: StudySurfaceView, value: Bool) in view.textsEditable = value }
       Prop("textReply") { (view: StudySurfaceView, value: String?) in view.setTextReply(value) }
     }

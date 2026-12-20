@@ -2,7 +2,17 @@ import type { Replica } from "../../storage";
 import type { SurfaceInkSync } from "../sync/surface";
 import { newUuid } from "../sync/uuid";
 import { canCopyRefusedText, discardRefusedText, type TextRefusal } from "./refusals";
-import { COPY_OFFSET, isEditableText, textMutations } from "./text";
+import { objectKind, STICKY_DEFAULT_SIDE, transformObjectPatch } from "./kinds";
+import { COPY_OFFSET, textMutations } from "./text";
+
+/** `payload` of `type` moved by the copy offset from where `at` (the item as it is now, or as it was made) stands. */
+function placedCopy(type: NonNullable<TextRefusal["type"]>, payload: Record<string, unknown>, at: Record<string, unknown>): Record<string, unknown> {
+  const m: [number, number, number, number, number, number] = [1, 0, 0, 1, COPY_OFFSET, COPY_OFFSET];
+  if (type === "text") return { ...payload, x: typeof at.x === "number" ? at.x + COPY_OFFSET : 0, y: typeof at.y === "number" ? at.y + COPY_OFFSET : 0 };
+  // A note keeps the words typed into it; a shape is copied as the person left it, where the current one stands.
+  const geometry = objectKind({ type, payload: at }) ? transformObjectPatch(type, at, m) : transformObjectPatch(type, payload, m);
+  return { ...payload, ...geometry };
+}
 
 /**
  * The copy's ID for one refusal: the same for every try (the page and the first refused sequence, hashed into a valid
@@ -23,10 +33,11 @@ export function refusalCopyId(refusal: Pick<TextRefusal, "pageId" | "sequences">
 }
 
 /**
- * Put the person's text back as a new text beside where it was (or where they made it), under the refusal's copy ID
- * (`refusalCopyId`), then drop the refused operations. Only while its sheet or board is still there. A text deleted meanwhile has no stored place
- * any more: it goes where this process last saw it, or, on a Whiteboard (one board), at the board's origin. A
- * Notebook text with no known sheet stays listed to copy by hand. Resolves false when nothing was added.
+ * Put the person's work back as a new item beside where it was (or where they made it), under the refusal's copy ID
+ * (`refusalCopyId`), then drop the refused operations: a text or a note with the words they typed, a shape as they made
+ * or left it. Only while its sheet or board is still there. An item deleted meanwhile has no stored place any more: it
+ * goes where this process last saw it, or, on a Whiteboard (one board), at the board's origin. One with no known sheet
+ * stays listed to copy by hand. Resolves false when nothing was added.
  */
 export async function addRefusedTextAsCopy(replica: Replica, engine: SurfaceInkSync, refusal: TextRefusal): Promise<boolean> {
   if (!canCopyRefusedText(refusal)) return false;
@@ -34,7 +45,12 @@ export async function addRefusedTextAsCopy(replica: Replica, engine: SurfaceInkS
   const last = engine.lastSeen(refusal.itemId);
   const boards = engine.scopes().filter((scope) => scope.kind === "board");
   const scopeId = refusal.scopeId ?? last?.scopeId ?? (boards.length === 1 ? boards[0]!.id : undefined);
-  const placed = isEditableText(last) ? last.payload : boards.length === 1 ? { x: -COPY_OFFSET, y: -COPY_OFFSET, size: 24, color: "default" } : undefined;
+  const type = refusal.type ?? "text";
+  const origin =
+    type === "sticky"
+      ? { rect: [-COPY_OFFSET, -COPY_OFFSET, STICKY_DEFAULT_SIDE, STICKY_DEFAULT_SIDE], color: "yellow" }
+      : { x: -COPY_OFFSET, y: -COPY_OFFSET, size: 24, color: "default" };
+  const placed = last && last.type === type && objectKind(last) ? last.payload : boards.length === 1 && type !== "shape" ? origin : undefined;
   const payload = refusal.payload ?? (placed ? { ...placed, text: refusal.text } : undefined);
   if (!payload || !scopeId) return false;
   if (!engine.scopes().some((scope) => scope.id === scopeId)) return false;
@@ -43,10 +59,8 @@ export async function addRefusedTextAsCopy(replica: Replica, engine: SurfaceInkS
     // Already added by an earlier try that ended before its discard: only the discard is left.
     if (view.some((item) => item.id === copyId)) return { mutations: [] };
     const current = view.find((item) => item.id === refusal.itemId);
-    const at = isEditableText(current) ? current.payload : payload;
-    const x = typeof at.x === "number" ? at.x + COPY_OFFSET : 0;
-    const y = typeof at.y === "number" ? at.y + COPY_OFFSET : 0;
-    return textMutations(view, scopeId, { type: "restore", id: copyId, scopeId, payload: { ...payload, x, y } });
+    const at = current && current.type === type && objectKind(current) ? current.payload : payload;
+    return textMutations(view, scopeId, { type: "restore", id: copyId, scopeId, kind: type, payload: placedCopy(type, payload, at) });
   });
   // The discard publishes the page's change key, so the open engine counts its refused work again.
   await discardRefusedText(replica, refusal);

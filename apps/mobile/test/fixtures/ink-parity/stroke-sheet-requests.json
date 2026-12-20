@@ -1,0 +1,414 @@
+{
+  "notebook": [
+    {
+      "operations": [
+        {
+          "opId": "<id 1>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 1,
+          "mutations": [
+            {
+              "op": "create",
+              "item": {
+                "id": "<id 2>",
+                "scopeId": "<id 3>",
+                "type": "stroke",
+                "order": "a0",
+                "payload": {
+                  "data": "TkkBAAABPIiZpuW3MwIoFAAAZFAnDw==",
+                  "transform": [
+                    1,
+                    0,
+                    0,
+                    1,
+                    100,
+                    200
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "opId": "<id 4>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 1,
+          "mutations": [
+            {
+              "op": "create",
+              "item": {
+                "id": "<id 5>",
+                "scopeId": "<id 3>",
+                "type": "stroke",
+                "order": "a1",
+                "payload": {
+                  "data": "TkkBAAABPIiZpuW3MwIoFAAAZFAnDw==",
+                  "transform": [
+                    1,
+                    0,
+                    0,
+                    1,
+                    150,
+                    200
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        "applied",
+        "applied"
+      ]
+    },
+    {
+      "operations": [
+        {
+          "opId": "<id 6>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 3,
+          "mutations": [
+            {
+              "op": "delete",
+              "id": "<id 5>",
+              "baseRev": 1
+            },
+            {
+              "op": "create",
+              "item": {
+                "id": "<id 7>",
+                "scopeId": "<id 3>",
+                "type": "stroke",
+                "order": "a1",
+                "payload": {
+                  "data": "TkkBAAABPIiZpuW3MwIoFAAAZFAnDw==",
+                  "transform": [
+                    1,
+                    0,
+                    0,
+                    1,
+                    160,
+                    200
+                  ]
+                }
+              }
+            },
+            {
+              "op": "create",
+              "item": {
+                "id": "<id 8>",
+                "scopeId": "<id 3>",
+                "type": "stroke",
+                "order": "a2",
+                "payload": {
+                  "data": "TkkBAAABPIiZpuW3MwIoFAAAZFAnDw==",
+                  "transform": [
+                    1,
+                    0,
+                    0,
+                    1,
+                    170,
+                    200
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "opId": "<id 9>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 3,
+          "mutations": [
+            {
+              "op": "delete",
+              "id": "<id 2>",
+              "baseRev": 1
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        "applied",
+        "applied"
+      ]
+    },
+    {
+      "operations": [
+        {
+          "opId": "<id 10>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 7,
+          "mutations": [
+            {
+              "op": "addScope",
+              "scope": {
+                "id": "<id 11>",
+                "kind": "sheet",
+                "order": "a1",
+                "height": 1414.2,
+                "paper": {
+                  "kind": "ruled",
+                  "spacing": 33.33
+                }
+              }
+            }
+          ]
+        },
+        {
+          "opId": "<id 12>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 7,
+          "mutations": [
+            {
+              "op": "addScope",
+              "scope": {
+                "id": "<id 13>",
+                "kind": "sheet",
+                "order": "a0V",
+                "height": 1414.2,
+                "paper": {
+                  "kind": "ruled",
+                  "spacing": 33.33
+                }
+              }
+            }
+          ]
+        },
+        {
+          "opId": "<id 14>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 7,
+          "mutations": [
+            {
+              "op": "updateScope",
+              "id": "<id 11>",
+              "baseRev": 1,
+              "order": "Zz"
+            }
+          ]
+        },
+        {
+          "opId": "<id 15>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 7,
+          "mutations": [
+            {
+              "op": "updateScope",
+              "id": "<id 13>",
+              "baseRev": 1,
+              "paper": {
+                "kind": "grid",
+                "spacing": 23.81
+              }
+            }
+          ]
+        },
+        {
+          "opId": "<id 16>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 7,
+          "mutations": [
+            {
+              "op": "create",
+              "item": {
+                "id": "<id 17>",
+                "scopeId": "<id 13>",
+                "type": "stroke",
+                "order": "a0",
+                "payload": {
+                  "data": "TkkBAAABPIiZpuW3MwIoFAAAZFAnDw==",
+                  "transform": [
+                    1,
+                    0,
+                    0,
+                    1,
+                    100,
+                    200
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        "applied",
+        "applied",
+        "applied",
+        "applied",
+        "applied"
+      ]
+    },
+    {
+      "operations": [
+        {
+          "opId": "<id 18>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 12,
+          "mutations": [
+            {
+              "op": "create",
+              "item": {
+                "id": "<id 19>",
+                "scopeId": "<id 3>",
+                "type": "stroke",
+                "order": "a3",
+                "payload": {
+                  "data": "TkkBAAABPIiZpuW3MwIoFAAAZFAnDw==",
+                  "transform": [
+                    1,
+                    0,
+                    0,
+                    1,
+                    110,
+                    200
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "opId": "<id 20>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 12,
+          "mutations": [
+            {
+              "op": "delete",
+              "id": "<id 17>",
+              "baseRev": 1
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        "applied",
+        "applied"
+      ]
+    }
+  ],
+  "whiteboard": [
+    {
+      "operations": [
+        {
+          "opId": "<id 1>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 1,
+          "mutations": [
+            {
+              "op": "create",
+              "item": {
+                "id": "<id 2>",
+                "scopeId": "<id 3>",
+                "type": "stroke",
+                "order": "a0",
+                "payload": {
+                  "data": "TkkBAAABPIiZpuW3MwIoFAAAZFAnDw==",
+                  "transform": [
+                    1,
+                    0,
+                    0,
+                    1,
+                    100,
+                    200
+                  ]
+                }
+              }
+            },
+            {
+              "op": "create",
+              "item": {
+                "id": "<id 4>",
+                "scopeId": "<id 3>",
+                "type": "stroke",
+                "order": "a1",
+                "payload": {
+                  "data": "TkkBAAABPIiZpuW3MwIoFAAAZFAnDw==",
+                  "transform": [
+                    1,
+                    0,
+                    0,
+                    1,
+                    130,
+                    200
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        "applied"
+      ]
+    },
+    {
+      "operations": [
+        {
+          "opId": "<id 5>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 3,
+          "mutations": [
+            {
+              "op": "delete",
+              "id": "<id 2>",
+              "baseRev": 1
+            },
+            {
+              "op": "create",
+              "item": {
+                "id": "<id 6>",
+                "scopeId": "<id 3>",
+                "type": "stroke",
+                "order": "a0",
+                "payload": {
+                  "data": "TkkBAAABPIiZpuW3MwIoFAAAZFAnDw==",
+                  "transform": [
+                    1,
+                    0,
+                    0,
+                    1,
+                    105,
+                    200
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "opId": "<id 7>",
+          "incarnation": "<epoch>",
+          "generation": "<epoch>",
+          "baseSeq": 3,
+          "mutations": [
+            {
+              "op": "delete",
+              "id": "<id 4>",
+              "baseRev": 1
+            }
+          ]
+        }
+      ],
+      "outcomes": [
+        "applied",
+        "applied"
+      ]
+    }
+  ]
+}
