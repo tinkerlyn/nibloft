@@ -2,6 +2,7 @@ import { applyUpdate, Doc, encodeStateAsUpdate } from "yjs";
 import type { ReadTransaction, Task, UnsentWorkRegistration, WriteTransaction } from "../../storage";
 import { storageTransaction } from "../../storage/transaction";
 import { draftParagraphs, draftText, editDraft } from "../draftText";
+import { documentEditMigration } from "./migration";
 
 /**
  * What happens to a page's unsent editor rows when its restore generation or catalog session changes, when it moves
@@ -195,35 +196,55 @@ export function* releaseTrashHold(tx: WriteTransaction, pageId: string): Task<vo
 export type Reconciled = { renumbered: string[]; contained: number; recovered: number };
 
 /**
- * Reconciles a page's unacknowledged editor rows with `body`, the page's Document in the catalog's current restore
- * generation and session (`target`), in the caller's write. Remote and acknowledged rows are deleted. The rows are
- * applied in sequence order to a scratch document built from the body:
+ * What this iPad knows the server holds of a page in the catalog's restore generation, as one update built from
+ * `body`, the page's downloaded body in that generation, or undefined when that is no complete copy and the caller
+ * must take a snapshot instead.
  *
- * - a row that changes nothing and leaves nothing pending is already in the body: it is deleted, never sent again;
- * - a row that integrates and adds something gets a new UUIDv7 and the target's session and generation, and keeps its
- *   bytes and sequence, as a row never dispatched;
- * - from the first row that leaves pending structs or deletions, every row becomes recovery text.
- *
- * Rows already of the target keep their IDs. The head of the old generation is deleted. Returns undefined, changing
- * nothing, when the page has no row of another session or generation, or has draft rows, which keep the drafts'
- * lifecycle. Throws when the body itself is incomplete.
+ * When every editor row is of that generation (only the catalog session changed, after signing in again), the page's
+ * remote and acknowledged rows are added: the server took them in this generation, and a restore generation change
+ * deletes them from the replica (the catalog's purge, or a trash hold, which keeps an edited page's unacknowledged
+ * rows only), so none of them is of an earlier one. A body downloaded before a row was acknowledged lacks that row, and an editor row
+ * typed on top of it can only integrate on top of it. When a row is of an earlier generation, the body alone: what the
+ * server took in the old generation is not known to be in the body it was restored to.
  */
-export function* reconcileDocumentRows(
-  tx: WriteTransaction,
-  pageId: string,
-  body: Uint8Array,
-  target: { session: string; generation: string },
-  newId: () => string,
-): Task<Reconciled | undefined> {
+export function* knownServerState(tx: ReadTransaction, pageId: string, body: Uint8Array, target: { generation: string }): Task<Uint8Array | undefined> {
+  const rows = yield* pendingRows(tx, pageId);
+  const sameGeneration = rows.every(({ edit, generation }) => !edit || generation === target.generation);
+  const known = sameGeneration
+    ? yield* tx.all<{ bytes: Uint8Array }>("SELECT bytes FROM document_updates WHERE page_id = ? AND acknowledged = 1 ORDER BY sequence", [pageId])
+    : [];
+  const doc = new Doc();
+  try {
+    applyUpdate(doc, body);
+    for (const { bytes } of known) applyUpdate(doc, bytes);
+    if (doc.store.pendingStructs || doc.store.pendingDs) return;
+    return known.length ? encodeStateAsUpdate(doc) : body;
+  } catch {
+    return;
+  } finally {
+    doc.destroy();
+  }
+}
+
+type Target = { session: string; generation: string };
+
+/** The page's unacknowledged rows when some are of another session or generation and none is a draft row. */
+function* staleRows(tx: ReadTransaction, pageId: string, target: Target): Task<EditorRow[] | undefined> {
   const rows = yield* pendingRows(tx, pageId);
   const current = (row: EditorRow) => row.session === target.session && row.generation === target.generation;
   if (!rows.length || rows.some(({ edit }) => !edit) || rows.every(current)) return;
+  return rows;
+}
+
+/** Applies the rows in sequence order to a scratch document built from `base`, as `reconcileDocumentRows` describes. */
+function placeRows(rows: readonly EditorRow[], base: Uint8Array, target: Target) {
+  const current = (row: EditorRow) => row.session === target.session && row.generation === target.generation;
   const contained: string[] = [];
   const renumbered: EditorRow[] = [];
   const recovered: EditorRow[] = [];
   const doc = new Doc();
   try {
-    applyUpdate(doc, body);
+    applyUpdate(doc, base);
     if (doc.store.pendingStructs || doc.store.pendingDs) throw new Error("The Document body is incomplete.");
     let changed = false;
     doc.on("update", () => {
@@ -249,8 +270,51 @@ export function* reconcileDocumentRows(
   } finally {
     doc.destroy();
   }
+  return { contained, renumbered, recovered };
+}
+
+/**
+ * Whether reconciling with `base` would turn some of the page's rows into recovery text. What the iPad stored can lack
+ * server content its editing session received since (a snapshot it opened from, a repair), so the sender asks the
+ * server for its copy before any row becomes recovery text.
+ */
+export function* reconcilingRecovers(tx: ReadTransaction, pageId: string, base: Uint8Array, target: Target): Task<boolean> {
+  const rows = yield* staleRows(tx, pageId, target);
+  return !!rows && placeRows(rows, base, target).recovered.length > 0;
+}
+
+/**
+ * Reconciles a page's unacknowledged editor rows with `base`, what the iPad knows the server holds of the page in the
+ * catalog's current restore generation (`knownServerState`, or a snapshot from the server), in the caller's write
+ * for the catalog's session and generation (`target`). The rows are applied in sequence order to a scratch document
+ * built from the base:
+ *
+ * - a row that changes nothing and leaves nothing pending is already on the server: it is deleted, never sent again;
+ * - a row that integrates and adds something gets a new UUIDv7 and the target's session and generation, and keeps its
+ *   bytes and sequence, as a row never dispatched;
+ * - from the first row that leaves pending structs or deletions, every row becomes recovery text, rows already of the
+ *   target included: they come after a row that cannot be placed, so they were never dispatched.
+ *
+ * Rows of the target before that point keep their IDs. Remote and acknowledged rows stay when every row is of the
+ * target's generation, as the server's copy they are, until a body covers them; when a row is of an earlier
+ * generation they are deleted. The head is deleted. Returns undefined, changing nothing, when the page has no row of
+ * another session or generation, or has draft rows, which keep the drafts' lifecycle. Throws when the base itself is
+ * incomplete.
+ */
+export function* reconcileDocumentRows(
+  tx: WriteTransaction,
+  pageId: string,
+  base: Uint8Array,
+  target: Target,
+  newId: () => string,
+): Task<Reconciled | undefined> {
+  const rows = yield* staleRows(tx, pageId, target);
+  if (!rows) return;
+  const { contained, renumbered, recovered } = placeRows(rows, base, target);
   const writer = storageTransaction(tx);
-  yield* writer.runInternal({ table: "document_updates", key: pageId }, "DELETE FROM document_updates WHERE page_id = ? AND acknowledged = 1", [pageId]);
+  if (rows.some(({ generation }) => generation !== target.generation)) {
+    yield* writer.runInternal({ table: "document_updates", key: pageId }, "DELETE FROM document_updates WHERE page_id = ? AND acknowledged = 1", [pageId]);
+  }
   yield* deleteRows(tx, pageId, contained);
   const ids: string[] = [];
   for (const row of renumbered) {
@@ -280,7 +344,7 @@ export function* reconcileDocumentRows(
 export const pendingDocumentEdits: UnsentWorkRegistration = {
   owner: "Document",
   query: "SELECT 1 FROM document_edits LIMIT 1",
-  salvage: [{ table: "document_edits", columns: ["operation_id", "page_id", "typed"] }],
+  salvage: [{ table: "document_edits", columns: ["operation_id", "page_id", "typed"], migration: documentEditMigration.id }],
 };
 
 /**

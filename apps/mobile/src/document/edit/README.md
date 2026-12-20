@@ -372,46 +372,74 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   snapshot, journals the repair's update ahead of the pending rows and sends again.
 - **Merging** joins the typed text of the merged rows. Journal rows whose update another feature deleted are removed
   at the next pass.
-- **Restore reconciliation** (`reconcile` in `send.ts`, `reconcileDocumentRows` in `access.ts`). Before it sends a
-  page, the sender looks for editor rows of another catalog session or restore generation. While there are any, none
-  of the page's rows is sent or merged. Once the page's body in the catalog's generation is at hand, from the download
-  queue or else from the snapshot route (inside the request budget), one write, after rechecking the catalog's session
-  and generation, deletes the acknowledged and remote rows and the head and applies the rows in sequence order to a
-  scratch document built from the body:
-  - a row that changes nothing and leaves nothing pending is already in the body: it is deleted and never sent again;
+- **Restore reconciliation** (`reconcile` in `send.ts`, `knownServerState` and `reconcileDocumentRows` in
+  `access.ts`). Before it sends a page, the sender looks for editor rows of another catalog session or restore
+  generation. While there are any, none of the page's rows is sent or merged. The rows are measured against the base,
+  what the iPad knows the server holds of the page in the catalog's generation:
+  - after signing in again (the session changed, the generation did not), the downloaded body together with the
+    page's remote and acknowledged rows: the server took them in this generation, and a generation change deletes them
+    from the replica, so none is of an earlier one. A body downloaded before a row was acknowledged lacks that row, and
+    a row typed on top of it can only be placed on top of it;
+  - after a restore (the generation changed), the new generation's downloaded body alone: what the server took in the
+    old generation, the old acknowledged and remote rows included, is not known to be in the body it was restored to.
+    The catalog's purge has deleted those rows already;
+  - a snapshot from the server (inside the request budget) when nothing is downloaded, when the downloaded copy is
+    incomplete, or when it cannot place every row: the editing session may have received server content the stored
+    copy lacks (a web edit after the download), so no row becomes recovery text before the server's own copy has been
+    asked for.
+
+  One write, after rechecking the catalog's session and generation, applies the rows in sequence order to a scratch
+  document built from the base:
+  - a row that changes nothing and leaves nothing pending is on the server already: it is deleted and never sent again;
   - a row that integrates and adds something gets a new UUIDv7 and the catalog's session and generation, keeps its
     bytes and sequence, and counts as never dispatched;
-  - from the first row that leaves pending structs or deletions, or cannot be applied, every row becomes recovery text;
-  - rows already of the catalog's session and generation keep their IDs.
+  - from the first row that leaves pending structs or deletions, or cannot be applied, every row becomes recovery text,
+    rows already of the catalog's session and generation included: they come after a row that cannot be placed, so
+    they were never dispatched (the sender holds every row back while an older one waits), and their typed text is
+    kept like the others';
+  - rows of the catalog's session and generation before that point keep their IDs.
 
-  A page with draft rows keeps the drafts' rule and is not reconciled; a body that is itself incomplete changes
-  nothing. Why this is safe against the server's receipts: the server keys them by user, device session and restore
-  generation, and checks the generation before it looks one up (`apps/server/src/mobile/documents/store.ts`). A
-  restore starts a new generation and signing in again a new session, so in the key space the iPad now sends in, the
-  server holds no receipt for any ID the iPad made before. Old IDs are never sent again and new IDs were never sent
-  before, so no ID is reused. A row whose content the new body already holds is not sent at all, so the server never
-  sees one edit under two IDs where it could compare them. A row sent under a new ID can carry items the body already
-  has; Yjs ignores items it holds, so no content is duplicated. Limits: a restore that rolls a body back to before rows
-  the server had acknowledged loses those edits, because acknowledged rows are gone from the iPad; rows merged before
-  the iPad learned of the new generation are placed or recovered as one row.
+  The head is deleted. After signing in again the remote and acknowledged rows stay, as the server's copy they are,
+  until a body covers them; after a restore they are deleted. A page with draft rows keeps the drafts' rule and is not
+  reconciled; a base that is itself incomplete changes nothing. Why this is safe against the server's receipts: the
+  server keys them by user, device session and restore generation, and checks the generation before it looks one up
+  (`apps/server/src/mobile/documents/store.ts`). A restore starts a new generation and signing in again a new session,
+  so in the key space the iPad now sends in, the server holds no receipt for any ID the iPad made before. Old IDs are
+  never sent again and new IDs were never sent before, so no ID is reused. A row whose content the base already holds
+  is not sent at all. A row the server applied without the iPad learning of it (a lost reply) is in a snapshot but not
+  in a downloaded body, so it can be sent again under a new ID; the server then holds it under two IDs, but in two
+  session key spaces, where it never compares them. A row sent under a new ID can carry items the server already has;
+  Yjs ignores items it holds, so no content is duplicated. Limits: a restore that rolls a body back to before rows the
+  server had acknowledged loses those edits, because acknowledged rows are gone from the iPad; rows merged before the
+  iPad learned of the new generation are placed or recovered as one row.
 - **Trash.** A page that leaves the catalog while the sidebar's trash lists it, or lists a trashed page above it (found
   through the parents in the previous catalog), keeps its unacknowledged rows with their IDs and bytes. Editor rows
   block as `gone`, and `document_trash` records the trashed page that holds them. A page created on this iPad also
   keeps its acknowledged rows, which its draft is edited on. When a newer catalog lists the page again, the hold is
   released and the `gone` block clears as above: the rows are sent with the same IDs, after reconciliation if the
-  generation changed meanwhile. When the trashed page no longer shows in the trash (deleted for good, or the trash
-  emptied), access ends. The trash lists the first 50 trashed pages, and only to readers with full access, so a page
-  it does not confirm counts as removed and access ends at once: the person keeps the typed text rather than rows the
-  iPad may never be able to send.
+  generation changed meanwhile. A page listed again as something other than a Document (a restore can bring back an
+  older page type) has nothing to send its rows to: access ends for it in the write that releases the hold. While a
+  draft is in the trash with unsent text, the sidebar's recovery list offers it, as it offered a removed draft before.
+  When the trashed page no longer shows in the trash (deleted for good, or the trash emptied), access ends. The trash
+  lists the first 50 trashed pages, and only to readers with full access, so a page it does not confirm counts as
+  removed and access ends at once: the person keeps the typed text rather than rows the iPad may never be able to send.
 - **Access ends** (`endDocumentAccess`, `endDocumentBody`, `endAccountDocumentAccess` in `access.ts`) runs in the same
   write as the purge when the catalog removes a page for any reason but the trash, when its trashed page leaves the
   trash, when a page stops being a Document (in the catalog, or on `409 unsupported_page_type`, which then refreshes
   the catalog), and in the account recovery scrub when the session ends for good. Editor rows become recovery text;
   the page's journal rows, head and trash hold are deleted, and the catalog's purge deletes the body, remote and
-  acknowledged rows, snapshot and search entries as before. Draft rows keep their old rule: their bytes move to
-  `sync_detached_updates` for the recovery list. `DocumentDrafts.watchAccess(id, { session, generation }, ended)`
-  calls `ended` once when the page stops being a Document this account may read in that session and generation; the
-  editing session will use it to close and destroy its document.
+  acknowledged rows, snapshot and search entries as before. The write removes the page's row from the search index.
+  When it ends access to one page, its search entries are deleted in it (unless the page has more entries than one
+  purge batch); when it ends access to several, it retires them instead (`purgeSearchPage`), and their text stays in
+  `replica_search_entries` until `finishSearchPurges` deletes them, one page per write. Either way the index has no
+  secure-delete, so the page's words stay in older index segments until `finishSearchPurges` rewrites the index
+  (`optimize`, see [the search README](../../search/README.md)). The sync engine runs it right after the catalog's
+  write commits and at its start. No query matches a removed row or a retired entry, and a hit needs the page in the
+  catalog, so search never returns them; a kill between the two leaves the text on disk until the next sync or launch.
+  Draft rows keep their old rule: their bytes move to `sync_detached_updates` for the recovery list.
+  `DocumentDrafts.watchAccess(id, { session, generation }, ended)` calls `ended` once when the page stops being a
+  Document this account may read in that session and generation; the editing session will use it to close and destroy
+  its document.
 - **Recovery text.** A page's recovery update is its row of `sync_detached_updates` with operation ID
   `recovered-text`: a fresh Yjs document whose plain paragraphs hold the recovered rows' typed text, joined in sequence
   order as merging joins it. Text recovered later for the same page follows on a new line. Rows that typed nothing
@@ -420,7 +448,11 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   `documentReader.draft.dependencies` when it is still there. The account recovery export offers the same: each page's
   unsent editor rows as one update with operation ID `unsent-text` that holds only their typed text, and the recovery
   update as stored. When a damaged replica's `document_edits` cannot be read in full, the export lists it as
-  unreadable, and editor rows whose journal row was lost are exported as bytes.
+  unreadable, and editor rows whose journal row was lost are exported as bytes; a replica whose migration ledger shows
+  it never applied migration 602 has no journal, and nothing of it is unreadable. The recovery update is unsent work
+  through the sync feature's registration (`pendingSyncWork` counts every `sync_detached_updates` row), which
+  `sync/native.ts` registers at startup: without it, the storage layer would delete a replica that holds nothing else
+  unsent. Tests of these flows register it as the app does.
 
 Draft rules that differ from the old draft sender:
 
@@ -455,7 +487,8 @@ one write: acknowledged and remote rows are deleted; unacknowledged rows are app
 built from the new body. Each row that integrates without pending structs or deletions gets a new UUIDv7 under the new
 generation and keeps its bytes and sequence. From the first row that does not integrate, the rows move to recovery as
 typed text. The session then reopens. A new catalog session for the same account, after signing in again, is
-reconciled the same way.
+reconciled the same way, except that the base also holds the acknowledged and remote rows, which stay (see Restore
+reconciliation under As built).
 
 ### Access ends
 

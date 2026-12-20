@@ -9,7 +9,7 @@ import { AccountRecovery } from "../../../src/account/recovery/flow";
 import { ConnectionClient } from "../../../src/connection/client";
 import { ConnectionError } from "../../../src/connection/errors";
 import { DocumentDrafts } from "../../../src/document/drafts";
-import { readRecoveredText, RECOVERED_TEXT } from "../../../src/document/edit/access";
+import { pendingDocumentEdits, readRecoveredText, RECOVERED_TEXT } from "../../../src/document/edit/access";
 import { documentUpdateWire } from "../../../src/document/edit/send";
 import { SidebarEdits } from "../../../src/sidebar/edits";
 import { DownloadQueue } from "../../../src/downloads/queue";
@@ -18,7 +18,7 @@ import { ReplicaManager } from "../../../src/storage/manager";
 import { replicaMigrations } from "../../../src/storage/migrations";
 import { SyncEngine } from "../../../src/sync";
 import { base64url, readCatalogState } from "../../../src/sync/catalog";
-import { uuid7 } from "../../../src/sync/outbox";
+import { pendingSyncWork, uuid7 } from "../../../src/sync/outbox";
 import { connectionTransport } from "../../../src/sync/wire";
 import { startConnectionServers } from "../../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
@@ -111,6 +111,9 @@ async function fixture() {
   async function device(directory = join(root, "ipad"), migrations) {
     const files = nodeFiles(directory);
     const manager = new ReplicaManager(nodeSql, files, migrations);
+    // As sync/native.ts registers them: they keep a replica holding unsent rows or recovery text from deletion.
+    manager.registerUnsentWork(pendingSyncWork);
+    manager.registerUnsentWork(pendingDocumentEdits);
     const replica = await manager.open({
       canonicalOrigin: identity.issuer,
       accountId: identity.userId,
@@ -646,38 +649,52 @@ it("after a restore to a new generation, sends the rows the restored body lacks 
   expect(await ipad.drafts.read(id)).toEqual({ text: " and typed into\nTyped last", issue: "dependencies", recovered: true });
 }, 90_000);
 
-it("after signing in again, reconciles the rows of the earlier session the same way", async () => {
+it("after signing in again, reconciles the rows of the earlier session against the downloaded body and what the server acknowledged", async () => {
   const f = await fixture();
   const ipad = await f.device();
   const id = await f.page(ipad);
+  // The body is downloaded before anything below reaches the server.
+  await ipad.download(id);
   const editor = await ipad.editor(id);
+  const acknowledged = await editor.type("Acknowledged before signing in again");
+  await ipad.flush();
+  expect(f.sent.at(-1).status).toBe(200);
+  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ acknowledged: 1 })]);
   const applied = await editor.type("Applied before signing in again");
   f.setHook(async (_body, forward) => {
     f.setHook(undefined);
     await forward();
     throw lost();
   });
+  f.advance(61_000);
   await ipad.flush();
+  // Typed at the end of the acknowledged paragraph, which the downloaded body lacks.
+  const extended = await editor.queue(editor.extend("Acknowledged before signing in again", " and extended"), " and extended");
   const waiting = await editor.type("Typed before signing in again");
+  await ipad.drafts.journal.settled();
   const earlier = (await ipad.catalogState()).session;
   await f.signInAgain();
   expect(await ipad.engine.resumeExpiredSession(earlier)).toMatchObject({ phase: "idle" });
   const session = (await ipad.catalogState()).session;
   expect(session).not.toBe(earlier);
   const before = f.sent.length;
+  const snapshots = f.snapshots.length;
   f.advance(61_000);
   await ipad.flush();
+  // The downloaded body with the acknowledged row is a complete copy: no snapshot.
+  expect(f.snapshots.length).toBe(snapshots);
   const after = f.sent.slice(before);
   expect(after.map(({ status }) => status)).toEqual([200]);
   const [renumbered] = ids(after[0]);
   expect(ids(after[0])).toHaveLength(1);
-  expect([applied, waiting]).not.toContain(renumbered);
-  // The row the server applied in the earlier session is in the body and was not sent again.
+  expect([acknowledged, applied, extended, waiting]).not.toContain(renumbered);
   expect(f.keyedReceipts().filter(({ session: value }) => value === session).map(({ id: value }) => value)).toEqual([renumbered]);
   const text = f.serverText(id);
+  expect(text.split("Acknowledged before signing in again and extended").length - 1).toBe(1);
   expect(text.split("Applied before signing in again").length - 1).toBe(1);
   expect(text.split("Typed before signing in again").length - 1).toBe(1);
   expect(await ipad.recovered(id)).toBeUndefined();
+  expect((await ipad.rows(id)).filter(({ acknowledged: value }) => !value)).toEqual([]);
 }, 90_000);
 
 /** A page with text only its owner wrote, downloaded and indexed on the iPad, and two unsent rows: one copies some of that text. */

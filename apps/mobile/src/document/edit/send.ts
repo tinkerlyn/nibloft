@@ -8,7 +8,7 @@ import { renumberLocalDocumentUpdate, type ReadTransaction, type Replica, type T
 import { guardCommit } from "../../storage/transaction";
 import { base64url, readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
-import { endDocumentBody, reconcileDocumentRows } from "./access";
+import { endDocumentBody, knownServerState, reconcileDocumentRows, reconcilingRecovers } from "./access";
 import {
   acknowledgeDocumentEdits,
   deleteOrphanedEdits,
@@ -719,10 +719,13 @@ export class DocumentSender {
 
   /**
    * Editor rows of an earlier restore generation or catalog session are neither sent nor merged until this has run.
-   * Once the page's body in the current generation is at hand, from the download queue or else from the snapshot
-   * route, `reconcileDocumentRows` decides in one write which rows are sent again under new IDs, which the body
-   * already holds and which become recovery text. The server keeps receipts per session and restore generation, so
-   * none of its receipts can name a row of the earlier ones. Returns an outcome when the page must wait.
+   * Once what the iPad knows the server holds of the page in the current generation is at hand (`knownServerState`:
+   * the downloaded body, with the remote and acknowledged rows when only the session changed), or else a snapshot
+   * from the server, `reconcileDocumentRows` decides in one write which rows are sent again under new IDs, which the
+   * server already holds and which become recovery text. A stored copy that cannot place every row is replaced by a
+   * snapshot first, so that rows become recovery text only when the server's own copy cannot place them. The server
+   * keeps receipts per session and restore generation, so none of its receipts can name a row of the earlier ones.
+   * Returns an outcome when the page must wait.
    */
   private async reconcile(id: string, state: PageState, context: SendContext): Promise<Outcome | undefined> {
     const { policy, newId, available } = this.options;
@@ -735,20 +738,23 @@ export class DocumentSender {
       const rows = yield* readPendingRows(tx, id);
       if (!rows.some((row) => row.edit && (row.session !== target.session || row.generation !== target.generation))) return;
       const [downloaded] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [id]);
-      return { target, body: downloaded?.body };
+      const stored = downloaded && (yield* knownServerState(tx, id, downloaded.body, target));
+      return { target, stored, places: !!stored && !(yield* reconcilingRecovers(tx, id, stored, target)) };
     });
     if (!found) return;
-    const { target } = found;
-    let body = found.body;
-    if (!body) {
-      if (!context.wire.snapshot) {
+    const { target, stored } = found;
+    let base = found.places ? stored : undefined;
+    if (!base) {
+      if (context.wire.snapshot) {
+        if (!this.snapshotAllowed(state)) return "done";
+        base = (await context.wire.snapshot(id, target.generation)).update;
+      } else if (stored) base = stored;
+      else {
         state.due = Infinity;
         return "done";
       }
-      if (!this.snapshotAllowed(state)) return "done";
-      body = (await context.wire.snapshot(id, target.generation)).update;
     }
-    const update = body;
+    const update = base;
     await this.replica.write(function* (tx) {
       const catalog = yield* readCatalogState(tx);
       if (!catalog || catalog.reset || catalog.session !== target.session || catalog.watermark.incarnation !== target.generation || (yield* recoveryLocked(tx))) {
@@ -757,6 +763,7 @@ export class DocumentSender {
       guardCommit(tx, () => {
         if (!available()) throw new ConnectionError("cancelled");
       });
+      // Within this session and generation the base stays a part of the server's copy, whatever changed since the read.
       yield* reconcileDocumentRows(tx, id, update, target, newId);
     });
     return undefined;

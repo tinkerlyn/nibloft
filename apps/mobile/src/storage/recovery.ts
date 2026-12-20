@@ -11,6 +11,11 @@ export interface RowidSalvageSpec {
   readonly where?: string;
   /** Optional SELECT returning max_rowid from independently readable metadata. */
   readonly upperBoundQuery?: string;
+  /**
+   * The migration that creates the table. A replica whose migration ledger reads and lacks it never had the table, so
+   * none of its rows is missing; without one, a missing table counts as unreadable.
+   */
+  readonly migration?: number;
 }
 
 export interface UnsentWorkRegistration {
@@ -258,9 +263,19 @@ export async function salvage(
         for (const row of metadata) if (originalHash.test(row.hash)) authored.set(row.hash, row.size);
         if (!blobCounts.exact) result.unreadable.push("authored-originals");
 
+        const applied = await db.all<{ id: number }>("SELECT id FROM replica_migrations").then(
+          (rows) => new Set(rows.map(({ id }) => id)),
+          (error: unknown) => {
+            salvageFailure(error);
+            return undefined;
+          },
+        );
         for (const hook of work) {
           const tables: Record<string, SalvagedRows> = Object.create(null);
-          for (const spec of hook.salvage) tables[spec.table] = await salvageRows(db, spec);
+          for (const spec of hook.salvage) {
+            const never = spec.migration !== undefined && applied !== undefined && !applied.has(spec.migration);
+            tables[spec.table] = never ? { rows: [], ...emptyCounts() } : await salvageRows(db, spec);
+          }
           result.featureWork[hook.owner] = tables;
         }
       });

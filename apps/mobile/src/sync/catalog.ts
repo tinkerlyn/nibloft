@@ -152,13 +152,19 @@ function* endDocumentPage(tx: WriteTransaction, pageId: string, now: number): Ta
 
 /**
  * Pages whose unsent rows the trash holds: released once a newer catalog lists the page again, and access ends once
- * the trashed page that holds them no longer shows in the trash (deleted for good, or out of view).
+ * the trashed page that holds them no longer shows in the trash (deleted for good, or out of view). A page listed
+ * again as something other than a Document (a restore can bring back an older page type) has no Document to send its
+ * rows to: access ends for it as the hold is released. The type check of the catalog's own pages misses it, because
+ * the previous catalog did not list it.
  */
 function* settleTrash(tx: WriteTransaction, trash: ReadonlySet<string>, now: number): Task<void> {
   const holds = yield* readTrashHolds(tx);
   for (const { page_id, root } of holds) {
-    if ((yield* tx.all("SELECT 1 FROM sync_frames WHERE key = ?", ["page:" + page_id])).length) yield* releaseTrashHold(tx, page_id);
-    else if (!trash.has(root)) yield* purgePage(tx, page_id, true, now, holds.length > 1);
+    const [listed] = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = ?", ["page:" + page_id]);
+    if (listed) {
+      yield* releaseTrashHold(tx, page_id);
+      if (!hasDocumentBody(JSON.parse(listed.frame) as PageFrame)) yield* endDocumentPage(tx, page_id, now);
+    } else if (!trash.has(root)) yield* purgePage(tx, page_id, true, now, holds.length > 1);
   }
 }
 

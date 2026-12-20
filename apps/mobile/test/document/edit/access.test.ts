@@ -1,25 +1,31 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyUpdate, Doc, encodeStateAsUpdate, XmlElement, XmlText } from "yjs";
 import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
 import { AccountRecovery, type RecoveryIntent } from "../../../src/account/recovery/flow";
 import { apiError, ConnectionError } from "../../../src/connection/errors";
 import { DocumentDrafts } from "../../../src/document/drafts";
-import { readRecoveredText, reconcileDocumentRows, RECOVERED_TEXT } from "../../../src/document/edit/access";
+import { knownServerState, pendingDocumentEdits, readRecoveredText, reconcileDocumentRows, RECOVERED_TEXT } from "../../../src/document/edit/access";
 import { appendDocumentEdit, markDispatched, mergeUndispatched, readPendingRows } from "../../../src/document/edit/journal";
 import type { SendContext } from "../../../src/document/edit/send";
+import { finishSearchPurges } from "../../../src/search/indexing";
+import { searchReplica } from "../../../src/search/query";
 import { SidebarEdits } from "../../../src/sidebar/edits";
 import { appendDocumentUpdate, type Replica } from "../../../src/storage";
 import { ReplicaManager } from "../../../src/storage/manager";
+import { replicaMigrations } from "../../../src/storage/migrations";
 import { SyncEngine, type SyncTransport } from "../../../src/sync";
 import { replaceCatalog } from "../../../src/sync/catalog";
-import { uuid7 } from "../../../src/sync/outbox";
+import { pendingSyncWork, uuid7 } from "../../../src/sync/outbox";
 import type { PageFrame } from "../../../src/sync/types";
 import { readSidebarSnapshot } from "../../../src/sync/view";
 import { generation, identity, page, space } from "../../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { FakeServer } from "./fake-server";
 import { scanReplica } from "./replica-scan";
+import { saveBody } from "../../search/fixtures";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -27,6 +33,22 @@ vi.mock("expo-crypto", () => ({
     return bytes;
   },
 }));
+
+// A process killed inside the account recovery scrub's write, after access ended and before the purge.
+const fault = vi.hoisted(() => ({ purge: false }));
+vi.mock("../../../src/storage", async (original) => {
+  const actual = await original<typeof import("../../../src/storage")>();
+  return {
+    ...actual,
+    *purgeReplicaDerivedData(tx: Parameters<typeof actual.purgeReplicaDerivedData>[0]) {
+      if (fault.purge) {
+        fault.purge = false;
+        throw new Error("killed after endAccountDocumentAccess, before the purge");
+      }
+      return yield* actual.purgeReplicaDerivedData(tx);
+    },
+  };
+});
 
 const RESTORED = "c".repeat(32);
 const START = 1_800_000_000_000;
@@ -51,7 +73,8 @@ function author() {
     element.insert(0, [new XmlText(text)]);
     return element;
   };
-  const textAt = (index: number) => (fragment.get(index) as XmlElement).get(0) as XmlText;
+  const textAt = (index: number | string) =>
+    (fragment.get(typeof index === "number" ? index : fragment.toArray().findIndex((block) => block.toString() === `<paragraph>${index}</paragraph>`)) as XmlElement).get(0) as XmlText;
   return {
     append(text: string) {
       fragment.push([paragraph(text)]);
@@ -61,8 +84,8 @@ function author() {
       fragment.insert(0, [paragraph(text)]);
       return updates.pop()!;
     },
-    /** Adds text at the end of the paragraph at `index`. */
-    extend(index: number, text: string) {
+    /** Adds text at the end of the paragraph at `index`, or of the paragraph that holds just that text. */
+    extend(index: number | string, text: string) {
       const target = textAt(index);
       target.insert(target.length, text);
       return updates.pop()!;
@@ -95,6 +118,9 @@ async function device(pages: PageFrame[] = [page("p")]) {
   const root = makeTestTempDir("nibloft-access-");
   cleanup.push(() => removeTestTempDir(root));
   const manager = new ReplicaManager(nodeSql, nodeFiles(root));
+  // As sync/native.ts registers them: they keep a replica holding unsent rows or recovery text from deletion.
+  manager.registerUnsentWork(pendingSyncWork);
+  manager.registerUnsentWork(pendingDocumentEdits);
   const replica = await manager.open(identity);
   cleanup.push(() => replica.close().catch(() => undefined));
   let real = START;
@@ -373,9 +399,12 @@ describe("reconciliation after a restore", () => {
     expect(await d.sidebarRecovery()).toEqual(["p"]);
   });
 
-  it("reconciles from the downloaded body of the new generation without asking for a snapshot", async () => {
+  it.each([
+    ["places every row, without asking for a snapshot", false],
+    ["cannot place some rows, and asks the server for its copy once before they become recovery text", true],
+  ])("reconciles from the downloaded body of the new generation when it %s", async (_, dependent) => {
     const d = await device();
-    const { backup } = await restoredHistory(d);
+    const { backup } = await restoredHistory(d, { dependent });
     d.server.restore("p", backup);
     d.server.restoreGeneration(RESTORED);
     await d.publish([page("p")], { generation: RESTORED });
@@ -385,12 +414,43 @@ describe("reconciliation after a restore", () => {
         backup,
       ]),
     );
-    const snapshot = vi.fn();
-    d.server.snapshot = snapshot as never;
+    const snapshot = vi.spyOn(d.server, "snapshot");
     await d.flush();
-    expect(snapshot).not.toHaveBeenCalled();
+    expect(snapshot).toHaveBeenCalledTimes(dependent ? 1 : 0);
     expect(d.server.accepted.filter(({ generation: value }) => value === RESTORED)).toHaveLength(1);
-    expect(await d.recovered()).toBe("three\nfour");
+    expect(await d.recovered()).toBe(dependent ? "three\nfour" : undefined);
+  });
+
+  it("places a row the downloaded body cannot, with the server's copy: the session received a web edit after the download", async () => {
+    const d = await device();
+    const web = author();
+    const ipad = author();
+    const base = web.append("base");
+    d.server.web("p", base);
+    ipad.receive(base);
+    await d.type(ipad.append("one"), "one");
+    await d.drafts.journal.settled();
+    d.server.restoreGeneration(RESTORED);
+    await d.publish([page("p")], { generation: RESTORED });
+    await d.replica.write((tx) =>
+      tx.run({ table: "download_pages", key: "p" }, "INSERT INTO download_pages(page_id, kind, generation, body) VALUES ('p', 'document', ?, ?)", [
+        RESTORED,
+        d.server.snapshot("p").update,
+      ]),
+    );
+    // After the download, a web edit the reopened session receives, and a row typed into it.
+    const later = web.append("web");
+    d.server.web("p", later);
+    ipad.receive(later);
+    await d.type(ipad.extend("web", " typed"), " typed");
+    await d.drafts.journal.settled();
+    const snapshot = vi.spyOn(d.server, "snapshot");
+    await d.flush();
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(d.server.text("p")).toContain("<paragraph>web typed</paragraph>");
+    expect(d.server.text("p")).toContain("<paragraph>one</paragraph>");
+    expect(await d.recovered()).toBeUndefined();
+    expect(await d.rows()).toEqual([]);
   });
 
   it("on mobile_generation_changed refreshes the catalog, then reconciles before sending anything again", async () => {
@@ -446,6 +506,150 @@ describe("reconciliation after a restore", () => {
     expect(d.server.text("p")).toBe(
       "<paragraph>four</paragraph><paragraph>two</paragraph><paragraph>base</paragraph><paragraph>zero</paragraph><paragraph>one</paragraph><paragraph>webthree</paragraph>",
     );
+  });
+
+  // Signing in again keeps the restore generation: what the server acknowledged in it is still there. Here `one` was
+  // acknowledged after the body was downloaded, and ` two` was typed at its end and left unsent.
+  it.each([
+    ["a body downloaded before an acknowledged row", true],
+    ["a snapshot, when nothing is downloaded", false],
+  ])("after signing in again, measures rows against what the server acknowledged too, from %s", async (_, downloaded) => {
+    const d = await device();
+    const web = author();
+    const ipad = author();
+    const base = web.append("base");
+    d.server.web("p", base);
+    ipad.receive(base);
+    if (downloaded) {
+      await d.replica.write((tx) =>
+        tx.run({ table: "download_pages", key: "p" }, "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES ('p', 'document', ?, 'v1', ?)", [
+          generation,
+          d.server.snapshot("p").update,
+        ]),
+      );
+    }
+    await d.type(ipad.append("one"), "one");
+    await d.flush();
+    expect(d.server.text("p")).toBe("<paragraph>base</paragraph><paragraph>one</paragraph>");
+    expect(await d.replica.read("SELECT operation_id FROM document_updates WHERE acknowledged = 1")).toHaveLength(1);
+    const two = await d.type(ipad.extend(1, " two"), " two");
+    await d.drafts.journal.settled();
+    await d.publish([page("p")], { session: "session-2" });
+    const snapshot = vi.spyOn(d.server, "snapshot");
+    const before = d.requests.length;
+    await d.flush();
+    expect(snapshot).toHaveBeenCalledTimes(downloaded ? 0 : 1);
+    const sent = d.requests.slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.ids).not.toContain(two);
+    expect(d.server.text("p")).toBe("<paragraph>base</paragraph><paragraph>one two</paragraph>");
+    expect(await d.recovered()).toBeUndefined();
+    expect(await d.rows()).toEqual([]);
+    // The acknowledged rows stay, as the server's copy they are, until a body covers them.
+    expect(await d.replica.read("SELECT operation_id FROM document_updates WHERE acknowledged = 1")).toHaveLength(2);
+  });
+
+  it("after signing in again, takes a snapshot when the downloaded body and the acknowledged rows are no complete copy", async () => {
+    const d = await device();
+    const web = author();
+    const ipad = author();
+    const base = web.append("base");
+    d.server.web("p", base);
+    ipad.receive(base);
+    await d.replica.write((tx) =>
+      tx.run({ table: "download_pages", key: "p" }, "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES ('p', 'document', ?, 'v1', ?)", [
+        generation,
+        d.server.snapshot("p").update,
+      ]),
+    );
+    // A web paragraph the downloaded body lacks; the iPad saw it (from a snapshot) and typed into it.
+    const later = web.append("web");
+    d.server.web("p", later);
+    ipad.receive(later);
+    await d.type(ipad.extend(1, " one"), " one");
+    await d.flush();
+    await d.type(ipad.extend(1, " two"), " two");
+    await d.drafts.journal.settled();
+    await d.publish([page("p")], { session: "session-2" });
+    const snapshot = vi.spyOn(d.server, "snapshot");
+    await d.flush();
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(d.server.text("p")).toBe("<paragraph>base</paragraph><paragraph>web one two</paragraph>");
+    expect(await d.recovered()).toBeUndefined();
+    expect(await d.rows()).toEqual([]);
+  });
+
+  it("after a restore, measures rows against the restored body alone, not rows the server acknowledged in the old generation", async () => {
+    const d = await device();
+    const ipad = author();
+    const base = ipad.append("base");
+    d.server.web("p", base);
+    const restored = d.server.snapshot("p").update;
+    await d.type(ipad.append("one"), "one");
+    await d.flush();
+    await d.type(ipad.extend(1, " two"), " two");
+    await d.drafts.journal.settled();
+    await d.publish([page("p")], { generation: RESTORED });
+    // The catalog's purge deleted the acknowledged row with the old generation's body. Were one left, it would still
+    // not count: the server took it in the old generation, and the body it was restored to lacks it.
+    expect(await d.replica.read("SELECT 1 FROM document_updates WHERE acknowledged = 1")).toEqual([]);
+    await d.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "old-remote", bytes: ipad.state(), origin: "remote" }));
+    const known = await d.replica.readSnapshot((tx) => knownServerState(tx, "p", restored, { generation: RESTORED }));
+    expect(Buffer.from(known!).equals(Buffer.from(restored))).toBe(true);
+    const result = await d.replica.write((tx) => reconcileDocumentRows(tx, "p", known!, { session: "session", generation: RESTORED }, d.newId));
+    expect(result).toEqual({ renumbered: [], contained: 0, recovered: 1 });
+    expect(await d.recovered()).toBe(" two");
+    expect(await d.replica.read("SELECT 1 FROM document_updates WHERE page_id = 'p'")).toEqual([]);
+  });
+
+  it("recovers rows of the current generation that follow a row it cannot place: they were never dispatched", async () => {
+    const d = await device();
+    const web = author();
+    const ipad = author();
+    const base = web.append("base");
+    ipad.receive(base);
+    const lostWeb = web.append("lost web");
+    ipad.receive(lostWeb);
+    // Old generation: typed into the web paragraph the restored body lacks.
+    await d.type(ipad.extend(1, " old"), " old");
+    await d.drafts.journal.settled();
+    await d.publish([page("p")], { generation: RESTORED });
+    // Current generation: an independent paragraph, journaled after it.
+    const current = await d.type(ipad.prepend("current"), "current");
+    await d.drafts.journal.settled();
+    const doc = new Doc();
+    applyUpdate(doc, base);
+    const result = await d.replica.write((tx) => reconcileDocumentRows(tx, "p", encodeStateAsUpdate(doc), { session: "session", generation: RESTORED }, d.newId));
+    doc.destroy();
+    expect(result).toEqual({ renumbered: [], contained: 0, recovered: 2 });
+    expect((await d.rows()).map(({ operationId }) => operationId)).not.toContain(current);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe(" oldcurrent");
+  });
+
+  it("sends a row typed into a paragraph the restored body deleted: it integrates as deleted content, and nothing is recovered", async () => {
+    const d = await device();
+    const web = author();
+    const ipad = author();
+    const base = web.append("hello");
+    d.server.web("p", base);
+    ipad.receive(base);
+    await d.type(ipad.extend(0, " world"), " world");
+    await d.drafts.journal.settled();
+    // On the web the paragraph is deleted before the backup the server is restored from.
+    const deleter = new Doc();
+    applyUpdate(deleter, d.server.snapshot("p").update);
+    let deletion: Uint8Array | undefined;
+    deleter.on("update", (update: Uint8Array) => (deletion = update));
+    deleter.getXmlFragment("default").delete(0, 1);
+    deleter.destroy();
+    d.server.web("p", deletion!);
+    d.server.restoreGeneration(RESTORED);
+    await d.publish([page("p")], { generation: RESTORED });
+    await d.flush();
+    expect(d.server.accepted).toHaveLength(1);
+    expect(d.server.text("p")).toBe("");
+    expect(await d.recovered()).toBeUndefined();
   });
 });
 
@@ -567,6 +771,85 @@ describe("access ends", () => {
     for (const needle of ["qzxserverword", split, typed]) expect(bytes.includes(Buffer.from(needle))).toBe(false);
   });
 
+  describe("the account recovery scrub, run again after a kill", () => {
+    async function scrubbing() {
+      const d = await device();
+      await withServerText(d);
+      const store = { intent: null as RecoveryIntent | null, failSaveAfterScrub: false };
+      const journal = {
+        load: async () => store.intent,
+        save: async (value: RecoveryIntent) => {
+          if (store.failSaveAfterScrub && value.scrubbed) {
+            store.failSaveAfterScrub = false;
+            throw new Error("killed after the scrub committed, before the journal save");
+          }
+          store.intent = value;
+        },
+        remove: async () => void (store.intent = null),
+      };
+      return { d, store, journal };
+    }
+    async function exported(recovery: AccountRecovery) {
+      let content = "";
+      await recovery.export(async (value) => {
+        content = value;
+        return false;
+      }, String);
+      const data = JSON.parse(content.slice(content.indexOf("{"))) as { documentUpdates: { pageId: string; operationId: string; updateBase64url: string }[] };
+      return data.documentUpdates.map(({ pageId, operationId, updateBase64url }) => ({
+        pageId,
+        operationId,
+        typed: Buffer.from(updateBase64url, "base64url").includes(Buffer.from("kvwipadword")),
+      }));
+    }
+    const offered = [{ pageId: "p", operationId: RECOVERED_TEXT, typed: true }];
+
+    it("finishing twice keeps one recovery update, and exports it the same way twice", async () => {
+      const { d, journal } = await scrubbing();
+      const recovery = new AccountRecovery(d.manager, identity, journal);
+      await recovery.begin("session_revoked", d.replica);
+      await recovery.finish();
+      await recovery.finish();
+      expect(await d.recovered()).toBe("\nkvwipadword");
+      expect(await exported(recovery)).toEqual(offered);
+      expect(await exported(recovery)).toEqual(offered);
+    });
+
+    it("killed after the scrub committed and before the journal save, keeps the recovery text across the relaunch", async () => {
+      const { d, store, journal } = await scrubbing();
+      const recovery = new AccountRecovery(d.manager, identity, journal);
+      await recovery.begin("session_revoked", d.replica);
+      store.failSaveAfterScrub = true;
+      await expect(recovery.finish()).rejects.toThrow("before the journal save");
+      expect(store.intent?.scrubbed).toBeFalsy();
+      await d.replica.close();
+      const relaunched = new AccountRecovery(d.manager, identity, journal);
+      await relaunched.finish();
+      const reopened = await d.manager.open(identity);
+      expect(await reopened.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = 'p'")).toEqual([{ operation_id: RECOVERED_TEXT }]);
+      expect(await exported(relaunched)).toEqual(offered);
+      expect(await scanReplica(reopened, ["qzxserverword"])).toEqual([]);
+      await reopened.close();
+    });
+
+    it("killed inside its write, between the end of access and the purge, changes nothing and runs whole after the relaunch", async () => {
+      const { d, journal } = await scrubbing();
+      const recovery = new AccountRecovery(d.manager, identity, journal);
+      await recovery.begin("session_revoked", d.replica);
+      fault.purge = true;
+      await expect(recovery.finish()).rejects.toThrow("before the purge");
+      expect((await d.rows()).map(({ typed }) => typed)).toEqual(["\n", "kvwipadword"]);
+      expect(await d.replica.read("SELECT operation_id FROM sync_detached_updates")).toEqual([]);
+      await d.replica.close();
+      const relaunched = new AccountRecovery(d.manager, identity, journal);
+      await relaunched.finish();
+      const reopened = await d.manager.open(identity);
+      expect(await reopened.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = 'p'")).toEqual([{ operation_id: RECOVERED_TEXT }]);
+      expect(await exported(relaunched)).toEqual(offered);
+      await reopened.close();
+    });
+  });
+
   it("tells an open editing session once, when its page stops being readable in its session and generation", async () => {
     const d = await device([page("p"), page("q")]);
     const ended = vi.fn();
@@ -595,6 +878,118 @@ describe("access ends", () => {
     expect(await d.recovered()).toBeUndefined();
     expect(await d.sidebarRecovery()).toEqual([]);
     expect(await d.drafts.read("p")).toBeUndefined();
+  });
+});
+
+describe("the recovery export of a damaged replica", () => {
+  /** A replica with an unsent draft row, opened with `migrations`, then damaged so that opening it fails. */
+  async function damaged(migrations: typeof replicaMigrations, change?: (directory: string) => Promise<void>) {
+    const root = makeTestTempDir("nibloft-salvage-");
+    cleanup.push(() => removeTestTempDir(root));
+    let broken = false;
+    const driver: typeof nodeSql = {
+      ...nodeSql,
+      async open(directory) {
+        const connection = await nodeSql.open(directory);
+        return {
+          ...connection,
+          all: (sql, args) =>
+            broken && sql === "PRAGMA quick_check(1)" ? Promise.reject(new Error("SQLITE_CORRUPT: damaged page")) : connection.all(sql, args),
+        };
+      },
+    };
+    const manager = new ReplicaManager(driver, nodeFiles(root), migrations);
+    manager.registerUnsentWork(pendingSyncWork);
+    manager.registerUnsentWork(pendingDocumentEdits);
+    const replica = await manager.open(identity);
+    await replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "draft-row", bytes: author().append("typed"), origin: "local" }));
+    await replica.close();
+    const [key] = readdirSync(join(root, "accounts"));
+    await change?.(join(root, "accounts", key!));
+    broken = true;
+    await expect(manager.open(identity)).rejects.toMatchObject({ code: "corrupt" });
+    let content = "";
+    await new AccountRecovery(manager, identity, { load: async () => null, save: async () => undefined, remove: async () => undefined }).exportBeforeDeletion(
+      async (value) => {
+        content = value;
+        return false;
+      },
+      String,
+    );
+    return JSON.parse(content.slice(content.indexOf("{"))) as { unreadable?: string[]; documentUpdates: { operationId: string }[] };
+  }
+  const journal = replicaMigrations.findIndex(({ id }) => id === 602);
+
+  it("does not count the journal as unreadable when the replica's schema never had it", async () => {
+    const data = await damaged(replicaMigrations.slice(0, journal));
+    expect(data.unreadable ?? []).not.toContain("document_edits");
+    expect(data.documentUpdates.map(({ operationId }) => operationId)).toEqual(["draft-row"]);
+  });
+
+  it("counts the journal as unreadable when the replica applied its migration and the table cannot be read", async () => {
+    const data = await damaged(replicaMigrations, async (directory) => {
+      const db = await nodeSql.open(directory);
+      await db.exec("DROP TABLE document_edits");
+      await db.close();
+    });
+    expect(data.unreadable).toContain("document_edits");
+  });
+});
+
+describe("access ends: search", () => {
+  /** Two pages whose downloaded bodies hold text only the server-side author wrote, both indexed for search. */
+  async function indexedPages() {
+    const d = await device([page("p"), page("q")]);
+    for (const id of ["p", "q"]) {
+      await withServerText(d, id);
+      const body = d.server.snapshot(id).update;
+      await d.replica.write((tx) => saveBody(tx, id, body));
+    }
+    expect((await searchReplica(d.replica, "qzxserverword")).map(({ locator }) => locator.pageId).sort()).toEqual(["p", "q"]);
+    return d;
+  }
+  const entries = (d: Device) =>
+    d.replica.read<{ page_id: string; source: string }>("SELECT page_id, source FROM replica_search_entries WHERE page_id IN ('p', 'q') ORDER BY page_id");
+
+  it("deletes a revoked page's search entries in the write that ends access, and its words from the index right after", async () => {
+    const d = await indexedPages();
+    await d.publish([page("q")]);
+    expect(await d.recovered("p")).toBe("\nkvwipadword");
+    expect((await entries(d)).map(({ page_id }) => page_id)).toEqual(["q", "q"]);
+    expect((await searchReplica(d.replica, "qzxserverword")).map(({ locator }) => locator.pageId)).toEqual(["q"]);
+    await d.publish([]);
+    // The index holds no secure-delete: the write removed the page's indexed row and left a delete marker, and its words
+    // stay in older index segments until the removal worker rewrites the index (src/search/README.md).
+    expect(await entries(d)).toEqual([]);
+    expect(await searchReplica(d.replica, "qzxserverword")).toEqual([]);
+    expect(await scanReplica(d.replica, ["qzxserverword"])).toEqual(["replica_search_data.block"]);
+    // The sync engine runs it right after each catalog write (`finishFilePurges`), and at its start.
+    await finishSearchPurges(d.replica);
+    expect(await scanReplica(d.replica, ["qzxserverword"])).toEqual([]);
+  });
+
+  it("when several pages are revoked at once, retires their entries in that write, finds none of them, and deletes them right after", async () => {
+    const d = await indexedPages();
+    await d.publish([]);
+    expect(await d.recovered("p")).toBe("\nkvwipadword");
+    expect(await d.recovered("q")).toBe("\nkvwipadword");
+    // The write that ended access has committed. The entries' text is still there, retired, and so are the words in
+    // older index segments: the write removed the pages' indexed rows, no query matches a retired entry, and a hit
+    // needs the page in the catalog.
+    const retired = await entries(d);
+    expect(retired.length).toBeGreaterThan(0);
+    expect(retired.every(({ source }) => source === "retired")).toBe(true);
+    expect(await searchReplica(d.replica, "qzxserverword")).toEqual([]);
+    expect((await scanReplica(d.replica, ["qzxserverword"])).sort()).toEqual([
+      "replica_search_data.block",
+      "replica_search_entries.original",
+      "replica_search_entries.passage_text",
+      "replica_search_entries.text",
+    ]);
+    // The sync engine runs this right after each catalog write (`finishFilePurges`), and at its start.
+    await finishSearchPurges(d.replica);
+    expect(await entries(d)).toEqual([]);
+    expect(await scanReplica(d.replica, ["qzxserverword"])).toEqual([]);
   });
 });
 
@@ -682,9 +1077,43 @@ describe("trash", () => {
     await d.publish([], { trash: [id] });
     expect((await d.rows(id)).map(({ operationId }) => operationId)).toEqual(rows);
     expect(await d.replica.read("SELECT 1 FROM sync_detached_updates")).toEqual([]);
+    // While it is in the trash, its unsent text is offered in the recovery list, as a removed draft's always was.
+    expect(await d.sidebarRecovery()).toEqual([id]);
+    expect(await d.drafts.read(id)).toEqual({ text: "Typed in Note", issue: "forbidden" });
     await d.publish([page(id)]);
+    expect(await d.sidebarRecovery()).toEqual([]);
     await d.flush();
     expect(d.server.accepted.map(({ id: value }) => value)).toEqual(rows);
     expect(d.server.text(id)).toContain("Typed in Note");
+  });
+
+  it("sends a page restored from the trash to another parent with the same IDs", async () => {
+    const d = await device([page("t"), { ...page("p"), parentId: "t" }]);
+    const ipad = author();
+    d.server.web("p", ipad.append("base"));
+    const id = await d.type(ipad.append("one"), "one");
+    await d.publish([page("t")], { trash: ["p"] });
+    expect((await d.rows()).map(({ operationId }) => operationId)).toEqual([id]);
+    await d.publish([page("t"), { ...page("p"), parentId: null }]);
+    await d.flush();
+    expect(d.server.accepted.map(({ id: value }) => value)).toEqual([id]);
+  });
+
+  it("ends access for a page that returns from the trash no longer a Document, in the write that lists it", async () => {
+    const d = await device();
+    const ipad = author();
+    d.server.web("p", ipad.append("base"));
+    await d.type(ipad.append("one"), "one");
+    await d.drafts.journal.settled();
+    await d.publish([], { trash: ["p"] });
+    expect(await d.head()).toBe("gone");
+    // A restore from a backup in which the page is a whiteboard and not in the trash.
+    d.server.restoreGeneration(RESTORED);
+    await d.publish([{ ...page("p"), pageType: "whiteboard" }], { generation: RESTORED });
+    expect(await d.recovered()).toBe("one");
+    expect(await journalState(d.replica)).toMatchObject({ updates: [], edits: [], heads: [], trash: [] });
+    expect(await d.sidebarRecovery()).toEqual(["p"]);
+    await d.flush();
+    expect(d.requests).toEqual([]);
   });
 });
