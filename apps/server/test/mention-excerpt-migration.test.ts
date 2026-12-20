@@ -39,7 +39,7 @@ const paragraph = (label: string, mentionId: string) => ({
 const emptyDoc = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Rewritten" }] }] };
 const columns = (raw: Database.Database) => raw.prepare("PRAGMA table_info(page_mentions)").all().map((row) => (row as { name: string }).name);
 const countMigrations = (raw: Database.Database) => raw.prepare("SELECT count(*) FROM __drizzle_migrations").pluck().get();
-const schema = (raw: Database.Database) => raw.prepare("SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all();
+const schema = (raw: Database.Database) => raw.prepare("SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string; sql: string }[];
 
 it("upgrades legacy mention rows, persists both verification outcomes, and keeps main's writes compatible", { timeout: 30_000 }, () => {
   const dir = makeTestTempDir("mention-excerpt-migration-");
@@ -80,7 +80,8 @@ it("upgrades legacy mention rows, persists both verification outcomes, and keeps
     const sqlite = upgraded.$client;
     try {
       expect(countMigrations(sqlite)).toBe(applied + upgrades);
-      expect(schema(sqlite).filter((row) => !before.some((old) => JSON.stringify(old) === JSON.stringify(row))))
+      const earlier = new Map(before.map((row) => [row.name, row.sql]));
+      expect(schema(sqlite).filter((row) => earlier.has(row.name) && earlier.get(row.name) !== row.sql))
         .toEqual([expect.objectContaining({ name: "page_mentions" })]);
       expect(sqlite.prepare("SELECT count(*) FROM page_mentions WHERE excerpt_source IS NULL").pluck().get()).toBe(100_003);
       // A save can arrive before the first list since the upgrade.

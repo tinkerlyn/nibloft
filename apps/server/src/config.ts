@@ -1,3 +1,4 @@
+import { feedbackFromEnv, type FeedbackConfig } from "./feedback/config.js";
 import { mobileRedirectsFromEnv } from "./mobile/sessions/client.js";
 import path from "node:path";
 import { s3SettingsFromEnv, type S3Settings } from "./s3.js";
@@ -50,6 +51,7 @@ export interface Config {
   mobilePasswordSignIn?: boolean;
   appleWebCredentialApps?: string[];
   mobilePushRelayOrigin?: string;
+  feedback?: FeedbackConfig;
 }
 
 /** The source code linked from the interface when SOURCE_CODE_URL isn't set. */
@@ -91,6 +93,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dataDir: path.resolve(env.DATA_DIR ?? "./data"),
     appUrl,
     appSecret,
+    feedback: feedbackFromEnv(env),
     webDir: env.WEB_DIR ? path.resolve(env.WEB_DIR) : null,
     isProduction,
     maxUploadMb: Number(env.MAX_UPLOAD_MB ?? 50),

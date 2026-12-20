@@ -1,0 +1,431 @@
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { createId, type PostId, type BoardId, type PrincipalId } from '@quackback/ids'
+import { createDbTestFixture, testDb } from '@/lib/server/__tests__/db-test-fixture'
+import {
+  boards,
+  eq,
+  permissions,
+  postComments,
+  postStatuses,
+  posts,
+  principal,
+  rolePermissions,
+  roles,
+  settings,
+  tickets,
+  user,
+  type BoardAccess,
+} from '@/lib/server/db'
+import { PERMISSIONS } from '@/lib/shared/permissions'
+import { createApiKey } from '@/lib/server/domains/api-keys/api-key.service'
+import { getPortalConfig, updatePortalConfig } from '@/lib/server/domains/settings/settings.service'
+import { invalidateSettingsCache } from '@/lib/server/domains/settings/settings.helpers'
+import { DEFAULT_PORTAL_CONFIG } from '@/lib/server/domains/settings/settings.types'
+
+vi.hoisted(() => {
+  process.env.BASE_URL = 'https://acme.test'
+  process.env.SECRET_KEY = 'test-secret-key-for-native-feedback-0123456789'
+  process.env.NIBLOFT_FEEDBACK_BRIDGE_SECRET = 'test-native-bridge-secret-0123456789'
+  process.env.NIBLOFT_FEEDBACK_FEATURE_BOARD = 'ideas'
+})
+vi.mock('@/lib/server/db', async (original) => ({
+  ...(await original<typeof import('@/lib/server/db')>()),
+  db: (await import('@/lib/server/__tests__/db-test-fixture')).testDb,
+}))
+vi.mock('@/lib/server/events/dispatch', async (original) => ({
+  ...(await original<typeof import('@/lib/server/events/dispatch')>()),
+  dispatchCommentCreated: async () => {},
+  dispatchPostVoted: async () => {},
+  dispatchPostCreated: async () => {},
+}))
+vi.mock('@/lib/server/domains/posts/post-language-name-queue', () => ({
+  queuePostLanguageNaming: async () => {},
+}))
+vi.mock('@/lib/server/domains/api/rate-limit', async (original) => ({
+  ...(await original<typeof import('@/lib/server/domains/api/rate-limit')>()),
+  checkRateLimit: async () => ({ allowed: true }),
+  recordApiKeyFailure: async () => {},
+}))
+const { Route } = await import('../v1')
+const post = (
+  Route as unknown as {
+    options: { server: { handlers: { POST: (ctx: { request: Request }) => Promise<Response> } } }
+  }
+).options.server.handlers.POST
+const fixture = await createDbTestFixture()
+const actor = '1'.repeat(64)
+let board: BoardId, publicPost: PostId, hidden: PostId, privatePost: PostId, owner: PrincipalId
+const access: BoardAccess = {
+  view: 'anonymous',
+  submit: 'authenticated',
+  vote: 'authenticated',
+  comment: 'authenticated',
+  segments: { view: [], submit: [], vote: [], comment: [] },
+  moderation: { anonPosts: 'inherit', signedPosts: 'inherit', comments: 'inherit' },
+}
+async function request(data: unknown, authenticate = true, key?: string) {
+  return post({
+    request: new Request('https://acme.test/api/nibloft-feedback/v1', {
+      method: 'POST',
+      body: JSON.stringify(data),
+      headers: authenticate
+        ? {
+            authorization: `Bearer ${process.env.NIBLOFT_FEEDBACK_BRIDGE_SECRET}`,
+            ...(key ? { 'x-nibloft-feedback-ticket-key': key } : {}),
+          }
+        : {},
+    }),
+  })
+}
+
+beforeEach(async () => {
+  await fixture.begin()
+  await invalidateSettingsCache()
+  await testDb.insert(settings).values({
+    id: createId('workspace'),
+    name: 'Acme',
+    slug: 'acme',
+    createdAt: new Date(),
+    setupState: JSON.stringify({
+      version: 2,
+      steps: {
+        core: true,
+        workspace: true,
+        startingPoint: {
+          outcome: 'product_feedback',
+          resourceType: 'board',
+          source: 'existing',
+          resolution: 'configured',
+          completedAt: new Date().toISOString(),
+        },
+      },
+    }),
+    portalConfig: JSON.stringify({
+      ...DEFAULT_PORTAL_CONFIG,
+      moderationDefault: { ...DEFAULT_PORTAL_CONFIG.moderationDefault, requireApproval: 'all' },
+    }),
+  })
+  owner = createId('principal')
+  await testDb
+    .insert(principal)
+    .values({ id: owner, type: 'user', role: 'user', createdAt: new Date() })
+  board = createId('board')
+  const restricted = createId('board')
+  await testDb.insert(boards).values([
+    { id: board, name: 'Ideas', slug: 'ideas', access },
+    { id: restricted, name: 'Private', slug: 'private', access: { ...access, view: 'team' } },
+  ])
+  publicPost = createId('post')
+  hidden = createId('post')
+  privatePost = createId('post')
+  await testDb.insert(posts).values([
+    {
+      id: publicPost,
+      boardId: board,
+      principalId: owner,
+      title: 'Public',
+      content: 'Visible',
+      moderationState: 'published',
+    },
+    {
+      id: hidden,
+      boardId: board,
+      principalId: owner,
+      title: 'Pending',
+      content: 'Secret pending',
+      moderationState: 'pending',
+    },
+    {
+      id: privatePost,
+      boardId: restricted,
+      principalId: owner,
+      title: 'Private',
+      content: 'Secret team',
+      moderationState: 'published',
+    },
+  ])
+})
+afterEach(fixture.rollback)
+afterAll(fixture.close)
+
+it('filters private posts and comments and closes the portal immediately', async () => {
+  const common = { postId: publicPost, principalId: owner }
+  const visibleId = createId('post_comment')
+  await testDb.insert(postComments).values([
+    { ...common, id: visibleId, content: 'Visible comment', moderationState: 'published' },
+    {
+      ...common,
+      id: createId('post_comment'),
+      content: 'Secret private comment',
+      moderationState: 'published',
+      isPrivate: true,
+    },
+    {
+      ...common,
+      id: createId('post_comment'),
+      content: 'Secret pending comment',
+      moderationState: 'pending',
+    },
+  ])
+  expect((await request({ op: 'detail', id: publicPost }, false)).status).toBe(401)
+  const list = await request({ op: 'posts', sort: 'new', limit: 20 })
+  expect(list.status, await list.clone().text()).toBe(200)
+  expect((await list.json()).items.map((item: { id: string }) => item.id)).toEqual([publicPost])
+  for (const id of [hidden, privatePost])
+    expect((await request({ op: 'detail', id })).status).toBe(404)
+  const discussion = await request({ op: 'comments', id: publicPost, limit: 20 })
+  expect(discussion.status, await discussion.clone().text()).toBe(200)
+  expect((await discussion.json()).items.map((item: { body: string }) => item.body)).toEqual([
+    'Visible comment',
+  ])
+  expect(await (await request({ op: 'visible-comments', ids: [visibleId] })).json()).toEqual({
+    ids: [visibleId],
+  })
+  await testDb.update(settings).set({
+    portalConfig: JSON.stringify({ ...DEFAULT_PORTAL_CONFIG, access: { visibility: 'private' } }),
+  })
+  expect(await (await request({ op: 'bulk', ids: [publicPost] })).json()).toEqual({ items: [] })
+  expect((await request({ op: 'detail', id: publicPost })).status).toBe(404)
+})
+
+it.each(['top', 'new'])('keeps %s ordering across tied rows and changing results', async (sort) => {
+  const date = new Date('2026-01-01T00:00:00Z')
+  const ids = Array.from({ length: 5 }, () => createId('post')).sort().reverse()
+  await testDb.insert(posts).values(ids.map((id) => ({
+    id, boardId: board, principalId: owner, title: 'Tied pagination fixture',
+    content: 'Synthetic body', moderationState: 'published' as const, voteCount: 2, createdAt: date,
+  })))
+  const query = { op: 'posts', board: 'ideas', q: 'Tied pagination', limit: 2, sort }
+  const first = await (await request(query)).json()
+  expect(first.items.map((row: { id: string }) => row.id)).toEqual(ids.slice(0, 2))
+  const newcomer = createId('post')
+  await testDb.insert(posts).values({
+    id: newcomer, boardId: board, principalId: owner, title: 'Tied pagination newcomer',
+    content: 'Synthetic body', moderationState: 'published', voteCount: 100,
+    createdAt: new Date('2026-02-01T00:00:00Z'),
+  })
+  await testDb.update(posts).set({ voteCount: 100 }).where(eq(posts.id, ids[4]))
+  await testDb.update(posts).set({ voteCount: 0 }).where(eq(posts.id, ids[0]))
+  await testDb.update(posts).set({ moderationState: 'pending' }).where(eq(posts.id, ids[2]))
+  const second = await (await request({ ...query, cursor: first.nextCursor })).json()
+  expect(second.items.map((row: { id: string }) => row.id)).toEqual([ids[3]])
+  const last = await (await request({ ...query, cursor: second.nextCursor })).json()
+  expect(last.items.map((row: { id: string }) => row.id)).toEqual([ids[4]])
+  expect(last.nextCursor).toBeNull()
+  expect((await request({ ...query, q: 'Other search', cursor: first.nextCursor })).status).toBe(400)
+  expect((await (await request(query)).json()).items[0].id).toBe(newcomer)
+})
+
+it('adds and removes a direct vote idempotently as an isolated portal actor', async () => {
+  for (const set of [true, true, false, false]) {
+    const response = await request({ op: 'vote', id: publicPost, actor, set })
+    expect(response.status, await response.clone().text()).toBe(200)
+    expect(await response.json()).toEqual({ voted: set, voteCount: set ? 1 : 0 })
+    expect(
+      (await (await request({ op: 'state', id: publicPost, actor: '2'.repeat(64) })).json()).voted
+    ).toBe(false)
+  }
+  expect((await request({ op: 'vote', id: privatePost, actor, set: true })).status).toBe(404)
+})
+
+it('uses the saved signed-in defaults for portal posts, comments and replies', async () => {
+  await updatePortalConfig({ moderationDefault: { requireApproval: 'authenticated' } })
+  const requestBody = {
+    op: 'feature',
+    actor,
+    title: 'A new feature',
+    body: 'Please consider it',
+    receipt: randomUUID(),
+  }
+  const first = await request(requestBody)
+  expect(first.status, await first.clone().text()).toBe(200)
+  const result = await first.json()
+  expect(result.pending).toBe(true)
+  expect((await (await request(requestBody)).json()).id).toBe(result.id)
+  expect(
+    await (await request({ op: 'submission-states', ids: [requestBody.receipt], actor })).json()
+  ).toEqual({ closed: [] })
+  const row = await testDb.query.posts.findFirst({ where: eq(posts.id, result.id) })
+  expect(row?.boardId).toBe(board)
+  expect(row?.moderationState).toBe('pending')
+  expect((await request({ op: 'detail', id: result.id })).status).toBe(404)
+  const author = await testDb.query.principal.findFirst({ where: eq(principal.id, row!.principalId!) })
+  expect(author).toMatchObject({ type: 'user', role: 'user' })
+  const identity = await testDb.query.user.findFirst({ where: eq(user.id, author!.userId!) })
+  expect(identity).toMatchObject({
+    email: `nibloft-${actor}@anon.quackback.io`,
+    emailVerified: false,
+  })
+  const note = {
+    op: 'comment',
+    actor,
+    id: publicPost,
+    body: 'Please consider this reply',
+    receipt: randomUUID(),
+  }
+  const created = await request(note)
+  expect(created.status, await created.clone().text()).toBe(200)
+  const comment = await created.json()
+  expect(comment.state).toBe('published')
+  expect(await (await request(note)).json()).toEqual(comment)
+  await updatePortalConfig({ moderationDefault: { requireApproval: 'all' } })
+  const held = await request({ ...note, receipt: randomUUID() })
+  const replyInput = { ...note, receipt: randomUUID(), parentId: comment.comment.id }
+  const reply = await request(replyInput)
+  for (const response of [held.clone(), reply.clone()]) {
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ state: 'pending' })
+  }
+  const heldId = (await held.json()).id
+  const heldReply = await reply.json()
+  expect(await (await request(replyInput)).json()).toEqual(heldReply)
+  expect(await (await request({ op: 'visible-comments', ids: [heldId, heldReply.id] })).json())
+    .toEqual({ ids: [] })
+  expect((await request({ ...replyInput, receipt: randomUUID(), parentId: heldId })).status).toBe(404)
+})
+
+it('reads fresh moderation for writes and refuses a feature board that would publish immediately', async () => {
+  await updatePortalConfig({ moderationDefault: { requireApproval: 'none' } })
+  const suggestion = {
+    op: 'feature', actor, title: 'Held suggestion', body: 'Test body', receipt: randomUUID(),
+  }
+  expect((await request({ op: 'health' })).status).toBe(503)
+  expect((await request(suggestion)).status).toBe(503)
+  expect(await testDb.query.posts.findFirst({ where: eq(posts.title, suggestion.title) })).toBeUndefined()
+  expect((await getPortalConfig()).moderationDefault.requireApproval).toBe('none')
+  // An out-of-band edit deliberately leaves Quackback's process cache stale.
+  await testDb.update(settings).set({
+    portalConfig: JSON.stringify({
+      ...DEFAULT_PORTAL_CONFIG,
+      moderationDefault: { ...DEFAULT_PORTAL_CONFIG.moderationDefault, requireApproval: 'all' },
+    }),
+  })
+  expect((await getPortalConfig()).moderationDefault.requireApproval).toBe('none')
+  expect(await (await request(suggestion)).json()).toMatchObject({ pending: true })
+  expect(await (await request({
+    op: 'comment', actor, id: publicPost, body: 'Held with a stale cache', receipt: randomUUID(),
+  })).json()).toMatchObject({ state: 'pending' })
+  await testDb.update(boards).set({
+    access: { ...access, moderation: { anonPosts: 'inherit', signedPosts: 'off', comments: 'on' } },
+  }).where(eq(boards.id, board))
+  expect((await request({ op: 'health' })).status).toBe(503)
+  expect((await request({ ...suggestion, receipt: randomUUID() })).status).toBe(503)
+  expect(await (await request({
+    op: 'comment', actor, id: publicPost, body: 'Held by the board', receipt: randomUUID(),
+  })).json()).toMatchObject({ state: 'pending' })
+  await updatePortalConfig({ moderationDefault: { requireApproval: 'none' } })
+  await testDb.update(boards).set({
+    access: { ...access, moderation: { anonPosts: 'inherit', signedPosts: 'on', comments: 'off' } },
+  }).where(eq(boards.id, board))
+  expect(await (await request({ op: 'health' })).json()).toMatchObject({
+    featureBoard: { slug: 'ideas', signedPostsRequireApproval: true, commentsRequireApproval: false },
+  })
+  expect(await (await request({ ...suggestion, receipt: randomUUID() })).json())
+    .toMatchObject({ pending: true })
+})
+
+it('requires a separate ticket credential and creates one private staff ticket', async () => {
+  const userId = createId('user')
+  const admin = createId('principal')
+  const roleId = createId('role')
+  await testDb.insert(user).values({ id: userId, name: 'Test staff', email: 'staff@example.test' })
+  await testDb
+    .insert(principal)
+    .values({ id: admin, userId, type: 'user', role: 'admin', createdAt: new Date() })
+  await testDb
+    .insert(roles)
+    .values({ id: roleId, key: 'ticket-intake-test', name: 'Ticket intake only', isSystem: false })
+  const [capability] = await testDb
+    .select({ id: permissions.id })
+    .from(permissions)
+    .where(eq(permissions.key, PERMISSIONS.TICKET_CREATE))
+  await testDb.insert(rolePermissions).values({ roleId, permissionId: capability.id })
+  const { plainTextKey } = await createApiKey(
+    { name: 'Intake', kind: 'workspace', scopes: ['write:chat'], roleId },
+    admin,
+    { role: 'admin', permissions: Object.values(PERMISSIONS) }
+  )
+  const data = {
+    op: 'ticket',
+    actor,
+    title: 'Private bug report',
+    body: 'Private content',
+    files: [],
+    receipt: randomUUID(),
+  }
+  expect((await request(data)).status).toBe(403)
+  const { plainTextKey: unrelatedKey } = await createApiKey(
+    { name: 'Unrelated scope', kind: 'workspace', scopes: ['read:feedback'], roleId },
+    admin,
+    { role: 'admin', permissions: Object.values(PERMISSIONS) }
+  )
+  expect((await request(data, true, unrelatedKey)).status).toBe(403)
+  const accepted = await request(data, true, plainTextKey)
+  expect(accepted.status, await accepted.clone().text()).toBe(200)
+  const expected = await accepted.json()
+  expect(await (await request(data, true, plainTextKey)).json()).toEqual(expected)
+  const rows = await testDb.select().from(tickets).where(eq(tickets.title, data.title))
+  expect(rows).toHaveLength(1)
+  expect(rows[0]).toMatchObject({ id: expected.id, requesterPrincipalId: null })
+  await testDb.update(tickets).set({ resolvedAt: new Date() }).where(eq(tickets.id, expected.id))
+  expect(
+    await (await request({ op: 'submission-states', ids: [data.receipt], actor })).json()
+  ).toEqual({ closed: [data.receipt] })
+  expect(
+    await (
+      await request({ op: 'submission-states', ids: [data.receipt], actor: '2'.repeat(64) })
+    ).json()
+  ).toEqual({ closed: [] })
+})
+
+it('bounds flattened replies across pages and finds closed duplicate suggestions', async () => {
+  expect(await (await request({ op: 'health' })).json()).toEqual({
+    version: 'v0.18.0',
+    ready: true,
+    featureBoard: { slug: 'ideas', signedPostsRequireApproval: true, commentsRequireApproval: true },
+    heldStatusEvent: 'post.status_notice',
+  })
+  const [shipped] = await testDb
+    .select({ id: postStatuses.id })
+    .from(postStatuses)
+    .where(eq(postStatuses.slug, 'completed'))
+  const statusId = shipped?.id ?? createId('post_status')
+  if (!shipped)
+    await testDb
+      .insert(postStatuses)
+      .values({ id: statusId, name: 'Delivered', slug: 'review-delivered', category: 'closed' })
+  await testDb
+    .update(posts)
+    .set({ statusId, title: 'Shipped example' })
+    .where(eq(posts.id, publicPost))
+  const search = await request({ op: 'posts', sort: 'new', limit: 20, q: 'Shipped example' })
+  expect((await search.json()).items.map((item: { id: string }) => item.id)).toEqual([publicPost])
+  const root = createId('post_comment')
+  const common = { postId: publicPost, principalId: owner, moderationState: 'published' as const }
+  await testDb.insert(postComments).values({ ...common, id: root, content: 'Root' })
+  await testDb.insert(postComments).values(
+    Array.from({ length: 205 }, (_, i) => ({
+      ...common,
+      id: createId('post_comment'),
+      parentId: root,
+      content: `Reply ${i}`,
+    }))
+  )
+  const seen = new Set<string>()
+  let cursor: string | undefined
+  for (let i = 0; i < 10; i++) {
+    const response = await request({ op: 'comments', id: publicPost, limit: 50, cursor })
+    expect(response.status, await response.clone().text()).toBe(200)
+    const { items, nextCursor } = await response.json()
+    expect(items.length).toBeLessThanOrEqual(50)
+    for (const { id } of items) {
+      expect(seen.has(id)).toBe(false)
+      seen.add(id)
+    }
+    cursor = nextCursor ?? undefined
+    if (!cursor) break
+  }
+  expect(seen.size).toBe(206)
+  expect(cursor).toBeUndefined()
+})

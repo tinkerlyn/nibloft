@@ -100,3 +100,5 @@ Newest last. Keep this list up to date with each significant change.
   works with providers that refuse embedded browsers.
 - 2026-12-18: removed the server and web code that only the removed Tauri desktop app used, inherited from Nootion:
   its local mode (`/api/desktop/*`, `NIBLOFT_DESKTOP_TOKEN`) and the desktop sync between two servers (`/api/sync/*`).
+- 2026-12-20: added native feedback to the web app and server, including moderated suggestions, private bug
+  reports, and account notifications through an optional Quackback integration.

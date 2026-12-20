@@ -3,11 +3,29 @@ import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Connect, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 const require = createRequire(import.meta.url);
+
+function nativeFeedbackCors(): Plugin {
+  return {
+    name: "nibloft-native-feedback-cors",
+    configureServer(server) {
+      // Vite 8 installs the generic CORS middleware before configureServer and its API proxy.
+      // Skip that layer for native feedback so Fastify can handle credentialed preflights.
+      const cors = server.middlewares.stack.find(({ handle }) => typeof handle === "function" && handle.name === "corsMiddleware");
+      if (!cors) return;
+      const handle = cors.handle as Connect.NextHandleFunction;
+      const scopedCors: Connect.NextHandleFunction = (req, res, next) => {
+        if (/^\/api\/feedback\/v1(?:[/?]|$)/.test(req.url ?? "")) return next();
+        handle(req, res, next);
+      };
+      cors.handle = scopedCors;
+    },
+  };
+}
 
 function licenceAssets(): Plugin {
   const script = fileURLToPath(new URL("../../scripts/third-party-notices.mjs", import.meta.url));
@@ -68,7 +86,7 @@ function pdfjsAssets(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), licenceAssets(), pdfjsAssets()],
+  plugins: [react(), tailwindcss(), licenceAssets(), pdfjsAssets(), nativeFeedbackCors()],
   resolve: {
     alias: { "@nibloft/surface": fileURLToPath(new URL("../../packages/surface/src/index.ts", import.meta.url)) },
   },

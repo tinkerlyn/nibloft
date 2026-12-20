@@ -1,0 +1,901 @@
+// Install as apps/web/src/routes/api/nibloft-feedback/v1.ts in Quackback v0.18.0.
+import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { createFileRoute } from '@tanstack/react-router'
+import { z } from 'zod'
+import {
+  toUuid,
+  fromUuid,
+  type BoardId,
+  type PostCommentId,
+  type PostId,
+  type TicketId,
+  type UserId,
+} from '@quackback/ids'
+import {
+  db,
+  and,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  sql,
+  boards,
+  posts,
+  postComments,
+  principal,
+  user,
+  postTagAssignments,
+  postTags,
+  settings,
+  tickets,
+  type Database,
+  type Transaction,
+} from '@/lib/server/db'
+import {
+  ANONYMOUS_ACTOR,
+  boardViewFilter,
+  canCreatePost,
+  resolveModerationRule,
+} from '@/lib/server/policy'
+import { assertNotBlocked } from '@/lib/server/domains/principals/blocking'
+import { assertPostVotable } from '@/lib/server/domains/posts/post.access'
+import { createPost } from '@/lib/server/domains/posts/post.service'
+import { createComment } from '@/lib/server/domains/comments/comment.service'
+import { buildPostFilterConditions, getAllUserVotedPostIds } from '@/lib/server/domains/posts/post.public'
+import { withPublicSearchMode } from '@/lib/server/domains/posts/post.public.search'
+import type { PostSearchMode } from '@/lib/server/domains/posts/post.search'
+import { getPublicPostDetail } from '@/lib/server/domains/posts/post.public.detail'
+import { voteOnPost } from '@/lib/server/domains/posts/post.voting'
+import { identifyPortalUser } from '@/lib/server/domains/users/user.identify'
+import { listPublicPostTags } from '@/lib/server/domains/post-tags/post-tag.service'
+import { getDefaultStatus, listPublicStatuses } from '@/lib/server/domains/statuses/status.service'
+import { getPublicRoadmapColumnsPosts } from '@/lib/server/domains/roadmaps/roadmap.query'
+import { listPublicRoadmaps } from '@/lib/server/domains/roadmaps/roadmap.service'
+import { getFeatureFlags, getPortalConfig } from '@/lib/server/domains/settings/settings.service'
+import { normalizeBoardAccess } from '@/lib/shared/schemas/boards'
+import { notTestPrincipal } from '@/lib/server/test-data'
+import { isPooledTenancy } from '@/lib/server/workspaces/mode'
+import { getExecuteRows } from '@/lib/server/utils'
+import { PERMISSIONS } from '@/lib/shared/permissions'
+import { withApiKeyAuth } from '@/lib/server/domains/api/auth'
+import { serviceActorFromApiAuth } from '@/lib/server/domains/api/service-actor'
+import { createTicket } from '@/lib/server/domains/tickets/ticket.service'
+import { handleDomainError } from '@/lib/server/domains/api/responses'
+
+const responseHeaders = { 'Cache-Control': 'private, no-store', 'X-Nibloft-Feedback': '1' }
+const postId = z
+  .string()
+  .regex(/^post_[0-9a-hjkmnp-tv-z]{26}$/)
+  .transform((id) => id as PostId)
+const commentId = z
+  .string()
+  .regex(/^post_comment_[0-9a-hjkmnp-tv-z]{26}$/)
+  .transform((id) => id as PostCommentId)
+const account = { actor: z.string().regex(/^[a-f0-9]{64}$/) }
+const receipt = { ...account, receipt: z.uuid() }
+const list = { limit: z.number().int().min(1).max(50), cursor: z.string().max(512).optional() }
+const requestSchema = z.discriminatedUnion('op', [
+  z.object({
+    op: z.literal('posts'),
+    ...list,
+    q: z.string().max(120).optional(),
+    board: z.string().max(100).optional(),
+    status: z.string().max(100).optional(),
+    tag: z.string().max(100).optional(),
+    sort: z.enum(['top', 'new']),
+  }),
+  z.object({ op: z.literal('roadmap') }),
+  z.object({ op: z.literal('health') }),
+  z.object({ op: z.literal('detail'), id: postId }),
+  z.object({ op: z.literal('bulk'), ids: z.array(postId).max(50) }),
+  z.object({ op: z.literal('comments'), id: postId, ...list }),
+  z.object({ op: z.literal('visible-comments'), ids: z.array(commentId).max(50) }),
+  z.object({ op: z.literal('submission-states'), ...account, ids: z.array(z.uuid()).max(50) }),
+  z.object({ op: z.literal('publication'), id: postId, commentId: commentId.optional() }),
+  z.object({ op: z.literal('state'), id: postId, ...account }),
+  z.object({ op: z.literal('vote'), id: postId, set: z.boolean(), ...account }),
+  z.object({
+    op: z.literal('comment'),
+    id: postId,
+    body: z.string().trim().min(1).max(4000),
+    parentId: commentId.optional(),
+    ...receipt,
+  }),
+  z.object({
+    op: z.literal('ticket'),
+    title: z.string().trim().min(3).max(120),
+    body: z.string().trim().min(1).max(3900),
+    files: z.array(z.string().regex(/^file_[0-9a-hjkmnp-tv-z]{26}$/)).max(3),
+    ...receipt,
+  }),
+  z.object({
+    op: z.literal('feature'),
+    title: z.string().trim().min(3).max(120),
+    body: z.string().trim().min(1).max(10000),
+    ...receipt,
+  }),
+])
+type Input = z.infer<typeof requestSchema>
+class Refused extends Error {
+  constructor(readonly status: number) {
+    super('Native feedback request refused')
+  }
+}
+const iso = (value: string | Date) => new Date(value).toISOString()
+const label = (value: { id: string; name: string; slug: string }) => ({
+  id: value.id,
+  name: value.name,
+  slug: value.slug,
+})
+const statusLabel = (value: { id: string; name: string; slug: string; color: string | null }) => ({
+  ...label(value),
+  color: value.color,
+})
+const tagLabel = (value: { id: string; name: string }) => ({
+  id: value.id,
+  name: value.name,
+  slug: value.id,
+})
+const publicBoard = boardViewFilter(ANONYMOUS_ACTOR)
+const nativePortalUser = {
+  role: 'user' as const,
+  principalType: 'user' as const,
+  segmentIds: new Set<never>(),
+  permissions: new Set<never>(),
+}
+const publicPost = and(
+  isNull(posts.deletedAt),
+  isNull(posts.canonicalPostId),
+  eq(posts.moderationState, 'published'),
+  notTestPrincipal(posts.principalId),
+  publicBoard
+)
+
+async function portalOpen() {
+  // Read the privacy switch from PostgreSQL, outside the portal settings cache.
+  const row = await db.select({ config: settings.portalConfig }).from(settings).limit(1)
+  if (!row[0]) return false
+  const config = JSON.parse(row[0].config ?? '{}') as { access?: { visibility?: string } }
+  return config?.access?.visibility !== 'private' && (await getFeatureFlags()).feedback
+}
+
+function requirePublicPortal(open: boolean) {
+  if (!open) throw new Refused(404)
+}
+
+async function publicRows(ids: PostId[]) {
+  if (!ids.length) return []
+  return db
+    .select({
+      id: posts.id,
+      title: posts.title,
+      body: posts.content,
+      voteCount: posts.voteCount,
+      commentCount: posts.commentCount,
+      createdAt: posts.createdAt,
+      updatedAt: posts.updatedAt,
+      eta: posts.eta,
+      commentsLocked: posts.isCommentsLocked,
+      statusId: posts.statusId,
+      board: { id: boards.id, name: boards.name, slug: boards.slug },
+      authorName: principal.displayName,
+    })
+    .from(posts)
+    .innerJoin(boards, eq(boards.id, posts.boardId))
+    .leftJoin(principal, eq(principal.id, posts.principalId))
+    .where(and(inArray(posts.id, ids), publicPost))
+}
+
+async function projected(ids: PostId[]) {
+  if (!ids.length) return []
+  const [rows, statuses, publicTags, assignments] = await Promise.all([
+    publicRows(ids),
+    listPublicStatuses(),
+    listPublicPostTags(),
+    db
+      .select({ id: postTagAssignments.postId, tag: postTags.id })
+      .from(postTagAssignments)
+      .innerJoin(postTags, eq(postTags.id, postTagAssignments.tagId))
+      .where(
+        and(
+          inArray(postTagAssignments.postId, ids),
+          eq(postTags.isPublic, true),
+          isNull(postTags.deletedAt)
+        )
+      ),
+  ])
+  const statusById = new Map<string, ReturnType<typeof statusLabel>>(
+    statuses.map((status) => [status.id, statusLabel(status)])
+  )
+  const tagById = new Map<string, ReturnType<typeof label>>(
+    publicTags.map((tag) => [tag.id, tagLabel(tag)])
+  )
+  const tagsByPost = new Map<string, ReturnType<typeof label>[]>()
+  for (const { id, tag } of assignments) {
+    const value = tagById.get(tag)
+    if (!value) continue
+    const assigned = tagsByPost.get(id) ?? []
+    assigned.push(value)
+    tagsByPost.set(id, assigned)
+  }
+  const byId = new Map(
+    rows.map(({ statusId, ...row }) => [
+      row.id,
+      {
+        ...row,
+        body: row.body ?? '',
+        status: statusById.get(statusId ?? '') ?? null,
+        tags: tagsByPost.get(row.id) ?? [],
+        createdAt: iso(row.createdAt),
+        updatedAt: iso(row.updatedAt),
+        eta: row.eta ? iso(row.eta) : null,
+      },
+    ])
+  )
+  return ids.flatMap((id) => byId.get(id) ?? [])
+}
+
+async function getVisible(id: PostId) {
+  const result = await publicRows([id])
+  if (!result[0]) throw new Refused(404)
+  return result[0]
+}
+
+const commentVisible = and(
+  eq(postComments.isPrivate, false),
+  isNull(postComments.deletedAt),
+  eq(postComments.moderationState, 'published'),
+  notTestPrincipal(postComments.principalId)
+)
+
+async function visibleComment(
+  post: PostId,
+  comment: PostCommentId,
+  executor: Database | Transaction = db
+) {
+  // Replies can only be used while every ancestor is public on the same post.
+  let id: PostCommentId | null = comment
+  for (let depth = 0; id && depth < 32; depth++) {
+    const rows: { parentId: PostCommentId | null }[] = await executor
+      .select({ parentId: postComments.parentId })
+      .from(postComments)
+      .where(and(eq(postComments.id, id), eq(postComments.postId, post), commentVisible))
+      .limit(1)
+    if (!rows[0]) return false
+    id = rows[0].parentId
+  }
+  return id === null
+}
+
+async function publicCommentIds(ids: PostCommentId[]) {
+  if (!ids.length) return []
+  const firstIds = sql.join(
+    ids.map((id) => sql`${toUuid(id)}::uuid`),
+    sql`, `
+  )
+  const rows = await db.execute<{ origin: string }>(sql`
+    WITH RECURSIVE tree AS (
+      SELECT c.id AS origin, c.parent_id, c.post_id, 0 AS depth
+      FROM ${postComments} c WHERE c.id IN (${firstIds}) AND c.deleted_at IS NULL
+        AND c.is_private = false AND c.moderation_state = 'published' AND ${notTestPrincipal(sql`c.principal_id`)}
+      UNION ALL
+      SELECT tree.origin, c.parent_id, c.post_id, tree.depth + 1
+      FROM tree JOIN ${postComments} c ON c.id = tree.parent_id AND c.post_id = tree.post_id
+      WHERE tree.depth < 31 AND c.deleted_at IS NULL AND c.is_private = false
+        AND c.moderation_state = 'published' AND ${notTestPrincipal(sql`c.principal_id`)}
+    ) SELECT origin::text FROM tree WHERE parent_id IS NULL
+  `)
+  return getExecuteRows<{ origin: string }>(rows).map(({ origin }) =>
+    fromUuid('post_comment', origin)
+  )
+}
+
+async function submissionStates(subject: string, ids: string[]) {
+  if (!ids.length) return { closed: [] }
+  const values = sql.join(
+    ids.map((id) => sql`${id}::uuid`),
+    sql`, `
+  )
+  const received = getExecuteRows<{ id: string; resource_id: string; operation: string }>(
+    await db.execute(sql`
+    SELECT id::text, resource_id, operation FROM nibloft_native_feedback_receipts
+      WHERE subject = ${subject} AND id IN (${values}) AND operation IN ('feature', 'ticket')
+  `)
+  )
+  const featureIds = received
+    .filter((row) => row.operation === 'feature')
+    .map((row) => postId.parse(row.resource_id))
+  const ticketIds = received
+    .filter((row) => row.operation === 'ticket')
+    .map((row) => row.resource_id as TicketId)
+  const [features, bugs] = await Promise.all([
+    featureIds.length
+      ? db
+          .select({
+            id: posts.id,
+            deletedAt: posts.deletedAt,
+            canonical: posts.canonicalPostId,
+            moderationState: posts.moderationState,
+          })
+          .from(posts)
+          .where(inArray(posts.id, featureIds))
+      : [],
+    ticketIds.length
+      ? db
+          .select({ id: tickets.id, deletedAt: tickets.deletedAt, resolvedAt: tickets.resolvedAt })
+          .from(tickets)
+          .where(inArray(tickets.id, ticketIds))
+      : [],
+  ])
+  const open = new Set<string>([
+    ...features
+      .filter((row) => !row.deletedAt && !row.canonical && row.moderationState !== 'deleted')
+      .map((row) => row.id),
+    ...bugs.filter((row) => !row.deletedAt && !row.resolvedAt).map((row) => row.id),
+  ])
+  return { closed: received.filter((row) => !open.has(row.resource_id)).map((row) => row.id) }
+}
+
+async function portalActor(subject: string, create: boolean) {
+  // This domain is reserved and never receives email or shares a real account.
+  const email = `nibloft-${subject}@anon.quackback.io`
+  const name = `Nibloft member ${subject.slice(0, 8)}`
+  async function find() {
+    const [existing] = await db
+      .select({
+        id: principal.id,
+        userId: user.id,
+        role: principal.role,
+        type: principal.type,
+        testOwner: principal.testOwnerPrincipalId,
+      })
+      .from(user)
+      .innerJoin(principal, eq(user.id, principal.userId))
+      .where(eq(user.email, email))
+      .limit(1)
+    return existing
+  }
+  let existing = await find()
+  if (!existing && create) {
+    await identifyPortalUser({ email, name, externalId: subject })
+    existing = await find()
+  }
+  if (!existing) return null
+  if (existing.role !== 'user' || existing.type !== 'user' || existing.testOwner)
+    throw new Refused(403)
+  const actor = {
+    ...nativePortalUser,
+    principalId: existing.id,
+  }
+  return {
+    actor,
+    principalId: existing.id,
+    userId: existing.userId as UserId,
+    role: 'user' as const,
+    email,
+    name,
+  }
+}
+
+async function receiptId(input: Extract<Input, { receipt: string }>) {
+  const rows = await db.execute<{
+    resource_id: string
+  }>(sql`SELECT resource_id FROM nibloft_native_feedback_receipts
+    WHERE id = ${input.receipt} AND subject = ${input.actor} AND operation = ${input.op}`)
+  return getExecuteRows<{ resource_id: string }>(rows)[0]?.resource_id
+}
+
+async function saveReceipt(
+  tx: Transaction,
+  input: Extract<Input, { receipt: string }>,
+  id: string
+) {
+  await tx.execute(sql`INSERT INTO nibloft_native_feedback_receipts (id, subject, operation, resource_id)
+    VALUES (${input.receipt}, ${input.actor}, ${input.op}, ${id})`)
+}
+
+async function ticket(input: Extract<Input, { op: 'ticket' }>, request: Request) {
+  const key = request.headers.get('x-nibloft-feedback-ticket-key')
+  if (!key) throw new Refused(403)
+  const auth = await withApiKeyAuth(
+    new Request(request.url, { headers: { authorization: `Bearer ${key}` } }),
+    { permission: PERMISSIONS.TICKET_CREATE }
+  )
+  // Quackback stores the implied read:chat grant when issuing a Chat Write key.
+  const scopes = auth.apiKey.scopes
+  if (
+    auth.apiKey.kind !== 'workspace' ||
+    !scopes?.includes('write:chat') ||
+    scopes.some((scope) => scope !== 'read:chat' && scope !== 'write:chat') ||
+    auth.permissions.size !== 1
+  ) {
+    throw new Refused(403)
+  }
+  const previous = await receiptId(input)
+  if (previous) return { id: previous }
+  const description = `Native bug report ${input.receipt}\n\n${input.body}`
+  const attachments = input.files.map((fileId) => ({ fileId })) as NonNullable<
+    Parameters<typeof createTicket>[0]['attachments']
+  >
+  try {
+    const result = await createTicket(
+      {
+        type: 'customer',
+        withBackingConversation: false,
+        title: input.title,
+        description,
+        attachments,
+        descriptionJson: {
+          type: 'doc',
+          content: description.split('\n').map((line) => ({
+            type: 'paragraph',
+            ...(line ? { content: [{ type: 'text', text: line }] } : {}),
+          })),
+        },
+      },
+      serviceActorFromApiAuth(auth),
+      { afterInsert: (tx, row) => saveReceipt(tx, input, row.id) }
+    )
+    return { id: result.id }
+  } catch (error) {
+    const replay = await receiptId(input)
+    if (!replay) throw error
+    return { id: replay }
+  }
+}
+
+async function moderatedFeatureBoard() {
+  const slug = process.env.NIBLOFT_FEEDBACK_FEATURE_BOARD
+  if (!slug) throw new Refused(503)
+  const [board] = await db
+    .select({ id: boards.id, access: boards.access, readOnly: boards.readOnly })
+    .from(boards)
+    .where(and(eq(boards.slug, slug), publicBoard))
+  if (!board || board.readOnly) throw new Refused(503)
+  const { moderationDefault } = await getPortalConfig('fresh')
+  const approval = moderationDefault.requireApproval
+  const decision = canCreatePost({ ...nativePortalUser, principalId: null }, board, approval)
+  if (!decision.allowed || !decision.requiresApproval) throw new Refused(503)
+  return {
+    id: board.id,
+    slug,
+    commentsRequireApproval:
+      resolveModerationRule(normalizeBoardAccess(board.access).moderation.comments, approval, 'comments') === 'on',
+  }
+}
+
+async function feature(input: Extract<Input, { op: 'feature' }>, request: Request) {
+  const previous = await receiptId(input)
+  if (previous)
+    return { id: previous, pending: !(await publicRows([postId.parse(previous)])).length }
+  const board = await moderatedFeatureBoard()
+  const author = await portalActor(input.actor, true)
+  if (!author) throw new Refused(503)
+  await assertNotBlocked(author.principalId)
+  const status = await getDefaultStatus()
+  try {
+    const result = await createPost(
+      {
+        boardId: board.id as BoardId,
+        title: input.title,
+        content: input.body,
+        statusId: status?.id,
+      },
+      author,
+      {
+        headers: request.headers,
+        portalConfigFreshness: 'fresh',
+        afterInsert: async (tx, id) => {
+          // Keep the receipt and post atomic. Unexpected publication must roll back
+          // before the post service dispatches any events.
+          const [held] = await tx
+            .select({ id: posts.id })
+            .from(posts)
+            .innerJoin(boards, eq(boards.id, posts.boardId))
+            .where(and(eq(posts.id, id), eq(posts.moderationState, 'pending'), publicBoard))
+          if (!held) throw new Refused(503)
+          await saveReceipt(tx, input, id)
+        },
+      }
+    )
+    return { id: result.id, pending: result.moderationState !== 'published' }
+  } catch (error) {
+    const replay = await receiptId(input)
+    if (!replay) throw error
+    return { id: replay, pending: !(await publicRows([postId.parse(replay)])).length }
+  }
+}
+
+async function commentResult(post: PostId, id: PostCommentId) {
+  if (!(await visibleComment(post, id))) return { state: 'pending', id }
+  const [row] = await db
+    .select({
+      id: postComments.id,
+      parentId: postComments.parentId,
+      body: postComments.content,
+      createdAt: postComments.createdAt,
+      authorName: principal.displayName,
+    })
+    .from(postComments)
+    .leftJoin(principal, eq(principal.id, postComments.principalId))
+    .where(and(eq(postComments.id, id), eq(postComments.postId, post), commentVisible))
+  return row
+    ? {
+        state: 'published',
+        comment: { ...row, body: row.body ?? '', createdAt: iso(row.createdAt) },
+      }
+    : { state: 'pending', id }
+}
+
+async function newComment(input: Extract<Input, { op: 'comment' }>, request: Request) {
+  await getVisible(input.id)
+  const previous = await receiptId(input)
+  if (previous) return commentResult(input.id, commentId.parse(previous))
+  if (input.parentId && !(await visibleComment(input.id, input.parentId))) throw new Refused(404)
+  const author = await portalActor(input.actor, true)
+  if (!author) throw new Refused(503)
+  await assertNotBlocked(author.principalId)
+  try {
+    const result = await createComment(
+      { postId: input.id, content: input.body, parentId: input.parentId, isPrivate: false },
+      author,
+      author.actor,
+      {
+        headers: request.headers,
+        portalConfigFreshness: 'fresh',
+        afterInsert: async (tx, inserted) => {
+          const [stillPublic] = await tx
+            .select({ id: posts.id })
+            .from(posts)
+            .innerJoin(boards, eq(boards.id, posts.boardId))
+            .where(and(eq(posts.id, input.id), publicPost))
+          if (
+            !stillPublic ||
+            inserted.isPrivate ||
+            (input.parentId && !(await visibleComment(input.id, input.parentId, tx)))
+          ) throw new Refused(404)
+          await saveReceipt(tx, input, inserted.id)
+        },
+      }
+    )
+    return commentResult(input.id, result.comment.id)
+  } catch (error) {
+    const replay = await receiptId(input)
+    if (!replay) throw error
+    return commentResult(input.id, commentId.parse(replay))
+  }
+}
+
+// A short-lived order of IDs keeps voted and pinned posts from slipping across
+// page boundaries. Each response still reads fresh content and permissions.
+const POST_WINDOW_IDS = 25000
+const POST_WINDOW_COUNT = 32
+const POST_WINDOW_TTL = 5 * 60 * 1000
+const postWindows = new Map<string, {
+  key: string
+  ids: PostId[]
+  mode: PostSearchMode
+  expires: number
+}>()
+const postCursor = z.tuple([z.uuid(), z.number().int().min(1).max(POST_WINDOW_IDS - 1)])
+
+function decodePostCursor(cursor: string): z.infer<typeof postCursor> {
+  try {
+    return postCursor.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')))
+  } catch {
+    throw new Refused(400)
+  }
+}
+
+async function listPosts(input: Extract<Input, { op: 'posts' }>) {
+  const [boardRows, statuses, tags] = await Promise.all([
+    db
+      .select({ id: boards.id, name: boards.name, slug: boards.slug })
+      .from(boards)
+      .where(publicBoard),
+    listPublicStatuses(),
+    listPublicPostTags(),
+  ])
+  const filters = {
+    boards: boardRows.map(label),
+    statuses: statuses.map(statusLabel),
+    tags: tags.map(tagLabel),
+  }
+  const tag = tags.find(({ id }) => id === input.tag)
+  if (
+    (input.tag && !tag) ||
+    (input.status && !statuses.some(({ slug }) => slug === input.status)) ||
+    (input.board && !boardRows.some(({ slug }) => slug === input.board))
+  )
+    return { ...filters, items: [], nextCursor: null }
+  const params = {
+    search: input.q,
+    portalFeed: true,
+    boardSlug: input.board,
+    statusSlugs: input.status ? [input.status] : undefined,
+    tagIds: tag ? [tag.id] : undefined,
+  }
+  const key = JSON.stringify([input.sort, input.q, input.board, input.status, input.tag])
+  const [windowId, offset] = input.cursor ? decodePostCursor(input.cursor) : [randomUUID(), 0] as const
+  const now = Date.now()
+  for (const [id, window] of postWindows) {
+    if (window.expires <= now) postWindows.delete(id)
+  }
+  let window = postWindows.get(windowId)
+  if (input.cursor) {
+    if (!window || window.key !== key || offset >= window.ids.length) throw new Refused(400)
+  } else {
+    const search = await withPublicSearchMode(params, ANONYMOUS_ACTOR)
+    const rows = await db.select({ id: posts.id }).from(posts)
+      .innerJoin(boards, eq(posts.boardId, boards.id))
+      .where(and(publicPost, ...buildPostFilterConditions(search, ANONYMOUS_ACTOR)))
+      .orderBy(
+        sql`${posts.pinnedAt} DESC NULLS LAST`,
+        ...(input.sort === 'top' ? [desc(posts.voteCount)] : []),
+        desc(posts.createdAt),
+        desc(posts.id)
+      )
+      .limit(POST_WINDOW_IDS)
+    window = { key, ids: rows.map(({ id }) => id), mode: search.searchMode, expires: now + POST_WINDOW_TTL }
+    if (window.ids.length > input.limit) {
+      if (postWindows.size >= POST_WINDOW_COUNT) {
+        const oldest = postWindows.keys().next()
+        if (!oldest.done) postWindows.delete(oldest.value)
+      }
+      postWindows.set(windowId, window)
+    }
+  }
+  const end = offset + input.limit
+  let ids = window.ids.slice(offset, end)
+  if (input.cursor) {
+    const matches = await db.select({ id: posts.id }).from(posts)
+      .innerJoin(boards, eq(posts.boardId, boards.id))
+      .where(and(publicPost, inArray(posts.id, ids),
+        ...buildPostFilterConditions({ ...params, searchMode: window.mode }, ANONYMOUS_ACTOR)))
+    const current = new Set(matches.map(({ id }) => id))
+    ids = ids.filter((id) => current.has(id))
+  }
+  return {
+    ...filters,
+    items: await projected(ids),
+    nextCursor: end < window.ids.length
+      ? Buffer.from(JSON.stringify([windowId, end])).toString('base64url')
+      : null,
+  }
+}
+
+async function roadmap() {
+  const [board] = (await listPublicRoadmaps()).filter(
+    (row) => row.visibility === 'public' && row.type === 'column'
+  )
+  if (!board) return { columns: [] }
+  const columns = board.columns.slice(0, 20)
+  const lists = await getPublicRoadmapColumnsPosts(
+    board.id,
+    columns.map(({ statusId }) => ({ statusId })),
+    { limit: 50 }
+  )
+  const rows = await projected([
+    ...new Set(lists.flatMap((list) => list.items.map((item) => item.id))),
+  ])
+  const byId = new Map(rows.map((row) => [row.id, row]))
+  const stillPublic = (await listPublicRoadmaps()).some(
+    ({ id, visibility }) => id === board.id && visibility === 'public'
+  )
+  return {
+    columns: stillPublic
+      ? columns.map((column, i) => ({
+          id: column.id,
+          name: column.name,
+          items: lists[i].items.flatMap((item) => byId.get(item.id) ?? []),
+        }))
+      : [],
+  }
+}
+
+const continuation = z.object({
+  roots: z.string().max(300).nullable(),
+  offset: z.number().int().min(0).max(100000),
+})
+const encodeContinuation = (roots: string | null, offset: number) =>
+  Buffer.from(JSON.stringify({ roots, offset })).toString('base64url')
+
+function decodeContinuation(cursor?: string) {
+  if (!cursor) return { roots: null, offset: 0 }
+  try {
+    return continuation.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')))
+  } catch {
+    throw new Refused(400)
+  }
+}
+
+async function comments(input: Extract<Input, { op: 'comments' }>) {
+  await getVisible(input.id)
+  const { roots, offset } = decodeContinuation(input.cursor)
+  const detail = await getPublicPostDetail(input.id, ANONYMOUS_ACTOR, { cursor: roots, limit: 20 })
+  if (!detail) throw new Refused(404)
+  const items: {
+    id: string
+    parentId: string | null
+    body: string
+    authorName: string | null
+    createdAt: string
+  }[] = []
+  let visited = 0
+  function append(nodes: NonNullable<typeof detail>['comments'], depth: number) {
+    if (depth >= 32) return
+    for (const row of nodes) {
+      if (items.length > input.limit) return
+      if (row.isPrivate || row.deletedAt || row.moderationState !== 'published') continue
+      if (visited++ >= offset)
+        items.push({
+          id: row.id,
+          parentId: row.parentId,
+          body: row.content ?? '',
+          authorName: row.authorName,
+          createdAt: iso(row.createdAt),
+        })
+      append(row.replies, depth + 1)
+    }
+  }
+  append(detail.comments, 0)
+  await getVisible(input.id)
+  const nextCursor =
+    items.length > input.limit
+      ? encodeContinuation(roots, offset + input.limit)
+      : detail.commentsHasMore && detail.commentsNextCursor
+        ? encodeContinuation(detail.commentsNextCursor, 0)
+        : null
+  return { items: items.slice(0, input.limit), nextCursor }
+}
+
+async function handle(input: Input, request: Request) {
+  if (input.op === 'health') {
+    const [row] = getExecuteRows<{ ready: boolean }>(
+      await db.execute(
+        sql`SELECT to_regclass('nibloft_native_feedback_receipts') IS NOT NULL AS ready`
+      )
+    )
+    if (!row?.ready || !(await portalOpen())) throw new Refused(503)
+    const { slug, commentsRequireApproval } = await moderatedFeatureBoard()
+    return {
+      version: 'v0.18.0',
+      ready: true,
+      featureBoard: { slug, signedPostsRequireApproval: true, commentsRequireApproval },
+      heldStatusEvent: 'post.status_notice',
+    }
+  }
+  if (input.op === 'ticket') return ticket(input, request)
+  if (input.op === 'submission-states') return submissionStates(input.actor, input.ids)
+  const open = await portalOpen()
+  if (!open) {
+    if (input.op === 'posts')
+      return { items: [], nextCursor: null, boards: [], statuses: [], tags: [] }
+    if (input.op === 'roadmap') return { columns: [] }
+    if (input.op === 'bulk') return { items: [] }
+    if (input.op === 'visible-comments') return { ids: [] }
+    if (input.op === 'publication') return { post: null, commentPublic: false }
+  }
+  requirePublicPortal(open)
+  switch (input.op) {
+    case 'posts':
+      return listPosts(input)
+    case 'roadmap':
+      return roadmap()
+    case 'bulk':
+      return { items: await projected(input.ids) }
+    case 'visible-comments':
+      return { ids: await publicCommentIds(input.ids) }
+    case 'detail': {
+      const [post] = await projected([input.id])
+      if (!post) throw new Refused(404)
+      return post
+    }
+    case 'publication': {
+      const [post] = await projected([input.id])
+      const commentPublic =
+        !!post && !!input.commentId && (await visibleComment(input.id, input.commentId))
+      if (!input.commentId || !commentPublic) return { post: post ?? null, commentPublic }
+      const [author] = await db
+        .select({ email: user.email })
+        .from(postComments)
+        .innerJoin(principal, eq(postComments.principalId, principal.id))
+        .innerJoin(user, eq(principal.userId, user.id))
+        .where(
+          and(
+            eq(postComments.id, input.commentId),
+            eq(postComments.postId, input.id),
+            commentVisible
+          )
+        )
+      const actor = /^nibloft-([a-f0-9]{64})@anon\.quackback\.io$/.exec(author?.email ?? '')?.[1]
+      return { post, commentPublic, actor }
+    }
+    case 'comments':
+      return comments(input)
+    case 'feature':
+      return feature(input, request)
+    case 'comment':
+      return newComment(input, request)
+    case 'vote':
+    case 'state': {
+      const post = await getVisible(input.id)
+      const actor = await portalActor(input.actor, input.op === 'vote' && input.set)
+      if (!actor) return { voted: false, voteCount: post.voteCount }
+      if (input.op === 'vote') {
+        if (input.set) {
+          await assertNotBlocked(actor.principalId)
+          await assertPostVotable(input.id, actor.actor)
+        }
+        await voteOnPost(input.id, actor.principalId, {
+          desired: input.set,
+          nativePublicOnly: true,
+        })
+      }
+      return {
+        voted: (await getAllUserVotedPostIds(actor.principalId)).has(input.id),
+        voteCount: (await getVisible(input.id)).voteCount,
+      }
+    }
+  }
+}
+
+function authenticated(request: Request) {
+  const secret = process.env.NIBLOFT_FEEDBACK_BRIDGE_SECRET
+  const header = request.headers.get('authorization')
+  if (!secret || secret.length < 32 || !header?.startsWith('Bearer ')) return false
+  const given = Buffer.from(header.slice(7))
+  const expected = Buffer.from(secret)
+  return given.length === expected.length && timingSafeEqual(given, expected)
+}
+
+export const Route = createFileRoute('/api/nibloft-feedback/v1')({
+  server: {
+    handlers: {
+      POST: async ({ request }) => {
+        if (isPooledTenancy() || !authenticated(request))
+          return Response.json({}, { status: 401, headers: responseHeaders })
+        try {
+          const raw = await request.text()
+          if (raw.length > 52000) throw new Refused(413)
+          const parsed = requestSchema.safeParse(JSON.parse(raw))
+          if (!parsed.success) throw new Refused(400)
+          const result = await handle(parsed.data, request)
+          const wrote = [
+            'vote',
+            'feature',
+            'comment',
+            'ticket',
+            'submission-states',
+            'health',
+          ].includes(parsed.data.op)
+          if (!wrote && !(await portalOpen())) {
+            if (parsed.data.op === 'posts')
+              return Response.json(
+                { items: [], nextCursor: null, boards: [], statuses: [], tags: [] },
+                { headers: responseHeaders }
+              )
+            if (parsed.data.op === 'roadmap')
+              return Response.json({ columns: [] }, { headers: responseHeaders })
+            if (parsed.data.op === 'bulk')
+              return Response.json({ items: [] }, { headers: responseHeaders })
+            if (parsed.data.op === 'visible-comments')
+              return Response.json({ ids: [] }, { headers: responseHeaders })
+            if (parsed.data.op === 'publication')
+              return Response.json(
+                { post: null, commentPublic: false },
+                { headers: responseHeaders }
+              )
+            throw new Refused(404)
+          }
+          return Response.json(result, { headers: responseHeaders })
+        } catch (error) {
+          if (error instanceof Refused)
+            return Response.json({}, { status: error.status, headers: responseHeaders })
+          const status = handleDomainError(error).status
+          return Response.json({}, { status, headers: responseHeaders })
+        }
+      },
+    },
+  },
+})

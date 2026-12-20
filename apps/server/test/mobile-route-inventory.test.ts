@@ -64,6 +64,19 @@ const browserRoles = new Map([
   ["ALL /api/plugins/:id/*", "Plugin policy"],
 ]);
 
+// This namespace is public content, browser session actions and a signed server webhook.
+const feedbackRoutes = new Set([
+  "GET /session", "GET /return", "GET /readiness", "GET /posts", "GET /roadmap", "GET /posts/:id", "GET /posts/:id/comments",
+  "GET /posts/:id/state", "PUT /posts/:id/vote", "DELETE /posts/:id/vote", "PUT /posts/:id/follow", "DELETE /posts/:id/follow",
+  "GET /following", "POST /posts/:id/comments", "POST /attachments", "GET /attachments/:id", "POST /submissions", "GET /submissions",
+  "GET /submissions/:id", "POST /submissions/:id/retry", "GET /preferences", "PATCH /preferences", "PATCH /notifications/:id", "POST /notifications/read-all",
+  "GET /notifications", "POST /webhook", "OPTIONS /*",
+].flatMap((route) => {
+  const [method, suffix] = route.split(" ");
+  const path = `/api/feedback/v1${suffix}`;
+  return method === "GET" ? [`GET ${path}`, `HEAD ${path}`] : [`${method} ${path}`];
+}));
+
 const assetRoutes = new Set([
   "GET /api/mobile/v1/assets/download",
   "HEAD /api/mobile/v1/assets/download",
@@ -119,7 +132,8 @@ it("accounts for every registered route with a device owner or a legacy reason",
   writeFileSync(path.join(webDir, "index.html"), "<html></html>");
   writeFileSync(path.join(assets, "inventory-fixture.js"), "");
   routes.clear();
-  const app = await makeApp(undefined, { WEB_DIR: webDir });
+  const app = await makeApp(undefined, { WEB_DIR: webDir, FEEDBACK_ENABLED: "true", FEEDBACK_QUACKBACK_ORIGIN: "https://feedback.example.test",
+    FEEDBACK_BRIDGE_SECRET: "native-inventory-bridge-not-a-secret", FEEDBACK_IDENTITY_SECRET: "native-inventory-identity-not-secret" });
   try {
     await app.ready();
     expect(routes.size).toBeGreaterThan(450);
@@ -139,7 +153,7 @@ it("accounts for every registered route with a device owner or a legacy reason",
     const anyMethod = new Map(inventory.filter((row) => row.method === "ALL").map((row) => [row.url, row]));
     expect(exact.size + anyMethod.size).toBe(inventory.length);
     expect(supplemental.size).toBe(supplementalInventory.length + personalInventory.length + pushInventory.length + libraryInventory.length);
-    expect([...exact.keys(), ...supplemental.keys(), ...assetRoutes].filter((key) => !routes.has(key))).toEqual([]);
+    expect([...exact.keys(), ...supplemental.keys(), ...assetRoutes, ...feedbackRoutes].filter((key) => !routes.has(key))).toEqual([]);
     expect([...exact.keys()].filter((key) => supplemental.has(key))).toEqual([]);
     expect([...anyMethod.keys()].filter((url) => ![...routes].some((key) => key.slice(key.indexOf(" ") + 1) === url))).toEqual([]);
     const generated = new Set(["GET /assets/inventory-fixture.js", "HEAD /assets/inventory-fixture.js"]);
@@ -167,7 +181,7 @@ it("accounts for every registered route with a device owner or a legacy reason",
         assertAccountRow(account, entry);
       } else if (sharing.get(key)?.admitted) {
         expect(devicePolicy(entry), key).toBeDefined();
-      } else if (generated.has(key)) {
+      } else if (generated.has(key) || feedbackRoutes.has(key)) {
         expect(entry, key).toBeUndefined();
       } else if (surfaces.has(key) || assetRoutes.has(key)) {
         expect(other, key).toBeUndefined();

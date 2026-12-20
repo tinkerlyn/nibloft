@@ -1402,3 +1402,8 @@ export const surfaceCreateKeys = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.actor, t.opId] })],
 );
+
+export {
+  feedbackAttachments, feedbackFollows, feedbackNotifications, feedbackOperations,
+  feedbackPreferences, feedbackSubmissions, feedbackWebhookEvents,
+} from "../feedback/schema.js";

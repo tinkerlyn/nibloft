@@ -1,0 +1,524 @@
+diff --git a/apps/web/src/components/admin/settings/webhooks/webhook-event-descriptions.ts b/apps/web/src/components/admin/settings/webhooks/webhook-event-descriptions.ts
+index cd214db..78f7e72 100644
+--- a/apps/web/src/components/admin/settings/webhooks/webhook-event-descriptions.ts
++++ b/apps/web/src/components/admin/settings/webhooks/webhook-event-descriptions.ts
+@@ -13,6 +13,10 @@ const DESCRIPTIONS = defineMessages({
+     id: 'admin.settings.developers.webhookEvents.postStatusChanged.description',
+     defaultMessage: 'When a post status is updated',
+   },
++  'post.status_notice': {
++    id: 'admin.settings.developers.webhookEvents.postStatusNotice.description',
++    defaultMessage: 'When a held post status change is announced to followers',
++  },
+   'post.updated': {
+     id: 'admin.settings.developers.webhookEvents.postUpdated.description',
+     defaultMessage: 'When a post title, content, tags, or owner is changed',
+diff --git a/apps/web/src/components/admin/settings/webhooks/webhook-event-words.ts b/apps/web/src/components/admin/settings/webhooks/webhook-event-words.ts
+index c5aa5c5..50403e6 100644
+--- a/apps/web/src/components/admin/settings/webhooks/webhook-event-words.ts
++++ b/apps/web/src/components/admin/settings/webhooks/webhook-event-words.ts
+@@ -14,6 +14,10 @@ const LABELS = defineMessages({
+     id: 'admin.settings.developers.webhookEvents.postStatusChanged.label',
+     defaultMessage: 'Post Status Changed',
+   },
++  'post.status_notice': {
++    id: 'admin.settings.developers.webhookEvents.postStatusNotice.label',
++    defaultMessage: 'Held Post Status Notice',
++  },
+   'post.updated': {
+     id: 'admin.settings.developers.webhookEvents.postUpdated.label',
+     defaultMessage: 'Post Updated',
+diff --git a/apps/web/src/lib/server/domains/comments/comment.service.ts b/apps/web/src/lib/server/domains/comments/comment.service.ts
+index 7158e3b..7175f48 100644
+--- a/apps/web/src/lib/server/domains/comments/comment.service.ts
++++ b/apps/web/src/lib/server/domains/comments/comment.service.ts
+@@ -88,6 +88,9 @@ export async function createComment(
+ }
+ 
+ interface CreateCommentOptions {
++  /** Persist an external receipt in the same transaction as the comment. */
++  afterInsert?: (tx: Transaction, comment: PostComment) => Promise<void>
++  portalConfigFreshness?: Parameters<typeof getPortalConfig>[0]
+   /** Other post edits submitted with this status comment. */
+   writeFields?: (tx: Transaction) => Promise<string>
+   skipDispatch?: boolean
+@@ -147,7 +150,7 @@ async function writeComment(
+ 
+   // Enforce access-control policy: board audience + post visibility + comments-locked
+   // + merged. Workspace moderation default is the fallback for board-level `inherit`.
+-  const portalConfig = await getPortalConfig()
++  const portalConfig = await getPortalConfig(options?.portalConfigFreshness)
+   const decision = canCreateComment(
+     actor,
+     {
+@@ -373,6 +376,7 @@ async function writeComment(
+         }
+ 
+         if (takesHold) taken.held = await takeHeldStatusNotice(post.id, tx)
++        await options?.afterInsert?.(tx, insertedComment)
+         return withAttachments(tx, insertedComment)
+       })
+ 
+@@ -433,6 +437,7 @@ async function writeComment(
+         }
+ 
+         if (takesHold) taken.held = await takeHeldStatusNotice(post.id, tx)
++        await options?.afterInsert?.(tx, insertedComment)
+         return withAttachments(tx, insertedComment)
+       })
+ 
+diff --git a/apps/web/src/lib/server/domains/posts/__tests__/post-status-hold.db.test.ts b/apps/web/src/lib/server/domains/posts/__tests__/post-status-hold.db.test.ts
+index 30e92b4..07a66b4 100644
+--- a/apps/web/src/lib/server/domains/posts/__tests__/post-status-hold.db.test.ts
++++ b/apps/web/src/lib/server/domains/posts/__tests__/post-status-hold.db.test.ts
+@@ -145,7 +145,7 @@ import { normaliseStatusRules } from '@/lib/server/integrations/status-mapping'
+ import { applySyncedPostStatus } from '../post-status-sync'
+ import { createComment } from '@/lib/server/domains/comments/comment.service'
+ import { events, postComments } from '@/lib/server/db'
+-import { cancelHeldStatusNotice, pauseHeldStatusNotice } from '../post.status-hold'
++import { cancelHeldStatusNotice, pauseHeldStatusNotice, runHeldStatusNotice } from '../post.status-hold'
+ 
+ const fixture = await createDbTestFixture()
+ 
+@@ -333,6 +333,9 @@ afterAll(async () => {
+   if (fixture.available) await fixture.close()
+ })
+ 
++const finalizedNotices = () => testDb.select({ payload: events.payload })
++  .from(events).where(eq(events.type, 'post.status_notice'))
++
+ describe.skipIf(!fixture.available)('a held status notice', () => {
+   it('saves the move at once, tells webhooks at once, and tells followers once after 30 seconds', async () => {
+     const { ann, vic, by, postId, planned } = await seed()
+@@ -349,6 +352,7 @@ describe.skipIf(!fixture.available)('a held status notice', () => {
+     expect(dispatched[0]!.data).not.toHaveProperty('notifySubscribers')
+     expect(await deliverDispatched()).toEqual([])
+     expect(sent.status).toEqual([])
++    expect(await finalizedNotices()).toEqual([])
+ 
+     // The notice is one delayed job, due when the hold runs out.
+     const holds = await pendingHolds(postId)
+@@ -367,6 +371,12 @@ describe.skipIf(!fixture.available)('a held status notice', () => {
+     expect(bells).toHaveLength(1)
+     expect(bells[0]!.principalIds.sort()).toEqual([ann.id, vic.id].sort())
+     expect(sent.comment).toEqual([])
++    await runHeldStatusNotice({
++      postId, token: result.heldNotice!.token, fromStatusName: 'Open', toStatusId: planned,
++    })
++    expect(await finalizedNotices()).toEqual([{
++      payload: { post: { id: postId, boardId: result.boardId }, previousStatus: 'Open', newStatus: 'Planned' },
++    }])
+   })
+ 
+   it("Don't notify cancels the held notice: nothing is sent", async () => {
+@@ -381,6 +391,7 @@ describe.skipIf(!fixture.available)('a held status notice', () => {
+     expect(await pendingHolds(postId)).toEqual([])
+     expect(await runOutHold(postId)).toEqual([])
+     expect(sent.status).toEqual([])
++    expect(await finalizedNotices()).toEqual([])
+ 
+     // The status stays changed.
+     const [post] = await testDb.select().from(posts).where(eq(posts.id, postId))
+@@ -413,6 +424,13 @@ describe.skipIf(!fixture.available)('a held status notice', () => {
+       newStatus: 'Planned',
+       commentPreview: 'Starting next sprint.',
+     })
++    expect(await finalizedNotices()).toEqual([{
++      payload: {
++        post: { id: postId, boardId: expect.any(String) },
++        previousStatus: 'Open', newStatus: 'Planned',
++        comment: { id: expect.stringMatching(/^post_comment_/) },
++      },
++    }])
+   })
+ 
+   it('Add comment with notify unticked cancels the held notice and tells nobody', async () => {
+@@ -446,6 +464,9 @@ describe.skipIf(!fixture.available)('a held status notice', () => {
+     for (const s of sent.status) {
+       expect(s).toMatchObject({ previousStatus: 'Open', newStatus: 'In Progress' })
+     }
++    expect(await finalizedNotices()).toEqual([{
++      payload: { post: { id: postId, boardId: expect.any(String) }, previousStatus: 'Open', newStatus: 'In Progress' },
++    }])
+   })
+ 
+   it('moving back inside the window sends nothing', async () => {
+@@ -527,6 +548,7 @@ describe.skipIf(!fixture.available)('a held status notice', () => {
+     await deliverDispatched()
+     await runOutHold(postId)
+     expect(sent.status).toEqual([])
++    expect(await finalizedNotices()).toEqual([])
+   })
+ 
+   it('an undo is refused once the post has moved on, and changes nothing', async () => {
+diff --git a/apps/web/src/lib/server/domains/posts/post.service.ts b/apps/web/src/lib/server/domains/posts/post.service.ts
+index 46e15bc..ba6a3ca 100644
+--- a/apps/web/src/lib/server/domains/posts/post.service.ts
++++ b/apps/web/src/lib/server/domains/posts/post.service.ts
+@@ -138,6 +138,7 @@ export async function createPost(
+   options?: {
+     /** Establish a reference atomically, before any post.created events. */
+     afterInsert?: (tx: Transaction, postId: PostId) => Promise<void>
++    portalConfigFreshness?: Parameters<typeof getPortalConfig>[0]
+     skipDispatch?: boolean
+     headers?: Headers
+     /**
+@@ -258,7 +259,7 @@ export async function createPost(
+   // Workspace moderation gate. Submissions matching the configured
+   // requireApproval category land in 'pending' instead of 'published'.
+   // Team always bypasses.
+-  const portalConfig = await getPortalConfig()
++  const portalConfig = await getPortalConfig(options?.portalConfigFreshness)
+   const createActor = author.actor?.testFeedback
+     ? await resolveTestFeedbackActor(author.actor)
+     : (author.actor ?? ANONYMOUS_ACTOR)
+diff --git a/apps/web/src/lib/server/domains/posts/post.status-hold.ts b/apps/web/src/lib/server/domains/posts/post.status-hold.ts
+index ca017c8..8e73458 100644
+--- a/apps/web/src/lib/server/domains/posts/post.status-hold.ts
++++ b/apps/web/src/lib/server/domains/posts/post.status-hold.ts
+@@ -12,9 +12,9 @@
+  * - Any later status change on the post inside the window takes the hold over:
+  *   it keeps the status followers last heard of, so several quick moves send
+  *   one notice for the final one, and moving back sends nothing.
+- * - When the hold runs out the job re-reads the post and sends only the
+- *   follower email and bell (never the status event again, so no webhook
+- *   fires twice).
++ * - When the hold runs out the job re-reads the post and sends the follower
++ *   email, bell, and opt-in post.status_notice webhook. The status_changed
++ *   event is sent once at the original status change.
+  */
+ import { createHash, randomUUID } from 'node:crypto'
+ import { sql } from 'drizzle-orm'
+@@ -22,6 +22,7 @@ import type { PostId, PostStatusId, PrincipalId } from '@quackback/ids'
+ import { db, boards, postStatuses, posts, eq, type Transaction } from '@/lib/server/db'
+ import { getExecuteRows } from '@/lib/server/utils/execute-rows'
+ import { addDelayedJob, enqueueHookJobsWithIds } from '@/lib/server/events/process'
++import { writeEventToOutbox } from '@/lib/server/events/outbox-dispatch'
+ import { enqueueJob, type JobSqlExecutor } from '@/lib/server/jobs/job-queue'
+ import { HOOK_RETRY_ATTEMPTS } from '@/lib/server/events/retry-schedule'
+ import type { HookJobData } from '@/lib/server/events/hook-job'
+@@ -284,8 +285,8 @@ function hookTargetKey(target: HookTarget): string {
+ }
+ 
+ /**
+- * Tell the post's followers of a status change, by email and bell only: the
+- * status event itself has already gone to webhooks and integrations. Used
++ * Tell the post's followers of a status change. The notice webhook is opt-in
++ * and carries only the post and comment references and status names. Used
+  * when a hold runs out, and when a comment or a later change takes a hold over.
+  */
+ export async function announceStatusChangeToFollowers(input: {
+@@ -316,6 +317,18 @@ export async function announceStatusChangeToFollowers(input: {
+       ...(input.comment ? { comment: input.comment } : {}),
+     },
+   } as EventData
++  await writeEventToOutbox({
++    id: input.eventId,
++    timestamp: event.timestamp,
++    actor: input.actor,
++    type: 'post.status_notice',
++    data: {
++      post: { id: row.id, boardId: row.boardId },
++      previousStatus: input.previousStatus,
++      newStatus: input.newStatus,
++      ...(input.comment ? { comment: { id: input.comment.id } } : {}),
++    },
++  })
+   const context = await buildHookContext()
+   if (!context) throw new Error('Failed to build notification hook context')
+   const targets = await getSubscriberTargets(event, context)
+diff --git a/apps/web/src/lib/server/domains/posts/post.voting.ts b/apps/web/src/lib/server/domains/posts/post.voting.ts
+index 381c86c..f78ef7b 100644
+--- a/apps/web/src/lib/server/domains/posts/post.voting.ts
++++ b/apps/web/src/lib/server/domains/posts/post.voting.ts
+@@ -134,7 +134,11 @@ export async function blockedVoteToggle(
+   }
+ }
+ 
+-export async function voteOnPost(postId: PostId, principalId: PrincipalId): Promise<VoteResult> {
++export async function voteOnPost(
++  postId: PostId,
++  principalId: PrincipalId,
++  options?: { desired: boolean; nativePublicOnly: true }
++): Promise<VoteResult> {
+   const open = await planOpenBoardsSql()
+   const postUuid = toUuid(postId)
+   const principalUuid = toUuid(principalId)
+@@ -156,6 +160,12 @@ export async function voteOnPost(postId: PostId, principalId: PrincipalId): Prom
+       WHERE p.id = ${postUuid}::uuid
+         AND p.deleted_at IS NULL
+         AND c.deleted_at IS NULL
++        ${options?.nativePublicOnly ? sql`
++          AND p.canonical_post_id IS NULL AND p.moderation_state = 'published'
++          AND ${notTestPrincipal(sql`p.principal_id`)}
++          AND EXISTS (SELECT 1 FROM ${boards} b WHERE b.id = p.board_id
++            AND b.deleted_at IS NULL AND b.access->>'view' = 'anonymous')
++        ` : sql``}
+     ),
+     board_check AS (
+       SELECT 1 FROM ${boards}
+@@ -176,6 +186,7 @@ export async function voteOnPost(postId: PostId, principalId: PrincipalId): Prom
+     deleted AS (
+       DELETE FROM ${postVotes}
+       WHERE id IN (SELECT id FROM existing)
++        AND ${options?.desired !== true}
+         AND EXISTS (SELECT 1 FROM post_check)
+         AND EXISTS (SELECT 1 FROM board_check)
+       RETURNING id
+@@ -184,6 +195,7 @@ export async function voteOnPost(postId: PostId, principalId: PrincipalId): Prom
+       INSERT INTO ${postVotes} (id, post_id, principal_id, updated_at)
+       SELECT ${voteId}::uuid, (SELECT id FROM post_check), ${principalUuid}::uuid, NOW()
+       WHERE NOT EXISTS (SELECT 1 FROM existing)
++        AND ${options?.desired !== false}
+         AND EXISTS (SELECT 1 FROM post_check)
+         AND EXISTS (SELECT 1 FROM board_check)
+         AND NOT COALESCE((SELECT closed FROM board_closed), false)
+@@ -246,7 +258,7 @@ export async function voteOnPost(postId: PostId, principalId: PrincipalId): Prom
+ 
+   // Only adding a vote is refused on a read-only board; a voter can still
+   // take their own back, as removeVote allows.
+-  if (row.blocked) throw new BoardReadOnlyError()
++  if (row.blocked && options?.desired !== false) throw new BoardReadOnlyError()
+ 
+   // newly_voted = true means we inserted a vote (user now has vote)
+   // newly_voted = false means we deleted a vote (user no longer has vote)
+diff --git a/apps/web/src/lib/server/domains/tickets/ticket-intake.service.ts b/apps/web/src/lib/server/domains/tickets/ticket-intake.service.ts
+index 9e80da6..34b8795 100644
+--- a/apps/web/src/lib/server/domains/tickets/ticket-intake.service.ts
++++ b/apps/web/src/lib/server/domains/tickets/ticket-intake.service.ts
+@@ -23,6 +23,7 @@ import {
+   conversations,
+   principal,
+   type Ticket,
++  type Transaction,
+   type Conversation,
+ } from '@/lib/server/db'
+ import {
+@@ -78,6 +79,8 @@ export async function publishTicketUpdated(row: Ticket, prev?: ScopedRow): Promi
+ 
+ /** How createTicketCore treats the actor beyond what the input says. */
+ export interface CreateTicketCoreOptions {
++  /** Persist an external receipt in the same transaction as a ticket. */
++  afterInsert?: (tx: Transaction, ticket: Ticket) => Promise<void>
+   /**
+    * Who watches the ticket as its creator. Absent: the acting principal. The
+    * agent create path names the person behind the actor instead (a personal
+@@ -337,6 +340,7 @@ export async function createTicketCore(
+         .limit(1)
+       if (creator) await subscribeToTicket(creatorWatcher, ticket.id, 'manual', { tx })
+     }
++    await options.afterInsert?.(tx, ticket)
+     return { ticket, backingConversation }
+   })
+ 
+diff --git a/apps/web/src/lib/server/domains/tickets/ticket.service.ts b/apps/web/src/lib/server/domains/tickets/ticket.service.ts
+index 8a89249..f00382b 100644
+--- a/apps/web/src/lib/server/domains/tickets/ticket.service.ts
++++ b/apps/web/src/lib/server/domains/tickets/ticket.service.ts
+@@ -74,7 +74,7 @@ import { safeSubscribeToTicket } from './ticket-subscription.service'
+ import { ticketFtsMatch } from './ticket-search.service'
+ import { statusTransition, resolveStage } from './ticket.lifecycle'
+ import { resolvePairConversationId } from './pair-thread.service'
+-import { createTicketCore, publishTicketUpdated } from './ticket-intake.service'
++import { createTicketCore, publishTicketUpdated, type CreateTicketCoreOptions } from './ticket-intake.service'
+ import { resolveTicketTypeForCreate } from './ticket-type.service'
+ import { ticketScopeOf } from '@/lib/server/realtime/inbox-envelope'
+ import {
+@@ -474,7 +474,9 @@ export async function listTickets(filter: TicketListFilter, actor: Actor): Promi
+  * (`withBackingConversation`), so it appears on the requester's Messages
+  * surface — otherwise the ticket would be invisible to its own requester.
+  */
+-export async function createTicket(input: CreateTicketInput, actor: Actor): Promise<TicketDTO> {
++export async function createTicket(
++  input: CreateTicketInput, actor: Actor, options?: Pick<CreateTicketCoreOptions, 'afterInsert'>
++): Promise<TicketDTO> {
+   assertCan(actor, PERMISSIONS.TICKET_CREATE, 'create a ticket')
+ 
+   // A source conversation the actor cannot see is NotFound, like a missing
+@@ -554,7 +556,7 @@ export async function createTicket(input: CreateTicketInput, actor: Actor): Prom
+       withBackingConversation,
+     },
+     actor,
+-    { creatorWatcher: defaultAssignee }
++    { creatorWatcher: defaultAssignee, ...options }
+   )
+ }
+ 
+diff --git a/apps/web/src/lib/server/events/CONTRACT.md b/apps/web/src/lib/server/events/CONTRACT.md
+index 4613e16..0a0c3d8 100644
+--- a/apps/web/src/lib/server/events/CONTRACT.md
++++ b/apps/web/src/lib/server/events/CONTRACT.md
+@@ -14,7 +14,7 @@ checklist.
+   timelines, backfill, and audit.
+ - **verb** MUST come from the fixed vocabulary (CI-checked):
+   - generic lifecycle: `created` · `updated` · `deleted` · `restored` · `archived`
+-  - semantic (curated): `status_changed`, `assigned`, `owner_assigned`,
++  - semantic (curated): `status_changed`, `status_notice` (a held post status notice sent to followers), `assigned`, `owner_assigned`,
+     `priority_changed`, `merged`, `unmerged`, `mentioned`, `published`,
+     `replied`, `handed_off`, `resolved`, `csat_submitted`, `csat_changed`, `breached`, `voted`,
+     `approved` / `rejected` (the team's decision on a held post or comment),
+diff --git a/apps/web/src/lib/server/events/__tests__/catalogue-coverage.test.ts b/apps/web/src/lib/server/events/__tests__/catalogue-coverage.test.ts
+index 8c8809f..74fd303 100644
+--- a/apps/web/src/lib/server/events/__tests__/catalogue-coverage.test.ts
++++ b/apps/web/src/lib/server/events/__tests__/catalogue-coverage.test.ts
+@@ -70,6 +70,7 @@ describe('event catalogue coverage', () => {
+     'archived',
+     // semantic (curated)
+     'status_changed',
++    'status_notice',
+     'priority_changed',
+     'assigned',
+     'owner_assigned',
+diff --git a/apps/web/src/lib/server/events/catalogue/payloads.ts b/apps/web/src/lib/server/events/catalogue/payloads.ts
+index 1b78e3f..fc455c7 100644
+--- a/apps/web/src/lib/server/events/catalogue/payloads.ts
++++ b/apps/web/src/lib/server/events/catalogue/payloads.ts
+@@ -112,6 +112,12 @@ export const P = {
+     comment: z.object({ id, authorName: z.string(), excerpt: z.string() }).optional(),
+     followersToldSeparately: z.boolean().optional(),
+   }),
++  'post.status_notice': z.object({
++    post: postRef.pick({ id: true, boardId: true }),
++    previousStatus: z.string(),
++    newStatus: z.string(),
++    comment: z.object({ id }).optional(),
++  }),
+   'post.updated': z.looseObject({
+     post: postRef.extend({ attachments: ownerAttachments }),
+     changedFields: z.array(z.string()),
+diff --git a/apps/web/src/lib/server/events/catalogue/post.ts b/apps/web/src/lib/server/events/catalogue/post.ts
+index f4c658a..dbdc32f 100644
+--- a/apps/web/src/lib/server/events/catalogue/post.ts
++++ b/apps/web/src/lib/server/events/catalogue/post.ts
+@@ -11,6 +11,7 @@ export const postStatusChanged = decl(
+   { webhook: true, notification: 'status_change', activity: A },
+   S
+ )
++export const postStatusNotice = decl('post.status_notice', 'post', { webhook: true }, S)
+ export const postUpdated = decl('post.updated', 'post', { webhook: true, activity: A }, S)
+ export const postDeleted = decl('post.deleted', 'post', { webhook: true, activity: A }, S)
+ export const postRestored = decl('post.restored', 'post', { webhook: true, activity: A }, S)
+diff --git a/apps/web/src/lib/server/events/integrations/webhook/constants.ts b/apps/web/src/lib/server/events/integrations/webhook/constants.ts
+index 45de680..c216b08 100644
+--- a/apps/web/src/lib/server/events/integrations/webhook/constants.ts
++++ b/apps/web/src/lib/server/events/integrations/webhook/constants.ts
+@@ -46,6 +46,11 @@ export const WEBHOOK_EVENT_CONFIG = [
+     label: 'Post Status Changed',
+     description: 'When a post status is updated',
+   },
++  {
++    id: 'post.status_notice',
++    label: 'Held Post Status Notice',
++    description: 'When a held post status change is announced to followers',
++  },
+   {
+     id: 'post.updated',
+     label: 'Post Updated',
+diff --git a/apps/web/src/lib/server/events/outbox-dispatch.ts b/apps/web/src/lib/server/events/outbox-dispatch.ts
+index e8019f1..a1e7341 100644
+--- a/apps/web/src/lib/server/events/outbox-dispatch.ts
++++ b/apps/web/src/lib/server/events/outbox-dispatch.ts
+@@ -86,7 +86,9 @@ export async function writeEventToOutbox(event: EventData, executor?: DbOrTx): P
+     log.warn({ type: event.type }, 'no catalogue definition for event; not written to outbox')
+     return false
+   }
+-  const dedupeKey = TIMER_DEDUPED_TYPES.has(event.type) ? event.id : null
++  const dedupeKey = TIMER_DEDUPED_TYPES.has(event.type) || event.type === 'post.status_notice'
++    ? event.id
++    : null
+   const write = (tx: DbOrTx) =>
+     emit(tx, def, {
+       payload: event.data as unknown as Record<string, unknown>,
+@@ -102,14 +104,14 @@ export async function writeEventToOutbox(event: EventData, executor?: DbOrTx): P
+   try {
+     await db.transaction(write)
+   } catch (error) {
+-    // A dedupe-key collision means this exact timer event was already written on
+-    // an earlier tick — the intended fire-once outcome, not an error. Swallow it
++    // A dedupe-key collision means this event was already written by a
++    // previous attempt. Swallow it
+     // (the row is durably present from the first tick) and don't re-log it as a
+     // dispatch failure. Any other failure propagates.
+     if (dedupeKey && isUniqueViolation(error)) {
+       log.debug(
+         { type: event.type, dedupeKey },
+-        'duplicate timer event skipped (already in outbox)'
++        'duplicate event skipped (already in outbox)'
+       )
+       return true
+     }
+diff --git a/apps/web/src/lib/server/events/types.ts b/apps/web/src/lib/server/events/types.ts
+index c97c09b..335f0d2 100644
+--- a/apps/web/src/lib/server/events/types.ts
++++ b/apps/web/src/lib/server/events/types.ts
+@@ -34,6 +34,7 @@ export const TIMER_DRIVEN_EVENT_TYPES = [
+ export const EVENT_TYPES = [
+   'post.created',
+   'post.status_changed',
++  'post.status_notice',
+   'post.updated',
+   'post.deleted',
+   'post.restored',
+@@ -808,6 +809,15 @@ export interface PostStatusChangedEvent extends EventBase<'post.status_changed'>
+   data: PostStatusChangedPayload
+ }
+ 
++export interface PostStatusNoticeEvent extends EventBase<'post.status_notice'> {
++  data: {
++    post: Pick<EventPostRef, 'id' | 'boardId'>
++    previousStatus: string
++    newStatus: string
++    comment?: Pick<EventStatusChangeComment, 'id'>
++  }
++}
++
+ export interface PostUpdatedEvent extends EventBase<'post.updated'> {
+   data: PostUpdatedPayload
+ }
+@@ -968,6 +978,7 @@ export interface SlaBreachedEvent extends EventBase<'sla.breached'> {
+ export type EventData =
+   | PostCreatedEvent
+   | PostStatusChangedEvent
++  | PostStatusNoticeEvent
+   | PostUpdatedEvent
+   | PostDeletedEvent
+   | PostRestoredEvent
+diff --git a/apps/web/src/locales/ar.json b/apps/web/src/locales/ar.json
+index d91419e..eaf87e8 100644
+--- a/apps/web/src/locales/ar.json
++++ b/apps/web/src/locales/ar.json
+@@ -9067,6 +9067,8 @@
+   "admin.settings.developers.webhookEvents.ticketExternalStatusChanged.description": "عندما تتغير حالة عنصر في أداة التتبع مرتبط بتذكرة على المنصة الخارجية",
+   "admin.settings.developers.webhookEvents.postCreated.label": "إنشاء منشور جديد",
+   "admin.settings.developers.webhookEvents.postStatusChanged.label": "تغيير حالة منشور",
++  "admin.settings.developers.webhookEvents.postStatusNotice.description": "عند إبلاغ المتابعين بتغيير حالة منشور بعد انتهاء مهلة الانتظار",
++  "admin.settings.developers.webhookEvents.postStatusNotice.label": "إشعار بتغيير مؤجل لحالة منشور",
+   "admin.settings.developers.webhookEvents.postUpdated.label": "تحديث منشور",
+   "admin.settings.developers.webhookEvents.postDeleted.label": "حذف منشور",
+   "admin.settings.developers.webhookEvents.postRestored.label": "استعادة منشور",
+diff --git a/apps/web/src/locales/de.json b/apps/web/src/locales/de.json
+index a7a256a..af78e32 100644
+--- a/apps/web/src/locales/de.json
++++ b/apps/web/src/locales/de.json
+@@ -9067,6 +9067,8 @@
+   "admin.settings.developers.webhookEvents.ticketExternalStatusChanged.description": "Wenn sich der Status eines mit einem Ticket verknüpften Tracker-Issues auf der externen Plattform ändert",
+   "admin.settings.developers.webhookEvents.postCreated.label": "Neuer Beitrag erstellt",
+   "admin.settings.developers.webhookEvents.postStatusChanged.label": "Beitragsstatus geändert",
++  "admin.settings.developers.webhookEvents.postStatusNotice.description": "Wenn Follower über eine zurückgehaltene Statusänderung eines Beitrags informiert werden",
++  "admin.settings.developers.webhookEvents.postStatusNotice.label": "Benachrichtigung über zurückgehaltene Statusänderung",
+   "admin.settings.developers.webhookEvents.postUpdated.label": "Beitrag aktualisiert",
+   "admin.settings.developers.webhookEvents.postDeleted.label": "Beitrag gelöscht",
+   "admin.settings.developers.webhookEvents.postRestored.label": "Beitrag wiederhergestellt",
+diff --git a/apps/web/src/locales/en.json b/apps/web/src/locales/en.json
+index 3701c78..b081fab 100644
+--- a/apps/web/src/locales/en.json
++++ b/apps/web/src/locales/en.json
+@@ -9107,6 +9107,8 @@
+   "admin.settings.developers.webhookEvents.ticketExternalStatusChanged.description": "When a tracker issue linked to a ticket changes status on the external platform",
+   "admin.settings.developers.webhookEvents.postCreated.label": "New Post Created",
+   "admin.settings.developers.webhookEvents.postStatusChanged.label": "Post Status Changed",
++  "admin.settings.developers.webhookEvents.postStatusNotice.description": "When a held post status change is announced to followers",
++  "admin.settings.developers.webhookEvents.postStatusNotice.label": "Held Post Status Notice",
+   "admin.settings.developers.webhookEvents.postUpdated.label": "Post Updated",
+   "admin.settings.developers.webhookEvents.postDeleted.label": "Post Deleted",
+   "admin.settings.developers.webhookEvents.postRestored.label": "Post Restored",

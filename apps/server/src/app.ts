@@ -36,6 +36,8 @@ import { sharingLookupAndInviteLimit } from "./mobile/parity/sharing/write.js";
 import { createMobilePush, type MobilePush } from "./mobile/push/service.js";
 import type { RelayTransport } from "./mobile/push/relay.js";
 import { authRoutes } from "./routes/auth.js";
+import { FEEDBACK_PATH } from "./feedback/config.js";
+import { feedbackOrigin, feedbackRoutes } from "./feedback/routes.js";
 import { groupAdminRoutes, groupRoutes } from "./routes/groups.js";
 import { twoFactorRoutes } from "./routes/two-factor.js";
 import { passkeyRoutes } from "./routes/passkeys.js";
@@ -399,11 +401,14 @@ export async function buildApp(opts: {
       if (frames) policy.push(`frame-ancestors ${frames}`);
       if (policy.length > 0) reply.header("content-security-policy", policy.join("; "));
     }
-    // CSRF: browsers always send Origin on cross-site mutations; reject those not coming from the app itself.
+    // CSRF: restrict browser API mutations to the app and each route’s explicitly trusted origin.
     const route = matchedRoute(req);
     const origin = req.headers.origin;
+    const feedbackRequest = route?.startsWith(`${FEEDBACK_PATH}/`) === true;
+    if (feedbackRequest) reply.header("cache-control", "private, no-store");
     const badOrigin = !!origin && !SAFE_METHODS.has(req.method) && route?.startsWith("/api/") === true && !APP_ENDPOINTS.test(route)
-      && origin !== opts.config.appUrl && origin !== `${req.protocol}://${req.host}`;
+      && origin !== opts.config.appUrl && origin !== `${req.protocol}://${req.host}`
+      && !(feedbackRequest && feedbackOrigin(app, origin));
     if (admitMobileRequest(req, reply, tokenLimiter, badOrigin)) return;
     if (badOrigin) throw new HttpError(403, "bad_origin", withLocale(requestLocale(req), () => t("error.badOrigin")));
     const authorization = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
@@ -555,6 +560,7 @@ export async function buildApp(opts: {
   await app.register(setupRoutes, { prefix: "/api" });
   await app.register(mobileRoutes, { prefix: "/api/mobile" });
   await app.register(operatorConfirmationPage);
+  await app.register(feedbackRoutes, { prefix: FEEDBACK_PATH });
   await app.register(authRoutes, { prefix: "/api/auth" });
   await app.register(twoFactorRoutes, { prefix: "/api/auth" });
   await app.register(passkeyRoutes, { prefix: "/api/auth" });
