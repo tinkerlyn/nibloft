@@ -111,7 +111,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
         documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
         assets: { manifest: true, resumableUpload: true, coverUpload: true, coverGallery: true, customIcons: true },
         annotations: { reconcile: true },
-        database: { projection: true, deltas: true, people: true },
+        database: { projection: true, deltas: true, people: true, membership: true },
         surfaces: { read: true, commands: true },
         personal: {
           tasks: true,
