@@ -2,10 +2,11 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import * as Y from "yjs";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
 import { CaptureQueue, pendingCaptureWork } from "../../src/capture/queue";
 import { removePage } from "../../src/downloads/purge";
-import { finishSearchPurges } from "../../src/search/indexing";
+import { finishSearchPurges, resumeSearchIndex } from "../../src/search/indexing";
 import { searchReplica } from "../../src/search/query";
 import type { Replica } from "../../src/storage";
 import { ReplicaManager } from "../../src/storage/manager";
@@ -254,4 +255,43 @@ it("a new version of a readable Document with one block fewer does not mark the 
   // An emptied Document has no passages left: that clears the body, as a removal does.
   await f.replica.write((tx) => saveBody(tx, "p", body("")));
   expect(await f.replica.read("SELECT pending FROM search_scrub")).toEqual([{ pending: 1 }]);
+});
+
+/** A Document whose first block links to a page under a saved title, and whose second block is plain text. */
+function linkAndText(target: string, saved: string, other: string) {
+  const doc = new Y.Doc();
+  const linked = new Y.XmlElement("paragraph");
+  const plain = new Y.XmlElement("paragraph");
+  const link = new Y.XmlElement("pageLink");
+  doc.getXmlFragment("default").insert(0, [linked, plain]);
+  linked.setAttribute("blockId", "linked");
+  linked.insert(0, [new Y.XmlText("Read "), link]);
+  link.setAttribute("pageId", target);
+  link.setAttribute("title", saved);
+  plain.setAttribute("blockId", "plain");
+  plain.insert(0, [new Y.XmlText(other)]);
+  const bytes = Y.encodeStateAsUpdate(doc);
+  doc.destroy();
+  return bytes;
+}
+
+it("leak: losing access to a linked page hides its saved title in a linking page that keeps other blocks", async () => {
+  const f = await open();
+  const parent = page("p");
+  const child = { ...page("q"), title: "Linked target", parentId: "p" };
+  await catalog(f.replica, [parent, child]);
+  await f.replica.write((tx) => saveBody(tx, "p", linkAndText("q", "Saved zqsavedword", "plain other words")));
+  await resumeSearchIndex(f.replica, () => true);
+  expect((await searchReplica(f.replica, "zqsavedword")).map(({ id }) => id)).toEqual(["p"]);
+  await finishSearchPurges(f.replica);
+  await catalog(f.replica, [parent]);
+  // In the same commit: no result, no indexed body holding the saved title, and the index marked for a scrub.
+  expect(await searchReplica(f.replica, "zqsavedword")).toEqual([]);
+  expect(await f.replica.read("SELECT body FROM search_pages WHERE page_id = 'p'")).toEqual([{ body: "" }]);
+  expect(await f.replica.read("SELECT pending FROM search_scrub")).toEqual([{ pending: 1 }]);
+  await resumeSearchIndex(f.replica, () => true);
+  expect(await searchReplica(f.replica, "zqsavedword")).toEqual([]);
+  expect((await searchReplica(f.replica, "plain other")).map(({ id }) => id)).toEqual(["p"]);
+  // The page's own download keeps the link (its Document's bytes); the index holds the saved title nowhere.
+  expect(await indexHolding(f.replica, "zqsavedword")).toEqual([]);
 });

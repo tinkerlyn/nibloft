@@ -132,6 +132,48 @@ const indexOrTrigger = new Set([
 ]);
 const elsewhere = new Set([code.SQLITE_ATTACH, code.SQLITE_DETACH, code.SQLITE_ANALYZE]);
 
+type SchemaEntry = { type: string; name: string; tbl_name: string; sql: string };
+/** The indexes and triggers a migration can add (automatic indexes come with their table). */
+const indexesAndTriggers = (db: DatabaseSync) =>
+  db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY name").all() as SchemaEntry[];
+// What 402 creates, all on search tables: search_pages and replica_search_entries.
+const created402 = [
+  "search_body_delete",
+  "search_body_retire",
+  "search_entries_source",
+  "search_page_delete",
+  "search_page_insert",
+  "search_page_retire",
+  "search_page_title",
+  "search_pages_cleared",
+  "search_pages_delete",
+  "search_pages_insert",
+  "search_pages_update",
+];
+/** The tables a trigger's body writes: after INSERT or REPLACE INTO, UPDATE and DELETE FROM, however quoted. */
+const writeTargets = (sql: string) =>
+  [...sql.replace(/^[\s\S]*?\bBEGIN\b/i, "").matchAll(/\b(?:INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM)\s+(?:["`[]?main["`\]]?\.)?["`[]?(\w+)/gi)].map(
+    (match) => match[1]!,
+  );
+/**
+ * Without the authorizer (Node 22): the indexes and triggers on tables that are not search's are unchanged, the ones
+ * added are exactly 402's, and their bodies write search tables only.
+ */
+function schemaStrays(before: SchemaEntry[], after: SchemaEntry[]) {
+  const key = ({ type, name, tbl_name, sql }: SchemaEntry) => `${type} ${name} ON ${tbl_name}: ${sql}`;
+  const was = new Set(before.map(key));
+  const now = new Set(after.map(key));
+  const strays: string[] = [];
+  for (const entry of before) if (!search(entry.tbl_name) && !now.has(key(entry))) strays.push(`dropped or changed ${entry.type} ${entry.name} on ${entry.tbl_name}`);
+  for (const entry of after) {
+    if (was.has(key(entry))) continue;
+    if (!search(entry.tbl_name)) strays.push(`created ${entry.type} ${entry.name} on ${entry.tbl_name}`);
+    else if (!created402.includes(entry.name)) strays.push(`created ${entry.type} ${entry.name}, which 402 does not`);
+    else if (entry.type === "trigger") for (const table of writeTargets(entry.sql)) if (!search(table)) strays.push(`${entry.name} writes ${table}`);
+  }
+  return strays;
+}
+
 /** Runs the statements on a copy of the seeded replica and lists every write to a table that is not search's. */
 async function scope(statements: readonly string[]) {
   const dir = makeTestTempDir("nibloft-search-402-scope-");
@@ -142,6 +184,7 @@ async function scope(statements: readonly string[]) {
     // The generic rows don't satisfy every foreign key; the scope check does not need them to.
     db.exec("PRAGMA foreign_keys = OFF");
     const before = dump(db);
+    const schemaBefore = indexesAndTriggers(db);
     const triggersBefore = new Set((db.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger'").all() as { name: string }[]).map(({ name }) => name));
     const strays: string[] = [];
     let checking = true;
@@ -158,6 +201,7 @@ async function scope(statements: readonly string[]) {
       });
     db.exec("BEGIN");
     for (const sql of statements) db.exec(sql);
+    const schemaAfter = indexesAndTriggers(db);
     // A trigger's statements are checked when a statement that fires it is prepared.
     checking = false;
     const added = (db.prepare("SELECT name, tbl_name FROM sqlite_schema WHERE type = 'trigger'").all() as { name: string; tbl_name: string }[]).filter(
@@ -173,7 +217,7 @@ async function scope(statements: readonly string[]) {
     }
     if (hasAuthorizer) setAuthorizer(db, null);
     db.exec("COMMIT");
-    return { strays, before, after: dump(db), triggers: added.length };
+    return { strays, before, after: dump(db), triggers: added.length, schema: schemaStrays(schemaBefore, schemaAfter), schemaBefore, schemaAfter };
   } finally {
     db.close();
     await removeTestTempDir(dir);
@@ -238,6 +282,21 @@ it("writes, creates and drops only search tables, indexes and triggers, and leav
   if (hasAuthorizer) expect(result.strays).toEqual([]);
   expect(result.after).toEqual(result.before);
   expect(result.triggers).toBeGreaterThan(0);
+  expect(result.schema).toEqual([]);
+  const was = new Set(result.schemaBefore.map(({ name, sql }) => name + sql));
+  expect(result.schemaAfter.filter(({ name, sql }) => !was.has(name + sql)).map(({ name }) => name)).toEqual(created402);
+});
+
+it.each([
+  "CREATE TRIGGER search_stray AFTER DELETE ON search_pages BEGIN INSERT INTO \"sync_detached_updates\" SELECT * FROM sync_detached_updates WHERE 0; END",
+  "CREATE TRIGGER search_stray AFTER UPDATE OF reason ON download_pages BEGIN UPDATE search_pages SET body = body; END",
+  "CREATE INDEX search_stray ON document_drafts(session)",
+  "CREATE INDEX search_stray ON search_pages(title)",
+  "DROP TRIGGER release_page_cover_file",
+  `DROP TRIGGER search_pages_cleared; CREATE TRIGGER search_pages_cleared AFTER UPDATE OF body ON search_pages BEGIN DELETE FROM [capture_queue]; END`,
+  `DROP TRIGGER search_body_retire; CREATE TRIGGER search_body_retire AFTER UPDATE OF source ON replica_search_entries BEGIN UPDATE OR IGNORE "sync_outbox" SET state = state; END`,
+])("catches a stray index or trigger on any Node version: %s", async (stray) => {
+  expect((await scope([...searchPagesMigration.statements, stray])).schema).not.toEqual([]);
 });
 
 describe.runIf(hasAuthorizer)("under the authorizer", () => {

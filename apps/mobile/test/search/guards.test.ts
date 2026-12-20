@@ -413,12 +413,16 @@ it("caps path traversal and does not let duplicate pages consume result slots", 
 function linkBody(pageId: string) {
   const doc = new Y.Doc();
   const block = new Y.XmlElement("paragraph");
+  const other = new Y.XmlElement("paragraph");
   const link = new Y.XmlElement("pageLink");
-  doc.getXmlFragment("default").insert(0, [block]);
+  doc.getXmlFragment("default").insert(0, [block, other]);
   block.setAttribute("blockId", "linked");
   block.insert(0, [new Y.XmlText("Read "), link]);
   link.setAttribute("pageId", pageId);
   link.setAttribute("title", "Untrusted copied title");
+  // A second block: the page keeps a passage when the linked one is retired.
+  other.setAttribute("blockId", "other");
+  other.insert(0, [new Y.XmlText("Margin notes")]);
   const bytes = Y.encodeStateAsUpdate(doc);
   doc.destroy();
   return bytes;

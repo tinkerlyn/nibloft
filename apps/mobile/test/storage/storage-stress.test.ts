@@ -444,7 +444,7 @@ describe("migrations", () => {
       { id: 600, owner: "Document", checksum: "ab19d6756d6f6c0b8d51d9522ef56dca422f57bbb4519297347910b307cb5f3f" },
       { id: 601, owner: "Document", checksum: "5b1b376483e63823bef7c1547baf4dfbddafd21b2050005c82c6d87a2b374147" },
       { id: 602, owner: "Document", checksum: "25048b779c0e70cda076b44873090a944392eeeac6247a51c3a951c192cfca80" },
-      { id: 402, owner: "R05", checksum: "d68aaa2e53718fcd66339e06dc1bf273a1d0ea724d4fc7fa2a1c7c5c7e1b0979" },
+      { id: 402, owner: "R05", checksum: "b6e0a28e9fa5441c91ff56ffd9294a5bc398ec139f41ef8b9d7bf257c5204899" },
     ]);
   });
 

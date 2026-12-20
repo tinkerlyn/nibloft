@@ -69,11 +69,18 @@ export const searchMigration: Migration = {
   ],
 };
 
-// Only when a page's last passage goes: its download was removed, became unavailable or lost access. A new version of
-// a readable page that drops a block keeps its other passages, and its new body is written in the same transaction.
-const clearBody = `
+// A deleted passage clears the body only when it was the page's last: its download was removed or became unavailable.
+// A new version of a readable page that drops a block keeps its other passages, and its new body is written in the
+// same transaction.
+const clearLastBody = `
       UPDATE search_pages SET body = '' WHERE page_id = old.page_id AND length(body) > 0
         AND NOT EXISTS (SELECT 1 FROM replica_search_entries WHERE page_id = old.page_id AND source = 'document');
+`;
+// A retired passage always clears the body. Passages are retired only when their page is removed, or when a page they
+// link to gains or loses access (refreshLinkedDocuments): the body may hold a link's saved title that must not stay
+// searchable, and the page is queued to be indexed again in the same transaction.
+const clearBody = `
+      UPDATE search_pages SET body = '' WHERE page_id = old.page_id AND length(body) > 0;
 `;
 // A page's creation order, from its catalog frame (written before its title entry).
 const createdOrder = `coalesce(f.frame ->> '$.tree.createdAt', unixepoch(f.frame ->> '$.library.createdAt', 'subsec') * 1000, 0), f.frame ->> '$.tree.spaceRow'`;
@@ -84,7 +91,7 @@ const removePage = `
 /**
  * One row per page, as the server's pages_fts: the same tokenizer and columns, so that BM25 ranks the same way
  * (packages/shared/src/search.ts). A page's row has the rowid of its catalog title entry and follows it. The body is
- * written with the downloaded Document and cleared when its last passage is removed or retired. `created` and `space_row`
+ * written with the downloaded Document, and cleared when its last passage is deleted or any of its passages is retired. `created` and `space_row`
  * keep the page's creation order, read once when the row is added, which breaks equal scores as the server's FTS rowids
  * (handed out when a page is created) do. The old trigram index is
  * dropped; titles are copied at once and bodies are projected again by the backfill, after the app has opened.
@@ -149,7 +156,7 @@ export const searchPagesMigration: Migration = {
     `CREATE TRIGGER search_page_delete AFTER DELETE ON replica_search_entries WHEN old.source = 'catalog' BEGIN ${removePage} END`,
     `CREATE TRIGGER search_page_retire AFTER UPDATE OF source ON replica_search_entries
       WHEN old.source = 'catalog' AND new.source <> 'catalog' BEGIN ${removePage} END`,
-    `CREATE TRIGGER search_body_delete AFTER DELETE ON replica_search_entries WHEN old.source = 'document' BEGIN ${clearBody} END`,
+    `CREATE TRIGGER search_body_delete AFTER DELETE ON replica_search_entries WHEN old.source = 'document' BEGIN ${clearLastBody} END`,
     `CREATE TRIGGER search_body_retire AFTER UPDATE OF source ON replica_search_entries
       WHEN old.source = 'document' AND new.source <> 'document' BEGIN ${clearBody} END`,
     `INSERT OR IGNORE INTO search_backfill SELECT 'catalog', page_id FROM replica_search_entries WHERE source = 'catalog'`,
