@@ -18,7 +18,7 @@ import {
 } from "../reuse/contracts";
 import { ConnectionError } from "../connection/errors";
 import { purgePageData, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
-import { endDocumentAccess, endDocumentBody, holdTrashedDocument, readTrashHolds, releaseTrashHold } from "../document/edit/access";
+import { endDocumentAccess, endDocumentBody, endDraftAccess, holdTrashedDocument, readTrashHolds, releaseTrashHold, settleDrafts } from "../document/edit/access";
 import { purgePageDownloads } from "../downloads/purge";
 import type { CatalogCursor, CatalogState, CompleteChanges, PageFrame, SyncServices } from "./types";
 
@@ -180,15 +180,10 @@ function* purgePage(
   // A page in the trash keeps its unsent rows, with their IDs, until it is restored or deleted for good.
   const held = removed && trash ? yield* holdTrashedDocument(tx, pageId, trash) : false;
   if (removed && !held) {
-    // Access ends: editor rows become recovery text, and their bytes are kept nowhere. Draft rows keep their bytes
-    // for the recovery list, as they always have.
+    // Access ends: editor rows and draft rows become recovery text, the text typed into them, and their bytes are
+    // kept nowhere: a row can carry copies of other people's text.
     yield* endDocumentAccess(tx, pageId);
-    yield* tx.run(
-      { table: "sync_detached_updates", key: pageId },
-      `INSERT OR IGNORE INTO sync_detached_updates(page_id, operation_id, bytes)
-     SELECT page_id, operation_id, bytes FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0`,
-      [pageId],
-    );
+    yield* endDraftAccess(tx, pageId);
   }
   if (removed) {
     yield* removeLibraryPage(tx, pageId);
@@ -369,6 +364,7 @@ export async function replaceCatalog(
     const prior = new Set(before.map(({ id }) => id));
     yield* refreshLinkedDocuments(tx, [...lost.map(({ id }) => id), ...after.filter(({ id }) => hidden.has(id) || !prior.has(id)).map(({ id }) => id)]);
     yield* settleTrash(tx, trash, now);
+    yield* settleDrafts(tx, session, watermark.incarnation);
     yield* saveCatalogState(tx, session, watermark, null, now);
     yield* clearVisibleReceipts(tx);
     if (reauthenticated) {
@@ -514,6 +510,7 @@ export async function applyChanges(
     yield* pruneSpaceMembership(tx, session, batch.watermark.incarnation);
     yield* refreshLinkedDocuments(tx, accessChanged);
     yield* settleTrash(tx, trash, now);
+    yield* settleDrafts(tx, session, batch.watermark.incarnation);
     yield* saveCatalogState(tx, session, batch.watermark, batch.cursor, now);
     yield* saveDeltaRevisions(tx, batch, session);
     if (upserts.has("sidebar")) yield* pruneTrashRevisions(tx);

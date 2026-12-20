@@ -9,6 +9,7 @@ import { SqlitePreferences } from "../../src/account/preferences/queue";
 import { PreferenceSync } from "../../src/account/preferences/sync";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
 import { apiError, ConnectionError } from "../../src/connection/errors";
+import { readRecoveredText, recoveryUpdate } from "../../src/document/edit/access";
 import { pendingFileWork } from "../../src/file/queue";
 import { personalTransport } from "../../src/sync/personal/wire";
 import { accountKey } from "../../src/connection/types";
@@ -1423,7 +1424,7 @@ describe("sync journal", () => {
     await replica.write(function* (tx) {
       yield* linkPageStaging(tx, pageId, extraStage);
       yield* putSearchEntry(tx, pageId, "title", "Private title");
-      yield* appendDocumentUpdate(tx, { pageId, operationId: "pending-doc", origin: "local", bytes: Uint8Array.of(1) });
+      yield* appendDocumentUpdate(tx, { pageId, operationId: "pending-doc", origin: "local", bytes: recoveryUpdate("Words typed offline") });
     });
     f.setFrames([{ ...sidebar, hidden: [] }, space]);
     f.changes(async (input) => {
@@ -1439,7 +1440,9 @@ describe("sync journal", () => {
     expect((await engine.readNotSent())[0]?.reason).toBe("access_changed");
     expect(await replica.read("SELECT * FROM replica_search_entries")).toEqual([]);
     expect(await replica.read("SELECT * FROM document_updates")).toEqual([]);
-    expect(await replica.read("SELECT operation_id FROM sync_detached_updates")).toEqual([{ operation_id: "pending-doc" }]);
+    // The unsent row becomes recovery text, the text it typed; its bytes are kept nowhere.
+    expect(await replica.read("SELECT operation_id FROM sync_detached_updates")).toEqual([{ operation_id: "recovered-text" }]);
+    expect(await replica.readSnapshot((tx) => readRecoveredText(tx, pageId))).toBe("Words typed offline");
     expect(await replica.originalPath(hash)).toBeNull();
     await expect(replica.stagingSize(extraStage)).rejects.toThrow();
   });
@@ -1668,7 +1671,7 @@ describe("account recovery", () => {
       yield* putSearchPage(tx, pageId, "Private projection");
       yield* appendDocumentUpdate(tx, { pageId, operationId: "remote", bytes: Uint8Array.of(0, 0), origin: "remote" });
       yield* compactDocument(tx, pageId);
-      yield* appendDocumentUpdate(tx, { pageId, operationId: "local", bytes: Uint8Array.of(0, 0), origin: "local" });
+      yield* appendDocumentUpdate(tx, { pageId, operationId: "local", bytes: recoveryUpdate("My unsent words"), origin: "local" });
       yield* putCursor(tx, { stream: "document", scope: pageId, cursor: "old", position: 1 });
     });
     let saved: RecoveryIntent | null = null;
@@ -1704,7 +1707,9 @@ describe("account recovery", () => {
     ).toBe(false);
     expect(exports[0]).toContain("My unsent reply");
     expect(exports[0]).not.toContain("Private comment text");
-    expect(await replica.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "local" }]);
+    // The unsent row is kept as the text it typed, in the scrub's write.
+    expect(await replica.read("SELECT operation_id FROM document_updates")).toEqual([]);
+    expect(await replica.readSnapshot((tx) => readRecoveredText(tx, pageId))).toBe("My unsent words");
     expect(await replica.originalPath(downloaded)).toBeNull();
     expect(await replica.originalPath(authored)).toBeTruthy();
     await expect(replica.stagingSize(downloadedStage)).rejects.toThrow();

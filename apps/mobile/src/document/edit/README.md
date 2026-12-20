@@ -401,7 +401,10 @@ CREATE TABLE document_heads (
 ```
 
 Migration 603 adds `document_trash (page_id TEXT PRIMARY KEY, root TEXT NOT NULL)`: the pages whose unsent rows the
-trash holds, with the trashed page that holds them (see [As built](#as-built)).
+trash holds, with the trashed page that holds them (see [As built](#as-built)). Migration 604 adds
+`document_draft_edits (operation_id TEXT PRIMARY KEY, page_id TEXT NOT NULL, typed TEXT NOT NULL)`: the text each save
+of a page created on this iPad typed, by its row, or by the draft's creation ID for its plain-text buffer (see
+[Drafts made on the iPad](#drafts-made-on-the-ipad)).
 
 The migration takes the next free ID in the Document range (600–699) and is appended at the end of
 `replicaMigrations` when its pull request is rebased for merge. IDs are allocated per owner, so parallel work in other
@@ -575,8 +578,10 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   - rows of the catalog's session and generation before that point keep their IDs.
 
   The head is deleted. After signing in again the remote and acknowledged rows stay, as the server's copy they are,
-  until a body covers them; after a restore they are deleted. A page with draft rows keeps the drafts' rule and is not
-  reconciled; a base that is itself incomplete changes nothing. Why this is safe against the server's receipts: the
+  until a body covers them; after a restore they are deleted. A page created on this iPad whose draft is of an earlier
+  restore generation keeps the drafts' rule and is not reconciled: its text is offered with Copy and Discard. Its
+  draft of an earlier session in the same generation is reconciled like editor rows (see
+  [Drafts made on the iPad](#drafts-made-on-the-ipad)). A base that is itself incomplete changes nothing. Why this is safe against the server's receipts: the
   server keys them by user, device session and restore generation, and checks the generation before it looks one up
   (`apps/server/src/mobile/documents/store.ts`). A restore starts a new generation and signing in again a new session,
   so in the key space the iPad now sends in, the server holds no receipt for any ID the iPad made before. Old IDs are
@@ -615,8 +620,10 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   (`replica.sqlite-wal`) through passive checkpoints, until the truncating checkpoint when the replica is closed.
   Nothing in the app reads them, and search never returns them. This is how every revoked page has been treated since
   the page search index (migration 402); a truncating checkpoint after the cleanup is a follow-up. The account
-  recovery scrub leaves nothing on disk. Draft rows keep their old rule: their bytes move to `sync_detached_updates`
-  for the recovery list.
+  recovery scrub leaves nothing on disk. A page created on this iPad ends the same way, in the same write
+  (`endDraftAccess`): its unsent draft rows and its plain-text buffer become recovery text holding what each save
+  typed, the rows, their typed text and the buffer are deleted, and the draft retires (see
+  [Drafts made on the iPad](#drafts-made-on-the-ipad)).
   `DocumentDrafts.watchAccess(id, { session, generation }, ended)` calls `ended` once when the page stops being a
   Document this account may read in that session and generation; the editing session will use it to close and destroy
   its document. All of this covers catalog pages only. A database row's Document body (a row that is no catalog page)
@@ -629,10 +636,14 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   (formatting, deletions, moves) leave no text. The sidebar's recovery list includes these pages, and the reader shows
   the text with Copy and Discard and no Retry: `documentReader.draft.gone` when the page left the catalog,
   `documentReader.draft.dependencies` when it is still there. The account recovery export offers the same: each page's
-  unsent editor rows as one update with operation ID `unsent-text` that holds only their typed text, and the recovery
-  update as stored. When a damaged replica's `document_edits` cannot be read in full, the export lists it as
-  unreadable, and editor rows whose journal row was lost are exported as bytes; a replica whose migration ledger shows
-  it never applied migration 602 has no journal, and nothing of it is unreadable. The recovery update is unsent work
+  unsent editor and draft rows as one update with operation ID `unsent-text` that holds only their typed text, and the
+  recovery update as stored. No other row is exported as bytes. When a damaged replica's `document_edits`,
+  `document_draft_edits` or `document_drafts` cannot be read in full, the export lists it as unreadable; a row whose
+  typed text was lost gives the text it inserted if it changed nobody else's text, as a draft row written before
+  migration 604 does (see [Drafts made on the iPad](#drafts-made-on-the-ipad)), and nothing otherwise. Without a
+  readable `document_drafts`, no row set aside in `sync_detached_updates` gives text, since any of them could be a
+  plain-text buffer. A replica whose migration ledger shows it never applied migration 602 has no journal, and nothing
+  of it is unreadable. The recovery update is unsent work
   through the sync feature's registration (`pendingSyncWork` counts every `sync_detached_updates` row), which
   `sync/native.ts` registers at startup: without it, the storage layer would delete a replica that holds nothing else
   unsent. Tests of these flows register it as the app does.
@@ -680,9 +691,10 @@ count them as the new generation's (see [Not yet supported](#not-yet-supported))
 A page moved to the trash keeps its unacknowledged rows, blocked as `gone`, until it is restored (sending resumes with
 the same IDs once the body is back) or deleted permanently. When the catalog removes the page otherwise, the page
 stops being a Document, or the account's session ends terminally, the iPad keeps no server content for the page. In
-the same write as the purge, unacknowledged editor rows are replaced by one recovery update in
-`sync_detached_updates`: a fresh Yjs document whose plain paragraphs hold only the rows' typed text. Their bytes are
-not kept, because a structural edit's update can carry copies of other people's text. The body, remote rows,
+the same write as the purge, unacknowledged editor rows, and the unsent rows of a page created on this iPad, are
+replaced by one recovery update in `sync_detached_updates`: a fresh Yjs document whose plain paragraphs hold only the
+rows' typed text. Their bytes are not kept, because a structural edit's update can carry copies of other people's
+text. The body, remote rows,
 acknowledged rows, head and search entries are deleted, and an open session closes and destroys its document. The
 recovered text appears in the sidebar's recovery list and in the account recovery export, with Copy and Discard. A
 database row's Document body is not covered yet (see [Not yet supported](#not-yet-supported)).
@@ -707,6 +719,49 @@ editor like any Document: the editing document starts from the downloaded body, 
 Document shows one placeholder block that exists only in the display; the first text typed into it inserts a
 paragraph. Drafts with recovery text keep showing it with Copy and Discard. `LocalDocument` and the plain-text editing
 in `draftText.ts` are removed with the release switch; `draftParagraphs` and `draftText` remain for reading recovery.
+
+### Typed text, access and sessions
+
+A draft row can carry other people's text. The plain-text editor turns a line into new items of the iPad's when the
+person presses Enter inside it (the end of the line moves to a new paragraph) or edits it into another line character
+by character. So a draft keeps what each save typed, as editor rows do, and nothing else outlives access to the page.
+
+- **Typed text.** Each save records, in its write, the characters it added to the text the person saw
+  (`addedText` in `typed.ts`, `document_draft_edits`, migration 604): Enter in the middle of a line adds `\n`, and the
+  moved end of the line adds nothing. The plain-text buffer kept when a formatted body arrived during an edit records
+  what was typed into it since the editor's base. The record goes with its row: renumbered with it, deleted when it is
+  acknowledged or discarded.
+- **Access ends** in the purge's write, the account recovery scrub's, or wherever editor rows end (`endDraftAccess`).
+  The draft's unsent rows give their typed text, joined in sequence order as typed, after the rows an earlier build
+  set aside (see below); the buffer's text follows on a new line. That text becomes the page's recovery update, the
+  rows, their records, the buffer and its row in `sync_detached_updates` are deleted, and the draft retires. Text that
+  is only whitespace is not offered. A kill inside that write leaves everything as it was, and the next catalog or the
+  next run of the scrub ends access once.
+- **Granted again.** A draft that retired when access ended stays retired. The page opens from the server's body like
+  any page, and new typing goes against that body; the earlier text stays in the recovery list beside it, with
+  `documentReader.draft.dependencies` ("These edits depend on content the server is missing."), the reader's text for a
+  listed page with recovered text. A string of its own needs the shared catalogues and is a follow-up.
+- **Signing in again.** A draft of the previous catalog session in the same restore generation that holds unsent rows
+  is reconciled by the sender like editor rows ([Restore reconciliation](#as-built)), against the downloaded body and
+  the draft's acknowledged rows, or a snapshot: rows the server holds are acknowledged, the others get new IDs, and the
+  draft joins the new session in the same write. Until then the draft is not offered and refuses saves. If one of its
+  rows cannot be placed, none is sent: the rows not on the server become recovery text and the draft retires. A draft
+  of an earlier restore generation, or one without unsent rows, joins the new session in the catalog's write; the
+  former shows its text with Copy and Discard and is never sent. A draft of the previous session that the trash holds
+  is in the recovery list while it is there, and is reconciled once the page is restored.
+- **Rows written before migration 604** (builds up to 11) have no typed text. Such a row gives the text it inserted
+  only if it changed nobody else's text (`ownRowTexts` in `typed.ts`): it inserts items of one client only, and the
+  only items it deletes are of clients that wrote such rows on this iPad and changed nobody else's text either. A
+  row's delete set also holds what was deleted before it was written, so the deletions of the rows it was written on
+  (rows holding an item it is placed next to or inside of) are taken out first. A plain-text buffer of an earlier
+  build gives nothing: it holds the page's whole text as the person saw it. Rows an earlier build set aside in
+  `sync_detached_updates` when access ended become recovery text by the same rule in the next catalog write, and a
+  draft the catalog lists again retires with them.
+- **What is lost.** Formatting: drafts are plain text, and so is their recovery text. Text deleted from the server's
+  copy is not restored. Text typed and deleted again before it was sent is still offered, as for editor rows. Pasted
+  and moved text counts as typed. Of rows written before migration 604: a row that pressed Enter in, replaced or deleted
+  someone else's text gives nothing, the characters typed with it included; so does a row saved after someone else's
+  deletion reached the iPad, which it cannot tell from its own; and so does an earlier build's buffer.
 
 ## The gate
 

@@ -8,7 +8,7 @@ import { renumberLocalDocumentUpdate, type ReadTransaction, type Replica, type T
 import { guardCommit } from "../../storage/transaction";
 import { base64url, readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
-import { endDocumentBody, knownServerState, reconcileDocumentRows, reconcilingRecovers } from "./access";
+import { endDocumentBody, knownServerState, reconcileDocumentRows, reconcilingRecovers, renumberDraftText } from "./access";
 import {
   acknowledgeDocumentEdits,
   deleteOrphanedEdits,
@@ -718,25 +718,31 @@ export class DocumentSender {
   }
 
   /**
-   * Editor rows of an earlier restore generation or catalog session are neither sent nor merged until this has run.
+   * Editor rows of an earlier restore generation or catalog session, and the rows of a draft of an earlier catalog
+   * session, are neither sent nor merged until this has run.
    * Once what the iPad knows the server holds of the page in the current generation is at hand (`knownServerState`:
    * the downloaded body, with the remote and acknowledged rows when only the session changed), or else a snapshot
    * from the server, `reconcileDocumentRows` decides in one write which rows are sent again under new IDs, which the
    * server already holds and which become recovery text. A stored copy that cannot place every row is replaced by a
    * snapshot first, so that rows become recovery text only when the server's own copy cannot place them. The server
    * keeps receipts per session and restore generation, so none of its receipts can name a row of the earlier ones.
-   * Returns an outcome when the page must wait.
+   * A draft of an earlier catalog session in this restore generation is reconciled the same way and joins this session
+   * in that write. Returns an outcome when the page must wait.
    */
   private async reconcile(id: string, state: PageState, context: SendContext): Promise<Outcome | undefined> {
     const { policy, newId, available } = this.options;
     const found = await this.replica.readSnapshot(function* (tx) {
       const catalog = yield* readCatalogState(tx);
       if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return;
-      // A page created on this iPad keeps the drafts' lifecycle; a page the catalog no longer shows is the purge's.
-      if ((yield* policy.read(tx, id)) || !(yield* readableDocumentPage(tx, id))) return;
       const target = { session: catalog.session, generation: catalog.watermark.incarnation };
+      // A page created on this iPad keeps the drafts' lifecycle while its draft is of this session; a page the catalog
+      // no longer shows is the purge's.
+      const draft = yield* policy.read(tx, id);
+      if (draft?.session === target.session || !(yield* readableDocumentPage(tx, id))) return;
+      // A draft of another restore generation is never sent; the catalog's write moves it to this session.
+      if (draft && draft.generation !== target.generation) return;
       const rows = yield* readPendingRows(tx, id);
-      if (!rows.some((row) => row.edit && (row.session !== target.session || row.generation !== target.generation))) return;
+      if (!draft && !rows.some((row) => row.edit && (row.session !== target.session || row.generation !== target.generation))) return;
       const [downloaded] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [id]);
       const stored = downloaded && (yield* knownServerState(tx, id, downloaded.body, target));
       return { target, stored, places: !!stored && !(yield* reconcilingRecovers(tx, id, stored, target)) };
@@ -1121,7 +1127,10 @@ export class DocumentSender {
  */
 function* renumber(tx: WriteTransaction, pageId: string, row: PendingRow, operationId: string): Task<void> {
   if (row.edit) yield* renumberDocumentEdit(tx, pageId, row.operationId, operationId);
-  else yield* renumberLocalDocumentUpdate(tx, pageId, row.operationId, operationId);
+  else {
+    yield* renumberLocalDocumentUpdate(tx, pageId, row.operationId, operationId);
+    yield* renumberDraftText(tx, pageId, row.operationId, operationId);
+  }
 }
 
 function* setBlock(tx: WriteTransaction, pageId: string, plan: Plan, block: Block | null, catalog: string | null, policy: DraftPolicy): Task<void> {

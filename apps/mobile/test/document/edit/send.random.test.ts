@@ -29,7 +29,7 @@ const DAY = 86_400_000;
 const MINUTE = 60_000;
 const EDITORS = ["alpha", "beta"];
 const RESTORED = "c".repeat(32);
-const TOKEN = /[tx]\d+-\d+/g;
+const TOKEN = /[txd]\d+-\d+/g;
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
@@ -70,7 +70,7 @@ type Catalog = Parameters<typeof replaceCatalog>[3];
  * edits a month old, web edits the server loses and the session repairs, content the server refuses, pages that
  * become missing, locked or read-only, a restore to a new generation the sender reconciles, pages moved to the trash
  * and restored, pages whose access ends (deleted from the trash, access revoked, no longer a Document) and comes
- * back, Retry and Discard.
+ * back, the iPad signing in again with unsent editor and draft rows, Retry and Discard.
  */
 async function run(seed: number, steps: number) {
   const rng = random(seed);
@@ -530,6 +530,8 @@ async function run(seed: number, steps: number) {
    */
   async function restartDraft(device: Device) {
     if (draft?.open && !out.has(draft.id) && draft.generation !== deviceGeneration) {
+      // The person discards what the reader offers.
+      if ((await pendingIds(device, draft.id)).length && !(await device.drafts.read(draft.id))) violate(`the draft of an older generation ${draft.id} is not offered`);
       await discardDraft(device);
       await createDraft(device);
     }
@@ -574,7 +576,22 @@ async function run(seed: number, steps: number) {
     log.push(`step ${step}: ${pageId} comes back from ${state}`);
     await publish(device.replica);
     if (state === "trash") count("untrash");
-    else {
+    else if (draftPages.includes(pageId)) {
+      // A page created on this iPad whose access ended and is granted again: the text unsent when access ended is
+      // offered with Copy and Discard, above the page, and nothing more is typed into the draft, so nothing lands
+      // above the server's text.
+      count("draft access granted again");
+      const read = await device.drafts.read(pageId);
+      const text = recoveryText.get(pageId) ?? "";
+      if (text.trim() ? read?.recovered !== true || read.text !== text : read !== undefined) {
+        violate(`${pageId}, granted again, reads ${JSON.stringify(read)} instead of its recovered text ${JSON.stringify(text)}`);
+      }
+      const typed = await device.drafts.save(pageId, "typed after the grant").then(
+        () => true,
+        () => false,
+      );
+      if (typed) violate(`text was typed into the draft of ${pageId} after its access ended and was granted again`);
+    } else {
       // This iPad holds nothing of the page any more: the session starts from the server's body.
       pulled.delete(pageId);
       await rebuild(device, pageId);
@@ -587,9 +604,11 @@ async function run(seed: number, steps: number) {
    * typed tokens, and the replica keeps nothing the server wrote for the page and no bytes of those rows.
    */
   async function endAccess(device: Device, pageId: string, how: "gone" | "whiteboard", step: number) {
+    // Editor rows keep their typed text in the journal, draft rows in the text each save recorded.
     const pending = await device.replica.read<{ id: string; bytes: Uint8Array; typed: string | null }>(
-      `SELECT u.operation_id AS id, u.bytes, e.typed FROM document_updates u
+      `SELECT u.operation_id AS id, u.bytes, coalesce(e.typed, t.typed) AS typed FROM document_updates u
        LEFT JOIN document_edits e ON e.page_id = u.page_id AND e.operation_id = u.operation_id
+       LEFT JOIN document_draft_edits t ON t.page_id = u.page_id AND t.operation_id = u.operation_id
        WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0`,
       [pageId],
     );
@@ -609,7 +628,7 @@ async function run(seed: number, steps: number) {
       [pageId],
     );
     if (left.length) violate(`after access to ${pageId} ended the replica holds ${JSON.stringify(left)}`);
-    const hits = await scanReplica(device.replica, [...webTokensOf.get(pageId)!].map((name) => ` ${name} `));
+    const hits = await scanReplica(device.replica, [...(webTokensOf.get(pageId) ?? [])].map((name) => ` ${name} `));
     if (hits.length) violate(`after access to ${pageId} ended the replica holds text the server wrote, in ${hits.join(", ")}`);
     const bytes = pending.map(({ bytes: value }) => value).filter((value) => value.length >= 16);
     const copies = bytes.length ? await scanReplica(device.replica, bytes) : [];
@@ -622,6 +641,12 @@ async function run(seed: number, steps: number) {
     }
     stale.delete(pageId);
     count("access ended");
+    if (draft?.id === pageId) {
+      // The draft retired with its unsent text; the person goes on in a new page.
+      count("draft access ended");
+      draft.open = false;
+      await createDraft(device);
+    }
   }
   const pendingIds = async (device: Device, pageId: string) =>
     (
@@ -663,12 +688,10 @@ async function run(seed: number, steps: number) {
 
   /**
    * The iPad signs in again: a new device session in the same generation. The catalog of the new session is written
-   * before anything is sent, as the session's recovery lock holds the sender until then. A draft of the previous
-   * session is a case of its own, so this happens only while the draft has nothing unsent. It happens mostly while a
+   * before anything is sent, as the session's recovery lock holds the sender until then. It happens mostly while a
    * page has a downloaded body and acknowledged rows, the case where the body alone is not what the server holds.
    */
   async function signInAgain(device: Device, step: number) {
-    if (draft?.open && (await pendingIds(device, draft.id)).length) return;
     const behind = await device.replica.read<{ page_id: string; body: Uint8Array }>(
       `SELECT p.page_id, p.body FROM download_pages p WHERE p.generation = ? AND EXISTS (
          SELECT 1 FROM document_updates u WHERE u.page_id = p.page_id AND u.origin = 'local' AND u.acknowledged = 1
@@ -692,16 +715,16 @@ async function run(seed: number, steps: number) {
     await startSession(device, step);
   }
 
-  /** A new device session in the same generation, and its catalog. A draft of the previous session closes. */
+  /**
+   * A new device session in the same generation, and its catalog. The draft stays open: the sender reconciles its rows
+   * of the previous session, and until then the draft is not offered and refuses saves.
+   */
   async function startSession(device: Device, step: number) {
     server.session = `session-${++sessions}`;
     log.push(`step ${step}: sign in again`);
     count("sign in again");
+    if (draft?.open && (await pendingIds(device, draft.id)).length) count("sign in again with unsent draft rows");
     await publish(device.replica);
-    if (draft?.open) {
-      draft.open = false;
-      await createDraft(device);
-    }
   }
 
   async function record(replica: Replica) {
@@ -748,6 +771,12 @@ async function run(seed: number, steps: number) {
        WHERE u.acknowledged IS NOT 0`,
     );
     if (orphans.length) violate(`journal rows without a pending update: ${JSON.stringify(orphans)}`);
+    const orphanedText = await device.replica.read(
+      `SELECT t.operation_id FROM document_draft_edits t WHERE NOT EXISTS (
+         SELECT 1 FROM document_updates u WHERE u.page_id = t.page_id AND u.operation_id = t.operation_id AND u.origin = 'local' AND u.acknowledged = 0
+       ) AND NOT EXISTS (SELECT 1 FROM sync_detached_updates x WHERE x.page_id = t.page_id AND x.operation_id = t.operation_id)`,
+    );
+    if (orphanedText.length) violate(`draft text without its row: ${JSON.stringify(orphanedText)}`);
     for (const pageId of EDITORS) {
       if (out.has(pageId)) continue;
       const known = new Set(recoveryText.get(pageId)?.match(TOKEN) ?? []);
@@ -841,13 +870,13 @@ async function run(seed: number, steps: number) {
       const away = [...out.keys()];
       if (away.length && rng.chance(0.6)) {
         const pageId = rng.pick(away);
-        if (out.get(pageId) === "trash" && EDITORS.includes(pageId) && rng.chance(0.4)) await endAccess(device, pageId, "gone", step);
+        if (out.get(pageId) === "trash" && rng.chance(0.4)) await endAccess(device, pageId, "gone", step);
         else await bringBack(device, pageId, step);
       } else {
         const present = [...EDITORS, ...(draft?.open ? [draft.id] : [])].filter((id) => !out.has(id));
         if (present.length) {
           const pageId = rng.pick(present);
-          const how = EDITORS.includes(pageId) ? rng.pick(["trash", "trash", "gone", "whiteboard"] as const) : "trash";
+          const how = EDITORS.includes(pageId) ? rng.pick(["trash", "trash", "gone", "whiteboard"] as const) : rng.pick(["trash", "trash", "gone"] as const);
           if (how === "trash") await trash(device, pageId, step);
           else await endAccess(device, pageId, how, step);
         }
@@ -971,6 +1000,20 @@ async function run(seed: number, steps: number) {
   expect(await drain(10), detail()).toBeLessThanOrEqual(10);
   expect(violations, detail()).toEqual([]);
 
+  // The server locks a page before the iPad's catalog shows it: the next request is refused as locked, and the page
+  // sends again once it is unlocked and a newer catalog shows it writable.
+  const locked = EDITORS[(seed + 1) % EDITORS.length]!;
+  server.access.set(locked, "locked");
+  await editorEdit(device, locked, steps, false);
+  advance(61_000);
+  await device.drafts.sender.flush(context(device));
+  await device.drafts.sender.settled();
+  expect(await pendingOf(device, [locked]), detail()).toBeGreaterThan(0);
+  server.access.delete(locked);
+  await publish(device.replica);
+  expect(await drain(10), detail()).toBeLessThanOrEqual(10);
+  expect(violations, detail()).toEqual([]);
+
   // Every seed ends with the sign-in the random steps reach only now and then. A page's body is downloaded, an edit
   // of the person's is acknowledged after it, the next edit is typed right after that one, and the iPad signs in
   // again. The downloaded body alone cannot place the new edit; with the acknowledged row it can, so the edit reaches
@@ -988,6 +1031,8 @@ async function run(seed: number, steps: number) {
   await editorEdit(device, behind, steps, false, acknowledged);
   count("sign in again after typing next to an edit the downloaded body lacks");
   await editorEdit(device, other, steps, false);
+  // The draft has an unsent row too: the sender reconciles it with the server's copy and sends it in the new session.
+  await draftEdit(device, steps, false);
   await startSession(device, steps);
   await download(device.replica, other);
   // `check` judges the rows it has seen: it must see these before they are reconciled.
@@ -1066,6 +1111,9 @@ it.runIf(SEEDS.length >= 8)("generated every case the sender must handle", () =>
     "untrash",
     "access ended",
     "access granted again",
+    "draft access ended",
+    "draft access granted again",
+    "sign in again with unsent draft rows",
     "draft rows sent",
     "retry",
     "discard",

@@ -9,7 +9,8 @@ import { recoveryLocked } from "../sync/outbox";
 import type { CommandContext } from "../sync/types";
 import { draftParagraphs, draftText, editDraft } from "./draftText";
 import { DocumentJournal, type Block } from "./edit/journal";
-import { RECOVERED_TEXT, readRecoveredText } from "./edit/access";
+import { deleteDraftText, RECOVERED_TEXT, readRecoveredText, readTrashHolds, recordDraftText } from "./edit/access";
+import { addedText } from "./edit/typed";
 import { DocumentRequestBudget, DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
 export function* seedDocument(tx: WriteTransaction, pageId: string, command: string, databaseId?: string): Task<void> {
@@ -39,11 +40,14 @@ const watched = new Set([...authority, "document_updates", "sync_detached_update
 const access = new Set(["sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const shown = (refusal: Refusal | Block): Refusal => (refusal === "too-large" ? "rejected" : refusal);
 
+// A draft of an earlier catalog session that the trash holds is offered too: its rows are reconciled before anything is
+// sent, once the page is restored, and become recovery text if it is deleted for good.
 function* context(tx: ReadTransaction, id: string) {
   const catalog = yield* readCatalogState(tx);
   if (!catalog || (yield* recoveryLocked(tx))) return;
   const [draft] = yield* tx.all<Draft>("SELECT * FROM document_drafts WHERE page_id = ?", [id]);
-  if (!draft || draft.session !== catalog.session) return;
+  if (!draft) return;
+  if (draft.session !== catalog.session && !(yield* readTrashHolds(tx)).some(({ page_id }) => page_id === id)) return;
   return { draft, catalog };
 }
 
@@ -334,14 +338,22 @@ export class DocumentDrafts {
           yield* tx.run({ table: "sync_detached_updates", key: id },
             `INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES (?, ?, ?)
              ON CONFLICT(page_id, operation_id) DO UPDATE SET bytes = excluded.bytes`, [id, access.draft.create_id, bytes]);
+          // The buffer holds the whole text as the person saw it. What they typed into it since the editor's base is
+          // what they keep if access to the page ends.
+          yield* recordDraftText(tx, id, access.draft.create_id, addedText(paragraphs ? draftText(paragraphs) : "", value));
           return base;
         }
-        if (draftText(paragraphs) === value) return base ?? encodeStateAsUpdate(editor);
+        const before = draftText(paragraphs);
+        if (before === value) return base ?? encodeStateAsUpdate(editor);
         const vector = encodeStateVector(editor);
         editDraft(editor, paragraphs, value);
         const bytes = encodeStateAsUpdate(editor, vector);
         guardCommit(tx, allowed);
-        yield* appendDocumentUpdate(tx, { pageId: id, operationId: newId(), bytes, origin: "local" });
+        const operationId = newId();
+        yield* appendDocumentUpdate(tx, { pageId: id, operationId, bytes, origin: "local" });
+        // What this save typed, which the person keeps instead of the row if access to the page ends: the row can carry
+        // copies of other people's text (Enter in the middle of their line moves its end to a new paragraph).
+        yield* recordDraftText(tx, id, operationId, addedText(before, value));
         // Keep the basis of the actual input, including this change. A second
         // queued keystroke must not delete other panes' concurrently merged text.
         return encodeStateAsUpdate(editor);
@@ -378,6 +390,7 @@ export class DocumentDrafts {
       yield* storageTransaction(tx).runInternal({ table: "document_updates", key: id },
         "DELETE FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0", [id]);
       yield* tx.run({ table: "document_edits", key: id }, "DELETE FROM document_edits WHERE page_id = ?", [id]);
+      yield* deleteDraftText(tx, id);
       yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ?", [id]);
       yield* tx.run({ table: "document_drafts", key: id },
         "UPDATE document_drafts SET retired = 1, blocked = 0, refusal = NULL, refused_catalog = NULL, recovery_text = NULL WHERE page_id = ?", [id]);
