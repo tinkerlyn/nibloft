@@ -343,4 +343,14 @@ describe("the cover upload ceiling in discovery", () => {
     ok(await upload(id, undefined, padded(max)));
     refused(await upload(id, undefined, padded(max + 1)), 413, "too_large");
   });
+
+  it.each([["Infinity"], ["9000000000"]])("leaves the ceiling out and keeps discovery up with MAX_UPLOAD_MB=%s", async (mb) => {
+    await stop();
+    await start({ MAX_UPLOAD_MB: mb });
+    const discovery = mobileDiscoverySchema.parse(ok(await anon.get("/api/mobile/discovery")));
+    expect(discovery.operations.assets?.coverReplay).toBe(true);
+    expect(discovery.operations.assets).not.toHaveProperty("coverUploadMaxBytes");
+    // The route keeps taking pictures as it did before the ceiling was announced.
+    ok(await upload(await page("Unlimited"), undefined, padded(1024 * 1024 + 1)));
+  });
 });

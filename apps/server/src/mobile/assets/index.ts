@@ -63,7 +63,9 @@ export const mobileArea: MobileArea = {
           coverGallery: true,
           customIcons: true,
           coverReplay: true,
-          ...(uploadMaxBytes >= 1 && { coverUploadMaxBytes: uploadMaxBytes }),
+          // Discovery validates the field as a positive safe integer. An "unlimited" or huge MAX_UPLOAD_MB leaves it out,
+          // so the app keeps its own limit and the server's 413 decides, as with an older server.
+          ...(Number.isSafeInteger(uploadMaxBytes) && uploadMaxBytes >= 1 && { coverUploadMaxBytes: uploadMaxBytes }),
         },
       },
     };
