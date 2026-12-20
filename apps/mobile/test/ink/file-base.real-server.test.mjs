@@ -157,20 +157,27 @@ async function fixture() {
 /**
  * The annotation transport with controls a test needs: `before` runs once just before the next write reaches the
  * server (a web change landing between the pull and the send), `lose` drops that many replies after the server
- * applied the request. Every write is logged as [type, baseRev] per command with its outcome, for failure messages.
+ * applied the request, and `onWrite(commands, n)` runs before write n and may return "throttle" (never sent, 429) or
+ * "lose" (sent, reply lost). Every write is logged as [type, baseRev] per command with its outcome, for failure messages.
  */
 function controlled(real) {
-  const control = { log: [], before: null, lose: 0 };
+  const control = { log: [], before: null, lose: 0, onWrite: null, writes: 0 };
   const transport = {
     incarnation: () => real.incarnation(),
     read: (...args) => real.read(...args),
     async write(pageId, incarnation, file, commands, beforeSend) {
+      const n = control.writes++;
       if (control.before) {
         const run = control.before;
         control.before = null;
         await run();
       }
+      const act = control.onWrite ? await control.onWrite(commands, n) : undefined;
       const sent = commands.map(({ type, baseRev }) => [type, baseRev ?? null]);
+      if (act === "throttle") {
+        control.log.push({ sent, error: "throttled" });
+        throw new SurfaceUnavailable("throttled");
+      }
       let outcomes;
       try {
         outcomes = await real.write(pageId, incarnation, file, commands, beforeSend);
@@ -179,8 +186,8 @@ function controlled(real) {
         throw error;
       }
       control.log.push({ sent, outcomes: outcomes.map((row) => row.reason ?? row.outcome) });
-      if (control.lose > 0) {
-        control.lose--;
+      if (act === "lose" || control.lose > 0) {
+        if (act !== "lose") control.lose--;
         throw new SurfaceUnavailable("offline");
       }
       return outcomes;
@@ -721,6 +728,94 @@ for (const web of ["nothing", "deletes the drawing", "recolours and deletes the 
       { sent: [["delete", 1]], outcomes: ["target_deleted"] },
     ]);
   });
+
+/** A drawing erased whole and undone offline; `web` runs; the delete is sent and its reply lost; signed in again. */
+async function erasedAndUndone(f, p, web) {
+  const id = randomUUID();
+  await p.put(id, [A, B]);
+  await p.engine.sync();
+  f.setOffline(true);
+  const original = p.shown(id);
+  await p.engine.commit([{ replace: id, base: original, items: [] }]);
+  const restored = { ...original, id: randomUUID() };
+  await p.engine.commit([{ items: [restored], restore: id }]);
+  await web(id);
+  f.setOffline(false);
+  p.control.lose = 1;
+  await expect(p.engine.sync()).rejects.toBeInstanceOf(SurfaceUnavailable);
+  f.signedInAgain();
+  return { id, restored, first: p.control.writes };
+}
+
+/** Whether write `n` is the delete under a new ID sent after the read (the resent delete is write `first`). */
+const isProbe = (commands, n, first) => n > first && commands.length === 1 && commands[0].type === "delete";
+
+// Only `target_deleted` answers that delete. Any other answer ends the sync with the delete and its undo still queued,
+// and the next sync reads the annotation again.
+it("an undo of an erase whose delete reply was lost waits while the clock is ahead after signing in again, then goes to recovery when the web changed and deleted the drawing", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  let skew = 0;
+  p.engine = new FileInkSync(f.replica, p.pageId, p.transport, () => Date.now() + skew);
+  await p.engine.sync();
+  const { restored } = await erasedAndUndone(f, p, async (id) => {
+    await p.recolour(id, "red");
+    await p.remove(id);
+  });
+  skew = 10 * 60_000;
+  const ahead = await settle(p.engine.sync());
+  expect({ ...(await outcome(p, ahead)), probe: p.control.log.at(-1) }, log(p)).toEqual({
+    sync: "This iPad's clock is ahead. Set the date and time automatically to sync this ink.",
+    web: [],
+    iPad: [{ id: restored.id, color: "blue", strokes: [0.1, 0.2] }],
+    pending: 2,
+    failed: 0,
+    probe: { sent: [["delete", 1]], outcomes: ["clock_skew"] },
+  });
+  skew = 0;
+  const settled = await settle(p.engine.sync());
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: [], iPad: [], pending: 0, failed: 1 });
+});
+
+// The web brings the drawing back between the read and the delete under a new ID, which is then refused as made
+// against an older revision. The next sync reads the drawing as it is now: the erase and its undo go to recovery, and
+// the drawing is there once.
+for (const deleted of ["the iPad", "the web"])
+  it(`an undo of an erase whose delete reply was lost, after signing in again, when the web brings back the drawing ${deleted} deleted`, async () => {
+    const f = await fixture();
+    const p = await pdf(f);
+    const { id, first } = await erasedAndUndone(f, p, async (id) => {
+      if (deleted === "the web") await p.remove(id);
+    });
+    p.control.onWrite = async (commands, n) => {
+      if (!isProbe(commands, n, first)) return;
+      p.control.onWrite = null;
+      await p.put(id, [A, B]);
+    };
+    const changed = await settle(p.engine.sync());
+    expect({ sync: changed.reason?.message, pending: p.engine.getSnapshot().pending, probe: p.control.log.at(-1) }, log(p)).toEqual({
+      sync: "This PDF's ink changed on the server while it was being sent. It is checked again on the next sync.",
+      pending: 2,
+      probe: { sent: [["delete", 1]], outcomes: ["stale_base"] },
+    });
+    const settled = await settle(p.engine.sync());
+    const shown = [{ id, color: "blue", strokes: [0.1, 0.2] }];
+    expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 2 });
+  });
+
+it("an undo of an erase whose delete reply was lost waits when that delete under a new ID is throttled, then goes to recovery when the web changed and deleted the drawing", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const { first } = await erasedAndUndone(f, p, async (id) => {
+    await p.recolour(id, "red");
+    await p.remove(id);
+  });
+  p.control.onWrite = (commands, n) => (isProbe(commands, n, first) ? ((p.control.onWrite = null), "throttle") : undefined);
+  const throttled = await settle(p.engine.sync());
+  expect({ sync: throttled.reason?.reason, pending: p.engine.getSnapshot().pending }, log(p)).toEqual({ sync: "throttled", pending: 2 });
+  const settled = await settle(p.engine.sync());
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: [], iPad: [], pending: 0, failed: 1 });
+});
 
 /** The server purged its deletion records up to its head, so any older checkpoint is answered `cursor_pruned`. */
 const prune = (f, p) => f.db.$client.prepare("UPDATE mobile_annotation_heads SET floor = head WHERE attachment_id = ?").run(p.fileId);
@@ -1368,6 +1463,77 @@ it("a build 11 erase made after an older refusal, on the drawing pulled since, i
   const shown = [{ id, color: "red", strokes: [0.1] }];
   expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 1 });
   expect(p.control.log.map(({ sent }) => sent)).toEqual([[["change", 2]], [["change", 3]]]);
+});
+
+// Those builds sent an erase again after its reply was lost, against the revision they had pulled since, and the server
+// refused it as `id_reused`: the most common failed row. Its drawing is the confirmed one, so there is nothing to tell
+// apart, and an erase made later on that drawing is kept.
+it("a build 11 erase made after that build's id_reused refusal of its own applied erase is sent", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const id = randomUUID();
+  await p.put(id, [A, B, C]);
+  await p.engine.sync();
+  // Build 11 erases C; the server applies it and the reply is lost. It pulls the result and sends the erase again.
+  const erase = newUuid(Date.now() - 5000);
+  const incarnation = await f.transports.annotations.incarnation();
+  const send = async (baseRev) =>
+    (await f.transports.annotations.write(p.pageId, incarnation, p.file, [{ id: erase, annotationId: id, type: "change", baseRev, value: ink([A, B]) }])).map(
+      (row) => row.reason ?? row.outcome,
+    );
+  expect(await send(1)).toEqual(["applied"]);
+  await p.engine.sync();
+  expect(await send(2)).toEqual(["id_reused"]);
+  // Later, offline, the person erases B from the drawing they see.
+  const { update } = await build11Replica(f, p, [
+    { id: erase, annotationId: id, type: "change", value: ink([A, B]), state: "failed", error: "id_reused" },
+    { annotationId: id, type: "change", value: ink([A]) },
+  ]);
+  await p.relaunch(await update());
+  const settled = await settle(p.engine.sync());
+  const shown = [{ id, color: "blue", strokes: [0.1] }];
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 1 });
+  expect(p.control.log.map(({ sent }) => sent)).toEqual([[["change", 2]]]);
+});
+
+// A create linked to a delete that the same first load fails goes to recovery in that load, before anything is sent.
+it("a build 11 erase, undo, redo and undo after an older refusal go to recovery on the first load, leaving one drawing", async () => {
+  const f = await fixture();
+  const p = await pdf(f);
+  const id = randomUUID();
+  await p.put(id, [A, B]);
+  await p.engine.sync();
+  await p.recolour(id, "red");
+  await p.engine.sync();
+  const [n1, n2] = [randomUUID(), randomUUID()];
+  const { update } = await build11Replica(f, p, [
+    { annotationId: id, type: "change", value: ink([B]), state: "failed", error: "stale_base" },
+    { annotationId: id, type: "delete", value: null },
+    { annotationId: n1, type: "create", value: reordered(ink([A, B], "red")) },
+    { annotationId: n1, type: "delete", value: null },
+    { annotationId: n2, type: "create", value: reordered(ink([A, B], "red")) },
+  ]);
+  f.setOffline(true);
+  await p.relaunch(await update());
+  const shown = [{ id, color: "red", strokes: [0.1, 0.2] }];
+  const journal = await f.replica.read("SELECT annotation_id AS annotation, type, state, error FROM file_ink_commands ORDER BY sequence");
+  expect({ journal, ...(await outcome(p)) }).toEqual({
+    journal: [
+      { annotation: id, type: "change", state: "failed", error: "stale_base" },
+      { annotation: id, type: "delete", state: "failed", error: "dependency_failed" },
+      { annotation: n1, type: "create", state: "failed", error: "dependency_failed" },
+      { annotation: n1, type: "delete", state: "failed", error: "dependency_failed" },
+      { annotation: n2, type: "create", state: "failed", error: "dependency_failed" },
+    ],
+    web: shown,
+    iPad: shown,
+    pending: 0,
+    failed: 5,
+  });
+  f.setOffline(false);
+  const settled = await settle(p.engine.sync());
+  expect(await outcome(p, settled), log(p)).toEqual({ sync: "ok", web: shown, iPad: shown, pending: 0, failed: 5 });
+  expect(p.control.log).toEqual([]);
 });
 
 // When in doubt, recovery: an erase that could also be one of the refused drawing, or a change that is no erase of the

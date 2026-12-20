@@ -128,6 +128,7 @@ function wire({ id, annotationId, type, value, baseRev }: Command) {
 
 const INK_CHANGED = "Ink changed while erasing. Retry on the latest drawing.";
 const CLOCK_AHEAD = "This iPad's clock is ahead. Set the date and time automatically to sync this ink.";
+const INK_RECHECK = "This PDF's ink changed on the server while it was being sent. It is checked again on the next sync.";
 
 type FileStroke = InkAnchor["strokes"][number];
 
@@ -183,10 +184,13 @@ function keptStrokes(base: readonly FileStroke[], strokes: readonly FileStroke[]
 /** A stroke as a key: its tool, colour, width and every sample. */
 const strokeKey = ({ tool, color, width, points }: FileStroke) => JSON.stringify([tool, color, width, points]);
 
+/** A stored or journalled drawing, for comparing drawings only. */
+const drawing = ({ color, anchor }: { color: AnnotationColor; anchor: unknown }): FileInkItem => ({ id: "", color, anchor: anchor as InkAnchor });
+
 /** Whether `value` is the drawing `base` with whole strokes erased and nothing else changed (colour and page kept). */
 function erases(base: { color: AnnotationColor; anchor: unknown }, value: InkValue) {
-  const original = { id: "", color: base.color, anchor: base.anchor as InkAnchor };
-  const result = { id: "", color: value.color, anchor: value.anchor };
+  const original = drawing(base);
+  const result = drawing(value);
   return (
     samePlace(result, original) &&
     result.anchor.strokes.length < original.anchor.strokes.length &&
@@ -405,7 +409,9 @@ export class FileInkSync {
    * - A change queued after a refused edit of the same annotation is kept, against the confirmed revision, only when it
    *   is plainly an erase of the confirmed drawing (whole strokes removed, colour and page kept) and could not be the
    *   same kind of erase of a refused edit's drawing. Anything else goes to recovery with what follows it: kept on a
-   *   wrong guess, it would apply over the change the edit was refused for.
+   *   wrong guess, it would apply over the change the edit was refused for. A refused edit whose drawing is the
+   *   confirmed one leaves nothing to tell apart: those builds refused their own applied erase as `id_reused` once its
+   *   result was pulled.
    * - Those builds journalled the undo of an erase as a plain create of the erased drawing under a new ID. A create is
    *   linked to the latest delete before it, queued or failed, of an annotation that had one of its strokes, as the iPad
    *   showed it then or as it is confirmed now. Strokes are compared sample for sample, so new handwriting never
@@ -431,7 +437,7 @@ export class FileInkSync {
         before.length &&
         confirmed?.kind === "ink" &&
         erases(confirmed, command.value!) &&
-        !before.some(({ value }) => value && erases(value, command.value!))
+        !before.some(({ value }) => value && !matchesBase(drawing(value), drawing(confirmed)) && erases(value, command.value!))
       )
         kept.set(command, confirmed.rev);
       else failed.add(command.sequence);
@@ -455,7 +461,11 @@ export class FileInkSync {
       if (marked.has(row)) {
         const target = Math.max(-1, ...strokes(row.value!).map((key) => deletedBy.get(key) ?? -1));
         if (target >= 0 && failed.has(target)) failed.add(row.sequence);
-        else links.set(row, target >= 0 ? target : null);
+        else {
+          // Linked in memory too, so the cascade below fails it with a target that fails in this load.
+          row.after = target >= 0 ? target : null;
+          links.set(row, row.after);
+        }
       }
       shown.set(row.annotationId, strokes(row.value!));
     }
@@ -955,8 +965,8 @@ export class FileInkSync {
         const undone = end.type === "delete" && this.commands.some(({ after }) => after === end.sequence);
         for (const [index, entry] of chain.slice(0, undone ? last : last + 1).entries()) await this.acknowledge(entry, revision(entry, index), false, live);
         // A delete settled because the annotation is gone, with an undo waiting for it: the undo is sent, unless the
-        // server shows that someone else deleted the annotation (`deletedHere`).
-        if (undone) await this.settleDeleted(end, base + last + 1, !(await this.deletedHere(end, base + last, incarnation, file)));
+        // server shows that someone else deleted the annotation (`deletedElsewhere`).
+        if (undone) await this.settleDeleted(end, base + last + 1, await this.deletedElsewhere(end, base + last, incarnation, file));
       }
       for (const [command, reason, live] of refused) if (this.commands.includes(command)) await this.fail(command, reason, live);
       for (const command of reissue) if (await this.remint(command)) reminted.add(command);
@@ -968,18 +978,23 @@ export class FileInkSync {
   }
 
   /**
-   * Whether the deletion of `command`'s annotation can have been this delete's, sent against `base`. The server keeps
-   * a deleted annotation's last revision for a while: a delete applied at `base` left `base + 1`, so another revision
-   * means someone else deleted it. A delete under a new ID, refused as `target_deleted`, reports that revision (it can
-   * delete nothing: the annotation is gone). Without it (no record kept, another answer) there is no evidence either
-   * way, and the person's own undo is not discarded.
+   * Whether someone else deleted `command`'s annotation, which a read found deleted, rather than this delete, sent
+   * against `base`. The server keeps a deleted annotation's last revision for a while: a delete applied at `base` left
+   * `base + 1`, so another revision means someone else deleted it. A delete under a new ID, refused as
+   * `target_deleted`, reports that revision (it can delete nothing: the annotation is gone). With no revision kept there
+   * is no evidence either way, and the person's own undo is not discarded.
+   *
+   * Only that answer decides. Any other ends the sync with the delete and its undo still queued, and the next sync
+   * reads the annotation again: a clock that is ahead (`clock_skew`), the annotation there again (`stale_base`, or
+   * applied should the read have been wrong), any other refusal, or no answer (throttled, offline, a refused request).
    */
-  private async deletedHere(command: Command, base: number, incarnation: string, file: FileIdentity) {
+  private async deletedElsewhere(command: Command, base: number, incarnation: string, file: FileIdentity) {
     const probe = { id: newUuid(this.now()), annotationId: command.annotationId, type: "delete" as const, baseRev: base };
     this.access.checkRequest();
     const [outcome] = await this.transport.write(this.pageId, incarnation, file, [probe], this.access.beforeSend([command.id], file));
     this.access.check();
-    return !(outcome?.outcome === "refused" && outcome.reason === "target_deleted" && outcome.current && outcome.current.rev !== base + 1);
+    if (outcome?.outcome === "refused" && outcome.reason === "target_deleted") return outcome.current !== undefined && outcome.current.rev !== base + 1;
+    throw new Error(outcome?.outcome === "refused" && outcome.reason === "clock_skew" ? CLOCK_AHEAD : INK_RECHECK);
   }
 
   /** The annotation as the server holds it now (targeted read), or null when it is missing or deleted. */
