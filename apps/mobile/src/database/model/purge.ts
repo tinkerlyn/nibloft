@@ -20,9 +20,20 @@ export function* clearSelection(tx: WriteTransaction, key: string): Task<void> {
   yield* tx.run({ table: framesTable, key: JSON.stringify([key, []]) }, "DELETE FROM database_frames WHERE selection = ?", [key]);
   yield* tx.run(receiptTable, "DELETE FROM database_receipt_coverage WHERE selection = ?", [key]);
   // The selection's person directory goes with its frames (selectionKey: [databaseId, rowId, pageId, blockId]).
-  const [databaseId, rowId, ownerPage] = JSON.parse(key) as [string, string | null, string | null];
+  const selection = selectionParts(key);
+  if (!selection) return;
+  const [databaseId, rowId, ownerPage] = selection;
   if (rowId) yield* forgetDirectories(tx, rowId, "row");
   else if (!ownerPage) yield* forgetDirectories(tx, databaseId, "database");
+}
+
+function selectionParts(key: string): [string, string | null, string | null] | null {
+  try {
+    const parts: unknown = JSON.parse(key);
+    return Array.isArray(parts) && typeof parts[0] === "string" ? (parts as [string, string | null, string | null]) : null;
+  } catch {
+    return null;
+  }
 }
 
 // Source manifests are independent of row and linked selectors. Keep the
