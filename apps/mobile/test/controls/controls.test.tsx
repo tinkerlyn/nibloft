@@ -58,6 +58,7 @@ vi.mock("../../src/connection/runtime", () => ({ connection: {} }));
 vi.mock("../../src/account/preferences/runtime", () => ({ subscribeEmpty: () => () => {} }));
 vi.mock("../../src/design/Sheet", () => ({ Sheet: record("view") }));
 vi.mock("../../modules/shell", () => ({ NativeShellSymbol: record("symbol"), NativeSheetBar: record("bar"), NativeTaskKeys: record("keys") }));
+vi.mock("../../modules/popover", () => ({ NativePopoverAnchor: record("popover") }));
 vi.mock("../../src/account/preferences/AccountProvider", async () => {
   const { tIn } = await import("../../src/reuse/i18n");
   return { useAccountPresentation: () => ({ scheme: native.scheme, locale: native.locale, t: tIn.bind(null, native.locale) }) };

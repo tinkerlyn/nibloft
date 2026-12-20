@@ -69,6 +69,9 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
     footer.adjustsFontForContentSizeCategory = true
     footer.textColor = .secondaryLabel
     footer.numberOfLines = 0
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: ListPopoverController, _: UITraitCollection) in
+      controller.rebuild()
+    }
     rebuild()
   }
 
@@ -91,7 +94,7 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
   }
 
   private func layoutAccessories() {
-    let width = table.bounds.width > 0 ? table.bounds.width : 320
+    let width = table.bounds.width > 0 ? table.bounds.width : listWidth
     if list.searchable {
       let size = header.systemLayoutSizeFitting(CGSize(width: width, height: 0), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
       let target = CGSize(width: width, height: max(size.height, 52))
@@ -149,10 +152,17 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
     resize()
   }
 
+  /// Wider with larger text sizes, so names wrap between words rather than inside them; never narrower than 320 pt.
+  /// Before the popover is presented its traits may not carry a text size yet: then the app's own size applies.
+  private var listWidth: CGFloat {
+    let traits = traitCollection.preferredContentSizeCategory == .unspecified ? nil : traitCollection
+    return max(320, min(520, UIFontMetrics.default.scaledValue(for: 320, compatibleWith: traits)))
+  }
+
   private func resize() {
     table.layoutIfNeeded()
     let height = table.contentSize.height + table.adjustedContentInset.top + table.adjustedContentInset.bottom
-    preferredContentSize = CGSize(width: 320, height: min(max(height, 120), 480))
+    preferredContentSize = CGSize(width: listWidth, height: min(max(height, 120), 480))
   }
 
   // MARK: Search

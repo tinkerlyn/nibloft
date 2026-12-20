@@ -15,7 +15,7 @@ import { isTimerCommand, parseTimerCommand, usesTimerSync } from "../plugins/tim
 import { mobilePersonalCommandSchema, mobileTimerPreferences } from "../reuse/personal";
 import { isCommentWrite, isDiscussionCommand, isPersonalCommand } from "./personal/commands";
 import { hasCommentHead, readCommentHead } from "./personal/store";
-import { differentTaskOccurrence } from "../tasks/model";
+import { differentTaskOccurrence, isTaskCommand, isTaskEdit } from "../tasks/model";
 import { hasDocumentBody } from "../reuse/sidebar";
 import { isInboxCommand } from "../reminders/model";
 import type { PersonalTransport } from "./personal/wire";
@@ -126,14 +126,14 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
   const trash = new Set(frames.find((frame) => frame.type === "sidebar")?.trash?.pages.map(({ id }) => id));
   return entries.flatMap((entry) => {
     if ((entry.state !== "not_sent" && !(pending(entry) && entry.reason === "clock_skew")) || entry.effect.timer?.log?.promptSession !== undefined) return [];
-    if (entry.command.type === "task.check" && !frames.some((frame) => frame.type === "page" && frame.id === entry.effect.personal?.pageId)) return [];
+    if (isTaskCommand(entry.command) && !frames.some((frame) => frame.type === "page" && frame.id === entry.effect.personal?.pageId)) return [];
     const receiptTarget = entry.receipt && "current" in entry.receipt ? entry.receipt.current : undefined;
     const current = {
       ...fieldValues(receiptTarget),
       ...projectedFields(frames, targetId(entry.command)),
       ...entry.review_values,
     };
-    const task = entry.command.type === "task.check" ? entry.effect.task : undefined;
+    const task = isTaskCommand(entry.command) ? entry.effect.task : undefined;
     const date = current.date;
     const taskDates =
       task && (date === null || typeof date === "string")
@@ -149,11 +149,11 @@ export function notSent(entries: Entry[], frames: MobileCatalogEntry[]): NotSent
     const liveCoverPage = coverPage ? frames.find((frame) => frame.type === "page" && frame.id === coverPage) : undefined;
     return [
       {
-        command: entry.command.type === "task.check" || entry.command.type === "timer.log" ? { ...entry.command, id: entry.id } : entry.command,
+        command: isTaskCommand(entry.command) || entry.command.type === "timer.log" ? { ...entry.command, id: entry.id } : entry.command,
         reason: entry.reason!,
         outcome: entry.receipt,
         values: compareEdit(entry.command, entry.base_values, current),
-        ...(entry.command.type === "task.check" && typeof current.taskText === "string" && { currentTaskText: current.taskText }),
+        ...(isTaskCommand(entry.command) && typeof current.taskText === "string" && { currentTaskText: current.taskText }),
         ...(taskDates && { taskDates }),
         ...(entry.effect.personal && { personal: entry.effect.personal }),
         ...(entry.effect.permanentDelete && { pageActionTitle: entry.effect.permanentDelete.title }),
@@ -280,7 +280,7 @@ export function* enqueueIn(
   if (
     isPersonalCommand(command) &&
     !isSavedSearchCommand(command) &&
-    (!(isDiscussionCommand(command) || isInboxCommand(command) || command.type === "task.check") || !effect.personal?.pageId)
+    (!(isDiscussionCommand(command) || isInboxCommand(command) || isTaskCommand(command)) || !effect.personal?.pageId)
   ) {
     throw new Error("The personal command needs a supported local scope.");
   }
@@ -535,7 +535,9 @@ async function canReplay(
 
   if (isSidebarCommand(command) || isPageActionCommand(command) || isSavedSearchCommand(command)) return true;
   switch (command.type) {
-    case "task.check": {
+    case "task.check":
+    case "task.setDueDate":
+    case "task.setAssignees": {
       const frame = page(command.payload.pageId);
       return !!frame && pageWritable(frame) && !frame.locked && hasDocumentBody(frame);
     }
@@ -949,7 +951,9 @@ export async function planBatch(
     const supported =
       command.type === "task.check"
         ? personalSupport?.tasks
-        : command.type === "reminder.dismiss"
+        : isTaskEdit(command)
+          ? personalSupport?.tasks === true && (command.type === "task.setDueDate" ? personalSupport.taskSetDueDate : personalSupport.taskSetAssignees)
+          : command.type === "reminder.dismiss"
           ? personalSupport?.reminders
           : command.type === "notification.read"
             ? personalSupport?.notifications
@@ -999,7 +1003,7 @@ export async function planBatch(
     const span = spans.get(id);
     if (span && batch.length && (preparesFiles || (span <= limit && batch.length + span > limit))) break;
     // A later tap waits while its earlier wire envelope is still in flight.
-    if (command.type === "task.check" && supported && (entry.effect.task?.after || !sameContext(entry, context) || !readyTasks?.has(id))) continue;
+    if (isTaskCommand(command) && supported && (entry.effect.task?.after || !sameContext(entry, context) || !readyTasks?.has(id))) continue;
     const commentWrite = isCommentWrite(command);
     const lineageChanged = !sameContext(entry, context);
     if (command.type === "gallery.create") {
@@ -1227,7 +1231,7 @@ export async function planBatch(
           ? "saved_searches_unavailable"
           : inbox
             ? "inbox_unavailable"
-            : command.type === "task.check"
+            : isTaskCommand(command)
               ? "tasks_unavailable"
               : entry.state === "sent" && !entry.receipt
                 ? "comment_delivery_unconfirmed"
@@ -1611,7 +1615,7 @@ export async function planBatch(
         entry.reason !== "exact_cell_bases_unavailable" &&
         !isDiscussionCommand(entry.command) &&
         !isPageActionCommand(entry.command) &&
-        entry.command.type !== "task.check" &&
+        !isTaskCommand(entry.command) &&
         entry.command.type !== "timer.log"
       )
         continue;

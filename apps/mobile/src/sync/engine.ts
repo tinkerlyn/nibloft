@@ -33,8 +33,9 @@ import { CaptureQueue, type Capture, type Outcome } from "../capture/queue";
 import { mobileCaptureCommandSchema, mobileCommandIdSchema } from "../reuse/capture";
 import { resumeSearchIndex } from "../search/indexing";
 import { querySearch, readSearchPassage, type SearchLocator, type SearchResponse } from "../search/query";
-import { differentTaskOccurrence, taskReviewValues, type TaskRow } from "../tasks/model";
-import { needsTaskRefresh, queueTaskIn, readTasks, reconcileTaskChecks, taskToday } from "../tasks/replica";
+import { differentTaskOccurrence, isTaskCommand, isTaskEdit, taskReviewValues, type TaskAssignees, type TaskEdit, type TaskRow } from "../tasks/model";
+import { needsTaskRefresh, queueTaskEditIn, queueTaskIn, readTasks, reconcileTaskChecks, taskToday, type TaskEditIntent } from "../tasks/replica";
+import { assigneeDirectories, deviceTimeZone, rebaseAssignees } from "../tasks/assignees";
 import { readDiscussion } from "./personal/discussion";
 import { isInboxCommand } from "../reminders/model";
 import { queueInboxAction, readDownloadedReminders, readReminderInbox } from "../reminders/replica";
@@ -340,6 +341,22 @@ export class SyncEngine {
     return this.replica.write((tx) => queueTaskIn(tx, this.services, intent, () => active() && this.personalDataAvailable()));
   }
 
+  /** Which task edits this server takes. Without its flag a control stays hidden and nothing is queued. */
+  supportsTaskEdits = () => {
+    const support = this.services.transport.personal?.support();
+    return { dueDate: support?.tasks === true && support.taskSetDueDate === true, assignees: support?.tasks === true && support.taskSetAssignees === true && support.taskAssigneeDirectory === true };
+  };
+
+  queueTaskEdit(observed: TaskRow, edit: TaskEditIntent, active = () => true) {
+    return this.replica.write((tx) => queueTaskEditIn(tx, this.services, { id: observed.id, observed, edit }, () => active() && this.personalDataAvailable()));
+  }
+
+  readonly taskAssignees = assigneeDirectories(async (pageId, signal) => {
+    const personal = this.services.transport.personal;
+    if (!personal?.taskAssignees || !this.supportsTaskEdits().assignees) throw new Error("Assignees are unavailable on this server.");
+    return personal.taskAssignees(pageId, await this.services.transport.session(), signal);
+  });
+
   readReminderInbox = () => readReminderInbox(this.replica, () => !this.frozen && !this.replica.restoredFromBackup);
   readDownloadedReminders = () => readDownloadedReminders(this.replica, () => !this.frozen && !this.replica.restoredFromBackup, this.now());
 
@@ -407,7 +424,7 @@ export class SyncEngine {
           const frames = yield* readFrames(tx);
           const trashed = pendingTrashedPages(frames, entries);
           return notSent(
-            entries.filter(({ command }) => command.type !== "task.check" || (!catalog?.reset && !trashed.has(command.payload.pageId))),
+            entries.filter(({ command }) => !isTaskCommand(command) || (!catalog?.reset && !trashed.has(command.payload.pageId))),
             frames,
           );
         });
@@ -528,6 +545,7 @@ export class SyncEngine {
     if (command.type === "gallery.create") throw new ConnectionError("cancelled");
     if (command.type === "page.setCover" && canRetryCoverPreparation(entry.reason, entry.effect.coverDraft?.kind)) return this.retryCoverPreparation(entry);
     if (command.type === "timer.log") return this.reviewTimerLog(id);
+    if (isTaskEdit(command)) return this.resubmitTaskEdit({ ...entry, command }, expectedTaskText, expectedTaskDate);
     if (command.type === "task.check") {
       if (this.running) await this.running;
       const session = await this.services.transport.session();
@@ -697,6 +715,27 @@ export class SyncEngine {
       throw new RetryParentFirst();
     const dependsOn = parent ? [parent.id] : [];
     return enqueue(this.replica, this.services, { ...draft, base, dependsOn }, effect, observation ?? discussionContext, id, undefined, replaceCells);
+  }
+
+  /** Retry a held due date or assignee edit on the task as it is now, after the person reviewed it. */
+  private async resubmitTaskEdit(entry: Entry & { command: TaskEdit }, expectedText?: string, expectedDate?: string | null) {
+    const { command } = entry;
+    if (this.running) await this.running;
+    const session = await this.services.transport.session();
+    const catalog = await this.replica.readSnapshot(readCatalogState);
+    const supported = this.supportsTaskEdits()[command.type === "task.setDueDate" ? "dueDate" : "assignees"];
+    if (!catalog || catalog.reset || catalog.session !== session || !this.personal || !supported) throw new Error("Refresh Tasks before retrying.");
+    await this.personal.pullStream({ session, generation: catalog.watermark.incarnation });
+    const { rows } = await this.readTasks();
+    const observed = rows.find((row) => row.id === command.payload.id && row.pageId === command.payload.pageId);
+    if (!observed || (expectedText !== undefined && observed.value.text !== expectedText) || (expectedDate !== undefined && observed.value.date !== expectedDate))
+      throw new Error("The task changed again. Review it before retrying.");
+    const base = entry.base_values.assignees as TaskAssignees | undefined;
+    const edit: TaskEditIntent =
+      command.type === "task.setDueDate"
+        ? { type: command.type, date: command.payload.date, timeZone: command.payload.timeZone ?? deviceTimeZone() }
+        : { type: command.type, ...rebaseAssignees(command.payload, base, observed.assignees ?? { userIds: [], groupIds: [] }) };
+    return this.replica.write((tx) => queueTaskEditIn(tx, this.services, { id: observed.id, observed, edit }, this.personalDataAvailable, entry.id));
   }
 
   enqueue(

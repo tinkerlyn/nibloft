@@ -1,0 +1,52 @@
+{
+  "madeAt": 1772956800000,
+  "token": "nm_at_9LTObrt5bsOTfIEqxZaQuL2WPi13jtU3RsBXtTKS_PM",
+  "identity": {
+    "canonicalOrigin": "https://tasks.test",
+    "instanceId": "11111111111111111111111111111111",
+    "accountId": "476e9f28-f402-4785-8075-6dca3aa4bf3e"
+  },
+  "pageId": "b222078f-2dea-4672-b196-c35661daf26d",
+  "threadId": "41fc4e7a-c649-4d96-9f60-b9147bceaeb5",
+  "readerId": "476e9f28-f402-4785-8075-6dca3aa4bf3e",
+  "queued": [
+    {
+      "sequence": 1,
+      "id": "019ccc75-d630-7028-b595-2c4ef08d6b70",
+      "command": "{\"id\":\"019ccc75-d630-7028-b595-2c4ef08d6b70\",\"dependsOn\":[],\"base\":{\"checked\":\"0.1797720187556.c11103757d5b9b70fe8b296ff162306b5deb632c9d119e38628b0c44911f3383.ae0bf6a37d1370399b30a1bde5f33d978f8d83e949f878c74ba003c47eceac34\"},\"type\":\"task.check\",\"payload\":{\"pageId\":\"b222078f-2dea-4672-b196-c35661daf26d\",\"key\":\"b:plan\",\"text\":\"Plan the launch\",\"checked\":true,\"today\":\"2026-03-08\",\"id\":\"task:c8f8226a7d7809f76131acb125c74582f476a340dd86494e41ceff0c7ab790a5\"}}",
+      "effect": "{\"personal\":{\"pageId\":\"b222078f-2dea-4672-b196-c35661daf26d\",\"authorName\":\"\"},\"task\":{\"date\":null,\"repeat\":null},\"fields\":{\"checked\":true}}",
+      "base_values": "{\"checked\":false}",
+      "state": "queued"
+    },
+    {
+      "sequence": 2,
+      "id": "019ccc75-d630-77cb-895f-ef09ae68e99c",
+      "command": "{\"id\":\"019ccc75-d630-77cb-895f-ef09ae68e99c\",\"dependsOn\":[],\"base\":{},\"type\":\"comment.reply\",\"payload\":{\"body\":\"On it\",\"id\":\"41fc4e7a-c649-4d96-9f60-b9147bceaeb5\"}}",
+      "effect": "{\"personal\":{\"pageId\":\"b222078f-2dea-4672-b196-c35661daf26d\",\"threadId\":\"41fc4e7a-c649-4d96-9f60-b9147bceaeb5\",\"authorName\":\"Reader\"}}",
+      "base_values": "{}",
+      "state": "queued"
+    },
+    {
+      "sequence": 3,
+      "id": "019ccc75-d630-7021-8f4d-5ec5a1075c47",
+      "command": "{\"id\":\"019ccc75-d630-7021-8f4d-5ec5a1075c47\",\"dependsOn\":[],\"base\":{\"read\":\"0.1797720187578.f50e91a9869ca40c5085b17efa714f008530f9daa204f18f554a6c54163bdb0f.c04bd4f4e3331676c1c42900fcf14c9f301f53f8ed50d0146518cafdeda3e241\"},\"type\":\"notification.read\",\"payload\":{\"id\":\"6c1c454f-8c9a-4d55-8f34-cc5e536a5014\"}}",
+      "effect": "{\"personal\":{\"pageId\":\"b222078f-2dea-4672-b196-c35661daf26d\",\"authorName\":\"\"}}",
+      "base_values": "{\"read\":false}",
+      "state": "queued"
+    },
+    {
+      "sequence": 4,
+      "id": "019ccc75-d630-7eec-b187-4112034f9f3c",
+      "command": "{\"id\":\"019ccc75-d630-7eec-b187-4112034f9f3c\",\"dependsOn\":[],\"base\":{\"checked\":\"0.1797720187556.d8e36bfdadba7fdddf25630ae0b2a38734b142dea7d481d8a87a6bfbefd4cbc7.259878dced3138ce8ca6043d83021a244c2f66310247ac85aa1a7055eb34aa6d\"},\"type\":\"task.check\",\"payload\":{\"pageId\":\"b222078f-2dea-4672-b196-c35661daf26d\",\"key\":\"b:water\",\"text\":\"Water plants\",\"checked\":true,\"today\":\"2026-03-08\",\"id\":\"task:57a3c834d336ab1d33b2ee2d2a5f93754c86d4f5762b9d88ed663e4e71cf1003\"}}",
+      "effect": "{\"personal\":{\"pageId\":\"b222078f-2dea-4672-b196-c35661daf26d\",\"authorName\":\"\"},\"task\":{\"date\":\"2026-03-08\",\"repeat\":\"1d\"},\"fields\":{\"checked\":true}}",
+      "base_values": "{\"checked\":false}",
+      "state": "queued"
+    }
+  ],
+  "files": [
+    "accounts/62eecf66490c5a7868d7fa9942c6816d281050ee002c27ce6e417da1c83c149b/identity.json",
+    "accounts/62eecf66490c5a7868d7fa9942c6816d281050ee002c27ce6e417da1c83c149b/initialized",
+    "accounts/62eecf66490c5a7868d7fa9942c6816d281050ee002c27ce6e417da1c83c149b/replica.sqlite.gz",
+    "install-id"
+  ]
+}

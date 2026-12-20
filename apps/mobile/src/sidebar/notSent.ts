@@ -62,6 +62,9 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
     const database = catalog.pages.get(command.payload.databaseId);
     return describeViewFailure(record, command, database && pageTitle(database, t), t);
   }
+  if (command.type === "task.setDueDate" || command.type === "task.setAssignees") {
+    return describeTaskEdit({ ...record, command }, catalog, t, format);
+  }
   if (command.type === "task.check") {
     const page = catalog.pages.get(command.payload.pageId);
     const repeated = !!page && "taskDates" in record && record.taskDates?.repeated;
@@ -226,6 +229,72 @@ export function describeNotSent(record: NotSent | DatabaseFailure, catalog: Cata
               ? t("mobileSidebar.moveFailed")
               : t("mobileSidebar.editFailed");
   return { title, label, intent, current, message, canRetry: true, copyText: undefined };
+}
+
+function assigneeCount(value: unknown) {
+  const assignees = objectValue(value);
+  if (!assignees) return;
+  const count = (Array.isArray(assignees.userIds) ? assignees.userIds.length : 0) + (Array.isArray(assignees.groupIds) ? assignees.groupIds.length : 0);
+  return count;
+}
+
+function describeTaskEdit(
+  record: (NotSent | DatabaseFailure) & { command: Extract<NotSent["command"], { type: "task.setDueDate" | "task.setAssignees" }> },
+  catalog: Catalog,
+  t: Translate,
+  format?: FailureFormat,
+) {
+  const { command, values, reason, outcome } = record;
+  const page = catalog.pages.get(command.payload.pageId);
+  const repeated = !!page && "taskDates" in record && record.taskDates?.repeated;
+  const date = command.type === "task.setDueDate";
+  const showDate = (value: unknown) =>
+    typeof value === "string" ? new Intl.DateTimeFormat(format?.locale, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(value.slice(0, 10) + "T00:00:00Z")) + (value.length > 10 ? " " + value.slice(11, 16) : "") : t("tasks.group.none");
+  const showAssignees = (value: unknown) => {
+    const count = assigneeCount(value);
+    return count === undefined ? undefined : count ? t("mobileTasks.assigneeSummary", { count }) : t("mobileTasks.noAssignees");
+  };
+  const current = date ? values.dueDate?.current : values.assignees?.current;
+  const unavailable = !date && reason === "validation";
+  return {
+    title: page ? pageTitle(page, t) : t("tasks.title"),
+    label: t(date ? (command.payload.date ? "mobileTasks.setDueDate" : "mobileTasks.clearDueDate") : "mobileTasks.setAssignees"),
+    intent: page ? [("currentTaskText" in record && record.currentTaskText) || undefined, date ? showDate(command.payload.date) : showAssignees(command.payload)].filter(Boolean).join("\n") : undefined,
+    current: page && current !== undefined ? (date ? showDate(current) : showAssignees(current)) : undefined,
+    message:
+      outcome?.outcome === "refused" && outcome.reason === "validation" && outcome.message && !unavailable
+        ? outcome.message
+        : t(
+            repeated
+              ? "mobileTasks.alreadyRepeated"
+              : reason === "locked"
+                ? "error.pageLocked"
+                : reason === "access_changed" || reason === "no_permission"
+                  ? "tasks.readOnly"
+                  : reason === "tasks_unavailable"
+                    ? "mobileTasks.editsUnavailable"
+                    : reason === "task_not_listed" || reason === "target_deleted"
+                      ? "mobileTasks.notListed"
+                      : reason === "target_trashed"
+                        ? "error.pageTrashed"
+                        : unavailable
+                          ? "mobileTasks.assigneeUnavailable"
+                          : reason === "clock_skew"
+                            ? "mobileAccount.checkClock"
+                            : "mobileTasks.editChanged",
+          ),
+    canRetry:
+      !!page &&
+      !repeated &&
+      !page.locked &&
+      (page.role === "full" || page.role === "editor") &&
+      reason !== "target_deleted" &&
+      reason !== "target_trashed" &&
+      reason !== "task_not_listed" &&
+      reason !== "tasks_unavailable" &&
+      reason !== "validation",
+    copyText: undefined,
+  };
 }
 
 export function describeTimerLog(record: NotSent & { command: Extract<NotSent["command"], { type: "timer.log" }> }, t: Translate, format?: FailureFormat) {

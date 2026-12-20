@@ -12,7 +12,9 @@ final class TaskKeysView: ExpoView {
       (UIKeyCommand.inputUpArrow, "previous"),
       (UIKeyCommand.inputDownArrow, "next"),
       (" ", "toggle"),
-      ("\r", "open")
+      ("\r", "open"),
+      ("d", "date"),
+      ("a", "assignees")
     ] as [(String, String)]).filter { !arrowsOnly || $0.1 == "previous" || $0.1 == "next" }.map { input, key in
       let command = UIKeyCommand(title: "", action: #selector(route), input: input, propertyList: key)
       command.wantsPriorityOverSystemBehavior = true
