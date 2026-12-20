@@ -11,6 +11,13 @@ export class DraftRefusal extends Error {
   }
 }
 
+/** Thrown by a merged draft's commit when the cell no longer holds the value the draft was merged against. */
+export class DraftCellChanged extends Error {
+  constructor() {
+    super("The cell changed while the draft was being saved.");
+  }
+}
+
 /** The value a merged draft started from, or undefined for a draft saved before drafts kept it (a fingerprint). */
 function draftBase(base: string): CellValue | undefined {
   try {
@@ -36,11 +43,13 @@ export function useCellDraftEditor({
   requiresExplicitSave,
   canReplace = true,
   merge,
+  readCurrent,
 }: {
   value: CellValue;
   initialInput: (value: CellValue) => DraftInput;
   parse: (input: DraftInput) => CellValue | undefined;
-  commit: (value: CellValue, replace: boolean, input: DraftInput) => Promise<void>;
+  /** `live`, for a merged draft: the value `value` was merged against, which the cell must still hold when it is written. */
+  commit: (value: CellValue, replace: boolean, input: DraftInput, live?: CellValue) => Promise<void>;
   close: () => void;
   draftSlot?: CellDraftSlot;
   retainDraft?: () => () => void;
@@ -56,6 +65,8 @@ export function useCellDraftEditor({
    * a cell changed meanwhile is not a conflict.
    */
   merge?: (base: CellValue, draft: CellValue, current: CellValue) => CellValue;
+  /** For a merged draft: the cell as it is now, local edits included, read again when the commit finds it changed. */
+  readCurrent?: () => Promise<CellValue>;
 }) {
   const { t } = useAccountPresentation();
   const [slot] = useState(draftSlot);
@@ -70,7 +81,9 @@ export function useCellDraftEditor({
     }
   });
   const [error, setError] = useState<MessageKey | undefined>(() => (recovery.failed ? "mobileSidebar.editFailed" : undefined));
-  const [session] = useState(() => createEditSession(initial, merge ? JSON.stringify : slot?.fingerprint, recovery.draft?.base));
+  // A draft saved by an earlier version keeps a fingerprint as its base: it is checked and saved exactly as before.
+  const [merged] = useState(() => !!merge && (!recovery.draft || draftBase(recovery.draft.base) !== undefined));
+  const [session] = useState(() => createEditSession(initial, merged ? JSON.stringify : slot?.fingerprint, recovery.draft?.base));
   const [input, setInput] = useState<DraftInput>(recovery.draft?.input ?? defaultInput);
   const [unparsed] = useState(() => (recovery.draft && protectRecoveredInput?.(recovery.draft.input) ? recovery.draft.input : undefined));
   const inputRef = useRef(input);
@@ -153,24 +166,37 @@ export function useCellDraftEditor({
     const candidate = !recovery.draft && input === defaultInput ? initial : parse(input);
     // The journal can finish before the view delivers its optimistic value as a prop.
     const justSaved = savedWhileTyping.current;
-    const current = justSaved && JSON.stringify(value) === JSON.stringify(justSaved.before) ? justSaved.after : value;
-    // A merged draft already contains the current value, so it is written over it.
-    const base = merge && candidate !== undefined ? draftBase(session.base) : undefined;
-    const next = base !== undefined ? merge!(base, candidate!, current) : candidate;
+    let current = justSaved && JSON.stringify(value) === JSON.stringify(justSaved.before) ? justSaved.after : value;
+    // A merged draft already contains the current value, so it is written over it, on condition that the cell still
+    // holds that value: the rendered value can lag behind an edit queued a moment ago (this iPad's upload adding its file).
+    const base = merged && candidate !== undefined ? draftBase(session.base) : undefined;
+    let next = base !== undefined ? merge!(base, candidate!, current) : candidate;
     let refusal: MessageKey | undefined;
-    const outcome = await session.submit(
-      current,
-      next,
-      async (next) => {
-        try {
-          await commit(next, reason === "replace", input);
-        } catch (error) {
-          if (error instanceof DraftRefusal) refusal = error.label;
-          throw error;
-        }
-      },
-      reason === "replace" || base !== undefined,
-    );
+    let outcome: Awaited<ReturnType<typeof session.submit>>;
+    for (let attempt = 1; ; attempt++) {
+      let changed = false;
+      outcome = await session.submit(
+        current,
+        next,
+        async (next) => {
+          try {
+            await commit(next, reason === "replace", input, base !== undefined ? (current ?? null) : undefined);
+          } catch (error) {
+            if (error instanceof DraftRefusal) refusal = error.label;
+            if (error instanceof DraftCellChanged) changed = true;
+            throw error;
+          }
+        },
+        reason === "replace" || base !== undefined,
+      );
+      if (!changed || !readCurrent || attempt === 3) break;
+      try {
+        current = await readCurrent();
+      } catch {
+        break;
+      }
+      next = merge!(base!, candidate!, current);
+    }
     if (outcome === "saved" || outcome === "unchanged") {
       if (inputRef.current !== input) {
         const nextBase = outcome === "saved" ? next! : current;
@@ -235,13 +261,13 @@ export function useCellDraftEditor({
   // A merged draft follows the cell while it is open: a file this iPad's upload or a browser added shows in the editor
   // at once, and the person's own changes stay on top of it. The draft is then based on the cell as it is now.
   useEffect(() => {
-    if (!merge || pending.current) return;
+    if (!merged || pending.current) return;
     const base = draftBase(session.base);
     if (base === undefined || JSON.stringify(base) === JSON.stringify(value)) return;
     const draft = dirty.current ? parse(inputRef.current) : base;
     if (draft === undefined) return;
     session.continueFrom(value);
-    const next = initialInput(merge(base, draft, value));
+    const next = initialInput(merge!(base, draft, value));
     inputRef.current = next;
     setInput(next);
     if (dirty.current) persist(next);
@@ -293,7 +319,7 @@ export function useCellDraftEditor({
   }
 
   // A merged draft follows the cell unless it was saved by an earlier version, with a fingerprint as its base.
-  const followsCell = !!merge && draftBase(session.base) !== undefined;
+  const followsCell = merged;
   return {
     input,
     change,

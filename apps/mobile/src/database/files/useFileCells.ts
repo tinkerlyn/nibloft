@@ -86,10 +86,12 @@ export function useRefusedFiles(runtime: FileCellRuntime | undefined) {
 /**
  * Files whose cell edit the server refused, for Changes not sent with Add again and Discard. Read from the account's
  * replica, not the upload runtime, so it works before the runtime opens and on a server without resumable uploads.
- * `loaded` stays false until the first read, so the generic list can leave cell edits out until then.
+ * `loaded` stays false until the first read, so the generic list can leave cell edits out until then. If the replica
+ * cannot be opened or read, `loaded` turns true with `failed` set: other held edits stay listed, and the generic list
+ * offers no Replace for a cell edit that writes files (`writesFileCell`).
  */
 export function useHeldFileEdits(identity: AccountIdentity, runtime: FileCellRuntime | undefined) {
-  const [state, setState] = useState<{ replica?: Replica; files: KeptFile[]; loaded: boolean }>({ files: [], loaded: false });
+  const [state, setState] = useState<{ replica?: Replica; files: KeptFile[]; loaded: boolean; failed?: boolean }>({ files: [], loaded: false });
   useEffect(() => {
     setState({ files: [], loaded: false });
     let current = true;
@@ -104,7 +106,9 @@ export function useHeldFileEdits(identity: AccountIdentity, runtime: FileCellRun
             (files) => {
               if (current && mine === version) setState({ replica, files, loaded: true });
             },
-            () => undefined,
+            () => {
+              if (current && mine === version) setState({ replica, files: [], loaded: true, failed: true });
+            },
           );
         };
         detach = replica.subscribe(({ changes }) => {
@@ -112,17 +116,20 @@ export function useHeldFileEdits(identity: AccountIdentity, runtime: FileCellRun
         });
         refresh();
       },
-      () => undefined,
+      () => {
+        if (current) setState({ files: [], loaded: true, failed: true });
+      },
     );
     return () => {
       current = false;
       detach?.();
     };
   }, [identity]);
-  const { replica, files, loaded } = state;
+  const { replica, files, loaded, failed = false } = state;
   return {
     files,
     loaded,
+    failed,
     async addAgain(id: string) {
       if (replica && (await addHeldFileAgain(replica, id))) runtime?.run();
     },

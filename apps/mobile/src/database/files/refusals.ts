@@ -41,6 +41,15 @@ export function withoutHeldFileEdits<T extends { command: { id: string; type: st
   return records.filter(({ command }) => !files.has(command.id));
 }
 
+/** A cell edit that writes a file value, so it may add a kept file: when held files could not be read, Replace is not offered for it. */
+export function writesFileCell(command: { type: string; payload?: unknown }) {
+  if (command.type !== "row.setCells") return false;
+  const values = (command.payload as { values?: Record<string, unknown> } | undefined)?.values ?? {};
+  return Object.values(values).some(
+    (value) => Array.isArray(value) && value.some((item) => !!item && typeof item === "object" && "id" in item && "name" in item),
+  );
+}
+
 /** How Changes not sent names a refused file: the row, the property and what to do about it. */
 export function describeFileRefusal(file: KeptFile, t: Translate, formatBytes?: (bytes: number) => string) {
   const reason = file.failure?.reason ?? "refused";

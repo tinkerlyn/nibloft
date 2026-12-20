@@ -177,9 +177,9 @@ function DatabaseView({
     create: createDisabled ? undefined : (group, lane) => chooseRow(undefined, group, lane),
     createBelow: chooseRow,
     addSubItem: createDisabled ? undefined : addSubItem,
-    async commit(rowId, prop, value, expected, relatedRows) {
+    async commit(rowId, prop, value, expected, relatedRows, live) {
       if (!model) return;
-      await commitDatabaseCell(model, selection, info!, canEditRow(rowId), rowId, prop, value, undefined, expected, relatedRows);
+      await commitDatabaseCell(model, selection, info!, canEditRow(rowId), rowId, prop, value, undefined, expected, relatedRows, live);
       send();
     },
   };

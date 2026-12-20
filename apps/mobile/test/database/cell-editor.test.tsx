@@ -12,6 +12,7 @@ import { CellEditor, DraftCellEditor, type CellEditorHandle } from "../../src/da
 import { decodeCellDraft, type CellDraft, type CellDraftSlot } from "../../src/database/cells/core/drafts";
 import { cellFormat } from "../../src/database/cells/core/value";
 import { PropertySettings } from "../../src/database/schema/PropertySettings";
+import { CellChanged } from "../../src/database/model";
 import { commitDatabaseCell } from "../../src/database/writes";
 import type { PageFrame } from "../../src/sync/types";
 import type { CellValue, DatabaseProperty } from "../../src/reuse/database";
@@ -520,7 +521,7 @@ it.each(
     }
 
     await vi.waitFor(async () => expect((await view.readRow("row-0"))?.row.values[prop.id]).toEqual(expected));
-    expect(commit).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(commit).toHaveBeenCalledExactlyOnceWith(expected, ...(prop.type === "file" ? [undefined, initial] : []));
     await vi.waitFor(() => expect(existsSync(path)).toBe(false));
   } finally {
     if (!unmounted) await act(async () => root.unmount());
@@ -978,7 +979,11 @@ describe("file cell draft", () => {
   });
 
   /** An open file cell editor whose cell value and kept files change as the parent renders it again. */
-  async function open(initial: CellValue, saved?: CellDraft) {
+  async function open(
+    initial: CellValue,
+    saved?: CellDraft,
+    model?: { readLiveRow: (...args: unknown[]) => Promise<{ row?: { values: Record<string, CellValue> } }> },
+  ) {
     native.interpolate = true;
     const removeFromCell = vi.fn(async () => true);
     const remove = vi.fn(async (_id: string) => "queued");
@@ -988,13 +993,13 @@ describe("file cell draft", () => {
     const slot = slotAt(join(temp, "checkpoint"));
     if (saved) slot.write(saved);
     const format = cellFormat("en", "mdy", { people: {}, related: {}, rollupTargets: {} });
-    const commit = vi.fn(async (_value: CellValue) => {});
+    const commit = vi.fn(async (_value: CellValue, _relatedRows?: unknown, _live?: CellValue) => {});
     const cancel = vi.fn();
     const render = (value: CellValue, kept: KeptFile[] = []) => {
       native.fileCells.kept = kept;
       return act(async () =>
         root.render(
-          <AdvancedCellContext.Provider value={{ model: undefined as never, selection, online: true, weekStartsOn: 1 }}>
+          <AdvancedCellContext.Provider value={{ model: model as never, selection, online: true, weekStartsOn: 1 }}>
             <DraftCellEditor
               prop={files}
               value={value}
@@ -1046,7 +1051,7 @@ describe("file cell draft", () => {
       expect(f.shown("n.txt")).toBe(true);
       expect(f.shown("a.txt")).toBe(false);
       await f.press("common.save");
-      expect(f.commit).toHaveBeenCalledExactlyOnceWith([file("b"), file("n")]);
+      expect(f.commit).toHaveBeenCalledExactlyOnceWith([file("b"), file("n")], undefined, [file("a"), file("b"), file("n")]);
       expect(native.alert).not.toHaveBeenCalled();
       expect(f.cancel).toHaveBeenCalledOnce();
     } finally {
@@ -1086,7 +1091,7 @@ describe("file cell draft", () => {
       await f.render([file("a"), file("b"), file("n")], [queued("n")]);
       expect(f.shown("n.txt")).toBe(false);
       await f.press("common.save");
-      expect(f.commit).toHaveBeenCalledExactlyOnceWith([file("b")]);
+      expect(f.commit).toHaveBeenCalledExactlyOnceWith([file("b")], undefined, [file("a"), file("b"), file("n")]);
       expect(native.alert).not.toHaveBeenCalled();
     } finally {
       await f.close();
@@ -1111,6 +1116,51 @@ describe("file cell draft", () => {
     }
   });
 
+  it("merges again and saves when the iPad's own file reached the cell just before Done, before the editor saw it", async () => {
+    // The replica already holds the file this iPad's upload queued; the editor's value prop is one render behind.
+    const readLiveRow = vi.fn(async () => ({ row: { values: { files: [file("a"), file("b"), file("i")] } } }));
+    const f = await open([file("a"), file("b")], undefined, { readLiveRow });
+    try {
+      await f.removeItem("a.txt");
+      f.commit.mockImplementationOnce(async () => {
+        throw new CellChanged();
+      });
+      await f.press("common.save");
+      // The first save was merged against the stale value and refused by the live check; nothing was written.
+      expect(f.commit).toHaveBeenNthCalledWith(1, [file("b")], undefined, [file("a"), file("b")]);
+      expect(readLiveRow).toHaveBeenCalledWith(selection, "row-0");
+      expect(f.commit).toHaveBeenNthCalledWith(2, [file("b"), file("i")], undefined, [file("a"), file("b"), file("i")]);
+      expect(f.commit).toHaveBeenCalledTimes(2);
+      expect(native.alert).not.toHaveBeenCalled();
+      expect(f.cancel).toHaveBeenCalledOnce();
+    } finally {
+      await f.close();
+    }
+  });
+
+  it("saves a draft written by an earlier version as before: unchanged cell without an alert, changed cell as a conflict", async () => {
+    const fingerprint = createHash("sha256")
+      .update(JSON.stringify([file("a"), file("b")]))
+      .digest("hex");
+    const unchanged = await open([file("a"), file("b")], { base: fingerprint, input: JSON.stringify([file("b")]) });
+    try {
+      await unchanged.press("common.save");
+      expect(unchanged.commit).toHaveBeenCalledExactlyOnceWith([file("b")]);
+      expect(native.alert).not.toHaveBeenCalled();
+      expect(unchanged.cancel).toHaveBeenCalledOnce();
+    } finally {
+      await unchanged.close();
+    }
+    const changed = await open([file("a"), file("b"), file("w")], { base: fingerprint, input: JSON.stringify([file("b")]) });
+    try {
+      await changed.press("common.save");
+      expect(changed.commit).not.toHaveBeenCalled();
+      expect(native.alert).toHaveBeenCalledWith("mobileSidebar.syncConflicted", undefined, expect.any(Array));
+    } finally {
+      await changed.close();
+    }
+  });
+
   it("saves again without a conflict when the cell changed while a failed save was in flight", async () => {
     const f = await open([file("a"), file("b")]);
     try {
@@ -1129,7 +1179,7 @@ describe("file cell draft", () => {
       await first;
       native.alert.mockClear();
       await f.press("common.save");
-      expect(f.commit).toHaveBeenLastCalledWith([file("b"), file("w")]);
+      expect(f.commit).toHaveBeenLastCalledWith([file("b"), file("w")], undefined, [file("a"), file("b"), file("w")]);
       expect(native.alert).not.toHaveBeenCalled();
     } finally {
       await f.close();
@@ -1143,7 +1193,7 @@ describe("file cell draft", () => {
       // A browser added a file and removed another meanwhile.
       await f.render([file("a"), file("w")]);
       await f.press("common.save");
-      expect(f.commit).toHaveBeenCalledExactlyOnceWith([file("w")]);
+      expect(f.commit).toHaveBeenCalledExactlyOnceWith([file("w")], undefined, [file("a"), file("w")]);
       expect(native.alert).not.toHaveBeenCalled();
     } finally {
       await f.close();

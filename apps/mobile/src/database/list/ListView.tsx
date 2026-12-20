@@ -181,7 +181,7 @@ export function ListView({ info, source, rows, range, anchor, onRange, groupFold
                             format={format}
                             rowId={id}
                             rowTitle={row.row.title}
-                            commit={(next, relatedRows) => rowActions.commit(id, prop, next, undefined, relatedRows)}
+                            commit={(next, relatedRows, live) => rowActions.commit(id, prop, next, undefined, relatedRows, live)}
                             retainDraft={rowActions.retainDraft}
                             draftSlot={rowActions.draft?.(id, prop.id)}
                             createOption={rowActions.createOption?.(prop)}

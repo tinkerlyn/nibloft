@@ -1,6 +1,6 @@
 import { useFilePages } from "../file/useFilePages";
 import { FileCellRefusals } from "../database/files/FileCellRefusals";
-import { withoutHeldFileEdits } from "../database/files/refusals";
+import { withoutHeldFileEdits, writesFileCell } from "../database/files/refusals";
 import { useFileCellRuntime, useFileCellsSupported, useHeldFileEdits, useRefusedFiles } from "../database/files/useFileCells";
 import { LocalDocument } from "../document/LocalDocument";
 import { writableParent } from "../file/create";
@@ -1702,6 +1702,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 {intendedDue && <Text style={foreground}>{intendedDue}</Text>}
                 {currentDue && <Text style={foreground}>{currentDue}</Text>}
                 {canRetry &&
+                  !(heldFiles.failed && writesFileCell(command)) &&
                   (command.type !== "timer.log" || !!timerTracking) &&
                   (!write || replica.engine?.supportsCommentWrites()) &&
                   (!isViewCommand(command) || server?.descriptor.operations.commands?.views === true) &&

@@ -141,8 +141,8 @@ export function DatabaseRowPage(props: Props) {
     const mark = row.marks[prop.id];
     const limited = scopedCellReason(prop.type, !fromSource);
     const reason = cellWriteReason(window.info, canEdit, prop, value, mark) ?? (limited && !scoped ? "mobileDatabase.needsDatabase" : limited);
-    const commit = async (value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[]) => {
-      await commitDatabaseCell(model, selection, window.info, canEdit, rowId, prop, value, cellValue(row, prop), expected, relatedRows);
+    const commit = async (value: CellValue, expected?: CellValue, relatedRows?: readonly RelatedRowDraft[], live?: CellValue) => {
+      await commitDatabaseCell(model, selection, window.info, canEdit, rowId, prop, value, cellValue(row, prop), expected, relatedRows, live);
       send();
     };
     const cell = (
@@ -177,7 +177,7 @@ export function DatabaseRowPage(props: Props) {
           editorRef={editor}
           retainDraft={retainDraft}
           draftSlot={model.cellDraft(selection, rowId, prop.id)}
-          commit={(next, rows) => commit(next, undefined, rows)}
+          commit={(next, rows, live) => commit(next, undefined, rows, live)}
           cancel={() => setEditing((current) => (current === editing ? undefined : current))}
           returnKey={() => {
             void editor.current?.submit().then((ok) => {

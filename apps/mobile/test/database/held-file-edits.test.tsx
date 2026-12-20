@@ -4,12 +4,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AccountIdentity } from "../../src/connection/types";
 import type { FileCellRuntime } from "../../src/database/files/native";
 import type { KeptFile } from "../../src/database/files/uploads";
-import { withoutHeldFileEdits } from "../../src/database/files/refusals";
+import { withoutHeldFileEdits, writesFileCell } from "../../src/database/files/refusals";
 
 const fake = vi.hoisted(() => ({
   open: undefined as undefined | ((replica: unknown) => void),
+  fail: undefined as undefined | ((error: Error) => void),
   listener: undefined as undefined | ((commit: { changes: { table: string }[] }) => void),
-  held: [] as unknown[],
+  held: [] as unknown[] | Error,
   addAgain: vi.fn(async () => true),
   discard: vi.fn(async () => true),
 }));
@@ -21,15 +22,19 @@ vi.mock("react", async () => {
 vi.mock("../../src/storage/expo", () => ({
   replicaStorage: {
     open: () =>
-      new Promise((resolve) => {
+      new Promise((resolve, reject) => {
         fake.open = resolve;
+        fake.fail = reject;
       }),
   },
 }));
 vi.mock("../../src/connection/runtime", () => ({ connection: { getSnapshot: () => ({ profiles: [] }), subscribe: () => () => {} } }));
 vi.mock("../../src/database/files/native", () => ({ openFileCellUploads: vi.fn() }));
 vi.mock("../../src/database/files/uploads", () => ({
-  readHeldFiles: async () => fake.held,
+  readHeldFiles: async () => {
+    if (fake.held instanceof Error) throw fake.held;
+    return fake.held;
+  },
   addHeldFileAgain: fake.addAgain,
   discardHeldFile: fake.discard,
 }));
@@ -115,4 +120,26 @@ it("starts the upload runtime's next pass after Add again when the runtime is op
   await act(async () => fake.open!(replica));
   await act(() => latest.addAgain("kept"));
   expect(run).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["the replica cannot be opened", async () => fake.fail!(new Error("disk full"))],
+  [
+    "the held files cannot be read",
+    async () => {
+      fake.held = new Error("database is locked");
+      fake.open!(replica);
+    },
+  ],
+])("lists other held edits when %s, and offers no Replace for a cell edit that writes files", async (_case, failure) => {
+  const fileEdit = { command: { id: "file edit", type: "row.setCells", payload: { values: { "p:files": [{ id: "a", name: "a.txt" }] } } } };
+  const textEdit = { command: { id: "text edit", type: "row.setCells", payload: { values: { "p:notes": "Field notes" } } } };
+  const rename = { command: { id: "rename", type: "page.update", payload: {} } };
+  await act(async () => root.render(<Probe />));
+  await act(failure);
+  expect(latest).toMatchObject({ loaded: true, failed: true, files: [] });
+  // Every held edit is listed again, so none disappears while the failed count still counts it ...
+  expect(withoutHeldFileEdits([fileEdit, textEdit, rename], latest)).toEqual([fileEdit, textEdit, rename]);
+  // ... and Changes not sent leaves out the action button (Replace) where the edit may add a kept file.
+  expect([fileEdit, textEdit, rename].map(({ command }) => writesFileCell(command))).toEqual([true, false, false]);
 });

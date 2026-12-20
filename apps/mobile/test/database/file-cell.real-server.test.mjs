@@ -4,7 +4,10 @@ import { afterEach, expect, it } from "vitest";
 import { AccountRecovery } from "../../src/account/recovery/flow";
 import { ConnectionError } from "../../src/connection/errors";
 import { fileCellUploadMigration } from "../../src/database/files/migration";
+import { mergeFileDraft } from "../../src/database/cells/advanced/draft";
+import { CellChanged } from "../../src/database/model";
 import { canRetryFile } from "../../src/database/files/refusals";
+import { commitDatabaseCell } from "../../src/database/writes";
 import { uploadTransport } from "../../src/database/files/transport";
 import { FileCellUploads, pendingFileCellWork } from "../../src/database/files/uploads";
 import { uuid7 } from "../../src/import/jobs";
@@ -1107,4 +1110,35 @@ it("queues one cell edit when two uploaders reach the same recorded attachment a
   await settle(account);
   expect(cellCommands(account.f)).toHaveLength(1);
   expect(await serverCell(account)).toEqual([{ id: serverAttachments(account)[0].id, name: "raced.txt" }]);
+}, 60_000);
+
+it("keeps the iPad's own file when Done is tapped as its cell edit is queued, before the editor saw it", async () => {
+  const account = await setup();
+  const { f, model, selection, row, evidence } = account;
+  const a = await upload(f.browser, row.id, "a.txt");
+  const b = await upload(f.browser, row.id, "b.txt");
+  ok(await f.browser.patch(account.route, { values: { [evidence.id]: [a, b] } }));
+  await settle(account);
+  const view = model.openView(selection);
+  cleanup.push(async () => view.close());
+  const { info } = await view.readRowWindow(row.id);
+  // The editor opened on [a, b] and the person removed a. Its value prop is one render behind the replica:
+  const base = await localCell(account);
+  const shown = base;
+  const draft = [b];
+  await keep(account, "ipad.txt");
+  await account.uploads.run();
+  const ipad = (await localCell(account)).find(({ name }) => name === "ipad.txt");
+  expect(ipad).toBeTruthy();
+  // Done: the save merged against the stale value is refused, nothing is written ...
+  const save = (current) =>
+    commitDatabaseCell(model, selection, info, true, row.id, evidence, mergeFileDraft(base, draft, current), undefined, undefined, undefined, current);
+  await expect(save(shown)).rejects.toBeInstanceOf(CellChanged);
+  expect(await localCell(account)).toEqual([a, b, ipad]);
+  // ... and the editor merges again against the cell as it is now.
+  await save(await localCell(account));
+  await settle(account);
+  expect(await serverCell(account)).toEqual([b, ipad]);
+  expect(await account.engine.readNotSent()).toEqual([]);
+  expect(await keptRows(account)).toEqual([]);
 }, 60_000);

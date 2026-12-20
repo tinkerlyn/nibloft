@@ -313,7 +313,7 @@ export function TableView({ info, source, rows, range, anchor, onRange, groupFol
               editorRef={editor}
               retainDraft={rowActions.retainDraft}
               draftSlot={rowActions.draft?.(id, prop.id)}
-              commit={(next, relatedRows) => rowActions.commit(id, prop, next, undefined, relatedRows)}
+              commit={(next, relatedRows, live) => rowActions.commit(id, prop, next, undefined, relatedRows, live)}
               cancel={() => setEditing((current) => (current === editing ? undefined : current))}
               returnKey={() => onKey("return")}
               tabKey={onKey}

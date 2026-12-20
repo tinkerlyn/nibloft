@@ -14,9 +14,9 @@ import { popoverCells } from "./popover/content";
 import { PopoverCellEditor } from "./popover/PopoverCellEditor";
 import { Cell as CoreCell, CoreCellEditor } from "./core/Cell";
 import type { CellDraftSlot } from "./core/drafts";
-import { DraftRefusal, useCellDraftEditor } from "./core/useCellDraftEditor";
+import { DraftCellChanged, DraftRefusal, useCellDraftEditor } from "./core/useCellDraftEditor";
 import { editKind, editText, markLabel, parseCellText, type CellFormat } from "./core/value";
-import type { RelatedRowDraft } from "../model";
+import { CellChanged, type RelatedRowDraft } from "../model";
 
 type CellProps = ComponentProps<typeof CoreCell> & {
   rowId: string;
@@ -71,7 +71,8 @@ type EditorProps = {
   rowId?: string;
   tabKey?: (key: "tab" | "backtab") => void;
   rowTitle?: string;
-  commit: (value: CellValue, relatedRows?: readonly RelatedRowDraft[]) => Promise<void>;
+  /** `live`: for a file cell, the value the cell must still hold when `value` is written (see `commitDatabaseCell`). */
+  commit: (value: CellValue, relatedRows?: readonly RelatedRowDraft[], live?: CellValue) => Promise<void>;
   cancel: () => void;
   returnKey: () => void;
   retainDraft?: () => () => void;
@@ -135,6 +136,10 @@ export function DraftCellEditor({ prop, value, format, editorRef, rowId, rowTitl
     requiresExplicitSave: prop.type === "relation" ? (input) => !!readRelationDraft(input)?.relatedRows.length : undefined,
     // Files added on this iPad reach the cell while its editor is open, and the browser can add files too.
     merge: prop.type === "file" ? mergeFileDraft : undefined,
+    readCurrent:
+      prop.type === "file" && context?.model && rowId
+        ? async () => (await context.model!.readLiveRow(context.selection, rowId)).row?.values[prop.id] ?? null
+        : undefined,
     invalid: ["number", "currency", "percent"].includes(prop.type) ? "cell.invalidNumber" : "mobileDatabase.invalidValue",
     initialInput(initial) {
       if (advanced) return encodeAdvancedDraft(prop, initial);
@@ -147,7 +152,7 @@ export function DraftCellEditor({ prop, value, format, editorRef, rowId, rowTitl
       if (!Array.isArray(input)) return parseCellText(prop, input, format.numberLocale, dateOrder);
       return prop.type === "multi_select" ? (input.length ? input : null) : (input[0] ?? null);
     },
-    async commit(next, _replace, input) {
+    async commit(next, _replace, input, live) {
       const relatedRows = prop.type === "relation" ? (readRelationDraft(input)?.relatedRows ?? []) : [];
       if (prop.type === "relation") {
         const previous = (value as string[] | null) ?? [];
@@ -158,7 +163,13 @@ export function DraftCellEditor({ prop, value, format, editorRef, rowId, rowTitl
         }
       }
       if (relatedRows.length) await commit(next, relatedRows);
-      else await commit(next);
+      else if (live !== undefined) {
+        try {
+          await commit(next, undefined, live);
+        } catch (error) {
+          throw error instanceof CellChanged ? new DraftCellChanged() : error;
+        }
+      } else await commit(next);
     },
   });
   useImperativeHandle(editorRef, () => ({ submit, cancel: cancelEdit }));
