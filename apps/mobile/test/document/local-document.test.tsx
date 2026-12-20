@@ -141,6 +141,7 @@ it("copies a refused draft and only discards it after confirmation", async () =>
 it.each([
   ["gone", false],
   ["dependencies", true],
+  ["ended", true],
 ] as const)("shows text recovered from editor rows read-only with Copy and Discard but no Retry (%s)", async (issue, pageShown) => {
   const { Text } = await import("react-native");
   h.store.read.mockResolvedValue({ text: "Typed", issue, recovered: true });
@@ -151,7 +152,7 @@ it.each([
   expect(h.buttons.has("mobileDiscussion.retry")).toBe(false);
   expect(h.buttons.has("documentReader.copyDraft")).toBe(true);
   expect(h.buttons.has("documentReader.discardDraft")).toBe(true);
-  // A restore that could not place the text leaves the page there: it shows below the text.
+  // A restore that could not place the text, or access granted again, leaves the page there: it shows below the text.
   expect(h.labels.has("The page itself")).toBe(pageShown);
 });
 

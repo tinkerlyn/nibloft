@@ -13,6 +13,7 @@ import {
 } from "../../storage";
 import { guardCommit, storageTransaction } from "../../storage/transaction";
 import { recoveryLocked } from "../../sync/outbox";
+import { deleteDraftText, orphanedDraftText } from "./access";
 
 /** The server's limit for one decoded update. A merged row never grows past it. */
 export const UPDATE_LIMIT = 128 * 1024;
@@ -104,7 +105,7 @@ export function* markDispatched(tx: WriteTransaction, pageId: string, operationI
   );
 }
 
-/** Marks rows acknowledged and removes their journal rows in the same write. */
+/** Marks rows acknowledged and removes their journal rows, and a draft row's typed text, in the same write. */
 export function* acknowledgeDocumentEdits(tx: WriteTransaction, pageId: string, operationIds: readonly string[]): Task<void> {
   for (const id of operationIds) yield* acknowledgeDocumentUpdate(tx, pageId, id);
   yield* tx.run(
@@ -112,6 +113,7 @@ export function* acknowledgeDocumentEdits(tx: WriteTransaction, pageId: string, 
     "DELETE FROM document_edits WHERE page_id = ? AND operation_id IN (SELECT value FROM json_each(?))",
     [pageId, ids(operationIds)],
   );
+  yield* deleteDraftText(tx, pageId, operationIds);
 }
 
 /**
@@ -127,7 +129,7 @@ export function* renumberDocumentEdit(tx: WriteTransaction, pageId: string, from
   ]);
 }
 
-/** Deletes every unacknowledged local row of a page and its journal rows. */
+/** Deletes every unacknowledged local row of a page, its journal rows and its draft rows' typed text. */
 export function* discardDocumentEdits(tx: WriteTransaction, pageId: string): Task<void> {
   yield* storageTransaction(tx).runInternal(
     { table: "document_updates", key: pageId },
@@ -135,20 +137,33 @@ export function* discardDocumentEdits(tx: WriteTransaction, pageId: string): Tas
     [pageId],
   );
   yield* tx.run({ table: "document_edits", key: pageId }, "DELETE FROM document_edits WHERE page_id = ?", [pageId]);
+  yield* deleteDraftText(tx, pageId);
 }
 
-/** Rows whose journal row lost its update, when another feature deleted the page's local rows. */
+/**
+ * Rows whose journal row lost its update, when another feature deleted the page's local rows, and typed text whose
+ * draft row is gone.
+ */
 export const orphanedEdits = `SELECT 1 FROM document_edits e WHERE NOT EXISTS (
   SELECT 1 FROM document_updates u WHERE u.page_id = e.page_id AND u.operation_id = e.operation_id AND u.origin = 'local' AND u.acknowledged = 0
-)`;
+) UNION ALL ${orphanedDraftText}`;
 
-/** Deletes journal rows whose update is gone, together with the text typed into them. */
+/** Deletes journal rows whose update is gone, together with the text typed into them, and orphaned draft text. */
 export function* deleteOrphanedEdits(tx: WriteTransaction): Task<void> {
   yield* tx.run(
     { table: "document_edits" },
     `DELETE FROM document_edits WHERE NOT EXISTS (
       SELECT 1 FROM document_updates u WHERE u.page_id = document_edits.page_id AND u.operation_id = document_edits.operation_id
         AND u.origin = 'local' AND u.acknowledged = 0
+    )`,
+  );
+  yield* tx.run(
+    { table: "document_draft_edits" },
+    `DELETE FROM document_draft_edits WHERE NOT EXISTS (
+      SELECT 1 FROM document_updates u WHERE u.page_id = document_draft_edits.page_id AND u.operation_id = document_draft_edits.operation_id
+        AND u.origin = 'local' AND u.acknowledged = 0
+    ) AND NOT EXISTS (
+      SELECT 1 FROM sync_detached_updates x WHERE x.page_id = document_draft_edits.page_id AND x.operation_id = document_draft_edits.operation_id
     )`,
   );
 }

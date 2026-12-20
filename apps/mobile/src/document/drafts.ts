@@ -9,7 +9,20 @@ import { recoveryLocked } from "../sync/outbox";
 import type { CommandContext } from "../sync/types";
 import { draftParagraphs, draftText, editDraft } from "./draftText";
 import { DocumentJournal, type Block } from "./edit/journal";
-import { RECOVERED_TEXT, readRecoveredText } from "./edit/access";
+import {
+  accessEndedEarlier,
+  appendDraftText,
+  deleteDraftText,
+  draftTexts,
+  endedDraftText,
+  forgetAccessEnded,
+  RECOVERED_TEXT,
+  readRecoveredText,
+  readTrashHolds,
+  recordDraftText,
+  shownBuffer,
+} from "./edit/access";
+import { addedText } from "./edit/typed";
 import { DocumentRequestBudget, DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
 export function* seedDocument(tx: WriteTransaction, pageId: string, command: string, databaseId?: string): Task<void> {
@@ -29,7 +42,7 @@ type Draft = CommandContext & {
 };
 type DraftRead = {
   text: string; base?: Uint8Array;
-  issue?: Refusal | "rich" | "upgrade";
+  issue?: Refusal | "rich" | "upgrade" | "ended";
   /** Text recovered from editor rows, offered with Copy and Discard only: nothing is left to retry. */
   recovered?: true;
 };
@@ -39,11 +52,14 @@ const watched = new Set([...authority, "document_updates", "sync_detached_update
 const access = new Set(["sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const shown = (refusal: Refusal | Block): Refusal => (refusal === "too-large" ? "rejected" : refusal);
 
+// A draft of an earlier catalog session that the trash holds is offered too: its rows are reconciled before anything is
+// sent, once the page is restored, and become recovery text if it is deleted for good.
 function* context(tx: ReadTransaction, id: string) {
   const catalog = yield* readCatalogState(tx);
   if (!catalog || (yield* recoveryLocked(tx))) return;
   const [draft] = yield* tx.all<Draft>("SELECT * FROM document_drafts WHERE page_id = ?", [id]);
-  if (!draft || draft.session !== catalog.session) return;
+  if (!draft) return;
+  if (draft.session !== catalog.session && !(yield* readTrashHolds(tx)).some(({ page_id }) => page_id === id)) return;
   return { draft, catalog };
 }
 
@@ -99,32 +115,44 @@ function* localDocument(tx: ReadTransaction, id: string) {
   return { doc, pending, covered, version: snapshot?.version };
 }
 
-function* recoverText(tx: ReadTransaction, id: string) {
-  // Use locally written bytes only when the catalog no longer grants access.
+function* recoverText(tx: ReadTransaction, id: string, createId: string) {
+  // Use locally written bytes only when the catalog no longer grants access. Rows an earlier build set aside when access
+  // ended give only their typed text (`draftTexts`), never their bytes: they can carry other people's text. The
+  // plain-text buffer is the draft's `recovery_text`.
   const updates = yield* tx.all<{ bytes: Uint8Array }>(
     `SELECT bytes FROM (
        SELECT sequence, bytes FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0
-       UNION ALL SELECT sequence, bytes FROM sync_detached_updates WHERE page_id = ?
-     ) ORDER BY sequence`, [id, id],
+       UNION ALL SELECT sequence, bytes FROM sync_detached_updates WHERE page_id = ? AND operation_id = ?
+     ) ORDER BY sequence`, [id, id, RECOVERED_TEXT],
   );
-  if (!updates.length) return;
+  const setAside = yield* tx.all<{ operation_id: string }>(
+    "SELECT operation_id FROM sync_detached_updates WHERE page_id = ? AND operation_id NOT IN (?, ?) ORDER BY sequence", [id, RECOVERED_TEXT, createId],
+  );
+  const earlier = setAside.length ? yield* draftTexts(tx, id) : undefined;
+  const typed = setAside.map(({ operation_id }) => earlier?.get(operation_id) ?? "").join("").replace(/^\n+/, "");
+  if (!updates.length) return setAside.length ? typed : undefined;
   const doc = new Doc();
   try {
     for (const { bytes } of updates) applyUpdate(doc, bytes);
     const paragraphs = draftParagraphs(doc);
-    if (paragraphs?.length && !doc.store.pendingStructs && !doc.store.pendingDs) return draftText(paragraphs);
-    // Some journal entries depend on server blocks that have been purged. Recover
-    // their inserted characters without reconstructing the inaccessible server copy.
-    return updates.flatMap(({ bytes }) => decodeUpdate(bytes).structs.flatMap((item) =>
-      item instanceof Item && item.content instanceof ContentString ? [item.content.str] : [])).join("\n");
+    const text = paragraphs?.length && !doc.store.pendingStructs && !doc.store.pendingDs
+      ? draftText(paragraphs)
+      // Some journal entries depend on server blocks that have been purged. Recover
+      // their inserted characters without reconstructing the inaccessible server copy.
+      : updates.flatMap(({ bytes }) => decodeUpdate(bytes).structs.flatMap((item) =>
+        item instanceof Item && item.content instanceof ContentString ? [item.content.str] : [])).join("\n");
+    return typed.trim() ? `${typed}\n${text}` : text;
   } finally {
     doc.destroy();
   }
 }
 
 /**
- * Text recovered from a page's editor rows, for a page with no draft of this session: when access ended the page is
- * gone; when a restore or a new session could not place the rows, the page is there but lacks what they depend on.
+ * Text recovered from a page's editor rows or draft rows, for a page with no draft of this session. When the catalog
+ * does not list the page, it is gone. When it does, either text was typed into its draft before access ended (here
+ * or on an earlier build) and access was granted again, which the draft notes (`access_ended`, set by
+ * `endDraftAccess` and when rows an earlier build set aside become text), or a restore or a new session could not
+ * place the rows and the page lacks what they depend on: editor rows, and drafts whose rows could not be placed.
  */
 function* recovered(tx: ReadTransaction, id: string): Task<DraftRead | undefined> {
   const catalog = yield* readCatalogState(tx);
@@ -132,7 +160,10 @@ function* recovered(tx: ReadTransaction, id: string): Task<DraftRead | undefined
   const text = yield* readRecoveredText(tx, id);
   if (text === undefined) return;
   const [page] = yield* tx.all("SELECT 1 FROM sync_frames WHERE key = 'page:' || ?", [id]);
-  return { text, issue: page ? "dependencies" : "gone", recovered: true };
+  if (!page) return { text, issue: "gone", recovered: true };
+  // Every column: replicas older than migration 604 have no access_ended.
+  const [draft] = yield* tx.all<{ access_ended?: number }>("SELECT * FROM document_drafts WHERE page_id = ?", [id]);
+  return { text, issue: draft?.access_ended ? "ended" : "dependencies", recovered: true };
 }
 
 function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire: boolean) {
@@ -144,9 +175,16 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
   const refusal = draft.blocked && !clock ? shown(draft.refusal ?? "forbidden") : undefined;
   // Without access the rows cannot be sent, so a clock wait reads as the access state, with Copy and Discard.
   if (!access) {
-    const text = yield* recoverText(tx, id);
+    // Access ended on an earlier build, which kept the draft's rows and buffer: until the next catalog write ends it,
+    // the reader offers what that write will keep. Not while its space has just been left and the next catalog has
+    // still to confirm a remaining grant: the draft reads as without access, with Retry, as on build 11.
+    if ((yield* accessEndedEarlier(tx, id)) && !(yield* tx.all("SELECT 1 FROM space_departed_pages WHERE key = 'page:' || ?", [id])).length) {
+      const kept = yield* endedDraftText(tx, id);
+      return kept?.trim() ? ({ text: kept, issue: "gone", recovered: true } satisfies DraftRead) : undefined;
+    }
+    const text = yield* recoverText(tx, id, draft.create_id);
     if (text === undefined && draft.recovery_text === null) return;
-    return { text: draft.recovery_text ?? text ?? "", issue: draft.generation !== catalog.watermark.incarnation
+    return { text: (yield* shownBuffer(tx, id, draft.recovery_text)) ?? text ?? "", issue: draft.generation !== catalog.watermark.incarnation
       ? "generation" : refusal ?? "forbidden" } satisfies DraftRead;
   }
   const { doc, pending, covered, version } = yield* localDocument(tx, id);
@@ -154,7 +192,7 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
     if (mayRetire && access.confirmed && !pending && covered && version !== undefined && draft.recovery_text === null && !refusal) return { retire: true } as const;
     const paragraphs = draftParagraphs(doc);
     return {
-      text: draft.recovery_text ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id)) ?? ""),
+      text: (yield* shownBuffer(tx, id, draft.recovery_text)) ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
       base: paragraphs && encodeStateAsUpdate(doc),
       issue: refusal ?? (draft.recovery_text !== null || !paragraphs ? "rich" : !supported ? "upgrade" : clock && pending ? "clock" : undefined),
     } satisfies DraftRead;
@@ -334,14 +372,27 @@ export class DocumentDrafts {
           yield* tx.run({ table: "sync_detached_updates", key: id },
             `INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES (?, ?, ?)
              ON CONFLICT(page_id, operation_id) DO UPDATE SET bytes = excluded.bytes`, [id, access.draft.create_id, bytes]);
+          // The buffer holds the whole text as the person saw it. What each save typed into it, from the text the
+          // previous save left (or the editor's base, for the first), is what they keep if access to the page ends.
+          // Without either, nothing tells what they typed: the text is the page's, other people's included.
+          const previous = access.draft.recovery_text;
+          const seen = previous ?? (paragraphs ? draftText(paragraphs) : undefined);
+          const typed = seen === undefined ? "" : addedText(seen, value);
+          if (previous === null) yield* recordDraftText(tx, id, access.draft.create_id, typed);
+          else yield* appendDraftText(tx, id, access.draft.create_id, typed);
           return base;
         }
-        if (draftText(paragraphs) === value) return base ?? encodeStateAsUpdate(editor);
+        const before = draftText(paragraphs);
+        if (before === value) return base ?? encodeStateAsUpdate(editor);
         const vector = encodeStateVector(editor);
         editDraft(editor, paragraphs, value);
         const bytes = encodeStateAsUpdate(editor, vector);
         guardCommit(tx, allowed);
-        yield* appendDocumentUpdate(tx, { pageId: id, operationId: newId(), bytes, origin: "local" });
+        const operationId = newId();
+        yield* appendDocumentUpdate(tx, { pageId: id, operationId, bytes, origin: "local" });
+        // What this save typed, which the person keeps instead of the row if access to the page ends: the row can carry
+        // copies of other people's text (Enter in the middle of their line moves its end to a new paragraph).
+        yield* recordDraftText(tx, id, operationId, addedText(before, value));
         // Keep the basis of the actual input, including this change. A second
         // queued keystroke must not delete other panes' concurrently merged text.
         return encodeStateAsUpdate(editor);
@@ -372,15 +423,18 @@ export class DocumentDrafts {
         guardCommit(tx, () => { if (!available()) throw new ConnectionError("cancelled"); });
         yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ? AND operation_id = ?",
           [id, RECOVERED_TEXT]);
+        yield* forgetAccessEnded(tx, id);
         return;
       }
       guardCommit(tx, () => { if (!available()) throw new ConnectionError("cancelled"); });
       yield* storageTransaction(tx).runInternal({ table: "document_updates", key: id },
         "DELETE FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0", [id]);
       yield* tx.run({ table: "document_edits", key: id }, "DELETE FROM document_edits WHERE page_id = ?", [id]);
+      yield* deleteDraftText(tx, id);
       yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ?", [id]);
       yield* tx.run({ table: "document_drafts", key: id },
         "UPDATE document_drafts SET retired = 1, blocked = 0, refusal = NULL, refused_catalog = NULL, recovery_text = NULL WHERE page_id = ?", [id]);
+      yield* forgetAccessEnded(tx, id);
     });
     this.sender.reset(id);
   }

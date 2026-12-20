@@ -169,8 +169,8 @@ function MountedDraft({ store, identity, pageId, children }: {
           } },
         ]))}
       </View>}
-      {/* Text a restore could not place: the page itself is still there, below it. */}
-      {draft.recovered && draft.issue === "dependencies" && children}
+      {/* Text a restore could not place, or typed while access had ended: the page itself is still there, below it. */}
+      {draft.recovered && (draft.issue === "dependencies" || draft.issue === "ended") && children}
     </View>
   );
 }

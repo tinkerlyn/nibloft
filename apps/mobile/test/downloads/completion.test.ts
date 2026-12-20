@@ -3,6 +3,7 @@ import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-tem
 import { downloadHierarchy, spaceSummaries } from "../../src/downloads/hierarchy";
 import { refreshAfter, type DownloadView } from "../../src/downloads/model";
 import { DownloadFailure } from "../../src/downloads/wire";
+import { readRecoveredText, RECOVERED_TEXT, recoveryUpdate } from "../../src/document/edit/access";
 import { appendDocumentUpdate } from "../../src/storage";
 import { ReplicaManager } from "../../src/storage/manager";
 import { replicaMigrations } from "../../src/storage/migrations";
@@ -171,7 +172,9 @@ it("does not revive or download a purged unpinned copy across an offline restart
     await catalog(f.replica, frames);
     await f.queue.pin(pin("doc"), true);
     await f.queue.settled();
-    await f.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "doc", operationId: "offline-edit", origin: "local", bytes: Uint8Array.of(1, 2, 3) }));
+    await f.replica.write((tx) =>
+      appendDocumentUpdate(tx, { pageId: "doc", operationId: "offline-edit", origin: "local", bytes: recoveryUpdate("Typed offline") }),
+    );
     await f.queue.pin(pin("doc"), false);
     await f.queue.settled();
     expect(await f.queue.readDocument("doc")).toMatchObject({ version: "1" });
@@ -185,12 +188,14 @@ it("does not revive or download a purged unpinned copy across an offline restart
   await restarted.queue.settled();
   expect(await restarted.queue.readDocument("doc")).toBeNull();
   expect(restarted.queue.getSnapshot().pages.has("doc")).toBe(false);
+  // The offline edit outlived access as the text it typed.
   expect(
     await restarted.replica.read(
-      `SELECT operation_id, hex(bytes) AS body FROM sync_detached_updates
-       UNION ALL SELECT operation_id, hex(bytes) AS body FROM document_updates`,
+      `SELECT operation_id FROM sync_detached_updates
+       UNION ALL SELECT operation_id FROM document_updates`,
     ),
-  ).toEqual([{ operation_id: "offline-edit", body: "010203" }]);
+  ).toEqual([{ operation_id: RECOVERED_TEXT }]);
+  expect(await restarted.replica.readSnapshot((tx) => readRecoveredText(tx, "doc"))).toBe("Typed offline");
   restarted.network("online");
   await restarted.queue.settled();
   expect(restarted.calls).toEqual(noCalls);

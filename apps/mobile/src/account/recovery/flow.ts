@@ -1,5 +1,5 @@
 import { captureFromRow, readCaptures } from "../../capture/queue";
-import { endAccountDocumentAccess, exportedDocumentUpdates } from "../../document/edit/access";
+import { endAccountDocumentAccess, exportedDocumentUpdates, exportedDraftTexts, salvagedDraftTexts } from "../../document/edit/access";
 import { isReauthentication, type AccountRecoveryReason, type ConnectionState } from "../../connection/types";
 import type { FileIntent } from "../../file/create";
 import { purgeInk } from "../../ink/sync/cache";
@@ -18,12 +18,17 @@ export type RecoveryIntent = {
   scrubbed?: true;
   personalScrubbed?: true;
   inkScrubbed?: true;
+  /** Unsent Document rows became recovery text in the scrub (`endAccountDocumentAccess`); earlier releases kept them. */
+  documentScrubbed?: true;
   deferred?: true;
   expiredSession?: string | null;
   unfinishedImports?: number;
   /** The connection retired the ended session's credential. A later credential belongs to a new sign-in. */
   credentialRetired?: true;
 };
+
+/** Every step of the scrub ran, in this release or an earlier one. */
+const scrubbed = (intent: RecoveryIntent) => !!(intent.scrubbed && intent.personalScrubbed && intent.inkScrubbed && intent.documentScrubbed);
 
 export interface RecoveryJournal {
   load(): Promise<RecoveryIntent | null>;
@@ -212,7 +217,7 @@ export class AccountRecovery {
   }
 
   private async prepareChoice(intent: RecoveryIntent) {
-    if (intent.scrubbed && intent.personalScrubbed && intent.inkScrubbed) return this.journal.save(intent);
+    if (scrubbed(intent)) return this.journal.save(intent);
     let replica: Replica;
     try {
       replica = await this.manager.open(this.identity);
@@ -246,13 +251,15 @@ export class AccountRecovery {
       });
       await replica.removeDownloadedFiles();
     } else {
-      // A deferred choice may have been scrubbed by an earlier release.
+      // A deferred choice may have been scrubbed by an earlier release: what later releases added runs now, in one
+      // write, once (an interrupted write runs again whole, and each step finds nothing left to do the second time).
       await replica.write(function* (tx) {
         if (!intent.personalScrubbed) yield* scrubPersonal(tx);
         if (!intent.inkScrubbed) yield* purgeInk(tx);
+        if (!intent.documentScrubbed) yield* endAccountDocumentAccess(tx);
       });
     }
-    await this.journal.save({ ...intent, scrubbed: true, personalScrubbed: true, inkScrubbed: true });
+    await this.journal.save({ ...intent, scrubbed: true, personalScrubbed: true, inkScrubbed: true, documentScrubbed: true });
   }
 
   async confirmation(show: boolean) {
@@ -270,7 +277,7 @@ export class AccountRecovery {
   async export(share: ShareRecovery, summary: (count: number) => string) {
     const intent = await this.journal.load();
     if (intent?.phase !== "choice") return false;
-    if (!intent.scrubbed || !intent.personalScrubbed || !intent.inkScrubbed) await this.prepareChoice(intent);
+    if (!scrubbed(intent)) await this.prepareChoice(intent);
     const { shared, canPurge } = await this.sharePendingWork(share, summary);
     if (shared && canPurge) {
       await this.journal.save({ ...intent, phase: "discard" });
@@ -347,17 +354,35 @@ export class AccountRecovery {
       const paths = new Map(recovered.authoredOriginals.map(({ hash, path }) => [hash, path]));
       const covers = coverAttachmentExport(coverDrafts, paths);
       const pdfs = pdfAttachmentExport(fileIntents(recovered.featureWork.R03?.file_page_outbox?.rows ?? []), paths);
-      const edits = recovered.featureWork.Document?.document_edits;
-      if (edits && !edits.exact && !unreadable.includes("document_edits")) unreadable.push("document_edits");
-      const updates = exportedDocumentUpdates(
-        [...recovered.documentUpdates, ...(recovered.featureWork.R02?.sync_detached_updates?.rows ?? [])].flatMap((row) =>
+      const document = recovered.featureWork.Document ?? {};
+      for (const table of ["document_edits", "document_draft_edits", "document_drafts"]) {
+        if (document[table] && !document[table].exact && !unreadable.includes(table)) unreadable.push(table);
+      }
+      const rowsOf = (rows: readonly Record<string, unknown>[]) =>
+        rows.flatMap((row) =>
           typeof row.page_id === "string" && typeof row.operation_id === "string" && row.bytes instanceof Uint8Array
             ? [{ page_id: row.page_id, operation_id: row.operation_id, bytes: row.bytes }]
             : [],
-        ),
-        (edits?.rows ?? []).flatMap(({ page_id, operation_id, typed }) =>
+        );
+      const typedOf = (rows: readonly Record<string, unknown>[] = []) =>
+        rows.flatMap(({ page_id, operation_id, typed }) =>
           typeof page_id === "string" && typeof operation_id === "string" && typeof typed === "string" ? [{ page_id, operation_id, typed }] : [],
-        ),
+        );
+      const salvagedUpdates = rowsOf(recovered.documentUpdates);
+      const detached = rowsOf(recovered.featureWork.R02?.sync_detached_updates?.rows ?? []);
+      const edits = typedOf(document.document_edits?.rows);
+      // Draft rows are offered as the text each save typed, never as bytes, as on a readable replica.
+      const drafts =
+        document.document_drafts && document.document_drafts.exact
+          ? document.document_drafts.rows.flatMap(({ page_id, create_id }) =>
+              typeof page_id === "string" && typeof create_id === "string" ? [{ page_id, create_id }] : [],
+            )
+          : document.document_drafts
+            ? undefined
+            : [];
+      const updates = exportedDocumentUpdates(
+        [...salvagedUpdates, ...detached],
+        [...edits, ...salvagedDraftTexts(salvagedUpdates, detached, edits, typedOf(document.document_draft_edits?.rows), drafts)],
       );
       const cells = fileCellExport(
         (recovered.featureWork.D02?.database_file_uploads?.rows ?? []).flatMap((row) =>
@@ -445,7 +470,7 @@ function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => 
     const entries = (yield* readOutbox(tx, true)).filter(
       (entry) => entry.reason !== "conflicted" || entry.command.type === "page.setCover" || entry.command.type === "page.setIcon",
     );
-    // Unsent editor rows are offered as the text typed into them, never as bytes.
+    // Unsent editor and draft rows are offered as the text typed into them, never as bytes.
     const updates = exportedDocumentUpdates(
       yield* tx.all<{ page_id: string; operation_id: string; bytes: Uint8Array }>(
         // A row in both tables is offered once; a page's rows keep their order, which their typed text follows.
@@ -454,7 +479,10 @@ function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => 
            UNION ALL SELECT 1, sequence, page_id, operation_id, bytes FROM sync_detached_updates
          ) GROUP BY page_id, operation_id, bytes ORDER BY min(source), min(sequence)`,
       ),
-      yield* tx.all<{ page_id: string; operation_id: string; typed: string }>("SELECT page_id, operation_id, typed FROM document_edits"),
+      [
+        ...(yield* tx.all<{ page_id: string; operation_id: string; typed: string }>("SELECT page_id, operation_id, typed FROM document_edits")),
+        ...(yield* exportedDraftTexts(tx)),
+      ],
     );
     const [assets] = yield* tx.all<{ count: number }>("SELECT count(*) AS count FROM replica_blob_holds WHERE reason = 'pending_upload'");
     const coverDrafts = includeFiles
