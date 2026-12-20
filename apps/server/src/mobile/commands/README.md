@@ -25,10 +25,14 @@ order selectors stay single requests. The schemas are `mobileCommandRevisionsBat
 `mobileCommandRevisionsBatchSchema` in `@nibloft/shared`.
 
 A request names 1 to 100 distinct selectors. More, repeats or unknown fields are a `400 invalid_input`. An answer
-larger than 2 MiB is refused with `400 batch_too_large` rather than cut short: ask for fewer items, or fall back to
-single requests. Each request uses one unit of the device session's request budget, and its items count against a
-budget of 600 selectors per account in a sliding minute, shared by all of the account's devices. A batch that would
-exceed it is refused whole with `429 too_many_requests` and `Retry-After`, and uses none of it. Revisions from a batch
+larger than 2 MiB is refused with `400 batch_too_large` rather than cut short: the server stops reading rows as soon as
+the answer passes the bound, so the request costs at most one row past it. Ask for fewer items, or fall back to single
+requests. Each request uses one unit of the device session's request budget, refused or not. Its items count against a
+separate budget of 600 selectors per device session in a sliding minute, so one device's long queue never holds up
+another device of the same account. The check comes before anything is read: a batch that would exceed it is refused
+whole with `429 too_many_requests` and `Retry-After`. Only an answered batch is counted, so a batch refused as too
+large, a failed one, or one from a session that has ended adds nothing to the selector budget; it still used its unit
+of the request budget, and a too large one the reading up to the bound. Revisions from a batch
 are the same signed strings as from single requests, so commands, conflicts and replays behave the same.
 
 ## Submit edits

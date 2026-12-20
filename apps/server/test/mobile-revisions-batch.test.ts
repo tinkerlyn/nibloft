@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   MOBILE_COMMAND_REVISIONS_BATCH_ITEMS_PER_MINUTE,
   MOBILE_COMMAND_REVISIONS_BATCH_MAX,
+  MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES,
   mobileCommandResultsSchema,
   mobileCommandRevisionsBatchSchema,
   type MobileCommandRevisionBatchItem,
@@ -201,7 +202,18 @@ it("refuses more selectors than the limit, repeated selectors and malformed ones
   expect((await batch(auth, [{ id: ids.full }, { id: ids.full, field: "icon" }])).results).toHaveLength(2);
 });
 
-it("refuses an answer over the size bound with 400 instead of cutting it short", async () => {
+/** Counts the per-item target reads: each reads its page's field order once. */
+function countItemReads() {
+  const prepare = app.db.$client.prepare.bind(app.db.$client);
+  let reads = 0;
+  const spy = vi.spyOn(app.db.$client, "prepare").mockImplementation(((source: string) => {
+    if (source.includes("mobile_command_field_order")) reads++;
+    return prepare(source);
+  }) as typeof app.db.$client.prepare);
+  return { reads: () => reads, restore: () => spy.mockRestore() };
+}
+
+it("refuses an answer over the size bound with 400 as soon as it passes it, reading no further rows, and charges nothing for it", async () => {
   const member = await catalogMember(app, admin, "Writer");
   ok(await admin.put(`/api/workspaces/${space}/members`, { userId: await member.id(), role: "editor" }));
   const auth = await device(member);
@@ -215,23 +227,41 @@ it("refuses an answer over the size bound with 400 instead of cutting it short",
   for (let i = 0; i < MOBILE_COMMAND_REVISIONS_BATCH_MAX; i++) {
     rows.push(ok(await admin.post(`/api/databases/${database}/rows`, { title: "Row " + i, values })).row.id);
   }
+  const start = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => start);
+  // One row's result is about as large as its single answer, so this many fit under the bound.
+  const rowBytes = Buffer.byteLength((await singleRequest(auth, { id: rows[0]! })).body);
+  const fit = Math.floor(MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES / rowBytes);
+  expect(fit).toBeLessThan(MOBILE_COMMAND_REVISIONS_BATCH_MAX - 10);
+  const counter = countItemReads();
   const response = await batchRequest(
     auth,
     rows.map((id) => ({ id })),
   );
+  counter.restore();
   expect(response.statusCode, response.body.slice(0, 200)).toBe(400);
   expect(response.json()).toMatchObject({ error: "batch_too_large" });
-  expect(
-    (
-      await batch(
-        auth,
-        rows.slice(0, 10).map((id) => ({ id })),
-      )
-    ).results.every((result) => "target" in result),
-  ).toBe(true);
+  // The row that passed the bound is the last one read.
+  expect(counter.reads()).toBeGreaterThan(0);
+  expect(counter.reads()).toBeLessThanOrEqual(fit + 1);
+  const answered = await batch(
+    auth,
+    rows.slice(0, 10).map((id) => ({ id })),
+  );
+  expect(answered.results.every((result) => "target" in result)).toBe(true);
+  expect(answered.results[0]).toEqual((await single(auth, { id: rows[0]! })).result);
+  // The refused hundred were not charged: the rest of the minute's selectors are still there.
+  const unknown = () => Array.from({ length: MOBILE_COMMAND_REVISIONS_BATCH_MAX }, () => ({ id: randomUUID() }));
+  for (
+    let spent = 10;
+    spent + MOBILE_COMMAND_REVISIONS_BATCH_MAX <= MOBILE_COMMAND_REVISIONS_BATCH_ITEMS_PER_MINUTE;
+    spent += MOBILE_COMMAND_REVISIONS_BATCH_MAX
+  ) {
+    ok(await batchRequest(auth, unknown()));
+  }
 });
 
-it("counts every selector against a per-account minute budget, refuses the excess with 429 and Retry-After, and charges nothing for a refusal", async () => {
+it("counts every answered selector against a per-session minute budget, refuses the excess with 429 and Retry-After, and charges nothing for a refusal", async () => {
   const { auth, member } = await grants();
   const start = Date.now();
   let now = start;
@@ -246,9 +276,9 @@ it("counts every selector against a per-account minute budget, refuses the exces
   expect(refused.json()).toMatchObject({ error: "too_many_requests" });
   // The first hundred leave the window 60 seconds after they were counted.
   expect(Number(refused.headers["retry-after"])).toBe(60 - (now - start) / 1000);
-  // A second device of the same account shares the budget.
+  // Another device of the same account has its own budget, so one long queue cannot stop it.
   const other = await device(member);
-  expect((await batchRequest(other, [{ id: randomUUID() }])).statusCode).toBe(429);
+  ok(await batchRequest(other, full()));
   // Single requests keep their own session budget.
   expect((await singleRequest(auth, { id: randomUUID() })).statusCode).toBe(404);
   now = start + 60_000;
@@ -258,7 +288,7 @@ it("counts every selector against a per-account minute budget, refuses the exces
   ok(await batchRequest(auth, [{ id: randomUUID() }]));
 });
 
-it("needs a device session and checks it again inside the transaction", async () => {
+it("needs a device session, checks it again inside the transaction, and counts nothing for an ended one", async () => {
   const { auth, ids, member } = await grants();
   expect((await anon.post(mobile + "/commands/revisions/batch", { items: [{ id: ids.full }] })).statusCode).toBe(401);
   expect((await member.post(mobile + "/commands/revisions/batch", { items: [{ id: ids.full }] })).statusCode).toBe(401);
@@ -273,4 +303,11 @@ it("needs a device session and checks it again inside the transaction", async ()
   revoke.mockRestore();
   expect(revoked.statusCode).toBe(401);
   expect(revoked.json()).toMatchObject({ error: "session_revoked" });
+  // An ended session is refused before its selectors are counted: once restored, it has its whole budget.
+  const full = () => Array.from({ length: MOBILE_COMMAND_REVISIONS_BATCH_MAX }, () => ({ id: randomUUID() }));
+  for (let i = 0; i < 6; i++) expect((await batchRequest(auth, full())).statusCode).toBe(401);
+  app.db.$client.prepare("UPDATE mobile_device_sessions SET revoked_at = NULL WHERE user_id = ?").run(userId);
+  for (let spent = 0; spent < MOBILE_COMMAND_REVISIONS_BATCH_ITEMS_PER_MINUTE; spent += MOBILE_COMMAND_REVISIONS_BATCH_MAX)
+    ok(await batchRequest(auth, full()));
+  expect((await batchRequest(auth, [{ id: randomUUID() }])).statusCode).toBe(429);
 });

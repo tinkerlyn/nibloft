@@ -8,7 +8,6 @@ import {
   mobileCommandRevisionQuery,
   mobileCommandRevisionsBatchInput,
   t,
-  type MobileCommandRevisionsBatch,
   type MobileDeviceCommand,
 } from "@nibloft/shared";
 import { HttpError, parseBody } from "../../http.js";
@@ -21,7 +20,7 @@ import { databaseCommandRevision } from "./database.js";
 import { commandEffects } from "./effects.js";
 import { mobileGeneration } from "./generation.js";
 import { createRevisions } from "./revisions.js";
-import { pageRevision, revisionItemBudget } from "./revision-batch.js";
+import { batchResult, pageRevision, revisionItemBudget } from "./revision-batch.js";
 import { excessSidebarReorders, prepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
 import { createCommandStore } from "./store.js";
 
@@ -116,33 +115,33 @@ export const mobileArea: MobileArea = {
       async (req, reply) => {
         reply.header("cache-control", "no-store");
         const { items } = parseBody(mobileCommandRevisionsBatchInput, req.body);
-        const retryAfter = itemBudget(req.mobilePrincipal!.user.id, items.length);
+        const sessionId = req.mobilePrincipal!.sessionId;
+        const retryAfter = itemBudget.wait(sessionId, items.length);
         if (retryAfter) {
           reply.header("retry-after", String(retryAfter));
           throw new HttpError(429, "too_many_requests", t("error.tooManyRequests"));
         }
-        const result = db.transaction((tx): MobileCommandRevisionsBatch => {
+        const body = db.transaction((tx) => {
           recheckMobileAccess(tx, req);
           const { user, sessionId } = req.mobilePrincipal!;
           const incarnation = mobileGeneration(tx);
           const revisions = createRevisions({ userId: user.id, sessionId, incarnation }, app.config.appSecret);
-          const results = items.map((item) => {
-            try {
-              return { target: pageRevision(tx, user.id, revisions, item) };
-            } catch (error) {
-              // Only what the single request would have sent back for this selector. Anything else fails the whole request.
-              if (error instanceof HttpError && error.statusCode >= 400 && error.statusCode < 500 && error.statusCode !== 401 && error.statusCode !== 429 && !error.data) {
-                return { status: error.statusCode, error: error.code, message: error.message };
-              }
-              throw error;
-            }
-          });
-          return { incarnation, results };
+          // Serialize each result once and stop as soon as the answer would pass the bound,
+          // so a request for too much reads at most one row past it.
+          const head = `{"incarnation":${JSON.stringify(incarnation)},"results":[`;
+          let size = Buffer.byteLength(head) + 2;
+          const results: string[] = [];
+          for (const item of items) {
+            const result = JSON.stringify(batchResult(() => pageRevision(tx, user.id, revisions, item)));
+            size += Buffer.byteLength(result) + (results.length ? 1 : 0);
+            if (size > MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES) throw new HttpError(400, "batch_too_large", t("error.requestTooLarge"));
+            results.push(result);
+          }
+          return head + results.join(",") + "]}";
         });
-        if (Buffer.byteLength(JSON.stringify(result)) > MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES) {
-          throw new HttpError(400, "batch_too_large", t("error.requestTooLarge"));
-        }
-        return result;
+        // Only an answered batch counts against the session's selector budget.
+        itemBudget.charge(sessionId, items.length);
+        return reply.type("application/json; charset=utf-8").send(body);
       },
     );
 

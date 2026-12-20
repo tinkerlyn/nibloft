@@ -1261,6 +1261,9 @@ export async function planBatch(
           (knownUnapplied &&
             dependencies.length > 0 &&
             (command.type === "page.rename" || command.type === "page.move" || command.type === "row.setCells" || view))));
+    // A server command batch is scoped to one route. Checking first leaves a command of the other route,
+    // and the row its access check would read, to the batch that can send it.
+    if (batch.length && isPersonalCommand(batch[0]!.command) !== isPersonalCommand(command)) break;
     if (isDiscussionCommand(command)) {
       const pageId = entry.effect.personal?.pageId;
       const frame = pageId ? frames.get("page:" + pageId) : undefined;
@@ -1279,9 +1282,6 @@ export async function planBatch(
       rejected.set(id, "access_changed");
       continue;
     }
-
-    // A server command batch is scoped to one route.
-    if (batch.length && isPersonalCommand(batch[0]!.command) !== isPersonalCommand(command)) break;
 
     // S14 keeps account-scoped receipts for these writes. A root command with a
     // lost reply can recover it under a new session using the original bytes.

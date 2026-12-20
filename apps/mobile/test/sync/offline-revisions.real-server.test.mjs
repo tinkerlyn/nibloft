@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import { mobileApiPrefix } from "../../src/connection/client";
+import { MOBILE_COMMAND_BATCH_MAX } from "../../src/reuse/contracts";
 import { cells, follow, ok } from "./cell-edit-fixture.mjs";
 
 // Archive issue 245: replaying many offline database edits asked for signed field
@@ -142,9 +144,9 @@ it("keeps an app without batched revisions working against this server", async (
 it.each([
   [403, "mobile_route_not_allowed"],
   [404, "not_found"],
-  [400, "batch_too_large"],
+  [405, "method_not_allowed"],
 ])(
-  "falls back to one request per row when the announced route answers %i %s",
+  "falls back to one request per row for the rest of the pass when the announced route answers %i %s",
   async (status, error) => {
     const fixture = await smallGrid(cleanup);
     let refused = 0;
@@ -161,6 +163,138 @@ it.each([
   },
   60_000,
 );
+
+/** Queue one edit on each row, then sync pass by pass, recording the selectors and answers of every batched read. */
+async function passes(fixture, count, { refuseFirstCommandBatch = false, hook } = {}) {
+  const { f, engine, replica, model, selection, rows, fields } = fixture;
+  f.instance.setOffline(true);
+  for (const [index, row] of rows.entries()) await model.setCells(selection, row, { [fields[0]]: index + 1 });
+  f.instance.setOffline(false);
+  const batches = [];
+  let refused = false;
+  f.intercept((path, body) => {
+    if (path === batched) batches.push(JSON.parse(body).items.length);
+    if (hook) {
+      const replaced = hook(path, body);
+      if (replaced) return replaced;
+    }
+    if (refuseFirstCommandBatch && path === commands && !refused && JSON.parse(body).commands.length > 1) {
+      refused = true;
+      return { status: 400, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "invalid_input", message: "Bad" }) };
+    }
+  });
+  const from = f.requests.length;
+  f.calls.length = 0;
+  const states = [];
+  for (let pass = 0; pass < count; pass++) {
+    states.push(await engine.sync());
+    const [{ waiting }] = await replica.read("SELECT COUNT(*) AS waiting FROM sync_outbox WHERE state IN ('queued', 'sent')");
+    if (!waiting) break;
+  }
+  const answered = f.requests
+    .slice(from)
+    .filter(({ path }) => path === batched)
+    .map(({ status }) => status);
+  const delivered = f.calls.flatMap(({ response }) => response.outcomes).filter(({ outcome }) => outcome === "applied").length;
+  return { ...measure(f.requests, from), states, batches, answered, delivered };
+}
+
+it("sends at least as many commands one at a time as without batched revisions, and is not throttled", async () => {
+  // A refused multi-command batch makes the engine send one command per request for the rest of the pass.
+  const announced = await passes(await smallGrid(cleanup, 100, 1), 1, { refuseFirstCommandBatch: true });
+  for (const stop of cleanup.splice(0).reverse()) await stop();
+  const old = await smallGrid(cleanup, 100, 1);
+  old.f.advertiseRevisionsBatch(false);
+  await old.credentials.client.checkServerProfile(old.credentials.identity);
+  const unannounced = await passes(old, 1, { refuseFirstCommandBatch: true });
+  console.log("REVISIONS_METRICS " + JSON.stringify({ case: "one command at a time, 100 queued rows, one pass", announced, unannounced }));
+  expect(unannounced.commandBatches).toBeGreaterThan(10);
+  expect(announced.commandBatches).toBeGreaterThanOrEqual(unannounced.commandBatches);
+  expect(announced.throttled).toBe(0);
+  // Each one-command batch reads its own row directly: no selector is read for a command it cannot send.
+  expect(announced.batches.reduce((sum, size) => sum + size, 0)).toBeLessThanOrEqual(MOBILE_COMMAND_BATCH_MAX);
+}, 240_000);
+
+it("reads no more selectors than the rows it sends when queued commands alternate between routes", async () => {
+  const fixture = await smallGrid(cleanup, 40, 1);
+  const { f, engine, replica, model, selection, rows, fields } = fixture;
+  f.instance.setOffline(true);
+  for (const [index, row] of rows.entries()) {
+    await model.setCells(selection, row, { [fields[0]]: index + 1 });
+    // A personal command goes to its own route, so it ends the command batch.
+    await engine.enqueue({
+      type: "savedSearch.create",
+      payload: { id: randomUUID(), name: "Search " + index, query: "", filters: {} },
+      dependsOn: [],
+      base: {},
+    });
+  }
+  f.instance.setOffline(false);
+  const selectors = [];
+  f.intercept((path, body) => {
+    if (path === batched) selectors.push(JSON.parse(body).items.length);
+  });
+  const from = f.requests.length;
+  f.calls.length = 0;
+  await drain(engine, replica);
+  expect(await engine.readNotSent()).toEqual([]);
+  const sent = f.calls.flatMap(({ request }) => request.commands).filter(({ type }) => type === "row.setCells").length;
+  const metrics = measure(f.requests, from);
+  console.log(
+    "REVISIONS_METRICS " +
+      JSON.stringify({ case: "40 rows alternating with 40 personal commands", sent, selectors: selectors.reduce((sum, size) => sum + size, 0), ...metrics }),
+  );
+  expect(sent).toBe(40);
+  // Reading personal changes after each personal write has its own budget; no revision read is throttled.
+  expect(f.requests.slice(from).filter(({ path, status }) => status === 429 && path.includes("/revisions"))).toEqual([]);
+  // Every batched read holds only the row of its own one-command batch.
+  expect(Math.max(...selectors)).toBe(1);
+  expect(selectors.reduce((sum, size) => sum + size, 0) + metrics.singleRevisions).toBeLessThanOrEqual(sent);
+}, 240_000);
+
+it("halves its batched reads when large rows make an answer too large, and keeps the smaller size for the pass", async () => {
+  const fixture = await cells(cleanup);
+  const { f, db, model, selection } = fixture;
+  const texts = [];
+  for (let i = 0; i < 3; i++) texts.push(ok(await f.browser.post(db + "/properties", { type: "text", name: "Long " + i })).property.id);
+  const long = Object.fromEntries(texts.map((id) => [id, "x".repeat(20_000)]));
+  const rows = [];
+  for (let i = 0; i < 100; i++) rows.push(ok(await f.browser.post(db + "/rows", { title: "Large " + i, values: long })).row.id);
+  const field = ok(await f.browser.post(db + "/properties", { type: "number", name: "Reading" })).property.id;
+  await follow(model, selection);
+  const started = performance.now();
+  const result = await passes({ ...fixture, rows, fields: [field] }, 20);
+  const seconds = Math.round(performance.now() - started) / 1000;
+  console.log("REVISIONS_METRICS " + JSON.stringify({ case: "100 large rows", ...result, states: undefined, seconds }));
+  expect(result.delivered).toBe(100);
+  expect(result.throttled).toBe(0);
+  expect(result.singleRevisions).toBe(0);
+  // A pass refuses at most one too large batch, then asks for half as many rows until the end of the pass.
+  expect(result.answered.filter((status) => status === 400).length).toBeLessThanOrEqual(result.states.length);
+  expect(result.answered.filter((status) => status === 200).length).toBeGreaterThan(0);
+}, 300_000);
+
+it("reads the rows of one batch one by one after a server error, and keeps the batched route for the next batch", async () => {
+  const fixture = await smallGrid(cleanup, 100, 1);
+  const broken = fixture.rows[10];
+  let failed = 0;
+  const result = await passes(fixture, 20, {
+    hook: (path, body) => {
+      if (path !== batched || !JSON.parse(body).items.some(({ id }) => id === broken)) return;
+      failed++;
+      return { status: 500, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: "internal", message: "Failed" }) };
+    },
+  });
+  console.log("REVISIONS_METRICS " + JSON.stringify({ case: "a server error on one batch", failed, ...result, states: undefined }));
+  expect(result.delivered).toBe(100);
+  expect(failed).toBeGreaterThan(0);
+  // Only the rows of the failed batch were read one by one: the access check and the base of each, as on main.
+  expect(result.singleRevisions).toBeGreaterThan(0);
+  expect(result.singleRevisions).toBeLessThanOrEqual(failed * 2 * MOBILE_COMMAND_BATCH_MAX);
+  // The next batch of the same pass asks for its rows together again.
+  expect(result.batches.length).toBeGreaterThan(failed);
+  expect(result.answered).toContain(200);
+}, 240_000);
 
 it("waits out a throttled batch instead of switching to single requests", async () => {
   const fixture = await smallGrid(cleanup);
