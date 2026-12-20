@@ -5,15 +5,16 @@
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
-import { applyView, registerFormulaFunction } from "../../../../packages/shared/src/index.ts";
+import { registerServerFormula } from "../../../server/test/formula-function.ts";
 import { inviteUser } from "../../../server/test/helpers.ts";
+import { applyView } from "../../src/reuse/database";
 import { orderingNotice } from "../../src/database/cells/core/value";
 import { fixture, follow, ok } from "../sync/cell-edit-fixture.mjs";
 
 const cleanup = [];
 let unregister;
 beforeEach(() => {
-  unregister = registerFormulaFunction("membershipTriple", { min: 1, max: 1, help: "", run: ([value]) => (typeof value === "number" ? value * 3 : null) });
+  unregister = registerServerFormula("membershipTriple", (value) => (typeof value === "number" ? value * 3 : null));
 });
 afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
