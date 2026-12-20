@@ -20,6 +20,7 @@ import {
   readRecoveredText,
   readTrashHolds,
   recordDraftText,
+  shownBuffer,
 } from "./edit/access";
 import { addedText } from "./edit/typed";
 import { DocumentRequestBudget, DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
@@ -175,14 +176,15 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
   // Without access the rows cannot be sent, so a clock wait reads as the access state, with Copy and Discard.
   if (!access) {
     // Access ended on an earlier build, which kept the draft's rows and buffer: until the next catalog write ends it,
-    // the reader offers what that write will keep.
-    if (yield* accessEndedEarlier(tx, id)) {
+    // the reader offers what that write will keep. Not while its space has just been left and the next catalog has
+    // still to confirm a remaining grant: the draft reads as without access, with Retry, as on build 11.
+    if ((yield* accessEndedEarlier(tx, id)) && !(yield* tx.all("SELECT 1 FROM space_departed_pages WHERE key = 'page:' || ?", [id])).length) {
       const kept = yield* endedDraftText(tx, id);
       return kept?.trim() ? ({ text: kept, issue: "gone", recovered: true } satisfies DraftRead) : undefined;
     }
     const text = yield* recoverText(tx, id, draft.create_id);
     if (text === undefined && draft.recovery_text === null) return;
-    return { text: draft.recovery_text ?? text ?? "", issue: draft.generation !== catalog.watermark.incarnation
+    return { text: (yield* shownBuffer(tx, id, draft.recovery_text)) ?? text ?? "", issue: draft.generation !== catalog.watermark.incarnation
       ? "generation" : refusal ?? "forbidden" } satisfies DraftRead;
   }
   const { doc, pending, covered, version } = yield* localDocument(tx, id);
@@ -190,7 +192,7 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
     if (mayRetire && access.confirmed && !pending && covered && version !== undefined && draft.recovery_text === null && !refusal) return { retire: true } as const;
     const paragraphs = draftParagraphs(doc);
     return {
-      text: draft.recovery_text ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
+      text: (yield* shownBuffer(tx, id, draft.recovery_text)) ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
       base: paragraphs && encodeStateAsUpdate(doc),
       issue: refusal ?? (draft.recovery_text !== null || !paragraphs ? "rich" : !supported ? "upgrade" : clock && pending ? "clock" : undefined),
     } satisfies DraftRead;

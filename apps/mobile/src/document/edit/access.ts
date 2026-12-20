@@ -422,32 +422,54 @@ function* recoverSetAsideRows(tx: WriteTransaction, pageId: string): Task<void> 
 }
 
 /**
- * Whether access to this page, created on this iPad, ended on an earlier build (11 or before). Such a build's purge
- * copied the draft's unsent rows into `sync_detached_updates`, deleted its rows, body and acknowledged create command,
- * and kept the draft and its plain-text buffer, which hold other people's text. This build retires a draft in the
- * purge's write, so a draft found in that state now is one: a page of the catalog (not a database row, whose access
- * the catalog does not decide), with rows set aside or a buffer, which only a downloaded body leads to, so the catalog
- * listed it once; and now the catalog does not list it, the trash does not hold it, and no create command of it is
- * in the outbox in any state. A page created offline, one whose create command is queued, dispatched, refused and
- * retried, or acknowledged before the catalog lists it, has its command in the outbox or was never listed, so it has
- * neither rows set aside nor a buffer; none of them is touched.
+ * The creation ID of this page's draft when the draft is out of reach while it keeps a plain-text buffer or rows an
+ * earlier build set aside: a page of the catalog (not a database row, whose access the catalog does not decide), with
+ * rows set aside or a buffer, which only a downloaded body leads to, so the catalog listed it once; and now the catalog
+ * does not list it and the trash does not hold it. A page never listed has neither.
  */
-export function* accessEndedEarlier(tx: ReadTransaction, pageId: string): Task<boolean> {
-  if (!(yield* hasTable(tx, "document_draft_edits"))) return false;
+function* outOfReach(tx: ReadTransaction, pageId: string): Task<string | undefined> {
+  if (!(yield* hasTable(tx, "document_draft_edits"))) return;
   const [draft] = yield* tx.all<{ create_id: string; database_id: string | null; recovery_text: string | null }>(
     "SELECT create_id, database_id, recovery_text FROM document_drafts WHERE page_id = ? AND retired = 0",
     [pageId],
   );
-  if (!draft || draft.database_id !== null) return false;
+  if (!draft || draft.database_id !== null) return;
   const kept = yield* tx.all("SELECT 1 FROM sync_detached_updates WHERE page_id = ? AND operation_id <> ? LIMIT 1", [pageId, RECOVERED_TEXT]);
-  if (!kept.length && draft.recovery_text === null) return false;
+  if (!kept.length && draft.recovery_text === null) return;
   const reachable = yield* tx.all(
     `SELECT 1 WHERE EXISTS (SELECT 1 FROM sync_frames WHERE key = 'page:' || ?)
-       OR EXISTS (SELECT 1 FROM document_trash WHERE page_id = ?)
-       OR EXISTS (SELECT 1 FROM sync_outbox WHERE id = ?)`,
-    [pageId, pageId, draft.create_id],
+       OR EXISTS (SELECT 1 FROM document_trash WHERE page_id = ?)`,
+    [pageId, pageId],
   );
-  return !reachable.length;
+  return reachable.length ? undefined : draft.create_id;
+}
+
+/**
+ * Whether access to this page, created on this iPad, ended on an earlier build (11 or before). Such a build's purge
+ * copied the draft's unsent rows into `sync_detached_updates`, deleted its rows, body and acknowledged create command,
+ * and kept the draft and its plain-text buffer, which hold other people's text. This build retires a draft in the
+ * purge's write, so a draft found in that state now is one: out of reach (`outOfReach`), and no create command of it
+ * is in the outbox in any state. A page created offline, one whose create command is queued, dispatched, refused and
+ * retried, or acknowledged before the catalog lists it, has its command in the outbox or was never listed, so it has
+ * neither rows set aside nor a buffer; none of them is touched. A command still in the outbox keeps the draft: the
+ * page may still be created or listed again, and its rows sent.
+ */
+export function* accessEndedEarlier(tx: ReadTransaction, pageId: string): Task<boolean> {
+  const createId = yield* outOfReach(tx, pageId);
+  if (createId === undefined) return false;
+  const waiting = yield* tx.all("SELECT 1 FROM sync_outbox WHERE id = ? LIMIT 1", [createId]);
+  return !waiting.length;
+}
+
+/**
+ * The plain-text buffer as the reader shows it. A buffer holds the whole text the person saw, other people's included,
+ * so for a draft out of reach (`outOfReach`), whatever its create command's state, it is shown only as the text an end
+ * of access would keep (`endedDraftText`). Nothing stored changes: the buffer stays until the draft ends or is
+ * discarded.
+ */
+export function* shownBuffer(tx: ReadTransaction, pageId: string, buffer: string | null): Task<string | null> {
+  if (buffer === null || (yield* outOfReach(tx, pageId)) === undefined) return buffer;
+  return (yield* endedDraftText(tx, pageId)) ?? "";
 }
 
 /**

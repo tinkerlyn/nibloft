@@ -56,6 +56,11 @@ function random(seed: number) {
   return { next, below, chance: (p: number) => next() < p, pick: <T>(items: readonly T[]) => items[below(items.length)]! };
 }
 
+/**
+ * Whether recovery text holds the token `name`, and not only as the start of a longer token: not followed by a digit,
+ * or followed by `glued`, the digit the next record starts with, where the token ends its own record.
+ */
+const holds = (text: string, name: string, glued?: string) => new RegExp(`${name}(?!\\d)`).test(text) || (glued !== undefined && text.includes(name + glued));
 const occurrences = (text: string, name: string) => text.match(new RegExp(`(?<![\\w-])${name}(?![\\w-])`, "g"))?.length ?? 0;
 const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
 const engineFor = (replica: Replica) =>
@@ -724,7 +729,7 @@ async function run(seed: number, steps: number) {
       `SELECT u.operation_id AS id, u.bytes, coalesce(e.typed, t.typed) AS typed FROM document_updates u
        LEFT JOIN document_edits e ON e.page_id = u.page_id AND e.operation_id = u.operation_id
        LEFT JOIN document_draft_edits t ON t.page_id = u.page_id AND t.operation_id = u.operation_id
-       WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0`,
+       WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`,
       [pageId],
     );
     const from = out.get(pageId);
@@ -753,12 +758,18 @@ async function run(seed: number, steps: number) {
     if (copies.length) violate(`after access to ${pageId} ended the replica holds bytes of its unsent rows, in ${copies.join(", ")}`);
     await noteRecovery(device, pageId);
     const text = recoveryText.get(pageId) ?? "";
-    // A typed token counts as recovered when the recovery text holds it, also where typing next to it made it part of a
-    // longer token there, which the scan of the recovery text in noteRecovery does not see.
-    for (const { id, typed } of pending) {
+    // A typed token counts as recovered when the recovery text holds it. The records of a page's rows follow each other
+    // in the recovery text without a separator, so a token that ends its record can be followed there by a digit the
+    // next record starts with, as when a save that moved text recorded "0 d160-21" right after the line "d1060-20". The
+    // scan in noteRecovery then reads a longer token; this accepts the glued token only where its record ends and the
+    // next record that typed something starts with that digit. A next row without a record (an earlier build's) gives
+    // no such allowance.
+    for (const [index, { id, typed }] of pending.entries()) {
       endedIds.add(id);
+      const next = pending.slice(index + 1).find((row) => row.typed !== "")?.typed?.[0];
       for (const name of typed?.match(TOKEN) ?? []) {
-        if (text.includes(name)) recovered.add(name);
+        const glued = typed!.endsWith(name) && next !== undefined && /\d/.test(next) ? next : undefined;
+        if (holds(text, name, glued)) recovered.add(name);
         else violate(`typed ${name} was dropped when access to ${pageId} ended`);
       }
     }
@@ -770,7 +781,7 @@ async function run(seed: number, steps: number) {
       const serverText = server.text(pageId);
       for (const [name, page] of committed) {
         if (page !== pageId || occurrences(serverText, name) || discarded.has(name) || dropped.has(name)) continue;
-        if (text.includes(name)) recovered.add(name);
+        if (recovered.has(name) || holds(text, name)) recovered.add(name);
         else if (unrecorded.has(name)) dropped.add(name);
         else violate(`typed ${name} is neither on the server nor in the recovery text after access to ${pageId} ended`);
       }

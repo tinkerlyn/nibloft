@@ -823,6 +823,8 @@ access ended on an earlier build (`accessEndedEarlier`) ends as this build's pur
 | Listed, with or without a buffer | Rows set aside become text; the draft keeps its rows and buffer | The person still reads the page |
 | Held by this build's trash | Rows set aside become text; nothing else | The trash keeps the draft until the page is restored or deleted |
 | Access ended on build 11, rows set aside or a buffer | Ends: typed text kept, rows, buffer and set-aside rows deleted, draft retired | The state build 11 left in place of this build's end of access |
+| Access ended on build 11 while its create command waited (`sent`, `not_sent`) | Rows set aside become text; the draft and its buffer stay until the command resolves: the write after the one that deletes an acknowledged replay ends it, and so does the write after a refused command is discarded | The page may still be created or listed again, and its rows sent |
+| The same for a page the gallery created, its command acknowledged after access ended | As above, until the person dismisses the gallery's acknowledgment, which the outbox keeps until then | As above. Build 11's purge deleted a gallery command acknowledged before access ended with the page's other acknowledged commands, so such a page ends in the first write |
 | Moved to the trash on build 11 | Ends | Build 11 had no trash hold and purged it as removed |
 | Access ended on build 11, nothing unsent and no buffer | Nothing; it retires as any draft once a body covers it | Nothing to keep, nothing of anyone else's |
 | Access ended on build 11 and granted again before the upgrade | Listed: rows set aside become text, and what was typed since is sent | As listed |
@@ -830,13 +832,24 @@ access ended on an earlier build (`accessEndedEarlier`) ends as this build's pur
 | Draft of an earlier catalog session or restore generation | Ends when access ended as above, otherwise as its other state | Its rows were never sent on build 11 either |
 | A database row's draft | Rows set aside become text; nothing else | The catalog does not decide its access |
 
-A kill inside the write leaves everything as it was, and the next catalog write ends the draft once. The one state left
-open is a page whose access ended while its create command sat refused in the outbox (`not_sent`): the draft stays,
-and the reader shows its buffer, until the command is sent or discarded. Until the first catalog write after the
-upgrade, the reader shows a draft whose access ended on build 11 as that write will keep it (`endedDraftText`), and
-nothing when nothing would be kept. It never decodes the bytes of rows an earlier build set aside, only their typed
-text by the rule above, and it shows a buffer only as the text its saves recorded, which for a buffer build 11 kept is
-nothing.
+A kill inside the write leaves everything as it was, and the next catalog write ends the draft once.
+
+What the reader shows of such drafts:
+
+- **A buffer out of reach.** For a draft with a buffer whose page is neither listed nor held by the trash, the reader
+  shows the buffer only as the text an end of access would keep (`shownBuffer`, `endedDraftText`), whatever its create
+  command's state, so none of another person's text in a buffer build 11 kept. Nothing stored changes: while a create
+  command waits, the buffer's text and bytes stay in the replica (`document_drafts.recovery_text` and its row in
+  `sync_detached_updates`) until the command is sent or discarded and a catalog write ends the draft. Discard, offered
+  with that text, ends the draft at once and deletes them. A page never listed has no buffer and reads as before.
+- **Before the first catalog write after the upgrade**, a draft whose access ended on build 11 reads as that write will
+  keep it (`endedDraftText`), with `documentReader.draft.gone`, and as nothing when nothing would be kept. The sidebar's
+  recovery list still offers such a draft until that write even when nothing would be kept, and opening it then shows
+  nothing.
+- **Right after leaving a space**, before the next catalog confirms a remaining grant, the draft reads as without
+  access, with `documentReader.draft.forbidden` and Retry, as on build 11, its buffer shown as above.
+- The reader never decodes the bytes of rows an earlier build set aside, only their typed text by the rule above, and
+  it shows a buffer out of reach only as the text its saves recorded, which for a buffer build 11 kept is nothing.
 
 ## The gate
 
