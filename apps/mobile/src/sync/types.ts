@@ -27,6 +27,7 @@ import type {
   MobileCatalogTrashPage,
   MobileCommandOutcome,
   MobileCommandTarget,
+  MobileCommandRevisionsBatch,
 } from "../reuse/contracts";
 
 export type PageFrame = Extract<MobileCatalogEntry, { type: "page" }>;
@@ -174,6 +175,10 @@ export interface SyncTransport {
   catalogRevisions?(ids: string[], session: string): Promise<ReturnType<typeof mobileCatalogRevisionsSchema.parse>>;
   trash?(cursor: MobileCatalogTrashPage["cursor"], session: string): Promise<MobileCatalogTrashPage>;
   revisions(id: string, session?: string, field?: "lifecycle" | "location" | "icon" | "cover"): Promise<MobileCommandTarget & { incarnation: string }>;
+  /** Whether the server announces `commands.revisionsBatch`. */
+  supportsRevisionsBatch?(): boolean;
+  /** The field-less bases of several pages and rows, one result per ID in order. Use only when `supportsRevisionsBatch()`. */
+  revisionsBatch?(ids: string[], session: string): Promise<MobileCommandRevisionsBatch>;
 }
 
 export type SyncServices = {

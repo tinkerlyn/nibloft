@@ -111,9 +111,11 @@ import type {
   RowCommandWrite,
   SyncServices,
   SyncState,
+  SyncTransport,
   SpaceCatalog,
   SpaceFrame,
 } from "./types";
+import { batchedRevisions, revisionCandidates } from "./revisionBatch";
 
 const stopping = new Set(["session_expired", "session_revoked", "needs_sign_in", "signed_out", "server_identity_changed", "identity_mismatch"]);
 
@@ -1711,6 +1713,8 @@ export class SyncEngine {
       let singles = false;
       let pulledAfterSend = true;
       let probe: ReturnType<typeof rowAccessProbe> | undefined;
+      // Signed bases for one planning pass, several rows per request when the server offers it.
+      let reader: Pick<SyncTransport, "revisions"> = this.services.transport;
       let probeGeneration: string | undefined;
       let streamRead = false;
       let taskWriteSincePull = false;
@@ -1722,8 +1726,9 @@ export class SyncEngine {
       for (; batches < (singles ? MOBILE_COMMAND_BATCH_MAX + 4 : 4) && !this.frozen; batches++) {
         const state = await this.replica.readSnapshot(readCatalogState);
         const context = { session, generation: state!.watermark.incarnation };
+        reader = batchedRevisions(this.services.transport, session, await this.replica.readSnapshot((tx) => revisionCandidates(tx, context)));
         if (!probe || probeGeneration !== context.generation) {
-          probe = rowAccessProbe(this.services.transport, context);
+          probe = rowAccessProbe({ revisions: (...args) => reader.revisions(...args) }, context);
           probeGeneration = context.generation;
           streamRead = false;
           taskWriteSincePull = false;
@@ -1741,7 +1746,7 @@ export class SyncEngine {
               ? await this.services.transport.viewRevisions?.(entry.command.payload, session)
               : entry.command.type === "property.update"
                 ? await this.services.transport.propertyRevision?.(entry.command.payload.databaseId, id, session)
-                : await this.services.transport.revisions(id, session);
+                : await reader.revisions(id, session);
             if (!target) return undefined;
             if (target.incarnation !== context.generation) throw new ResetRequired("generation_changed");
             if (target.id !== id) throw new ConnectionError("malformed");

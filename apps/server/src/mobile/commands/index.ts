@@ -2,9 +2,13 @@ import {
   GALLERY_BLUEPRINT_VERSION,
   MOBILE_CAPTURE_BATCH_MAX_BYTES,
   MOBILE_COMMAND_BATCH_MAX_BYTES,
+  MOBILE_COMMAND_REVISIONS_BATCH_ITEMS_PER_MINUTE,
+  MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES,
   mobileDeviceCommandBatchSchema,
   mobileCommandRevisionQuery,
+  mobileCommandRevisionsBatchInput,
   t,
+  type MobileCommandRevisionsBatch,
   type MobileDeviceCommand,
 } from "@nibloft/shared";
 import { HttpError, parseBody } from "../../http.js";
@@ -17,14 +21,14 @@ import { databaseCommandRevision } from "./database.js";
 import { commandEffects } from "./effects.js";
 import { mobileGeneration } from "./generation.js";
 import { createRevisions } from "./revisions.js";
+import { pageRevision, revisionItemBudget } from "./revision-batch.js";
 import { excessSidebarReorders, prepareSidebarCommand, type SidebarPreparation } from "./sidebar.js";
-import { requireLifecyclePage } from "../../sidebar-actions.js";
 import { createCommandStore } from "./store.js";
 
 export const mobileArea: MobileArea = {
   describe: () => ({ operations: { commands: {
     pages: true, rows: true, offlineNotebook: true, offlineFile: true, sidebar: true, inboxCapture: true, views: true, properties: true, rowOrder: true,
-    deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true,
+    deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true, revisionsBatch: true,
     galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: GALLERY_BLUEPRINT_VERSION,
   } } }),
   routes: async (app) => {
@@ -82,13 +86,63 @@ export const mobileArea: MobileArea = {
           const actor = { userId: user.id, sessionId, incarnation };
           const revisions = createRevisions(actor, app.config.appSecret);
           if ("kind" in query) return { incarnation, ...databaseCommandRevision({ tx, actor, revisions }, query) };
-          const { id, field } = query;
-          if (field === "lifecycle") requireLifecyclePage(tx, user.id, id);
-          else if (field === "location") revisions.currentPage(tx, id, "full");
-          else if (field === "cover" || field === "icon") revisions.currentPage(tx, id, "viewer");
-          else revisions.currentPage(tx, id, "editor");
-          return { incarnation, ...(field ? revisions.frameSnapshot(tx, id, [field]) : revisions.snapshot(tx, id)) };
+          return { incarnation, ...pageRevision(tx, user.id, revisions, query) };
         });
+      },
+    );
+
+    // The page and row selectors of the route above, several per request. Each item
+    // runs the same check in the same transaction and answers as its single request would.
+    const itemBudget = revisionItemBudget(MOBILE_COMMAND_REVISIONS_BATCH_ITEMS_PER_MINUTE);
+    app.post(
+      "/v1/commands/revisions/batch",
+      {
+        bodyLimit: 32 * 1024,
+        config: {
+          mobileScopes: [
+            {
+              credentials: "device",
+              methods: ["POST"],
+              kind: "account",
+              target: "self",
+              // Account scopes check no page role. Each item checks its own, as the GET route does.
+              minimum: "full",
+              // A read sent as POST, like the browser's database query and the catalog's revisions.
+              guests: { method: "POST", route: "/api/databases/:id/query" },
+            },
+          ],
+        },
+      },
+      async (req, reply) => {
+        reply.header("cache-control", "no-store");
+        const { items } = parseBody(mobileCommandRevisionsBatchInput, req.body);
+        const retryAfter = itemBudget(req.mobilePrincipal!.user.id, items.length);
+        if (retryAfter) {
+          reply.header("retry-after", String(retryAfter));
+          throw new HttpError(429, "too_many_requests", t("error.tooManyRequests"));
+        }
+        const result = db.transaction((tx): MobileCommandRevisionsBatch => {
+          recheckMobileAccess(tx, req);
+          const { user, sessionId } = req.mobilePrincipal!;
+          const incarnation = mobileGeneration(tx);
+          const revisions = createRevisions({ userId: user.id, sessionId, incarnation }, app.config.appSecret);
+          const results = items.map((item) => {
+            try {
+              return { target: pageRevision(tx, user.id, revisions, item) };
+            } catch (error) {
+              // Only what the single request would have sent back for this selector. Anything else fails the whole request.
+              if (error instanceof HttpError && error.statusCode >= 400 && error.statusCode < 500 && error.statusCode !== 401 && error.statusCode !== 429 && !error.data) {
+                return { status: error.statusCode, error: error.code, message: error.message };
+              }
+              throw error;
+            }
+          });
+          return { incarnation, results };
+        });
+        if (Buffer.byteLength(JSON.stringify(result)) > MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES) {
+          throw new HttpError(400, "batch_too_large", t("error.requestTooLarge"));
+        }
+        return result;
       },
     );
 

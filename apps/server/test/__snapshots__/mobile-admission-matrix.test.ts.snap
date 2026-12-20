@@ -86,6 +86,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "POST /api/mobile/v1/catalog/changes",
     "POST /api/mobile/v1/catalog/revisions",
     "POST /api/mobile/v1/commands",
+    "POST /api/mobile/v1/commands/revisions/batch",
     "POST /api/mobile/v1/content/history/restore",
     "POST /api/mobile/v1/content/templates/apply",
     "POST /api/mobile/v1/content/templates/pages",
@@ -3046,6 +3047,19 @@ exports[`snapshots device admission and every registered declaration > declared 
     "minimum": "full",
     "target": "self",
   },
+  "POST /api/mobile/v1/commands/revisions/batch": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/databases/:id/query",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "target": "self",
+  },
   "POST /api/mobile/v1/content/history/restore": {
     "credentials": "device",
     "guests": {
@@ -4355,6 +4369,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/mobile/v1/catalog/changes",
     "POST /api/mobile/v1/catalog/revisions",
     "POST /api/mobile/v1/commands",
+    "POST /api/mobile/v1/commands/revisions/batch",
     "POST /api/mobile/v1/content/history/restore",
     "POST /api/mobile/v1/content/templates/apply",
     "POST /api/mobile/v1/content/templates/pages",

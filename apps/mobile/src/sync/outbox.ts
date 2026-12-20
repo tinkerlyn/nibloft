@@ -620,8 +620,8 @@ export class ResetRequired extends Error {
   }
 }
 
-/** The revisions endpoint accepts one ID. A pass probes each uncatalogued row once. */
-export function rowAccessProbe(transport: SyncTransport, context: CommandContext) {
+/** A pass probes each uncatalogued row once, through the pass's revisions reader. */
+export function rowAccessProbe(transport: Pick<SyncTransport, "revisions">, context: CommandContext) {
   const checked = new Map<string, Promise<boolean>>();
   return (id: string) => {
     let probe = checked.get(id);

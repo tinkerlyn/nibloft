@@ -169,6 +169,7 @@ The owning area names the device contract, where one exists. For outside routes,
 | `POST` | `/api/mobile/v1/catalog/revisions` | Catalog | Device | Yes | [Bulk edit revisions](../../catalog/README.md). |
 | `POST` | `/api/mobile/v1/commands` | Commands | Device | No | Commands scope registration. |
 | `GET` | `/api/mobile/v1/commands/revisions` | Commands | Device | Yes | Commands scope registration. |
+| `POST` | `/api/mobile/v1/commands/revisions/batch` | Commands | Device | Yes | [Batched revisions](../../commands/README.md#batched-revisions). |
 | `GET` | `/api/mobile/v1/annotations` | Annotations | Device | Yes | [File annotation pages and deltas](../../annotations/README.md). |
 | `POST` | `/api/mobile/v1/annotations` | Annotations | Device | No | [Durable File annotation commands](../../annotations/README.md). |
 | `POST` | `/api/mobile/v1/annotations/batch` | Annotations | Device | No | [Durable File annotation batches](../../annotations/README.md). |

@@ -10,6 +10,8 @@ import {
   mobileCatalogTrashPage,
   mobileCommandResultsSchema,
   mobileCommandRevisionSchema,
+  mobileCommandRevisionsBatchSchema,
+  MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES,
 } from "../reuse/contracts";
 import type { ConnectionClient, RequestOptions } from "../connection/client";
 import { mobileApiPrefix } from "../connection/client";
@@ -190,6 +192,15 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     async timerCommand(input, session) {
       const operation = timerRoutes[input.command.type];
       return mobileCommandResultsSchema.parse(await request(pinned(session), "/personal/timer/" + operation, { method: "POST", body: input }));
+    },
+    supportsRevisionsBatch: () => operations()?.commands?.revisionsBatch === true,
+    async revisionsBatch(ids, session) {
+      const reply = await request(pinned(session), "/commands/revisions/batch", {
+        method: "POST",
+        body: { items: ids.map((id) => ({ id })) },
+        maxResponseBytes: MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES + 1024,
+      });
+      return mobileCommandRevisionsBatchSchema.parse(reply);
     },
     async revisions(id, session, field) {
       const route = id === "preferences" ? "/account/preferences" : "/commands/revisions?id=" + encodeURIComponent(id) + (field ? "&field=" + field : "");

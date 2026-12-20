@@ -12,6 +12,25 @@ The `lifecycle` field has a value of `null` on a live page and its deletion time
 
 Readable live pages support single-field reads with `field=icon` and `field=cover`. A cover observation is `{ cover, coverPosition, coverCredit }`, covering the choice, crop position and attribution together. Collect the same proofs for multiple pages through [bulk catalog revisions](../catalog/README.md#extended-revisions).
 
+### Batched revisions
+
+When discovery advertises `operations.commands.revisionsBatch`, `POST /api/mobile/v1/commands/revisions/batch` with
+`{ "items": [{ "id": "<page-or-row-id>", "field": "icon" }, …] }` reads the page and row selectors above, several
+per request. `field` is optional and takes the same four values. The answer is `{ incarnation, results }`, with one
+result per item in request order: `{ target }`, the `{ id, revision, fields }` the single request would return, or
+`{ status, error, message }`, its error status and body. Each item runs the single route's check with the same role,
+inside one transaction that rechecks the device session first, so a page the account cannot read and a page that
+does not exist give the same `404`, and one refused item never changes the others. The view, property and property
+order selectors stay single requests. The schemas are `mobileCommandRevisionsBatchInput` and
+`mobileCommandRevisionsBatchSchema` in `@nibloft/shared`.
+
+A request names 1 to 100 distinct selectors. More, repeats or unknown fields are a `400 invalid_input`. An answer
+larger than 2 MiB is refused with `400 batch_too_large` rather than cut short: ask for fewer items, or fall back to
+single requests. Each request uses one unit of the device session's request budget, and its items count against a
+budget of 600 selectors per account in a sliding minute, shared by all of the account's devices. A batch that would
+exceed it is refused whole with `429 too_many_requests` and `Retry-After`, and uses none of it. Revisions from a batch
+are the same signed strings as from single requests, so commands, conflicts and replays behave the same.
+
 ## Submit edits
 
 Send `POST /api/mobile/v1/commands` with `{ incarnation, commands }`. Use the catalog watermark's `incarnation`. Here a rename refers to the title revision returned by an earlier queued creation.
