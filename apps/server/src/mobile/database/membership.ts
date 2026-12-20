@@ -2,6 +2,9 @@ import { createHmac } from "node:crypto";
 import {
   applyView,
   currentLocale,
+  PEOPLE_TYPES,
+  type DatabaseProperty,
+  type DatabaseRow,
   mobileDatabaseMembershipTag,
   mobileViewMembershipBasis,
   type DatabaseViewInfo,
@@ -12,7 +15,7 @@ import {
 import { canReadAs, collectPeople, enrichRows, listProperties, listRowPages, listViews, toRow } from "../../databases.js";
 import type { DbLike } from "../../db/index.js";
 import type { MobilePrincipal } from "../sessions/store.js";
-import { MAX_MEMBERSHIP_ROWS, MAX_ROWS, MAX_VIEWS, tooLarge } from "./limits.js";
+import { MAX_DATABASES, MAX_MEMBERSHIP_ROWS, MAX_PROPERTIES, MAX_RELATION_VALUES, MAX_ROWS, MAX_VIEWS, tooLarge } from "./limits.js";
 import { selectionAccess } from "./projection.js";
 
 export interface MembershipSelection {
@@ -47,27 +50,13 @@ export function databaseMembership(
 
   let applied: ((view: DatabaseViewInfo) => string[] | undefined) | undefined;
   if (requested.some(({ view }) => view)) {
-    const properties = listProperties(tx, databaseId);
-    const records = listRowPages(tx, databaseId, { limit: MAX_ROWS + 1 });
-    if (records.length > MAX_ROWS) applied = () => undefined;
-    else {
-      const rows = records.map((record) => toRow(record, properties));
-      const { related, rollupTargets } = enrichRows(tx, properties, rows, canReadAs(tx, user.id));
-      const people = collectPeople(tx, properties, rows, rollupTargets);
-      const context = {
-        properties,
-        rows,
-        people,
-        related,
-        rollupTargets,
-        me: user.id,
-        locale: currentLocale(),
-        timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
-      };
-      applied = (view) => {
-        const ids = applyView(context, view.config, new Date(evaluatedAt)).map((row) => row.id);
-        return ids.length > MAX_MEMBERSHIP_ROWS ? undefined : ids;
-      };
+    try {
+      const context = evaluationContext(tx, user.id, databaseId, evaluatedAt);
+      applied = (view) => applyView(context, view.config, new Date(evaluatedAt)).map((row) => row.id);
+    } catch (error) {
+      if (!(error instanceof OverBound)) throw error;
+      // Over a bound the projection also refuses: every requested view is too_large, with no ids and no count.
+      applied = () => undefined;
     }
   }
 
@@ -84,4 +73,59 @@ export function databaseMembership(
     return { id, revision: sign("listed", basis, rows), state: "listed", basis, rows };
   });
   return { membership: { evaluatedAt, views: answer }, tag: mobileDatabaseMembershipTag(answer.map(({ revision }) => revision)) };
+}
+
+class OverBound extends Error {}
+const over = (): never => {
+  throw new OverBound();
+};
+
+/**
+ * The browser's view input for this account, read within the projection's bounds: at most `MAX_PROPERTIES` columns,
+ * `MAX_DATABASES` related databases, `MAX_RELATION_VALUES` relation and person values and `MAX_MEMBERSHIP_ROWS` rows
+ * (the projection's `MAX_ROWS`, so a database the device can hold is never cut short). Related databases are read
+ * only for the rows the relations name, together at most `MAX_ROWS`, as the projection reads them; what the
+ * browser's full read adds are rows nothing links to, which no value here can reach. Throws `OverBound` past a bound.
+ */
+function evaluationContext(tx: DbLike, userId: string, databaseId: string, evaluatedAt: number) {
+  const properties = listProperties(tx, databaseId, MAX_PROPERTIES + 1);
+  if (properties.length > MAX_PROPERTIES) over();
+  const relations = properties.filter((p) => p.type === "relation" && p.config.databaseId);
+  if (new Set(relations.map((p) => p.config.databaseId)).size > MAX_DATABASES) over();
+  const records = listRowPages(tx, databaseId, { limit: MAX_MEMBERSHIP_ROWS + 1 });
+  if (records.length > MAX_MEMBERSHIP_ROWS) over();
+  const rows = records.map((record) => toRow(record, properties));
+  let values = 0;
+  const count = (properties: DatabaseProperty[], rows: DatabaseRow[]) => {
+    for (const property of properties) {
+      if (property.type !== "relation" && !PEOPLE_TYPES.includes(property.type)) continue;
+      for (const row of rows) values += (row.values[property.id] as string[] | null)?.length ?? 0;
+      if (values > MAX_RELATION_VALUES) over();
+    }
+  };
+  count(properties, rows);
+  let relatedRows = 0;
+  const { related, rollupTargets } = enrichRows(tx, properties, rows, canReadAs(tx, userId), undefined, () => evaluatedAt, {
+    load: (id, ids) => {
+      const properties = listProperties(tx, id, MAX_PROPERTIES + 1);
+      if (properties.length > MAX_PROPERTIES) over();
+      const records = ids.length ? listRowPages(tx, id, { limit: MAX_ROWS - relatedRows + 1, ids }) : [];
+      relatedRows += records.length;
+      if (relatedRows > MAX_ROWS) over();
+      const rows = records.map((record) => toRow(record, properties));
+      count(properties, rows);
+      return { properties, rows };
+    },
+  });
+  const people = collectPeople(tx, properties, rows, rollupTargets);
+  return {
+    properties,
+    rows,
+    people,
+    related,
+    rollupTargets,
+    me: userId,
+    locale: currentLocale(),
+    timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone,
+  };
 }

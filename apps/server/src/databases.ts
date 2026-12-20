@@ -395,8 +395,8 @@ function addImagePreviews(db: DbLike, rows: DatabaseRow[]) {
  */
 interface RelatedEvaluation {
   load: (databaseId: string, ids: string[]) => { properties: DatabaseProperty[]; rows: DatabaseRow[] };
-  personName: ServerEvaluationEnvironment["personName"];
-  readProperty: (databaseId: string, rowId: string, property: DatabaseProperty) => void;
+  personName?: ServerEvaluationEnvironment["personName"];
+  readProperty?: (databaseId: string, rowId: string, property: DatabaseProperty) => void;
   captureClock?: (recompute: RecomputeDatabaseClock) => void;
 }
 

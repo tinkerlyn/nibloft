@@ -26,7 +26,7 @@ import type { CommandContext, PageFrame } from "../../sync/types";
 import { recoveryLocked } from "../../sync/outbox";
 import { fenceReferencedInk, purgeSourceInk } from "../../ink/sync/cache";
 import { forgetDirectories } from "../../people/store";
-import { forgetMemberships, pruneMemberships } from "./membershipStore";
+import { forgetMemberships, heldRows, pruneMemberships } from "./membershipStore";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
 import { sameCell } from "./overlay";
 import { compareDatabaseWatermark, invalidProjection, selectionKey } from "./selection";
@@ -821,9 +821,11 @@ function* publishProjection(
   const { watermark } = batch.environment;
   const viewReceiptsOnly = old.generation === watermark.incarnation && receipts.length > 0 && receipts.every(({ view }) => view);
   const revisions = yield* projectedTwinRevisions(tx, key, batch, receipts, session);
+  const changesRows = batch.replace || batch.changes.size > 0;
+  const held = changesRows ? yield* heldRows(tx, key) : undefined;
   yield* putBatch(tx, selection, key, batch, viewReceiptsOnly, revisions);
-  // A kept saved-view list never names a row this batch removed.
-  if (batch.replace || batch.changes.size) yield* pruneMemberships(tx, key);
+  // A kept saved-view list never names a row this batch removed, and keeps showing the rows it brought.
+  if (changesRows) yield* pruneMemberships(tx, key, held);
   const state = JSON.stringify(batch.environment);
   const previous = old.environment;
   const layoutChanged =

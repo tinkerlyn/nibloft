@@ -15,6 +15,7 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { pages } from "../src/db/schema.js";
+import { MAX_DATABASES, MAX_PROPERTIES, MAX_RELATION_VALUES, MAX_ROWS as MAX_RELATED_ROWS } from "../src/mobile/database/limits.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -58,6 +59,42 @@ async function browserView(client: Client, databaseId: string, viewId: string, q
   const data = ok(await client.get(`/api/databases/${databaseId}${query}`)).database as DatabaseData;
   const saved = data.views.find((item) => item.id === viewId)!;
   return applyView({ ...data, me: await client.id() }, saved.config).map(({ id }) => id);
+}
+
+/** Inserts rows straight into a database, as a bulk import would; returns their ids. */
+function bulk(databaseId: string, count: number, values: (i: number) => Record<string, unknown>) {
+  const date = Date.now();
+  const insert = app.db.$client.prepare(
+    "INSERT INTO pages (id, workspace_id, parent_id, kind, title, props, position, created_at, updated_at) VALUES (?, ?, ?, 'row', ?, ?, ?, ?, ?)",
+  );
+  const made: string[] = [];
+  app.db.$client.transaction(() => {
+    for (let i = 0; i < count; i++) {
+      const id = randomUUID();
+      made.push(id);
+      insert.run(id, team, databaseId, `Bulk ${i}`, JSON.stringify(values(i)), 1_000 + i, date, date);
+    }
+  })();
+  return made;
+}
+function setCell(rowId: string, propertyId: string, value: unknown) {
+  app.db.$client.prepare("UPDATE pages SET props = json_set(coalesce(props, '{}'), '$.' || ?, json(?)) WHERE id = ?").run(propertyId, JSON.stringify(value), rowId);
+}
+/** The number of rows SQLite handed back while `run` ran: the work a request did, independent of the machine's speed. */
+async function rowsRead<T>(run: () => Promise<T>) {
+  const statement = Object.getPrototypeOf(app.db.$client.prepare("SELECT 1")) as { all: (...args: unknown[]) => unknown[] };
+  const all = statement.all;
+  let rows = 0;
+  statement.all = function (this: unknown, ...args: unknown[]) {
+    const result = all.apply(this, args);
+    rows += result.length;
+    return result;
+  };
+  try {
+    return { result: await run(), rows };
+  } finally {
+    statement.all = all;
+  }
 }
 
 async function database(workspaceId: string, title: string) {
@@ -248,6 +285,97 @@ describe("bounds and revisions", () => {
     expect(answer.views[0]).toEqual({ id: view.plugin, revision: expect.any(String), state: "too_large", basis: expect.any(String) });
     expect(answer.views[1]).toMatchObject({ state: "unknown" });
   });
+
+  it("lists a database the device can hold in full, and answers too_large for one it cannot, however few rows pass", async () => {
+    // 5,000 live rows in all, every one passing the filter: the device holds the database, the list is complete.
+    bulk(tasks, MOBILE_DATABASE_MEMBERSHIP_MAX_ROWS - 3, (i) => ({ [prop.amount]: 10 + i }));
+    const headers = await device(admin);
+    const full = membership(await read(headers, { databaseId: tasks, views: view.plugin }));
+    expect(listed(full, view.plugin)).toHaveLength(MOBILE_DATABASE_MEMBERSHIP_MAX_ROWS - 1);
+    expect(listed(full, view.plugin)).toEqual(await browserView(admin, tasks, view.plugin));
+    // 6,000 live rows of which only 10 pass: the projection refuses the database, so the device has none of its rows,
+    // and the list is too_large too, never a partial list presented as complete.
+    app.db.$client.prepare("UPDATE pages SET props = json_set(props, '$.' || ?, 0) WHERE parent_id = ? AND title LIKE 'Bulk %'").run(prop.amount, tasks);
+    bulk(tasks, 1_000, (i) => ({ [prop.amount]: i < 10 ? 100 : 0 }));
+    expect((await anon.request("GET", `/api/mobile/v1/database/projection?databaseId=${tasks}`, undefined, headers)).statusCode).not.toBe(200);
+    const over = membership(await read(headers, { databaseId: tasks, views: view.plugin }));
+    expect(over.views[0]).toEqual({ id: view.plugin, revision: expect.any(String), state: "too_large", basis: expect.any(String) });
+  });
+
+  it("reads only the related rows the relations name, so a large related database costs nothing", async () => {
+    const big = await database(team, "Big");
+    const n = await property(big, "N", "number");
+    await property(big, "Double", "formula", { expression: 'prop("N") * 2' });
+    bulk(big, 20_000, (i) => ({ [n]: i }));
+    const linked = await addRow(big, "Linked", { [n]: 3 });
+    const link = await property(tasks, "Big link", "relation", { databaseId: big });
+    ok(await admin.patch(`/api/databases/${tasks}/rows/${row.a}`, { values: { [link]: [linked] } }));
+    const headers = await device(admin);
+    const query = { databaseId: tasks, views: `${view.plugin},${view.secret}` };
+    const first = await rowsRead(() => read(headers, query));
+    expect(listed(membership(first.result), view.plugin)).toEqual(await browserView(admin, tasks, view.plugin));
+    expect(first.rows).toBeLessThan(500);
+    const again = await rowsRead(() => read(headers, query, first.result.headers.etag as string));
+    expect(again.result.statusCode).toBe(304);
+    expect(again.rows).toBeLessThan(500);
+  }, 60_000);
+
+  it("answers too_large past the bounds on related rows and relation values", async () => {
+    const headers = await device(admin);
+    const state = async () => membership(await read(headers, { databaseId: tasks, views: view.plugin })).views[0]!.state;
+    expect(await state()).toBe("listed");
+
+    // More related rows than MAX_ROWS named by the relations.
+    const wide = await database(team, "Wide");
+    const ids = bulk(wide, MAX_RELATED_ROWS + 1, () => ({}));
+    const wideLink = await property(tasks, "Wide link", "relation", { databaseId: wide });
+    setCell(row.a, wideLink, ids);
+    expect(await state()).toBe("too_large");
+    setCell(row.a, wideLink, ids.slice(0, MAX_RELATED_ROWS - 10));
+    expect(await state()).toBe("listed");
+
+    // More relation values than MAX_RELATION_VALUES, even naming rows that do not exist.
+    setCell(row.b, wideLink, Array.from({ length: MAX_RELATION_VALUES + 1 }, () => randomUUID()));
+    expect(await state()).toBe("too_large");
+    setCell(row.b, wideLink, []);
+    expect(await state()).toBe("listed");
+  }, 60_000);
+
+  it("answers too_large past the bound on related databases", async () => {
+    const headers = await device(admin);
+    const state = async () => membership(await read(headers, { databaseId: tasks, views: view.plugin })).views[0]!.state;
+    const targets: string[] = [];
+    // Tasks relates to Projects and Secrets already: up to MAX_DATABASES related databases are fine.
+    for (let i = 0; i < MAX_DATABASES - 1; i++) targets.push(await database(team, `Target ${i}`));
+    for (const target of targets.slice(0, -1)) await property(tasks, `To ${target}`, "relation", { databaseId: target });
+    expect(await state()).toBe("listed");
+    await property(tasks, "One more", "relation", { databaseId: targets.at(-1)! });
+    expect(await state()).toBe("too_large");
+  }, 60_000);
+
+  it("answers too_large past the column bound", async () => {
+    const headers = await device(admin);
+    const state = async () => membership(await read(headers, { databaseId: tasks, views: view.plugin })).views[0]!.state;
+    const existing = (ok(await admin.get(`/api/databases/${tasks}`)).database as DatabaseData).properties.length;
+    for (let i = existing; i < MAX_PROPERTIES; i++) await property(tasks, `Column ${i}`, "text");
+    expect(await state()).toBe("listed");
+    await property(tasks, "One column too many", "text");
+    expect(await state()).toBe("too_large");
+  }, 60_000);
+
+  it("answers too_large for a related database past the column bound", async () => {
+    const headers = await device(admin);
+    const state = async () => membership(await read(headers, { databaseId: tasks, views: view.plugin })).views[0]!.state;
+    const wide = await database(team, "Wide columns");
+    const linked = await addRow(wide, "Linked");
+    const link = await property(tasks, "Wide columns link", "relation", { databaseId: wide });
+    ok(await admin.patch(`/api/databases/${tasks}/rows/${row.a}`, { values: { [link]: [linked] } }));
+    const existing = (ok(await admin.get(`/api/databases/${wide}`)).database as DatabaseData).properties.length;
+    for (let i = existing; i < MAX_PROPERTIES; i++) await property(wide, `Column ${i}`, "text");
+    expect(await state()).toBe("listed");
+    await property(wide, "One column too many", "text");
+    expect(await state()).toBe("too_large");
+  }, 60_000);
 
   it("revalidates with the joined revisions: unchanged is a 304, a change in a member, an order or a filter is a new revision", async () => {
     const headers = await device(admin);

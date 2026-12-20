@@ -302,6 +302,90 @@ describe("edits made on this iPad since the list was read", () => {
   });
 });
 
+describe("a sync while the next list read fails", () => {
+  const failing = (w: Awaited<ReturnType<typeof world>>, status = 503) => {
+    w.control.fault = () => {
+      throw new ConnectionError(status === 429 ? "throttled" : "server_error", { status });
+    };
+  };
+  const accepted = (id: string, after: string, value: number) => {
+    const frame = row(id, after, { title: id, amount: value }, { plugin: { value: number(value * 3), partial: "plugin-function" }, nested: { value: number(0), partial: "unavailable" } });
+    return { ...frame, row: { ...frame.row, title: id } };
+  };
+
+  it("keeps showing a row created on this iPad once the projection carries it", async () => {
+    const w = await world();
+    await follow(w.model);
+    const handle = w.model.openView(selection);
+    const delta = "0f0e0d0c-0b0a-4908-8706-050403020100";
+    await w.model.createRow(selection, { id: delta, title: "delta", values: { amount: 3 } });
+    expect(await ids(handle)).toEqual(["charlie", "bravo", delta]);
+    failing(w);
+    w.server.nextFrames([accepted(delta, "charlie", 3)]);
+    await w.model.refresh(selection);
+    expect(await ids(handle)).toEqual(["charlie", "bravo", delta]);
+    expect((await handle.read())?.info.ordering).toBe("server");
+    // Offline after a relaunch, the kept list still shows it.
+    const [list] = await w.replica.readSnapshot((tx) => readMemberships(tx, selectionKey(selection)));
+    expect(list).toMatchObject({ state: "listed", rows: ["charlie", "bravo", delta] });
+    // The next list says where it belongs.
+    w.control.fault = undefined;
+    w.lists.plugin = ["charlie", "bravo"];
+    w.server.nextFrames([{ ...(frames()[3] as Extract<MobileDatabaseFrame, { type: "row" }>), row: { ...(frames()[3] as Extract<MobileDatabaseFrame, { type: "row" }>).row, icon: "⭐" } }]);
+    await w.model.refresh(selection);
+    expect(await ids(handle)).toEqual(["charlie", "bravo"]);
+    handle.close();
+  });
+
+  it("shows a row created elsewhere after the listed rows, and keeps hiding a row the list left out", async () => {
+    const w = await world();
+    await follow(w.model);
+    const handle = w.model.openView(selection);
+    failing(w);
+    const echo = "1f0e0d0c-0b0a-4908-8706-050403020100";
+    // Alpha (left out by the list) is edited elsewhere, and Echo is new.
+    const alpha = frames()[2] as Extract<MobileDatabaseFrame, { type: "row" }>;
+    w.server.nextFrames([{ ...alpha, row: { ...alpha.row, icon: "⭐" } }, accepted(echo, "charlie", 4)]);
+    await w.model.refresh(selection);
+    expect(await ids(handle)).toEqual(["charlie", "bravo", echo]);
+    // A row the projection lost stays hidden.
+    const moved = accepted(echo, "bravo", 4);
+    w.server.next([
+      { op: "remove", key: mobileDatabaseFrameKey(frames()[4]!) },
+      { op: "upsert", key: mobileDatabaseFrameKey(moved), frame: moved },
+    ]);
+    await w.model.refresh(selection);
+    expect(await ids(handle)).toEqual(["bravo", echo]);
+    handle.close();
+  });
+
+  it("keeps the old list and its note after a 429", async () => {
+    const w = await world();
+    await follow(w.model);
+    const handle = w.model.openView(selection);
+    failing(w, 429);
+    const bravo = frames()[3] as Extract<MobileDatabaseFrame, { type: "row" }>;
+    w.server.nextFrames([{ ...bravo, row: { ...bravo.row, icon: "⭐" } }]);
+    await w.model.refresh(selection);
+    const info = (await handle.read())?.info;
+    expect(info?.ordering).toBe("server");
+    expect(orderingNotice(info!)).toBe("mobileDatabase.viewFromServer");
+    expect(await ids(handle)).toEqual(["charlie", "bravo"]);
+    handle.close();
+  });
+
+  it("asks once per refresh that changed the projection", async () => {
+    const w = await world();
+    await follow(w.model);
+    const bravo = frames()[3] as Extract<MobileDatabaseFrame, { type: "row" }>;
+    for (let i = 0; i < 10; i++) {
+      w.server.nextFrames([{ ...bravo, row: { ...bravo.row, icon: String(i) } }]);
+      await w.model.refresh(selection);
+    }
+    expect(w.requests).toHaveLength(11);
+  });
+});
+
 describe("kept lists go wherever the projection goes", () => {
   it("on unfollow, a denied selection, a grant reset, account recovery and sign-out", async () => {
     const w = await world();

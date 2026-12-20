@@ -34,18 +34,32 @@ values the server computes for this account (`enrichRows` with `canReadAs`: plug
 down to the databases it can read), with "me" as this account and the projection's locale and time zone. The answer is
 computed in the transaction that rechecks the device session (`recheckMobileAccess`), after the projection's own read
 check (`selectionAccess`: database viewer, and the host page for a placement). A placement answers its own views, or the
-first source view when it never saved any; any other id is `unknown`. A view with more than 5,000 rows, or a database
-over the projection's 5,000-row bound, is `too_large`, with no ids and no count.
+first source view when it never saved any; any other id is `unknown`.
+
+The read has the projection's bounds: at most 128 columns, 32 related databases, 20,000 relation and person values and
+5,000 rows, and related databases are read only for the rows the relations name, at most 5,000 in all, as the
+projection reads them (the rows nothing links to, which the browser also reads, cannot reach any value). Past any of
+these every requested view is `too_large`, with no ids and no count. A database with more than 5,000 live rows is
+`too_large` however few rows pass the filter: the projection refuses it too, so the device holds none of its rows. A
+listed view therefore never holds more than 5,000 ids, and a list is never cut short.
 
 The reply is `{ evaluatedAt, views: [{ id, revision, state: "listed", basis, rows } | { id, revision, state: "too_large",
 basis } | { id, revision, state: "unknown" }] }` in request order. `basis` is the text of the filters and sorts the list
 was computed from (`mobileViewMembershipBasis`): a device ignores a list whose basis differs from the view it shows. A
 revision is bound to the device session, account, role, selection, view, basis, state and rows. The ETag is the
 requested views' revisions joined by `.` in request order, so a device that kept all of them sends it as
-`If-None-Match` and an unchanged answer is `304`. Membership requests share the device's 120 database requests a minute.
-On a database of 3,000 rows ordered by a plugin formula, one view took 12 ms and 117 KB and eight views 17 ms and 829 KB
-on a development Mac (a full projection snapshot of the same database: 77 ms and 2.1 MB); a 304 saves the bytes, not
-the evaluation.
+`If-None-Match` and an unchanged answer is `304`.
+
+A device sends at most one membership request per followed selection that needs lists, after a refresh that changed its
+projection (the idle sync refreshes every 30 seconds), and otherwise once every ten minutes per view; these requests
+share the device's 120 database requests a minute with projection and change reads. A 304 saves the bytes, not the
+evaluation: the answer depends on the rows, related rows, grants, registered plugin functions and the clock (relative
+dates, `now()`), and no single stored version covers all of them, so the server evaluates before it compares. Because
+a device asks only after its projection changed or ten minutes passed, and the evaluation is bounded as above, a 304
+costs at most what the projection's own read of the same database costs. On a database of 3,000 rows ordered by a
+plugin formula, one view took 12 ms and 117 KB and eight views 17 ms and 829 KB on a development Mac (a full
+projection snapshot of the same database: 77 ms and 2.1 MB). A 3-row database with a relation to a 60,000-row
+database answered in 3 ms, about what its projection costs.
 
 ## Applying pages
 
