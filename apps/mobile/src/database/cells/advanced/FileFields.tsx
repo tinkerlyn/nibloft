@@ -18,6 +18,7 @@ export function FileFields({
   rowTitle,
   value,
   cell,
+  followsCell = false,
   setValue,
 }: {
   prop?: Pick<DatabaseProperty, "id" | "name">;
@@ -26,6 +27,8 @@ export function FileFields({
   value: FileValue[] | null;
   /** The cell's current value, when `value` is a draft that may have started before files reached the cell. */
   cell?: FileValue[] | null;
+  /** The draft takes in files that reach the cell, so a queued file is listed with the draft, not as a kept file. */
+  followsCell?: boolean;
   setValue?: (next: FileValue[] | null) => void;
 }) {
   const { t, locale } = useAccountPresentation();
@@ -82,7 +85,8 @@ export function FileFields({
   const inCell = cell === undefined ? undefined : new Set(cell?.map(({ id }) => id));
   // A file queued while the editor is open is in the cell but not in the draft: keep showing it with its state.
   const waiting = kept.filter(
-    (file) => !file.queued || (!!file.attachmentId && !inDraft.has(file.attachmentId) && (inCell === undefined || inCell.has(file.attachmentId))),
+    (file) =>
+      !file.queued || (!followsCell && !!file.attachmentId && !inDraft.has(file.attachmentId) && (inCell === undefined || inCell.has(file.attachmentId))),
   );
   const count = (value?.length ?? 0) + waiting.length;
 

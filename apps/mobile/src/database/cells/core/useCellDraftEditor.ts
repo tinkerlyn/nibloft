@@ -232,6 +232,20 @@ export function useCellDraftEditor({
   useLayoutEffect(() => {
     latest.current = { submit, close: cancel, discard: cancelEdit };
   });
+  // A merged draft follows the cell while it is open: a file this iPad's upload or a browser added shows in the editor
+  // at once, and the person's own changes stay on top of it. The draft is then based on the cell as it is now.
+  useEffect(() => {
+    if (!merge || pending.current) return;
+    const base = draftBase(session.base);
+    if (base === undefined || JSON.stringify(base) === JSON.stringify(value)) return;
+    const draft = dirty.current ? parse(inputRef.current) : base;
+    if (draft === undefined) return;
+    session.continueFrom(value);
+    const next = initialInput(merge(base, draft, value));
+    inputRef.current = next;
+    setInput(next);
+    if (dirty.current) persist(next);
+  }, [value]);
   useEffect(() => {
     let suspending = false;
     const subscription = AppState.addEventListener("change", async (state) => {
@@ -278,5 +292,20 @@ export function useCellDraftEditor({
     });
   }
 
-  return { input, change, error, recovered: Boolean(recovery.draft), submit, cancel: cancelEdit, dismissEdit, blur, showError, unparsed, copyDraft };
+  // A merged draft follows the cell unless it was saved by an earlier version, with a fingerprint as its base.
+  const followsCell = !!merge && draftBase(session.base) !== undefined;
+  return {
+    input,
+    change,
+    error,
+    recovered: Boolean(recovery.draft),
+    submit,
+    cancel: cancelEdit,
+    dismissEdit,
+    blur,
+    showError,
+    unparsed,
+    copyDraft,
+    followsCell,
+  };
 }

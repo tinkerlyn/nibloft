@@ -51,8 +51,10 @@ Lost replies and unreachable servers wait 5 seconds, doubling up to 10 minutes, 
 The editor stays open while files upload, and its Done applies only the person's own changes. A file cell's draft keeps
 its starting value, and saving applies the difference to the cell's live value (`mergeFileDraft`): files removed in the
 editor are removed, files the draft added are added, and a file that reached the cell meanwhile, from this iPad's upload
-or from a browser, stays. A queued file stays listed in the open editor until the draft or the cell holds it; removing
-it edits the cell directly.
+or from a browser, stays. While the editor is open, the draft follows the cell: when a file
+reaches the cell, the draft is rebased on it, so the editor lists it at once and removing it is an ordinary draft edit that
+Done applies and Cancel drops. A draft saved by an earlier version, which kept only a fingerprint of its starting value,
+cannot follow the cell: it lists a queued file separately, and removing that file edits the cell directly.
 
 ## Refusals
 

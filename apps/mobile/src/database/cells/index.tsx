@@ -123,6 +123,7 @@ export function DraftCellEditor({ prop, value, format, editorRef, rowId, rowTitl
     showError,
     unparsed,
     copyDraft,
+    followsCell,
   } = useCellDraftEditor({
     value,
     spokenLabel,
@@ -183,6 +184,7 @@ export function DraftCellEditor({ prop, value, format, editorRef, rowId, rowTitl
           tabKey,
           unparsed,
           copyDraft,
+          followsCell,
         }}
         save={() => {
           void submit().then((saved) => {
