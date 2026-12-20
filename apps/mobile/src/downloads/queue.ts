@@ -30,6 +30,7 @@ import {
 } from "./model";
 import { PdfChanged } from "./pdf";
 import { attachmentGrantKey, downloadOwner, removeAsset, removePage, removePages } from "./purge";
+import { refreshCoverManifests } from "./covers";
 import { settingsSource } from "./settingsSource";
 import { ReaderScopes, type ReadFailure } from "./readers";
 import { dirtyPages, retentionTables } from "./retention";
@@ -232,6 +233,8 @@ export class DownloadQueue {
       for (const { table, key } of changes) {
         if (table === "document_updates" && key && this.readers.current.get(key) === "auto") this.refreshDue.set(key, 0);
       }
+      const covers = changes.flatMap(({ table, key }) => (table === "sidebar_revisions" && key ? [key] : []));
+      if (covers.length) void this.coverChanged(covers);
       // Remember revocations even when the page returns before a worker can
       // commit. Retire the purged copy from the published snapshot immediately.
       const lost = new Set<string>();
@@ -1590,6 +1593,20 @@ export class DownloadQueue {
       }
     }
     if (updates.some(({ version, manifest }) => version || manifest)) this.invalid = this.pending = true;
+  }
+
+  /** A saved cover changed. Fetch its picture with the page's other images if the offline copy lacks it. */
+  private async coverChanged(pageIds: string[]) {
+    if (!this.accountAllowed() || this.replica.restoredFromBackup) return;
+    const due = await this.replica
+      .write(function* (tx) {
+        yield* fence(tx);
+        return yield* refreshCoverManifests(tx, pageIds);
+      })
+      .catch(() => []);
+    if (!due.length) return;
+    this.invalid = this.pending = true;
+    this.wake();
   }
 
   viewPage(pageId: string) {
