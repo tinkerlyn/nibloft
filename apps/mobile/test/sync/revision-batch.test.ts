@@ -87,12 +87,37 @@ describe("batched revisions reader", () => {
   });
 
   it.each([
-    ["a missing result", (ids: string[]) => ({ incarnation, results: found(ids).results.slice(1) })],
+    [
+      "a reply of the wrong shape",
+      (): MobileCommandRevisionsBatch => {
+        throw new ConnectionError("malformed");
+      },
+    ],
+    ["too few results", (ids: string[]) => ({ incarnation, results: found(ids).results.slice(1) })],
+    ["too many results", (ids: string[]) => ({ incarnation, results: [...found(ids).results, { target: target("extra") }] })],
+    ["results in another order", (ids: string[]) => ({ incarnation, results: found(ids).results.reverse() })],
     ["a result for another row", (ids: string[]) => ({ incarnation, results: ids.map(() => ({ target: target("other") })) })],
     ["a throttled row", (ids: string[]) => ({ incarnation, results: ids.map(() => ({ status: 429, error: "too_many_requests", message: "Wait" })) })],
     ["an unauthorized row", (ids: string[]) => ({ incarnation, results: ids.map(() => ({ status: 401, error: "bad_token", message: "No" })) })],
-  ])("treats %s as a malformed answer", async (_name, answer) => {
-    await expect(read(transport(answer), ["r1", "r2"]).revisions("r1", "s")).rejects.toMatchObject({ code: "malformed" });
+  ])("uses nothing from %s and reads one row at a time for the rest of the pass", async (_name, answer) => {
+    const wire = transport(answer);
+    // A base from the batched reply would carry this revision; single reads carry the other.
+    wire.revisions.mockImplementation(async (id: string) => ({ incarnation, id, revision: "single", fields: {} }));
+    const pass = revisionPass();
+    const reader = read(wire, ["r1", "r2"], pass);
+    expect(await reader.revisions("r1", "s")).toMatchObject({ id: "r1", revision: "single" });
+    expect(await reader.revisions("r2", "s")).toMatchObject({ id: "r2", revision: "single" });
+    expect(await read(wire, ["r3"], pass).revisions("r3", "s")).toMatchObject({ id: "r3", revision: "single" });
+    expect(wire.revisionsBatch).toHaveBeenCalledTimes(1);
+    expect(wire.revisions.mock.calls.map(([id]) => id)).toEqual(["r1", "r2", "r3"]);
+  });
+
+  it("keeps a malformed single read failing as before", async () => {
+    const wire = transport(() => {
+      throw new ConnectionError("malformed");
+    });
+    wire.revisions.mockRejectedValue(new ConnectionError("malformed"));
+    await expect(read(wire, ["r1"]).revisions("r1", "s")).rejects.toMatchObject({ code: "malformed" });
   });
 
   it.each([

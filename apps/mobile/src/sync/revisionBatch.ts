@@ -54,7 +54,8 @@ export function* revisionCandidates(tx: ReadTransaction, context: CommandContext
  *
  * `limit` is the most commands the batch being planned can hold: a read asks for the requested row and the rows of
  * the next commands up to that many, stopping where the batch must end. A window of one reads directly. The pass
- * remembers a refused route, and halves its window for the rest of the pass when an answer was too large.
+ * remembers a refused route or a malformed reply, and halves its window for the rest of the pass when an answer was
+ * too large.
  */
 export function batchedRevisions(transport: SyncTransport, session: string, slots: RevisionSlots, pass: RevisionPass, limit: number): Reader {
   const direct: Reader = { revisions: (id, requested, field) => transport.revisions(id, requested, field) };
@@ -96,7 +97,8 @@ export function batchedRevisions(transport: SyncTransport, session: string, slot
           if (!(error instanceof ConnectionError)) throw error;
           const { status, serverCode } = error.details;
           if (status === 400 && serverCode === "batch_too_large") pass.window = Math.floor(window() / 2);
-          else if (refusesRoute(error)) pass.refused = true;
+          // A reply that does not answer the request it was sent for is not used; the pass reads singly.
+          else if (refusesRoute(error) || error.code === "malformed") pass.refused = true;
           else if (status !== undefined && status >= 500) failed = true;
           // Throttling, the network and credentials stop the pass as on a single request.
           else throw error;

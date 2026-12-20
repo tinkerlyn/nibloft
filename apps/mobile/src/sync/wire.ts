@@ -200,7 +200,9 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
         body: { items: ids.map((id) => ({ id })) },
         maxResponseBytes: MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES + 1024,
       });
-      return mobileCommandRevisionsBatchSchema.parse(reply);
+      const parsed = mobileCommandRevisionsBatchSchema.safeParse(reply);
+      if (!parsed.success) throw new ConnectionError("malformed");
+      return parsed.data;
     },
     async revisions(id, session, field) {
       const route = id === "preferences" ? "/account/preferences" : "/commands/revisions?id=" + encodeURIComponent(id) + (field ? "&field=" + field : "");

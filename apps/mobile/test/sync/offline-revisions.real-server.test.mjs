@@ -296,6 +296,40 @@ it("reads the rows of one batch one by one after a server error, and keeps the b
   expect(result.answered).toContain(200);
 }, 240_000);
 
+it.each([
+  ["a reply of the wrong shape", (forged, incarnation) => ({ incarnation, rows: forged })],
+  ["too few results", (forged, incarnation) => ({ incarnation, results: forged.slice(1) })],
+  ["too many results", (forged, incarnation) => ({ incarnation, results: [...forged, forged[0]] })],
+  ["results in another order", (forged, incarnation) => ({ incarnation, results: [...forged].reverse() })],
+])(
+  "uses nothing from %s and delivers every edit through single reads",
+  async (_name, reply) => {
+    const fixture = await smallGrid(cleanup);
+    const session = await fixture.transport.session();
+    // A real answer gives the shape and the restore generation. Its revisions are forged, so a command sent with a
+    // base from the malformed reply would not apply.
+    const real = await fixture.transport.revisionsBatch([fixture.rows[0]], session);
+    const template = JSON.stringify(real.results[0].target).replace(
+      /"(\d+\.\d+\.[0-9a-f]+)\.([0-9a-f]+)"/g,
+      (_, head, tail) => `"${head}.${"0".repeat(tail.length)}"`,
+    );
+    let malformed = 0;
+    fixture.f.intercept((path, body) => {
+      if (path !== batched) return;
+      malformed++;
+      const forged = JSON.parse(body).items.map(({ id }) => ({ target: { ...JSON.parse(template), id } }));
+      return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify(reply(forged, real.incarnation)) };
+    });
+    const metrics = await deliverAll(fixture, 20);
+    expect(malformed).toBeGreaterThan(0);
+    // Each pass tries the route once, then reads its rows one by one.
+    expect(malformed).toBeLessThanOrEqual(2);
+    expect(metrics.singleRevisions).toBeGreaterThanOrEqual(20);
+    expect(fixture.f.calls.flatMap(({ response }) => response.outcomes).filter(({ outcome }) => outcome !== "applied")).toEqual([]);
+  },
+  60_000,
+);
+
 it("waits out a throttled batch instead of switching to single requests", async () => {
   const fixture = await smallGrid(cleanup);
   const { f, engine, replica, model, selection, rows, fields } = fixture;
