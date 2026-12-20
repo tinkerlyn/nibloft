@@ -61,7 +61,7 @@ export function discoveryEmptyMessage(
 ) {
   if (!hasSource) return "mobileSidebar.notAvailable";
   if (!result) return "common.loading";
-  if (result.error) return "mobileSidebar.loadFailed";
+  if (result.error) return "mobileDiscovery.loadFailed";
   if (result.data?.status === "links-updating") return "mobileDiscovery.updatingLinks";
   if (result.data?.status === "links-limit") return "mobileDiscovery.tooManyLinks";
   if (result.data?.status === "updating") return "mobileSearch.updating";

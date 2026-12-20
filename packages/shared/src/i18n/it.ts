@@ -3706,6 +3706,7 @@ export const it: Catalogue = {
   "mobileDiscovery.incoming": "Collega a questa pagina",
   "mobileDiscovery.outgoing": "Collegata da questa pagina",
   "mobileDiscovery.noLinks": "Nessun link noto.",
+  "mobileDiscovery.loadFailed": "Impossibile caricare questo elenco. Riprova.",
   "mobileDiscovery.previous": "Connessioni precedenti",
   "mobileDiscovery.next": "Altre connessioni",
   "mobileSidebar.discard": "Scarta modifica",

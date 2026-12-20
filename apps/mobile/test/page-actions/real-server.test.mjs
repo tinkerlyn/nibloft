@@ -1093,6 +1093,135 @@ it.each([false, true])("sends queued icon, cover and typed row copy once across 
   expect(ok(await owner.get(rowPath + secondId)).row).toMatchObject({ pageType: "file", values: { [field]: "A typed cell" } });
 });
 
+const auditCount = (database, id, action) => database.prepare("SELECT count(*) FROM audit_events WHERE target_id = ? AND action = ?").pluck().get(id, action);
+
+it.each([false, true])(
+  "sends queued favourites, page copy, Trash, restore and permanent delete once across either reconnect order (reverse %s)",
+  async (reverse) => {
+    const { app, owner, space, open, database } = await fixture();
+    const parent = await owner.createPage(space, "Parent");
+    const source = await owner.createPage(space, "Source", parent);
+    await owner.createPage(space, "Source child", source);
+    const added = await owner.createPage(space, "Added favourite");
+    const removed = await owner.createPage(space, "Removed favourite");
+    const first = await owner.createPage(space, "First favourite");
+    const second = await owner.createPage(space, "Second favourite");
+    const trashed = await owner.createPage(space, "Trashed on device two");
+    const restored = await owner.createPage(space, "Restored on device two");
+    const deleted = await owner.createPage(space, "Deleted on device two");
+    for (const id of [removed, first, second]) ok(await owner.put("/api/favorites/" + id, {}));
+    ok(await owner.delete(api(restored)));
+    ok(await owner.delete(api(deleted)));
+    const [a, b] = [await open(owner, false, extended), await open(owner, true, extended)];
+    expect(await favorites(a.engine)).toEqual([removed, first, second]);
+    a.disconnect();
+    b.disconnect();
+    const copyId = randomUUID();
+    await a.edits.favorite(added, true);
+    await a.edits.favorite(removed, false);
+    await a.edits.reorder(second, -1);
+    await a.edits.duplicate(source, copyId);
+    const entries = await trash(b.engine);
+    expect(entries.map(({ id }) => id).sort()).toEqual([deleted, restored].sort());
+    expect(await b.edits.trash(trashed, false)).toBe("queued");
+    expect(await b.edits.restore(entries.find(({ id }) => id === restored), false)).toBe("queued");
+    expect(await b.edits.deletePermanently(entries.find(({ id }) => id === deleted), false)).toBe("queued");
+    const expectedFavorites = [second, first, added];
+    expect(await favorites(a.engine)).toEqual(expectedFavorites);
+    await a.reopen();
+    await b.reopen();
+    expect(await favorites(a.engine)).toEqual(expectedFavorites);
+    expect((await a.engine.readPendingPageCommands()).map(({ type }) => type)).toEqual([
+      "favorite.add",
+      "favorite.remove",
+      "favorites.reorder",
+      "page.duplicate",
+    ]);
+    expect((await b.engine.readPendingPageCommands()).map(({ type }) => type)).toEqual(["page.trash", "page.restore", "page.deletePermanently"]);
+    const local = await b.engine.readPageTree();
+    expect(local.pendingTrash.map(({ id }) => id)).toEqual([trashed]);
+    expect(local.deletingTrash.map(({ id }) => id)).toEqual([deleted]);
+    expect((await trash(b.engine)).map(({ id }) => id)).toEqual([deleted]);
+    for (const device of reverse ? [b, a] : [a, b]) {
+      device.reconnect();
+      expect(await device.engine.sync()).toEqual({ phase: "idle" });
+      expect(await device.engine.sync()).toEqual({ phase: "idle" });
+      expect(await device.engine.readNotSent()).toEqual([]);
+    }
+    expect(a.dispatches).toHaveLength(1);
+    expect(a.dispatches[0].map(({ type }) => type)).toEqual(["favorite.add", "favorite.remove", "favorites.reorder", "page.duplicate"]);
+    expect(b.dispatches).toHaveLength(1);
+    expect(b.dispatches[0].map(({ type }) => type)).toEqual(["page.trash", "page.restore", "page.deletePermanently"]);
+    for (const device of [a, b]) {
+      expect(await device.engine.sync()).toEqual({ phase: "idle" });
+      expect(await favorites(device.engine)).toEqual(expectedFavorites);
+      expect((await trash(device.engine)).map(({ id }) => id)).toEqual([trashed]);
+    }
+    expect(a.dispatches).toHaveLength(1);
+    expect(b.dispatches).toHaveLength(1);
+    expect(ok(await owner.get("/api/favorites")).pages.map(({ id }) => id)).toEqual(expectedFavorites);
+    expect(database.prepare("SELECT count(*) FROM pages WHERE id = ?").pluck().get(copyId)).toBe(1);
+    expect(database.prepare("SELECT count(*) FROM pages WHERE parent_id = ? AND id != ?").pluck().get(parent, source)).toBe(1);
+    expect(listDescendants(app.db, copyId).map(({ title }) => title)).toEqual(["Source child"]);
+    expect(auditCount(database, trashed, "page.trashed")).toBe(1);
+    expect(auditCount(database, restored, "page.restored")).toBe(1);
+    expect(auditCount(database, deleted, "page.deleted")).toBe(1);
+    expect((await owner.get(api(trashed))).statusCode).toBe(404);
+    expect(ok(await owner.get(api(restored))).page.id).toBe(restored);
+    expect((await owner.get(api(deleted))).statusCode).toBe(404);
+  },
+);
+
+it.each([false, true])(
+  "settles the same favourite, Trash, restore and delete queued on two devices once in either reconnect order (reverse %s)",
+  async (reverse) => {
+    const { owner, space, open, database } = await fixture();
+    const added = await owner.createPage(space, "Added on both");
+    const removed = await owner.createPage(space, "Removed on both");
+    const trashed = await owner.createPage(space, "Trashed on both");
+    const restored = await owner.createPage(space, "Restored on both");
+    const deleted = await owner.createPage(space, "Deleted on both");
+    ok(await owner.put("/api/favorites/" + removed, {}));
+    ok(await owner.delete(api(restored)));
+    ok(await owner.delete(api(deleted)));
+    const devices = [await open(owner, false, extended), await open(owner, true, extended)];
+    for (const device of devices) {
+      device.disconnect();
+      const entries = await trash(device.engine);
+      await device.edits.favorite(added, true);
+      await device.edits.favorite(removed, false);
+      expect(await device.edits.trash(trashed, false)).toBe("queued");
+      expect(await device.edits.restore(entries.find(({ id }) => id === restored), false)).toBe("queued");
+      expect(await device.edits.deletePermanently(entries.find(({ id }) => id === deleted), false)).toBe("queued");
+      await device.reopen();
+    }
+    const order = reverse ? [devices[1], devices[0]] : devices;
+    for (const device of order) {
+      device.reconnect();
+      expect(await device.engine.sync()).toEqual({ phase: "idle" });
+      expect(await device.engine.sync()).toEqual({ phase: "idle" });
+      expect(device.dispatches).toHaveLength(1);
+    }
+    expect(ok(await owner.get("/api/favorites")).pages.map(({ id }) => id)).toEqual([added]);
+    expect(auditCount(database, trashed, "page.trashed")).toBe(1);
+    expect(auditCount(database, restored, "page.restored")).toBe(1);
+    expect(auditCount(database, deleted, "page.deleted")).toBe(1);
+    for (const device of devices) {
+      expect(await device.engine.sync()).toEqual({ phase: "idle" });
+      expect(device.dispatches).toHaveLength(1);
+      expect((await trash(device.engine)).map(({ id }) => id).sort()).toEqual([trashed]);
+    }
+    // Whichever device reconnects second has its duplicate Trash and restore held for review, as with one Trash from two devices; the
+    // favourite changes and the permanent delete settle quietly.
+    const [firstDevice, secondDevice] = order;
+    expect(await firstDevice.engine.readNotSent()).toEqual([]);
+    expect((await secondDevice.engine.readNotSent()).map(({ command, reason }) => [command.type, reason])).toEqual([
+      ["page.trash", "conflicted"],
+      ["page.restore", "conflicted"],
+    ]);
+  },
+);
+
 it("keeps the bytes through a lost cover command reply and reuses the same uploaded reference", async () => {
   const { owner, space, open } = await fixture();
   const id = await owner.createPage(space, "Lost cover reply");

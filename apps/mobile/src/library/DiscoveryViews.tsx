@@ -115,7 +115,7 @@ export function DiscoveryRow({
   const { scheme, t } = useAccountPresentation();
   const [hovered, setHovered] = useState(false);
   const title = page.unresolvedRow ? t("search.kind.row") : page.title.trim() || t("common.untitled");
-  const type = resolvePageType(page.kind, page.pageType);
+  const type = page.kind === "database" ? "database" : resolvePageType(page.kind, page.pageType);
   const glyph = page.kind === "row" ? "rectangle.split.3x1" : (pageTypeGlyph[type as keyof typeof pageTypeGlyph] ?? pageTypeGlyph.unknown).sfSymbol;
   const typeLabel =
     type === "database"

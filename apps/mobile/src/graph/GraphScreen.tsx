@@ -165,10 +165,6 @@ export function GraphScreen({ source, open }: { source?: DiscoveryReplica; open(
                 <DiscoveryButton title={t("mobileDiscovery.nodes")} selected={mode === "nodes"} onPress={() => setMode("nodes")} />
                 <DiscoveryButton title={t("mobileDiscovery.links")} selected={mode === "links"} onPress={() => setMode("links")} />
               </View>
-              <View style={discoveryStyles.actions}>
-                {offset > 0 && <DiscoveryButton title={t("mobileDiscovery.previous")} onPress={() => setOffset(Math.max(0, offset - graphPageSize))} />}
-                {next != null && <DiscoveryButton title={t("mobileDiscovery.next")} onPress={() => setOffset(next)} />}
-              </View>
               {mode === "links" && (
                 <>
                   {links.map((link) => {
@@ -180,6 +176,12 @@ export function GraphScreen({ source, open }: { source?: DiscoveryReplica; open(
                     );
                   })}
                   {!links.length && !notice && <DiscoveryText>{t(discoveryEmptyMessage(!!source, result, "mobileDiscovery.noLinks"))}</DiscoveryText>}
+                  {(offset > 0 || next != null) && (
+                    <View style={discoveryStyles.actions}>
+                      {offset > 0 && <DiscoveryButton title={t("mobileDiscovery.previous")} onPress={() => setOffset(Math.max(0, offset - graphPageSize))} />}
+                      {next != null && <DiscoveryButton title={t("mobileDiscovery.next")} onPress={() => setOffset(next)} />}
+                    </View>
+                  )}
                 </>
               )}
               {mode === "nodes" && <DiscoveryText heading>{t("mobileDiscovery.nodes")}</DiscoveryText>}

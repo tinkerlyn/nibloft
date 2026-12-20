@@ -3711,6 +3711,7 @@ export const fr: Messages = {
   "mobileDiscovery.incoming": "Pointe vers cette page",
   "mobileDiscovery.outgoing": "Liée depuis cette page",
   "mobileDiscovery.noLinks": "Aucun lien connu.",
+  "mobileDiscovery.loadFailed": "Impossible de charger cette liste. Réessayez.",
   "mobileDiscovery.previous": "Connexions précédentes",
   "mobileDiscovery.next": "Plus de connexions",
   "mobileSidebar.discard": "Abandonner la modification",

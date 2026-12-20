@@ -3679,6 +3679,7 @@ export const en = {
   "mobileDiscovery.incoming": "Links to this page",
   "mobileDiscovery.outgoing": "Linked from this page",
   "mobileDiscovery.noLinks": "No known links.",
+  "mobileDiscovery.loadFailed": "Couldn’t load this list. Try again.",
   "mobileDiscovery.previous": "Previous connections",
   "mobileDiscovery.next": "More connections",
   "mobileSidebar.discard": "Discard change",

@@ -3709,6 +3709,7 @@ export const es: Catalogue = {
   "mobileDiscovery.incoming": "Enlaza a esta página",
   "mobileDiscovery.outgoing": "Enlazada desde esta página",
   "mobileDiscovery.noLinks": "No hay enlaces conocidos.",
+  "mobileDiscovery.loadFailed": "No se pudo cargar esta lista. Inténtalo de nuevo.",
   "mobileDiscovery.previous": "Conexiones anteriores",
   "mobileDiscovery.next": "Más conexiones",
   "mobileSidebar.discard": "Descartar cambio",

@@ -141,7 +141,7 @@ export function SavedSearchMenu({
         />
         {hasSearchFilters(filters) && <DiscoveryButton title={t("search.clearFilters")} onPress={() => setFilters({})} />}
       </View>
-      {(error || loadError) && <DiscoveryText>{error ?? t("mobileSidebar.loadFailed")}</DiscoveryText>}
+      {(error || loadError) && <DiscoveryText>{error ?? t("mobileDiscovery.loadFailed")}</DiscoveryText>}
       {shown && (
         <View
           style={discoveryStyles.group}
