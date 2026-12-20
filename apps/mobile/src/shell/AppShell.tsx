@@ -1683,6 +1683,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             titleStyle={[styles.title, foreground]}
             textStyle={foreground}
             onDiscard={refusedInk.discard}
+            onCopy={refusedInk.copy}
+            failed={editError}
           />
           {[...documentRecovery].map((id) => (
             <View key={id} style={styles.held}>

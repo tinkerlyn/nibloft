@@ -83,7 +83,7 @@ public final class StudyInkModule: Module {
 
     View(StudySurfaceView.self) {
       ViewName("SurfaceInk")
-      Events("onCommit", "onInkError", "onReady")
+      Events("onCommit", "onInkError", "onReady", "onTextEdit", "onTextSelection")
       Prop("tool") { (view: StudySurfaceView, value: String?) in view.setTool(value) }
       Prop("update") { (view: StudySurfaceView, value: String?) in view.setUpdate(value) }
       Prop("board", false) { (view: StudySurfaceView, value: Bool) in view.isBoard = value }
@@ -94,6 +94,10 @@ public final class StudyInkModule: Module {
       Prop("focused", true) { (view: StudySurfaceView, value: Bool) in view.paneFocused = value }
       Prop("channel") { (view: StudySurfaceView, value: String?) in view.channel = value }
       Prop("sheet") { (view: StudySurfaceView, value: String?) in view.setSheet(value) }
+      Prop("texts") { (view: StudySurfaceView, value: String?) in view.setTexts(value) }
+      Prop("textMode", false) { (view: StudySurfaceView, value: Bool) in view.textMode = value }
+      Prop("textsEditable", false) { (view: StudySurfaceView, value: Bool) in view.textsEditable = value }
+      Prop("textReply") { (view: StudySurfaceView, value: String?) in view.setTextReply(value) }
     }
   }
 }

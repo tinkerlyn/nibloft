@@ -89,7 +89,6 @@ export interface SurfaceTransport {
   ops(pageId: string, operations: SurfaceOperation[], beforeSend: ReturnType<InkAccess["beforeSend"]>): Promise<SurfaceOpResult[]>;
 }
 
-/** A sheet operation this app refuses before journalling it, with the reason the person is shown. */
 /**
  * A failed sync the page does not show as an error: no connection, the server asked to wait, or a body in a newer
  * version, which the page's read-only line explains in the person's language.
@@ -98,6 +97,7 @@ export function quietSyncError(error: unknown): boolean {
   return error instanceof SurfaceUnavailable && (error.reason === "offline" || error.reason === "throttled" || error.reason === "unsupported");
 }
 
+/** A sheet operation this app refuses before journalling it, with the reason the person is shown. */
 export class SheetRefused extends Error {
   constructor(readonly reason: "last_sheet" | "full" | "not_loaded" | "missing") {
     super(`Sheet operation refused: ${reason}`);
@@ -206,6 +206,8 @@ function localSheet(sheet: NewSheet, rev = 0): SurfaceScope {
 
 export class SurfaceInkSync {
   private confirmed = new Map<string, LocalItem>();
+  /** Items other than strokes as last confirmed in this process, kept after they are deleted (`rebase`, `lastSeen`). */
+  private objectsSeen = new Map<string, LocalItem>();
   /**
    * The version this iPad showed of an item a queued operation changes or removes, kept when a pull replaces it. An
    * undo made offline copies that version, so a refused erase can still be told from its undo (`dependents`).
@@ -360,6 +362,7 @@ export class SurfaceInkSync {
       this.readOnly = true;
     }
     this.confirmed = new Map(state.items.map((row) => [row.id, rowItem(row)]));
+    this.rememberTypes(this.confirmed.values());
     this.cursors = new Map(
       state.cursors.map((row) => [row.scope_id, { cursor: row.cursor, epoch: { incarnation: row.incarnation, generation: row.generation } }]),
     );
@@ -568,6 +571,73 @@ export class SurfaceInkSync {
 
   gesturesSettled() {
     return this.commits;
+  }
+
+  /**
+   * Journal one object gesture (../objects): `build` makes its mutations from the view that includes every earlier
+   * gesture, in the same order as strokes. Resolves with what `build` returned once the operation is durable on this
+   * iPad, or without queueing anything when it made no mutations. A `build` that throws queues nothing.
+   */
+  commitObjects<T extends { mutations: SurfaceMutation[] }>(scopeId: string, build: (view: readonly LocalItem[]) => T): Promise<T & { opId?: string }> {
+    const next = this.commits.then(async () => {
+      // As `commit`: on a body in a newer version `editable` is false, so no new edit starts; one already under way
+      // is journalled and waits with the rest of the queue.
+      await this.load();
+      if (this.manifest?.incompleteSheets?.includes(scopeId) || !this.scopes().some((scope) => scope.id === scopeId)) throw new SurfaceUnavailable("read_only");
+      const built = build(this.view());
+      if (!built.mutations.length) return built;
+      return { ...built, opId: await this.enqueue(built.mutations) };
+    });
+    this.commits = next.catch(() => undefined);
+    return next;
+  }
+
+  private rememberTypes(items: Iterable<LocalItem>) {
+    for (const item of items) if (item.type !== "stroke") this.objectsSeen.set(item.id, item);
+  }
+
+  /** An item other than a stroke as this process last saw it confirmed, also after it was deleted. */
+  lastSeen(id: string): LocalItem | undefined {
+    return this.objectsSeen.get(id);
+  }
+
+  /** Items a queued operation creates, changes or removes: shown as not yet sent. */
+  queuedTargets(): Set<string> {
+    return new Set(this.ops.flatMap((op) => op.mutations.flatMap(mutationTargets)));
+  }
+
+  /**
+   * Keep a gesture that was refused before it was queued (../objects: a text over the limit) where Changes not sent
+   * lists it, as a refused operation that is never sent. Resolves with its journal sequence.
+   */
+  async keepRefused(mutations: SurfaceMutation[], error: string): Promise<number | undefined> {
+    await this.load();
+    this.access.check();
+    if (!this.manifest) return undefined;
+    const opId = newUuid();
+    const pageId = this.pageId;
+    const createdAt = this.now();
+    const [sequence] = await this.access.journal(this.manifest.epoch, function* (tx) {
+      const result = yield* tx.run(
+        { table: "surface_ink_ops", key: opId },
+        "INSERT INTO surface_ink_ops(op_id, page_id, mutations, state, error, created_at) VALUES (?, ?, ?, 'failed', ?, ?)",
+        [opId, pageId, JSON.stringify(mutations), error, createdAt],
+      );
+      return [Number(result.lastInsertRowId)];
+    });
+    if (this.access.retired) return sequence;
+    this.failed += 1;
+    this.publish();
+    return sequence;
+  }
+
+  /** Drop a refused operation kept by `keepRefused` once the gesture's view shows it again; nothing else. */
+  async dropRefused(sequence: number) {
+    const pageId = this.pageId;
+    await this.access.write(function* (tx) {
+      yield* tx.run({ table: "surface_ink_ops", key: discardedInk(pageId) }, "DELETE FROM surface_ink_ops WHERE sequence = ? AND page_id = ? AND state = 'failed'", [sequence, pageId]);
+    });
+    await this.recountFailed();
   }
 
   async enqueue(mutations: LocalMutation[]): Promise<string> {
@@ -857,6 +927,7 @@ export class SurfaceInkSync {
     guard.checkProjection();
     this.remember([...write.map((item) => item.id), ...deletes]);
     for (const item of write) confirmed.set(item.id, item);
+    this.rememberTypes(write);
     for (const id of deletes) confirmed.delete(id);
     this.cursors.set(scopeId, { cursor, epoch });
     if (updatedHead) this.manifest = updatedHead;
@@ -1084,6 +1155,7 @@ export class SurfaceInkSync {
       this.etag = null;
     }
     for (const item of changed) this.confirmed.set(item.id, item);
+    this.rememberTypes(changed);
     for (const id of removed) this.confirmed.delete(id);
     this.ops = this.ops.filter((entry) => entry !== op);
     this.publish();
@@ -1163,47 +1235,65 @@ export class SurfaceInkSync {
    * After a stale epoch or an expired base: read everything again, then rebuild each queued operation against the
    * current items under a fresh operation ID (SURFACE_SYNC.md "Lifecycle and recovery"). Creates of new IDs keep
    * their content. A delete of a changed or missing stroke drops its operation, so an erase never brings back part
-   * of a stroke someone else already removed.
+   * of a stroke someone else already removed. A change of any other item (a text) keeps the revision it was made
+   * against (`rebasedMutation`): changed meanwhile, it is refused as `rebase_conflict`, and what relies on it as
+   * `dependency_failed`; already applied (its receipt purged), it is done.
    */
   private async rebase() {
     this.cursors.clear();
     this.etag = null;
     const pageId = this.pageId;
+    // Item types as this iPad knew them, so a text the server no longer has is still told apart from a stroke.
+    const known = new Map([...this.objectsSeen.values()].map((item) => [item.id, item.type]));
     await this.access.write(function* (tx) {
       yield* tx.run({ table: "surface_ink_cursors", key: pageId }, "DELETE FROM surface_ink_cursors WHERE page_id = ?", [pageId]);
     });
     await this.pull(true);
+    for (const item of this.confirmed.values()) known.set(item.id, item.type);
     let items = new Map(this.confirmed);
     // Sheet changes keep their base revision: one rebuilt against a sheet someone else changed meanwhile could
     // undo that change unseen, so it goes to recovery instead. A delete is checked again before it is sent.
     let scopes = new Map((this.manifest?.scopes ?? []).map((scope) => [scope.id, scope]));
     const keep: PendingOp[] = [];
-    const drop: PendingOp[] = [];
+    const done: PendingOp[] = [];
+    const drop = new Map<PendingOp, string>();
+    // Items other than strokes whose refused change later operations may rely on.
+    const refused = new Set<string>();
     for (const op of this.ops) {
+      for (const mutation of op.mutations) if (mutation.op === "create" && mutation.item.type !== "stroke") known.set(mutation.item.id, mutation.item.type);
       const trial = new Map(items);
       const trialScopes = new Map(scopes);
-      const mutations = op.mutations.map((mutation) =>
-        mutation.op === "delete" || mutation.op === "update" ? { ...mutation, baseRev: trial.get(mutation.id)?.rev ?? -1 } : mutation,
-      );
+      const rebased = op.mutations.map((mutation) => rebasedMutation(mutation, trial, known));
+      const relying = op.mutations.some((mutation) => mutationTargets(mutation).some((id) => refused.has(id)));
+      const mutations = rebased.filter((mutation): mutation is LocalMutation => mutation !== "done" && mutation !== "conflict");
       const sheetsHold = mutations.every((mutation) => {
         if (mutation.op === "addScope") return !trialScopes.has(mutation.scope.id);
         if (mutation.op !== "updateScope" && mutation.op !== "deleteScope" && mutation.op !== "restoreScope") return true;
         const scope = trialScopes.get(mutation.id);
         return !!scope && scope.rev === mutation.baseRev && (mutation.op === "restoreScope") === (scope.deletedAt !== null);
       });
-      if (!sheetsHold || mutations.some((mutation) => "baseRev" in mutation && mutation.baseRev < 0) || !applyMutations(trial, mutations)) {
-        drop.push(op);
+      if (
+        relying ||
+        !sheetsHold ||
+        rebased.includes("conflict") ||
+        mutations.some((mutation) => "baseRev" in mutation && mutation.baseRev < 0) ||
+        !applyMutations(trial, mutations)
+      ) {
+        drop.set(op, relying ? "dependency_failed" : "rebase_conflict");
+        for (const mutation of op.mutations)
+          for (const id of mutationTargets(mutation)) if (known.has(id) && known.get(id) !== "stroke") refused.add(id);
         continue;
       }
       applyScopeMutations(trialScopes, mutations, new Date(0).toISOString());
       items = trial;
       scopes = trialScopes;
-      keep.push({ ...op, opId: newUuid(), mutations, frozen: null });
+      if (!mutations.length) done.push(op);
+      else keep.push({ ...op, opId: newUuid(), mutations, frozen: null });
     }
     const before = this.ops;
     await this.access.write(
       function* (tx) {
-        for (const [index, op] of before.entries()) {
+        for (const op of before) {
           const next = keep.find((entry) => entry.sequence === op.sequence);
           if (next)
             yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET op_id = ?, mutations = ?, frozen = NULL WHERE sequence = ?", [
@@ -1211,20 +1301,41 @@ export class SurfaceInkSync {
               JSON.stringify(next.mutations),
               op.sequence,
             ]);
+          else if (done.includes(op))
+            // Already on the server: nothing is left to send.
+            yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "DELETE FROM surface_ink_ops WHERE sequence = ?", [op.sequence]);
           else
-            yield* tx.run(
-              { table: "surface_ink_ops", key: op.opId },
-              "UPDATE surface_ink_ops SET state = 'failed', error = 'rebase_conflict' WHERE sequence = ?",
-              [before[index]!.sequence],
-            );
+            yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET state = 'failed', error = ? WHERE sequence = ?", [
+              drop.get(op) ?? "rebase_conflict",
+              op.sequence,
+            ]);
         }
       },
       before.map((op) => op.opId),
     );
     this.ops = keep;
-    this.failed += drop.length;
+    this.failed += drop.size;
     this.publish();
   }
+}
+
+/**
+ * A queued change rebuilt for a rebase. Strokes take the server's current revision, as they always have. Any other
+ * item keeps the revision its gesture was made against (the earlier queued changes of the same item are already in
+ * `items`): a change made over someone else's is a conflict, never a silent overwrite. A change the server already
+ * has (applied, its receipt purged) is done: a patch that changes nothing, or a delete of an item that is gone.
+ */
+function rebasedMutation<M extends SurfaceMutation>(mutation: M, items: ReadonlyMap<string, LocalItem>, known: ReadonlyMap<string, string>): M | "done" | "conflict" {
+  if (mutation.op !== "update" && mutation.op !== "delete") return mutation;
+  const current = items.get(mutation.id);
+  const type = current?.type ?? known.get(mutation.id);
+  if (type === undefined || type === "stroke") return { ...mutation, baseRev: current?.rev ?? -1 };
+  if (current && current.rev === mutation.baseRev) return mutation;
+  if (mutation.op === "delete") return current ? "conflict" : "done";
+  if (!current) return "conflict";
+  const unchangedPayload = !mutation.payload || canonicalJson(mergePatch(current.payload, mutation.payload)) === canonicalJson(current.payload);
+  const unchangedOrder = mutation.order === undefined || mutation.order === current.order;
+  return unchangedPayload && unchangedOrder ? "done" : "conflict";
 }
 
 /** Items and sheets a mutation creates, changes or removes. */

@@ -25,6 +25,7 @@ import { PdfFindBar } from "./navigation/PdfFindBar";
 import { PdfOutlineSheet } from "./navigation/PdfOutlineSheet";
 import { usePdfNavigation } from "./navigation/usePdfNavigation";
 import { TextMarkPopover, useTextMarks } from "./marks/TextMarks";
+import { TextToolbar, useTextTool } from "./objects/useTextTool";
 
 /**
  * Notebook, Whiteboard and File pages on iPad: the native PencilKit views with Apple's tool picker, fed by the
@@ -199,6 +200,8 @@ type FeedOptions = {
   onJournalled: () => void;
   /** A commit was not kept. Also called for a commit flushed after this view unmounted, while the page is open. */
   onError: (message: string) => void;
+  /** Takes a commit that is not ink (a text journalled as the view left the screen, ./objects): true when it did. */
+  other?: (commit: InkCommit) => boolean;
 };
 
 /**
@@ -210,7 +213,7 @@ type FeedOptions = {
  * engine's items has them applied on top, so a pull that lands first never brings back an erased stroke or hides a
  * new one. Once journalled, the engine's items include them (queued operations apply over the server's items).
  */
-function useInkFeed({ source, subscribe, journal, onJournalled, onError, retain }: FeedOptions) {
+function useInkFeed({ source, subscribe, journal, onJournalled, onError, retain, other }: FeedOptions) {
   const [state] = useState(() => {
     const feed = new NativeFeed(() => uuid.v4(), source);
     const queue = new InkUpdateQueue();
@@ -226,10 +229,11 @@ function useInkFeed({ source, subscribe, journal, onJournalled, onError, retain 
     return subscribe(() => push(feed.refresh()));
   }, [feed, subscribe, push]);
 
-  const latest = useRef({ journal, onJournalled, onError });
-  latest.current = { journal, onJournalled, onError };
+  const latest = useRef({ journal, onJournalled, onError, other });
+  latest.current = { journal, onJournalled, onError, other };
   const onCommit = useCallback(
     (commit: InkCommit) => {
+      if (latest.current.other?.(commit)) return;
       feed.committed(commit);
       latest.current.journal(commit).then(
         () => {
@@ -247,6 +251,7 @@ function useInkFeed({ source, subscribe, journal, onJournalled, onError, retain 
   // A commit flushed after this view unmounted: the journal alone keeps it, and the engine publishes it to every view
   // still mounted. A refusal is shown by the page if it is still open (another sheet) and logged either way.
   const keep = useCallback((commit: InkCommit) => {
+    if (latest.current.other?.(commit)) return;
     const { journal: write, onJournalled: sent, onError: refused } = latest.current;
     write(commit).then(sent, (error: unknown) => {
       console.warn("Ink flushed by a closed view was not kept", message(error));
@@ -309,6 +314,8 @@ function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageP
   place.current = index;
   const scope = scopes[index];
   const [notice, setNotice] = useState<string>();
+  // Text mode stays on from sheet to sheet, and goes when the page can no longer be changed.
+  const [textMode, setTextMode] = useState(false);
   const dark = scheme === "dark";
   const [overview, setOverview] = useState(false);
 
@@ -353,9 +360,31 @@ function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageP
           label={board ? t("whiteboard.label", { count }) : t("notebook.sheetOf", { index: index + 1, total: scopes.length })}
           onJournalled={state.syncNow}
           onError={setNotice}
+          textMode={board && textMode && snapshot.editable && !incomplete}
+          textsEditable={board && snapshot.editable && !incomplete}
+          onRequestTextMode={() => setTextMode(true)}
+          scheme={scheme}
+          t={t}
+          inset={overlayInset}
         />
         <View style={[styles.overlay, overlayInset]} pointerEvents="box-none">
-          <InkAction state={state} scheme={scheme} t={t} missing={incomplete} />
+          <View style={styles.fileTools} pointerEvents="box-none">
+            {/* Text mode on Whiteboards only: the browser's Notebook has no text tool and draws texts as dashed boxes,
+                so a Notebook sheet shows the texts it has without offering to make or edit any. */}
+            {board && snapshot.editable && !incomplete && (
+              <View style={[styles.readerActions, { backgroundColor: colors.background[scheme] }]}>
+                <PageAction
+                  scheme={scheme}
+                  symbol="textformat"
+                  label={t("whiteboard.text")}
+                  hint={t("ink.textModeHint")}
+                  selected={textMode}
+                  onPress={() => setTextMode((on) => !on)}
+                />
+              </View>
+            )}
+            <InkAction state={state} scheme={scheme} t={t} missing={incomplete} />
+          </View>
           <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
           {(incomplete || !snapshot.editable) && (
             <View style={[styles.pill, { backgroundColor: syncStatus.syncing.background[scheme] }]}>
@@ -387,6 +416,12 @@ function SurfaceCanvas({
   label,
   onJournalled,
   onError,
+  textMode,
+  textsEditable,
+  onRequestTextMode,
+  scheme,
+  t,
+  inset,
 }: {
   queue: PageReader["queue"];
   engine: SurfaceInkSync;
@@ -398,6 +433,12 @@ function SurfaceCanvas({
   label: string;
   onJournalled: () => void;
   onError: (message: string) => void;
+  textMode: boolean;
+  textsEditable: boolean;
+  onRequestTextMode: () => void;
+  scheme: Scheme;
+  t: Translate;
+  inset?: { left: number; right: number };
 }) {
   const scopeId = scope.id;
   const source = useCallback(() => strokeItems(engine.getSnapshot().items, scopeId), [engine, scopeId]);
@@ -408,23 +449,41 @@ function SurfaceCanvas({
       if (lease) void engine.gesturesSettled().then(lease.close);
     };
   }, [queue, engine]);
-  const feed = useInkFeed({ source, subscribe: engine.subscribe, journal, onJournalled, onError, retain });
+  // A text journalled as the view left the screen comes through the channel (InkViews.swift `textIntent`).
+  const texts = useRef<((json: string) => void) | undefined>(undefined);
+  const other = useCallback((commit: InkCommit) => {
+    const text = (commit as InkCommit & { text?: unknown }).text;
+    if (typeof text !== "string") return false;
+    texts.current?.(text);
+    return true;
+  }, []);
+  const feed = useInkFeed({ source, subscribe: engine.subscribe, journal, onJournalled, onError, retain, other });
+  const tool = useTextTool({ engine, scopeId, dark, t, channel: feed.channel, mode: textMode, editable: textsEditable, onNotice: onError, onJournalled, onRequestEdit: onRequestTextMode });
+  texts.current = tool.fromChannel;
   const sheet = board ? undefined : JSON.stringify({ ...(scope.paper ?? { kind: "blank" }), height: scope.height ?? 1414.2 });
   return (
-    <SurfaceInkView
-      style={styles.fill}
-      board={board}
-      tool={unusedTool}
-      palette={palette}
-      dark={dark}
-      focused={focused}
-      channel={feed.channel}
-      update={feed.updates}
-      {...(sheet ? { sheet } : {})}
-      onGestureCommit={feed.onCommit}
-      onError={onError}
-      accessibilityLabel={label}
-    />
+    <View style={styles.fill}>
+      <SurfaceInkView
+        style={styles.fill}
+        board={board}
+        tool={unusedTool}
+        palette={palette}
+        dark={dark}
+        focused={focused}
+        channel={feed.channel}
+        update={feed.updates}
+        {...(sheet ? { sheet } : {})}
+        {...tool.viewProps}
+        onGestureCommit={feed.onCommit}
+        onError={onError}
+        accessibilityLabel={label}
+      />
+      {textMode && (
+        <View style={[styles.textTools, inset && { left: inset.left }]} pointerEvents="box-none">
+          <TextToolbar tool={tool} scheme={scheme} t={t} />
+        </View>
+      )}
+    </View>
   );
 }
 
@@ -601,6 +660,7 @@ const styles = StyleSheet.create({
   action: { alignItems: "flex-end", borderRadius: 12 },
   fileTools: { alignSelf: "flex-end", flexDirection: "row", alignItems: "flex-start", gap: 6 },
   readerActions: { flexDirection: "row", borderRadius: 12 },
+  textTools: { position: "absolute", top: 12, left: 12 },
   pill: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
   notice: { alignSelf: "flex-end", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
   noticeText: { fontSize: 12 },

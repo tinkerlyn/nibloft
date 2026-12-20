@@ -781,11 +781,38 @@ struct SheetPaper: Decodable, Equatable {
 /// canvas covers the screen and a margin (`InkCanvas.region`). While the fingers move, it is moved and scaled as a whole;
 /// when they lift it is laid out in the new camera and its strokes follow by a transform, under a still of the paper
 /// and ink until PencilKit has drawn them (InkCanvasCover).
-@MainActor final class StudySurfaceView: StudyInkView, UIGestureRecognizerDelegate, StudyInkEvents {
+@MainActor final class StudySurfaceView: StudyInkView, UIGestureRecognizerDelegate, StudyInkEvents, InkTextHost {
   let onCommit = EventDispatcher()
   let onInkError = EventDispatcher()
   let onReady = EventDispatcher()
+  /// A text gesture to journal (InkTextLayer.swift, src/ink/objects/text.ts), and the selected text.
+  let onTextEdit = EventDispatcher()
+  let onTextSelection = EventDispatcher()
   private let canvas = InkCanvas(frame: .zero)
+  /// The sheet's or board's texts, over the ink, and Text mode (InkTextLayer.swift).
+  private let textLayer = InkTextLayer()
+  private lazy var textTap: UITapGestureRecognizer = {
+    let tap = UITapGestureRecognizer(target: self, action: #selector(textTapped(_:)))
+    tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    tap.delegate = self
+    return tap
+  }()
+  private lazy var textDoubleTap: UITapGestureRecognizer = {
+    let tap = UITapGestureRecognizer(target: self, action: #selector(textDoubleTapped(_:)))
+    tap.numberOfTapsRequired = 2
+    tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    tap.delegate = self
+    return tap
+  }()
+  private lazy var textDrag: UIPanGestureRecognizer = {
+    let drag = UIPanGestureRecognizer(target: self, action: #selector(textDragged(_:)))
+    drag.maximumNumberOfTouches = 1
+    drag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    drag.delegate = self
+    return drag
+  }()
+  /// Set while the view leaves the screen: a text commit then also goes through the channel (src/ink/channel.ts).
+  private var detachingText = false
   private lazy var cover = InkCanvasCover(host: self) { [weak self] in self?.still() }
   private let paper = InkPaperView()
   private var lastBounds = CGRect.zero
@@ -827,6 +854,8 @@ struct SheetPaper: Decodable, Equatable {
     clipsToBounds = true
     addSubview(paper)
     addSubview(canvas)
+    addSubview(textLayer)
+    textLayer.host = self
     cover.attach(canvas)
     bind(canvas)
     // A resize during a stroke waits for the old camera to finish capturing that stroke.
@@ -856,6 +885,120 @@ struct SheetPaper: Decodable, Equatable {
     panRecognizer.minimumNumberOfTouches = navigating || !canvas.fingerDraws ? 1 : 2
   }
 
+  // MARK: Texts
+
+  func setTexts(_ json: String?) {
+    guard let json, let data = json.data(using: .utf8) else { return }
+    do {
+      textLayer.set(try JSONDecoder().decode(InkTextsUpdate.self, from: data))
+    } catch { report(error) }
+  }
+
+  func setTextReply(_ json: String?) {
+    guard let json else { return }
+    textLayer.reply(json)
+  }
+
+  /// Text mode: a finger places, selects, moves, resizes and edits texts, and pans elsewhere; only the Pencil draws.
+  /// Off, the view behaves exactly as before: none of this mode's recognizers is attached.
+  var textMode = false {
+    didSet {
+      guard oldValue != textMode else { return }
+      canvas.fingerDrawingBlocked = textMode
+      textLayer.mode = InkTextAccess.mode(textMode: textMode, readOnly: readOnly, textsEditable: textsEditable)
+      for recognizer in [textTap, textDoubleTap, textDrag] as [UIGestureRecognizer] {
+        if textMode { addGestureRecognizer(recognizer) } else { removeGestureRecognizer(recognizer) }
+      }
+      textTap.require(toFail: textDoubleTap)
+      toolChanged()
+    }
+  }
+
+  /// Whether texts can be changed at all: off on a Notebook sheet, which shows the texts it has but offers no editing
+  /// (VoiceOver's Edit, Move and Delete included).
+  var textsEditable = false {
+    didSet { if oldValue != textsEditable { updateTextAccess() } }
+  }
+
+  private func updateTextAccess() {
+    textLayer.editable = InkTextAccess.editable(readOnly: readOnly, textsEditable: textsEditable)
+    textLayer.mode = InkTextAccess.mode(textMode: textMode, readOnly: readOnly, textsEditable: textsEditable)
+  }
+
+  override func updateDrawing() {
+    super.updateDrawing()
+    updateTextAccess()
+  }
+
+  @objc private func textTapped(_ tap: UITapGestureRecognizer) {
+    if tap.state == .ended { textLayer.tap(at: tap.location(in: textLayer)) }
+  }
+
+  @objc private func textDoubleTapped(_ tap: UITapGestureRecognizer) {
+    if tap.state == .ended { textLayer.doubleTap(at: tap.location(in: textLayer)) }
+  }
+
+  @objc private func textDragged(_ drag: UIPanGestureRecognizer) {
+    let point = drag.location(in: textLayer)
+    switch drag.state {
+    case .began: _ = textLayer.beginDrag(at: point)
+    case .changed: textLayer.dragChanged(to: point)
+    case .ended: textLayer.endDrag(at: point, cancelled: false)
+    case .cancelled, .failed: textLayer.endDrag(at: point, cancelled: true)
+    default: break
+    }
+  }
+
+  func textIntent(_ json: String, token: String) {
+    onTextEdit(["json": json])
+    // React drops a view's events once it unmounted it: a text journalled while leaving the screen also goes through
+    // the channel, and the page keeps each token once (src/ink/objects/useTextTool.ts).
+    if detachingText || window == nil, let channel,
+       let wrapped = InkTextIntent.json(["id": token, "edits": [] as [Any], "text": json]) {
+      StudyInkModule.detachedCommit(channel: channel, json: wrapped)
+    }
+  }
+
+  func textSelected(_ id: String?, frame: CGRect?) {
+    var event: [String: Any] = [:]
+    if let id, let frame {
+      event["id"] = id
+      event["rect"] = ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height]
+    }
+    onTextSelection(event)
+  }
+
+  func textReveal(_ frame: CGRect, keyboardTop: CGFloat) {
+    let margin: CGFloat = 24
+    guard frame.maxY > keyboardTop - margin, gestureStart == nil, !canvas.busy else { return }
+    pan.y -= min(frame.maxY - (keyboardTop - margin), max(0, frame.minY - margin))
+    place()
+    refresh()
+  }
+
+  func textNotice(_ message: String) { report(InkFailure(message)) }
+
+  override func willMove(toWindow newWindow: UIWindow?) {
+    if newWindow == nil, window != nil {
+      detachingText = true
+      textLayer.endEditing()
+      detachingText = false
+    }
+    super.willMove(toWindow: newWindow)
+  }
+
+  /// VoiceOver reads the sheet or board, then each text with its content; a text's actions edit, move and delete it.
+  override var accessibilityElements: [Any]? {
+    get {
+      let texts = textLayer.accessibleItems
+      guard !texts.isEmpty else { return nil }
+      canvas.isAccessibilityElement = true
+      canvas.accessibilityLabel = accessibilityLabel
+      return [canvas] + texts
+    }
+    set {}
+  }
+
   override var navigating: Bool {
     didSet { toolChanged() }
   }
@@ -878,6 +1021,7 @@ struct SheetPaper: Decodable, Equatable {
     super.layoutSubviews()
     guard bounds != lastBounds, !bounds.isEmpty, !canvas.busy, gestureStart == nil else { return }
     lastBounds = bounds
+    textLayer.frame = bounds
     place()
     refresh()
     markReady()
@@ -933,6 +1077,7 @@ struct SheetPaper: Decodable, Equatable {
     canvas.center = CGPoint(x: frame.midX, y: frame.midY)
     drawPaper(camera)
     canvas.toolScale = scale
+    textLayer.setCamera(scale: camera.scale, origin: camera.screenOrigin, settled: true)
   }
 
   private func drawPaper(_ camera: Camera) {
@@ -954,6 +1099,10 @@ struct SheetPaper: Decodable, Equatable {
   }
 
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    if gestureRecognizer === textDrag { return textLayer.grabs(gestureRecognizer.location(in: textLayer)) }
+    // In Text mode a finger on a text or a handle moves or resizes it; elsewhere it pans as always.
+    if gestureRecognizer === panRecognizer, textMode, gestureRecognizer.numberOfTouches <= 1,
+       textLayer.grabs(gestureRecognizer.location(in: textLayer)) { return false }
     guard gestureRecognizer === panRecognizer || gestureRecognizer === pinchRecognizer else { return true }
     // A second finger turns a finger stroke that just started into a move: drop the stroke.
     if canvas.busy {
@@ -1002,6 +1151,7 @@ struct SheetPaper: Decodable, Equatable {
       canvas.transform = canvasBase.concatenating(
         CGAffineTransform(a: k, b: 0, c: 0, d: k, tx: d.x - (1 - k) * center.x, ty: d.y - (1 - k) * center.y))
       drawPaper(camera)
+      textLayer.setCamera(scale: camera.scale, origin: camera.screenOrigin, settled: false)
     case .ended, .cancelled, .failed:
       let other = recognizer === panRecognizer ? pinchRecognizer as UIGestureRecognizer : panRecognizer
       guard ![.began, .changed].contains(other.state), gestureStart != nil else { return }
