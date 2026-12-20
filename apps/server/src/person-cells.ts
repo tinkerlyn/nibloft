@@ -30,6 +30,7 @@ export function assertChoosablePeople(
       if (!user) throw notFound();
       choosable = new Set(pickablePeople(db, user).map(({ id }) => id));
     }
-    if (added.some((id) => !choosable!.has(id))) throw new InvalidDatabaseCell(prop.id, "person_unavailable", t("error.personUnavailable", { name: prop.name }));
+    if (added.some((id) => !choosable!.has(id)))
+      throw new InvalidDatabaseCell(prop.id, "person_unavailable", t("error.personUnavailable", { name: prop.name }));
   }
 }

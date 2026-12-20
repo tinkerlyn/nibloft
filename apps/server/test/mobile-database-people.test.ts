@@ -101,8 +101,14 @@ describe("the device directory is the browser picker's list", () => {
     ] as const) {
       const listed = directory(await read(await device(client), { databaseId: database }));
       expect(listed.users, key).toEqual(await browserPicker(client));
-      expect(listed.users.map(({ id }) => id), key).toEqual(expect.arrayContaining([ids.admin, ids.editor, ids.viewer, ids.crew]));
-      expect(listed.users.map(({ id }) => id), `${key}: a disabled account is never offered`).not.toContain(ids.disabled);
+      expect(
+        listed.users.map(({ id }) => id),
+        key,
+      ).toEqual(expect.arrayContaining([ids.admin, ids.editor, ids.viewer, ids.crew]));
+      expect(
+        listed.users.map(({ id }) => id),
+        `${key}: a disabled account is never offered`,
+      ).not.toContain(ids.disabled);
       // Names only: no address, avatar or role reaches the device.
       for (const entry of listed.users) expect(Object.keys(entry).sort()).toEqual(["id", "name"]);
     }
@@ -222,7 +228,7 @@ describe("a person cell takes only people the picker offers", () => {
       expect(refused.json(), label).toMatchObject({ error: "person_unavailable" });
     }
     ok(await set([ids.editor, ids.viewer]));
-    // Vic is disabled afterwards: the cell keeps Vic when someone else is added. 
+    // Vic is disabled afterwards: the cell keeps Vic when someone else is added.
     app.db.update(users).set({ disabled: true }).where(eq(users.id, ids.viewer)).run();
     ok(await set([ids.editor, ids.viewer, ids.crew]));
     const refusedRow = await editor.post(web("/rows"), { title: "New", values: { [person]: [ids.viewer] } });

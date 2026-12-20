@@ -115,7 +115,7 @@ it("offers the browser picker's people to an editor, a guest with one shared row
     w.f.instance.setOffline(false);
   }
   const ids = (list) => list.map(({ id }) => id).sort();
-  expect(ids(await browserPicker(w.guest.client))).toEqual(ids([{ id: (await w.admin.id()) }, w.guest]));
+  expect(ids(await browserPicker(w.guest.client))).toEqual(ids([{ id: await w.admin.id() }, w.guest]));
   expect(ids(await browserPicker(w.outsider.client))).toEqual(ids([w.outsider, w.colleague]));
 }, 120_000);
 
