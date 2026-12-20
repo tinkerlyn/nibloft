@@ -317,6 +317,47 @@ it.each(["notebook", "whiteboard", "file"] as const)("hydrates cached %s on a co
   expect(f.calls).toEqual(calls);
 });
 
+it("keeps a board text once whether its view event, its channel copy or both arrive, also after the page closed", async () => {
+  const f = await setup("whiteboard");
+  await new SurfaceInkSync(f.replica, "whiteboard", f.surfaces).pull();
+  await f.network("offline");
+  await f.render(1);
+  await until(() => count() === 1);
+  const canvas = [...native.canvases.values()][0]! as Canvas & { onTextEdit(event: { nativeEvent: { json: string } }): void };
+  const sync = (await f.engine()) as SurfaceInkSync;
+  // InkTextLayer.swift `send`: every gesture carries a token; InkViews.swift `textIntent` sends it both ways.
+  const intent = (text: string, x: number) => {
+    const token = randomUUID();
+    const json = JSON.stringify({ type: "create", id: randomUUID(), token, payload: { x, y: 40, text, size: 24, color: "default" } });
+    return { event: { nativeEvent: { json } }, channel: JSON.stringify({ id: token, edits: [], text: json }) };
+  };
+  const texts = () => sync.view().flatMap((item) => (item.type === "text" ? [(item.payload as { text: string }).text] : []));
+
+  const eventFirst = intent("Event first", 10);
+  await act(async () => {
+    canvas.onTextEdit(eventFirst.event);
+    expect(deliverDetached(canvas.channel, eventFirst.channel)).toBe(true);
+  });
+  const channelFirst = intent("Channel first", 60);
+  await act(async () => {
+    expect(deliverDetached(canvas.channel, channelFirst.channel)).toBe(true);
+    canvas.onTextEdit(channelFirst.event);
+  });
+  await until(() => sync.getSnapshot().pending === 2);
+
+  // Leaving the page while typing: the editor ends while the view is still shown, and React drops the event.
+  const leaving = intent("Typed while leaving", 110);
+  await f.render(0);
+  expect(count()).toBe(0);
+  await act(async () => {
+    expect(deliverDetached(canvas.channel, leaving.channel)).toBe(true);
+    deliverDetached(canvas.channel, leaving.channel);
+  });
+  await until(() => sync.getSnapshot().pending === 3);
+  expect(texts().sort()).toEqual(["Channel first", "Event first", "Typed while leaving"]);
+  expect(f.ops).not.toHaveBeenCalled();
+});
+
 async function pdfReader() {
   const f = await setup("file");
   const mark = {

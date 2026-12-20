@@ -1,6 +1,6 @@
 import type { ComponentProps } from "react";
 import { NativePopoverAnchor } from "../../modules/popover";
-import { type NativeInkViewProps, type NativePDFReaderProps, NativePDFInk, NativeSurfaceInk } from "../../modules/study-ink";
+import { type NativeInkViewProps, type NativePDFReaderProps, type NativeSurfaceTextProps, NativePDFInk, NativeSurfaceInk } from "../../modules/study-ink";
 import { type StudyColor } from "../design/tokens";
 import { type InkCommit, type InkUpdate } from "./store";
 
@@ -71,8 +71,30 @@ export function PDFInkView({
   );
 }
 
-export function SurfaceInkView({ board, sheet, ...props }: InkProps & { board: boolean; sheet?: string }) {
-  return <NativeSurfaceInk {...nativeProps(props)} board={board} sheet={sheet} />;
+export function SurfaceInkView({
+  board,
+  sheet,
+  texts,
+  textMode,
+  textsEditable,
+  textReply,
+  onTextEdit,
+  onTextSelection,
+  ...props
+}: InkProps & NativeSurfaceTextProps & { board: boolean; sheet?: string }) {
+  return (
+    <NativeSurfaceInk
+      {...nativeProps(props)}
+      board={board}
+      sheet={sheet}
+      texts={texts}
+      textMode={textMode}
+      textsEditable={textsEditable}
+      textReply={textReply}
+      onTextEdit={onTextEdit}
+      onTextSelection={onTextSelection}
+    />
+  );
 }
 
 /** The app's list popover, pointing at a text mark or the text selected in a File page's PDF (./marks/TextMarks.tsx). */

@@ -51,7 +51,23 @@ export type NativePDFReaderProps = {
 export type NativeFrame = { x: number; y: number; width: number; height: number };
 
 export const NativePDFInk = requireNativeView<NativeInkViewProps & NativePDFReaderProps>("StudyInk", "PDFInk");
-export const NativeSurfaceInk = requireNativeView<NativeInkViewProps & { board: boolean; sheet?: string }>("StudyInk", "SurfaceInk");
+/** Texts of a Notebook sheet or a Whiteboard and Text mode (InkTextLayer.swift, src/ink/objects/useTextTool.tsx). */
+export type NativeSurfaceTextProps = {
+  /** JSON `{ version, items, style, labels }`: the scope's texts in drawing order (src/ink/objects/text.ts `nativeTexts`). */
+  texts?: string;
+  /** Text mode: a finger places, selects, moves, resizes and edits texts; only the Pencil draws. */
+  textMode?: boolean;
+  /** Whether texts can be changed at all (VoiceOver's actions included): Whiteboards only for now. */
+  textsEditable?: boolean;
+  /** JSON `{ token, id?, rev?, select?, restore? }`: the answer to a text gesture. */
+  textReply?: string;
+  /** A text gesture to journal: JSON of `TextIntent` with a `token`. */
+  onTextEdit?: (event: NativeSyntheticEvent<{ json: string }>) => void;
+  /** The selected text and where it is in the view, or none. */
+  onTextSelection?: (event: NativeSyntheticEvent<{ id?: string; rect?: NativeFrame }>) => void;
+};
+
+export const NativeSurfaceInk = requireNativeView<NativeInkViewProps & NativeSurfaceTextProps & { board: boolean; sheet?: string }>("StudyInk", "SurfaceInk");
 
 type StudyInkEvents = {
   /** A commit the view made while leaving the screen, when its own events no longer reach JavaScript. */

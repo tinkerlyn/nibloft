@@ -7,18 +7,21 @@ import type { Replica } from "../storage";
 import { replicaStorage } from "../storage/expo";
 import { pageTitle, type Translate } from "../sidebar/model";
 import { PAPER_KINDS, type PaperKind } from "./sync/sheets";
-import { discardRefusedInk, discardSetAsideInk, groupRefusedInk, readRefusedInk, type RefusedInk, type SetAsideInk } from "./sync/refused";
+import { discardRefusedInk, discardSetAsideInk, readRefusedInk, type RefusedInk, type SetAsideInk } from "./sync/refused";
+import { describeTextRefusal, discardRefusedText, mergeRefusedInk, readTextRefusals, shortText, type InkEntry, type TextEntry } from "./objects/refusals";
 
 /**
  * Notebook and Whiteboard work this iPad could not send, for Changes not sent: gestures and sheet operations the
  * server refused (kept off the page, `state = 'failed'`) and those set aside because the page itself changed (a
  * restore, the trash, a lost share: `ink_recovery`). Each says what it was and why it was not sent, and can be
- * discarded. Nothing here is retried on its own. Payloads are never read into JavaScript: SQLite summarizes them.
+ * discarded. Nothing here is retried on its own. Payloads are never read into JavaScript: SQLite summarizes them,
+ * except a refused text's, which is listed once with what was typed (./objects/refusals.ts) and can be added back as
+ * a copy.
  */
 
 /** Refused Notebook and Whiteboard work of the account, kept current. */
 export function useRefusedInk(identity: AccountIdentity) {
-  const [state, setState] = useState<{ replica?: Replica; entries: RefusedInk[] }>({ entries: [] });
+  const [state, setState] = useState<{ replica?: Replica; entries: InkEntry[] }>({ entries: [] });
   useEffect(() => {
     setState({ entries: [] });
     let current = true;
@@ -29,7 +32,10 @@ export function useRefusedInk(identity: AccountIdentity) {
         let version = 0;
         const refresh = () => {
           const mine = ++version;
-          void replica.readSnapshot(readRefusedInk).then(
+          void replica.readSnapshot(function* (tx) {
+            const ink = yield* readRefusedInk(tx);
+            return mergeRefusedInk(ink, ink.length ? yield* readTextRefusals(tx) : []);
+          }).then(
             (entries) => current && mine === version && setState({ replica, entries }),
             () => current && mine === version && setState({ replica, entries: [] }),
           );
@@ -47,14 +53,26 @@ export function useRefusedInk(identity: AccountIdentity) {
     };
   }, [identity]);
   return {
+    /** The entries Changes not sent lists, and counts: a text and its follow-ups are one, a page set aside is one. */
     entries: state.entries,
-    /** One refused operation, or all the work of a page set aside as a whole. */
-    discard: (entry: RefusedInk | SetAsideInk) =>
+    /** One refused operation, one text's refused operations, or all the work of a page set aside as a whole. */
+    discard: (entry: InkEntry) =>
       !state.replica
         ? Promise.resolve()
-        : "sequence" in entry
-          ? discardRefusedInk(state.replica, entry.sequence, entry.pageId)
-          : discardSetAsideInk(state.replica, entry.pageId),
+        : "kind" in entry
+          ? discardRefusedText(state.replica, entry)
+          : "sequence" in entry
+            ? discardRefusedInk(state.replica, entry.sequence, entry.pageId)
+            : discardSetAsideInk(state.replica, entry.pageId),
+    /**
+     * Put a refused text back as a new text beside the current one, then drop its refused operations. Resolves false
+     * when there is nowhere to put it. The ink runtime is loaded only now: the shell does not load it at start.
+     */
+    copy: async (entry: TextEntry) => {
+      if (!state.replica) return false;
+      const [{ addRefusedTextAsCopy }, { surfaceSync }] = await Promise.all([import("./objects/copy"), import("./sync/runtime")]);
+      return addRefusedTextAsCopy(state.replica, await surfaceSync(identity, entry.pageId), entry);
+    },
   };
 }
 
@@ -133,25 +151,64 @@ export function InkRefusals({
   titleStyle,
   textStyle,
   onDiscard,
+  onCopy,
+  failed,
 }: {
-  entries: readonly RefusedInk[];
+  entries: readonly InkEntry[];
   pages: ReadonlyMap<string, PageFrame>;
   t: Translate;
   button: (label: string, press: () => void) => ReactNode;
   style: StyleProp<ViewStyle>;
   titleStyle: StyleProp<TextStyle>;
   textStyle: StyleProp<TextStyle>;
-  onDiscard(entry: RefusedInk | SetAsideInk): Promise<unknown>;
+  onDiscard(entry: InkEntry): Promise<unknown>;
+  onCopy(entry: TextEntry): Promise<boolean>;
+  failed(error: unknown): void;
 }) {
-  return groupRefusedInk(entries).map((entry) => {
+  return entries.map((entry) => {
     const page = pages.get(entry.pageId);
     const title = page ? pageTitle(page, t) : t("common.untitled");
+    if ("kind" in entry) {
+      const lines = describeTextRefusal(entry, title, t);
+      return (
+        <View key={`text:${entry.pageId}:${entry.itemId}`} style={style}>
+          <Text style={titleStyle}>{title}</Text>
+          <Text style={textStyle}>{lines.title}</Text>
+          {!!entry.text && (
+            <Text selectable style={textStyle}>
+              {lines.quote}
+            </Text>
+          )}
+          <Text style={textStyle}>{lines.message}</Text>
+          {lines.copy &&
+            button(t("ink.textAddCopy"), () =>
+              void onCopy(entry).then(
+                (added) => added || failed(new Error(t("ink.textCopyNowhere"))),
+                failed,
+              ),
+            )}
+          {button(t("mobileSidebar.discard"), () =>
+            Alert.alert(lines.discardTitle, lines.discardMessage, [
+              { text: t("common.cancel"), style: "cancel" },
+              { text: t("mobileSidebar.discard"), style: "destructive", onPress: () => void onDiscard(entry).catch(failed) },
+            ]),
+          )}
+        </View>
+      );
+    }
     const single = "sequence" in entry;
     return (
       <View key={single ? entry.sequence : "page:" + entry.pageId} style={style}>
         <Text style={titleStyle}>{title}</Text>
         <Text style={textStyle}>{single ? refusedLabel(entry, t) : t("mobileNotebook.setAside", { count: entry.count })}</Text>
         <Text style={textStyle}>{single ? refusedMessage(entry, t) : t("mobileNotebook.refusedDetached")}</Text>
+        {!single &&
+          entry.texts.map((text, index) => (
+            // What was typed stays readable before the page's work is discarded.
+            <Text key={index} selectable style={textStyle}>
+              {`“${shortText(text)}”`}
+            </Text>
+          ))}
         {button(t(single ? "mobileSidebar.discard" : "mobileNotebook.discardChanges"), () =>
           Alert.alert(t(single ? "mobileSidebar.discard" : "mobileNotebook.discardChanges"), discardMessage(entry, title, t), [
             { text: t("common.cancel"), style: "cancel" },

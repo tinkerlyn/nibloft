@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -65,4 +65,42 @@ describe.skipIf(!hasSwift())("PDF outline and Find (Swift, PDFKit on macOS)", ()
 
 it.skipIf(!hasSwift())("fits notebook paper and PDFs to changing pane widths while preserving zoom and pan limits", () => {
   expect(runSwiftChecks("InkPageLayoutTests.swift", ["InkPageLayout.swift"])).toContain("all checks passed");
+}, 120_000);
+
+/** The iOS simulator SDK, when Xcode has one: the module's UIKit views are type-checked against it without an app build. */
+function iosSdk() {
+  if (!hasSwift()) return undefined;
+  try {
+    return execFileSync("xcrun", ["--sdk", "iphonesimulator", "--show-sdk-version"], { encoding: "utf8" }).trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+it.skipIf(!iosSdk())("type-checks every study-ink Swift file but the module definition against the iOS SDK", () => {
+  const root = join(import.meta.dirname, "..", "..");
+  const ios = join(root, "modules/study-ink/ios");
+  const dir = mkdtempSync(join(tmpdir(), "ink-ios-"));
+  try {
+    const files = readdirSync(ios)
+      .filter((name) => name.endsWith(".swift") && name !== "StudyInkModule.swift")
+      .map((name) => {
+        // ExpoModulesCore is not built here: its few uses are stood in by ExpoModulesStubs.swift.
+        const copy = join(dir, name);
+        writeFileSync(copy, readFileSync(join(ios, name), "utf8").replace(/^import ExpoModulesCore$/m, ""));
+        return copy;
+      });
+    const major = iosSdk()!.split(".")[0];
+    execFileSync(
+      "xcrun",
+      ["swiftc", "-typecheck", "-sdk", execFileSync("xcrun", ["--sdk", "iphonesimulator", "--show-sdk-path"], { encoding: "utf8" }).trim(), "-target", `arm64-apple-ios${major}.0-simulator`, "-swift-version", "5", ...files, join(root, "test/ink/ExpoModulesStubs.swift")],
+      { stdio: "pipe" },
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 180_000);
+
+it.skipIf(!hasSwift())("keeps Notebook texts read-only (VoiceOver's actions included) and caps a text view's backing store", () => {
+  expect(runSwiftChecks("InkTextAccessTests.swift", ["InkTextLayout.swift"])).toContain("all checks passed");
 }, 120_000);
