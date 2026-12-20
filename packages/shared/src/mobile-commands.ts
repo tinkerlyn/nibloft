@@ -311,6 +311,35 @@ export const mobileTimerLogReuseFieldsSchema = z.object({
   trashed: fieldState.extend({ value: z.literal(true) }).optional(),
 });
 export const mobileCommandRevisionSchema = mobileCommandTargetSchema.extend({ incarnation });
+
+/** Most page or row selectors one batched revisions request may name (discovery `commands.revisionsBatch`). */
+export const MOBILE_COMMAND_REVISIONS_BATCH_MAX = 100;
+/** Largest batched revisions answer, in UTF-8 bytes. A larger one is refused with 400 `batch_too_large`, never cut short. */
+export const MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES = 2 * 1024 * 1024;
+/** Selectors one account may ask for across batched revisions requests in a sliding minute. */
+export const MOBILE_COMMAND_REVISIONS_BATCH_ITEMS_PER_MINUTE = 600;
+/** The page and row selector of `GET /commands/revisions`, one per batch item. Database selectors stay single requests. */
+export const mobileCommandRevisionBatchItem = z.strictObject({ id, field: z.enum(["location", "lifecycle", "icon", "cover"]).optional() });
+export type MobileCommandRevisionBatchItem = z.infer<typeof mobileCommandRevisionBatchItem>;
+export const mobileCommandRevisionsBatchInput = z.strictObject({
+  items: z
+    .array(mobileCommandRevisionBatchItem)
+    .min(1)
+    .max(MOBILE_COMMAND_REVISIONS_BATCH_MAX)
+    .refine((items) => new Set(items.map(({ id, field }) => JSON.stringify([id, field ?? null]))).size === items.length, "Name each selector once."),
+});
+export type MobileCommandRevisionsBatchInput = z.infer<typeof mobileCommandRevisionsBatchInput>;
+/** What the single request would have answered for this selector: its target, or its error status, code and message. */
+export const mobileCommandRevisionsBatchResult = z.union([
+  z.strictObject({ target: mobileCommandTargetSchema }),
+  z.strictObject({ status: z.int().min(400).max(499), error: z.string().regex(/^[a-z0-9_]{1,64}$/), message: z.string().max(1000) }),
+]);
+/** One answer per selector, in request order. */
+export const mobileCommandRevisionsBatchSchema = z.strictObject({
+  incarnation,
+  results: z.array(mobileCommandRevisionsBatchResult).max(MOBILE_COMMAND_REVISIONS_BATCH_MAX),
+});
+export type MobileCommandRevisionsBatch = z.infer<typeof mobileCommandRevisionsBatchSchema>;
 export const mobileCaptureResultSchema = z.strictObject({
   destination: z.enum(["inbox", "page", "database"]),
   parentId: id,

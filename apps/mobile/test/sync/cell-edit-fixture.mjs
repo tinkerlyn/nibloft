@@ -30,11 +30,14 @@ export async function fixture(cleanup, { legacy = false, migrations: replicaMigr
   const root = makeTestTempDir("nibloft-cell-edits-");
   cleanup.push(() => removeTestTempDir(root));
   const calls = [];
+  /** Every request the device sent, with its path and the status it got. */
+  const requests = [];
   let beforeSend,
     intercept,
     onReply,
     uploads,
     exactBases = true,
+    revisionsBatch = true,
     offset = 0;
 
   /** Upload-route requests pass through the test's hook, which may forward, drop, or answer them. */
@@ -95,14 +98,16 @@ export async function fixture(cleanup, { legacy = false, migrations: replicaMigr
         }
         const discovery = request.url.endsWith("/api/mobile/discovery");
         // A simulated downgrade has a different descriptor and ETag.
-        if (discovery && !exactBases) delete request.headers["if-none-match"];
+        if (discovery && (!exactBases || !revisionsBatch)) delete request.headers["if-none-match"];
         // The old strict schema rejects the entire batch before looking up receipts.
         const unsupported = commands && !exactBases && JSON.parse(request.body).commands.some((command) => command.payload.exactBases);
         const response = unsupported ? { status: 400, headers: {}, body: '{"error":"invalid_input"}' } : await local.transport(request);
-        if ((legacy || !exactBases) && response.status === 200 && discovery) {
+        requests.push({ method: request.method ?? "GET", path: new URL(request.url).pathname, status: response.status });
+        if ((legacy || !exactBases || !revisionsBatch) && response.status === 200 && discovery) {
           const body = JSON.parse(response.body);
           if (legacy) delete body.operations.commands.exactCellDependencies;
           if (!exactBases) delete body.operations.commands.exactCellBases;
+          if (!revisionsBatch) delete body.operations.commands.revisionsBatch;
           return { ...response, headers: { ...response.headers, etag: '"older-server"' }, body: JSON.stringify(body) };
         }
         if (commands) {
@@ -156,8 +161,13 @@ export async function fixture(cleanup, { legacy = false, migrations: replicaMigr
     connect,
     open,
     calls,
+    requests,
     advertiseExactBases: (enabled) => {
       exactBases = enabled;
+    },
+    /** Hide `commands.revisionsBatch` from discovery, as a server from before batched revisions. */
+    advertiseRevisionsBatch: (enabled) => {
+      revisionsBatch = enabled;
     },
     beforeSend: (hook) => {
       beforeSend = hook;

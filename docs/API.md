@@ -381,7 +381,8 @@ covers the request format, retention, reset handling and restore generation. Bot
 
 `POST /api/mobile/v1/commands` applies queued page and row edits for a device
 session. `GET /api/mobile/v1/commands/revisions?id=<page-or-row-id>` returns
-field values and their base revisions. See the [command contract](../apps/server/src/mobile/commands/README.md)
+field values and their base revisions, and `POST /api/mobile/v1/commands/revisions/batch` returns them for up to
+100 pages and rows at once. See the [command contract](../apps/server/src/mobile/commands/README.md)
 for command types, receipts, dependency ordering, and reset and replay behavior.
 
 ## Desktop app sign-in

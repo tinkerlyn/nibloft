@@ -664,12 +664,18 @@ it.each(["dropped request", "lost reply", "clear", "during planning", "cached dr
         };
       }
     } else if (mode === "during planning") {
-      const revisions = old.transport.revisions;
-      old.transport.revisions = async (...args) => {
+      // The first base the pass reads, one row at a time or batched, triggers the downgrade.
+      const { revisions, revisionsBatch } = old.transport;
+      let planned = false;
+      const plan = async () => {
+        if (planned) return;
+        planned = true;
         old.transport.revisions = revisions;
+        old.transport.revisionsBatch = revisionsBatch;
         await downgrade();
-        return revisions(...args);
       };
+      old.transport.revisions = async (...args) => (await plan(), revisions(...args));
+      old.transport.revisionsBatch = async (...args) => (await plan(), revisionsBatch(...args));
     } else await downgrade();
     expect(await old.engine.sync()).toEqual({ phase: "idle" });
     expect(await old.engine.sync()).toEqual({ phase: "idle" });
