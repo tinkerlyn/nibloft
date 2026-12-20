@@ -140,14 +140,18 @@ it("removes the kept copy when access to the database or the shared row ends", a
   expect(await guest.model.people.read(single)).toBeNull();
 }, 120_000);
 
-it("refuses a queued edit naming someone disabled meanwhile and shows it in Changes not sent with the row and the property", async () => {
+it("queues a person from the kept directory offline, refuses someone outside it, and shows the edit in Changes not sent once the person is disabled meanwhile", async () => {
   const w = await world();
   const editor = await w.device(w.editor, "editor");
   const selection = { databaseId: w.database.id };
   const directory = await offered(editor, selection);
   expect(directory?.users.map(({ id }) => id)).toContain(w.recruit.id);
   w.f.instance.setOffline(true);
-  await editor.model.setCells(selection, w.row.id, { [w.owner]: [w.editor.id, w.recruit.id] });
+  // As the picker writes it (commitDatabaseCell): only people of the kept directory, or yourself, are taken.
+  const choose = (ids) => editor.model.setCells(selection, w.row.id, { [w.owner]: ids }, { checkAdvancedChoices: true });
+  await expect(choose([w.editor.id, w.outsider.id]), "someone outside the directory").rejects.toThrow("The selected person is unavailable.");
+  expect(await editor.engine.readNotSent()).toEqual([]);
+  await choose([w.editor.id, w.recruit.id]);
   w.app.db.$client.prepare("UPDATE users SET disabled = 1 WHERE id = ?").run(w.recruit.id);
   w.f.instance.setOffline(false);
   expect(await editor.engine.sync()).toEqual({ phase: "idle" });

@@ -809,12 +809,16 @@ export class DatabaseModel {
       }
     }
     const previous = overlayRow(schema.properties, frame, entries, this.dependencies.accountId);
+    // A person picker offers the people of its directory (kept or read this session), or only this account without one.
+    const writesPeople = schema.properties.some((property) => property.type === "person" && Array.isArray(values[property.id]));
+    const directory = checkAdvancedChoices && writesPeople ? await this.people.read(selection) : undefined;
+    const choosable = new Set([this.dependencies.accountId, ...(directory?.users.map(({ id }) => id) ?? [])]);
     const additions = schema.properties.flatMap((property) => {
       const next = values[property.id];
       const saved = previous?.row.values[property.id];
       if (!Array.isArray(next)) return [];
       if (property.type === "person") {
-        if (checkAdvancedChoices && (next as string[]).some((id) => id !== this.dependencies.accountId && !(saved as string[] | null)?.includes(id))) {
+        if (checkAdvancedChoices && (next as string[]).some((id) => !choosable.has(id) && !(saved as string[] | null)?.includes(id))) {
           throw new Error("The selected person is unavailable.");
         }
         return [];
