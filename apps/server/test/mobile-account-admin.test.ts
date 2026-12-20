@@ -143,11 +143,15 @@ it("checks browser parity or the documented narrower result for every inventorie
     expectStatus(await browser.delete(`${PATH}/${await deviceId(revoked)}`), 204);
     const other = await signInDevice(anon, browser);
     const otherId = await deviceId(other);
+    const browserSessionId = expectStatus(await device(token, "GET", ACCOUNT + "/browser-sessions"), 200).json().browserSessions[0].id as string;
     // Browser logout everywhere ends the test credentials. Probe it last for each account.
     const rows = [...admittedAccountAdmin].sort((a, b) => Number(a.url.endsWith("logout-everywhere")) - Number(b.url.endsWith("logout-everywhere")));
     for (const row of rows) {
       const label = `${role} ${row.key}`;
-      const url = row.url.replace(":id", row.key === `DELETE ${PATH}/:id` ? otherId : randomUUID());
+      const url = row.url.replace(
+        ":id",
+        row.key === `DELETE ${PATH}/:id` ? otherId : row.key === `DELETE ${ACCOUNT}/browser-sessions/:id` ? browserSessionId : randomUUID(),
+      );
       const captureTarget = row.url === ACCOUNT + "/capture-target";
       const body = row.method === "GET" || row.method === "DELETE" ? undefined : captureTarget ? { target: null } : {};
       const response = await device(token, row.method, url, row.url === STEP + "/start" ? stepInput : body, forwarded);

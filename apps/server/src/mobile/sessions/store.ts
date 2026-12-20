@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import type { MobileDeviceSession, MobileSessionActivity } from "@nibloft/shared";
 import { audit } from "../../audit.js";
@@ -152,16 +152,22 @@ export function noteDeviceUse(db: DbLike, session: DeviceRow, req: FastifyReques
 export function revokeDevices(
   db: DbLike,
   req: FastifyRequest | null,
-  selector: { userId: string; sessionId?: string },
+  selector: { userId: string; sessionId?: string; exceptSessionId?: string },
   reason: DeviceRevokeReason,
   now = Date.now(),
 ) {
-  const { userId, sessionId } = selector;
+  const { userId, sessionId, exceptSessionId } = selector;
+  // Ending more than one session also discards the account's sign-in approvals that no device has exchanged yet.
   if (!sessionId)
     db.delete(deviceAuthorizationCodes)
       .where(and(eq(deviceAuthorizationCodes.userId, userId), isNull(deviceAuthorizationCodes.sessionId)))
       .run();
-  return markDevicesRevoked(db, req, and(eq(deviceSessions.userId, userId), sessionId ? eq(deviceSessions.id, sessionId) : undefined), reason, now).length;
+  const scope = and(
+    eq(deviceSessions.userId, userId),
+    sessionId ? eq(deviceSessions.id, sessionId) : undefined,
+    exceptSessionId ? ne(deviceSessions.id, exceptSessionId) : undefined,
+  );
+  return markDevicesRevoked(db, req, scope, reason, now).length;
 }
 
 /** Returns the audit ID only if this call ends a live device session. */

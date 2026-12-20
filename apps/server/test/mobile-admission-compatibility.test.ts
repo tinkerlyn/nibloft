@@ -158,6 +158,8 @@ it("checks device admission alongside the legacy compatibility table", async () 
     ["POST /api/mobile/v1/documents/updates", "device"],
     ["GET /api/mobile/v1/sessions/current", "device"],
     ["DELETE /api/mobile/v1/sessions/:id", "404:not_found"],
+    // The guard matches the browser session ID against the caller's own sessions before step-up.
+    ["DELETE /api/mobile/v1/account/browser-sessions/:id", "404:not_found"],
     ["GET /api/mobile/discovery", "anonymous"],
     ["HEAD /api/mobile/discovery", "anonymous"],
   ]);

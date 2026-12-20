@@ -606,6 +606,8 @@ describe("device principal and session revocation", () => {
     let tokens = await signIn();
     const allowed = new Map([
       [`DELETE ${PATH}/:id`, 404],
+      // The guard matches the browser session ID against the caller's own sessions before step-up.
+      ["DELETE /api/mobile/v1/account/browser-sessions/:id", 404],
       ["GET /api/capabilities", 200],
       ["GET /api/mobile/v1/actions/revisions", 400],
       ["GET /api/mobile/v1/annotations", 400],

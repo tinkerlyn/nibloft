@@ -29,9 +29,11 @@ exports[`preserves legacy admission across the registered route table 1`] = `
   ],
   "browser=401:unauthorized apiRead=401:unauthorized apiWrite=401:unauthorized oauthRead=401:unauthorized oauthWrite=401:unauthorized mcp=401:unauthorized deviceQuery=401:unauthorized deviceCookieOnly=401:unauthorized": [
     "DELETE /api/mobile/v1/account",
+    "DELETE /api/mobile/v1/account/browser-sessions/:id",
     "DELETE /api/mobile/v1/personal/timer/log/:rowId",
     "DELETE /api/mobile/v1/personal/timer/trackers/:id",
     "DELETE /api/mobile/v1/push/registration",
+    "GET /api/mobile/v1/account/browser-sessions",
     "GET /api/mobile/v1/account/capture-target",
     "GET /api/mobile/v1/account/preferences",
     "GET /api/mobile/v1/actions/revisions",
@@ -72,6 +74,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/workspaces/:id/member-lookup",
     "PATCH /api/mobile/v1/assets/uploads",
     "PATCH /api/mobile/v1/push/registration",
+    "POST /api/mobile/v1/account/end-other-sessions",
     "POST /api/mobile/v1/account/step-up/exchange",
     "POST /api/mobile/v1/account/step-up/start",
     "POST /api/mobile/v1/annotations",
@@ -794,6 +797,22 @@ exports[`snapshots device admission and every registered declaration > declared 
     "stepUp": "account-deletion",
     "target": "self",
   },
+  "DELETE /api/mobile/v1/account/browser-sessions/:id": {
+    "credentials": "device",
+    "guests": {
+      "method": "DELETE",
+      "route": "/api/auth/me",
+    },
+    "kind": "account",
+    "methods": [
+      "DELETE",
+    ],
+    "minimum": "full",
+    "stepUp": "account-security",
+    "target": {
+      "browserSessionParam": "id",
+    },
+  },
   "DELETE /api/mobile/v1/personal/timer/log/:rowId": {
     "credentials": "device",
     "guests": {
@@ -1486,6 +1505,19 @@ exports[`snapshots device admission and every registered declaration > declared 
       "GET",
       "HEAD",
     ],
+  },
+  "GET /api/mobile/v1/account/browser-sessions": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/auth/me",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
   },
   "GET /api/mobile/v1/account/capture-target": {
     "credentials": "device",
@@ -2853,6 +2885,20 @@ exports[`snapshots device admission and every registered declaration > declared 
       "target": "self",
     },
   },
+  "POST /api/mobile/v1/account/end-other-sessions": {
+    "credentials": "device",
+    "guests": {
+      "method": "POST",
+      "route": "/api/auth/logout-everywhere",
+    },
+    "kind": "account",
+    "methods": [
+      "POST",
+    ],
+    "minimum": "full",
+    "stepUp": "account-security",
+    "target": "self",
+  },
   "POST /api/mobile/v1/account/step-up/browser": {
     "credentials": "legacy",
   },
@@ -4143,6 +4189,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "POST /api/auth/logout-everywhere",
     "POST /api/auth/passkeys",
     "POST /api/auth/passkeys/options",
+    "POST /api/mobile/v1/account/end-other-sessions",
     "POST /api/oauth/authorize",
     "POST /api/tokens",
     "PUT /api/admin/backups/schedule",
@@ -4152,6 +4199,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "PUT /api/admin/sso",
   ],
   "device=404:not_found deviceCookie=404:not_found": [
+    "DELETE /api/mobile/v1/account/browser-sessions/:id",
     "DELETE /api/mobile/v1/sessions/:id",
     "GET /api/mobile/v1/surfaces/:id/body",
     "GET /api/mobile/v1/surfaces/:id/manifest",
@@ -4220,6 +4268,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/databases/:id/export",
     "GET /api/groups",
     "GET /api/import/files",
+    "GET /api/mobile/v1/account/browser-sessions",
     "GET /api/mobile/v1/account/capture-target",
     "GET /api/mobile/v1/account/preferences",
     "GET /api/mobile/v1/actions/revisions",
