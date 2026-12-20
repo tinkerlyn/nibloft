@@ -62,11 +62,19 @@ export function endBrowserSession(db: DbLike, req: FastifyRequest, userId: strin
 
 /**
  * Signs out everywhere except the calling device: every browser session, every other device session and the account's
- * pending two-factor sign-ins, as the web's sign-out everywhere does. Personal API tokens and agent connections stay, as
- * they do on the web, where they are revoked one by one in the account's API section.
+ * pending two-factor sign-ins, as the web's sign-out everywhere does. The browser count is of live sessions only.
+ * Personal API tokens and agent connections stay, as they do on the web, where they are revoked one by one in the
+ * account's API section.
  */
 export function endOtherSessions(db: DbLike, req: FastifyRequest, userId: string, keepSessionId: string) {
-  const browserSessions = db.delete(sessions).where(eq(sessions.userId, userId)).returning({ tokenHash: sessions.tokenHash }).all().length;
+  // Expired rows not yet purged go too, as on the web, but only live sessions count: the ones the list showed.
+  const now = Date.now();
+  const browserSessions = db
+    .delete(sessions)
+    .where(eq(sessions.userId, userId))
+    .returning({ expiresAt: sessions.expiresAt })
+    .all()
+    .filter(({ expiresAt }) => expiresAt.getTime() > now).length;
   db.delete(loginChallenges).where(eq(loginChallenges.userId, userId)).run();
   const deviceSessions = revokeDevices(db, req, { userId, exceptSessionId: keepSessionId }, "signed_out_everywhere");
   audit(db, req, { action: "auth.logout", details: { everywhere: true, exceptDeviceSession: keepSessionId } }, { atomic: true });
