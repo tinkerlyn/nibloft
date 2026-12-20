@@ -114,6 +114,14 @@ private final class SidebarButton: UIButton {
 
 private final class SidebarRowView: UIView, UITextFieldDelegate {
   private let body = UIStackView()
+  /// The row's lines: `body`, and at accessibility sizes a second line for the trailing controls.
+  private let column = UIStackView()
+  /// The second line: download mark, badge, ••• and +, trailing-aligned under a title that keeps the full width.
+  private let actions = UIStackView()
+  private let actionsSpacer = UIView()
+  private var stacked = false
+  /// Fills the row again from the sidebar's current state; set by the sidebar each time it fills the row.
+  var refill: (() -> Void)?
   private let main = SidebarButton(type: .custom)
   var titleButton: UIButton { main }
   private let title = UILabel()
@@ -130,6 +138,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
   private let line = UIView()
   private let icon = UIImageView()
   private var row: SidebarRow?
+  var rowID: String? { row?.id }
   private var config: ShellConfiguration?
   private var callback: ((String, String?) -> Void)?
   private var selected = false
@@ -144,16 +153,25 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     super.init(frame: frame)
     body.axis = .horizontal
     body.alignment = .center
-    [fill, body, line].forEach { addSubview($0); $0.translatesAutoresizingMaskIntoConstraints = false }
+    column.axis = .vertical
+    column.alignment = .fill
+    actions.axis = .horizontal
+    actions.alignment = .center
+    actions.isHidden = true
+    actionsSpacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+    actionsSpacer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .horizontal)
+    actions.addArrangedSubview(actionsSpacer)
+    [body, actions].forEach { column.addArrangedSubview($0) }
+    [fill, column, line].forEach { addSubview($0); $0.translatesAutoresizingMaskIntoConstraints = false }
     body.directionalLayoutMargins = .zero
     [indent, disclosure, icon, emoji, main, editor, mark, detail, more, add].forEach { body.addArrangedSubview($0) }
     main.addSubview(title)
     title.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
       indent.heightAnchor.constraint(equalToConstant: 0),
-      body.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
-      body.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
-      body.topAnchor.constraint(equalTo: topAnchor), body.bottomAnchor.constraint(equalTo: bottomAnchor),
+      column.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
+      column.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
+      column.topAnchor.constraint(equalTo: topAnchor), column.bottomAnchor.constraint(equalTo: bottomAnchor),
       fill.leadingAnchor.constraint(equalTo: leadingAnchor), fill.trailingAnchor.constraint(equalTo: trailingAnchor),
       fill.topAnchor.constraint(equalTo: topAnchor), fill.bottomAnchor.constraint(equalTo: bottomAnchor),
       title.leadingAnchor.constraint(equalTo: main.leadingAnchor), title.trailingAnchor.constraint(equalTo: main.trailingAnchor),
@@ -214,6 +232,13 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
       self?.callback?(self?.row?.kind == "section" ? "toggle" : "open", nil)
     }, for: .primaryActionTriggered)
     addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover)))
+    // The sidebar reconfigures its rows when the text size changes, possibly before a row has the new size,
+    // and a row out of sight gets it only when it scrolls back in. A row whose own size changes asks the sidebar
+    // to fill it again from the current state, so it stacks or unstacks without a relaunch and never shows
+    // colours or marks left over from before.
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: SidebarRowView, _) in
+      view.refill?()
+    }
   }
   required init?(coder: NSCoder) { nil }
 
@@ -228,6 +253,15 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     let visible = editor.isHidden && (row.kind == "section" || (row.pageID != nil && (selected || keyboard || hovered)))
     more.isHidden = !visible || more.menu == nil
     add.isHidden = !visible || (add.menu == nil && directCreate == nil)
+    actions.isHidden = !stacked || [mark, detail, more, add].allSatisfy(\.isHidden)
+  }
+
+  /// At accessibility sizes the title takes the whole row and the trailing controls move to a line beneath it,
+  /// as the system's own lists do. At other sizes they stay on the title's line.
+  private func arrange(stacked: Bool) {
+    guard stacked != self.stacked else { return }
+    self.stacked = stacked
+    for view in [mark, detail, more, add] { (stacked ? actions : body).addArrangedSubview(view) }
   }
 
   private func paint() {
@@ -290,7 +324,9 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     let inset = section || page ? 0 : m["inset"] ?? 0
     directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset)
     body.spacing = m["gap"] ?? 0
-    for view in [indent, disclosure, more] { body.setCustomSpacing(0, after: view) }
+    actions.spacing = m["gap"] ?? 0
+    for view in [indent, disclosure] { body.setCustomSpacing(0, after: view) }
+    (stacked ? actions : body).setCustomSpacing(0, after: more)
     body.setCustomSpacing(page ? 0 : UIStackView.spacingUseDefault, after: main)
     fill.layer.cornerRadius = m[row.kind == "status" ? "pillRadius" : "radius"] ?? 0
     // The page icon stops growing with the other glyphs, so the title keeps the room to wrap in.
@@ -362,16 +398,18 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     self.row = row
     self.config = config
     self.callback = callback
+    let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    arrange(stacked: large)
     configureLayout(row, config: config, editing: editing)
     title.text = row.title
     // At accessibility sizes the title wraps onto as many lines as it needs instead of being cut.
-    let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
     title.numberOfLines = large ? 0 : 1
     title.lineBreakMode = large ? .byWordWrapping : .byTruncatingTail
     if large {
-      // A word wider than the column breaks with a hyphen rather than between any two letters.
+      // Lines break between words. Only a word wider than the row, which would leave a line nearly empty,
+      // breaks with a hyphen rather than between any two letters.
       let paragraph = NSMutableParagraphStyle()
-      paragraph.hyphenationFactor = 1
+      paragraph.hyphenationFactor = 0.2
       paragraph.lineBreakMode = .byWordWrapping
       title.attributedText = NSAttributedString(string: row.title, attributes: [.paragraphStyle: paragraph])
     }
@@ -759,6 +797,11 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
 
   private func populate(_ item: SidebarRowView, row: SidebarRow) {
     guard let config else { return }
+    let id = row.id
+    item.refill = { [weak self, weak item] in
+      guard let self, let item, item.rowID == id, let current = self.rows[id] else { return }
+      self.populate(item, row: current)
+    }
     item.configure(row, config: config, editing: editingRow == row.id, selected: isSelected(row, selection: selection),
                    keyboard: row.id == keyboardRow, badge: row.pageID.flatMap { badges[$0] },
                    download: downloads.mark(row.pageID)) { [weak self] action, text in

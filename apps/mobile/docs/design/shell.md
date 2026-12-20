@@ -216,7 +216,8 @@ and individual page branches still restore with the window.
 
 | Part | Spec |
 | --- | --- |
-| Height | At least 44 pt at every text size (`layout.sidebarRow.minHeight`). At accessibility sizes the title wraps onto as many lines as it needs, hyphenating a word wider than the column, and the row grows. |
+| Height | At least 44 pt at every text size (`layout.sidebarRow.minHeight`). At accessibility sizes the title wraps onto as many lines as it needs and the row grows. Lines break between words; only a word wider than the row breaks with a hyphen. |
+| Accessibility sizes | The row stacks, as the system's own lists do. The title keeps the full row width after the chevron and icon. The download mark, the unsent dot, ⋯ and + move to a second line beneath it, trailing-aligned. A row with none of them has no second line, so selecting a row without a mark adds at most that line's height. Below the accessibility sizes everything stays on one line. VoiceOver reads the title and its value first, then the controls. |
 | Indent | Space headers use a reduced leading inset. Root pages sit 12 pt inside the header. Each further level adds 12 pt until the title and actions need the remaining width. |
 | Disclosure | A 44 × 44 pt leading button in secondary label colour for sections and tertiary for pages. Leaves reserve the same space with no button. |
 | Icon | Custom images and fallback symbols fit inside a padded slot. Emoji can use their natural glyph width. The iPad uses the symbol until the custom image is available. |

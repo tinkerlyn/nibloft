@@ -52,7 +52,6 @@ final class SidebarFooter: UIView {
     profile.showsMenuAsPrimaryAction = true
     trash.accessibilityIdentifier = "trash"
     trash.isPointerInteractionEnabled = true
-    trash.setImage(UIImage(systemName: "trash"), for: .normal)
     trash.addAction(UIAction { [weak self] _ in self?.open("trash") }, for: .primaryActionTriggered)
     let bar = UIStackView(arrangedSubviews: [profile, trash])
     [line, bar].forEach { addSubview($0); $0.translatesAutoresizingMaskIntoConstraints = false }
@@ -76,12 +75,26 @@ final class SidebarFooter: UIView {
       warningDot.trailingAnchor.constraint(equalTo: avatar.trailingAnchor),
       warningDot.bottomAnchor.constraint(equalTo: avatar.bottomAnchor)
     ])
+    sizeToText()
+    // The footer gets a new text size after the sidebar has filled it, so it fits itself again when its own arrives.
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (footer: SidebarFooter, _) in footer.sizeToText() }
   }
   required init?(coder: NSCoder) { nil }
 
+  /// The name gets a second line at accessibility sizes, and the trash glyph stops growing there at the size of
+  /// the page rows' + glyph, so it stays inside its 44 pt box. Below them both stay as they were.
+  private func sizeToText() {
+    let category = traitCollection.preferredContentSizeCategory
+    let large = category.isAccessibilityCategory
+    name.numberOfLines = large ? 2 : 1
+    let capped = UITraitCollection(preferredContentSizeCategory: category > .accessibilityMedium ? .accessibilityMedium : category)
+    let glyph = UIImage.SymbolConfiguration(font: .preferredFont(forTextStyle: .footnote, compatibleWith: capped))
+    trash.setImage(UIImage(systemName: "trash", withConfiguration: large ? glyph : nil), for: .normal)
+  }
+
   func configure(_ row: SidebarRow, trashRow: SidebarRow?) {
     name.text = row.title
-    name.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 2 : 1
+    sizeToText()
     profile.accessibilityLabel = [row.title, row.actions.first?.title, row.warning].compactMap { $0 }.joined(separator: ", ")
     profile.toolTip = row.warning
     warningDot.isHidden = row.warning == nil
