@@ -5,6 +5,10 @@ struct SidebarShortcut: Decodable, Equatable {
   let kind: String
   let title: String
   let symbol: String?
+  /// A plugin item's emoji, drawn when the iPad can draw it.
+  var icon: String? = nil
+  /// Why an inert plugin item does nothing here.
+  var hint: String? = nil
 }
 
 enum SidebarGrid {

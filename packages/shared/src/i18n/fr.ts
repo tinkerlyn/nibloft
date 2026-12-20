@@ -3965,6 +3965,8 @@ export const fr: Messages = {
   "mobileSidebar.loadFailed": "Impossible de charger la barre latérale.",
   "mobileSidebar.moveFailed": "Impossible de déplacer la page à cet emplacement.",
   "mobileSidebar.more": "Plus",
+  "mobileSidebar.downloadIncomplete": "Copie hors ligne incomplète",
+  "mobileSidebar.pluginInBrowser": "Disponible dans le navigateur",
 
   // iPad offline downloads
   "mobilePageOffline.selected": "Page sélectionnée pour un accès hors ligne",

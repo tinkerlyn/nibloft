@@ -19,6 +19,7 @@ function sameRow(row: SidebarRow, other: SidebarRow) {
     row.parentRow === other.parentRow &&
     row.workspaceId === other.workspaceId &&
     row.note === other.note &&
+    row.warning === other.warning &&
     row.drag === other.drag &&
     row.drop === other.drop &&
     row.nest === other.nest &&

@@ -12,7 +12,7 @@ import type { PageFrame } from "../sync/types";
 
 export type Translate = (key: MessageKey, variables?: Record<string, string | number>) => string;
 export type Target = { type: "page"; id: string; locator?: SearchLocator; databaseId?: string } | { type: "destination"; id: string };
-export type RowKind = "destination" | "tool" | "page" | "favorite" | "section" | "action" | "account" | "status" | "empty";
+export type RowKind = "destination" | "tool" | "plugin" | "page" | "favorite" | "section" | "action" | "account" | "status" | "empty";
 export type RowAction = { id: string; title: string; reason?: string; destructive?: boolean; group?: number };
 export type SidebarRow = {
   id: string;
@@ -32,6 +32,8 @@ export type SidebarRow = {
   parentRow?: string;
   workspaceId?: string;
   note?: string;
+  /** The account row's update warning for administrators, as the browser words it. */
+  warning?: string;
   drag?: boolean;
   drop?: boolean;
   nest?: boolean;
@@ -246,6 +248,13 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     const { id, title, symbol, kind } = tile;
     destination(id, title, symbol, kind);
   }
+  // A third-party plugin's sidebar item runs browser code, which the iPad never loads. List it as the browser does, inert.
+  if (!guest) {
+    for (const plugin of tree.sidebar?.plugins ?? []) {
+      if (!plugin.enabled || plugin.id === "timer" || hidden.has("plugin:" + plugin.id)) continue;
+      append({ id: "plugin:" + plugin.id, kind: "plugin", title: plugin.title.trim() || plugin.id, icon: displayIcon(plugin.icon), note: t("mobileSidebar.pluginInBrowser") });
+    }
+  }
   const bodyStart = rows.length;
   appendFiles(undefined, 0);
   if (tree.favorites.length && !hidden.has("favorites") && section("favorites", t("favorites.title"), "star")) {
@@ -274,6 +283,9 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     { id: "account", title: t("account.title") },
     { id: "offline", title: t("offline.label") },
   ];
+  // The server sends the newer version only to administrators who haven't dismissed it.
+  const update = !guest && tree.sidebar?.updateWarning;
+  if (update) actions.push({ id: "administration", title: t("admin.title") });
   if (!guest) actions.push({ id: "newSpace", title: t("workspace.new"), group: 1 });
   actions.push({ id: "logout", title: t("auth.logout"), group: 2, destructive: true });
   append({
@@ -282,6 +294,7 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
     title: options.account,
     icon: options.avatar,
     note: options.version ? "v" + options.version : undefined,
+    warning: update ? t("update.available", { version: update }) : undefined,
     actions,
   });
   if (!guest && options.trash !== false && !hidden.has("trash")) destination("trash", t("trash.title"), "trash");

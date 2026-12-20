@@ -7,6 +7,8 @@ final class SidebarFooter: UIView {
   private let avatar = UIImageView()
   private let initials = UILabel()
   private let name = UILabel()
+  /// The browser's amber dot on the avatar while a newer version waits for an administrator.
+  private let warningDot = UIView()
   private var imageTask: Task<Void, Never>?
   private var imageURL: URL?
   var open: (String) -> Void = { _ in }
@@ -28,6 +30,13 @@ final class SidebarFooter: UIView {
     initials.textColor = .secondaryLabel
     initials.frame = CGRect(x: 2, y: 0, width: 24, height: 28)
     avatar.addSubview(initials)
+    warningDot.backgroundColor = .systemOrange
+    warningDot.layer.cornerRadius = 5
+    warningDot.layer.borderWidth = 2
+    warningDot.layer.borderColor = UIColor.systemBackground.cgColor
+    warningDot.isHidden = true
+    warningDot.isUserInteractionEnabled = false
+    warningDot.translatesAutoresizingMaskIntoConstraints = false
     name.font = .preferredFont(forTextStyle: .subheadline)
     name.adjustsFontForContentSizeCategory = true
     name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -37,6 +46,7 @@ final class SidebarFooter: UIView {
     identity.spacing = 10
     identity.translatesAutoresizingMaskIntoConstraints = false
     profile.addSubview(identity)
+    profile.addSubview(warningDot)
     profile.accessibilityIdentifier = "profile"
     profile.isPointerInteractionEnabled = true
     profile.showsMenuAsPrimaryAction = true
@@ -61,14 +71,25 @@ final class SidebarFooter: UIView {
       identity.centerYAnchor.constraint(equalTo: profile.centerYAnchor),
       identity.topAnchor.constraint(greaterThanOrEqualTo: profile.topAnchor, constant: 2),
       name.heightAnchor.constraint(lessThanOrEqualTo: profile.heightAnchor, constant: -12),
-      avatar.widthAnchor.constraint(equalToConstant: 28), avatar.heightAnchor.constraint(equalToConstant: 28)
+      avatar.widthAnchor.constraint(equalToConstant: 28), avatar.heightAnchor.constraint(equalToConstant: 28),
+      warningDot.widthAnchor.constraint(equalToConstant: 10), warningDot.heightAnchor.constraint(equalToConstant: 10),
+      warningDot.trailingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 1),
+      warningDot.bottomAnchor.constraint(equalTo: avatar.bottomAnchor, constant: 1)
     ])
+    registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (footer: SidebarFooter, _) in
+      footer.warningDot.layer.borderColor = UIColor.systemBackground.resolvedColor(with: footer.traitCollection).cgColor
+    }
   }
   required init?(coder: NSCoder) { nil }
 
   func configure(_ row: SidebarRow, trashRow: SidebarRow?) {
     name.text = row.title
-    profile.accessibilityLabel = [row.title, row.actions.first?.title].compactMap { $0 }.joined(separator: ", ")
+    let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    name.numberOfLines = large ? 2 : 1
+    profile.accessibilityLabel = [row.title, row.actions.first?.title, row.warning].compactMap { $0 }.joined(separator: ", ")
+    profile.toolTip = row.warning
+    warningDot.isHidden = row.warning == nil
+    warningDot.layer.borderColor = UIColor.systemBackground.resolvedColor(with: traitCollection).cgColor
     let words = row.title.split(whereSeparator: { $0.isWhitespace })
     initials.text = [words.first?.first, words.count > 1 ? words.last?.first : nil].compactMap { $0 }.map(String.init).joined().uppercased()
     let url = row.icon.flatMap(URL.init(string:))
@@ -86,17 +107,27 @@ final class SidebarFooter: UIView {
       }
     }
     let symbols = [
-      "account": "person", "offline": "arrow.down.to.line",
+      "account": "person", "offline": "arrow.down.to.line", "administration": "exclamationmark.triangle.fill",
       "newSpace": "plus", "logout": "rectangle.portrait.and.arrow.right",
     ]
-    let groups = Dictionary(grouping: row.actions, by: { $0.group ?? 0 })
-    profile.menu = UIMenu(children: groups.keys.sorted().map { key in
-      UIMenu(options: .displayInline, children: groups[key, default: []].map { action in
-        UIAction(title: action.title, subtitle: action.id == "logout" ? row.note : nil,
-                 image: symbols[action.id].flatMap { UIImage(systemName: $0) },
-                 attributes: action.destructive == true ? .destructive : []) { [weak self] _ in self?.open(action.id) }
+    func item(_ action: ShellAction) -> UIAction {
+      let warning = action.id == "administration"
+      // At accessibility sizes every line counts: the version would push Sign out past the menu's edge.
+      let subtitle = warning ? row.warning : action.id == "logout" && !large ? row.note : nil
+      var image = symbols[action.id].flatMap { UIImage(systemName: $0) }
+      if warning { image = image?.withTintColor(.systemOrange, renderingMode: .alwaysOriginal) }
+      return UIAction(title: action.title, subtitle: subtitle, image: image,
+                      attributes: action.destructive == true ? .destructive : []) { [weak self] _ in self?.open(action.id) }
+    }
+    if large {
+      // One section without separators, so the menu fits in a window at the largest text size.
+      profile.menu = UIMenu(children: row.actions.map(item))
+    } else {
+      let groups = Dictionary(grouping: row.actions, by: { $0.group ?? 0 })
+      profile.menu = UIMenu(children: groups.keys.sorted().map { key in
+        UIMenu(options: .displayInline, children: groups[key, default: []].map(item))
       })
-    })
+    }
     trash.isHidden = trashRow == nil
     trash.accessibilityLabel = trashRow?.title
   }

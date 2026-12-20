@@ -98,6 +98,9 @@ public final class NibloftShellModule: Module {
       Prop("badges") { (view: ShellView, value: String) in
         if let badges = try? JSONDecoder().decode([String: String].self, from: Data(value.utf8)) { view.sidebar.updateBadges(badges) }
       }
+      Prop("downloads") { (view: ShellView, value: String) in
+        if let downloads = try? JSONDecoder().decode(SidebarDownloads.self, from: Data(value.utf8)) { view.sidebar.updateDownloads(downloads) }
+      }
       AsyncFunction("applySidebar") { (view: ShellView, value: String) in
         view.sidebar.apply(try JSONDecoder().decode(SidebarUpdate.self, from: Data(value.utf8)))
       }.runOnQueue(.main)

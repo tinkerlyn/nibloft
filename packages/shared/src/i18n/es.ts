@@ -3963,6 +3963,8 @@ export const es: Catalogue = {
   "mobileSidebar.loadFailed": "No se pudo cargar la barra lateral.",
   "mobileSidebar.moveFailed": "No se pudo mover la página a ese lugar.",
   "mobileSidebar.more": "Más",
+  "mobileSidebar.downloadIncomplete": "Copia sin conexión incompleta",
+  "mobileSidebar.pluginInBrowser": "Disponible en el navegador",
 
   // iPad offline downloads
   "mobilePageOffline.selected": "Seleccionada para usar sin conexión",
