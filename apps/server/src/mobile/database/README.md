@@ -1,13 +1,22 @@
 # iPad database projection
 
-A device can mirror one database, one linked placement, or one shared row. Discovery advertises `operations.database.projection` and `operations.database.deltas` at contract version 2.
+A device can mirror one database, one linked placement, or one shared row. Discovery advertises `operations.database.projection` and `operations.database.deltas` at contract version 2, and `operations.database.people` for the person picker's directory.
 
 | Method | Route | Area | Scope | Online | Notes |
 | --- | --- | --- | --- | --- | --- |
 | `GET` | `/api/mobile/v1/database/projection` | Database | Device | Yes | Uses the same database, page, or row read check as the browser. |
 | `GET` | `/api/mobile/v1/database/changes` | Database | Device | Yes | Rechecks access before reading a batch. |
+| `GET` | `/api/mobile/v1/database/people` | Database | Device | Yes | The person picker's directory, with the rights of the browser's `GET /api/users`. |
 
 Both routes take `databaseId`. Add `rowId` for the one-row projection. It contains the column schema and the single row. Add the pair `pageId` and `blockId` for one linked placement, with no `rowId`. The placement uses its own views. A placement whose views have never been saved inherits the first source view. The inherited flag tells the client that this view has no placement-specific ID yet. Reading a placement requires read access to both pages and creates no views. Use each placement's own selector for offline mirroring.
+
+## Person picker directory
+
+`GET /api/mobile/v1/database/people?databaseId=<id>[&rowId=<id>]` returns `{ revision, users: [{ id, name }] }` with an `ETag` of the quoted revision, `Cache-Control: private, no-cache` and `Vary: Authorization`. Send the ETag as `If-None-Match` to receive `304` while nothing changed. The list is exactly what the browser's person picker shows the same account (`GET /api/users`, built by `pickablePeople` in `apps/server/src/users.ts`): active accounts of the account's directory (`knownUserIds`), ordered by name. Administrators see every active account. A member sees the people of the shared spaces they belong to (groups counted), of their groups and of the pages shared with them. A guest sees only the people the pages shared with them are shared with, and who shared them, never the members of the space. Disabled accounts are never listed. Names only: the payload has no address, avatar or role.
+
+Only an account that can edit the database reads it, or, with `rowId`, the one row shared with it (a guest's single row); a viewer is offered no picker in the browser and receives `404`, as do a row of another database, a row template and a database the account cannot open. The route takes device sessions only: browser cookies and personal API tokens receive `401`, as does a revoked device. The revision is bound to the device session, account, role and selection, and changes when someone joins or leaves the directory, is renamed, disabled or enabled again.
+
+A person cell takes only people the editor's picker offers. The browser's row routes, device `row.create` and `row.setCells`, button and API writes share the rule (`assertChoosablePeople` in `apps/server/src/person-cells.ts`): a person newly added to a cell must be in `pickablePeople` for the editor, while people the cell already names stay, even when disabled. A refusal is `400 person_unavailable` in the browser and, for a device, a `validation` refusal whose `cell` names the row and the property.
 
 ## Applying pages
 
