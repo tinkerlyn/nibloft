@@ -62,6 +62,9 @@ vi.mock("react-native", () => ({
 vi.mock("expo", () => ({ uuid: { v4: () => crypto.randomUUID() } }));
 vi.mock("expo-crypto", () => ({ getRandomValues: (b: Uint8Array<ArrayBuffer>) => crypto.getRandomValues(b) }));
 vi.mock("../../modules/study-ink", () => ({ studyInk: { addListener() {} } }));
+// The File page's outline and Find (src/ink/navigation) have their own tests; here the PDF has no outline.
+vi.mock("../../src/ink/navigation/PdfFindBar", () => ({ PdfFindBar: () => null }));
+vi.mock("../../src/ink/navigation/PdfOutlineSheet", () => ({ PdfOutlineSheet: () => null }));
 vi.mock("../../src/design/PageAction", () => ({ PageAction: (props: Parameters<typeof button>[0]) => button(props) }));
 vi.mock("../../src/ink/views", () => ({ SurfaceInkView: (props: Canvas) => canvas(props), PDFInkView: (props: Canvas) => canvas(props) }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({ useAccountPreferences: () => ({}), useAccountPresentation: () => ({ t: (key: string) => key, scheme: "light" }) }));

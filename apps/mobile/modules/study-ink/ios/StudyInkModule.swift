@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import Foundation
+import PDFKit
 
 final class StudyInkResources {
   static func url(_ name: String, extension ext: String) -> URL? {
@@ -39,6 +40,15 @@ public final class StudyInkModule: Module {
       try await StudyInkChecks.run()
     }
 
+    /// The outline of a local PDF, as JSON of `PDFOutlineNode[]` (empty without one), read off the main thread from its
+    /// own document.
+    AsyncFunction("pdfOutline") { (localFile: String) throws -> String in
+      guard let url = URL(string: localFile), url.isFileURL, let document = PDFDocument(url: url) else {
+        throw InkFailure("Could not load a local PDF")
+      }
+      return try PDFOutlineReader.json(PDFOutlineReader.read(document))
+    }
+
     AsyncFunction("writeCheckResult") { (json: String) in
       let url = FileManager.default.temporaryDirectory.appendingPathComponent("nibloft-ink-check.json")
       try Data(json.utf8).write(to: url, options: .atomic)
@@ -52,7 +62,7 @@ public final class StudyInkModule: Module {
 
     View(StudyPDFView.self) {
       ViewName("PDFInk")
-      Events("onCommit", "onInkError", "onReady")
+      Events("onCommit", "onInkError", "onReady", "onFind", "onPage", "onReaderKey")
       Prop("tool") { (view: StudyPDFView, value: String?) in view.setTool(value) }
       Prop("update") { (view: StudyPDFView, value: String?) in view.setUpdate(value) }
       Prop("localFile") { (view: StudyPDFView, value: String?) in view.setPDF(value) }
@@ -63,6 +73,9 @@ public final class StudyInkModule: Module {
       Prop("dark", false) { (view: StudyPDFView, value: Bool) in view.dark = value }
       Prop("focused", true) { (view: StudyPDFView, value: Bool) in view.paneFocused = value }
       Prop("channel") { (view: StudyPDFView, value: String?) in view.channel = value }
+      Prop("find") { (view: StudyPDFView, value: String?) in view.setFind(value) }
+      Prop("findFocus") { (view: StudyPDFView, value: String?) in view.navigation.setFocus(value) }
+      Prop("goTo") { (view: StudyPDFView, value: String?) in view.navigation.goTo(value) }
     }
 
     View(StudySurfaceView.self) {

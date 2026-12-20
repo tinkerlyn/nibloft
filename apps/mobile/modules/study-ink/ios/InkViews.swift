@@ -52,6 +52,10 @@ import PencilKit
     }
   }
 
+  /// While a field of the page has the keyboard (the PDF's find field), a page turn or a page scrolled into view does
+  /// not take it back for the canvas.
+  var keyboardElsewhere = false
+
   func paletteConfigured() {}
   func updateDrawing() {
     for canvas in canvases { canvas.drawingAllowed = !navigating && !readOnly }
@@ -106,7 +110,7 @@ import PencilKit
     guard let picker else { return }
     let visible = !readOnly
     for canvas in canvases { picker.picker.setVisible(visible, forFirstResponder: canvas) }
-    guard visible, paneFocused, let canvas = activeCanvas, canvas.window != nil, !canvas.isFirstResponder else { return }
+    guard visible, paneFocused, !keyboardElsewhere, let canvas = activeCanvas, canvas.window != nil, !canvas.isFirstResponder else { return }
     canvas.becomeFirstResponder()
   }
 
@@ -219,7 +223,17 @@ import PencilKit
   let onCommit = EventDispatcher()
   let onInkError = EventDispatcher()
   let onReady = EventDispatcher()
+  let onFind = EventDispatcher()
+  let onPage = EventDispatcher()
+  let onReaderKey = EventDispatcher()
   private let pdfView = PDFView()
+  /// Find marks and outline jumps (PDFReaderNavigation.swift).
+  private(set) lazy var navigation: PDFReaderNavigation = {
+    let navigation = PDFReaderNavigation(pdfView: pdfView)
+    navigation.send = { [weak self] event in self?.onFind(event) }
+    return navigation
+  }()
+  private var reportedPage: Int?
   private var active = [PDFPage: PDFInkOverlay]()
   private var spaces = [PDFPage: PDFInkSpace]()
   private var selectedPage = 0
@@ -256,6 +270,42 @@ import PencilKit
   @objc private func pageChanged() {
     showPicker()
     recheckVisible()
+    reportPage()
+  }
+
+  /// The page on screen, for the outline's current section.
+  private func reportPage() {
+    guard let page = pdfView.currentPage, let index = pdfView.document?.index(for: page), index != NSNotFound,
+          index != reportedPage else { return }
+    reportedPage = index
+    onPage(["page": index])
+  }
+
+  /// With a hardware keyboard, while the page's canvas has the keyboard focus: ⌘F opens Find; while Find is open,
+  /// ⌘G and ⇧⌘G step through the matches and Escape closes it. The find field handles its own keys.
+  override var keyCommands: [UIKeyCommand]? {
+    var keys: [(String, String, UIKeyModifierFlags)] = [("find", "f", .command)]
+    if navigation.isOpen {
+      keys += [("next", "g", .command), ("previous", "g", [.command, .shift]), ("close", UIKeyCommand.inputEscape, [])]
+    }
+    return (super.keyCommands ?? []) + keys.map { id, input, flags in
+      let command = UIKeyCommand(title: "", action: #selector(readerKey), input: input, modifierFlags: flags, propertyList: id)
+      command.wantsPriorityOverSystemBehavior = true
+      return command
+    }
+  }
+
+  @objc private func readerKey(_ command: UIKeyCommand) {
+    if let key = command.propertyList as? String { onReaderKey(["key": key]) }
+  }
+
+  func setFind(_ json: String?) {
+    let wasOpen = navigation.isOpen
+    navigation.setFind(json)
+    // While Find is open its field keeps the keyboard, also when a match on another page turns the page; closing Find
+    // gives the canvas back the keyboard focus and the tool picker.
+    keyboardElsewhere = navigation.isOpen
+    if wasOpen && !navigation.isOpen { showPicker() }
   }
 
   @objc private func visibleChanged() { recheckVisible() }
@@ -331,9 +381,12 @@ import PencilKit
     active.removeAll()
     spaces.removeAll()
     pdfView.document = document
+    reportedPage = nil
+    navigation.documentChanged(url)
     widthFit = PDFWidthFit()
     goToSelectedPage()
     setNeedsLayout()
+    DispatchQueue.main.async { [weak self] in self?.reportPage() }
   }
 
   func select(_ page: Int) { selectedPage = page; goToSelectedPage() }

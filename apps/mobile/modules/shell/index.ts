@@ -88,6 +88,8 @@ export const NativeSearchField = requireNativeView<
     prompt: string;
     value?: string;
     autoFocus: boolean;
+    /** Shift-Return sends `previous` (Find in a document, where Return, sent as `open`, goes to the next match). */
+    shiftReturnPrevious?: boolean;
     onInput: (event: { nativeEvent: { text: string } }) => void;
     onCommand: (event: { nativeEvent: { command: "previous" | "next" | "open" | "close" } }) => void;
   }

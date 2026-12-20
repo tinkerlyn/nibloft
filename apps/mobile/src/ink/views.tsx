@@ -1,4 +1,4 @@
-import { type NativeInkViewProps, NativePDFInk, NativeSurfaceInk } from "../../modules/study-ink";
+import { type NativeInkViewProps, type NativePDFReaderProps, NativePDFInk, NativeSurfaceInk } from "../../modules/study-ink";
 import { type StudyColor } from "../design/tokens";
 import { type InkCommit, type InkUpdate } from "./store";
 
@@ -33,8 +33,20 @@ function nativeProps({ tool, update, onGestureCommit, onError, ...props }: InkPr
   };
 }
 
-export function PDFInkView({ localFile, page, ...props }: InkProps & { localFile?: string; page: number }) {
-  return <NativePDFInk {...nativeProps(props)} localFile={localFile} page={page} />;
+export function PDFInkView({ localFile, page, find, findFocus, goTo, onFind, onPage, onReaderKey, ...props }: InkProps & NativePDFReaderProps) {
+  return (
+    <NativePDFInk
+      {...nativeProps(props)}
+      localFile={localFile}
+      page={page}
+      find={find}
+      findFocus={findFocus}
+      goTo={goTo}
+      onFind={onFind}
+      onPage={onPage}
+      onReaderKey={onReaderKey}
+    />
+  );
 }
 
 export function SurfaceInkView({ board, sheet, ...props }: InkProps & { board: boolean; sheet?: string }) {
