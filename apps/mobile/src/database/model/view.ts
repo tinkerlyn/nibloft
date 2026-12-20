@@ -7,6 +7,8 @@ import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked, targetId } from "../../sync/outbox";
 import { evaluateRows, readEvaluationContext, relationRef, type Evaluated, type EvaluationContext } from "./evaluate";
 import { changedFact, hasDateFilter, layoutInputs, ViewLayout, viewColumns, type Fact } from "./layout";
+import { membershipBasis } from "./membership";
+import { membershipTable, readMemberships, type KeptMembership } from "./membershipStore";
 import { overlayRow, rowCommands, rowCreates, sameCell, type RowOverlay } from "./overlay";
 import {
   frameBodies,
@@ -30,9 +32,9 @@ import type { CellMark, DatabaseSchema, DatabaseSelection, ViewChange, ViewRow, 
 // null allows the catalog fallback. undefined means the title must be concealed.
 export type RowTitle = string | null | undefined;
 
-type Notice = { rows: Set<string>; related: Set<string>; reset: boolean; overlays: boolean; viewList: boolean };
+type Notice = { rows: Set<string>; related: Set<string>; reset: boolean; overlays: boolean; viewList: boolean; membership: boolean };
 type RowLookup = { id: string; allowCold?: true };
-const notice = (): Notice => ({ rows: new Set(), related: new Set(), reset: false, overlays: false, viewList: false });
+const notice = (): Notice => ({ rows: new Set(), related: new Set(), reset: false, overlays: false, viewList: false, membership: false });
 type RowFact = Fact & { derived: Record<string, CellValue>; marks: Record<string, CellMark>; references: string[]; clock: boolean };
 export type ViewWork = { evaluatedRows: number; filterRows: number; windowRows: number };
 export type ViewOptions = { rowPageId?: string; viewId?: string; folded?: ReadonlySet<string>; weekStartsOn?: 0 | 1; fallbackToFirst?: boolean };
@@ -87,6 +89,8 @@ type ViewState = {
   rollupTargets: Record<string, DatabaseProperty | null>;
   environment: ProjectionState["environment"];
   at: number;
+  /** The server's kept list for this view, when it was computed from the view's current filters and sorts. */
+  membership?: KeptMembership;
 };
 
 function canEditCells(schema: DatabaseSchema) {
@@ -305,6 +309,10 @@ export class DatabaseView {
             }
           }
         }
+      } else if (table === membershipTable && (!key || key === this.key)) {
+        // A saved-view list from the server (archive issue 246) can reorder or refill the view.
+        pending.membership = touched = true;
+        layout = true;
       } else if (table === directoryTable && (!key || key === (this.selection.rowId ?? this.selection.databaseId))) {
         // The kept person list names people chosen here before the server does (see readEvaluationContext).
         pending.reset = touched = true;
@@ -352,7 +360,7 @@ export class DatabaseView {
         }
       }
     }
-    if (touched) this.publish(pending.reset || pending.viewList || unknownRows ? null : [...eventRows], pending.reset || layout, unavailable);
+    if (touched) this.publish(pending.reset || pending.viewList || pending.membership || unknownRows ? null : [...eventRows], pending.reset || layout, unavailable);
   }
 
   async editorOptions() {
@@ -615,6 +623,15 @@ export class DatabaseView {
       for (const id of active.clockRows) changes.rows.add(id);
       rebuild ||= hasDateFilter(active.view);
     }
+    if (reset || changes.membership) {
+      const [list] = active.view ? yield* readMemberships(tx, this.key, active.view.id) : [];
+      // A list computed from other filters or sorts (a view edit not yet on the server) does not apply.
+      active.membership = list && active.view && list.basis === membershipBasis(active.view) ? list : undefined;
+    }
+    if (rebuild || reset || changes.membership) {
+      const list = active.membership?.state === "listed" ? active.membership : undefined;
+      active.layout.serve(list && { rows: list.rows, created: active.manual.filter((id) => !active.links.has(id)) });
+    }
     const affected = reset ? active.manual : [...changes.rows];
     const dirty = new Set<string>();
     for (let i = 0; i < affected.length; i += pageSize) {
@@ -705,7 +722,8 @@ export class DatabaseView {
         schema: context.schema,
         view: active.view,
         views: context.views,
-        ordering: active.layout.disabled ? "disabled" : "local",
+        ordering: active.layout.serverOrdered ? "server" : active.layout.disabled ? "disabled" : "local",
+        ...(active.layout.disabled && !active.layout.serverOrdered && active.membership?.state === "too_large" ? { orderingLimit: "too_large" as const } : {}),
         evaluatedAt: active.at,
         serverEvaluatedAt: environment.evaluatedAt,
         canCreate: editable && !this.selection.rowId,

@@ -190,10 +190,22 @@ export function createReason(info: ViewInfo): MessageKey | undefined {
   return writeReason(info) ?? (!info.canCreate ? "mobileDatabase.sharedRow" : undefined);
 }
 
+/**
+ * What a view says about its rows when this iPad cannot filter and sort it itself (archive issue 246): shown from the
+ * server's list as of the last sync, or every row in manual order when there is no list. A calendar says the latter
+ * with its own note.
+ */
+export function orderingNotice(info: ViewInfo): MessageKey | undefined {
+  if (info.ordering === "server") return "mobileDatabase.viewFromServer";
+  if (info.ordering !== "disabled") return undefined;
+  if (info.orderingLimit === "too_large") return "mobileDatabase.viewTooLarge";
+  return info.view?.type === "calendar" ? undefined : "mobileDatabase.viewNotExact";
+}
+
 export function reorderReason(info: ViewInfo): MessageKey | undefined {
   return (
     writeReason(info) ??
-    (info.ordering === "disabled"
+    (info.ordering !== "local"
       ? "mobileDatabase.orderingUncertain"
       : info.view?.config.sorts?.length
         ? "table.rowHandleSorted"

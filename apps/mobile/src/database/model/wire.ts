@@ -1,5 +1,5 @@
 import { mobileCommandRevisionSchema } from "../../reuse/contracts";
-import { mobileDatabasePeopleSchema } from "../../reuse/database";
+import { mobileDatabaseMembershipSchema, mobileDatabaseMembershipTag, mobileDatabasePeopleSchema } from "../../reuse/database";
 import { viewRevisionQuery } from "../view-config/command";
 import { mobileApiPrefix, type ConnectionClient } from "../../connection/client";
 import { ConnectionError, record } from "../../connection/errors";
@@ -32,6 +32,32 @@ export function databaseTransport(connection: ConnectionClient, identity: Accoun
       const directory = mobileDatabasePeopleSchema.parse(response.data);
       if (response.etag !== undefined && response.etag !== `"${directory.revision}"`) throw new ConnectionError("malformed");
       return directory;
+    },
+    supportsMembership: () => operations()?.database?.membership === true,
+    async membership({ databaseId, owner }, views, session, etag, signal) {
+      if (!pin || pin.session !== session) throw new ConnectionError("cancelled");
+      const query = new URLSearchParams({ databaseId });
+      if (owner) {
+        query.set("pageId", owner.pageId);
+        query.set("blockId", owner.blockId);
+      }
+      query.set("views", views.join(","));
+      // Eight views of at most 5,000 row IDs of at most 100 characters each, with their filters.
+      const response = await pin.account.request(mobileApiPrefix + "/database/membership?" + query, {
+        maxResponseBytes: 6 * 1024 * 1024,
+        signal,
+        ...(etag && { ifNoneMatch: etag }),
+      });
+      if (response.notModified) {
+        if (!etag) throw new ConnectionError("malformed");
+        return { notModified: true };
+      }
+      const membership = mobileDatabaseMembershipSchema.parse(response.data);
+      // The reply must answer exactly the views asked for, in order.
+      if (membership.views.length !== views.length || membership.views.some(({ id }, i) => id !== views[i])) throw new ConnectionError("malformed");
+      const tag = mobileDatabaseMembershipTag(membership.views.map(({ revision }) => revision));
+      if (response.etag !== undefined && response.etag !== tag) throw new ConnectionError("malformed");
+      return membership;
     },
     async viewRevisions(target, session, signal, beforeSend) {
       if (!pin || pin.session !== session) throw new ConnectionError("cancelled");

@@ -1,6 +1,7 @@
 import { purgeInk, suspendRowInk } from "../../ink/sync/cache";
 import { purgePageDownloads, purgeReplicaDownloads } from "../../downloads/purge";
 import { forgetDirectories } from "../../people/store";
+import { forgetMemberships } from "../../database/model/membershipStore";
 import { storageTransaction, type Task, type WriteTransaction } from "../transaction";
 import { purgeSearchBackfill, purgeSearchPage } from "./search";
 
@@ -51,6 +52,7 @@ export function* purgeReplicaDerivedData(tx: WriteTransaction): Task<void> {
   yield* purgeReplicaDownloads(tx);
   const writer = storageTransaction(tx);
   yield* tx.run({ table: "database_row_properties" }, "DELETE FROM database_row_properties");
+  yield* forgetMemberships(tx);
   yield* tx.run({ table: "database_selections" }, "DELETE FROM database_selections");
   yield* forgetDirectories(tx);
   yield* writer.runInternal({ table: "document_snapshots" }, "DELETE FROM document_snapshots");

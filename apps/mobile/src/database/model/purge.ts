@@ -1,6 +1,7 @@
 import { viewCommandSql } from "../view-config/command";
 import type { Task, WriteTransaction } from "../../storage";
 import { forgetDirectories } from "../../people/store";
+import { forgetMemberships } from "./membershipStore";
 import type { DatabaseSelection } from "./types";
 
 const selectTable = { table: "database_selections" };
@@ -19,6 +20,8 @@ export function* clearSelection(tx: WriteTransaction, key: string): Task<void> {
   );
   yield* tx.run({ table: framesTable, key: JSON.stringify([key, []]) }, "DELETE FROM database_frames WHERE selection = ?", [key]);
   yield* tx.run(receiptTable, "DELETE FROM database_receipt_coverage WHERE selection = ?", [key]);
+  // Saved-view lists the server gave this selection (archive issue 246) go with its frames.
+  yield* forgetMemberships(tx, key);
   // The selection's person directory goes with its frames (selectionKey: [databaseId, rowId, pageId, blockId]).
   const selection = selectionParts(key);
   if (!selection) return;
@@ -53,6 +56,8 @@ export function* clearDatabaseProjections(tx: WriteTransaction, scope?: Database
   yield* tx.run(selectTable, "UPDATE database_selections SET session = NULL, generation = NULL, position = NULL, state = NULL, fence = fence + 1");
   yield* tx.run({ table: framesTable }, "DELETE FROM database_frames");
   yield* tx.run(receiptTable, "DELETE FROM database_receipt_coverage");
+  // A grant reset names no rows: every kept saved-view list may name a row the account can no longer open.
+  yield* forgetMemberships(tx);
   // A grant reset names no pages: every kept directory may name people the account no longer works with.
   yield* forgetDirectories(tx);
 }

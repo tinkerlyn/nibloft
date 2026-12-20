@@ -32,6 +32,7 @@ import type { PluginCatalog } from "../../plugins/fallback/catalog";
 import { canWritePluginCell } from "../../plugins/registry";
 import { RatingConflict } from "../../plugins/rating/conflict";
 import { DatabaseReplica, frameBodies, frameKey, readableProjection, selectionFromKey, type RefreshGuard, type ProjectionState } from "./replica";
+import { ViewMemberships } from "./membership";
 import { PeopleDirectories } from "./people";
 import { readRelationChoices, type RelationQuery } from "./relationChoices";
 import { selectionKey } from "./selection";
@@ -99,6 +100,8 @@ export class DatabaseModel {
   readonly canRead: () => boolean;
   /** The person picker's directory per followed database (archive issue 270). */
   readonly people: PeopleDirectories;
+  /** Rows and order of the saved views this iPad cannot evaluate itself, from the server (archive issue 246). */
+  readonly memberships: ViewMemberships;
   private readonly views = new Set<DatabaseView>();
   private readonly running = new Map<string, {
     controller: AbortController;
@@ -118,6 +121,7 @@ export class DatabaseModel {
     );
     this.canRead = () => dependencies.canRead?.() ?? true;
     this.people = new PeopleDirectories(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
+    this.memberships = new ViewMemberships(replica, dependencies.transport, this.canRead, () => (dependencies.now ?? Date.now)());
   }
 
   downloadAdapter() {
@@ -267,9 +271,17 @@ export class DatabaseModel {
       return result;
     }
     const controller = guard?.controller ?? new AbortController();
-    const result = this.data.refresh(selection, controller.signal, renewViewRevisions, guard).finally(() => {
-      if (this.running.get(key)?.controller === controller) this.running.delete(key);
-    });
+    const result = this.data
+      .refresh(selection, controller.signal, renewViewRevisions, guard)
+      .then(async (outcome) => {
+        // A current projection: read the lists of its saved views this iPad cannot order. Their failure leaves the
+        // projection current; the views then say they are not exact.
+        if (outcome === "current" && !controller.signal.aborted) await this.memberships.refresh(selection, controller.signal).catch(() => undefined);
+        return outcome;
+      })
+      .finally(() => {
+        if (this.running.get(key)?.controller === controller) this.running.delete(key);
+      });
     this.running.set(key, { controller, result, guard });
     return result;
   }

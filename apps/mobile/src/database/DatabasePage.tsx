@@ -14,7 +14,7 @@ import { colors, layout, space, typography } from "../design/tokens";
 import { usePageInset } from "../shell/GutterFrame";
 import { nativePageId } from "../sync/native";
 import { AdvancedCellContext } from "./cells/advanced/context";
-import { createReason } from "./cells/core/value";
+import { createReason, orderingNotice } from "./cells/core/value";
 import { commitDatabaseCell, createDatabaseRow, optionCreator } from "./writes";
 import { BoardView, type CardWrite } from "./board/BoardView";
 import { CalendarView, type CalendarWrite } from "./calendar/CalendarView";
@@ -284,6 +284,11 @@ function DatabaseView({
         <FormControls model={model} selection={selection} newId={nativePageId} send={send} open={panel === "forms"} onClose={closePanel} />
       )}
       {createDisabled && <Text style={[styles.note, sideInset, secondary]}>{t(createDisabled)}</Text>}
+      {orderingNotice(info) && (
+        <Text accessibilityLiveRegion="polite" style={[styles.note, sideInset, secondary]}>
+          {t(orderingNotice(info)!)}
+        </Text>
+      )}
       {!!pendingCopies?.length && (
         <ScrollView style={{ maxHeight: 180 }} contentContainerStyle={[styles.tabContent, sideInset]}>
           {pendingCopies.map((copy) => (

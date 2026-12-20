@@ -47,6 +47,23 @@ export function groupingColumns(view: DatabaseViewInfo | null, properties: reado
   return [config.groupBy, board, config.subGroupBy, calendar].flatMap((key) => (key ? [key] : []));
 }
 
+/** The columns that decide which rows a view shows and where: its filters, sorts and grouping. */
+export function orderingColumns(view: DatabaseViewInfo | null, properties: readonly DatabaseProperty[]): Set<string> {
+  const config = view?.config ?? {};
+  return new Set([
+    ...(config.simpleFilters ?? []).map((f) => f.propertyId),
+    ...(config.filters ?? []).map((f) => f.propertyId),
+    ...(config.sorts ?? []).map((s) => s.propertyId),
+    ...groupingColumns(view, properties),
+  ]);
+}
+
+/**
+ * The server's list for a view this iPad cannot order (archive issue 246): its rows in the browser's order as of the
+ * last sync. `created` names rows made on this iPad since, which the list cannot know: they are shown after it.
+ */
+export type ServerOrder = { rows: readonly string[]; created: readonly string[] };
+
 export function viewColumns(view: DatabaseViewInfo | null, properties: DatabaseProperty[]): Set<string> {
   const config = view?.config ?? {};
   const sub = subItemProps(properties);
@@ -98,8 +115,23 @@ export class ViewLayout {
   private pipeline?: ReturnType<typeof prepareView>;
   private current?: Layout;
   private blocked = new Set<string>();
+  private server?: ServerOrder;
+  private serverChanged = false;
 
   constructor(private readonly view: DatabaseViewInfo | null) {}
+
+  /** Use the server's list while the view cannot be ordered here. Rows it names and the replica lacks are hidden. */
+  serve(order: ServerOrder | undefined) {
+    const same = order === this.server || (!!order && !!this.server && sameCell(order.rows, this.server.rows) && sameCell(order.created, this.server.created));
+    if (same) return;
+    this.server = order;
+    this.serverChanged = true;
+  }
+
+  /** The view shows the server's list: membership and order as of the last sync. */
+  get serverOrdered() {
+    return this.disabled && !!this.server;
+  }
 
   invalidateFolds() {
     this.current = undefined;
@@ -111,12 +143,7 @@ export class ViewLayout {
 
   update(ctx: ViewContext, manual: readonly string[], facts: ReadonlyMap<string, Fact>, dirty: ReadonlySet<string>, at: number, invalidate: boolean): number {
     const config = this.view?.config ?? {};
-    const ordering = new Set([
-      ...(config.simpleFilters ?? []).map((f) => f.propertyId),
-      ...(config.filters ?? []).map((f) => f.propertyId),
-      ...(config.sorts ?? []).map((s) => s.propertyId),
-      ...groupingColumns(this.view, ctx.properties),
-    ]);
+    const ordering = orderingColumns(this.view, ctx.properties);
     const wasDisabled = this.disabled;
     if (invalidate) this.blocked.clear();
     for (const id of invalidate ? manual : dirty) {
@@ -133,9 +160,20 @@ export class ViewLayout {
             ctx,
           ) !== kind,
       );
-    const rebuild = invalidate || !this.pipeline || wasDisabled !== this.disabled || kindChanged;
+    const rebuild = invalidate || !this.pipeline || wasDisabled !== this.disabled || kindChanged || this.serverChanged;
     if (!rebuild && !dirty.size) return 0;
+    this.serverChanged = false;
     this.current = undefined;
+    if (this.serverOrdered) {
+      // Membership and order are the server's; local edits move nothing until the next list.
+      const { rows, created } = this.server!;
+      this.positions = new Map(manual.map((id, i) => [id, i]));
+      this.pipeline = prepareView(ctx, {}, new Date(at));
+      this.keys.clear();
+      const listed = new Set(rows);
+      this.order = [...rows.filter((id) => facts.has(id)), ...created.filter((id) => facts.has(id) && !listed.has(id))];
+      return manual.length;
+    }
     if (rebuild) {
       this.positions = new Map(manual.map((id, i) => [id, i]));
       this.pipeline = prepareView(ctx, this.disabled ? {} : config, new Date(at));
@@ -200,9 +238,11 @@ export class ViewLayout {
     if (this.current) return this.current;
     const config = this.view?.config ?? {};
     const board = this.view?.type === "board";
-    const group = !this.disabled && viewGroupProperty(this.view?.type, ctx.properties, config);
-    const subGroup = !this.disabled && board && boardSubGroupProperty(ctx.properties, config);
-    const calendar = !this.disabled && this.view?.type === "calendar" ? calendarProperty(ctx.properties, config) : undefined;
+    // With the server's list, groups and days are placed from the values the replica has, as the browser would.
+    const placed = !this.disabled || this.serverOrdered;
+    const group = placed && viewGroupProperty(this.view?.type, ctx.properties, config);
+    const subGroup = placed && board && boardSubGroupProperty(ctx.properties, config);
+    const calendar = placed && this.view?.type === "calendar" ? calendarProperty(ctx.properties, config) : undefined;
     const parent = subItemProps(ctx.properties)?.parent;
     // A timeline shows its rows flat, as on the web: sub-items nest in tables and lists.
     const nest = !group && parent && (!this.view || this.view.type === "table" || this.view.type === "list");
@@ -246,7 +286,7 @@ export class ViewLayout {
         const arg = calculationInput(property, values, ctx.rollupTargets[id]);
         return [id, {
           value: calcFunctionsFor(arg.type).includes(fn) ? computeCalc(fn, arg.values, arg.type) : null,
-          partial: this.disabled || rows.some((row) => facts.get(row.id)!.partial.has(id)),
+          partial: (this.disabled && !this.serverOrdered) || rows.some((row) => facts.get(row.id)!.partial.has(id)),
         }];
       }));
     const describe = ({ key, label, rows }: { key: string; label: string; rows: DatabaseRow[] }): ViewGroup => ({ key, label, count: rows.length });

@@ -17,7 +17,8 @@ export function rowDefaults(
   /** Board: the row of columns (sub-group) the new card is added to. */
   lane?: string,
 ): Pick<RowCreate, "values" | "links" | "pageType"> {
-  if (info.ordering === "disabled" || !info.view) return {};
+  // A view ordered by the server (or not at all) cannot tell which values keep a new row in it.
+  if (info.ordering !== "local" || !info.view) return {};
   const { config, type } = info.view;
   const properties = info.schema.properties;
   const prop = type === "board" ? viewGroupProperty(type, properties, config) : properties.find(({ id }) => id === config.groupBy);

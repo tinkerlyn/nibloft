@@ -26,6 +26,7 @@ import type { CommandContext, PageFrame } from "../../sync/types";
 import { recoveryLocked } from "../../sync/outbox";
 import { fenceReferencedInk, purgeSourceInk } from "../../ink/sync/cache";
 import { forgetDirectories } from "../../people/store";
+import { forgetMemberships, pruneMemberships } from "./membershipStore";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
 import { sameCell } from "./overlay";
 import { compareDatabaseWatermark, invalidProjection, selectionKey } from "./selection";
@@ -660,6 +661,8 @@ function* deleteSelection(tx: WriteTransaction, key: string): Task<void> {
   yield* tx.run({ ...selectTable, key: unavailableSelectionKey(key) }, "DELETE FROM database_selections WHERE key = ?", [key]);
   const selection = selectionFromKey(key);
   yield* discardUnusedApplied(tx, selection);
+  // The foreign key removes the selection's saved-view lists too; this also covers a replica opened without it.
+  yield* forgetMemberships(tx, key);
   // The person directory is kept only as long as the database or row it was read for.
   if (selection.rowId) yield* forgetDirectories(tx, selection.rowId, "row");
   else if (!selection.owner) yield* forgetDirectories(tx, selection.databaseId, "database");
@@ -819,6 +822,8 @@ function* publishProjection(
   const viewReceiptsOnly = old.generation === watermark.incarnation && receipts.length > 0 && receipts.every(({ view }) => view);
   const revisions = yield* projectedTwinRevisions(tx, key, batch, receipts, session);
   yield* putBatch(tx, selection, key, batch, viewReceiptsOnly, revisions);
+  // A kept saved-view list never names a row this batch removed.
+  if (batch.replace || batch.changes.size) yield* pruneMemberships(tx, key);
   const state = JSON.stringify(batch.environment);
   const previous = old.environment;
   const layoutChanged =

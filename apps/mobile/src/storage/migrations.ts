@@ -26,6 +26,7 @@ import { abandonedUploadsMigration, baseMigration } from "./base/migrations";
 import { inkCacheMigration } from "../ink/sync/cache";
 import { fileInkBaseMigration, fileInkMigration, legacyAuthoredSheetsMigration, surfaceInkMigration } from "../ink/sync/migration";
 import { personDirectoryMigration } from "../people/store";
+import { viewMembershipMigration } from "../database/model/membershipStore";
 import type { ReplicaFiles, Row, SqlConnection } from "./driver";
 import { classify, ReplicaError } from "./errors";
 
@@ -104,6 +105,7 @@ export const replicaMigrations: readonly Migration[] = [
   documentTrashMigration,
   fileCellUploadMigration,
   personDirectoryMigration,
+  viewMembershipMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {
