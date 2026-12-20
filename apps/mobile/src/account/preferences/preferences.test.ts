@@ -12,7 +12,7 @@ import { SpaceAdminStore } from "../../spaces/store";
 import type { Replica } from "../../storage";
 import { ReplicaManager } from "../../storage/manager";
 import { replicaMigrations } from "../../storage/migrations";
-import { accountFormatting, defaults, fields, type ObservedPreferences, type PreferenceCommand } from "./model";
+import { accountFormatting, defaults, fields, readerEdits, readServerField, type ObservedPreferences, type PreferenceCommand } from "./model";
 import { SqlitePreferences } from "./queue";
 import { preferenceApi, preferenceCommandId, PreferenceSync, type AccountRequest } from "./sync";
 
@@ -304,5 +304,103 @@ describe("account preferences", () => {
     expect(await store.snapshot()).toMatchObject({ reset: true, pending: 0, values: { locale: "fr" } });
     expect(server.posts).toHaveLength(1);
     expect(server.posts[0]?.id).not.toBe(original);
+  });
+
+  // A server from before reader settings joined the preferences command.
+  const withoutReader = () => {
+    const observed = snapshot();
+    for (const field of Object.keys(observed.target.fields)) if (field.startsWith("reader.")) delete observed.target.fields[field];
+    return observed;
+  };
+
+  it("keeps reader settings on this iPad while the server cannot keep them", async () => {
+    const { store } = await open();
+    await store.observe(withoutReader());
+    await store.setReader({ defaultZoom: 1.25, colorLabels: { purple: "Theorem" } });
+    await store.adoptDeviceReader();
+    expect(await store.snapshot()).toMatchObject({ readerSynced: false, reader: { defaultZoom: 1.25, colorLabels: { purple: "Theorem" } }, pending: 0 });
+  });
+
+  it("queues reader settings as preference edits once the server keeps them, and shows the queued value at once", async () => {
+    const { store } = await open();
+    const observed = snapshot();
+    observed.target.fields["reader.quoteTarget"] = { revision: revision(3), value: "ask" };
+    await store.observe(observed);
+    for (const edit of readerEdits({ defaultZoom: "fit-page", colorLabels: { purple: "Theorem" } })) await store.enqueue(id(), edit);
+    const view = await store.snapshot();
+    expect(view).toMatchObject({ readerSynced: true, pending: 2 });
+    expect(view.reader).toEqual({ quoteTarget: "ask", defaultZoom: "fit-page", colorLabels: { purple: "Theorem" } });
+    const queued = await store.pending();
+    expect(queued.map(({ field, command }) => [field, command.payload.reader, command.base])).toEqual([
+      ["reader.defaultZoom", { defaultZoom: "fit-page" }, { "reader.defaultZoom": revision() }],
+      ["reader.colorLabels.purple", { colorLabels: { purple: "Theorem" } }, { "reader.colorLabels.purple": revision() }],
+    ]);
+  });
+
+  it("carries reader settings kept on this iPad over to the account once, without replacing what the account chose", async () => {
+    const { store, replica } = await open();
+    await store.observe(withoutReader());
+    await store.setReader({ defaultZoom: 1.25, quoteTarget: "ask", dimPagesInDarkMode: false, colorLabels: { purple: "Theorem", green: "Example" } });
+    const observed = snapshot();
+    observed.target.fields["reader.quoteTarget"] = { revision: revision(3), value: "side-pane" };
+    await store.observe(observed);
+    await store.enqueue(id(), { field: "reader.dimPagesInDarkMode", value: true });
+
+    await store.adoptDeviceReader();
+    const queued = await store.pending();
+    expect(queued.map(({ field }) => field)).toEqual([
+      "reader.dimPagesInDarkMode",
+      "reader.defaultZoom",
+      "reader.colorLabels.purple",
+      "reader.colorLabels.green",
+    ]);
+    expect(queued.find(({ field }) => field === "reader.dimPagesInDarkMode")?.command.payload.reader).toEqual({ dimPagesInDarkMode: true });
+    expect((await store.snapshot()).reader).toEqual({
+      defaultZoom: 1.25,
+      quoteTarget: "side-pane",
+      dimPagesInDarkMode: true,
+      colorLabels: { purple: "Theorem", green: "Example" },
+    });
+    expect(await replica.read("SELECT reader FROM account_preferences")).toEqual([{ reader: "{}" }]);
+    await store.adoptDeviceReader();
+    expect(await store.pending()).toHaveLength(4);
+  });
+
+  it("sends a carried-over reader setting with the same receipt and conflict handling as other preferences", async () => {
+    const { store } = await open();
+    const server = fixture();
+    await store.observe(withoutReader());
+    await store.setReader({ defaultZoom: 1.25 });
+    const reader = new Map<string, unknown>();
+    const request: AccountRequest = async (path, options) => {
+      if (path.endsWith("/sessions/current")) return { status: 200, notModified: false, data: { session: { id: server.state.lineage } } };
+      if (path.endsWith("/account/preferences"))
+        return { status: 200, notModified: false, data: { ...structuredClone(server.state.target), incarnation: server.state.incarnation } };
+      const { commands, incarnation } = mobileCommandBatchSchema.parse(options?.body);
+      const outcomes = commands.map((command) => {
+        if (command.type !== "preferences.set") throw new Error("Unexpected command");
+        expect(command.base["reader.defaultZoom"]).toBe(server.state.target.fields["reader.defaultZoom"]?.revision);
+        reader.set("defaultZoom", command.payload.reader?.defaultZoom);
+        server.state.target.fields["reader.defaultZoom"] = { value: command.payload.reader!.defaultZoom!, revision: revision(4) };
+        return {
+          id: command.id,
+          outcome: "applied",
+          target: { ...server.state.target, fields: { "reader.defaultZoom": server.state.target.fields["reader.defaultZoom"] } },
+        };
+      });
+      return { status: 200, notModified: false, data: { incarnation, outcomes } };
+    };
+    await new PreferenceSync(store, preferenceApi(request)).run();
+    expect(reader.get("defaultZoom")).toBe(1.25);
+    expect(await store.snapshot()).toMatchObject({ readerSynced: true, pending: 0, reader: { defaultZoom: 1.25 } });
+  });
+
+  it("reads reader settings the server never stored as null and a value this version cannot show as unknown", () => {
+    expect(readServerField("reader.defaultZoom", null)).toBeNull();
+    expect(readServerField("reader.defaultZoom", 1.5)).toBe(1.5);
+    expect(readServerField("reader.defaultZoom", 50)).toBeUndefined();
+    expect(readServerField("reader.colorLabels.purple", "Theorem")).toBe("Theorem");
+    expect(readServerField("reader.colorLabels.purple", "x".repeat(61))).toBeUndefined();
+    expect(readServerField("reader.quoteTarget", "elsewhere")).toBeUndefined();
   });
 });

@@ -4001,6 +4001,7 @@ export const it: Catalogue = {
   "mobileAccount.pending": "Modifiche in attesa di sincronizzazione: {count}",
   "mobileAccount.profileOnline": "Connettiti al server per vedere o modificare il tuo profilo.",
   "mobileAccount.readerLocal": "Le impostazioni di lettura di questo account vengono salvate su questo iPad.",
+  "mobileAccount.readerSynced": "Le impostazioni di lettura vengono salvate con il tuo account e sono le stesse nel browser.",
   "mobileAccount.requestFailed": "Impossibile completare la modifica.",
   "mobileAccount.securitySettings": "Puoi modificare l’indirizzo e-mail nell’app web.",
   "mobileAccount.syncUnavailable": "Impossibile sincronizzare le impostazioni.",

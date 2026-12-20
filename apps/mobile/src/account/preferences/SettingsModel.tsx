@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { AccessibilityInfo, StyleSheet, View } from "react-native";
 import { connection, ConnectionError, type AccountIdentity } from "../../connection";
 import { record } from "../../connection/errors";
+import type { AnnotationColor } from "../../reuse/account";
 import type { MessageKey } from "../../reuse/i18n";
 import { space } from "../../design/tokens";
 import { profileApi, type Profile } from "../profile/api";
@@ -18,14 +19,25 @@ export const noticeLabels: Record<Notice, MessageKey> = {
   clock: "mobileAccount.clock",
   parked: "mobileAccount.parked",
 };
-export const fieldLabels: Record<Field, MessageKey> = {
+const fieldLabels: Record<Exclude<Field, `reader.colorLabels.${string}`>, MessageKey> = {
   locale: "account.language",
   dateOrder: "account.dateOrder",
   sidebarHidden: "account.sidebar",
   "email.mentions": "account.email_mentions",
   "email.reminders": "account.email_reminders",
   "email.replies": "account.email_replies",
+  "reader.defaultZoom": "reading.defaultZoom",
+  "reader.quoteTarget": "reading.quoteTarget",
+  "reader.dimPagesInDarkMode": "reading.dim",
+  "reader.showOthersAnnotations": "reading.showOthers",
+  "reader.defaultColor": "reading.defaultColor",
 };
+
+/** The name of a setting in a notice ("Language", "What Purple means"). */
+export function fieldLabel(t: (key: MessageKey, params?: Record<string, string>) => string, field: Field) {
+  const color = field.startsWith("reader.colorLabels.") ? (field.slice("reader.colorLabels.".length) as AnnotationColor) : undefined;
+  return color ? t("reading.colorLabel", { color: t(`reader.color.${color}`) }) : t(fieldLabels[field as keyof typeof fieldLabels]);
+}
 
 type Preferences = ReturnType<typeof useAccountPreferences>["view"];
 
@@ -114,7 +126,7 @@ export function SignedInSettings({
   }, [identity, online]);
 
   const announcement = Object.entries(notices)
-    .map(([field, notice]) => t(noticeLabels[notice], { setting: t(fieldLabels[field as Field]) }))
+    .map(([field, notice]) => t(noticeLabels[notice], { setting: fieldLabel(t, field as Field) }))
     .join(" ");
   useEffect(() => {
     if (announcement) AccessibilityInfo.announceForAccessibility(announcement);
@@ -234,11 +246,11 @@ export function FieldStatus({ field }: { field: Field }) {
   if (!notice && !unknown.includes(field)) return null;
   return (
     <View style={styles.stack}>
-      {notice && <SettingsText kind="detail">{t(noticeLabels[notice], { setting: t(fieldLabels[field]) })}</SettingsText>}
+      {notice && <SettingsText kind="detail">{t(noticeLabels[notice], { setting: fieldLabel(t, field) })}</SettingsText>}
       {unknown.includes(field) && <SettingsText kind="detail">{t("mobileAccount.unknownValue")}</SettingsText>}
       {notice === "parked" && (
         <View style={controlStyles.actions}>
-          <SettingsButton label={t("mobileAccount.retryField", { setting: t(fieldLabels[field]) })} onPress={() => save(session?.retryField(field))} />
+          <SettingsButton label={t("mobileAccount.retryField", { setting: fieldLabel(t, field) })} onPress={() => save(session?.retryField(field))} />
         </View>
       )}
     </View>

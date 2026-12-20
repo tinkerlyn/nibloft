@@ -4007,6 +4007,7 @@ export const fr: Messages = {
   "mobileAccount.pending": "Modifications en attente de synchronisation : {count}",
   "mobileAccount.profileOnline": "Connectez-vous au serveur pour voir ou modifier votre profil.",
   "mobileAccount.readerLocal": "Les réglages de lecture de ce compte sont enregistrés sur cet iPad.",
+  "mobileAccount.readerSynced": "Les réglages de lecture sont enregistrés avec votre compte et sont les mêmes dans le navigateur.",
   "mobileAccount.requestFailed": "Impossible d’effectuer la modification.",
   "mobileAccount.securitySettings": "Vous pouvez modifier votre adresse e-mail dans l’application web.",
   "mobileAccount.syncUnavailable": "Impossible de synchroniser les réglages.",

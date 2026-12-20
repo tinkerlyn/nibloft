@@ -497,6 +497,76 @@ it("queues only preferences and shares field comparison and replay with existing
   }
 });
 
+it("queues reader settings as preference fields with the same receipts and conflict rule, and a browser edit wins", async () => {
+  const token = await signInDevice(anon, admin);
+  const commands = "/api/mobile/v1/commands";
+  const revise = async () => expectStatus(await device(token, "GET", ACCOUNT + "/preferences"), 200).json();
+  const base = await revise();
+  const uuid = (time: number) => {
+    const hex = time.toString(16).padStart(12, "0");
+    const id = randomUUID();
+    return `${hex.slice(0, 8)}-${hex.slice(8)}-7${id.slice(15)}`;
+  };
+  const make = (reader: Record<string, unknown>, fields: string[], at = Date.now(), bases = base) => ({
+    id: uuid(at),
+    type: "preferences.set",
+    dependsOn: [],
+    payload: { id: "preferences", reader },
+    base: Object.fromEntries(fields.map((field) => [field, bases.fields[field].revision])),
+  });
+  const submit = (body: object) => device(token, "POST", commands, { incarnation: base.incarnation, commands: [body] });
+  const send = async (body: object) => expectStatus(await submit(body), 200).json().outcomes[0];
+  const browserSettings = async () => expectStatus(await admin.get("/api/me/reader-settings"), 200).json().settings;
+
+  // Unset settings read as null: the default applies, color labels in the reader's language.
+  const defaults = await browserSettings();
+  for (const field of ["reader.defaultZoom", "reader.quoteTarget", "reader.dimPagesInDarkMode", "reader.showOthersAnnotations", "reader.defaultColor"]) {
+    expect(base.fields[field].value, field).toBeNull();
+  }
+  expect(base.fields["reader.colorLabels.yellow"].value).toBeNull();
+  expect(base.fields["reader.colorLabels.gray"].value).toBeNull();
+
+  const clock = Date.now();
+  const zoom = make({ defaultZoom: 1.25 }, ["reader.defaultZoom"], clock);
+  const applied = await send(zoom);
+  expect(applied).toMatchObject({ outcome: "applied", target: { id: "preferences", fields: { "reader.defaultZoom": { value: 1.25 } } } });
+  expect(await send(zoom)).toEqual(applied);
+  expect(await send(make({ colorLabels: { purple: "Theorem" } }, ["reader.colorLabels.purple"], clock))).toMatchObject({ outcome: "applied" });
+  const after = await browserSettings();
+  expect(after).toMatchObject({ defaultZoom: 1.25, colorLabels: { purple: "Theorem" } });
+  expect(after.colorLabels.yellow).toBe(defaults.colorLabels.yellow);
+  expect((await revise()).fields["reader.colorLabels.yellow"].value).toBeNull();
+
+  // A browser edit after the iPad read its base wins over the iPad's older edit of the same setting.
+  expectStatus(await admin.put("/api/me/reader-settings", { quoteTarget: "ask" }), 200);
+  expect(await send(make({ quoteTarget: "side-pane" }, ["reader.quoteTarget"], clock))).toMatchObject({
+    outcome: "conflicted",
+    current: { fields: { "reader.quoteTarget": { value: "ask" } } },
+  });
+  // A browser edit of another setting, or one that changes nothing, does not touch this setting's revision.
+  expectStatus(await admin.put("/api/me/reader-settings", { dimPagesInDarkMode: false, defaultZoom: 1.25 }), 200);
+  expect(await send(make({ defaultColor: "green" }, ["reader.defaultColor"], clock))).toMatchObject({ outcome: "applied" });
+  const latest = await revise();
+  expect(latest.fields["reader.defaultZoom"].revision).toBe(applied.target.fields["reader.defaultZoom"].revision);
+  expect(await browserSettings()).toMatchObject({ quoteTarget: "ask", dimPagesInDarkMode: false, defaultColor: "green", defaultZoom: 1.25 });
+
+  // Settings of newer browser clients stay as they are, and the command accepts only the known settings.
+  expectStatus(await admin.put("/api/me/reader-settings", { futureOption: { a: 1 } }), 200);
+  expect(await send(make({ showOthersAnnotations: false }, ["reader.showOthersAnnotations"], Date.now(), latest))).toMatchObject({ outcome: "applied" });
+  expect(await browserSettings()).toMatchObject({ futureOption: { a: 1 }, showOthersAnnotations: false });
+  for (const reader of [
+    { futureOption: 1 },
+    { colorLabels: { brown: "x" } },
+    { defaultZoom: 50 },
+    { colorLabels: { red: "x".repeat(61) } },
+    { quoteTarget: null },
+  ]) {
+    const attempt = make(reader, [], Date.now(), latest);
+    expect(mobileCommandSchema.safeParse(attempt).success, JSON.stringify(reader)).toBe(false);
+    expectStatus(await submit(attempt), 400);
+  }
+});
+
 it("creates and revokes an agent connection for the same account and signs it out everywhere", async () => {
   const token = await signInDevice(anon, admin);
   const second = await signInDevice(anon, admin);

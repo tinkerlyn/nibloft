@@ -122,6 +122,7 @@ export class PreferenceSync {
 
   private async reconcile(version: string, signal?: AbortSignal) {
     await this.store.refresh(() => this.api.read(signal));
+    await this.store.adoptDeviceReader?.();
     await this.store.retryParked(version);
     const deferred = new Set<string>();
     let sent = false;

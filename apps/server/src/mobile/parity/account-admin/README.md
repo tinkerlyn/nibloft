@@ -72,8 +72,8 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `POST /api/invitations/:token/accept` | No | Invitation link | — | — | Browser enrollment. |
 | `GET /api/users` | No | Account | — | — | Directory. |
 | `GET /api/users/:id/avatar` | Yes | Account | No | Yes | The device can read its own profile picture. |
-| `GET /api/me/reader-settings` | No | Account | — | — | Reader settings belong to annotations. |
-| `PUT /api/me/reader-settings` | No | Account | — | — | Reader settings belong to annotations. |
+| `GET /api/me/reader-settings` | No | Account | — | — | The iPad reads reader settings as preference fields from `GET /api/mobile/v1/account/preferences`. |
+| `PUT /api/me/reader-settings` | No | Account | — | — | The iPad changes reader settings with the queued `preferences.set` command. A browser change advances the clock of each setting it changes. |
 | `POST /api/workspaces/order` | No | Account | — | — | Space ordering belongs to the catalog. |
 | `GET /api/capture/target` | No | Member or administrator | — | — | Browser capture settings. |
 | `PUT /api/capture/target` | No | Member or administrator | — | — | Browser capture settings. |
@@ -204,5 +204,9 @@ Read the preference revisions from `GET /api/mobile/v1/account/preferences`. Its
 | `dateOrder` | `dateOrder` |
 | `sidebarHidden` | `sidebarHidden` |
 | Each enabled/disabled notification under `email` | `email.reminders`, `email.mentions`, or `email.replies` |
+| `reader.defaultZoom`, `reader.quoteTarget`, `reader.dimPagesInDarkMode`, `reader.showOthersAnnotations`, `reader.defaultColor` | The same name |
+| Each color label under `reader.colorLabels` | `reader.colorLabels.<color>`, one field per color |
+
+Reader settings are advertised by `operations.accountAdmin.readerPreferences: true`. Their field values are what the account stored, or `null` when it never chose one; the reader then uses its default, with color labels in the reader's language. Only the known settings can be sent. Settings that newer browser clients store stay as they are. The theme stays on each device.
 
 The command uses the same signed bases, replay receipts, and field comparison as page and row commands. Concurrent writes to different preferences merge. A browser write to the same preference advances that field's clock. Account and credential actions have no command type.

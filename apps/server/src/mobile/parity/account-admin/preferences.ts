@@ -1,7 +1,8 @@
-import { EMAIL_KINDS, type EmailKind, type MobileCommand, type MobileCommandTarget } from "@nibloft/shared";
+import { EMAIL_KINDS, readerPreferenceValues, type EmailKind, type MobileCommand, type MobileCommandTarget } from "@nibloft/shared";
 import { eq, sql } from "drizzle-orm";
 import type { DbLike } from "../../../db/index.js";
 import { users } from "../../../db/schema.js";
+import { writeReaderSettings } from "../../../annotations.js";
 import { unauthorized } from "../../../http.js";
 import { canonicalPayloadHash } from "../../../page-creation.js";
 import { toPublicUser } from "../../../users.js";
@@ -32,6 +33,7 @@ export function preferencesTarget(db: DbLike, userId: string, revisions: ReturnT
   const { locale, dateOrder, sidebarHidden } = toPublicUser(user);
   const fields: Record<string, Value> = { locale, dateOrder, sidebarHidden };
   for (const key of EMAIL_KINDS) fields[`email.${key}`] = user.emailPrefs[key] !== false;
+  Object.assign(fields, readerPreferenceValues(user.readerSettings));
   const clocks = readClocks(db, userId);
   const cells = new Map(
     Object.entries(fields).map(([field, value]) => {
@@ -51,24 +53,45 @@ export function writeEmailPreferences(db: DbLike, userId: string, input: Partial
     .run();
 }
 
+/**
+ * A browser edit of a synced preference that the database trigger does not see (reader settings live in a JSON column
+ * of their own). Same rule as the trigger: the clock moves past both now and its last value, and the iPad's order is
+ * forgotten.
+ */
+export function advancePreferenceClocks(db: DbLike, userId: string, fields: readonly string[]) {
+  for (const field of fields) {
+    db.run(sql`
+      INSERT INTO mobile_preference_clocks (user_id, field, clock) VALUES (${userId}, ${field}, CAST(unixepoch('subsec') * 1000 AS INTEGER))
+      ON CONFLICT (user_id, field) DO UPDATE SET clock = max(excluded.clock, clock + 1), mobile_order = NULL
+    `);
+  }
+}
+
 export function normalizeSidebar(hidden: string[]) {
   return [...new Set(hidden)];
 }
 
 export const preferenceCommands = {
   "preferences.set": ({ tx, actor, revisions, dependency }: CommandContext, command: PreferenceCommand): MobileCommandTarget => {
-    const { locale, dateOrder, sidebarHidden, email } = command.payload;
+    const { locale, dateOrder, sidebarHidden, email, reader } = command.payload;
     const values = {
       ...(locale === undefined ? {} : { locale }),
       ...(dateOrder === undefined ? {} : { dateOrder }),
       ...(sidebarHidden === undefined ? {} : { sidebarHidden: normalizeSidebar(sidebarHidden) }),
     };
-    const fields = [...Object.keys(values), ...Object.keys(email ?? {}).map((key) => `email.${key}`)];
+    const { colorLabels, ...settings } = reader ?? {};
+    const fields = [
+      ...Object.keys(values),
+      ...Object.keys(email ?? {}).map((key) => `email.${key}`),
+      ...Object.keys(settings).map((key) => `reader.${key}`),
+      ...Object.keys(colorLabels ?? {}).map((color) => `reader.colorLabels.${color}`),
+    ];
     if (!fields.length) throw invalidCommand();
     const before = preferencesTarget(tx, actor.userId, revisions);
     const orders = revisions.compareFields(before, command, revisions.bases(command, dependency), fields);
     if (Object.keys(values).length) tx.update(users).set(values).where(eq(users.id, actor.userId)).run();
     if (email) writeEmailPreferences(tx, actor.userId, email);
+    if (reader && !writeReaderSettings(tx, actor.userId, reader)) throw invalidCommand("The reader settings are too large.");
     const now = tx.get<{ now: number }>(sql`SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER) AS now`)!.now;
     for (const [field, order] of orders) {
       const clock = Math.min(order, Math.max(now, (before.clocks.get(field)?.clock ?? 0) + 1));

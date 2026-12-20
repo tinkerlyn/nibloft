@@ -16,6 +16,7 @@ import { mobileCatalogWatermarkSchema, mobileCommandFieldRevisionSchema as revis
 import { localeSchema, updateMeInput } from "./auth.js";
 import { BUILTIN_TEMPLATES } from "./gallery.js";
 import { emailPrefsInput } from "./mail.js";
+import { readerPreferencesInput } from "./annotations.js";
 import { sidebarInput } from "./sidebar.js";
 import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType } from "./mobile-actions.js";
 import { commentBodyInput, resolveThreadInput } from "./comments.js";
@@ -160,6 +161,7 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
       id: z.literal("preferences"),
       sidebarHidden: sidebarInput.shape.hidden.optional(),
       email: emailPrefsInput.strict().optional(),
+      reader: readerPreferencesInput.optional(),
     }),
   ),
   command("history.restore", z.object({ id }).passthrough()),

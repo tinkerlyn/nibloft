@@ -4,6 +4,7 @@ import {
   ANNOTATION_ID,
   ANNOTATION_LIMITS,
   LABELED_COLORS,
+  READER_PREFERENCE_FIELDS,
   READER_ZOOMS,
   anchorFirstPage,
   anchorQuote,
@@ -12,6 +13,7 @@ import {
   annotationPatchInput,
   atLeast,
   fileQuoteAttrs,
+  readerPreferenceValues,
   t,
   type AnnotationAnchor,
   type AnnotationBatchInput,
@@ -33,6 +35,7 @@ import type { Db, DbLike } from "./db/index.js";
 import { annotationReferences, attachments, counters, fileAnnotations, pages, readingStates, users } from "./db/schema.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { HttpError, notFound, parseBody } from "./http.js";
+import { advancePreferenceClocks } from "./mobile/parity/account-admin/preferences.js";
 import { getPageRole, requirePageRole } from "./permissions.js";
 
 /**
@@ -416,13 +419,31 @@ export function getReaderSettings(db: Db, userId: string): ReaderSettings {
   return readerSettings(row?.s ?? {});
 }
 
-/** Changes the settings given; labels are merged color by color. Keys of newer clients are kept as they are. */
-export function updateReaderSettings(db: Db, userId: string, input: ReaderSettingsInput): ReaderSettings {
+/**
+ * Stores the settings given; labels are merged color by color. Keys of newer clients are kept as they are. Returns
+ * the stored settings, or null when they would grow past the size limit. The fields that changed advance their
+ * preference clocks, as a browser edit of the other synced preferences does, so an iPad's older queued edit loses.
+ */
+export function writeReaderSettings(db: DbLike, userId: string, input: ReaderSettingsInput): Record<string, unknown> | null {
   const stored = db.select({ s: users.readerSettings }).from(users).where(eq(users.id, userId)).get()?.s ?? {};
   const next: Record<string, unknown> = { ...stored, ...input };
   if (input.colorLabels) next.colorLabels = { ...((stored.colorLabels as object | undefined) ?? {}), ...input.colorLabels };
-  if (JSON.stringify(next).length > 16_000) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
+  if (JSON.stringify(next).length > 16_000) return null;
   db.update(users).set({ readerSettings: next }).where(eq(users.id, userId)).run();
+  const before = readerPreferenceValues(stored);
+  const after = readerPreferenceValues(next);
+  advancePreferenceClocks(
+    db,
+    userId,
+    READER_PREFERENCE_FIELDS.filter((field) => before[field] !== after[field]),
+  );
+  return next;
+}
+
+/** Changes the settings given; labels are merged color by color. Keys of newer clients are kept as they are. */
+export function updateReaderSettings(db: Db, userId: string, input: ReaderSettingsInput): ReaderSettings {
+  const next = db.transaction((tx) => writeReaderSettings(tx, userId, input), { behavior: "immediate" });
+  if (!next) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
   return readerSettings(next);
 }
 

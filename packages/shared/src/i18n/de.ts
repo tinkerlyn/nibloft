@@ -4008,6 +4008,7 @@ export const de: Catalogue = {
   "mobileAccount.pending": "Änderungen warten auf Synchronisierung: {count}",
   "mobileAccount.profileOnline": "Stelle eine Verbindung zum Server her, um dein Profil anzusehen oder zu bearbeiten.",
   "mobileAccount.readerLocal": "Die Leseeinstellungen dieses Kontos werden auf diesem iPad gespeichert.",
+  "mobileAccount.readerSynced": "Die Leseeinstellungen werden mit deinem Konto gespeichert und gelten auch im Browser.",
   "mobileAccount.requestFailed": "Die Änderung konnte nicht ausgeführt werden.",
   "mobileAccount.securitySettings": "Du kannst deine E-Mail-Adresse in der Web-App ändern.",
   "mobileAccount.syncUnavailable": "Die Einstellungen konnten nicht synchronisiert werden.",
