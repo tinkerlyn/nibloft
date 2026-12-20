@@ -1,6 +1,8 @@
+import { Doc, encodeStateAsUpdate } from "yjs";
 import { readableRows } from "../../downloads/store";
-import { purgePageData, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
+import { oweLogScrub, purgePageData, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import { readCatalogState } from "../../sync/catalog";
+import { editDraft } from "../draftText";
 import { endDocumentAccess, endDraftAccess, holdTrashedDocument, releaseTrashHold } from "./access";
 
 /**
@@ -12,26 +14,32 @@ import { endDocumentAccess, endDraftAccess, holdTrashedDocument, releaseTrashHol
  * keeps its unsent rows with their IDs (`holdTrashedDocument`) until it is listed again or deleted for good.
  *
  * Once a row's projection frame is deleted, `document_row_sources` (migration 606) says which database it belongs to.
- * Access ends where the replica learns it for certain, where ink retires a row's source (`purgeSourceInk`): the catalog
- * write that removes the database, deletes it for good or deletes its space, a source projection batch without the
- * row, and a refusal of the database's or the row's projection. A projection the replica drops to save space, or
- * clears while it checks grants again, ends nothing: the row's next projection decides. This module reads and writes
- * storage only.
+ * What may end access to it, as where ink retires a row's source (`purgeSourceInk`): the catalog write that removes the
+ * database, deletes it for good or deletes its space, a source projection batch without the row, and a refusal of the
+ * database's or the row's projection. A projection the replica drops to save space, or clears while it checks grants
+ * again, ends nothing: the row's next projection decides. This module reads and writes storage only.
  *
- * A source batch alone never ends a row body with unsent work (an unretired draft or unsent editor rows): a row
- * trashed on the web leaves its database's projection before the catalog's trash shows it. Unless the stored catalog's
- * trash shows it already, the batch holds it as the trash does (`document_trash`, its server state purged, its unsent
- * rows kept with their IDs, nothing sent) and marks the hold `pending = 'batch'`. A catalog fetched after that batch's
- * write decides: its trash shows the row (an ordinary trash hold), its database is gone (access ends), or neither. The
- * trash lists only the pages the account has full access to in its own spaces, and only the first 50 of them: when
- * that catalog's trash would have shown the row (`trashShowsRows`), neither is a restore or a deletion for good
- * (`pending = 'catalog'`), and a source batch fetched after that catalog's write releases the row if it lists it and
- * ends access if it does not. Otherwise the row may still be in the trash (`pending = 'unresolved'`): it stays held
- * until a batch lists it, its database goes or is refused, a later catalog's trash shows it or would have, the account
- * is scrubbed, or the person discards the draft. A batch that lists the row releases it at any time. "Fetched after a
- * write": no write that changed the hold committed while the catalog or the batch was being fetched
+ * A row body with unsent work (an unretired draft or unsent editor rows) is ended by inference only by a catalog whose
+ * trash is authoritative for it, or by a batch that omits the row after such a catalog. Every other signal that makes
+ * the row unreadable holds it: a row trashed on the web leaves its database's projection, and its projection is refused
+ * (404, as for a deleted page or one the account lost), before a catalog's trash shows it. The trash lists only the
+ * pages the account has full access to in the spaces it is a member of, and only the first 50 of them. Held, the row
+ * is kept as the trash keeps a row (`document_trash`, its server state purged, its unsent rows kept with their IDs,
+ * nothing sent), and `pending` says what it waits for:
+ *
+ * - `batch`: a batch or a refusal held it; a catalog fetched after that write decides whether the trash shows it, its
+ *   database is gone, or neither.
+ * - `catalog`: a catalog that lists its database and whose trash would have shown the row (`trashShowsRows`) did not; a
+ *   source batch fetched after that catalog's write releases it if it lists it and ends access if it does not.
+ * - `unresolved`: the trash that would have to show it is not authoritative (more than 50 pages, no full access, no
+ *   space frame: an account's own workspace or a guest). Each later catalog decides again; a listing releases it; a
+ *   database that never comes back keeps it until Discard or the account recovery scrub (signing out runs it). Its
+ *   draft's plain-text buffer keeps only the typing (`keepTypedBuffer`).
+ *
+ * A batch that lists the row never ends it by inference: it is released once the stored catalog lets it be read.
+ * "Fetched after a write": no write that changed the hold committed while the catalog or the batch was being fetched
  * (`observeRowHolds`, `CatalogRead.rowHolds`); after a relaunch every fetch is. A batch published without that watch
- * (the download queue's) counts as fetched before every hold.
+ * (the download queue's) counts as fetched before every hold. A row without unsent work ends at once.
  *
  * A row body's hold records its database (`document_trash.database_id`): a catalog write settles it here and never
  * purges it as a catalog page (`settleTrash`), and it is released in the write in which nothing is left to keep, by
@@ -42,19 +50,23 @@ import { endDocumentAccess, endDraftAccess, holdTrashedDocument, releaseTrashHol
 /** The trashed page that took a row to the trash, and the catalog that showed it (`holdTrashedDocument`). */
 export type RowTrashHold = { root: string; generation: string; stamp: string };
 
-/** The trashed page that holds row `pageId` of database `databaseId`, if the catalog's trash shows one. */
-export type RowTrash = (pageId: string, databaseId: string) => RowTrashHold | undefined;
+/** What a catalog write's trash says about the rows of a database that catalog no longer lists. */
+export type RowTrash = {
+  /** The trashed page that holds row `pageId` of database `databaseId`, if the catalog's trash shows one. */
+  hold(pageId: string, databaseId: string): RowTrashHold | undefined;
+  /**
+   * Whether the catalog's trash would have shown the database or a page above it, had one of them been trashed: then a
+   * database it neither lists nor shows was deleted for good or is out of the account's reach.
+   */
+  authoritative(databaseId: string): boolean;
+};
 
-/** For a database deleted for good, or a deleted space: nothing of it is in the trash. */
-export const noRowTrash: RowTrash = () => undefined;
+/** For a database deleted for good, or a deleted space: nothing of it is in the trash, and that is certain. */
+export const noRowTrash: RowTrash = { hold: () => undefined, authoritative: () => true };
 
 type RowSource = { page_id: string; database_id: string };
 
-/**
- * What a row hold waits for: a catalog fetched after the batch that dropped the row (`batch`), then a batch fetched
- * after that catalog (`catalog`), or, when that catalog's trash could not have shown the row, a listing or its
- * database's end (`unresolved`). Null for a hold the trash's listing set.
- */
+/** What a row hold waits for (the module comment). Null for a hold the trash's listing set. */
 type Pending = "batch" | "catalog" | "unresolved" | null;
 
 const holdChange = "row-hold:";
@@ -85,6 +97,42 @@ function* markRowHold(tx: WriteTransaction, pageId: string, pending: Exclude<Pen
     pageId,
     pending,
   ]);
+  if (pending === "unresolved") yield* keepTypedBuffer(tx, pageId);
+}
+
+/**
+ * An `unresolved` hold may never end: its row may be deleted for good or out of the account's reach, which no catalog
+ * tells. So its draft's plain-text buffer, which holds the whole text the person saw, other people's included, keeps
+ * only what was typed into it, as the reader shows it while the row is held (`shownBuffer`): in the write that makes
+ * the hold `unresolved`, the buffer's text and its bytes kept for the account export (`sync_detached_updates`) become
+ * that text, and a log scrub is owed. A trash hold, `batch` and `catalog` keep the buffer whole: a catalog soon
+ * releases the row or ends its access. Released, the draft offers the typed text with Copy, as any buffer.
+ */
+function* keepTypedBuffer(tx: WriteTransaction, pageId: string): Task<void> {
+  const [draft] = yield* tx.all<{ create_id: string; recovery_text: string; typed: string | null }>(
+    `SELECT d.create_id, d.recovery_text, e.typed FROM document_drafts d
+       JOIN document_trash t ON t.page_id = d.page_id AND t.pending = 'unresolved'
+       LEFT JOIN document_draft_edits e ON e.operation_id = d.create_id AND e.page_id = d.page_id
+     WHERE d.page_id = ? AND d.retired = 0 AND d.recovery_text IS NOT NULL`,
+    [pageId],
+  );
+  const typed = draft?.typed ?? "";
+  if (!draft || draft.recovery_text === typed) return;
+  const doc = new Doc();
+  let bytes: Uint8Array;
+  try {
+    editDraft(doc, [], typed);
+    bytes = encodeStateAsUpdate(doc);
+  } finally {
+    doc.destroy();
+  }
+  yield* tx.run({ table: "document_drafts", key: pageId }, "UPDATE document_drafts SET recovery_text = ? WHERE page_id = ?", [typed, pageId]);
+  yield* tx.run({ table: "sync_detached_updates", key: pageId }, "UPDATE sync_detached_updates SET bytes = ? WHERE page_id = ? AND operation_id = ?", [
+    bytes,
+    pageId,
+    draft.create_id,
+  ]);
+  yield* oweLogScrub(tx);
 }
 
 function* rowHold(tx: ReadTransaction, pageId: string): Task<Pending> {
@@ -148,8 +196,9 @@ function* listedDatabase(tx: ReadTransaction, databaseId: string): Task<boolean>
  * Whether the stored catalog's trash would show a row of database `databaseId` that is in the trash. The trash lists
  * the pages the account has full access to in the spaces it is a member of, and only the first 50 (`more`). A row of a
  * database the catalog lists can be in the trash only by itself: listed when the account is a member of the
- * database's space with full access to the database. A row with full access of its own and not through its database
- * is listed too; it is taken not to be, which only keeps it held longer.
+ * database's space (a space frame; the catalog sends none for an account's own workspace or to a guest) with full
+ * access to the database, which a row inherits. A row with full access of its own and not through its database is
+ * listed too; it is taken not to be, which only keeps it held longer.
  */
 function* trashShowsRows(tx: ReadTransaction, databaseId: string): Task<boolean> {
   const rows = yield* tx.all(
@@ -221,10 +270,22 @@ function* moveTrashHold(tx: WriteTransaction, pageId: string, root: string): Tas
 }
 
 /**
- * A source batch dropped the row while no trash shows it: held as the trash holds a row, naming itself as the trashed
- * page, until a catalog fetched after this write decides. False when it has no unsent work to keep.
+ * Something made the row unreadable while no trash shows it, and it has unsent work: held as the trash holds a row,
+ * naming itself as the trashed page, until what `pending` waits for decides. A row held already only waits for that.
+ * False when it has no unsent work to keep.
  */
-function* holdDroppedRow(tx: WriteTransaction, { page_id: pageId, database_id: database }: RowSource, now: number, deferSearch: boolean): Task<boolean> {
+function* holdRow(
+  tx: WriteTransaction,
+  row: RowSource & { held: number; pending: Pending },
+  pending: Exclude<Pending, null>,
+  now: number,
+  deferSearch: boolean,
+): Task<boolean> {
+  const { page_id: pageId, database_id: database } = row;
+  if (row.held) {
+    yield* markRowHold(tx, pageId, pending);
+    return true;
+  }
   const catalog = yield* readCatalogState(tx);
   if (!catalog) return false;
   const kept = yield* holdTrashedDocument(tx, pageId, {
@@ -234,70 +295,81 @@ function* holdDroppedRow(tx: WriteTransaction, { page_id: pageId, database_id: d
     database,
   });
   if (!kept) return false;
-  yield* markRowHold(tx, pageId, "batch");
+  yield* markRowHold(tx, pageId, pending);
   yield* purgeBody(tx, pageId, false, now, deferSearch, kept === "local" ? kept : true);
   return true;
 }
 
-/** A source batch, with the rows whose hold moved on while it was being fetched (`observeRowHolds`), if they were watched. */
-type SourceBatch = { fetched: ReadonlySet<string> | undefined };
+/**
+ * What says a row is no longer readable: a catalog write that no longer lists its database, with that catalog's trash
+ * (`catalog`); a source batch of its database, with the rows whose hold moved on while it was being fetched, if it was
+ * watched (`observeRowHolds`); or a refusal of the database's or the row's projection.
+ */
+export type RowSignal = { kind: "catalog"; trash: RowTrash } | { kind: "batch"; fetched: ReadonlySet<string> | undefined } | { kind: "refusal" };
 
 /**
- * A row absent from what decides its access: kept in the trash while the trash shows it, otherwise ended. From a source
- * batch (`batch`), a row with unsent work is held instead until a catalog decides, and a row a catalog fetched after the
- * batch that dropped it showed outside a trash that would have shown it (`pending = 'catalog'`) ends once a batch
- * fetched after that catalog still does not list it. A row with no Document left has no hold either (the
- * `document_row_hold_*` triggers released it in the write that took its last unsent work): its source is forgotten.
+ * A row absent from what decides its access: kept in the trash while the trash shows it, otherwise ended, unless it has
+ * unsent work (an unretired draft or unsent editor rows). Such a row is ended by inference only by a catalog whose
+ * trash is authoritative for it (`RowTrash.authoritative`), or by a batch that omits the row after such a catalog
+ * (`pending = 'catalog'`, fetched after that catalog's write). Everything else holds it: a catalog whose trash is not
+ * authoritative as `unresolved`, a batch or a refusal as `batch` (a catalog fetched after this write decides), keeping
+ * an `unresolved` hold, and an unwatched batch also a `catalog` one. A row with no Document left has no hold either
+ * (the `document_row_hold_*` triggers released it in the write that took its last unsent work): its source is
+ * forgotten.
  */
 function* endAbsentRow(
   tx: WriteTransaction,
   row: RowSource & { held: number; pending: Pending },
   now: number,
   deferSearch: boolean,
-  trash: RowTrash | undefined,
-  batch: SourceBatch | undefined,
+  signal: RowSignal,
 ): Task<void> {
   const { page_id: pageId, database_id: databaseId } = row;
   if (!(yield* holdsDocument(tx, pageId))) {
     yield* tx.run({ table: "document_row_sources", key: pageId }, "DELETE FROM document_row_sources WHERE page_id = ?", [pageId]);
     return;
   }
-  const hold = trash ? trash(pageId, databaseId) : yield* storedTrashHold(tx, pageId, databaseId);
+  const hold = signal.kind === "catalog" ? signal.trash.hold(pageId, databaseId) : yield* storedTrashHold(tx, pageId, databaseId);
   if (hold) {
     if (row.held) yield* moveTrashHold(tx, pageId, hold.root);
     else yield* endRowBody(tx, pageId, now, deferSearch, { ...hold, database: databaseId });
     return;
   }
-  if (batch) {
-    const fetchedAfter = batch.fetched !== undefined && !batch.fetched.has(pageId);
-    if (row.held && !(row.pending === "catalog" && fetchedAfter)) {
-      // Held, and this batch is not the one that decides: a row the trash held that no trash shows now waits as if
-      // this batch had dropped it, and an `unresolved` row waits for a listing or its database's end.
-      if (!row.pending) yield* markRowHold(tx, pageId, "batch");
-      return;
-    }
-    if (!row.held && (yield* holdDroppedRow(tx, row, now, deferSearch))) return;
-  }
+  if (signal.kind === "catalog") {
+    if (!signal.trash.authoritative(databaseId) && (yield* holdRow(tx, row, "unresolved", now, deferSearch))) return;
+  } else if (signal.kind === "batch" && row.pending === "catalog") {
+    // The decision a catalog whose trash is authoritative asked for: a batch fetched after its write ends the row.
+    // An older batch, or one published without a watch, decides nothing.
+    if (signal.fetched === undefined || signal.fetched.has(pageId)) return;
+  } else if (yield* holdRow(tx, row, row.pending === "unresolved" ? "unresolved" : "batch", now, deferSearch)) return;
   yield* endRowBody(tx, pageId, now, deferSearch);
 }
 
+/** Whether batch `selection` lists row `pageId` as another page type than a Document. */
+function* listedOtherType(tx: ReadTransaction, selection: string, pageId: string): Task<boolean> {
+  const rows = yield* tx.all(
+    "SELECT 1 FROM database_frames WHERE selection = ? AND kind = 'row' AND subject = ? AND coalesce(body->>'$.row.pageType', 'document') <> 'document'",
+    [selection, pageId],
+  );
+  return rows.length > 0;
+}
+
 /**
- * Access ended for the row bodies of `scope.database`, or for row `scope.row`, in the caller's write. With
- * `scope.selection`, a source projection batch of the database was just published, which lists every row the account
- * may read in it: a row it does not list has left the database (deleted, moved out or trashed) and its access ends,
- * unless the trash shows it, and a row it lists again is released from the trash. A row the catalog lists is the
- * catalog's (`purgePage`). A row created on this iPad that no projection has listed yet keeps its draft until its
- * database goes: its create command may still be on its way. `trash` says which trashed page holds a row; without it,
- * the stored catalog's trash does. A batch never ends a row with unsent work by itself (the module comment); `fetched`
- * are the rows whose hold moved on while the batch was being fetched (`observeRowHolds`), and without it the batch is
- * taken to be older than every hold.
+ * Access ended for the row bodies of `scope.database`, or for row `scope.row`, in the caller's write, as `signal` says
+ * (`endAbsentRow`). With `scope.selection`, a source projection batch of the database was just published, which lists
+ * every row the account may read in it: a row it does not list has left the database (deleted, moved out or trashed),
+ * and a row it lists is never ended by inference. A row it lists again is released from the trash once the stored
+ * catalog lets it be read; until then (the catalog that lists its database again comes after this batch) its hold stays
+ * as it is. A row it lists as another page type has no Document to send its rows to, which is no inference: access
+ * ends, as `settleTrash` decides for a page. A row the catalog lists is the catalog's (`purgePage`). A row created on
+ * this iPad that no projection has listed yet keeps its draft until its database goes: its create command may still be
+ * on its way.
  */
 export function* endRowBodies(
   tx: WriteTransaction,
   now: number,
   scope: { database?: string; row?: string; selection?: string },
-  trash?: RowTrash,
-  fetched?: ReadonlySet<string>,
+  signal: RowSignal,
 ): Task<void> {
   if (!(yield* rowSources(tx))) return;
   const filter = [scope.database ?? null, scope.database ?? null, scope.row ?? null, scope.row ?? null];
@@ -318,16 +390,10 @@ export function* endRowBodies(
   );
   // A row the batch lists and the trash does not hold has nothing to settle: the batch is all that changes for it.
   const rows = candidates.filter(({ present, held }) => !present || held);
-  const batch = scope.selection === undefined ? undefined : { fetched };
   for (const row of rows) {
-    if (!row.present) {
-      yield* endAbsentRow(tx, row, now, rows.length > 1, trash, batch);
-      continue;
-    }
-    // Back in its database: a row restored from the trash sends its rows once a newer catalog lets it. Back as
-    // something other than a Document, it has no Document to send them to, as `settleTrash` decides for a page.
-    if (yield* readableRow(tx, row.page_id)) yield* releaseTrashHold(tx, row.page_id);
-    else yield* endRowBody(tx, row.page_id, now, rows.length > 1);
+    if (!row.present) yield* endAbsentRow(tx, row, now, rows.length > 1, signal);
+    else if (yield* readableRow(tx, row.page_id)) yield* releaseTrashHold(tx, row.page_id);
+    else if (yield* listedOtherType(tx, scope.selection!, row.page_id)) yield* endRowBody(tx, row.page_id, now, rows.length > 1);
   }
 }
 
@@ -336,15 +402,18 @@ export function* endRowBodies(
  * (`settleTrash`), with the catalog's frames written. A row body is never purged as a catalog page, whatever its hold
  * waits for: it is released once its database's current source projection lists it as a Document, its access ends if
  * nothing unsent is left to hold, and it stays held while the trash shows the trashed page that holds it, or another
- * one that does (its database, say). Once the trash shows none, access ends if its database is gone. Otherwise the row
- * was restored or deleted for good, or it is in the trash where this catalog's trash cannot show it: the trash lists
- * only pages the account has full access to in its own spaces, the first 50 of them. When this catalog's trash would
- * have shown the row (`trashShowsRows`), its database's next source batch fetched after this write, changes or not,
- * releases the row or ends its access (`endRowBodies`, `pending = 'catalog'`); otherwise only a listing or its
- * database's end does (`pending = 'unresolved'`), and each later catalog decides again. For a row a batch dropped
- * (`pending = 'batch'`), only a catalog fetched after that batch's write decides: `fetched` are the rows whose hold
- * moved on while this catalog was being fetched (`CatalogRead.rowHolds`). A restored row's rows are sent, as before
- * rows had a trash hold.
+ * one that does (its database, say). Once the trash shows none, the row was restored or deleted for good, its access
+ * changed, or it is in the trash where this catalog's trash cannot show it: the trash lists only pages the account has
+ * full access to in its own spaces, the first 50 of them. When its database is not listed either, the hold is
+ * `unresolved`: a database this catalog dropped was decided earlier in this write, against the catalog before it
+ * (`endRowBodies` with `RowTrash.authoritative`), and of a database an earlier catalog dropped nothing is left to read
+ * that would tell a deletion for good from access that changed. When its database is listed and this catalog's trash
+ * would have shown the row (`trashShowsRows`), its database's next source batch fetched after this write, changes or
+ * not, releases the row or ends its access (`endRowBodies`, `pending = 'catalog'`); otherwise only a listing, a later
+ * catalog or its database's end decides (`pending = 'unresolved'`). For a row a batch or a refusal held (`pending =
+ * 'batch'`), only a catalog fetched after that write decides whether the database is listed: `fetched` are the rows
+ * whose hold moved on while this catalog was being fetched (`CatalogRead.rowHolds`). A restored row's rows are sent,
+ * as before rows had a trash hold.
  */
 export function* settleHeldRow(
   tx: WriteTransaction,
@@ -364,7 +433,7 @@ export function* settleHeldRow(
   if (pending === null && trash.has(root)) return;
   const moved = yield* storedTrashHold(tx, pageId, databaseId);
   if (moved) yield* moveTrashHold(tx, pageId, moved.root);
-  else if (!(yield* listedDatabase(tx, databaseId))) yield* endRowBody(tx, pageId, now, deferSearch);
+  else if (!(yield* listedDatabase(tx, databaseId))) yield* markRowHold(tx, pageId, "unresolved");
   // Restored or deleted for good, or in the trash where it is not shown: a catalog fetched while the batch that dropped
   // the row was being written may predate the trash, so it waits for the next one.
   else if (pending !== "batch" || !fetched?.has(pageId)) yield* markRowHold(tx, pageId, (yield* trashShowsRows(tx, databaseId)) ? "catalog" : "unresolved");

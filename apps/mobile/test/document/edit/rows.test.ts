@@ -140,7 +140,7 @@ async function expectEnded(d: RowDevice, id = "r1") {
  * Held after a source batch dropped it (`pending`, what decides next): as in the trash, only its unsent rows stay, with
  * their IDs, nothing is sent and nothing is recovered yet.
  */
-async function expectHeld(d: RowDevice, pending: "batch" | "catalog" | null, id = "r1") {
+async function expectHeld(d: RowDevice, pending: "batch" | "catalog" | "unresolved" | null, id = "r1") {
   expect(await d.replica.read("SELECT pending FROM document_trash WHERE page_id = ?", [id])).toEqual([{ pending }]);
   expect(await d.readable(id)).toBe(false);
   expect(await d.body(id)).toEqual([]);
@@ -208,18 +208,29 @@ describe("a database row's body: access ends", () => {
     await expectKept(d);
   });
 
-  it("when the database's projection is refused", async () => {
-    const d = await rowDevice();
-    const { apiError } = await import("../../../src/connection/errors");
-    d.projection.fault(() => {
-      throw apiError(403, { error: "forbidden" });
+  // A refusal cannot tell revoked access from the trash (the server answers 404 for both): it holds the row, and the
+  // catalogs and batches after it decide.
+  for (const status of [403, 404, 410]) {
+    it(`when the database's projection is refused (${status}): held, then a catalog and a batch after it decide`, async () => {
+      const d = await rowDevice();
+      d.projection.fault(() => {
+        throw apiError(status, { error: status === 403 ? "forbidden" : "not_found" });
+      });
+      d.projection.next([]);
+      expect(await d.model.refresh(selection)).toBe("unavailable");
+      await expectHeld(d, "batch");
+      d.projection.fault();
+      await d.publish([database()]);
+      await expectHeld(d, "catalog");
+      d.change(["r2"], ["r1"]);
+      expect(await d.model.refresh(selection)).toBe("current");
+      await expectEnded(d);
+      // Row `r2` had no unsent work: the refusal ended its body at once, and the batch makes it readable again.
+      expect(await d.readable("r2")).toBe(true);
     });
-    d.projection.next([]);
-    expect(await d.model.refresh(selection)).toBe("unavailable");
-    await expectEnded(d);
-  });
+  }
 
-  it("when its own row-scoped projection is refused, while the database's still lists it", async () => {
+  it("when its own row-scoped projection is refused, while the database's still lists it: held until a catalog and a batch decide", async () => {
     const d = await rowDevice();
     const scoped = { ...selection, rowId: "r1" };
     await d.model.follow(scoped);
@@ -229,10 +240,14 @@ describe("a database row's body: access ends", () => {
     });
     d.scoped.next([]);
     expect(await d.model.refresh(scoped)).toBe("unavailable");
-    await expectEnded(d);
+    await expectHeld(d, "batch");
+    await d.publish([database()]);
+    await expectHeld(d, "catalog");
     // The refusal also cleared the database's projections that listed the row (`purgeDatabasePage`); the next one
-    // makes row `r2` readable again.
+    // makes row `r2` readable again, and without row `r1` it ends that row's access.
+    d.change(["r2"], ["r1"]);
     expect(await d.model.refresh(selection)).toBe("current");
+    await expectEnded(d);
     await expectKept(d);
   });
 
@@ -425,7 +440,10 @@ describe("a database row's body in the trash", () => {
     await expectEnded(d);
   });
 
-  it("keeps holding the row while the trash shows its database instead, and ends access when the database goes for good", async () => {
+  // Once its database has left the catalog, no later catalog can tell a database deleted for good from one whose
+  // access changed while it stayed in the trash: the row stays held (`unresolved`) until its database is listed again,
+  // this iPad deletes it for good or its space, the account recovery scrub, or sign-out.
+  it("keeps holding the row while the trash shows its database instead, and still when the database leaves the trash", async () => {
     const d = await rowDevice();
     await d.publish([database()], { trash: ["r1"] });
     await d.remove("r1");
@@ -433,10 +451,14 @@ describe("a database row's body in the trash", () => {
     expect(await d.replica.read("SELECT root FROM document_trash WHERE page_id = 'r1'")).toEqual([{ root: DB }]);
     expect(await d.rows("r1")).toHaveLength(2);
     await d.publish([]);
+    await expectHeld(d, "unresolved");
+    await d.publish([]);
+    await expectHeld(d, "unresolved");
+    await d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, DB, Date.now()));
     await expectEnded(d);
   });
 
-  it("holds rows of a database moved to the trash, and ends access when the database is deleted for good", async () => {
+  it("holds rows of a database moved to the trash, and still once it leaves the trash; restored, they are sent once", async () => {
     const d = await rowDevice();
     await d.publish([], { trash: [DB] });
     expect(await d.serverText()).toEqual(["document_updates.bytes"]);
@@ -444,7 +466,16 @@ describe("a database row's body in the trash", () => {
     expect(await d.rows("r1")).toHaveLength(2);
     expect(await d.head("r1")).toBe("gone");
     await d.publish([]);
-    await expectEnded(d);
+    await expectHeld(d, "unresolved");
+    await d.publish([database()]);
+    await expectHeld(d, "catalog");
+    expect(await d.model.refresh(selection)).toBe("current");
+    await d.publish([database()]);
+    await d.download(d.server.snapshot("r1").update, "r1");
+    await d.flush();
+    expect(d.server.text("r1")).toContain("<paragraph>typed here</paragraph>");
+    expect(await d.rows("r1")).toEqual([]);
+    expect(await d.recovered()).toBeUndefined();
   });
 });
 

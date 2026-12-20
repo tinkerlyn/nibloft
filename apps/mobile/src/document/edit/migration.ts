@@ -57,10 +57,10 @@ export const documentServerStateMigration: Migration = {
  *
  * A row body's trash hold records its database (`document_trash.database_id`; a catalog page's hold has none), so a
  * catalog write settles it against that database (`settleHeldRow`) and never with the catalog's purge of its own pages.
- * A row body held because a source batch dropped it while it had unsent work records what decides it next (`pending`):
- * a catalog fetched after that batch (`batch`); then a batch fetched after that catalog, which ends access if it does
- * not list the row, when that catalog's trash would have shown the row (`catalog`), or only a listing or the
- * database's end when it would not have (`unresolved`). The `document_row_hold_*` triggers release a row body's hold
+ * A row body held because a batch, a refusal or a catalog made it unreadable while it had unsent work records what
+ * decides it next (`pending`): a catalog fetched after that write (`batch`); a batch fetched after a catalog whose
+ * trash would have shown the row and did not (`catalog`); or each later catalog, while no trash that would have to
+ * show it is authoritative (`unresolved`). The `document_row_hold_*` triggers release a row body's hold
  * in the write in which it has nothing left to keep, as `holdTrashedDocument` decides what to keep: its draft retires
  * and no unsent row is left, or its last unsent row is sent or deleted and it has no draft.
  */

@@ -95,14 +95,17 @@ export function* replaceLocalDocumentUpdates(
   }
   const writer = storageTransaction(tx);
   const change = { table: "document_updates", key: pageId };
-  for (const id of operationIds) {
+  // The first row becomes the replacement and is never deleted, so the page has an unsent row at every step: a trigger
+  // that acts once a page's last unsent row goes (migration 606's row holds) does not fire.
+  for (const id of operationIds.slice(1)) {
     yield* writer.runInternal(change, "DELETE FROM document_updates WHERE page_id = ? AND operation_id = ?", [pageId, id]);
   }
-  yield* writer.runInternal(
-    change,
-    "INSERT INTO document_updates(sequence, page_id, operation_id, bytes, origin, acknowledged) VALUES (?, ?, ?, ?, 'local', 0)",
-    [rows[0]!.sequence, pageId, replacement.operationId, replacement.bytes],
-  );
+  yield* writer.runInternal(change, "UPDATE document_updates SET operation_id = ?, bytes = ? WHERE page_id = ? AND operation_id = ?", [
+    replacement.operationId,
+    replacement.bytes,
+    pageId,
+    first,
+  ]);
 }
 
 /**
@@ -118,15 +121,19 @@ export function* renumberLocalDocumentUpdate(tx: WriteTransaction, pageId: strin
   if (!result.changes) throw new Error("The document operation is no longer pending.");
 }
 
-/** Puts a new local row ahead of the page's pending local rows, which keep their IDs, bytes and order. */
+/**
+ * Puts a new local row ahead of the page's pending local rows, which keep their IDs, bytes and order. The new row goes
+ * in first and each pending row is deleted and inserted again after it, so the page has an unsent row at every step: a
+ * trigger that acts once a page's last unsent row goes (migration 606's row holds) does not fire.
+ */
 export function* prependLocalDocumentUpdate(tx: WriteTransaction, pageId: string, update: { operationId: string; bytes: Uint8Array }): Task<void> {
   const rows = yield* pendingLocalRows(tx, pageId);
   const writer = storageTransaction(tx);
   const change = { table: "document_updates", key: pageId };
-  for (const { operation_id } of rows) {
-    yield* writer.runInternal(change, "DELETE FROM document_updates WHERE page_id = ? AND operation_id = ?", [pageId, operation_id]);
-  }
   const insert = "INSERT INTO document_updates(page_id, operation_id, bytes, origin, acknowledged) VALUES (?, ?, ?, 'local', 0)";
   yield* writer.runInternal(change, insert, [pageId, update.operationId, update.bytes]);
-  for (const { operation_id, bytes } of rows) yield* writer.runInternal(change, insert, [pageId, operation_id, bytes]);
+  for (const { operation_id, bytes } of rows) {
+    yield* writer.runInternal(change, "DELETE FROM document_updates WHERE page_id = ? AND operation_id = ?", [pageId, operation_id]);
+    yield* writer.runInternal(change, insert, [pageId, operation_id, bytes]);
+  }
 }

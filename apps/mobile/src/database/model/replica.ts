@@ -746,12 +746,12 @@ function* invalidateProjection(
     yield* suspendPageAssets(tx, selection.rowId);
     yield* purgeDatabasePage(tx, selection.rowId);
     if (currentSource) yield* purgeSourceInk(tx, selection.databaseId, undefined, selection.rowId);
-    if (currentSource) yield* endRowBodies(tx, Date.now(), { database: selection.databaseId, row: selection.rowId });
+    if (currentSource) yield* endRowBodies(tx, Date.now(), { database: selection.databaseId, row: selection.rowId }, { kind: "refusal" });
   } else if (denied || reason === "cursor_ahead") {
     yield* suspendSourceAssets(tx, selection);
     yield* clearSelection(tx, key);
     if (denied && currentSource) yield* purgeSourceInk(tx, selection.databaseId);
-    if (denied && currentSource) yield* endRowBodies(tx, Date.now(), { database: selection.databaseId });
+    if (denied && currentSource) yield* endRowBodies(tx, Date.now(), { database: selection.databaseId }, { kind: "refusal" });
     if (denied && old) yield* discardUnusedApplied(tx, selection);
   } else if (reason === "projection_unavailable" && old?.cursor && !selection.rowId && !selection.owner) {
     // An expired checkpoint no longer selects sibling downloads. Editors
@@ -847,7 +847,8 @@ function* publishProjection(
     yield* fenceReferencedInk(tx, selection.databaseId, undefined, key);
     yield* purgeSourceInk(tx, selection.databaseId, key);
   }
-  if (!selection.owner && !selection.rowId) yield* endRowBodies(tx, Date.now(), { database: selection.databaseId, selection: key }, undefined, rowHolds);
+  if (!selection.owner && !selection.rowId)
+    yield* endRowBodies(tx, Date.now(), { database: selection.databaseId, selection: key }, { kind: "batch", fetched: rowHolds });
   if (!selection.owner && (batch.replace || previous?.watermark.seq !== watermark.seq) && (yield* retireMissingRows(tx, selection))) {
     return false;
   }
