@@ -148,6 +148,8 @@ for (const [name, run] of Object.entries(scenarios)) {
   it(`leak: ${name}`, async () => {
     const f = await seeded();
     const { titleGone, bodyGone } = await run(f);
+    // Losing access or the download marks the index for a scrub. Sign-out and recovery clear the whole index instead.
+    if (bodyGone && !name.startsWith("recovery")) expect(await f.replica.read("SELECT pending FROM search_scrub"), name + " scrub marker").toEqual([{ pending: 1 }]);
     await finishSearchPurges(f.replica);
     const report: Record<string, unknown> = {};
     for (const [word, gone] of [
@@ -165,6 +167,10 @@ for (const [name, run] of Object.entries(scenarios)) {
       }
     }
     console.info("LEAK", name, JSON.stringify(report));
+    // Once the log is folded into the database (on closing), no file holds the removed body's words. An unavailable
+    // body keeps its downloaded bytes (download_pages.body, the download layer's choice); only its index entries go.
+    await f.reopen();
+    if (bodyGone && name !== "body unavailable") expect(await filesWith(f.root, bodyWord), name + " files").toEqual([]);
   });
 }
 
@@ -230,4 +236,22 @@ it("snippet never comes from a page the catalog does not list, nor a body of ano
   );
   expect(hits.map(({ id }) => id).sort()).not.toContain("nb");
   expect(hits.map(({ id }) => id).sort()).not.toContain("db");
+});
+
+it("a new version of a readable Document with one block fewer does not mark the index for a scrub", async () => {
+  const f = await open();
+  await catalog(f.replica, [page("p")]);
+  await f.replica.write((tx) => saveBody(tx, "p", body("first block", "second block " + bodyWord, "third block")));
+  await finishSearchPurges(f.replica);
+  await f.replica.write((tx) => saveBody(tx, "p", body("first block edited", "third block")));
+  expect(await f.replica.read("SELECT pending FROM search_scrub")).toEqual([]);
+  expect(await f.replica.read("SELECT body FROM search_pages WHERE page_id = 'p'")).toEqual([{ body: "first block edited\nthird block" }]);
+  expect(await searchReplica(f.replica, bodyWord)).toEqual([]);
+  expect((await searchReplica(f.replica, "edited")).map(({ id }) => id)).toEqual(["p"]);
+  // Every block replaced: the page still has text, so its body is rewritten, not cleared.
+  await f.replica.write((tx) => saveBody(tx, "p", body("all new text")));
+  expect(await f.replica.read("SELECT pending FROM search_scrub")).toEqual([]);
+  // An emptied Document has no passages left: that clears the body, as a removal does.
+  await f.replica.write((tx) => saveBody(tx, "p", body("")));
+  expect(await f.replica.read("SELECT pending FROM search_scrub")).toEqual([{ pending: 1 }]);
 });

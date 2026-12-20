@@ -45,6 +45,14 @@ const documentScope = `
       AND coalesce(f.frame ->> 'pageType', 'document') = 'document' AND f.frame ->> 'kind' <> 'database'
   ))`;
 
+// The pages among `json_each(?)` whose indexed body comes from a current Document download: the fence every write of
+// search_pages.body keeps (setPageBody), checked again when results are read.
+const currentBodies = `SELECT j.value AS page_id FROM json_each(?) j
+  JOIN download_pages d ON d.page_id = j.value JOIN sync_catalog c ON c.singleton = 1 AND d.generation = c.watermark ->> 'incarnation'
+  JOIN sync_frames f ON f.key = 'page:' || j.value
+  WHERE d.kind = 'document' AND d.body IS NOT NULL AND d.reason IS NOT 'body_unavailable'
+    AND coalesce(f.frame ->> 'pageType', 'document') = 'document' AND f.frame ->> 'kind' <> 'database'`;
+
 const snippet = (column: number) => `snippet(replica_search, ${column}, char(1), char(2), '…', ${SEARCH_SNIPPET_TOKENS})`;
 
 /**
@@ -116,9 +124,34 @@ export async function querySearch(
               : []
             ).map((row) => [row.page_id, row.frame]),
           );
+          // A body counts only while its download is current. Every path that makes a download stale clears the body
+          // in the same write; should one not, a page whose stale body matched is kept only if its title or cells match.
+          if (signal?.aborted) return unavailable;
+          const ids = JSON.stringify(best.map(({ page_id }) => page_id));
+          const current = new Set(best.length ? (yield* tx.all<{ page_id: string }>(currentBodies, [ids])).map(({ page_id }) => page_id) : []);
+          if (signal?.aborted) return unavailable;
+          const stale = best.length
+            ? new Set(
+                (yield* tx.all<{ id: number }>(
+                  "SELECT p.id FROM json_each(?) j JOIN search_pages p ON p.page_id = j.value WHERE p.body <> ''",
+                  [ids],
+                )).map(({ id }) => id),
+              )
+            : new Set<number>();
+          for (const row of best) if (current.has(row.page_id)) stale.delete(row.rowid);
+          if (signal?.aborted) return unavailable;
+          const withoutBody = stale.size
+            ? new Set(
+                (yield* tx.all<{ rowid: number }>("SELECT rowid FROM replica_search WHERE replica_search MATCH ? AND +rowid IN (SELECT value FROM json_each(?))", [
+                  `{title cells} : (${match})`,
+                  JSON.stringify([...stale]),
+                ])).map(({ rowid }) => rowid),
+              )
+            : new Set<number>();
           const ranked = best.flatMap((row) => {
             const frame = frames.get(row.page_id);
-            return frame ? [{ ...row, frame }] : [];
+            if (!frame || (stale.has(row.rowid) && !withoutBody.has(row.rowid))) return [];
+            return [{ ...row, frame, stale: stale.has(row.rowid) }];
           });
           if (signal?.aborted) return unavailable;
           // Extracts of the results kept, read in one pass over the matches ("+rowid": see EXTRACTS in the server's search).
@@ -133,7 +166,7 @@ export async function querySearch(
               : []
             ).map((row) => [row.rowid, row]),
           );
-          found = ranked.map((row) => ({ body: "", cells: "", ...row, ...extracts.get(row.rowid) }));
+          found = ranked.map(({ stale: staleBody, ...row }) => ({ body: "", cells: "", ...row, ...extracts.get(row.rowid), ...(staleBody && { body: "" }) }));
         }
         if (signal?.aborted) return unavailable;
         if (!found.length) return ready([]);
@@ -166,6 +199,7 @@ export async function querySearch(
           const find =
             where === "content" && hasDocumentBody({ kind, pageType }) ? /\u0001([^\u0002]+)\u0002/.exec(marked)?.[1]?.trim() || undefined : undefined;
           const location = find ? yield* passageOf(tx, id, find) : undefined;
+          if (signal?.aborted) return unavailable;
           hits.push({
             id,
             title,
@@ -192,21 +226,19 @@ export async function querySearch(
   return signal?.aborted || replica.restoredFromBackup ? unavailable : response;
 }
 
-/** The first indexed passage holding the word, as the web's findText looks for it in the page's blocks. */
+/**
+ * The first indexed passage holding the word without case or accents, as the web's findText looks for it in the page's
+ * blocks: passages keep their text folded the same way (indexEntries). Called only for a body hit of a current download
+ * (currentBodies).
+ */
 function* passageOf(tx: ReadTransaction, pageId: string, find: string): Task<IndexEntry["locator"] | undefined> {
   const wanted = fold(find);
-  for (let offset = 0; ; offset += 64) {
-    const rows = yield* tx.all<{ original: string; locator: string | null }>(
-      `SELECT e.original, e.locator FROM replica_search_entries e
-       JOIN sync_frames f ON f.key = 'page:' || e.page_id
-       WHERE e.page_id = ? AND e.source = 'document' AND ${documentScope}
-       ORDER BY e.id LIMIT 64 OFFSET ?`,
-      [pageId, offset],
-    );
-    const row = rows.find(({ original }) => original.includes(find) || fold(original).includes(wanted));
-    if (row) return row.locator ? (JSON.parse(row.locator) as NonNullable<IndexEntry["locator"]>) : undefined;
-    if (rows.length < 64) return;
-  }
+  if (!wanted) return;
+  const [row] = yield* tx.all<{ locator: string | null }>(
+    "SELECT locator FROM replica_search_entries WHERE page_id = ? AND source = 'document' AND instr(text, ?) > 0 ORDER BY id LIMIT 1",
+    [pageId, wanted],
+  );
+  return row?.locator ? (JSON.parse(row.locator) as NonNullable<IndexEntry["locator"]>) : undefined;
 }
 
 export async function searchReplica(replica: Replica, input: string, options?: Parameters<typeof querySearch>[2]): Promise<SearchHit[]> {

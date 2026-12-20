@@ -20,7 +20,7 @@ The web's search is the standard: for the same account and query, the iPad's off
 
 ## What the iPad does
 
-The same pieces, from `packages/shared` through `src/reuse/search.ts`: `ftsQuery`, the tokenizer, the weights, the snippet length and `searchExtract`. The index `replica_search` has one row per page, in `search_pages`: the catalog title, and the downloaded Document's body as `prosemirrorToText` projects it. Equal scores are ordered by the page's creation time from its catalog frame (`search_pages.created`, then its row in the space), read once when the page is added, as the server hands out a page's index row when the page is created. The block a result opens is the first indexed passage holding the matched word (`replica_search_entries`, source `document`). Expo's SQLite (3.53.3) and Node's (3.54.1) both bundle FTS5 with the `unicode61` tokenizer and `bm25`, `snippet` and `highlight`; the runtime corpus records the version and options on the device.
+The same pieces, from `packages/shared` through `src/reuse/search.ts`: `ftsQuery`, the tokenizer, the weights, the snippet length and `searchExtract`. The index `replica_search` has one row per page, in `search_pages`: the catalog title, and the downloaded Document's body as `prosemirrorToText` projects it. Equal scores are ordered by the page's creation time from its catalog frame (`search_pages.created`, then its row in the space), read once when the page is added, as the server hands out a page's index row when the page is created. The block a result opens is the first indexed passage holding the matched word (`replica_search_entries`, source `document`), compared without case or accents as the web's `findText` compares a block. Each passage keeps that folded text (the column `text`, as the trigram index did), so this is one lookup per result. A body match counts only while the page's Document download is current, the same check as when the body is written; otherwise only the title can match. Expo's SQLite (3.53.3) and Node's (3.54.1) both bundle FTS5 with the `unicode61` tokenizer and `bm25`, `snippet` and `highlight`; the runtime corpus records the version and options on the device.
 
 ## Named exceptions
 
@@ -42,7 +42,9 @@ Each is a difference the device can't avoid with what it holds. Those marked †
 
 Catalog frames update a page's title row in the catalog transaction. Downloads project verified Yjs bytes and write the body and passages in the body transaction. The dependency table (`search_links`) records which Documents to project again after a linked page is granted or lost. Renames don't: like the server, a link keeps the title it was saved with. Use `indexEntries(tx, { pageId, kind }, entries)` to replace one source's passages and `removeEntries(tx, source)` to clear them, in the transaction of the underlying change; the caller owns authorization.
 
-Migration 402 (`searchPagesMigration`) replaces the trigram index of migration 400. It is part of the shared `replicaMigrations` list. It drops the trigram table, its triggers and two entry indexes. It creates `search_pages`, the `replica_search` FTS5 table over it, `search_scrub` and their triggers, and copies titles while it runs. Then `search_backfill` projects Document bodies again in the background after the app has opened, 24 pages per write. The search sheet says it is updating while that runs. Each write of the migration and of the rebuild commits whole: an install interrupted at any write reopens, resumes the rebuild and ends with the same index (`test/search/consistency.test.ts`, "migrations 400 to 402"). It writes only search tables: never the outbox, unsent Document edits, captures or other queued work (`test/search/migration-scope.test.ts`).
+Migration 402 (`searchPagesMigration`) replaces the trigram index of migration 400. It is part of the shared `replicaMigrations` list. It drops the trigram table, its triggers and two entry indexes. It creates `search_pages`, the `replica_search` FTS5 table over it, `search_scrub` and their triggers, and copies titles while it runs. Then `search_backfill` projects Document bodies again in the background after the app has opened, 24 pages per write. The search sheet says it is updating while that runs. Each write of the migration and of the rebuild commits whole: an install interrupted at any write reopens, resumes the rebuild and ends with the same index (`test/search/consistency.test.ts`, "migrations 400 to 402"). It writes only search tables: never the outbox, unsent Document edits, captures or other queued work. `test/search/migration-scope.test.ts` runs it under SQLite's authorizer, which reports every table a statement or one of its triggers writes. The rebuild writes search tables too, and a Document's `discovery_links` only when its readable link targets changed. `test/search/old-replica/` upgrades a replica written by the previous version and compares every other table row by row.
+
+On a 176 MB replica written by the previous version (20,000 pages, 2,000 Documents of 40 paragraphs), opening with 402 took 1.8 to 12 seconds on a loaded Mac, almost all of it SQLite overwriting the old index's freed pages (`secure_delete`); its log reached 94.5 MB before the commit.
 
 ### Removed words and FTS5 secure-delete
 
@@ -50,7 +52,7 @@ FTS5's `secure-delete` option is meant to remove a deleted row's words from the 
 
 The page index doesn't use secure-delete. Without it, FTS5 removes a row from the index by adding a delete marker, and a deleted row's words stay in older index segments until FTS5 merges them. So:
 
-- **Removing a page and losing access** delete the page's row (or clear its body) in the transaction of the change, and mark the index (`search_scrub`). The removal worker then runs an FTS5 `optimize`, which rewrites the index without the removed words. Download eviction and a body becoming unavailable do the same.
+- **Removing a page and losing access** delete the page's row (or clear its body) in the transaction of the change, and mark the index (`search_scrub`). The removal worker then runs an FTS5 `optimize`, which rewrites the index without the removed words. Download eviction and a body becoming unavailable do the same. A body is cleared only when the page's last passage goes, so a new version of a page that is still readable replaces its body without a scrub.
 - **Signing out and account recovery** empty the index in their own transaction with FTS5 `delete-all` (`purgeReplicaDerivedData`). Nothing is left for a later scrub.
 - **Older versions of pages the account can still read** stay: a renamed page's earlier title and a body's earlier text remain in old segments, unreachable by search, until FTS5 merges them. This is the accepted trade-off.
 
@@ -64,10 +66,10 @@ Benchmark at 1× (20,000 catalog titles, 2,000 Documents of eight passages; Appl
 
 | | trigram index (before) | page index (after) |
 | --- | --- | --- |
-| index size | 34.5 MB | 22.4 MB |
-| query p50 / p95 / worst | 4.5 / 8.4 / 11.4 ms | 5.2 / 15.4 / 19.1 ms |
-| slowest queries | `zq` 11.4 ms | `c` 19.1 ms, `lesson` 14.2 ms (all 20,000 titles match) |
-| large removal, longest write | 84 ms | 123 ms (the `optimize`) |
-| 100-page revocation, all writes | 3,846 ms | 1,388 ms |
+| index size | 34.5 MB | 27.8 MB |
+| query p50 / p95 / worst | 4.5 / 8.4 / 11.4 ms | 4.9 / 14.9 / 19.4 ms |
+| slowest queries | `zq` 11.4 ms | `c` 19.4 ms, `lesson` 13.1 ms (all 20,000 titles match) |
+| large removal, longest write | 84 ms | 86 ms (the `optimize`) |
+| 100-page revocation, all writes | 3,846 ms | 1,049 ms |
 
 Run it from the workspace with `NIBLOFT_SEARCH_BENCH=1 pnpm --filter @nibloft/mobile exec vitest run test/search/benchmark.test.ts --no-file-parallelism`. Use `10` for the larger fixture, and set `NIBLOFT_SEARCH_RESULT` to an absolute path to save the JSON report.

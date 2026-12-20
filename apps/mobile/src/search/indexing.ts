@@ -4,6 +4,7 @@ import { storageTransaction } from "../storage/transaction";
 import { documentPageReferenceIds, prosemirrorToText } from "../reuse/search";
 import { indexableDocument, type IndexableDocument } from "./document";
 import { purgeBatchSize } from "./migration";
+import { fold } from "./text";
 
 export type EntrySource = { pageId: string; kind: "catalog" | "document" | "row" | "annotation" };
 export type IndexEntry = { key: string; text: string; locator?: { block?: string; file?: string; annotation?: string } };
@@ -49,16 +50,14 @@ export function* indexEntries(tx: WriteTransaction, source: EntrySource, entries
     const location = locator ? JSON.stringify(locator) : null;
     const previous = existing.get(entryKey);
     existing.delete(entryKey);
-    // Passages only locate a match now. A row from before the page index still holds folded text: drop it.
-    if (previous?.original === original && previous.locator === location && previous.text === "") continue;
-    changed.push([entryKey, "", original, location, 0]);
+    // A passage locates a match: its text folded as the web's findText compares a block's text (query.ts, passageOf).
+    // The trigram index stored the same, so rows written before the page index are kept.
+    const folded = fold(original);
+    if (previous?.original === original && previous.locator === location && previous.text === folded) continue;
+    changed.push([entryKey, folded, original, location, 0]);
   }
-  if (existing.size) {
-    yield* writer.runInternal(change, "DELETE FROM replica_search_entries WHERE page_id = ? AND entry_key IN (SELECT value FROM json_each(?))", [
-      pageId,
-      JSON.stringify([...existing.keys()]),
-    ]);
-  }
+  // New passages first, then the stale ones: a page keeps at least one passage while it has text, so its indexed
+  // body is not cleared (and the index not rewritten) by an ordinary edit.
   for (let i = 0; i < changed.length; i += 100) {
     yield* writer.runInternal(
       change,
@@ -69,19 +68,28 @@ export function* indexEntries(tx: WriteTransaction, source: EntrySource, entries
       [pageId, kind, kind === "catalog" ? 1 : 0, JSON.stringify(changed.slice(i, i + 100))],
     );
   }
+  if (existing.size) {
+    yield* writer.runInternal(change, "DELETE FROM replica_search_entries WHERE page_id = ? AND entry_key IN (SELECT value FROM json_each(?))", [
+      pageId,
+      JSON.stringify([...existing.keys()]),
+    ]);
+  }
   yield* clearBackfill(tx, source);
 }
 
 export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, { passages, targets, doc }: IndexableDocument): Task<void> {
   if (targets) {
-    yield* tx.run({ table: "discovery_links", key: pageId }, "DELETE FROM discovery_links WHERE page_id = ?", [pageId]);
-    if (targets.length) {
-      yield* tx.run(
-        { table: "discovery_links", key: pageId },
-        `INSERT INTO discovery_links SELECT ?, j.value FROM json_each(?) j
-         JOIN sync_frames f ON f.key = 'page:' || j.value`,
-        [pageId, JSON.stringify(targets)],
-      );
+    // The readable targets. Rewritten only when they changed: a write to the table refreshes the library's links.
+    const readableTargets = "SELECT j.value FROM json_each(?) j JOIN sync_frames f ON f.key = 'page:' || j.value";
+    const existing = "SELECT target_id FROM discovery_links WHERE page_id = ?";
+    const ids = JSON.stringify(targets);
+    const [{ same }] = yield* tx.all<{ same: number }>(
+      `SELECT NOT EXISTS (${existing} EXCEPT ${readableTargets}) AND NOT EXISTS (${readableTargets} EXCEPT ${existing}) AS same`,
+      [pageId, ids, ids, pageId],
+    );
+    if (!same) {
+      yield* tx.run({ table: "discovery_links", key: pageId }, "DELETE FROM discovery_links WHERE page_id = ?", [pageId]);
+      if (targets.length) yield* tx.run({ table: "discovery_links", key: pageId }, `INSERT INTO discovery_links SELECT ?, value FROM (${readableTargets})`, [pageId, ids]);
     }
   }
   const ids = new Set([

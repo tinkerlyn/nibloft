@@ -27,6 +27,8 @@ type PageRow = { page_id: string; source: "page"; entry_key: "index"; title: str
 type Row = Entry | PageRow;
 const clean = (t: string) => t.normalize("NFC").replace(/[\x00-\x02]/g, " ");
 const raw = (t: string) => t.replace(/[\x00-\x02]/g, " ");
+// As the web's findText compares text: without accents or case.
+const folded = (t: string) => t.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** What the index should hold, rebuilt from frames and downloaded bodies only. */
 export async function expectedIndex(replica: Replica): Promise<Row[]> {
@@ -66,7 +68,7 @@ export async function expectedIndex(replica: Replica): Promise<Row[]> {
           page_id,
           source: "document",
           entry_key: "document:" + JSON.stringify([e.key, from]),
-          text: "",
+          text: folded(c),
           original: c,
           locator: JSON.stringify(e.locator),
           search_mask: 0,

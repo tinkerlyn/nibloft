@@ -314,7 +314,7 @@ it("rejects queries on a restored backup before reading and after a read started
   }
 });
 
-it.each(["BEGIN", "SELECT p.page_id, s.rowid", "SELECT j.value AS page_id", "SELECT rowid, snippet", "WITH RECURSIVE lineage"])("stops a superseded query after %s and leaves the next read usable", async (boundary) => {
+it.each(["BEGIN", "SELECT p.page_id, s.rowid", "SELECT j.value AS page_id, f.frame", "SELECT j.value AS page_id FROM json_each(?) j\n  JOIN download_pages", "SELECT p.id FROM json_each", "SELECT rowid, snippet", "WITH RECURSIVE lineage"])("stops a superseded query after %s and leaves the next read usable", async (boundary) => {
   const probe = readObserver();
   const { replica } = await open(probe.driver);
   await catalog(replica, [{ ...page("p"), title: "Atlas" }]);
@@ -569,4 +569,67 @@ it("indexes the local Document without including synced content or comment field
   expect(await searchReplica(replica, "ownparagraph")).toHaveLength(1);
   expect(await searchReplica(replica, "remoteparagraph")).toEqual([]);
   expect(await searchReplica(replica, "privatecomment")).toEqual([]);
+});
+
+it("finds the block to open with one lookup per result, however deep in the Document the word is", async () => {
+  const probe = readObserver();
+  const { replica } = await open(probe.driver);
+  const pages = Array.from({ length: 20 }, (_, i) => ({ ...page("d" + i), title: "Doc " + i }));
+  await catalog(replica, pages);
+  const paragraphs = Array.from({ length: 500 }, (_, i) => `Block ${i}: ordinary words about streets and houses`);
+  paragraphs[499] = "zebrafinch appears only here";
+  for (const { id } of pages) await replica.write((tx) => saveBody(tx, id, body(...paragraphs)));
+  probe.observe(() => undefined);
+  const hits = await searchReplica(replica, "zebrafinch");
+  expect(hits).toHaveLength(20);
+  expect(hits.every(({ locator }) => locator.block === "block-499" && locator.find === "zebrafinch")).toBe(true);
+  // Reading passages page by page until one holds the word took 8 statements a result here (500 blocks, 64 at a time).
+  expect(probe.statements.filter((sql) => sql.includes("FROM replica_search_entries"))).toHaveLength(20);
+});
+
+it("opens the first block holding the word without case or accents, as the web's findText does", async () => {
+  const { replica } = await open();
+  await catalog(replica, [{ ...page("case"), title: "Fruit" }, { ...page("accent"), title: "Pastry" }]);
+  const filler = Array.from({ length: 40 }, (_, i) => "filler" + i).join(" ");
+  // The extract shows the later, lower-case word; an earlier block holds it capitalized or accented.
+  await replica.write((tx) => saveBody(tx, "case", body("Apple pie first", filler, "an apple later")));
+  await replica.write((tx) => saveBody(tx, "accent", body("Éclair recipe", filler, "an eclair later")));
+  expect((await searchReplica(replica, "apple later"))[0]).toMatchObject({ id: "case", locator: { pageId: "case", block: "block-0", find: "apple" } });
+  expect((await searchReplica(replica, "eclair later"))[0]).toMatchObject({ id: "accent", locator: { pageId: "accent", block: "block-0", find: "eclair" } });
+});
+
+it("finds the block in one lookup for text beyond ASCII too, and stops after it when superseded", async () => {
+  const probe = readObserver();
+  const { replica } = await open(probe.driver);
+  await catalog(replica, [{ ...page("p"), title: "Notes" }]);
+  const paragraphs = Array.from({ length: 300 }, (_, i) => `Blöck ${i}: Ähnliche Wörter über Straßen`);
+  paragraphs[299] = "Zébrafinch here";
+  await replica.write((tx) => saveBody(tx, "p", body(...paragraphs)));
+  probe.observe(() => undefined);
+  expect((await searchReplica(replica, "zebrafinch"))[0]?.locator).toEqual({ pageId: "p", block: "block-299", find: "Zébrafinch" });
+  expect(probe.statements.filter((sql) => sql.includes("FROM replica_search_entries"))).toHaveLength(1);
+  const controller = new AbortController();
+  probe.observe((sql) => {
+    if (sql.startsWith("SELECT locator FROM replica_search_entries")) controller.abort();
+  });
+  expect(await searchReplica(replica, "zebrafinch", { signal: controller.signal })).toEqual([]);
+  const target = probe.statements.findIndex((sql) => sql.startsWith("SELECT locator FROM replica_search_entries"));
+  expect(target).toBeGreaterThanOrEqual(0);
+  expect(probe.statements.slice(target + 1).filter((sql) => !["COMMIT", "ROLLBACK"].includes(sql))).toEqual([]);
+});
+
+it("never shows a body hit from a download that is no longer current, even if its indexed body was not cleared", async () => {
+  const { replica } = await open();
+  await catalog(replica, [{ ...page("p"), title: "Atlas" }]);
+  await replica.write((tx) => saveBody(tx, "p", body("zebrafinch in the body")));
+  expect((await searchReplica(replica, "zebrafinch")).map(({ id }) => id)).toEqual(["p"]);
+  // A stale download whose indexed body was left behind, as a path that forgot to clear it would leave it.
+  await replica.write(function* (tx) {
+    yield* tx.run({ table: "download_pages", key: "p" }, "UPDATE download_pages SET generation = ? WHERE page_id = 'p'", ["f".repeat(32)]);
+  });
+  expect(await replica.read("SELECT body FROM search_pages WHERE page_id = 'p'")).toEqual([{ body: "zebrafinch in the body" }]);
+  expect(await searchReplica(replica, "zebrafinch")).toEqual([]);
+  expect(await searchReplica(replica, "atlas zebrafinch")).toEqual([]);
+  // The title still matches, without the stale body's extract or a block to open.
+  expect(await searchReplica(replica, "atlas")).toMatchObject([{ id: "p", match: "title", excerpt: "", locator: { pageId: "p" } }]);
 });
