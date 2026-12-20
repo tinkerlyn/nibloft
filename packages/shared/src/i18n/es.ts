@@ -1855,6 +1855,7 @@ export const es: Catalogue = {
   "ink.objectDiscardChange": "Tu cambio en este elemento se eliminará de este iPad. No se puede deshacer.",
   "ink.objectGone": "Este elemento se eliminó mientras tanto, así que tu cambio no se guardó.",
   "ink.objectInvalid": "Este elemento no se puede guardar.",
+  "ink.objectItem": "Elemento",
   "ink.objectModeHint": "Con el dedo se añaden, seleccionan, mueven y editan textos, notas y formas. El Pencil sigue dibujando.",
   "ink.objectRedo": "Rehacer el cambio en la pizarra",
   "ink.objectRefusedChanged": "Alguien cambió este elemento antes, así que tu cambio no se envió.",

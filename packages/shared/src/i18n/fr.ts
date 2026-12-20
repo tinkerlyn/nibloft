@@ -1858,6 +1858,7 @@ export const fr: Messages = {
   "ink.objectDiscardChange": "Votre modification de cet élément sera supprimée de cet iPad. Cette action est irréversible.",
   "ink.objectGone": "Cet élément a été supprimé entre-temps : votre modification n’a pas été enregistrée.",
   "ink.objectInvalid": "Cet élément ne peut pas être enregistré.",
+  "ink.objectItem": "Élément",
   "ink.objectModeHint": "Le doigt ajoute, sélectionne, déplace et modifie textes, notes et formes. Le Pencil continue de dessiner.",
   "ink.objectRedo": "Rétablir la modification du tableau",
   "ink.objectRefusedChanged": "Quelqu’un a modifié cet élément avant vous : votre modification n’a pas été envoyée.",

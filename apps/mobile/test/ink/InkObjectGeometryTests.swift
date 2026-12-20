@@ -148,6 +148,10 @@ let resizes: [[Double]] = cases.resizes.map {
   let next = InkTextHandle(rawValue: $0.handle)!.resize(box, to: point($0.to), min: $0.min, keepAspect: $0.keepAspect)
   return [next.minX, next.minY, next.maxX, next.maxY]
 }
-let output: [String: Any] = ["hits": hits, "drags": drags, "fits": fits, "places": places, "resizes": resizes]
+// The sizes whose fit heights go with a selected note (what Style grows it to), each the fit height at that size.
+let sized = InkObjectGeometry.fits(text: "a few words that wrap across the note", rect: CGRect(x: 0, y: 0, width: 120, height: 40), measure: measure)
+let sizeFits = InkObjectGeometry.stickySizes.map { sized[$0]! }
+let output: [String: Any] = ["hits": hits, "drags": drags, "fits": fits, "places": places, "resizes": resizes,
+                             "stickySizes": InkObjectGeometry.stickySizes, "sizeFits": sizeFits]
 let json = try! JSONSerialization.data(withJSONObject: output, options: [.sortedKeys])
 print(String(data: json, encoding: .utf8)!)

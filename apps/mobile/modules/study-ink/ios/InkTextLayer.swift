@@ -5,7 +5,9 @@ import UIKit
 /// the selected text and where it is, and a part of the view that the keyboard should leave visible.
 @MainActor protocol InkTextHost: AnyObject {
   func textIntent(_ json: String, token: String)
-  func textSelected(_ id: String?, frame: CGRect?)
+  /// `fits`: for a selected note, the height it needs at each of the browser's text sizes, so that a size picked in
+  /// Style grows it in the same change (WhiteboardSurface.tsx `restyle`).
+  func textSelected(_ id: String?, frame: CGRect?, fits: [Double: Double]?)
   /// Keep `frame` (in the view) above `keyboardTop`, the keyboard's upper edge in the view, by moving the camera.
   func textReveal(_ frame: CGRect, keyboardTop: CGFloat)
   /// A message to show: typing or pasting past the limit was refused.
@@ -55,8 +57,9 @@ import UIKit
 }
 
 /// One item, drawn in ink units and scaled by the camera as a whole, so a text's glyphs and line breaks are the same at
-/// every zoom: a text, a note's words (its opaque colour lies under the ink, `InkNoteFillView`), a shape, or the quiet
-/// dashed box of an item this iPad cannot draw. Glyphs and strokes may reach past the box: the view has a margin.
+/// every zoom: a text, a note whole (its shadow, opaque colour and words, draw.ts `drawSticky`), a shape, or the quiet
+/// dashed box of an item this iPad cannot draw. Glyphs, strokes and a note's shadow may reach past the box: the view
+/// has a margin.
 @MainActor final class InkTextItemView: UIView {
   private(set) var spec: InkTextSpec
   private(set) var layout: InkTextLayout
@@ -65,8 +68,19 @@ import UIKit
     switch spec.objectKind {
     case .shape: InkObjectGeometry.strokeWidth(spec) * (InkObjectGeometry.headHalfWidth + 1) + 2
     case .other: 2
-    case .text, .sticky: max(spec.size * 0.5, 2)
+    case .text: max(spec.size * 0.5, 2)
+    case .sticky: max(spec.size * 0.5, Self.shadowOffset + 1)
     }
+  }
+  /// draw.ts `STICKY_SHADOW`: a note's shadow lies 0.3 × 3 to the right and 3 below.
+  static let shadowOffset = 3.0
+  /// A note's colour and shadow without its words, while its words are being edited above the ink.
+  var wordsHidden = false {
+    didSet { if oldValue != wordsHidden { setNeedsDisplay() } }
+  }
+  /// The theme's shadow under a note (`style.noteShadow`).
+  var noteShadow = UIColor(white: 0, alpha: 0.1) {
+    didSet { if oldValue != noteShadow, spec.objectKind == .sticky { setNeedsDisplay() } }
   }
   var pixelScale: CGFloat = 1 {
     didSet { if abs(oldValue - pixelScale) > 0.01 { contentScaleFactor = pixelScale; setNeedsDisplay() } }
@@ -119,8 +133,12 @@ import UIKit
       drawWords(width: layout.width)
     case .sticky:
       guard let r = InkObjectGeometry.rect(spec.rect) else { return }
+      context.setFillColor(noteShadow.cgColor)
+      context.fill(r.offsetBy(dx: Self.shadowOffset * 0.3, dy: Self.shadowOffset))
+      context.setFillColor(InkTextColor.color(spec.fill ?? "#fef08aff").cgColor)
+      context.fill(r)
       let inner = InkObjectGeometry.stickyInner(r, size: spec.size)
-      guard inner.width > 0, inner.height > 0 else { return }
+      guard !wordsHidden, inner.width > 0, inner.height > 0 else { return }
       context.saveGState()
       context.clip(to: inner)
       drawWords(width: inner.width)
@@ -180,55 +198,6 @@ import UIKit
     }
     context.addPath(path)
     context.strokePath()
-  }
-}
-
-/// A note's opaque colour and its shadow (draw.ts `drawSticky`), under the ink: PencilKit draws every stroke in one
-/// layer, so a note's colour lies below all the ink and its words above it. Strokes written on a note stay visible,
-/// and so do strokes under it (the browser covers those).
-@MainActor final class InkNoteFillView: UIView {
-  private(set) var rect = CGRect.zero
-  private var fill = UIColor.clear
-  private var shadow = UIColor.clear
-  /// draw.ts `STICKY_SHADOW`: the shadow lies 0.3 × 3 to the right and 3 below.
-  private static let offset = 3.0
-
-  init() {
-    super.init(frame: .zero)
-    isOpaque = false
-    backgroundColor = .clear
-    isUserInteractionEnabled = false
-    layer.anchorPoint = .zero
-  }
-
-  @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
-
-  func update(rect: CGRect, fill: String, shadow: String?) {
-    let fill = InkTextColor.color(fill)
-    let shadow = shadow.map(InkTextColor.color) ?? UIColor(white: 0, alpha: 0.1)
-    guard rect != self.rect || fill != self.fill || shadow != self.shadow else { return }
-    self.rect = rect
-    self.fill = fill
-    self.shadow = shadow
-    bounds = CGRect(x: 0, y: 0, width: rect.width + Self.offset, height: rect.height + Self.offset)
-    setNeedsDisplay()
-  }
-
-  func place(scale: CGFloat, origin: CGPoint) {
-    transform = CGAffineTransform(scaleX: scale, y: scale)
-    layer.position = CGPoint(x: rect.minX * scale + origin.x, y: rect.minY * scale + origin.y)
-  }
-
-  var pixelScale: CGFloat = 1 {
-    didSet { if abs(oldValue - pixelScale) > 0.01 { contentScaleFactor = pixelScale; setNeedsDisplay() } }
-  }
-
-  override func draw(_ dirty: CGRect) {
-    guard let context = UIGraphicsGetCurrentContext() else { return }
-    context.setFillColor(shadow.cgColor)
-    context.fill(CGRect(x: Self.offset * 0.3, y: Self.offset, width: rect.width, height: rect.height))
-    context.setFillColor(fill.cgColor)
-    context.fill(CGRect(x: 0, y: 0, width: rect.width, height: rect.height))
   }
 }
 
@@ -298,14 +267,14 @@ enum InkTextColor {
 
 /// The texts, notes and shapes of one sheet or board over its ink, and the Text mode that places, selects, moves,
 /// resizes and edits them. Outside Text mode nothing here takes a touch: the layer only draws, and VoiceOver reads each
-/// item. Notes' colours lie in `underlay`, which the view keeps under the ink.
+/// item. Notes and shapes lie in `underlay`, which the view keeps under the ink; texts lie here, above it.
 @MainActor final class InkTextLayer: UIView, UITextViewDelegate {
   weak var host: InkTextHost?
   private var specs: [InkTextSpec] = []
   private var version = -1
   private var views = [String: InkTextItemView]()
-  private var fills = [String: InkNoteFillView]()
-  /// The notes' colours, in drawing order: the view puts this between the paper and the ink.
+  /// Notes, shapes and placeholders, whole and in drawing order: the view puts this between the paper and the ink
+  /// (PencilKit draws every stroke in one layer, so nothing can lie between two strokes).
   let underlay: UIView = {
     let view = UIView()
     view.isUserInteractionEnabled = false
@@ -408,10 +377,6 @@ enum InkTextColor {
       view.removeFromSuperview()
       views[id] = nil
     }
-    for (id, fill) in fills where !ids.contains(id) || views[id]?.spec.objectKind != .sticky {
-      fill.removeFromSuperview()
-      fills[id] = nil
-    }
     for spec in list {
       let view = views[spec.id] ?? {
         let view = InkTextItemView(spec: spec)
@@ -419,16 +384,20 @@ enum InkTextColor {
         return view
       }()
       view.update(spec)
-      updateFill(spec)
+      view.noteShadow = style.noteShadow.map(InkTextColor.color) ?? UIColor(white: 0, alpha: 0.1)
       describe(view)
-      view.isHidden = session?.id == spec.id
+      showEditing(view, session?.id == spec.id)
     }
     order = list.map(\.id)
-    // Drawing order: later above. Texts, words of notes and shapes sit above the ink and notes' colours below it
-    // (PencilKit draws every stroke in one layer).
+    // Drawing order, later above, in two layers: notes, shapes and placeholders under the ink, each note whole, so an
+    // upper note or a filled shape hides what lies under it among them; texts above the ink, as before.
     for id in order {
-      if let view = views[id] { insertSubview(view, belowSubview: chrome) }
-      if let fill = fills[id] { underlay.bringSubviewToFront(fill) }
+      guard let view = views[id] else { continue }
+      if Self.underInk(view.spec) {
+        if view.superview === underlay { underlay.bringSubviewToFront(view) } else { underlay.addSubview(view) }
+      } else {
+        insertSubview(view, belowSubview: chrome)
+      }
     }
     if let editor { bringSubviewToFront(editor) }
     if let selectedId, views[selectedId] == nil, session?.id != selectedId { select(nil) }
@@ -442,28 +411,24 @@ enum InkTextColor {
     place(settled: settled)
   }
 
-  /// A note's colour under the ink follows its box; other kinds have none.
-  private func updateFill(_ spec: InkTextSpec) {
-    guard spec.objectKind == .sticky, let rect = InkObjectGeometry.rect(spec.rect) else {
-      fills[spec.id]?.removeFromSuperview()
-      fills[spec.id] = nil
-      return
+  /// Everything but a text lies under the ink.
+  static func underInk(_ spec: InkTextSpec) -> Bool { spec.objectKind != .text }
+
+  /// An item being edited: a text gives way to its editor; a note keeps its colour, and only its words give way.
+  private func showEditing(_ view: InkTextItemView, _ editing: Bool) {
+    if view.spec.objectKind == .sticky {
+      view.isHidden = false
+      view.wordsHidden = editing
+    } else {
+      view.wordsHidden = false
+      view.isHidden = editing
     }
-    let fill = fills[spec.id] ?? {
-      let fill = InkNoteFillView()
-      fills[spec.id] = fill
-      underlay.addSubview(fill)
-      return fill
-    }()
-    fill.update(rect: rect, fill: spec.fill ?? "#fef08aff", shadow: style.noteShadow)
-    fill.place(scale: scale, origin: origin)
   }
 
   /// Shows `spec` while a gesture is under way, before the page has it.
   private func preview(_ spec: InkTextSpec) {
     views[spec.id]?.update(spec)
     views[spec.id]?.place(scale: scale, origin: origin)
-    updateFill(spec)
   }
 
   private func place(settled: Bool = true) {
@@ -474,13 +439,6 @@ enum InkTextColor {
         // Sharp at this zoom where it is on screen, within a bounded backing store; off screen, the least memory.
         view.pixelScale = InkTextLayoutEngine.pixelScale(
           side: max(view.bounds.width, view.bounds.height), screenScale: pixels, cameraScale: scale, visible: view.frame.intersects(bounds))
-      }
-    }
-    for fill in fills.values {
-      fill.place(scale: scale, origin: origin)
-      if settled {
-        fill.pixelScale = InkTextLayoutEngine.pixelScale(
-          side: max(fill.bounds.width, fill.bounds.height), screenScale: pixels, cameraScale: scale, visible: fill.frame.intersects(bounds))
       }
     }
     if let editor, let session { placeEditor(editor, session.spec) }
@@ -535,8 +493,20 @@ enum InkTextColor {
     chrome.handles = selectedId.flatMap { views[$0]?.spec }.map(InkObjectGeometry.handles) ?? InkTextHandle.text
     chrome.ends = selectedEnds()
     chrome.showsHandles = session == nil && mode && editable
-    host?.textSelected(session == nil ? selectedId : nil, frame: session == nil ? frame : nil)
+    let spec = session == nil ? selectedId.flatMap { views[$0]?.spec } : nil
+    host?.textSelected(session == nil ? selectedId : nil, frame: session == nil ? frame : nil, fits: spec.flatMap(fits))
   }
+
+  /// The height a note needs at each size Style offers (text.ts `stickyFitHeight`), measured as its words are drawn.
+  /// Measured once per text and box: the chrome follows every camera move.
+  private func fits(_ spec: InkTextSpec) -> [Double: Double]? {
+    guard spec.objectKind == .sticky, let r = InkObjectGeometry.rect(spec.rect) else { return nil }
+    if let fitted, fitted.text == spec.text, fitted.rect == r { return fitted.fits }
+    let fits = InkObjectGeometry.fits(text: spec.text, rect: r, measure: { InkTextMeasure.width($0, size: $1) })
+    fitted = (spec.text, r, fits)
+    return fits
+  }
+  private var fitted: (text: String, rect: CGRect, fits: [Double: Double])?
 
   /// What a finger can take hold of on the selected item: a handle of its box, or a line's end.
   enum Grip: Equatable {
@@ -779,7 +749,7 @@ enum InkTextColor {
     editor.tintColor = InkTextColor.color(spec.color)
     self.editor = editor
     addSubview(editor)
-    views[spec.id]?.isHidden = true
+    if let view = views[spec.id] { showEditing(view, true) }
     placeEditor(editor, spec)
     editor.becomeFirstResponder()
     let end = editor.endOfDocument
@@ -834,7 +804,7 @@ enum InkTextColor {
     editor.delegate = nil
     editor.resignFirstResponder()
     editor.removeFromSuperview()
-    views[session.id]?.isHidden = false
+    if let view = views[session.id] { showEditing(view, false) }
     commit(session, text: text)
     updateChrome()
   }
@@ -1045,6 +1015,6 @@ enum InkTextColor {
 
   /// The items in drawing order, for the view's accessibility elements.
   var accessibleItems: [UIView] {
-    order.compactMap { views[$0] }.filter { !$0.isHidden } + (editor.map { [$0] } ?? [])
+    order.compactMap { views[$0] }.filter { !$0.isHidden && !$0.wordsHidden } + (editor.map { [$0] } ?? [])
   }
 }

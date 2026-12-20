@@ -10,7 +10,8 @@ import { Client } from "../../../server/test/helpers.ts";
 import { ConnectionClient } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
 import { addRefusedTextAsCopy } from "../../src/ink/objects/copy";
-import { discardRefusedText, mergeRefusedInk, readRefusedTexts } from "../../src/ink/objects/refusals";
+import { canCopyRefusedText, describeTextRefusal, discardRefusedText, mergeRefusedInk, readRefusedTexts } from "../../src/ink/objects/refusals";
+import { forgetSeen } from "../../src/ink/objects/seen";
 import { readRefusedInk } from "../../src/ink/sync/refused";
 import { TextHistory } from "../../src/ink/objects/history";
 import { nativeTexts, refusedTextMutations, TextRefused, textMutations } from "../../src/ink/objects/text";
@@ -1063,43 +1064,146 @@ it("undoes and redoes note and shape gestures, and drops an undo once the browse
   expect((await web(f, pageId, scopeId)).find((entry) => entry.id === shapeId).payload.stroke).toEqual({ color: "default", width: 1.5 });
 });
 
-for (const kind of ["sticky", "shape"])
-  it(`keeps the iPad's offline change to a ${kind === "sticky" ? "note" : "shape"} the browser changed first: listed as one entry naming the kind, Add as a copy puts it beside theirs`, async () => {
+it("keeps the words typed into a note the browser changed first: one entry naming the note, Add as a copy puts them beside theirs", async () => {
+  const f = await fixture();
+  const { pageId, sync, scopeId } = await f.page("whiteboard");
+  const id = randomUUID();
+  await gesture(sync, scopeId, { type: "place", id, kind: "sticky", start: [0, 0], end: [0, 0], moved: false, style: noteStyle });
+  await sync.sync();
+  f.setOffline(true);
+  await gesture(sync, scopeId, { type: "text", kind: "sticky", id, rev: 1, initial: "", text: "Mine", copyId: randomUUID() });
+  await browserOp(f, pageId, { op: "update", id, baseRev: 1, payload: { text: "Theirs" } });
+  f.setOffline(false);
+  await sync.sync();
+  const refusals = await readRefusedTexts(f.replica);
+  expect(refusals).toHaveLength(1);
+  const [refusal] = refusals;
+  expect(refusal).toMatchObject({ itemId: id, type: "sticky", action: "edit", reason: "rev_mismatch" });
+  expect(describeTextRefusal(refusal, "Board", (key) => key)).toMatchObject({ title: "whiteboard.sticky · ink.textEdited", copy: true, message: "ink.objectRefusedChangedCopy" });
+  expect(mergeRefusedInk(await f.replica.readSnapshot(readRefusedInk), refusals)).toHaveLength(1);
+  expect(await addRefusedTextAsCopy(f.replica, sync, refusal)).toBe(true);
+  expect(await readRefusedTexts(f.replica)).toEqual([]);
+  await sync.sync();
+  const server = await web(f, pageId, scopeId);
+  expect(server.find((entry) => entry.id === id).payload).toMatchObject({ text: "Theirs" });
+  // Beside theirs, 24 to the right and down, with the person's words.
+  expect(server.find((entry) => entry.id !== id).payload).toEqual({ rect: [-86, -86, 220, 220], text: "Mine", color: "yellow" });
+});
+
+it("offers only Discard for a move or restyle of a shape the browser changed first: a copy would duplicate their shape", async () => {
+  const f = await fixture();
+  const { pageId, sync, scopeId } = await f.page("whiteboard");
+  const id = randomUUID();
+  await gesture(sync, scopeId, { type: "place", id, kind: "shape", start: [0, 0], end: [100, 50], moved: true, style: shapeStyle("rect") });
+  await sync.sync();
+  f.setOffline(true);
+  await gesture(sync, scopeId, { type: "style", id, color: "red", fill: "yellow" });
+  await gesture(sync, scopeId, { type: "transform", id, m: [1, 0, 0, 1, 10, 10] });
+  await browserOp(f, pageId, { op: "update", id, baseRev: 1, payload: { stroke: { width: 10 } } });
+  f.setOffline(false);
+  await sync.sync();
+  const refusals = await readRefusedTexts(f.replica);
+  expect(refusals).toHaveLength(1);
+  const [refusal] = refusals;
+  expect(refusal).toMatchObject({ itemId: id, type: "shape", action: "style", reason: "rev_mismatch" });
+  expect(canCopyRefusedText(refusal)).toBe(false);
+  // One entry claiming both refused operations, naming the shape, saying someone changed it first.
+  expect(mergeRefusedInk(await f.replica.readSnapshot(readRefusedInk), refusals)).toHaveLength(1);
+  expect(describeTextRefusal(refusal, "Board", (key) => key)).toMatchObject({
+    title: "whiteboard.shape · ink.objectRestyled",
+    copy: false,
+    message: "ink.objectRefusedChanged",
+    discardMessage: "ink.objectDiscardChange",
+  });
+  expect(await addRefusedTextAsCopy(f.replica, sync, refusal)).toBe(false);
+  await discardRefusedText(f.replica, refusal);
+  expect(await readRefusedTexts(f.replica)).toEqual([]);
+  await sync.sync();
+  // Only theirs, unchanged by the iPad.
+  expect((await web(f, pageId, scopeId)).map((entry) => [entry.id, entry.payload])).toEqual([[id, { shape: "rect", rect: [0, 0, 100, 50], stroke: { color: "default", width: 10 } }]]);
+});
+
+it("offers a refused new shape as a copy: the shape the person made, as their later changes left it", async () => {
+  const f = await fixture();
+  const { pageId, sync, scopeId } = await f.page("whiteboard");
+  const id = randomUUID();
+  f.setOffline(true);
+  await gesture(sync, scopeId, { type: "place", id, kind: "shape", start: [0, 0], end: [100, 50], moved: true, style: shapeStyle("ellipse") });
+  await gesture(sync, scopeId, { type: "style", id, color: "red" });
+  // The browser made an item with the same ID first: the create is refused, and the restyle that relied on it.
+  await browserOp(f, pageId, { op: "create", item: { id, scopeId, type: "text", order: "a0", payload: payload(500, 500, "Theirs") } });
+  f.setOffline(false);
+  await sync.sync();
+  const refusals = await readRefusedTexts(f.replica);
+  expect(refusals).toHaveLength(1);
+  const [refusal] = refusals;
+  expect(refusal).toMatchObject({ type: "shape", action: "create", reason: "item_exists" });
+  expect(describeTextRefusal(refusal, "Board", (key) => key)).toMatchObject({ title: "whiteboard.ellipse · ink.textMade", copy: true });
+  expect(await addRefusedTextAsCopy(f.replica, sync, refusal)).toBe(true);
+  await sync.sync();
+  // Beside where the person made it (the item under that ID is someone else's text).
+  const copy = (await web(f, pageId, scopeId)).find((entry) => entry.id !== id);
+  expect(copy).toMatchObject({ type: "shape", payload: { shape: "ellipse", rect: [24, 24, 100, 50], stroke: { color: "red", width: 3 } } });
+});
+
+for (const kind of ["sticky", "text"])
+  it(`keeps the words typed into a ${kind === "sticky" ? "note" : "text"} the browser deleted: listed by its kind, copied where and as it was; after a relaunch listed as an item`, async () => {
     const f = await fixture();
     const { pageId, sync, scopeId } = await f.page("whiteboard");
     const id = randomUUID();
-    if (kind === "sticky") await gesture(sync, scopeId, { type: "place", id, kind, start: [0, 0], end: [0, 0], moved: false, style: noteStyle });
-    else await gesture(sync, scopeId, { type: "place", id, kind, start: [0, 0], end: [100, 50], moved: true, style: shapeStyle("rect") });
+    if (kind === "sticky")
+      await gesture(sync, scopeId, { type: "place", id, kind, start: [100, 100], end: [100, 100], moved: false, style: { color: "#60a5fa66", size: 28 } });
+    else await gesture(sync, scopeId, { type: "create", id, payload: payload(100, 100, "Old", { size: 32, color: "blue" }) });
     await sync.sync();
     f.setOffline(true);
-    if (kind === "sticky") await gesture(sync, scopeId, { type: "text", kind, id, rev: 1, initial: "", text: "Mine", copyId: randomUUID() });
-    else {
-      await gesture(sync, scopeId, { type: "style", id, color: "red", fill: "yellow" });
-      await gesture(sync, scopeId, { type: "transform", id, m: [1, 0, 0, 1, 10, 10] });
-    }
-    await browserOp(f, pageId, { op: "update", id, baseRev: 1, payload: kind === "sticky" ? { text: "Theirs" } : { stroke: { width: 10 } } });
+    // A bare { text } patch: a note's edit that did not grow it looks like a text's.
+    await gesture(sync, scopeId, { type: "text", kind, id, rev: 1, initial: kind === "sticky" ? "" : "Old", text: "Mine", copyId: randomUUID() });
+    await browserOp(f, pageId, { op: "delete", id, baseRev: 1 });
     f.setOffline(false);
     await sync.sync();
-    const refusals = await readRefusedTexts(f.replica);
-    expect(refusals).toHaveLength(1);
-    const [refusal] = refusals;
-    expect(refusal).toMatchObject({ itemId: id, type: kind, action: kind === "sticky" ? "edit" : "style", reason: "rev_mismatch" });
-    if (kind === "shape") expect(refusal.payload).toMatchObject({ shape: "rect", rect: [10, 10, 100, 50], stroke: { color: "red", width: 10 }, fill: "yellow" });
-    // One entry in the one list, claiming both refused operations of the shape.
-    const entries = mergeRefusedInk(await f.replica.readSnapshot(readRefusedInk), refusals);
-    expect(entries).toHaveLength(1);
+    const [refusal] = await readRefusedTexts(f.replica);
+    expect(refusal).toMatchObject({ type: kind, action: "edit", reason: "item_deleted", text: "Mine" });
+    expect(describeTextRefusal(refusal, "Board", (key) => key).title).toBe(`${kind === "sticky" ? "whiteboard.sticky" : "whiteboard.text"} · ink.textEdited`);
+
+    // After a relaunch nothing is known of the item: listed neutrally, the words still there to read and copy.
+    forgetSeen();
+    const [relaunched] = await readRefusedTexts(f.replica);
+    expect(relaunched).toMatchObject({ type: "unknown", text: "Mine" });
+    expect(describeTextRefusal(relaunched, "Board", (key) => key)).toMatchObject({ title: "ink.objectItem · ink.textEdited", quote: "“Mine”", copy: true });
+
+    // With what this process saw of it, the copy is the same kind, where and as it was, 24 to the right and down.
     expect(await addRefusedTextAsCopy(f.replica, sync, refusal)).toBe(true);
-    expect(await readRefusedTexts(f.replica)).toEqual([]);
     await sync.sync();
-    const server = await web(f, pageId, scopeId);
-    const theirs = server.find((entry) => entry.id === id);
-    const copy = server.find((entry) => entry.id !== id);
-    expect(theirs.payload).toMatchObject(kind === "sticky" ? { text: "Theirs" } : { stroke: { color: "default", width: 10 }, rect: [0, 0, 100, 50] });
-    // Beside theirs, 24 to the right and down: the person's words, or the shape as they left it.
-    expect(copy.payload).toEqual(
-      kind === "sticky" ? { rect: [-86, -86, 220, 220], text: "Mine", color: "yellow" } : { shape: "rect", rect: [24, 24, 100, 50], stroke: { color: "red", width: 10 }, fill: "yellow" },
+    const [copy] = await web(f, pageId, scopeId);
+    expect(copy).toMatchObject(
+      kind === "sticky"
+        ? { type: "sticky", payload: { rect: [14, 14, 220, 220], text: "Mine", color: "#60a5fa66", size: 28 } }
+        : { type: "text", payload: { x: 124, y: 124, text: "Mine", size: 32, color: "blue" } },
     );
   });
+
+it("copies an item gone here whose kind nothing remembers as a text at the board's origin, as before notes", async () => {
+  const f = await fixture();
+  const { pageId, sync, scopeId } = await f.page("whiteboard");
+  const id = randomUUID();
+  await gesture(sync, scopeId, { type: "place", id, kind: "sticky", start: [100, 100], end: [100, 100], moved: false, style: noteStyle });
+  await sync.sync();
+  f.setOffline(true);
+  await gesture(sync, scopeId, { type: "text", kind: "sticky", id, rev: 1, initial: "", text: "Mine", copyId: randomUUID() });
+  await browserOp(f, pageId, { op: "delete", id, baseRev: 1 });
+  f.setOffline(false);
+  await sync.sync();
+  // A relaunch: a fresh engine and no memory of the note.
+  forgetSeen();
+  await f.relaunch();
+  const fresh = new SurfaceInkSync(f.replica, pageId, f.transports.surfaces);
+  await fresh.sync();
+  const [refusal] = await readRefusedTexts(f.replica);
+  expect(refusal).toMatchObject({ type: "unknown", text: "Mine" });
+  expect(await addRefusedTextAsCopy(f.replica, fresh, refusal)).toBe(true);
+  await fresh.sync();
+  expect((await web(f, pageId, scopeId)).map((entry) => [entry.type, entry.payload])).toEqual([["text", { x: 0, y: 0, size: 24, color: "default", text: "Mine" }]]);
+});
 
 it("keeps an item kind or shape a newer version adds untouched: shown as a placeholder, never changed, never sent", async () => {
   const f = await fixture();
@@ -1169,7 +1273,8 @@ for (const what of ["style", "end", "delete"])
 
 // ---- Strokes and sheets, exactly as before notes and shapes: the requests a fixed scenario sends through the engine
 // on a Notebook and on a Whiteboard, against a frozen copy of what `main` sent before this work (regenerate only on
-// purpose, with INK_PARITY_WRITE=1, from a checkout whose stroke and sheet behaviour is the reference).
+// purpose, with INK_PARITY_WRITE=1, from a checkout whose stroke and sheet behaviour is the reference: that run writes
+// the file and fails, so it can never pass by accident).
 
 const PARITY = new URL("../fixtures/ink-parity/stroke-sheet-requests.json", import.meta.url);
 const fixedId = (n) => `0190d7a4-0000-7000-8000-${String(n).padStart(12, "0")}`;
@@ -1238,6 +1343,8 @@ it("sends strokes and sheet changes on a Notebook and strokes on a Whiteboard ex
     const { mkdirSync, writeFileSync } = await import("node:fs");
     mkdirSync(new URL(".", PARITY), { recursive: true });
     writeFileSync(PARITY, JSON.stringify(recorded, null, 2) + "\n");
+    // Writing the reference is never a passing run: compare it again in a normal run, without the variable.
+    throw new Error(`Wrote ${PARITY.pathname}; run again without INK_PARITY_WRITE to compare.`);
   }
   expect(recorded).toEqual(JSON.parse(readFileSync(PARITY, "utf8")));
 });

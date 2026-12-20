@@ -169,6 +169,19 @@ describe("gestures on notes and shapes", () => {
     expect(typed.inverse).toEqual({ type: "patch", id: id(1), patch: { text: "", rect: [-110, -110, 220, 220] }, expectRev: 2, expect: { payload: { text: "Hello", rect: [-110, -110, 220, 300] } } });
   });
 
+  it("grows a note to fit its words at a new size from Style, in the same change, and undoes both", () => {
+    const current = note(1);
+    const gesture = textMutations([current], BOARD, { type: "style", id: id(1), size: 40, grow: 210.004 });
+    expect(gesture.mutations).toEqual([{ op: "update", id: id(1), baseRev: 1, payload: { size: 40, rect: [10, 20, 200, 210] } }]);
+    expect(gesture.inverse).toEqual({ type: "patch", id: id(1), patch: { size: null, rect: [10, 20, 200, 120] }, expectRev: 2, expect: { payload: { size: 40, rect: [10, 20, 200, 210] } } });
+    // A smaller size, or words that already fit, keep the box (never shrinks), as in the browser.
+    expect(textMutations([current], BOARD, { type: "style", id: id(1), size: 14, grow: 120 }).mutations).toEqual([{ op: "update", id: id(1), baseRev: 1, payload: { size: 14 } }]);
+    // Only a size change grows; a colour pick ignores a height, and a text never takes one.
+    expect(textMutations([current], BOARD, { type: "style", id: id(1), color: "pink", grow: 400 }).mutations).toEqual([{ op: "update", id: id(1), baseRev: 1, payload: { color: "pink" } }]);
+    const words = item(2, "text", { x: 0, y: 0, text: "Hi", size: 24, color: "default" });
+    expect(textMutations([words], BOARD, { type: "style", id: id(2), size: 40, grow: 400 }).mutations).toEqual([{ op: "update", id: id(2), baseRev: 1, payload: { size: 40 } }]);
+  });
+
   it("keeps a note's words beside it, 24 to the right and down, when someone changed it meanwhile", () => {
     const theirs = note(1, { text: "Theirs" }, 3);
     const gesture = textMutations([theirs], BOARD, { type: "text", kind: "sticky", id: id(1), rev: 1, initial: "Note", text: "Mine", copyId: id(2) });
@@ -276,11 +289,17 @@ describe("gestures on notes and shapes", () => {
 describe("Changes not sent names the kind of each refused item", () => {
   const t = ((key: string, params?: Record<string, unknown>) => (params?.text ? `${key}(${String(params.text)})` : key)) as never;
   const base = { pageId: "p", itemId: "i", reason: "rev_mismatch", sequences: [1], detached: false };
-  it("says note or the shape's kind, quotes a note's words, and offers a shape as a copy as it was left", () => {
+  it("says note or the shape's kind, quotes a note's words, and offers a copy only of what the person made or typed", () => {
     const noteEdit = describeTextRefusal({ ...base, type: "sticky", action: "edit", text: "Mine" }, "Board", t);
     expect(noteEdit).toMatchObject({ title: "whiteboard.sticky · ink.textEdited", copy: true, quote: "“Mine”", message: "ink.objectRefusedChangedCopy" });
+    // A restyle, move or resize of someone else's changed note or shape: nothing of the person's to keep, Discard only.
     const shape = describeTextRefusal({ ...base, type: "shape", action: "style", text: "", payload: { shape: "ellipse" } }, "Board", t);
-    expect(shape).toMatchObject({ title: "whiteboard.ellipse · ink.objectRestyled", copy: true, quote: "", message: "ink.objectRefusedChangedCopy", discardMessage: "ink.objectDiscardChange" });
+    expect(shape).toMatchObject({ title: "whiteboard.ellipse · ink.objectRestyled", copy: false, quote: "", message: "ink.objectRefusedChanged", discardMessage: "ink.objectDiscardChange" });
+    expect(describeTextRefusal({ ...base, type: "shape", action: "move", text: "", payload: { shape: "line" } }, "Board", t)).toMatchObject({ copy: false });
+    expect(describeTextRefusal({ ...base, type: "sticky", action: "move", text: "Words", payload: { rect: [0, 0, 1, 1], text: "Words" } }, "Board", t)).toMatchObject({ copy: false, message: "ink.objectRefusedChanged" });
+    expect(describeTextRefusal({ ...base, type: "sticky", action: "style", text: "Words" }, "Board", t)).toMatchObject({ copy: false });
+    // A new shape the person made is theirs to keep.
+    expect(describeTextRefusal({ ...base, type: "shape", action: "create", text: "", payload: { shape: "rect", rect: [0, 0, 1, 1] } }, "Board", t)).toMatchObject({ copy: true });
     // Deleting a shape has nothing to keep; a shape refused as invalid would be refused again.
     expect(describeTextRefusal({ ...base, type: "shape", action: "delete", text: "", payload: { shape: "line" } }, "Board", t)).toMatchObject({ copy: false, message: "ink.objectRefusedChanged" });
     expect(describeTextRefusal({ ...base, reason: "invalid", type: "shape", action: "create", text: "", payload: { shape: "arrow" } }, "Board", t)).toMatchObject({
@@ -288,6 +307,11 @@ describe("Changes not sent names the kind of each refused item", () => {
       copy: false,
       message: "ink.objectRefusedInvalid",
     });
+    // A text keeps its rule: its words can be added back when it was made or edited.
+    expect(describeTextRefusal({ ...base, type: "text", action: "edit", text: "Mine" }, "Board", t)).toMatchObject({ copy: true, message: "ink.textRefusedChangedCopy" });
+    expect(describeTextRefusal({ ...base, type: "text", action: "move", text: "Mine" }, "Board", t)).toMatchObject({ copy: false, message: "ink.textRefusedChanged" });
+    // An item gone here whose kind is not known: listed as an item, its words kept.
+    expect(describeTextRefusal({ ...base, type: "unknown", action: "edit", text: "Mine" }, "Board", t)).toMatchObject({ title: "ink.objectItem · ink.textEdited", copy: true, message: "ink.objectRefusedChangedCopy" });
   });
 });
 
@@ -348,6 +372,8 @@ describe.skipIf(!hasSwift())("the iPad's (Swift) geometry matches the browser's"
         fits: number[];
         places: Record<string, unknown>[];
         resizes: number[][];
+        stickySizes: number[];
+        sizeFits: number[];
       };
       const wrong = hits.map((c, i) => ({ c, web: answers[i], ipad: native.hits[i] })).filter((r) => r.web !== r.ipad);
       expect(wrong.slice(0, 5)).toEqual([]);
@@ -361,6 +387,11 @@ describe.skipIf(!hasSwift())("the iPad's (Swift) geometry matches the browser's"
         for (const key of ["rect", "from", "to"]) if (key in payload) expected[key] = payload[key];
         expect(native.places[i], JSON.stringify(p)).toEqual(expected);
       });
+      // The heights sent with a selected note are the browser's fit at each size Style offers.
+      expect(native.stickySizes).toEqual([...WEB_STICKY_SIZES]);
+      native.stickySizes.forEach((size, i) =>
+        expect(native.sizeFits[i]).toBeCloseTo(webFit({ rect: [0, 0, 120, 40], text: "a few words that wrap across the note", size }, measure), 9),
+      );
       resizes.forEach((r, i) => expect(native.resizes[i], JSON.stringify(r)).toEqual(webResize(r.box as never, r.handle as never, r.to[0]!, r.to[1]!, { keepAspect: r.keepAspect, min: r.min })));
     } finally {
       rmSync(dir, { recursive: true, force: true });

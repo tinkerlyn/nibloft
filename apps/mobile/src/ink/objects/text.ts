@@ -55,8 +55,11 @@ export type TextIntent =
   | { type: "width"; id: string; x: number; width: number }
   /** A line's or an arrow's end dragged to `point`. */
   | { type: "end"; id: string; end: "from" | "to"; point: Point }
-  /** `color` is a shape's stroke colour; `width` its stroke width; `fill` null removes a fill. */
-  | { type: "style"; id: string; color?: string; size?: number; width?: number; fill?: string | null }
+  /**
+   * `color` is a shape's stroke colour; `width` its stroke width; `fill` null removes a fill. `grow`: the height a
+   * note needs at its new `size` (the browser's `stickyFitHeight`), measured by the view.
+   */
+  | { type: "style"; id: string; color?: string; size?: number; width?: number; fill?: string | null; grow?: number }
   | { type: "order"; id: string; where: "front" | "back" }
   | { type: "duplicate"; id: string; newId: string }
   | { type: "delete"; id: string; expectRev?: number; expect?: Expected }
@@ -371,8 +374,13 @@ function stylePatch(kind: ObjectKind, p: Record<string, unknown>, change: Extrac
   if (kind === "text" || kind === "sticky") {
     if (change.color !== undefined && p.color !== change.color) patch.color = change.color;
     const size = kind === "sticky" ? stickySize(p) : p.size;
-    // A note made larger in type keeps its box: the browser also grows it to fit, which needs the view's measure.
-    if (change.size !== undefined && size !== change.size) patch.size = change.size;
+    if (change.size !== undefined && size !== change.size) {
+      patch.size = change.size;
+      // As in the browser, a note grows to fit its words at the new size, in the same change (never shrinks).
+      const rect = p.rect as [number, number, number, number] | undefined;
+      if (kind === "sticky" && Array.isArray(rect) && change.grow !== undefined && change.grow > rect[3])
+        patch.rect = [rect[0], rect[1], rect[2], round(Math.min(100_000, change.grow))];
+    }
     return patch;
   }
   const stroke = (p.stroke ?? {}) as { color?: unknown; width?: unknown };

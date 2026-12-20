@@ -1855,6 +1855,7 @@ export const it: Catalogue = {
   "ink.objectDiscardChange": "La tua modifica a questo elemento verrà rimossa da questo iPad. Non si può annullare.",
   "ink.objectGone": "Questo elemento è stato eliminato nel frattempo, quindi la modifica non è stata salvata.",
   "ink.objectInvalid": "Questo elemento non può essere salvato.",
+  "ink.objectItem": "Elemento",
   "ink.objectModeHint": "Con il dito aggiungi, selezioni, sposti e modifichi testi, note e forme. La Pencil continua a disegnare.",
   "ink.objectRedo": "Ripristina la modifica alla lavagna",
   "ink.objectRefusedChanged": "Qualcuno ha modificato questo elemento prima di te, quindi la tua modifica non è stata inviata.",

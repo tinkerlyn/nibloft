@@ -172,6 +172,14 @@ enum InkObjectGeometry {
     return min(100_000, max(r.height, layout.height + 2 * size * stickyPadding))
   }
 
+  /// The sizes Style offers for a note (style.ts `STICKY_SIZES`).
+  static let stickySizes: [Double] = [14, 20, 28, 40]
+
+  /// The height a note needs at each of `stickySizes`: what a size picked in Style grows it to.
+  static func fits(text: String, rect r: CGRect, measure: InkTextLayoutEngine.Measure) -> [Double: Double] {
+    Dictionary(uniqueKeysWithValues: stickySizes.map { ($0, stickyFitHeight(text: text, size: $0, rect: r, measure: measure)) })
+  }
+
   /// A note or a closed shape with another box; a note's words follow into the new padding.
   static func withRect(_ spec: InkTextSpec, _ r: [Double]) -> InkTextSpec {
     var spec = spec

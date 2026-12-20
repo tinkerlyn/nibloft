@@ -1861,6 +1861,7 @@ export const de: Catalogue = {
   "ink.objectDiscardChange": "Deine Änderung an diesem Element wird von diesem iPad entfernt. Das lässt sich nicht rückgängig machen.",
   "ink.objectGone": "Dieses Element wurde inzwischen gelöscht, deshalb wurde deine Änderung nicht gespeichert.",
   "ink.objectInvalid": "Dieses Element kann nicht gespeichert werden.",
+  "ink.objectItem": "Element",
   "ink.objectModeHint": "Mit dem Finger Texte, Notizen und Formen hinzufügen, auswählen, verschieben und bearbeiten. Der Pencil zeichnet weiter.",
   "ink.objectRedo": "Änderung am Whiteboard wiederholen",
   "ink.objectRefusedChanged": "Jemand hat dieses Element zuerst geändert, deshalb wurde deine Änderung nicht gesendet.",

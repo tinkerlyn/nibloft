@@ -1847,6 +1847,7 @@ export const en = {
   "ink.objectDiscardChange": "Your change to this item will be removed from this iPad. This can’t be undone.",
   "ink.objectGone": "This item was deleted meanwhile, so your change wasn’t saved.",
   "ink.objectInvalid": "This item can’t be saved.",
+  "ink.objectItem": "Item",
   "ink.objectModeHint": "A finger adds, selects, moves and edits texts, notes and shapes. The Pencil keeps drawing.",
   "ink.objectRedo": "Redo board change",
   "ink.objectRefusedChanged": "Someone changed this item first, so your change wasn’t sent.",

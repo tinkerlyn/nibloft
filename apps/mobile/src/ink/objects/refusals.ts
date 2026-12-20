@@ -4,6 +4,7 @@ import { applyMergePatch, type MergePatch, type SurfaceMutation } from "../../re
 import type { Translate } from "../../sidebar/model";
 import { activeSurfaceInk } from "../sync/cache";
 import { discardedInk, groupRefusedInk, type RefusedInk, type SetAsideInk } from "../sync/refused";
+import { seenObject } from "./seen";
 
 /**
  * Gestures on texts, sticky notes and shapes of Notebook and Whiteboard pages that the server refused, or that were set
@@ -11,22 +12,27 @@ import { discardedInk, groupRefusedInk, type RefusedInk, type SetAsideInk } from
  * A refusal fails the operation and every queued operation that relied on it (../sync/surface.ts `fail`); nothing is
  * retried. Each item is listed once, naming its kind, with what was asked, where, its words shortened, and why. The
  * person's own work is kept: Discard drops only this iPad's refused operations of that item, and Add as a copy puts
- * what they typed or made back beside the current one under a fresh ID (docs/SURFACE_SYNC.md "Conflicts").
+ * what they typed or made back beside the current one under a fresh ID (docs/SURFACE_SYNC.md "Conflicts"): an item
+ * they made, or the words they typed. A refused move, resize or restyle of a note or shape has nothing of theirs to
+ * keep apart from the item someone else changed first, so it has Discard only.
  */
 
 export type TextRefusal = {
   pageId: string;
   /** The item the refused operations target. */
   itemId: string;
-  /** Its kind: a text (when absent), a note or a shape. */
-  type?: "text" | "sticky" | "shape";
+  /**
+   * Its kind: a text (when absent), a note or a shape; `unknown` for a change of an item gone here whose fields fit
+   * more than one kind and that this process never saw (after a relaunch): listed as an item.
+   */
+  type?: "text" | "sticky" | "shape" | "unknown";
   /** The sheet or board it is on, when known. */
   scopeId?: string;
   /** What the first refused operation asked. */
   action: "create" | "edit" | "move" | "style" | "delete";
   /** The person's words: what they typed, or the words of what they moved, restyled or deleted (none for a shape). */
   text: string;
-  /** The complete payload to put back as a copy, when the person typed or made it (a shape: as they left it). */
+  /** The complete payload to put back as a copy: the item the person made, or the item with the words they typed. */
   payload?: Record<string, unknown>;
   reason: string;
   sequences: number[];
@@ -43,20 +49,22 @@ const SHAPE_FIELDS = new Set(["rect", "from", "to", "stroke", "fill", "heads", "
 const OBJECT_TYPES = new Set(["text", "sticky", "shape"]);
 const SET_ASIDE = "set_aside";
 
-/** The kind a patch of an item no longer stored here belongs to, from the fields it sets; none for a stroke's. */
+/**
+ * The kind a patch of an item no longer stored here belongs to, from the fields only one kind has; `unknown` where
+ * they fit more than one (`{ text }` is a text's or a note's, `{ rect }` a note's or a shape's); none for a stroke's.
+ */
 function kindOfPatch(keys: readonly string[]): NonNullable<TextRefusal["type"]> | undefined {
   if (!keys.length) return undefined;
-  if (keys.every((key) => TEXT_FIELDS.has(key))) return "text";
-  if (keys.every((key) => STICKY_FIELDS.has(key)) && keys.some((key) => key !== "rect")) return "sticky";
-  if (keys.every((key) => SHAPE_FIELDS.has(key))) return "shape";
-  return undefined;
+  const fits = (fields: ReadonlySet<string>) => keys.every((key) => fields.has(key));
+  const kinds = [fits(TEXT_FIELDS) && "text", fits(STICKY_FIELDS) && "sticky", fits(SHAPE_FIELDS) && "shape"].filter(Boolean) as ("text" | "sticky" | "shape")[];
+  return kinds.length === 1 ? kinds[0] : kinds.length ? "unknown" : undefined;
 }
 
 /**
  * The targets of one operation that are listed by item: creates of texts, notes and shapes, and changes or deletions
  * of items this iPad knows as one (or, gone here, whose patch only sets such an item's fields).
  */
-function textTargets(mutations: readonly SurfaceMutation[], known: ReadonlyMap<string, ItemRow>) {
+function textTargets(mutations: readonly SurfaceMutation[], known: ReadonlyMap<string, ItemRow>, seen: (id: string) => { type: string } | undefined) {
   const out: { id: string; type: NonNullable<TextRefusal["type"]>; mutation: SurfaceMutation }[] = [];
   for (const mutation of mutations) {
     if (mutation.op === "create") {
@@ -67,7 +75,14 @@ function textTargets(mutations: readonly SurfaceMutation[], known: ReadonlyMap<s
         if (OBJECT_TYPES.has(item.type)) out.push({ id: mutation.id, type: item.type as NonNullable<TextRefusal["type"]>, mutation });
         continue;
       }
-      const type = mutation.op === "update" && mutation.payload ? kindOfPatch(Object.keys(mutation.payload)) : undefined;
+      // Gone here: the kind this process last saw it as, or what its fields tell.
+      const last = seen(mutation.id);
+      const type =
+        mutation.op !== "update" || !mutation.payload
+          ? undefined
+          : last && OBJECT_TYPES.has(last.type)
+            ? (last.type as NonNullable<TextRefusal["type"]>)
+            : kindOfPatch(Object.keys(mutation.payload));
       if (type) out.push({ id: mutation.id, type, mutation });
     }
   }
@@ -111,7 +126,7 @@ export function* readTextRefusals(tx: ReadTransaction): Task<TextRefusal[]> {
       continue;
     }
     const page = known.get(row.page_id) ?? new Map<string, ItemRow>();
-    for (const { id, type, mutation } of textTargets(mutations, page)) {
+    for (const { id, type, mutation } of textTargets(mutations, page, (itemId) => seenObject(row.page_id, itemId))) {
       const key = `${row.page_id}\n${id}\n${row.detached ? 1 : 0}`;
       const found = listed.get(key);
       const item = page.get(id);
@@ -121,14 +136,15 @@ export function* readTextRefusals(tx: ReadTransaction): Task<TextRefusal[]> {
       } catch {
         current = undefined;
       }
-      // What the person made: a create's payload, the words they typed, or a shape as their change left it.
+      // What the person made: a create's payload (the item as their later changes left it), or the words they typed
+      // into the item as it is here (gone here: as copy.ts finds it).
       const typed =
         mutation.op === "create"
           ? (mutation.item.payload as Record<string, unknown>)
-          : mutation.op === "update" && typeof mutation.payload?.text === "string" && current
-            ? { ...current, text: mutation.payload.text }
-            : type === "shape" && mutation.op === "update" && mutation.payload && (found?.payload ?? current)
-              ? (applyMergePatch((found?.payload ?? current) as never, mutation.payload as MergePatch) as Record<string, unknown>)
+          : mutation.op === "update" && found?.action === "create" && found.payload && mutation.payload
+            ? (applyMergePatch(found.payload as never, mutation.payload as MergePatch) as Record<string, unknown>)
+            : mutation.op === "update" && typeof mutation.payload?.text === "string" && current
+              ? { ...current, text: mutation.payload.text }
               : undefined;
       if (found) {
         if (!found.sequences.includes(row.sequence)) found.sequences.push(row.sequence);
@@ -185,9 +201,13 @@ export function discardRefusedText(replica: Replica, refusal: Pick<TextRefusal, 
 /** A refused change that carries text the person typed (a new text or note, or an edit of its words). */
 const typedRefusal = (refusal: Pick<TextRefusal, "action" | "text">) => (refusal.action === "create" || refusal.action === "edit") && refusal.text.trim().length > 0;
 
-/** A refused change with something of the person's to keep: words they typed, or a shape they made or changed. */
+/**
+ * A refused change with something of the person's to keep: an item they made, or words they typed into a text or a
+ * note. A move, resize, end drag or restyle of someone else's changed item has none (a copy would duplicate their
+ * item); texts keep the rule they had before notes and shapes.
+ */
 const keptWork = (refusal: Pick<TextRefusal, "action" | "text" | "payload"> & { type?: NonNullable<TextRefusal["type"]> }) =>
-  refusal.type === "shape" ? refusal.action !== "delete" && !!refusal.payload : typedRefusal(refusal);
+  refusal.type === "shape" ? refusal.action === "create" && !!refusal.payload : typedRefusal(refusal);
 
 /**
  * A refused change whose work can be added back as a new item: only where adding it can work (someone else changed
@@ -259,8 +279,9 @@ const OBJECT_REASONS: Record<string, MessageKey> = {
   dependency_failed: "ink.objectRefusedEarlier",
 };
 
-/** What people call the kind of a listed item (a shape by its own kind). */
+/** What people call the kind of a listed item (a shape by its own kind; an item whose kind isn't known here). */
 function kindTitle(refusal: Pick<TextRefusal, "payload"> & { type?: NonNullable<TextRefusal["type"]> }, t: Translate): string {
+  if (refusal.type === "unknown") return t("ink.objectItem");
   if (refusal.type === "sticky") return t("whiteboard.sticky");
   if (refusal.type === "shape") {
     const shape = refusal.payload?.shape;

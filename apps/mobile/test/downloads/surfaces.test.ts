@@ -260,6 +260,20 @@ it.each(["head", "epoch", "scope", "count", "cursor", "duplicate", "loop", "tomb
   },
 );
 
+it("keeps a note, shape or text a newer version writes (an unknown shape kind, fields it doesn't have) instead of refusing the board", async () => {
+  const f = await open();
+  // A newer browser's shape kind, and a text without fields today's rules require: the iPad keeps both as they are
+  // (it shows them as placeholders and never changes them), as the live pull does. A stroke is still checked whole.
+  f.items[0] = { ...f.items[0]!, type: "shape", payload: { shape: "star", rect: [0, 0, 10, 10], stroke: { color: "red", width: 3 }, points: 5 } };
+  f.items[1] = { ...f.items[1]!, type: "text", payload: { text: "Newer", anchor: [1, 2] } };
+  await f.select();
+  expect(f.queue.getStatuses().get(id)).toBe("ready");
+  const kept = (await f.read()).items.map(({ id: itemId, type, payload: body }) => ({ id: itemId, type, payload: body }));
+  expect(kept.sort((a, b) => a.id.localeCompare(b.id))).toEqual(
+    f.items.map(({ id: itemId, type, payload: body }) => ({ id: itemId, type, payload: body })).sort((a, b) => a.id.localeCompare(b.id)),
+  );
+});
+
 it("accepts identical foreground reconciliation during Load without sending edits or failing the pane", async () => {
   const f = await open();
   const failed = vi.fn();

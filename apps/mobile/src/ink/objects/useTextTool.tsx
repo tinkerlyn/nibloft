@@ -49,7 +49,8 @@ import {
  */
 
 type Frame = { x: number; y: number; width: number; height: number };
-export type TextSelectionEvent = NativeSyntheticEvent<{ id?: string; rect?: Frame }>;
+/** `fits`: for a note, the height it needs at each text size Style offers, keyed by the size. */
+export type TextSelectionEvent = NativeSyntheticEvent<{ id?: string; rect?: Frame; fits?: Record<string, number> }>;
 export type TextEditEvent = NativeSyntheticEvent<{ json: string }>;
 
 /** The tools of Text mode: what a finger on an empty spot makes. */
@@ -130,7 +131,7 @@ export function useTextTool({
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
   const [objectStyles, setStylesState] = useState(lastStyles);
   const [tool, setToolState] = useState(lastTool);
-  const [selection, setSelection] = useState<{ id: string; rect: Frame } | null>(null);
+  const [selection, setSelection] = useState<{ id: string; rect: Frame; fits?: Record<string, number> } | null>(null);
   const [popover, setPopover] = useState(false);
   const [reply, setReply] = useState<string>();
   const [bump, setBump] = useState(0);
@@ -286,8 +287,8 @@ export function useTextTool({
   const onTextEdit = useCallback((event: TextEditEvent) => fromNative(event.nativeEvent.json), [fromNative]);
   const fromChannel = useCallback((json: string) => fromNative(json, true), [fromNative]);
   const onTextSelection = useCallback((event: TextSelectionEvent) => {
-    const { id, rect } = event.nativeEvent;
-    setSelection(id && rect ? { id, rect } : null);
+    const { id, rect, fits } = event.nativeEvent;
+    setSelection(id && rect ? { id, rect, fits } : null);
     if (!id) setPopover(false);
   }, []);
   useEffect(() => {
@@ -324,7 +325,8 @@ export function useTextTool({
       if (pick.startsWith("size:")) {
         const size = Number(pick.slice(5));
         remember({ size });
-        if (target) void run({ type: "style", id: target.id, size });
+        const grow = selection?.id === target?.id ? selection?.fits?.[String(size)] : undefined;
+        if (target) void run({ type: "style", id: target.id, size, ...(grow !== undefined ? { grow } : {}) });
       } else if (pick.startsWith("color:")) {
         const color = pick.slice(6);
         remember({ color });
@@ -343,7 +345,7 @@ export function useTextTool({
       else if (target && pick === "delete") void run({ type: "delete", id: target.id });
       setPopover(false);
     },
-    [selected, styleKind, run],
+    [selected, selection, styleKind, run],
   );
 
   const undo = useCallback(() => {

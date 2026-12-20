@@ -789,7 +789,7 @@ struct SheetPaper: Decodable, Equatable {
   let onTextEdit = EventDispatcher()
   let onTextSelection = EventDispatcher()
   private let canvas = InkCanvas(frame: .zero)
-  /// The sheet's or board's texts, notes and shapes, over the ink (notes' colours under it), and Text mode
+  /// The sheet's or board's texts over the ink (notes and shapes whole in its `underlay`, under the ink), and Text mode
   /// (InkTextLayer.swift).
   private let textLayer = InkTextLayer()
   private lazy var textTap: UITapGestureRecognizer = {
@@ -883,7 +883,10 @@ struct SheetPaper: Decodable, Equatable {
   }
 
   override func toolChanged() {
-    panRecognizer.minimumNumberOfTouches = navigating || !canvas.fingerDraws ? 1 : 2
+    // With a note or shape tool a finger's drag makes one, so panning takes two fingers; it waits for the second
+    // rather than failing on the first (`twoFingersTakeOver`).
+    let placing = textMode && textTool != "text"
+    panRecognizer.minimumNumberOfTouches = !placing && (navigating || !canvas.fingerDraws) ? 1 : 2
   }
 
   // MARK: Texts
@@ -902,7 +905,10 @@ struct SheetPaper: Decodable, Equatable {
 
   /// What a finger on an empty spot makes in Text mode: "text", "sticky", or "shape:rect" (ellipse, line, arrow).
   var textTool = "text" {
-    didSet { textLayer.tool = textTool }
+    didSet {
+      textLayer.tool = textTool
+      toolChanged()
+    }
   }
 
   /// Text mode: a finger places, selects, moves, resizes and edits texts, notes and shapes, and pans elsewhere (two
@@ -968,11 +974,12 @@ struct SheetPaper: Decodable, Equatable {
     }
   }
 
-  func textSelected(_ id: String?, frame: CGRect?) {
+  func textSelected(_ id: String?, frame: CGRect?, fits: [Double: Double]?) {
     var event: [String: Any] = [:]
     if let id, let frame {
       event["id"] = id
       event["rect"] = ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height]
+      if let fits { event["fits"] = Dictionary(uniqueKeysWithValues: fits.map { (String(Int($0.key)), $0.value) }) }
     }
     onTextSelection(event)
   }
@@ -1014,6 +1021,8 @@ struct SheetPaper: Decodable, Equatable {
     canvas.dark = isBoard && dark
     paper.dark = dark
     paper.board = isBoard
+    // The paper draws only when asked: switching to or from dark mode while the page is open left it in the old colour.
+    paper.setNeedsDisplay()
     updateBlend()
     refresh()
   }
@@ -1116,6 +1125,7 @@ struct SheetPaper: Decodable, Equatable {
     if gestureRecognizer === panRecognizer, textMode, gestureRecognizer.numberOfTouches <= 1,
        textLayer.grabs(gestureRecognizer.location(in: textLayer)) { return false }
     guard gestureRecognizer === panRecognizer || gestureRecognizer === pinchRecognizer else { return true }
+    twoFingersTakeOver()
     // A second finger turns a finger stroke that just started into a move: drop the stroke.
     if canvas.busy {
       guard canvas.fingerDraws, gestureRecognizer.numberOfTouches >= 2 else { return false }
@@ -1125,8 +1135,18 @@ struct SheetPaper: Decodable, Equatable {
     return true
   }
 
+  /// A second finger during a drag that places, moves, resizes or drags an end: the drag is cancelled with nothing made
+  /// or changed (it commits only when it ends), and the fingers pan and zoom instead.
+  private func twoFingersTakeOver() {
+    guard textMode, [.began, .changed].contains(textDrag.state) else { return }
+    textDrag.isEnabled = false
+    textDrag.isEnabled = true
+  }
+
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-    (gestureRecognizer === panRecognizer && other === pinchRecognizer) || (gestureRecognizer === pinchRecognizer && other === panRecognizer)
+    let navigation = { (r: UIGestureRecognizer) in r === self.panRecognizer || r === self.pinchRecognizer }
+    // Pan and pinch go together; and a text drag under way leaves them waiting for a second finger, which takes over.
+    return (navigation(gestureRecognizer) && navigation(other)) || (gestureRecognizer === textDrag && navigation(other)) || (navigation(gestureRecognizer) && other === textDrag)
   }
 
   @objc private func moved(_ recognizer: UIGestureRecognizer) {

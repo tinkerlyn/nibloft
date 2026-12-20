@@ -2,11 +2,11 @@ import type { Replica } from "../../storage";
 import type { SurfaceInkSync } from "../sync/surface";
 import { newUuid } from "../sync/uuid";
 import { canCopyRefusedText, discardRefusedText, type TextRefusal } from "./refusals";
-import { objectKind, STICKY_DEFAULT_SIDE, transformObjectPatch } from "./kinds";
+import { objectKind, STICKY_DEFAULT_SIDE, transformObjectPatch, type ObjectKind } from "./kinds";
 import { COPY_OFFSET, textMutations } from "./text";
 
 /** `payload` of `type` moved by the copy offset from where `at` (the item as it is now, or as it was made) stands. */
-function placedCopy(type: NonNullable<TextRefusal["type"]>, payload: Record<string, unknown>, at: Record<string, unknown>): Record<string, unknown> {
+function placedCopy(type: ObjectKind, payload: Record<string, unknown>, at: Record<string, unknown>): Record<string, unknown> {
   const m: [number, number, number, number, number, number] = [1, 0, 0, 1, COPY_OFFSET, COPY_OFFSET];
   if (type === "text") return { ...payload, x: typeof at.x === "number" ? at.x + COPY_OFFSET : 0, y: typeof at.y === "number" ? at.y + COPY_OFFSET : 0 };
   // A note keeps the words typed into it; a shape is copied as the person left it, where the current one stands.
@@ -36,8 +36,9 @@ export function refusalCopyId(refusal: Pick<TextRefusal, "pageId" | "sequences">
  * Put the person's work back as a new item beside where it was (or where they made it), under the refusal's copy ID
  * (`refusalCopyId`), then drop the refused operations: a text or a note with the words they typed, a shape as they made
  * or left it. Only while its sheet or board is still there. An item deleted meanwhile has no stored place any more: it
- * goes where this process last saw it, or, on a Whiteboard (one board), at the board's origin. One with no known sheet
- * stays listed to copy by hand. Resolves false when nothing was added.
+ * goes where and as this process last saw it (a note's words as a note in its colour and size), or, when nothing is
+ * known (after a relaunch), as a text at the board's origin on a Whiteboard (one board). One with no known sheet stays
+ * listed to copy by hand. Resolves false when nothing was added.
  */
 export async function addRefusedTextAsCopy(replica: Replica, engine: SurfaceInkSync, refusal: TextRefusal): Promise<boolean> {
   if (!canCopyRefusedText(refusal)) return false;
@@ -45,7 +46,8 @@ export async function addRefusedTextAsCopy(replica: Replica, engine: SurfaceInkS
   const last = engine.lastSeen(refusal.itemId);
   const boards = engine.scopes().filter((scope) => scope.kind === "board");
   const scopeId = refusal.scopeId ?? last?.scopeId ?? (boards.length === 1 ? boards[0]!.id : undefined);
-  const type = refusal.type ?? "text";
+  // An item gone here whose kind wasn't known when listed: what this process saw of it, else a text (words are kept).
+  const type: ObjectKind = refusal.type === "unknown" ? (objectKind(last) ?? "text") : (refusal.type ?? "text");
   const origin =
     type === "sticky"
       ? { rect: [-COPY_OFFSET, -COPY_OFFSET, STICKY_DEFAULT_SIDE, STICKY_DEFAULT_SIDE], color: "yellow" }

@@ -4,7 +4,6 @@ import {
   compareByOrder,
   isCanonicalId,
   isOrderKey,
-  KNOWN_ITEM_TYPES,
   SURFACE_LIMITS,
   validatePaper,
   validatePayload,
@@ -92,8 +91,10 @@ function itemRow(item: SurfaceItem, scope: string) {
     Array.isArray(item.payload)
   )
     invalid();
-  const known = KNOWN_ITEM_TYPES.find((type) => type === item.type);
-  if (known && !validatePayload(known, item.payload).ok) invalid();
+  // A stroke must be whole: the canvas decodes it. Other kinds are kept as the server sent them, like a type this
+  // version doesn't know: a newer version may add a shape kind or change a field, and the board shows what it can't
+  // draw as a placeholder and never changes it (src/ink/objects/kinds.ts `objectKind`), as the live pull keeps them.
+  if (item.type === "stroke" && !validatePayload("stroke", item.payload).ok) invalid();
   const { id, scopeId, type, order, rev, payload } = confirmedItem(item);
   if (type === "stroke") {
     const bytes = base64ToBytes(payload.data as string);
