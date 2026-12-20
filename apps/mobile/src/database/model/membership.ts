@@ -135,8 +135,14 @@ export class ViewMemberships {
 
   async refresh(selection: DatabaseSelection, signal?: AbortSignal): Promise<void> {
     const request = this.transport.membership;
-    if (!request || !this.supported() || selection.rowId || !this.canRead() || this.replica.restoredFromBackup) return;
+    if (selection.rowId || !this.canRead() || this.replica.restoredFromBackup) return;
     const key = selectionKey(selection);
+    if (!request || !this.supported()) {
+      // A server that no longer offers lists (downgraded, or the route turned off) cannot keep old ones current: the
+      // view says it is not exact instead of showing a list that never changes again.
+      if ((await this.replica.readSnapshot((tx) => readMemberships(tx, key))).length) await this.replica.write((tx) => forgetMemberships(tx, key));
+      return;
+    }
     const { canRead, now } = this;
     const plan = await this.replica.readSnapshot(function* (tx) {
       const need = yield* membershipNeeds(tx, key);

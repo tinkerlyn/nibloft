@@ -198,6 +198,20 @@ describe("a view this iPad cannot order shows the server's list", () => {
     limited.close();
   });
 
+  it("forgets its lists once the server stops offering them, and says the view is not exact", async () => {
+    const w = await world();
+    await follow(w.model);
+    const handle = w.model.openView(selection);
+    expect((await handle.read())?.info.ordering).toBe("server");
+    w.server.transport.supportsMembership = () => false;
+    await w.model.refresh(selection);
+    expect(await kept(w)).toEqual([]);
+    const info = (await handle.read())?.info;
+    expect(info?.ordering).toBe("disabled");
+    expect(orderingNotice(info!)).toBe("mobileDatabase.viewNotExact");
+    handle.close();
+  });
+
   it("ignores a list computed from other filters or sorts than the view now has", async () => {
     const w = await world();
     w.control.basis = () => mobileViewMembershipBasis({ filters: [{ propertyId: "plugin", operator: "gt", value: 0 }] });
