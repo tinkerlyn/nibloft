@@ -1107,7 +1107,12 @@ it("after signing in again, sends a draft row of the earlier session once under 
   expect(after.map(({ status }) => status)).toEqual([200]);
   expect(ids(after[0])).toHaveLength(1);
   expect(ids(after[0])).not.toContain(unsent.id);
-  expect(f.keyedReceipts().filter(({ session: value }) => value === session).map(({ id: value }) => value)).toEqual(ids(after[0]));
+  expect(
+    f
+      .keyedReceipts()
+      .filter(({ session: value }) => value === session)
+      .map(({ id: value }) => value),
+  ).toEqual(ids(after[0]));
   expect(f.serverText(id)).toBe("<paragraph>Draft line one</paragraph><paragraph>Draft line two</paragraph>");
   expect(await draftSession(ipad, id)).toEqual({ session, retired: 0 });
   expect(await ipad.recovered(id)).toBeUndefined();

@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
 import { recentWindow } from "../../src/downloads/model";
 import { AccountRecovery } from "../../src/account/recovery/flow";
+import { readRecoveredText, recoveryUpdate } from "../../src/document/edit/access";
 import { appendDocumentUpdate } from "../../src/storage";
 import { replicaMigrations } from "../../src/storage/migrations";
 import { ReplicaManager } from "../../src/storage/manager";
@@ -272,7 +273,7 @@ it("lock and sign-out fence downloads, and recovery purges them while preserving
   await ready(f, "file");
   const uri = (await f.queue.readAsset("file", "file"))!;
   await f.replica.write(function* (tx) {
-    yield* appendDocumentUpdate(tx, { pageId: "pending", operationId: "edit", origin: "local", bytes: Uint8Array.of(0, 0) });
+    yield* appendDocumentUpdate(tx, { pageId: "pending", operationId: "edit", origin: "local", bytes: recoveryUpdate("Typed offline") });
   });
   let intent = null as import("../../src/account/recovery/flow").RecoveryIntent | null;
   const recovery = new AccountRecovery(f.manager, f.account, {
@@ -293,7 +294,9 @@ it("lock and sign-out fence downloads, and recovery purges them while preserving
   expect(await recovery.finish()).toBe(false);
   expect(await f.replica.read("SELECT * FROM download_pages")).toEqual([]);
   expect(await f.files.exists(uri)).toBe(false);
-  expect(await f.replica.read("SELECT * FROM document_updates")).toHaveLength(1);
+  // The unsent edit is kept as the text it typed.
+  expect(await f.replica.read("SELECT * FROM document_updates")).toEqual([]);
+  expect(await f.replica.readSnapshot((tx) => readRecoveredText(tx, "pending"))).toBe("Typed offline");
   expect(f.calls.bodies).toEqual(["file"]);
 });
 

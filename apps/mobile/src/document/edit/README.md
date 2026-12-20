@@ -761,7 +761,8 @@ by character. So a draft keeps what each save typed, as editor rows do, and noth
   copy is not restored. Text typed and deleted again before it was sent is still offered, as for editor rows. Pasted
   and moved text counts as typed. Of rows written before migration 604: a row that pressed Enter in, replaced or deleted
   someone else's text gives nothing, the characters typed with it included; so does a row saved after someone else's
-  deletion reached the iPad, which it cannot tell from its own; and so does an earlier build's buffer.
+  deletion reached the iPad, which it cannot tell from its own; and so do an earlier build's buffer and a row whose
+  bytes cannot be decoded.
 
 ## The gate
 

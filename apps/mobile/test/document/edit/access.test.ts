@@ -510,7 +510,9 @@ describe("access ends", () => {
     // change nobody else's text (see "draft rows" below).
     expect(await d.recovered()).toBe("\nkvwipadword\nraw local row");
     expect(await d.recovered("d")).toBe("draft row");
-    const detached = await d.replica.read<{ page_id: string; operation_id: string }>("SELECT page_id, operation_id FROM sync_detached_updates ORDER BY page_id, operation_id");
+    const detached = await d.replica.read<{ page_id: string; operation_id: string }>(
+      "SELECT page_id, operation_id FROM sync_detached_updates ORDER BY page_id, operation_id",
+    );
     expect(detached.map(({ page_id, operation_id }) => [page_id, operation_id])).toEqual([
       ["d", RECOVERED_TEXT],
       ["p", RECOVERED_TEXT],

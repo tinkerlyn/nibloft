@@ -13,6 +13,7 @@ import { decodeCatalog } from "../../../connection/catalog";
 import { ConnectionClient } from "../../../connection/client";
 import { apiError, ConnectionError } from "../../../connection/errors";
 import { accountKey } from "../../../connection/types";
+import { recoveryUpdate } from "../../../document/edit/access";
 import { appendDocumentUpdate } from "../../../storage";
 import { putSearchPage } from "../../../../test/storage/search-pages";
 import { accountLayout } from "../../../storage/layout";
@@ -1003,7 +1004,7 @@ it("counts the exported commands and documents together and names both kinds of 
   const f = await fixture();
   const { replica } = await f.seed(f.identity);
   await replica.write(function* (tx) {
-    yield* appendDocumentUpdate(tx, { pageId: "page", operationId: "local", bytes: Uint8Array.of(1, 2), origin: "local" });
+    yield* appendDocumentUpdate(tx, { pageId: "page", operationId: "local", bytes: recoveryUpdate("Typed offline"), origin: "local" });
     yield* tx.run(
       { table: "sync_outbox" },
       "INSERT INTO sync_outbox(id, command, effect, generation, session, state, reason) VALUES (?, ?, '{}', 'generation', 'session', 'not_sent', 'conflicted')",
@@ -1035,7 +1036,8 @@ it("counts the exported commands and documents together and names both kinds of 
         expect(summary).toBe("Edits: 4");
         const { commands, documentUpdates } = JSON.parse(json);
         expect(commands.map(({ command }) => command.type)).toEqual(["queued sample", "held sample", "clock skew sample"]);
-        expect(documentUpdates.map(({ operationId }) => operationId)).toEqual(["local"]);
+        // The page's unsent draft row, as the text it typed.
+        expect(documentUpdates.map(({ operationId }) => operationId)).toEqual(["unsent-text"]);
         return true;
       },
       (count) => `Edits: ${count}`,

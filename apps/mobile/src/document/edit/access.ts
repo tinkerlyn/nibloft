@@ -296,10 +296,10 @@ export function* endDocumentBody(tx: WriteTransaction, pageId: string): Task<boo
 export function* endDraftAccess(tx: WriteTransaction, pageId: string): Task<void> {
   const journal = yield* hasTable(tx, "document_edits");
   const [draft] = yield* tx.all<{ create_id: string; retired: number }>("SELECT create_id, retired FROM document_drafts WHERE page_id = ?", [pageId]);
-  const detached = yield* tx.all<{ operation_id: string }>("SELECT operation_id FROM sync_detached_updates WHERE page_id = ? AND operation_id <> ? ORDER BY sequence", [
-    pageId,
-    RECOVERED_TEXT,
-  ]);
+  const detached = yield* tx.all<{ operation_id: string }>(
+    "SELECT operation_id FROM sync_detached_updates WHERE page_id = ? AND operation_id <> ? ORDER BY sequence",
+    [pageId, RECOVERED_TEXT],
+  );
   const rows = yield* tx.all<{ operation_id: string }>(
     `SELECT u.operation_id FROM document_updates u WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0
      ${journal ? "AND NOT EXISTS (SELECT 1 FROM document_edits e WHERE e.page_id = u.page_id AND e.operation_id = u.operation_id)" : ""} ORDER BY u.sequence`,
@@ -308,11 +308,7 @@ export function* endDraftAccess(tx: WriteTransaction, pageId: string): Task<void
   if (!rows.length && !detached.length && (!draft || draft.retired)) return;
   const texts = yield* draftTexts(tx, pageId);
   const buffer = (operationId: string) => operationId === draft?.create_id;
-  const text = [
-    detached.filter(({ operation_id }) => !buffer(operation_id)),
-    rows,
-    detached.filter(({ operation_id }) => buffer(operation_id)),
-  ]
+  const text = [detached.filter(({ operation_id }) => !buffer(operation_id)), rows, detached.filter(({ operation_id }) => buffer(operation_id))]
     .map((group) => group.map(({ operation_id }) => texts.get(operation_id) ?? "").join(""))
     .filter((part) => part.trim())
     .join("\n");
@@ -616,7 +612,11 @@ export function* reconcileDocumentRows(
   if (retire) yield* endDraftAccess(tx, pageId);
   else if (draft) yield* adoptDraft(tx, pageId, target.session);
   yield* tx.run({ table: "document_heads", key: pageId }, "DELETE FROM document_heads WHERE page_id = ?", [pageId]);
-  return { renumbered: ids, contained: contained.length, recovered: retire ? recovered.length + renumbered.filter(({ edit }) => !edit).length : recovered.length };
+  return {
+    renumbered: ids,
+    contained: contained.length,
+    recovered: retire ? recovered.length + renumbered.filter(({ edit }) => !edit).length : recovered.length,
+  };
 }
 
 /**

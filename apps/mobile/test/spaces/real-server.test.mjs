@@ -8,6 +8,7 @@ import { catalogGuest, catalogMember, catalogSpace, ok } from "../../../server/t
 import { ADMIN, Client } from "../../../server/test/helpers.ts";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
+import { RECOVERED_TEXT, recoveryUpdate } from "../../src/document/edit/access";
 import { readPendingTour } from "../../src/setup/browser";
 import { canWriteSpace, spaceAdminClient } from "../../src/spaces/admin";
 import { writeSpace } from "../../src/spaces/operation";
@@ -514,7 +515,7 @@ it("purges confirmed deletes immediately with the same page grant-loss handling 
   const { generation } = await ipad.engine.readSpaceCatalog();
   for (const { replica } of [ipad, otherDevice]) {
     await replica.write(function* (tx) {
-      yield* appendDocumentUpdate(tx, { pageId: page, operationId: "pending-doc", origin: "local", bytes: Uint8Array.of(1) });
+      yield* appendDocumentUpdate(tx, { pageId: page, operationId: "pending-doc", origin: "local", bytes: recoveryUpdate("Typed offline") });
       yield* tx.run({ table: "download_pages" }, "INSERT INTO download_pages (page_id, kind, generation, body) VALUES (?, ?, ?, ?)", [
         page,
         "document",
@@ -544,7 +545,8 @@ it("purges confirmed deletes immediately with the same page grant-loss handling 
     for (const table of ["document_updates", "replica_search_entries", "download_pages"]) {
       expect(await replica.read(`SELECT 1 FROM ${table} WHERE page_id = ?`, [page]), table).toEqual([]);
     }
-    expect(await replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toEqual([{ operation_id: "pending-doc" }]);
+    // The unsent row is kept as the text it typed.
+    expect(await replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toEqual([{ operation_id: RECOVERED_TEXT }]);
   }
 });
 
@@ -650,7 +652,7 @@ it.each([false, true])("hides pages after leave before another sync and reconcil
     ok(await browser.put(`/api/workspaces/${space}/groups`, { groupId, role: "editor" }));
   }
   await ipad.engine.refreshSpaceCatalog();
-  await ipad.replica.write((tx) => appendDocumentUpdate(tx, { pageId: page, operationId: "unsent", origin: "local", bytes: Uint8Array.of(1) }));
+  await ipad.replica.write((tx) => appendDocumentUpdate(tx, { pageId: page, operationId: "unsent", origin: "local", bytes: recoveryUpdate("Typed offline") }));
   let confirmed = false;
   ipad.wire.adminWrite = (stage) => {
     if (stage === "after") confirmed = true;

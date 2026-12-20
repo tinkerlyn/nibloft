@@ -18,7 +18,15 @@ import {
 } from "../reuse/contracts";
 import { ConnectionError } from "../connection/errors";
 import { purgePageData, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
-import { endDocumentAccess, endDocumentBody, endDraftAccess, holdTrashedDocument, readTrashHolds, releaseTrashHold, settleDrafts } from "../document/edit/access";
+import {
+  endDocumentAccess,
+  endDocumentBody,
+  endDraftAccess,
+  holdTrashedDocument,
+  readTrashHolds,
+  releaseTrashHold,
+  settleDrafts,
+} from "../document/edit/access";
 import { purgePageDownloads } from "../downloads/purge";
 import type { CatalogCursor, CatalogState, CompleteChanges, PageFrame, SyncServices } from "./types";
 

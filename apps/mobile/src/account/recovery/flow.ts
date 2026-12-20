@@ -365,11 +365,14 @@ export class AccountRecovery {
       const detached = rowsOf(recovered.featureWork.R02?.sync_detached_updates?.rows ?? []);
       const edits = typedOf(document.document_edits?.rows);
       // Draft rows are offered as the text each save typed, never as bytes, as on a readable replica.
-      const drafts = document.document_drafts && document.document_drafts.exact
-        ? document.document_drafts.rows.flatMap(({ page_id, create_id }) =>
-            typeof page_id === "string" && typeof create_id === "string" ? [{ page_id, create_id }] : [],
-          )
-        : document.document_drafts ? undefined : [];
+      const drafts =
+        document.document_drafts && document.document_drafts.exact
+          ? document.document_drafts.rows.flatMap(({ page_id, create_id }) =>
+              typeof page_id === "string" && typeof create_id === "string" ? [{ page_id, create_id }] : [],
+            )
+          : document.document_drafts
+            ? undefined
+            : [];
       const updates = exportedDocumentUpdates(
         [...salvagedUpdates, ...detached],
         [...edits, ...salvagedDraftTexts(salvagedUpdates, detached, edits, typedOf(document.document_draft_edits?.rows), drafts)],

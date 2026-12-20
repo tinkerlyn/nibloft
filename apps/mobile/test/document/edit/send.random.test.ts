@@ -531,7 +531,8 @@ async function run(seed: number, steps: number) {
   async function restartDraft(device: Device) {
     if (draft?.open && !out.has(draft.id) && draft.generation !== deviceGeneration) {
       // The person discards what the reader offers.
-      if ((await pendingIds(device, draft.id)).length && !(await device.drafts.read(draft.id))) violate(`the draft of an older generation ${draft.id} is not offered`);
+      if ((await pendingIds(device, draft.id)).length && !(await device.drafts.read(draft.id)))
+        violate(`the draft of an older generation ${draft.id} is not offered`);
       await discardDraft(device);
       await createDraft(device);
     }
@@ -628,7 +629,10 @@ async function run(seed: number, steps: number) {
       [pageId],
     );
     if (left.length) violate(`after access to ${pageId} ended the replica holds ${JSON.stringify(left)}`);
-    const hits = await scanReplica(device.replica, [...(webTokensOf.get(pageId) ?? [])].map((name) => ` ${name} `));
+    const hits = await scanReplica(
+      device.replica,
+      [...(webTokensOf.get(pageId) ?? [])].map((name) => ` ${name} `),
+    );
     if (hits.length) violate(`after access to ${pageId} ended the replica holds text the server wrote, in ${hits.join(", ")}`);
     const bytes = pending.map(({ bytes: value }) => value).filter((value) => value.length >= 16);
     const copies = bytes.length ? await scanReplica(device.replica, bytes) : [];
