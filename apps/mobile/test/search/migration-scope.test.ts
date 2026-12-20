@@ -321,7 +321,9 @@ it("keeps queued work when an install upgrades, finds titles at once and bodies 
   const raw = new DatabaseSync(await databaseIn(root), { readOnly: true });
   const before = dump(raw);
   raw.close();
-  const upgraded = await new ReplicaManager(nodeSql, nodeFiles(root)).open(identity);
+  // Through 402: later migrations (1401, PDF ink) change their own tables, which is not what this checks.
+  const through402 = replicaMigrations.slice(0, replicaMigrations.findIndex(({ id }) => id === 402) + 1);
+  const upgraded = await new ReplicaManager(nodeSql, nodeFiles(root), through402).open(identity);
   const after = async () => {
     const db = new DatabaseSync(await databaseIn(root), { readOnly: true });
     try {

@@ -160,6 +160,75 @@ export const fileInkMigration: Migration = {
   ],
 };
 
+const activeCommand = "sequence NOT IN (SELECT sequence FROM ink_recovery WHERE kind = 'file')";
+
+/**
+ * Each queued PDF command records the revision it was made against (`base_rev`), or waits for the queued command it
+ * follows (`after`, a sequence): the previous one for the same annotation, or the delete that a create restoring the
+ * annotation undoes. A waiting command takes its base from that command's acknowledgement and fails with it.
+ *
+ * Builds up to 11 recorded neither (archive issue 382). Their queued commands are rebuilt once, here:
+ *
+ * - A change or delete follows the previous queued command for the same annotation. One made after an edit of the same
+ *   annotation that the server refused goes to recovery with it, as for new ink: every stroke is its own annotation,
+ *   so this only holds back an erase or change of that annotation, never new handwriting, and the alternative would
+ *   apply it over someone else's change. The exception is the first queued change after the refusal: it may have been
+ *   made on the drawing the old build pulled since. It is marked (`base_rev` 0) for the PDF engine, which keeps it on
+ *   its first load only when it is plainly an erase of the confirmed drawing and not of the refused edit's.
+ * - The first change or delete of each annotation takes the confirmed revision on this iPad. That is the revision the
+ *   gesture saw unless the old build pulled a newer one while the command stayed queued; then the command is sent
+ *   against the newer revision, as those builds did.
+ * - A first delete of an annotation this iPad no longer has is done: the web deleted it, or this delete was applied
+ *   and its reply lost before a pull. A first change with no confirmed annotation has nothing to be checked against
+ *   and goes to recovery, with what follows it.
+ * - Those builds journalled the undo of an erase as a plain create. Each queued create is marked (`base_rev` 0) for the
+ *   PDF engine, which links it on its first load to the erase it undoes, queued or failed, by the strokes they share.
+ *
+ * Commands already failed and detached journals keep their state. The index on `after` stays, for settling and
+ * failing what follows a command; the one on annotations serves these statements only.
+ */
+export const fileInkBaseMigration: Migration = {
+  owner: "Annotations",
+  id: 1401,
+  statements: [
+    "ALTER TABLE file_ink_commands ADD COLUMN base_rev INTEGER",
+    'ALTER TABLE file_ink_commands ADD COLUMN "after" INTEGER',
+    "CREATE INDEX file_ink_commands_annotation ON file_ink_commands(page_id, annotation_id, sequence)",
+    `UPDATE file_ink_commands AS c SET "after" = (
+      SELECT max(p.sequence) FROM file_ink_commands p
+      WHERE p.page_id = c.page_id AND p.annotation_id = c.annotation_id AND p.sequence < c.sequence
+        AND p.state = 'queued' AND p.${activeCommand}
+    ) WHERE c.state = 'queued' AND c.type <> 'create' AND c.${activeCommand}`,
+    `UPDATE file_ink_commands AS c SET state = 'failed', error = 'dependency_failed'
+      WHERE c.state = 'queued' AND c.type <> 'create' AND NOT (c.type = 'change' AND c."after" IS NULL) AND c.${activeCommand} AND EXISTS (
+        SELECT 1 FROM file_ink_commands p
+        WHERE p.page_id = c.page_id AND p.annotation_id = c.annotation_id AND p.state = 'failed'
+          AND p.sequence < c.sequence AND p.sequence > coalesce(c."after", 0)
+      )`,
+    `UPDATE file_ink_commands AS c SET base_rev = (
+      SELECT a.revision FROM file_ink_annotations a WHERE a.page_id = c.page_id AND a.id = c.annotation_id
+    ) WHERE c.state = 'queued' AND c.type <> 'create' AND c."after" IS NULL AND c.${activeCommand}`,
+    `DELETE FROM file_ink_commands
+      WHERE state = 'queued' AND type = 'delete' AND "after" IS NULL AND base_rev IS NULL AND ${activeCommand}`,
+    `UPDATE file_ink_commands SET state = 'failed', error = 'no_base'
+      WHERE state = 'queued' AND type = 'change' AND "after" IS NULL AND base_rev IS NULL AND ${activeCommand}`,
+    `UPDATE file_ink_commands AS c SET base_rev = 0
+      WHERE c.state = 'queued' AND c.type = 'change' AND c."after" IS NULL AND c.${activeCommand} AND EXISTS (
+        SELECT 1 FROM file_ink_commands p
+        WHERE p.page_id = c.page_id AND p.annotation_id = c.annotation_id AND p.state = 'failed' AND p.sequence < c.sequence
+      )`,
+    'CREATE INDEX file_ink_commands_after ON file_ink_commands("after") WHERE "after" IS NOT NULL',
+    `UPDATE file_ink_commands SET state = 'failed', error = 'dependency_failed' WHERE state = 'queued' AND sequence IN (
+      WITH RECURSIVE refused(sequence) AS (
+        SELECT sequence FROM file_ink_commands WHERE state = 'failed'
+        UNION SELECT c.sequence FROM file_ink_commands c JOIN refused r ON c."after" = r.sequence
+      ) SELECT sequence FROM refused
+    )`,
+    `UPDATE file_ink_commands SET base_rev = 0 WHERE state = 'queued' AND type = 'create' AND ${activeCommand}`,
+    "DROP INDEX file_ink_commands_annotation",
+  ],
+};
+
 // Both journals contain only authored work. A refusal stops replay, but is still unsent.
 export const pendingSurfaceInk = {
   owner: "Surface",

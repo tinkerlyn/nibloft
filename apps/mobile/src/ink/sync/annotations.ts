@@ -1,5 +1,5 @@
 import type { InkReadGuard } from "../../downloads/queue";
-import type { Replica } from "../../storage";
+import type { Replica, Task, WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
 import { canDisplayPdf, fileCheckpoint, fileRead, forgetPdf, pdfCanvases } from "./fileCheckpoint";
 import type { AnnotationColor, InkAnchor } from "../../reuse/content";
@@ -16,11 +16,27 @@ import { newUuid } from "./uuid";
  * File (PDF) ink for one page through the mobile annotation API (apps/server/src/mobile/annotations). Each gesture
  * becomes one or more commands written to `file_ink_commands` in one transaction before any network use. Only ink
  * annotations are shown and edited here; the reader's other kinds are kept as they are.
+ *
+ * A command records the revision of its annotation that the gesture saw (`baseRev`), or the queued command it follows
+ * (`after`): the previous queued command for the same annotation, or the queued delete that a create restoring the
+ * annotation undoes. A following command is sent only once that command is acknowledged, against the revision the
+ * acknowledgement names, and fails with it. What is sent is a function of the stored row alone, so a command whose
+ * reply was lost is sent again byte for byte and the server answers it from its receipt.
  */
 
 export type StoredAnnotation = { id: string; kind: string; color: AnnotationColor; anchor: unknown; rev: number; page: number };
 export type FileIdentity = { id: string; sha256: string };
-type Command = { sequence: number; id: string; annotationId: string; type: "create" | "change" | "delete"; value: InkValue | null };
+type Command = {
+  sequence: number;
+  id: string;
+  annotationId: string;
+  type: "create" | "change" | "delete";
+  value: InkValue | null;
+  /** The annotation's revision this change or delete was made against; null for a create and while `after` is set. */
+  baseRev: number | null;
+  /** The sequence of the queued command this one waits for, or null once it may be sent. */
+  after: number | null;
+};
 type InkValue = { kind: "ink"; color: AnnotationColor; anchor: InkAnchor };
 
 export type AnnotationReadPage =
@@ -34,16 +50,23 @@ export type AnnotationReadPage =
       cursor: string | null;
       next: string | null;
     }
-  | { status: "reset"; incarnation: string; reason: string };
+  | { status: "reset"; incarnation: string; reason: string }
+  /** The targeted read of one annotation (`annotationId`): null when it is missing or deleted. */
+  | { status: "annotation"; incarnation: string; file: FileIdentity; annotation: StoredAnnotation | null };
 
 export type AnnotationOutcome =
   | { id: string; outcome: "applied"; annotationId: string; revision: number; deleted: boolean }
-  | { id: string; outcome: "stale_base"; annotationId: string; rev: number; current?: StoredAnnotation }
-  | { id: string; outcome: "refused"; reason: string };
+  | { id: string; outcome: "stale_base"; annotationId: string; rev: number; current?: StoredAnnotation; reRead?: true }
+  | { id: string; outcome: "refused"; reason: string; current?: { id: string; rev: number; deletedAt: string } };
 
 export interface AnnotationTransport {
   incarnation(): Promise<string | undefined>;
-  read(pageId: string, incarnation: string, query: { since?: string; next?: string }, beforeSend?: InkReadGuard["beforeSend"]): Promise<AnnotationReadPage>;
+  read(
+    pageId: string,
+    incarnation: string,
+    query: { since?: string; next?: string; annotationId?: string },
+    beforeSend?: InkReadGuard["beforeSend"],
+  ): Promise<AnnotationReadPage>;
   write(
     pageId: string,
     incarnation: string,
@@ -56,9 +79,56 @@ export interface AnnotationTransport {
 export type FileInkSnapshot = { file: FileIdentity | null; items: readonly FileInkItem[]; pending: number; failed: number };
 
 type AnnotationRow = { id: string; revision: number; value: string };
-type CommandRow = { sequence: number; id: string; annotation_id: string; type: Command["type"]; value: string | null };
+type CommandRow = {
+  sequence: number;
+  id: string;
+  annotation_id: string;
+  type: Command["type"];
+  value: string | null;
+  base_rev: number | null;
+  after: number | null;
+};
+/** What a refusal or a read says about the annotation now: its live value, or that it is deleted. */
+type Live = StoredAnnotation | { id: string; rev: number; deleted: true };
+
+/** What the confirmed copy `known` takes from `live`: only something newer. A deletion is newer than anything shown. */
+function newer(known: StoredAnnotation | undefined, live: Live | undefined) {
+  if (!live) return undefined;
+  if ("deleted" in live) return known ? live : undefined;
+  return known && known.rev >= live.rev ? undefined : live;
+}
+
+/**
+ * Refusals after which the server will not say what became of the command (its README: read current state before
+ * deciding). It holds a receipt for another payload (`id_reused`: a row an older build sent against another base), or
+ * for another session (`session_mismatch`: signed in again after a lost reply), or the command is past its 30 days
+ * (`expired`). The command may well have been applied.
+ */
+const UNANSWERED = new Set(["id_reused", "session_mismatch", "expired"]);
+
+/** Whether the server's annotation holds the drawing `command` sends. */
+function sameDrawing(command: Command, current: StoredAnnotation) {
+  const value = command.value!;
+  return canonicalJson({ color: current.color, anchor: current.anchor }) === canonicalJson({ color: value.color, anchor: value.anchor });
+}
+
+/** Whether the annotation as the server holds it now is what `command` would have made it. */
+function applied(command: Command, current: StoredAnnotation | null) {
+  if (command.type === "create") return current !== null;
+  if (command.type === "delete") return current === null;
+  return current !== null && sameDrawing(command, current);
+}
+
+/** The request form of a queued command: a function of its stored row only, so a re-sent command is identical. */
+function wire({ id, annotationId, type, value, baseRev }: Command) {
+  if (type === "create") return { id, annotationId, type, value: value! };
+  if (type === "change") return { id, annotationId, type, baseRev: baseRev!, value: value! };
+  return { id, annotationId, type, baseRev: baseRev! };
+}
 
 const INK_CHANGED = "Ink changed while erasing. Retry on the latest drawing.";
+const CLOCK_AHEAD = "This iPad's clock is ahead. Set the date and time automatically to sync this ink.";
+const INK_RECHECK = "This PDF's ink changed on the server while it was being sent. It is checked again on the next sync.";
 
 type FileStroke = InkAnchor["strokes"][number];
 
@@ -111,6 +181,23 @@ function keptStrokes(base: readonly FileStroke[], strokes: readonly FileStroke[]
   return next === strokes.length ? kept : undefined;
 }
 
+/** A stroke as a key: its tool, colour, width and every sample. */
+const strokeKey = ({ tool, color, width, points }: FileStroke) => JSON.stringify([tool, color, width, points]);
+
+/** A stored or journalled drawing, for comparing drawings only. */
+const drawing = ({ color, anchor }: { color: AnnotationColor; anchor: unknown }): FileInkItem => ({ id: "", color, anchor: anchor as InkAnchor });
+
+/** Whether `value` is the drawing `base` with whole strokes erased and nothing else changed (colour and page kept). */
+function erases(base: { color: AnnotationColor; anchor: unknown }, value: InkValue) {
+  const original = drawing(base);
+  const result = drawing(value);
+  return (
+    samePlace(result, original) &&
+    result.anchor.strokes.length < original.anchor.strokes.length &&
+    keptStrokes(original.anchor.strokes, result.anchor.strokes) !== undefined
+  );
+}
+
 /**
  * Whether both sides erased some, but not all, of a group of identical strokes: then whether they erased the same one
  * or two different ones cannot be told. When only one side erased from a group, the result is the same either way.
@@ -155,30 +242,22 @@ function rebaseErase(edit: InkEdit, current: FileInkItem): InkEdit | undefined {
   return { replace, base: current, items: [{ id: replace, color: current.color, anchor }] };
 }
 
-type Drawing = { color: unknown; anchor: unknown };
-
-/** An annotation's colour and anchor, compared whatever order their keys are in. */
-function drawing({ color, anchor }: Drawing) {
-  return canonicalJson({ color, anchor });
-}
-
-function apply(drawings: Map<string, Drawing>, command: Command) {
-  if (command.type === "delete") drawings.delete(command.annotationId);
-  else drawings.set(command.annotationId, command.value!);
-}
-
-/** Whether `command` creates an annotation with a drawing in `removed`. */
-function restores(command: Command, removed: ReadonlySet<string>) {
-  return command.type === "create" && removed.size > 0 && removed.has(drawing(command.value!));
+/**
+ * The journal rows of `command`, applied at `revision`: it leaves the journal, and the commands waiting for it may be
+ * sent, a change or delete of the same annotation against that revision.
+ */
+function* settleRows(tx: WriteTransaction, pageId: string, command: Command, revision: number): Task<void> {
+  yield* tx.run({ table: "file_ink_commands", key: command.id }, "DELETE FROM file_ink_commands WHERE id = ?", [command.id]);
+  yield* tx.run(
+    { table: "file_ink_commands", key: pageId },
+    `UPDATE file_ink_commands SET "after" = NULL, base_rev = CASE WHEN type <> 'create' AND annotation_id = ? THEN ? ELSE base_rev END
+     WHERE page_id = ? AND "after" = ?`,
+    [command.annotationId, revision, pageId, command.sequence],
+  );
 }
 
 export class FileInkSync {
   private confirmed = new Map<string, StoredAnnotation>();
-  /**
-   * The version this iPad showed of an annotation a queued command changes or deletes, kept when a pull replaces it.
-   * An undo made offline copies that version, so a refused erase can still be told from its undo (`dependents`).
-   */
-  private seen = new Map<string, StoredAnnotation>();
   private commands: Command[] = [];
   private failed = 0;
   private file: FileIdentity | null = null;
@@ -194,6 +273,12 @@ export class FileInkSync {
   private again = false;
   /** Gestures are journalled one at a time, each against the view that includes the previous one. */
   private commits: Promise<unknown> = Promise.resolve();
+  /**
+   * Journalling, acknowledgements, failures and pulls change the queue and the confirmed annotations one at a time,
+   * each with its durable write and the matching change in memory. A gesture then names in `after` a command that is
+   * still queued, and takes its base revision from the same state its drawing was checked against.
+   */
+  private ledger: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly replica: Replica,
@@ -276,12 +361,12 @@ export class FileInkSync {
       // Only hydrate the journal once. A gesture or acknowledgement may be
       // settling while the new confirmed snapshot crosses the native bridge.
       if (!initial) return { annotations, read };
-      const commands = yield* tx.all<CommandRow>(
-        `SELECT sequence, id, annotation_id, type, value FROM file_ink_commands WHERE page_id = ? AND state = 'queued' AND ${activeFileInk} ORDER BY sequence`,
-        [pageId],
-      );
+      const select = `SELECT sequence, id, annotation_id, type, value, base_rev, "after" FROM file_ink_commands WHERE page_id = ?`;
+      const commands = yield* tx.all<CommandRow>(`${select} AND state = 'queued' AND ${activeFileInk} ORDER BY sequence`, [pageId]);
+      // Every command that failed before, kept for recovery or not, for the marks replica migration 1401 left (`resolveLegacy`).
+      const refused = commands.some((row) => row.base_rev === 0) ? yield* tx.all<CommandRow>(`${select} AND state = 'failed' ORDER BY sequence`, [pageId]) : [];
       const [failed] = yield* tx.all<{ n: number }>(`SELECT count(*) AS n FROM file_ink_commands WHERE page_id = ? AND (state = 'failed' OR NOT (${activeFileInk}))`, [pageId]);
-      return { annotations, read, commands, failed: failed?.n ?? 0 };
+      return { annotations, read, commands, refused, failed: failed?.n ?? 0 };
     });
     if (revision !== this.cacheRevision) return;
     if (!state) {
@@ -298,17 +383,126 @@ export class FileInkSync {
     this.cursor = read?.cursor ?? null;
     this.readIncarnation = read?.incarnation ?? null;
     if (state.commands) {
-      this.commands = state.commands.map((row) => ({
+      const command = (row: CommandRow): Command => ({
         sequence: row.sequence,
         id: row.id,
         annotationId: row.annotation_id,
         type: row.type,
         value: row.value ? (JSON.parse(row.value) as InkValue) : null,
-      }));
-      this.failed = state.failed;
+        baseRev: row.base_rev,
+        after: row.after,
+      });
+      const { queued, failed } = await this.resolveLegacy(state.commands.map(command), state.refused.map(command));
+      if (revision !== this.cacheRevision) return;
+      this.commands = queued;
+      this.failed = state.failed + failed;
     }
     this.loadedRevision = revision;
     this.publish();
+  }
+
+  /**
+   * Replica migration 1401 marks with `baseRev` 0 what builds up to 11 journalled that it cannot settle from the table
+   * alone. The first load resolves the marks, before any pull can replace the confirmed drawings, and clears them in one
+   * commit; a load cut short leaves them for the next one. Nothing marked is sent meanwhile.
+   *
+   * - A change queued after a refused edit of the same annotation is kept, against the confirmed revision, only when it
+   *   is plainly an erase of the confirmed drawing (whole strokes removed, colour and page kept) and could not be the
+   *   same kind of erase of a refused edit's drawing. Anything else goes to recovery with what follows it: kept on a
+   *   wrong guess, it would apply over the change the edit was refused for. A refused edit whose drawing is the
+   *   confirmed one leaves nothing to tell apart: those builds refused their own applied erase as `id_reused` once its
+   *   result was pulled.
+   * - Those builds journalled the undo of an erase as a plain create of the erased drawing under a new ID. A create is
+   *   linked to the latest delete before it, queued or failed, of an annotation that had one of its strokes, as the iPad
+   *   showed it then or as it is confirmed now. Strokes are compared sample for sample, so new handwriting never
+   *   matches. The create is sent once that delete is, and fails with it; a delete that failed long ago is no reason to
+   *   bring the drawing back either.
+   */
+  private async resolveLegacy(commands: Command[], refused: Command[]) {
+    if (!commands.some((command) => command.baseRev === 0)) return { queued: commands, failed: 0 };
+    const failed = new Set(refused.map(({ sequence }) => sequence));
+    const earlier = new Map<string, Command[]>();
+    for (const entry of refused) {
+      const list = earlier.get(entry.annotationId);
+      if (list) list.push(entry);
+      else earlier.set(entry.annotationId, [entry]);
+    }
+    const kept = new Map<Command, number>();
+    for (const command of commands) {
+      if (command.type !== "change" || command.baseRev !== 0) continue;
+      const confirmed = this.confirmed.get(command.annotationId);
+      const before = (earlier.get(command.annotationId) ?? []).filter(({ sequence }) => sequence < command.sequence);
+      // The migration marks a change only after a refused edit; a mark without one was not written by it.
+      if (
+        before.length &&
+        confirmed?.kind === "ink" &&
+        erases(confirmed, command.value!) &&
+        !before.some(({ value }) => value && !matchesBase(drawing(value), drawing(confirmed)) && erases(value, command.value!))
+      )
+        kept.set(command, confirmed.rev);
+      else failed.add(command.sequence);
+    }
+    const cascade = () => {
+      for (const command of commands) if (command.after !== null && failed.has(command.after)) failed.add(command.sequence);
+    };
+    cascade();
+    const strokes = (value: { anchor: unknown }) => (value.anchor as InkAnchor).strokes.map(strokeKey);
+    const confirmed = new Map([...this.confirmed].filter(([, annotation]) => annotation.kind === "ink").map(([id, annotation]) => [id, strokes(annotation)]));
+    const shown = new Map(confirmed);
+    const deletedBy = new Map<string, number>();
+    const marked = new Set(commands.filter((command) => command.type === "create" && command.baseRev === 0));
+    const links = new Map<Command, number | null>();
+    for (const row of [...commands, ...refused].sort((a, b) => a.sequence - b.sequence)) {
+      if (row.type === "delete") {
+        for (const key of [...(shown.get(row.annotationId) ?? []), ...(confirmed.get(row.annotationId) ?? [])]) deletedBy.set(key, row.sequence);
+        shown.delete(row.annotationId);
+        continue;
+      }
+      if (marked.has(row)) {
+        const target = Math.max(-1, ...strokes(row.value!).map((key) => deletedBy.get(key) ?? -1));
+        if (target >= 0 && failed.has(target)) failed.add(row.sequence);
+        else {
+          // Linked in memory too, so the cascade below fails it with a target that fails in this load.
+          row.after = target >= 0 ? target : null;
+          links.set(row, row.after);
+        }
+      }
+      shown.set(row.annotationId, strokes(row.value!));
+    }
+    cascade();
+    const dropped = commands.filter(({ sequence }) => failed.has(sequence));
+    const access = this.access;
+    await this.replica.write(function* (tx) {
+      guardCommit(tx, () => {
+        access.check();
+      });
+      for (const [command, rev] of kept)
+        if (!failed.has(command.sequence))
+          yield* tx.run(
+            { table: "file_ink_commands", key: command.id },
+            "UPDATE file_ink_commands SET base_rev = ? WHERE id = ? AND state = 'queued' AND base_rev = 0",
+            [rev, command.id],
+          );
+      for (const [command, after] of links)
+        if (!failed.has(command.sequence))
+          yield* tx.run(
+            { table: "file_ink_commands", key: command.id },
+            `UPDATE file_ink_commands SET base_rev = NULL, "after" = ? WHERE id = ? AND state = 'queued' AND base_rev = 0`,
+            [after, command.id],
+          );
+      for (const command of dropped)
+        yield* tx.run(
+          { table: "file_ink_commands", key: command.id },
+          "UPDATE file_ink_commands SET state = 'failed', error = 'dependency_failed' WHERE id = ? AND state = 'queued'",
+          [command.id],
+        );
+    });
+    for (const [command, rev] of kept) command.baseRev = rev;
+    for (const [command, after] of links) {
+      command.baseRev = null;
+      command.after = after;
+    }
+    return { queued: commands.filter(({ sequence }) => !failed.has(sequence)), failed: dropped.length };
   }
 
   // readAsset verifies download ownership. Bind its result to this exact
@@ -359,9 +553,20 @@ export class FileInkSync {
     return next;
   }
 
+  /** Run `work` after the queue changes before it, and before the ones after it (`ledger`). */
+  private serial<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.ledger.then(work);
+    this.ledger = next.catch(() => undefined);
+    return next;
+  }
+
   private async journal(gesture: readonly InkEdit[]) {
-    let edits = gesture;
     await this.load();
+    await this.serial(() => this.journalNow(gesture));
+  }
+
+  private async journalNow(gesture: readonly InkEdit[]) {
+    let edits = gesture;
     this.access.check();
     if (!this.file || !this.readIncarnation) throw new Error("Open the file before editing.");
     // Check the whole gesture against the latest journal-visible drawing, including earlier queued edits
@@ -381,14 +586,30 @@ export class FileInkSync {
         return rebased;
       });
     }
-    const next: Omit<Command, "sequence">[] = [];
+    // What each command follows: the latest queued command for its annotation, from the journal (a sequence) or
+    // earlier in this gesture (an index). The drawing the gesture saw is that command's result. Without one, it saw
+    // the confirmed annotation, whose revision becomes the command's base.
+    const latest = new Map<string, { sequence: number } | { index: number }>();
+    for (const command of this.commands) latest.set(command.annotationId, { sequence: command.sequence });
+    const next: (Omit<Command, "sequence" | "after"> & { follows?: { sequence: number } | { index: number } })[] = [];
+    const add = (annotationId: string, type: Command["type"], value: InkValue | null, restore?: string) => {
+      // A create restoring a deleted annotation under a new ID waits for the queued delete it undoes, if any.
+      const follows = type === "create" ? (restore === undefined ? undefined : latest.get(restore)) : latest.get(annotationId);
+      let baseRev: number | null = null;
+      if (type !== "create" && !follows) {
+        baseRev = this.confirmed.get(annotationId)?.rev ?? null;
+        if (baseRev === null) throw new Error(INK_CHANGED);
+      }
+      latest.set(annotationId, { index: next.length });
+      next.push({ id: newUuid(this.now()), annotationId, type, value, baseRev, follows });
+    };
     for (const edit of edits) {
       const items = edit.items.filter((item): item is FileInkItem => "anchor" in item);
       const kept = edit.replace === undefined ? undefined : items.find((item) => item.id === edit.replace);
-      if (edit.replace !== undefined && !kept) next.push({ id: newUuid(this.now()), annotationId: edit.replace, type: "delete", value: null });
+      if (edit.replace !== undefined && !kept) add(edit.replace, "delete", null);
       for (const item of items) {
         const value: InkValue = { kind: "ink", color: item.color, anchor: item.anchor };
-        next.push({ id: newUuid(this.now()), annotationId: item.id, type: item.id === edit.replace ? "change" : "create", value });
+        add(item.id, item.id === edit.replace ? "change" : "create", value, edit.restore);
       }
     }
     if (!next.length) return;
@@ -397,17 +618,25 @@ export class FileInkSync {
     const sequences = await this.access.journal({ incarnation: this.readIncarnation, fileId: this.file.id, sha256: this.file.sha256 }, function* (tx) {
       const result: number[] = [];
       for (const command of next) {
+        const { follows } = command;
+        const after = !follows ? null : "sequence" in follows ? follows.sequence : result[follows.index]!;
         const written = yield* tx.run(
           { table: "file_ink_commands", key: command.id },
-          "INSERT INTO file_ink_commands(id, page_id, annotation_id, type, value, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-          [command.id, pageId, command.annotationId, command.type, command.value ? JSON.stringify(command.value) : null, createdAt],
+          'INSERT INTO file_ink_commands(id, page_id, annotation_id, type, value, base_rev, "after", created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          [command.id, pageId, command.annotationId, command.type, command.value ? JSON.stringify(command.value) : null, command.baseRev, after, createdAt],
         );
         result.push(Number(written.lastInsertRowId));
       }
       return result;
     });
     if (this.access.retired) return;
-    this.commands.push(...next.map((command, index) => ({ ...command, sequence: sequences[index]! })));
+    this.commands.push(
+      ...next.map(({ follows, ...command }, index) => ({
+        ...command,
+        sequence: sequences[index]!,
+        after: !follows ? null : "sequence" in follows ? follows.sequence : sequences[follows.index]!,
+      })),
+    );
     this.publish();
   }
 
@@ -453,6 +682,8 @@ export class FileInkSync {
     // Freeze the exact base used to issue this GET, including across a reset.
     const base = { file: this.file, incarnation: this.readIncarnation, cursor: this.cursor, confirmed: new Map(this.confirmed), revision: this.loadedRevision };
     let since = base.incarnation === incarnation ? (base.cursor ?? undefined) : undefined;
+    // Whether the checkpoint was refused (pruned, or from another session) and everything is read again.
+    let reset = false;
     for (let attempt = 0; attempt < 2; attempt++) {
       const pages: Extract<AnnotationReadPage, { status: "page" }>[] = [];
       this.access.checkRequest();
@@ -473,22 +704,35 @@ export class FileInkSync {
         guard?.current();
         this.access.check();
       }
+      if (page.status === "annotation") throw new Error("Unexpected PDF annotation read.");
       if (page.status === "reset") {
         if (page.reason === "file_changed") return this.access.replaced();
         if (since === undefined) return;
         since = undefined;
+        reset = true;
         continue;
       }
       guard?.current();
-      await this.applyRead(incarnation, pages, base, guard);
+      await this.applyRead(incarnation, pages, base, reset, guard);
       return;
     }
   }
 
-  private async applyRead(
+  private applyRead(
     incarnation: string,
     pages: Extract<AnnotationReadPage, { status: "page" }>[],
     base: { file: FileIdentity | null; incarnation: string | null; cursor: string | null; confirmed: Map<string, StoredAnnotation>; revision: number },
+    reset: boolean,
+    guard?: InkReadGuard,
+  ) {
+    return this.serial(() => this.applyReadNow(incarnation, pages, base, reset, guard));
+  }
+
+  private async applyReadNow(
+    incarnation: string,
+    pages: Extract<AnnotationReadPage, { status: "page" }>[],
+    base: { file: FileIdentity | null; incarnation: string | null; cursor: string | null; confirmed: Map<string, StoredAnnotation>; revision: number },
+    reset: boolean,
     guard?: InkReadGuard,
   ) {
     const last = pages.at(-1);
@@ -500,6 +744,21 @@ export class FileInkSync {
       for (const annotation of page.annotations) next.set(annotation.id, annotation);
       for (const gone of page.deleted) next.delete(gone.id);
     }
+    // A delta lists every annotation deleted since the checkpoint, also one created after it. One with a queued create
+    // was created by this iPad: the create was applied (its reply was lost) and the annotation deleted since. Settle
+    // the create now, in the same commit as the checkpoint that leaves that deletion behind, so its acknowledgement
+    // cannot bring the annotation back later. What follows it is sent against revision 1 and refused as deleted.
+    const deleted = new Set(full ? [] : pages.flatMap((page) => page.deleted.map(({ id }) => id)));
+    const created = this.commands.filter((command) => command.type === "create" && deleted.has(command.annotationId));
+    // A read that starts over in place of a delta lists live annotations only, so it cannot say whether a queued create
+    // it does not list was applied with its reply lost and deleted since. Each gets a new command ID in the same commit,
+    // so its next send is not answered from a receipt: the server creates an annotation it never had and answers
+    // `target_deleted` for one it had, which settles the create without bringing the annotation back.
+    const reissued = reset
+      ? this.commands
+          .filter((command) => command.type === "create" && !next.has(command.annotationId))
+          .map((command) => [command, newUuid(this.now())] as const)
+      : [];
     const pageId = this.pageId;
     const file = last.file;
     const replica = this.replica;
@@ -561,8 +820,17 @@ export class FileInkSync {
         "INSERT OR REPLACE INTO file_ink_reads(page_id, incarnation, cursor, file_id, file_sha256) VALUES (?, ?, ?, ?, ?)",
         [pageId, incarnation, last.cursor, file.id, file.sha256],
       );
+      for (const command of created) yield* settleRows(tx, pageId, command, 1);
+      for (const [command, id] of reissued)
+        yield* tx.run({ table: "file_ink_commands", key: id }, "UPDATE file_ink_commands SET id = ? WHERE id = ? AND state = 'queued'", [id, command.id]);
       return true;
     });
+    // The queue in memory follows the commit even when the confirmed annotations are read back below: a load reads
+    // the queue only once, so a create left here would be sent again and refused as no longer queued on every sync.
+    if (applied) {
+      for (const command of created) this.settled(command, 1);
+      for (const [command, id] of reissued) command.id = id;
+    }
     if (!applied || base.revision !== this.cacheRevision) {
       // A bulk eviction may have invalidated this page during the request
       // even though its checkpoint still matched. Read back the committed winner.
@@ -570,21 +838,11 @@ export class FileInkSync {
       await this.load();
       return;
     }
-    const targeted = new Set(this.commands.map((command) => command.annotationId));
-    if (!targeted.size) this.seen.clear();
-    for (const [id, shown] of this.confirmed)
-      if (targeted.has(id) && next.get(id)?.rev !== shown.rev && !this.seen.has(id)) this.seen.set(id, shown);
     this.confirmed = next;
     this.cursor = last.cursor;
     this.readIncarnation = incarnation;
     this.file ??= file;
     this.publish();
-  }
-
-  private baseRev(annotationId: string, before: readonly Command[]) {
-    let rev = this.confirmed.get(annotationId)?.rev ?? 0;
-    for (const command of before) if (command.annotationId === annotationId) rev += 1;
-    return rev;
   }
 
   private async send() {
@@ -594,25 +852,41 @@ export class FileInkSync {
     if (incarnation !== this.readIncarnation || incarnation !== this.access.generation) return;
     // Lowered when the server or a proxy in front of it refuses a request as a whole (400 or 413).
     let cap = MOBILE_ANNOTATION_BATCH_MAX;
-    for (let pass = 0; pass < 24 && this.commands.length && this.file && incarnation; pass++) {
+    // Commands given a new ID in this pass (`remint`). One refused again as made in the future means the clock is still
+    // ahead; one the server again will not answer for goes to recovery.
+    const reminted = new Set<Command>();
+    // A command waiting for another is sent in a later request, once that one is acknowledged, so keep going while
+    // commands are ready. Every pass settles a command, lowers the cap or ends the sync.
+    while (this.file && incarnation) {
       const file = this.file;
-      const queue = this.commands.slice(0, this.untilUndo());
-      // At most 16 commands and 4 MiB of JSON (the server's README); the server does not advertise these limits.
-      const wire = nextRequest(queue, { pageId: this.pageId, incarnation, file, commands: [] }, { entries: cap, bytes: MOBILE_ANNOTATION_BODY_LIMIT }, (command, index) => {
-        const baseRev = this.baseRev(command.annotationId, queue.slice(0, index));
-        if (command.type === "create") return { id: command.id, annotationId: command.annotationId, type: command.type, value: command.value! };
-        if (command.type === "change") return { id: command.id, annotationId: command.annotationId, type: command.type, baseRev, value: command.value! };
-        return { id: command.id, annotationId: command.annotationId, type: command.type, baseRev };
-      });
-      if (wire === "too_large") {
-        await this.fail(queue[0]!, "too_large");
+      // A command waits for one that is still queued: settling or failing a command updates its followers in the same
+      // commit. Should that ever not hold, the waiting command goes to recovery instead of holding the queue.
+      const queued = new Set(this.commands.map((command) => command.sequence));
+      const orphan = this.commands.find((command) => command.after !== null && !queued.has(command.after));
+      if (orphan) {
+        await this.fail(orphan, "dependency_failed");
         continue;
       }
-      const batch = queue.slice(0, wire.length);
+      const ready = this.commands.filter((command) => command.after === null);
+      // Never sent against a recomputed base: a change or delete without one has nothing to be checked against, and one
+      // the server refuses as invalid (not a positive integer) would fail the whole request.
+      const unbased = ready.find((command) => command.type !== "create" && !(Number.isSafeInteger(command.baseRev) && command.baseRev! >= 1));
+      if (unbased) {
+        await this.fail(unbased, "no_base");
+        continue;
+      }
+      if (!ready.length) return;
+      // At most 16 commands and 4 MiB of JSON (the server's README); the server does not advertise these limits.
+      const request = nextRequest(ready, { pageId: this.pageId, incarnation, file, commands: [] }, { entries: cap, bytes: MOBILE_ANNOTATION_BODY_LIMIT }, wire);
+      if (request === "too_large") {
+        await this.fail(ready[0]!, "too_large");
+        continue;
+      }
+      const batch = ready.slice(0, request.length);
       this.access.checkRequest();
       let outcomes: AnnotationOutcome[];
       try {
-        outcomes = await this.transport.write(this.pageId, incarnation, file, wire, this.access.beforeSend(batch.map((command) => command.id), file));
+        outcomes = await this.transport.write(this.pageId, incarnation, file, request, this.access.beforeSend(batch.map((command) => command.id), file));
       } catch (error) {
         if (!(error instanceof SurfaceUnavailable && (error.reason === "too_large" || error.reason === "rejected" || error.reason === "proxy"))) throw error;
         // Refused as a whole, so nothing was applied. Split, to get under a lower limit or to find the command the
@@ -628,64 +902,234 @@ export class FileInkSync {
       }
       this.access.check();
       // The server runs every command of a batch, so record what it applied before failing what relies on a refusal.
-      const refused: [Command, string][] = [];
+      let settled = 0;
+      const refused: [Command, string, Live | undefined][] = [];
+      const unanswered: [Command, string][] = [];
+      const reissue: Command[] = [];
+      let ahead = false;
       for (const command of batch) {
         const outcome = outcomes.find((entry) => entry.id === command.id);
         if (!outcome) continue;
+        settled++;
         if (outcome.outcome === "applied") await this.acknowledge(command, outcome.revision, outcome.deleted);
-        else refused.push([command, outcome.outcome === "refused" ? outcome.reason : "stale_base"]);
+        else if (outcome.outcome === "stale_base") {
+          // A create meets an annotation only when this iPad created it before under another ID (a reply delivered
+          // after the create was given a new one): it is read, as for a command the server will not answer for.
+          if (command.type === "create") unanswered.push([command, "stale_base"]);
+          else refused.push([command, "stale_base", outcome.current]);
+        } else if (UNANSWERED.has(outcome.reason)) unanswered.push([command, outcome.reason]);
+        else if (outcome.reason === "clock_skew") {
+          // No receipt is stored for a command refused as made in the future, so it was not applied: it is sent again
+          // under a new ID (the server's README), and what waits for it keeps waiting.
+          if (reminted.has(command)) ahead = true;
+          reissue.push(command);
+        } else if (outcome.reason === "target_deleted" && command.type !== "change") {
+          // The annotation was deleted before the command arrived. A create was applied before, its reply lost, and
+          // the annotation deleted since. A delete did what the person asked; it was not the delete that removed the
+          // annotation, so an undo restoring the drawing would bring back what someone else deleted.
+          await this.settleDeleted(command, outcome.current?.rev ?? 1, command.type === "delete");
+        } else {
+          const gone = outcome.reason === "target_deleted" ? (outcome.current ?? { id: command.annotationId, rev: 0 }) : undefined;
+          refused.push([command, outcome.reason, gone && { id: command.annotationId, rev: gone.rev, deleted: true }]);
+        }
       }
-      for (const [command, reason] of refused) if (this.commands.includes(command)) await this.fail(command, reason);
+      // Read the annotation for each command the server would not answer for. An older build may have sent it and the
+      // edits of the same annotation queued after it, all applied with the reply lost. If the annotation is what the
+      // last of those would have made it, they were applied (or the same edit was made otherwise): they are settled
+      // and what waits for them is sent, against the revision read.
+      for (const [command, reason] of unanswered) {
+        if (!this.commands.includes(command)) continue;
+        const current = await this.readOne(command.annotationId, incarnation, file);
+        const live: Live = current ?? { id: command.annotationId, rev: 0, deleted: true };
+        const chain = [command];
+        for (let follower = this.follower(command); follower; follower = this.follower(follower)) chain.push(follower);
+        let last = -1;
+        chain.forEach((entry, index) => {
+          if (applied(entry, current)) last = index;
+        });
+        if (last < 0) {
+          // Not applied, and nothing changed since: a create of an annotation the server does not have (never created,
+          // or created and deleted since), or an edit of an annotation still at its base. It is sent again under a new
+          // ID, once per pass. Anything else goes to recovery with what waits for it, as for any refusal.
+          const untouched = command.type === "create" ? !current : current?.rev === command.baseRev;
+          if (untouched && !reminted.has(command)) reissue.push(command);
+          else refused.push([command, reason, live]);
+          continue;
+        }
+        // The revision each command left when applied in turn from the first one's base, or the server's revision once
+        // the annotation is what the command made it (for a create, only while its drawing is unchanged).
+        const base = command.type === "create" ? 0 : command.baseRev!;
+        const revision = (entry: Command, index: number) =>
+          current && (entry.type !== "create" || sameDrawing(entry, current)) ? current.rev : base + index + 1;
+        const end = chain[last]!;
+        const undone = end.type === "delete" && this.commands.some(({ after }) => after === end.sequence);
+        for (const [index, entry] of chain.slice(0, undone ? last : last + 1).entries()) await this.acknowledge(entry, revision(entry, index), false, live);
+        // A delete settled because the annotation is gone, with an undo waiting for it: the undo is sent, unless the
+        // server shows that someone else deleted the annotation (`deletedElsewhere`).
+        if (undone) await this.settleDeleted(end, base + last + 1, await this.deletedElsewhere(end, base + last, incarnation, file));
+      }
+      for (const [command, reason, live] of refused) if (this.commands.includes(command)) await this.fail(command, reason, live);
+      for (const command of reissue) if (await this.remint(command)) reminted.add(command);
+      if (!settled) throw new Error("The server answered none of the PDF ink commands sent.");
       if (refused.length) await this.pull();
+      // A clock still ahead ends the sync with the commands queued, shown as not synced.
+      if (ahead) throw new Error(CLOCK_AHEAD);
     }
   }
 
-  private async acknowledge(command: Command, revision: number, deleted: boolean) {
+  /**
+   * Whether someone else deleted `command`'s annotation, which a read found deleted, rather than this delete, sent
+   * against `base`. The server keeps a deleted annotation's last revision for a while: a delete applied at `base` left
+   * `base + 1`, so another revision means someone else deleted it. A delete under a new ID, refused as
+   * `target_deleted`, reports that revision (it can delete nothing: the annotation is gone). With no revision kept there
+   * is no evidence either way, and the person's own undo is not discarded.
+   *
+   * Only that answer decides. Any other ends the sync with the delete and its undo still queued, and the next sync
+   * reads the annotation again: a clock that is ahead (`clock_skew`), the annotation there again (`stale_base`, or
+   * applied should the read have been wrong), any other refusal, or no answer (throttled, offline, a refused request).
+   */
+  private async deletedElsewhere(command: Command, base: number, incarnation: string, file: FileIdentity) {
+    const probe = { id: newUuid(this.now()), annotationId: command.annotationId, type: "delete" as const, baseRev: base };
+    this.access.checkRequest();
+    const [outcome] = await this.transport.write(this.pageId, incarnation, file, [probe], this.access.beforeSend([command.id], file));
+    this.access.check();
+    if (outcome?.outcome === "refused" && outcome.reason === "target_deleted") return outcome.current !== undefined && outcome.current.rev !== base + 1;
+    throw new Error(outcome?.outcome === "refused" && outcome.reason === "clock_skew" ? CLOCK_AHEAD : INK_RECHECK);
+  }
+
+  /** The annotation as the server holds it now (targeted read), or null when it is missing or deleted. */
+  private async readOne(annotationId: string, incarnation: string, file: FileIdentity) {
+    this.access.checkRequest();
+    const read = await this.transport.read(this.pageId, incarnation, { annotationId });
+    this.access.check();
+    if (read.status !== "annotation" || read.incarnation !== incarnation || read.file.id !== file.id || read.file.sha256 !== file.sha256)
+      throw new Error("The PDF changed while its ink was being sent.");
+    return read.annotation;
+  }
+
+  /** Give a queued command that was not applied a new ID minted now, so it is sent again as a new command. */
+  private remint(command: Command) {
+    return this.serial(async () => {
+      if (!this.commands.includes(command)) return false;
+      const id = newUuid(this.now());
+      await this.access.write(
+        function* (tx) {
+          yield* tx.run({ table: "file_ink_commands", key: id }, "UPDATE file_ink_commands SET id = ? WHERE id = ?", [id, command.id]);
+        },
+        [command.id],
+      );
+      command.id = id;
+      return true;
+    });
+  }
+
+  /** The queued change or delete of the same annotation that waits for `command`. */
+  private follower(command: Command) {
+    return this.commands.find((entry) => entry.after === command.sequence && entry.annotationId === command.annotationId && entry.type !== "create");
+  }
+
+  /** `command` was applied at `revision`: it leaves the queue, and what waits for it may be sent. */
+  private settled(command: Command, revision: number) {
+    this.commands = this.commands.filter((entry) => entry !== command);
+    for (const entry of this.commands) {
+      if (entry.after !== command.sequence) continue;
+      entry.after = null;
+      if (entry.type !== "create" && entry.annotationId === command.annotationId) entry.baseRev = revision;
+    }
+  }
+
+  /**
+   * `command` was applied at `revision`, which what waits for it is sent against. The confirmed copy takes the
+   * command's value at that revision, or `live` when the server's current annotation is known, whichever is newer.
+   */
+  private acknowledge(command: Command, revision: number, deleted: boolean, live?: Live) {
+    return this.serial(() => this.acknowledgeNow(command, revision, deleted, live));
+  }
+
+  /**
+   * `command` found its annotation deleted. A create was applied before and is settled with the annotation gone, and
+   * what waits for it is sent against `rev`. A delete is done. When someone else deleted the annotation (`theirs`),
+   * what waits for the delete (an undo restoring the drawing under a new ID) goes to recovery first, in the same step,
+   * so no undo journalled in between is released either.
+   */
+  private settleDeleted(command: Command, rev: number, theirs: boolean) {
+    return this.serial(async () => {
+      if (theirs)
+        for (const entry of this.commands.filter(({ after }) => after === command.sequence))
+          if (this.commands.includes(entry)) await this.failNow(entry, "target_deleted");
+      await this.acknowledgeNow(command, rev, true, { id: command.annotationId, rev, deleted: true });
+    });
+  }
+
+  private async acknowledgeNow(command: Command, revision: number, deleted: boolean, live?: Live) {
     const pageId = this.pageId;
-    const annotation: StoredAnnotation | undefined =
-      deleted || !command.value
+    // The confirmed annotation never moves backwards. A reply replayed from a receipt names the revision first
+    // applied, and the pull before it may already hold a later edit or the deletion of the annotation.
+    const known = this.confirmed.get(command.annotationId);
+    let annotation: StoredAnnotation | null | undefined;
+    if (live) {
+      const learned = newer(known, live);
+      annotation = !learned
         ? undefined
-        : {
-            id: command.annotationId,
-            kind: "ink",
-            color: command.value.color,
-            anchor: command.value.anchor,
-            rev: revision,
-            page: command.value.anchor.pages[0]!.page,
-          };
+        : "deleted" in learned
+          ? null
+          : { id: learned.id, kind: learned.kind, color: learned.color, anchor: learned.anchor, rev: learned.rev, page: learned.page };
+    } else if (known && known.rev >= revision) annotation = undefined;
+    else if (deleted) annotation = known ? null : undefined;
+    else if (!known && command.type !== "create") annotation = undefined;
+    else
+      annotation = {
+        id: command.annotationId,
+        kind: "ink",
+        color: command.value!.color,
+        anchor: command.value!.anchor,
+        rev: revision,
+        page: command.value!.anchor.pages[0]!.page,
+      };
     await this.access.write(
       function* (tx) {
         if (annotation)
           yield* tx.run(
             { table: "file_ink_annotations", key: annotation.id },
             "INSERT OR REPLACE INTO file_ink_annotations(page_id, id, revision, value) VALUES (?, ?, ?, ?)",
-            [pageId, annotation.id, revision, JSON.stringify(annotation)],
+            [pageId, annotation.id, annotation.rev, JSON.stringify(annotation)],
           );
-        else
+        else if (annotation === null)
           yield* tx.run({ table: "file_ink_annotations", key: command.annotationId }, "DELETE FROM file_ink_annotations WHERE page_id = ? AND id = ?", [
             pageId,
             command.annotationId,
           ]);
-        yield* tx.run({ table: "file_ink_commands", key: command.id }, "DELETE FROM file_ink_commands WHERE id = ?", [command.id]);
+        yield* settleRows(tx, pageId, command, revision);
       },
       [command.id],
     );
     // Supersede any pending cache read that could predate this acknowledgement.
     if (this.loadedRevision !== this.cacheRevision) this.invalidate();
     if (annotation) this.confirmed.set(annotation.id, annotation);
-    else this.confirmed.delete(command.annotationId);
-    this.commands = this.commands.filter((entry) => entry !== command);
+    else if (annotation === null) this.confirmed.delete(command.annotationId);
+    this.settled(command, revision);
     this.publish();
   }
 
   /**
-   * Move `command` to recovery, with the later queued commands that rely on it (`dependents`). Not after `id_reused`
-   * or `session_mismatch`: the server holds a receipt under that command ID, so the command was most likely applied
-   * (a reply was lost) and later edits built on it are sent as usual.
+   * Move `command` to recovery with every queued command that waits for it, directly or in turn: a later edit of the
+   * same annotation was made on top of it, and a restore under a new ID undoes it. `live`, from the refusal, is the
+   * annotation as it is now; the confirmed copy takes it if newer, since a pull from the checkpoint may not repeat it.
    */
-  private async fail(command: Command, reason: string) {
-    const dependents = reason === "id_reused" || reason === "session_mismatch" ? [] : this.dependents(command);
-    const all = [command, ...dependents];
+  private fail(command: Command, reason: string, live?: Live) {
+    return this.serial(() => this.failNow(command, reason, live));
+  }
+
+  private async failNow(command: Command, reason: string, live?: Live) {
+    const failed = new Set([command.sequence]);
+    const all = [command];
+    for (const entry of this.commands)
+      if (entry.after !== null && failed.has(entry.after)) {
+        failed.add(entry.sequence);
+        all.push(entry);
+      }
+    const learned = newer(live && this.confirmed.get(live.id), live);
+    const pageId = this.pageId;
     await this.access.write(
       function* (tx) {
         for (const entry of all)
@@ -693,60 +1137,30 @@ export class FileInkSync {
             entry === command ? reason : "dependency_failed",
             entry.id,
           ]);
+        if (!learned) return;
+        if ("deleted" in learned)
+          yield* tx.run({ table: "file_ink_annotations", key: learned.id }, "DELETE FROM file_ink_annotations WHERE page_id = ? AND id = ?", [
+            pageId,
+            learned.id,
+          ]);
+        else {
+          const { id, kind, color, anchor, rev, page } = learned;
+          yield* tx.run(
+            { table: "file_ink_annotations", key: id },
+            "INSERT OR REPLACE INTO file_ink_annotations(page_id, id, revision, value) VALUES (?, ?, ?, ?)",
+            [pageId, id, rev, JSON.stringify({ id, kind, color, anchor, rev, page })],
+          );
+        }
       },
       all.map((entry) => entry.id),
     );
-    const failed = new Set(all);
-    this.commands = this.commands.filter((entry) => !failed.has(entry));
+    if (learned) {
+      if (this.loadedRevision !== this.cacheRevision) this.invalidate();
+      if ("deleted" in learned) this.confirmed.delete(learned.id);
+      else this.confirmed.set(learned.id, learned);
+    }
+    this.commands = this.commands.filter((entry) => !failed.has(entry.sequence));
     this.failed += all.length;
     this.publish();
-  }
-
-  /**
-   * Queued commands that only make sense after `failed`, which is not sent: any later command for the same annotation
-   * (a change or delete of an annotation whose create failed would be refused with a base revision of 0, and a later
-   * edit was made on top of the refused one), and a create that brings back the exact drawing a refused change or
-   * delete removed (undoing an erase brings it back under a new ID), with what relies on those in turn.
-   */
-  private dependents(failed: Command): Command[] {
-    const values = this.drawings();
-    const annotations = new Set<string>();
-    const removed = new Set<string>();
-    const result: Command[] = [];
-    for (const command of this.commands) {
-      const dependent = command !== failed && (annotations.has(command.annotationId) || restores(command, removed));
-      if (command !== failed && !dependent) {
-        apply(values, command);
-        continue;
-      }
-      if (dependent) result.push(command);
-      annotations.add(command.annotationId);
-      if (command.type === "create") continue;
-      for (const before of [values.get(command.annotationId), this.seen.get(command.annotationId)]) if (before) removed.add(drawing(before));
-    }
-    return result;
-  }
-
-  /**
-   * How many leading queued commands can share a request: up to a create that brings back the exact drawing an earlier
-   * command of the request changes or deletes (an undo of an erase). The server runs every command of a batch, so the
-   * undo would be applied even when the erase it takes back is refused, and the drawing would be there twice.
-   */
-  private untilUndo() {
-    const values = this.drawings();
-    const removed = new Set<string>();
-    const commands = this.commands.slice(0, MOBILE_ANNOTATION_BATCH_MAX);
-    for (const [index, command] of commands.entries()) {
-      if (restores(command, removed)) return index;
-      if (command.type !== "create")
-        for (const before of [values.get(command.annotationId), this.seen.get(command.annotationId)]) if (before) removed.add(drawing(before));
-      apply(values, command);
-    }
-    return commands.length;
-  }
-
-  /** Each confirmed annotation's drawing, for comparing with queued ones. */
-  private drawings() {
-    return new Map<string, Drawing>(this.confirmed);
   }
 }
