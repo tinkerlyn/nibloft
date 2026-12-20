@@ -86,14 +86,16 @@ function sameTask(entry: TaskEntry, task: TaskFrame) {
  * Whether a queued check still applies to the task as listed. After this iPad's own due date or assignee edit,
  * the line's date and text are the ones the chain wrote (assignee names are part of the text), so only the task's
  * identity and repeat are compared here; reconciliation's exact revision check proves the rest before sending.
- * An edit of the chain that did not apply (held, refused, or dropped with the feature) changed nothing: the check
- * showed that edit's queued date, so it is compared with the date the edit itself saw on the line.
+ * The same holds after an edit that did not apply (held, refused, or dropped with the feature) once it was rebased
+ * past an earlier applied edit of the chain: the line is the one that earlier edit wrote, proved by the revision the
+ * rebase recorded. An edit that did not apply and was never rebased changed nothing, and nothing before it did: the
+ * check showed that edit's queued date, so it is compared with the date the edit itself saw on the line.
  */
 function checkMatches(entry: TaskEntry, task: TaskFrame, before: Entry | undefined) {
   if (sameTask(entry, task)) return true;
-  if (before && isEditEntry(before) && !projects(before))
+  if (!before || !isEditEntry(before)) return false;
+  if (!projects(before) && !before.effect.task?.checked)
     return sameTask({ ...entry, effect: { ...entry.effect, task: { ...entry.effect.task!, date: before.effect.task?.date ?? null } } }, task);
-  if (!before || !isEditEntry(before) || !projects(before)) return false;
   const { payload } = entry.command;
   return payload.id === task.id && payload.pageId === task.pageId && payload.key === task.value.key && entry.effect.task?.repeat === task.value.repeat;
 }
@@ -398,13 +400,14 @@ export function* reconcileTaskChecks(tx: WriteTransaction, services: SyncService
     const applied = before?.receipt?.outcome === "applied" ? before.receipt.target.fields.checked : undefined;
     // A follow-up only undoes our own acknowledged write. A matching browser
     // state, or an uncertain write adopted in a new session, proves no such write.
-    // After this iPad's own due date or assignee edit, its receipt carries the check's next base; if that edit
-    // was refused, nothing changed and the check's own base still holds.
+    // After this iPad's own due date or assignee edit, its receipt carries the check's next base. If that edit did
+    // not apply it changed nothing: the check expects the line the edit was rebased onto (an earlier edit of the
+    // chain applied), else its own base.
     const expected =
       before && isEditEntry(before)
         ? before.receipt?.outcome === "applied"
           ? applied?.revision
-          : base
+          : (before.effect.task?.checked ?? base)
         : before && row && sameTask(before as TaskEntry, row)
           ? applied?.revision
           : base;
@@ -513,11 +516,12 @@ function* reconcileEdit(
   }
   if (sameSession && !before && !entry.effect.task?.after) return true;
   const replacement = { ...command, id: entry.wire_command ? newCommandId(services) : command.id, base: { [name]: field.revision } };
+  // Record the line it is rebased onto: if this edit then changes nothing, a check that follows expects that line.
   yield* tx.run(
     outbox,
-    `UPDATE sync_outbox SET command = ?, effect = json_remove(effect, '$.task.after'), state = 'queued', session = ?,
-      wire_command = NULL, reason = NULL, receipt = NULL, receipt_visible = 0, base_values = ? WHERE id = ?`,
-    [JSON.stringify(replacement), context.session, JSON.stringify({ [name]: field.value }), id],
+    `UPDATE sync_outbox SET command = ?, effect = json_set(json_remove(effect, '$.task.after'), '$.task.checked', ?), state = 'queued',
+      session = ?, wire_command = NULL, reason = NULL, receipt = NULL, receipt_visible = 0, base_values = ? WHERE id = ?`,
+    [JSON.stringify(replacement), row.target?.fields.checked?.revision ?? null, context.session, JSON.stringify({ [name]: field.value }), id],
   );
   yield* finishBefore();
   return true;

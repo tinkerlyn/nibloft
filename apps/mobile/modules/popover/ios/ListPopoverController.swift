@@ -69,6 +69,9 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
     footer.adjustsFontForContentSizeCategory = true
     footer.textColor = .secondaryLabel
     footer.numberOfLines = 0
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: ListPopoverController, _: UITraitCollection) in
+      controller.rebuild()
+    }
     rebuild()
   }
 
@@ -149,9 +152,11 @@ final class ListPopoverController: PopoverContentController, UITableViewDataSour
     resize()
   }
 
-  /// Wider with larger text sizes, so names wrap between words rather than inside them.
+  /// Wider with larger text sizes, so names wrap between words rather than inside them; never narrower than 320 pt.
+  /// Before the popover is presented its traits may not carry a text size yet: then the app's own size applies.
   private var listWidth: CGFloat {
-    min(520, UIFontMetrics.default.scaledValue(for: 320, compatibleWith: traitCollection))
+    let traits = traitCollection.preferredContentSizeCategory == .unspecified ? nil : traitCollection
+    return max(320, min(520, UIFontMetrics.default.scaledValue(for: 320, compatibleWith: traits)))
   }
 
   private func resize() {

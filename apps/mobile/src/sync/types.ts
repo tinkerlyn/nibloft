@@ -58,7 +58,8 @@ export type LocalEffect = {
   /** The readable target of a locally configured rollup. */
   rollupTarget?: string;
   /** Identity observed at the tap, plus any immutable attempt a later tap follows. */
-  task?: { date: string | null; repeat: string | null; after?: string };
+  /** `checked`: a due date or assignee edit's revision of the completion on the line it was rebased onto. */
+  task?: { date: string | null; repeat: string | null; after?: string; checked?: string };
   timer?: TimerEffect;
   /** Optimistic view values and the original fields for journal review. */
   view?: { created?: DatabaseViewInfo; original?: Record<string, MobileCommandTarget["fields"][string]["value"]> };

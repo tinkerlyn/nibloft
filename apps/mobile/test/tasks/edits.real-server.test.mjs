@@ -595,6 +595,57 @@ it("replays the exact edit envelope after a lost reply across relaunch", async (
   expect(await reopened.engine.readNotSent()).toEqual([]);
 });
 
+for (const [label, key, date, today, attrs] of [
+  ["a task", "plan", "2031-02-22", undefined, { checked: true }],
+  // One rollover, from the date the edit set.
+  ["a repeating task", "water", "2026-03-10", new Date(2026, 2, 8, 9), { checked: true, repeat: "1d", repeatAt: "2026-03-11" }],
+]) {
+  it(`completes ${label} after its due date edit applied and the assignee edit after it was refused`, async () => {
+    const f = await setup();
+    const d = await f.device();
+    const { engine } = await d.open();
+    await idle(engine);
+    d.online(false);
+    await engine.queueTaskEdit(await row(engine, key), setDate(date));
+    await engine.queueTaskEdit(await row(engine, key), assign([f.colleagueId]));
+    await engine.queueTask(await row(engine, key), true, today);
+    f.app.db.$client.prepare("UPDATE users SET disabled = 1 WHERE id = ?").run(f.colleagueId);
+    d.online(true);
+    await idle(engine);
+    await idle(engine);
+    // The refused assignee edit changed nothing, so the completion expects the line the date edit wrote.
+    expect(d.commands().map(({ type }) => type)).toEqual(["task.setDueDate", "task.setAssignees", "task.check"]);
+    expect(d.writes.flatMap(({ result }) => result.outcomes.map(({ outcome }) => outcome))).toEqual(["applied", "refused", "applied"]);
+    expect(f.line(key).attrs).toEqual({ blockId: key, ...attrs });
+    expect(dateOf(f.line(key))).toBe(date);
+    expect(f.lines()).toHaveLength(2);
+    expect((await engine.readNotSent()).map(({ command, reason }) => [command.type, reason])).toEqual([["task.setAssignees", "validation"]]);
+  });
+}
+
+it("completes a task after a due date edit and an assignee edit applied and a later due date edit was refused", async () => {
+  const f = await setup();
+  const d = await f.device();
+  const { engine } = await d.open();
+  await idle(engine);
+  d.online(false);
+  await engine.queueTaskEdit(await row(engine, "plan"), setDate("2031-02-22"));
+  await engine.queueTaskEdit(await row(engine, "plan"), assign([f.hiddenId, f.ownerId]));
+  await engine.queueTaskEdit(await row(engine, "plan"), setDate("2031-03-01", "Not/AZone"));
+  await engine.queueTask(await row(engine, "plan"), true);
+  d.online(true);
+  // Each command of the chain waits for the one before it, so this takes several passes.
+  for (let pass = 0; pass < 6 && (await engine.sync()).phase !== "idle"; pass++) d.advance();
+  await idle(engine);
+  expect(d.commands().map(({ type }) => type)).toEqual(["task.setDueDate", "task.setAssignees", "task.setDueDate", "task.check"]);
+  expect(d.writes.flatMap(({ result }) => result.outcomes.map(({ outcome }) => outcome))).toEqual(["applied", "applied", "refused", "applied"]);
+  const line = f.line("plan");
+  expect(line.attrs.checked).toBe(true);
+  expect(dateOf(line)).toBe("2031-02-22");
+  expect(peopleOf(line)).toEqual([f.hiddenId, f.ownerId].sort());
+  expect((await engine.readNotSent()).map(({ command, reason }) => [command.type, reason])).toEqual([["task.setDueDate", "validation"]]);
+});
+
 it("waits for a chained edit's lost reply before sending the edit that follows it", async () => {
   const f = await setup();
   const d = await f.device();
