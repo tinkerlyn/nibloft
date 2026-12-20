@@ -1,0 +1,1157 @@
+import * as Y from "yjs";
+import { ConnectionError } from "../../connection/errors";
+import { readableDocument, readableRows } from "../../downloads/store";
+import { DOCUMENT_FIELD, type DocumentEditTracking } from "../../reuse/document";
+import { appendDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
+import { guardCommit, storageTransaction } from "../../storage/transaction";
+import { readCatalogState } from "../../sync/catalog";
+import { recoveryLocked } from "../../sync/outbox";
+import type { DocumentDrafts } from "../drafts";
+import type { Delivery, EditBatch, InputEvent, Snapshot } from "../input/protocol";
+import { createEditingContext, type EditingContext } from "./context";
+import { DocumentController, type ControllerOptions } from "./controller";
+import { setHeadBlock, UPDATE_LIMIT as ROW_LIMIT, type Block, type JournalAdmit } from "./journal";
+import { DocumentPoller, SessionRequests, SNAPSHOT_LIMIT, VECTOR_LIMIT, type PolledPage, type RemoteSnapshot, type RemoteWire } from "./remote";
+import type { DependencyRepair } from "./send";
+
+/**
+ * The editing session: one per account and page, shared by every pane that shows the page. It builds the editing
+ * document from the downloaded body and the page's rows, journals what the editing context releases, merges server
+ * changes and the downloads' newer bodies, and closes when access to the page ends. See "Document state on the iPad"
+ * in the README, and its "As built" notes for the session.
+ */
+
+/** The origin of server state the session applies to the editing document. Nothing in it is journaled. */
+export const SESSION_REMOTE_ORIGIN = Symbol("Nibloft Document server state");
+
+/** Why an open session refuses edits. A `Block` is the sender's refusal of the page's rows. */
+export type ReadOnlyReason = "restored" | "failed" | "incomplete" | "too-large" | "not-writable" | Exclude<Block, "clock">;
+
+/**
+ * - `loading`: reading the page.
+ * - `waiting`: the body has not downloaded yet; the session holds the page's download.
+ * - `reconciling`: rows of another catalog session or restore generation wait for the sender.
+ * - `open`: the editing document shows; edits are refused while `readOnly` is set.
+ * - `unsupported`: a database row's body, or a page that is no Document. The session never edits these.
+ * - `ended`: the account may not read the page in the catalog's session and generation, or the replica is closed.
+ * - `closed`: the last pane closed.
+ */
+export type SessionState =
+  | { readonly status: "loading" | "waiting" | "reconciling" | "unsupported" | "ended" | "closed" }
+  | { readonly status: "open"; readonly readOnly: ReadOnlyReason | null };
+
+type Target = { session: string; generation: string };
+
+export type SessionOptions = {
+  replica: Replica;
+  drafts: Pick<DocumentDrafts, "journal" | "sender" | "requests" | "watchAccess" | "retain">;
+  /** The download queue's hold (`DownloadQueue.holdForEditing`). */
+  downloads: { holdForEditing(pageId: string): () => void };
+  wire: RemoteWire;
+  /** The account slot's check, as given to `DocumentDrafts`: false once the slot closes. */
+  available: () => boolean;
+  /** Online and in the foreground: the session probes only then. */
+  active: () => boolean;
+  /** A lowercase UUIDv7, for remote rows. */
+  newId: () => string;
+  tracking?: DocumentEditTracking;
+  /** Controller options for a page, given the editing document as it is at each call (it can be replaced). */
+  controller?: (doc: () => Y.Doc, pageId: string) => Pick<ControllerOptions, "describe" | "schedule">;
+  /** Asks the catalog to refresh, after the server reports an unreadable page or a new restore generation. */
+  refresh?: () => Promise<unknown>;
+  timers?: { setTimeout: (run: () => void, ms: number) => unknown; clearTimeout: (handle: unknown) => void };
+  clock?: () => number;
+};
+
+/** One pane's view of a session. */
+export type DocumentPane = {
+  readonly session: DocumentSession;
+  /** The view's events: edits, selection, resync. Edits while the session shows no document are refused. */
+  receive(event: InputEvent): void;
+  /** The display to mount the view with, or undefined while the session shows no document. */
+  snapshot(): Snapshot | undefined;
+  close(): void;
+};
+
+const documentFrame = `frame->>'kind' <> 'database' AND coalesce(frame->>'pageType', 'document') = 'document'`;
+
+/** Blocks that stand for refused rows only: with nothing left to send, a page that opens editable drops them. */
+const ROW_BLOCKS = new Set<Block>(["gone", "locked", "forbidden"]);
+
+const sequenceValue = (value: string | undefined) => (value && /^\d+$/.test(value) ? BigInt(value) : 0n);
+const laterSequence = (a: string, b: string | undefined) => (b !== undefined && sequenceValue(b) > sequenceValue(a) ? b : a);
+const sameTarget = (a: Target | undefined, b: Target) => !!a && a.session === b.session && a.generation === b.generation;
+const pending = (doc: Y.Doc) => !!doc.store.pendingStructs || !!doc.store.pendingDs;
+
+/** Whether applying `update` would change `doc`: an item it lacks, or a deletion it has not applied. */
+function adds(doc: Y.Doc, update: Uint8Array): boolean {
+  return !Y.snapshotContainsUpdate(Y.snapshot(doc), update);
+}
+
+/** Whether `outer` holds every item and every deletion of `inner`. */
+function covers(outer: Y.Snapshot, inner: Y.Snapshot): boolean {
+  for (const [client, clock] of inner.sv) if ((outer.sv.get(client) ?? 0) < clock) return false;
+  const deleted = Y.mergeDeleteSets([outer.ds]).clients;
+  for (const [client, ranges] of Y.mergeDeleteSets([inner.ds]).clients) {
+    const cover = deleted.get(client) ?? [];
+    let index = 0;
+    for (const { clock, len } of ranges) {
+      let at = clock;
+      while (index < cover.length && cover[index]!.clock + cover[index]!.len <= at) index++;
+      for (let next = index; next < cover.length && cover[next]!.clock <= at && at < clock + len; next++) at = cover[next]!.clock + cover[next]!.len;
+      if (at < clock + len) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether every item and deletion of `update` is in `server` or in one of `rows`: what the server lost that an unsent
+ * local row already carries needs no second row. A row's Skip structs (a merge of rows with a clock gap) hold nothing.
+ */
+export function held(server: Y.Snapshot, rows: readonly Uint8Array[], update: Uint8Array): boolean {
+  const items = new Map<number, [number, number][]>();
+  const deletes = [server.ds];
+  for (const row of rows) {
+    const { structs, ds } = Y.decodeUpdate(row);
+    for (const struct of structs) {
+      if (struct instanceof Y.Skip) continue;
+      const ranges = items.get(struct.id.client) ?? [];
+      ranges.push([struct.id.clock, struct.id.clock + struct.length]);
+      items.set(struct.id.client, ranges);
+    }
+    deletes.push(ds);
+  }
+  const { structs, ds } = Y.decodeUpdate(update);
+  for (const struct of structs) {
+    if (struct instanceof Y.Skip) continue;
+    const { client, clock } = struct.id;
+    let at = Math.max(clock, server.sv.get(client) ?? 0);
+    for (const [from, to] of (items.get(client) ?? []).sort((a, b) => a[0] - b[0])) {
+      if (from > at) break;
+      at = Math.max(at, to);
+    }
+    if (at < clock + struct.length) return false;
+  }
+  return covers(Y.createSnapshot(Y.mergeDeleteSets(deletes), new Map()), Y.createSnapshot(ds, new Map()));
+}
+
+/** Every item and deletion of both snapshots. */
+function union(a: Y.Snapshot, b: Y.Snapshot): Y.Snapshot {
+  const sv = new Map(a.sv);
+  for (const [client, clock] of b.sv) sv.set(client, Math.max(clock, sv.get(client) ?? 0));
+  return Y.createSnapshot(Y.mergeDeleteSets([a.ds, b.ds]), sv);
+}
+
+/** What the server holds after a snapshot reply: its state vector, and the full delete set every reply carries. */
+function serverSnapshot(update: Uint8Array, stateVector: Uint8Array): Y.Snapshot {
+  return Y.createSnapshot(Y.decodeUpdate(update).ds, Y.decodeStateVector(stateVector));
+}
+
+/** Every item and deletion of a whole-state update. */
+function stateOf(update: Uint8Array): Y.Snapshot {
+  return serverSnapshot(update, Y.encodeStateVectorFromUpdate(update));
+}
+
+/** Whether whole-state update `next` holds every item and deletion of `previous`; not decodable counts as not. */
+function holds(next: Uint8Array, previous: Uint8Array): boolean {
+  try {
+    return covers(stateOf(next), stateOf(previous));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the page is still a Document this account may read: the condition for writing any row of it. Only the
+ * page is checked: a row written in an earlier session or generation waits for the sender to reconcile it.
+ */
+function* pageOpen(tx: ReadTransaction, pageId: string): Task<boolean> {
+  const catalog = yield* readCatalogState(tx);
+  if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return false;
+  const [page] = yield* tx.all<{ document: number }>(`SELECT ${documentFrame} AS document FROM sync_frames WHERE key = 'page:' || ?`, [pageId]);
+  return !!page?.document;
+}
+
+/**
+ * Whether the page's head still exists. The session writes it when it opens (`holdHead`), and every write that turns
+ * the page's rows into recovery text or renumbers them deletes it in the same commit: access ending, also on
+ * `409 unsupported_page_type` while the catalog still lists the page, and restore reconciliation. A build stands on
+ * the rows it read, so it writes nothing once the head is gone, and the session rebuilds from the replica.
+ */
+function* headHeld(tx: ReadTransaction, pageId: string): Task<boolean> {
+  return (yield* tx.all("SELECT 1 FROM document_heads WHERE page_id = ?", [pageId])).length > 0;
+}
+
+/** Writes the page's head if there is none, in the write that reads what the session opens from. */
+function* holdHead(tx: WriteTransaction, pageId: string, generation: string): Task<void> {
+  if (yield* headHeld(tx, pageId)) return;
+  yield* tx.run({ table: "document_heads", key: pageId }, "INSERT INTO document_heads(page_id, generation, sequence, revision) VALUES (?, ?, '0', '')", [
+    pageId,
+    generation,
+  ]);
+}
+
+/**
+ * The catalog still shows `edited`'s session and generation, the page is a Document in it, the head the build opened
+ * with still exists, and no editor row waits for reconciliation: the condition for storing server state. Remote rows
+ * of a generation are never written while rows of an earlier one wait, because `reconcileDocumentRows` deletes every
+ * acknowledged row of a page with such rows.
+ */
+function* current(tx: ReadTransaction, pageId: string, edited: Target): Task<boolean> {
+  const catalog = yield* readCatalogState(tx);
+  if (!catalog || catalog.reset || catalog.session !== edited.session || catalog.watermark.incarnation !== edited.generation) return false;
+  if (!(yield* pageOpen(tx, pageId)) || !(yield* headHeld(tx, pageId))) return false;
+  const stale = yield* tx.all("SELECT 1 FROM document_edits WHERE page_id = ? AND (session <> ? OR generation <> ?) LIMIT 1", [
+    pageId,
+    edited.session,
+    edited.generation,
+  ]);
+  return !stale.length;
+}
+
+type Found =
+  | { kind: "ended" | "unsupported" }
+  | { kind: "reconciling" | "waiting" }
+  | {
+      kind: "ready";
+      target: Target;
+      body?: { body: Uint8Array; version: string };
+      updates: { bytes: Uint8Array; acknowledged: number }[];
+      sequence: string;
+      draft: boolean;
+      writable: boolean;
+      blocked: Block | null;
+      /** The highest sequence of an acknowledged local row. */
+      acknowledged: number;
+      /** No local row waits to be sent. */
+      idle: boolean;
+    };
+
+function* blockOf(tx: ReadTransaction, pageId: string, draft: { blocked: number; refusal: string | null } | undefined): Task<Block | null> {
+  if (draft) return draft.blocked ? ((draft.refusal ?? "forbidden") as Block) : null;
+  const [head] = yield* tx.all<{ blocked: Block | null }>("SELECT blocked FROM document_heads WHERE page_id = ?", [pageId]);
+  return head?.blocked ?? null;
+}
+
+/**
+ * Everything the session opens from, in one snapshot: the body, the rows and the head are of one commit. `refused`:
+ * the catalog in which the server refused the page as no Document (`DocumentSender.unsupportedIn`).
+ */
+function* readSession(tx: ReadTransaction, pageId: string, refused?: string): Task<Found> {
+  const catalog = yield* readCatalogState(tx);
+  if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return { kind: "ended" };
+  const target = { session: catalog.session, generation: catalog.watermark.incarnation };
+  const [page] = yield* tx.all<{ document: number; writable: number }>(
+    `SELECT ${documentFrame} AS document, frame->>'role' IN ('full','editor') AND coalesce(frame->>'locked', 0) = 0 AS writable
+     FROM sync_frames WHERE key = 'page:' || ?`,
+    [pageId],
+  );
+  // A database row's body: its rows have no purge or recovery yet (the README, "Not yet supported").
+  if (!page) return { kind: (yield* tx.all(`SELECT 1 ${readableRows} AND r.subject = ? LIMIT 1`, [pageId])).length ? "unsupported" : "ended" };
+  if (!page.document) return { kind: "unsupported" };
+  // The server refused the page as no Document while the catalog still lists it as one: until the catalog changes,
+  // the session takes no edit that the server would refuse again.
+  if (refused !== undefined && refused === JSON.stringify(catalog.watermark)) return { kind: "unsupported" };
+  const stale = yield* tx.all("SELECT 1 FROM document_edits WHERE page_id = ? AND (session <> ? OR generation <> ?) LIMIT 1", [
+    pageId,
+    target.session,
+    target.generation,
+  ]);
+  if (stale.length) return { kind: "reconciling" };
+  const [draft] = yield* tx.all<{ session: string; generation: string; blocked: number; refusal: string | null }>(
+    "SELECT session, generation, blocked, refusal FROM document_drafts WHERE page_id = ? AND retired = 0",
+    [pageId],
+  );
+  // A draft of an earlier session or generation keeps the drafts' rules: the reader offers its text.
+  if (draft && !sameTarget(draft, target)) return { kind: "ended" };
+  const [body] = yield* tx.all<{ body: Uint8Array; version: string }>(`SELECT p.body, p.version ${readableDocument}`, [pageId]);
+  if (!body && !draft) return { kind: "waiting" };
+  const updates = yield* tx.all<{ bytes: Uint8Array; acknowledged: number; sequence: number; origin: string }>(
+    "SELECT bytes, acknowledged, sequence, origin FROM document_updates WHERE page_id = ? ORDER BY sequence",
+    [pageId],
+  );
+  const [head] = yield* tx.all<{ generation: string; sequence: string }>("SELECT generation, sequence FROM document_heads WHERE page_id = ?", [pageId]);
+  return {
+    kind: "ready",
+    target,
+    body,
+    updates,
+    sequence: laterSequence(head?.generation === target.generation ? head.sequence : "0", body?.version),
+    draft: !!draft,
+    writable: !!page.writable,
+    blocked: yield* blockOf(tx, pageId, draft),
+    acknowledged: Math.max(0, ...updates.filter(({ origin, acknowledged }) => origin === "local" && acknowledged).map(({ sequence }) => sequence)),
+    idle: !updates.some(({ origin, acknowledged }) => origin === "local" && !acknowledged),
+  };
+}
+
+function* readAuthority(tx: ReadTransaction, pageId: string): Task<{ writable: boolean; blocked: Block | null; head: boolean } | undefined> {
+  const [page] = yield* tx.all<{ writable: number }>(
+    `SELECT frame->>'role' IN ('full','editor') AND coalesce(frame->>'locked', 0) = 0 AS writable FROM sync_frames WHERE key = 'page:' || ?`,
+    [pageId],
+  );
+  if (!page) return;
+  const [draft] = yield* tx.all<{ blocked: number; refusal: string | null }>("SELECT blocked, refusal FROM document_drafts WHERE page_id = ? AND retired = 0", [
+    pageId,
+  ]);
+  return { writable: !!page.writable, blocked: yield* blockOf(tx, pageId, draft), head: yield* headHeld(tx, pageId) };
+}
+
+/** Advances the page's head to a snapshot the editor applied; its block stays. */
+function* advanceHead(tx: WriteTransaction, pageId: string, generation: string, snapshot: RemoteSnapshot): Task<void> {
+  const [head] = yield* tx.all<{ generation: string; sequence: string }>("SELECT generation, sequence FROM document_heads WHERE page_id = ?", [pageId]);
+  if (head?.generation === generation && sequenceValue(head.sequence) > sequenceValue(snapshot.sequence)) return;
+  yield* tx.run(
+    { table: "document_heads", key: pageId },
+    `INSERT INTO document_heads(page_id, generation, sequence, revision) VALUES (?, ?, ?, ?)
+     ON CONFLICT(page_id) DO UPDATE SET generation = excluded.generation, sequence = excluded.sequence, revision = excluded.revision`,
+    [pageId, generation, snapshot.sequence, snapshot.revision],
+  );
+}
+
+/** The text the person entered in some members of a batch, as the journal keeps it for recovery. */
+function typedText(batch: EditBatch, sequences: readonly number[]): string {
+  const members = new Set(sequences);
+  return batch.edits
+    .filter(({ sequence }) => members.has(sequence))
+    .map(({ edit }) => ("text" in edit ? edit.text : edit.type === "split" ? "\n" : ""))
+    .join("");
+}
+
+/** What one attempt of a batch released, and the text the person typed in it if the model accepted it. */
+export type Member = { updates: Uint8Array[]; typed: string };
+
+/**
+ * The rows a batch's members become: consecutive members share a row while it stays within the journal's row limit,
+ * and a member is never split, so a paste or an undo step is sent, or becomes recovery text, whole. Each member is
+ * within the context's 96 KiB, so it fits a row of 128 KiB.
+ */
+export function rowsOf(members: readonly Member[]): { update: Uint8Array; typed: string }[] {
+  const rows: { update: Uint8Array; typed: string }[] = [];
+  for (const { updates, typed } of members) {
+    if (!updates.length) continue;
+    const update = updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
+    const last = rows.at(-1);
+    const merged = last && Y.mergeUpdates([last.update, update]);
+    if (last && merged!.length <= ROW_LIMIT) {
+      last.update = merged!;
+      last.typed += typed;
+    } else rows.push({ update, typed });
+  }
+  return rows;
+}
+
+class Pane implements DocumentPane {
+  controller?: DocumentController;
+  open = true;
+
+  constructor(
+    readonly session: DocumentSession,
+    private send: (delivery: Delivery) => void,
+  ) {}
+
+  deliver(delivery: Delivery) {
+    if (this.open) this.send(delivery);
+  }
+
+  receive(event: InputEvent) {
+    if (this.open) this.session.receive(this, event);
+  }
+
+  snapshot() {
+    return this.controller?.snapshot();
+  }
+
+  close() {
+    if (!this.open) return;
+    this.open = false;
+    this.session.detach(this);
+  }
+}
+
+/** One account's editing sessions, one per page, and the poller they share. */
+export class DocumentSessions {
+  private sessions = new Map<string, DocumentSession>();
+  readonly requests: SessionRequests;
+  readonly poller: DocumentPoller;
+  private destroyed = false;
+
+  constructor(readonly options: SessionOptions) {
+    this.requests = new SessionRequests(options.drafts.requests, options.clock);
+    this.poller = new DocumentPoller({
+      wire: options.wire,
+      requests: this.requests,
+      active: () => options.active() && options.available(),
+      refresh: options.refresh,
+      timers: options.timers,
+      clock: options.clock,
+    });
+  }
+
+  /** A pane for the page: its session's, opening the session when it is the first. */
+  open(pageId: string, send: (delivery: Delivery) => void): DocumentPane {
+    if (this.destroyed) throw new ConnectionError("cancelled");
+    let session = this.sessions.get(pageId);
+    if (!session) {
+      session = new DocumentSession(this, pageId);
+      this.sessions.set(pageId, session);
+    }
+    return session.attach(send);
+  }
+
+  /** The page's open session, if any. */
+  session(pageId: string): DocumentSession | undefined {
+    return this.sessions.get(pageId);
+  }
+
+  /** The app returned to the foreground or the connection returned: probe at once. */
+  resume() {
+    this.poller.wake();
+  }
+
+  /** The app moves to the background: queued edits commit first. */
+  async background() {
+    await this.options.drafts.journal.settled();
+  }
+
+  /** Closes every session, as the account's slot closes. */
+  destroy() {
+    this.destroyed = true;
+    for (const session of [...this.sessions.values()]) session.close();
+    this.poller.destroy();
+  }
+
+  /** @internal */
+  forget(session: DocumentSession) {
+    if (this.sessions.get(session.pageId) === session) this.sessions.delete(session.pageId);
+  }
+}
+
+export class DocumentSession {
+  private panes = new Set<Pane>();
+  private listeners = new Set<(state: SessionState) => void>();
+  private value: SessionState = { status: "loading" };
+  private context?: EditingContext;
+  private releases: (() => void)[] = [];
+  private edited?: Target;
+  /** Counts builds and teardowns; work started for an earlier one is dropped. */
+  private epoch = 0;
+  /**
+   * Set once a row of this build is refused or fails: every later row of it is refused, so none follows a gap.
+   * `refused`: the admit check refused it (access ended or the head is gone), an expected event that rebuilds the
+   * session; a failed write makes it read-only `failed` until `retry()`.
+   */
+  private chain = { broken: false, refused: false };
+  private batch?: { event: EditBatch; members: Member[]; updates: Uint8Array[] };
+  /**
+   * What the server is known to hold: the body and the acknowledged rows the build opened with, and every snapshot
+   * and newer body it applied since. The server's state only grows within a restore generation, so a snapshot that
+   * lacks part of it shows that the server lost it (see `restoreLost`).
+   */
+  private known?: Y.Snapshot;
+  /** The body the build opened with or the last newer body applied, as the replica stored it. */
+  private body?: Uint8Array;
+  /**
+   * Bodies the replica replaced with one that lacks part of them: server state the iPad showed that the replica no
+   * longer holds. `restoreLost` reads them with the replica for the rest of the build, as the server can get that
+   * state back from another replica and lose it again. A body is kept only when the newer one lacks part of it.
+   */
+  private replaced: Uint8Array[] = [];
+  /** The acknowledged rows add to the body: the build's first pull fetches a snapshot at once to compare. */
+  private verify = false;
+  /** The highest sequence of an acknowledged local row seen, and the one the last completed pull started after. */
+  private acknowledged = 0;
+  private pulledAcknowledged = 0;
+  private sequence = "0";
+  private bodyVersion?: string;
+  private draft = false;
+  private writable = false;
+  private blocked: Block | null = null;
+  private incomplete = false;
+  private tooLarge = false;
+  private failed = false;
+  /**
+   * The pull of a build. A build never joins or applies the pull of an earlier one: its difference was taken against
+   * that build's document. `waiting`: it waits for the request budget or a `Retry-After`, for time, not for work.
+   */
+  private pulling?: { epoch: number; done: Promise<void>; waiting: boolean };
+  private loading?: Promise<void>;
+  private reloadAgain = false;
+  private stopWatch?: () => void;
+  private releaseRetain?: () => Promise<void>;
+  private readonly releaseHold: () => void;
+  private readonly stopSubscription: () => void;
+  private readonly polled: PolledPage;
+  private closed = false;
+
+  constructor(
+    private readonly registry: DocumentSessions,
+    readonly pageId: string,
+  ) {
+    const { replica, downloads } = registry.options;
+    this.releaseHold = downloads.holdForEditing(pageId);
+    this.stopSubscription = replica.subscribe(({ changes }) => this.changed(changes));
+    this.polled = {
+      pageId,
+      position: () =>
+        this.value.status === "open" && this.edited && !this.tooLarge && !replica.restoredFromBackup
+          ? { generation: this.edited.generation, sequence: this.sequence }
+          : undefined,
+      changed: () => this.pull(),
+      // An acknowledged own send moved the server's sequence: a snapshot, not a change probe, is the next request.
+      pending: () => this.verify || this.acknowledged > this.pulledAcknowledged,
+      // The poller refreshes the catalog; if access ended, `watchAccess` closes the document.
+      unavailable: () => {},
+    };
+    registry.poller.add(this.polled);
+    void this.reload();
+  }
+
+  get state(): SessionState {
+    return this.value;
+  }
+
+  /** Calls `listener` with every new state. Returns an unsubscribe function. */
+  subscribe(listener: (state: SessionState) => void) {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  }
+
+  /** After a failed journal write: reopens from the replica and allows edits again. */
+  retry() {
+    if (this.closed) return;
+    this.failed = false;
+    void this.reload();
+  }
+
+  /** Waits until the session has loaded, merged and journaled what it started; a pull that waits for time counts. */
+  async settled() {
+    for (;;) {
+      const loading = this.loading;
+      const pulling = this.pulling?.waiting ? undefined : this.pulling?.done;
+      if (!loading && !pulling) break;
+      await loading?.catch(() => undefined);
+      await pulling?.catch(() => undefined);
+    }
+    await this.registry.options.drafts.journal.settled();
+  }
+
+  /** @internal */
+  attach(send: (delivery: Delivery) => void): DocumentPane {
+    const pane = new Pane(this, send);
+    this.panes.add(pane);
+    if (this.context) this.mount(pane);
+    return pane;
+  }
+
+  /** @internal */
+  detach(pane: Pane) {
+    pane.controller?.destroy();
+    pane.controller = undefined;
+    this.panes.delete(pane);
+    if (!this.panes.size) this.close();
+  }
+
+  /** @internal */
+  receive(pane: Pane, event: InputEvent) {
+    const controller = pane.controller;
+    if (!controller) {
+      if (event.type === "edits")
+        pane.deliver({ type: "acks", acks: event.edits.map(({ sequence }) => ({ sequence, status: "refused", reason: "read-only" })) });
+      return;
+    }
+    if (event.type !== "edits") return controller.receive(event);
+    // Every update the batch releases is journaled in this turn, by member (see `rowsOf`).
+    const batch = { event, members: [] as Member[], updates: [] as Uint8Array[] };
+    this.batch = batch;
+    try {
+      controller.applyBatch(event);
+    } finally {
+      if (this.batch === batch) this.batch = undefined;
+      if (batch.updates.length) batch.members.push({ updates: batch.updates, typed: "" });
+      this.record(batch.members);
+    }
+  }
+
+  /** The controller finished one attempt of the batch: what was released since the last belongs to it. */
+  private attempted(sequences: readonly number[], accepted: boolean) {
+    const batch = this.batch;
+    if (!batch) return;
+    // An attempt the model refused types nothing, even when it left a change behind (acknowledged as applied).
+    batch.members.push({ updates: batch.updates.splice(0), typed: accepted ? typedText(batch.event, sequences) : "" });
+  }
+
+  /** Ends the session: the last pane closed, or the account's slot closes. */
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.epoch++;
+    this.teardown();
+    this.stopSubscription();
+    const { drafts } = this.registry.options;
+    this.registry.poller.remove(this.polled);
+    drafts.sender.setRepair(this.pageId, undefined);
+    // The refresh of the body becomes due at once; a reader shows the rows on top of the body meanwhile.
+    this.releaseHold();
+    void this.releaseRetain?.().catch(() => undefined);
+    this.releaseRetain = undefined;
+    this.registry.forget(this);
+    this.set({ status: "closed" });
+    // A pane closing sends at once, after the edits it queued have committed.
+    void drafts.journal
+      .settled()
+      .then(() => drafts.sender.flush())
+      .catch(() => undefined);
+  }
+
+  private set(state: SessionState) {
+    const readOnly = (value: SessionState) => (value.status === "open" ? value.readOnly : undefined);
+    if (this.value.status === state.status && readOnly(this.value) === readOnly(state)) return;
+    this.value = state;
+    for (const listener of [...this.listeners]) listener(state);
+  }
+
+  private reload(): Promise<void> {
+    if (this.loading) {
+      this.reloadAgain = true;
+      return this.loading;
+    }
+    this.loading = (async () => {
+      do {
+        this.reloadAgain = false;
+        await this.load();
+      } while (this.reloadAgain && !this.closed);
+    })().finally(() => {
+      this.loading = undefined;
+    });
+    return this.loading;
+  }
+
+  private async load() {
+    const epoch = ++this.epoch;
+    this.teardown();
+    if (this.closed) return;
+    const { replica, available, drafts } = this.registry.options;
+    if (!available()) return this.set({ status: "ended" });
+    const pageId = this.pageId;
+    // Rows the previous build queued are written or refused first: the read includes every row it committed, and the
+    // head written below can never admit one of them after the write that deleted the head.
+    await drafts.journal.settled().catch(() => undefined);
+    if (epoch !== this.epoch || this.closed) return;
+    let found: Found;
+    try {
+      // A replica restored from a backup is only read. Otherwise the head is written with the read (see `headHeld`).
+      const refused = drafts.sender.unsupportedIn(pageId);
+      found = replica.restoredFromBackup
+        ? await replica.readSnapshot((tx) => readSession(tx, pageId, refused))
+        : await replica.write(function* (tx) {
+            const found = yield* readSession(tx, pageId, refused);
+            if (found.kind !== "ready") return found;
+            yield* holdHead(tx, pageId, found.target.generation);
+            // A block for rows that are no longer there blocks nothing: rows the sender turned into recovery text, or
+            // a refusal that arrived after access ended. A page that opens editable with nothing to send drops it.
+            if (!found.draft && found.blocked && ROW_BLOCKS.has(found.blocked) && found.writable && found.idle) {
+              yield* setHeadBlock(tx, pageId, found.target.generation, null, null);
+              return { ...found, blocked: null };
+            }
+            return found;
+          });
+    } catch {
+      found = { kind: "ended" };
+    }
+    if (epoch !== this.epoch || this.closed) return;
+    if (found.kind !== "ready") {
+      this.set({ status: found.kind });
+      // The sender reconciles rows of an earlier session or generation before it sends anything of the page.
+      if (found.kind === "reconciling") void drafts.sender.flush().catch(() => undefined);
+      return;
+    }
+    this.build(found, epoch);
+  }
+
+  private build(found: Extract<Found, { kind: "ready" }>, epoch: number) {
+    const { tracking, drafts } = this.registry.options;
+    // A fresh random client ID for every build: a rebuilt document never reuses the clocks of an earlier one.
+    const doc = new Y.Doc();
+    const fragment = doc.getXmlFragment(DOCUMENT_FIELD);
+    let broken = false;
+    let body: Y.Snapshot | undefined;
+    let known: Y.Snapshot | undefined;
+    try {
+      if (found.body) Y.applyUpdate(doc, found.body.body);
+      body = Y.snapshot(doc);
+      // What the server holds (the body and the acknowledged rows) first, then the rows it has not acknowledged.
+      for (const { bytes } of found.updates.filter(({ acknowledged }) => acknowledged)) Y.applyUpdate(doc, bytes);
+      known = Y.snapshot(doc);
+      for (const { bytes } of found.updates.filter(({ acknowledged }) => !acknowledged)) Y.applyUpdate(doc, bytes);
+    } catch {
+      broken = true;
+    }
+    this.edited = found.target;
+    this.draft = found.draft;
+    this.writable = found.writable;
+    this.blocked = found.blocked;
+    this.incomplete = broken || pending(doc);
+    this.tooLarge = !!found.body && found.body.body.length > SNAPSHOT_LIMIT;
+    this.bodyVersion = found.body?.version;
+    this.sequence = found.sequence;
+    this.chain = { broken: false, refused: false };
+    this.known = this.incomplete ? undefined : known;
+    this.body = found.body?.body;
+    this.replaced = [];
+    this.verify = !!known && !!body && !this.incomplete && !Y.equalSnapshots(body, known);
+    this.acknowledged = this.pulledAcknowledged = found.acknowledged;
+    const context = createEditingContext(fragment, { tracking, trailingParagraph: true });
+    this.context = context;
+    this.releases.push(
+      context.onUpdate((update, origin) => this.released(update, origin)),
+      // The context leaves the replaced document to the session; its listeners may still be running.
+      context.onReplace((previous) => queueMicrotask(() => previous.destroy())),
+      () => {
+        const last = context.doc;
+        context.destroy();
+        last.destroy();
+      },
+    );
+    this.stopWatch = drafts.watchAccess(this.pageId, found.target, () => this.rebuild(epoch));
+    if (found.draft) this.releaseRetain ??= drafts.retain(this.pageId);
+    drafts.sender.setRepair(this.pageId, this.repair);
+    for (const pane of this.panes) this.mount(pane);
+    this.publish();
+    if (this.incomplete && !this.tooLarge) void this.pull(true);
+    void this.dropCovered(found.target).catch(() => undefined);
+    this.registry.poller.wake();
+  }
+
+  /** Closes and destroys the editing document; queued rows still commit or are refused by their own checks. */
+  private teardown() {
+    this.stopWatch?.();
+    this.stopWatch = undefined;
+    for (const pane of this.panes) {
+      pane.controller?.destroy();
+      pane.controller = undefined;
+    }
+    for (const release of this.releases.splice(0).reverse()) release();
+    this.context = undefined;
+    this.edited = undefined;
+    this.batch = undefined;
+    this.known = undefined;
+    this.body = undefined;
+    this.replaced = [];
+    this.verify = false;
+  }
+
+  private mount(pane: Pane) {
+    const context = this.context!;
+    const controller = new DocumentController(context, {
+      ...this.registry.options.controller?.(() => context.doc, this.pageId),
+      send: (delivery) => pane.deliver(delivery),
+      readOnly: this.readOnlyReason() !== null,
+      attempted: (sequences, accepted) => this.attempted(sequences, accepted),
+    });
+    pane.controller = controller;
+    pane.deliver({ type: "snapshot", snapshot: controller.snapshot() });
+    controller.publishState();
+  }
+
+  private readOnlyReason(): ReadOnlyReason | null {
+    if (this.registry.options.replica.restoredFromBackup) return "restored";
+    if (this.failed) return "failed";
+    if (this.incomplete) return "incomplete";
+    if (this.tooLarge) return "too-large";
+    if (this.blocked && this.blocked !== "clock") return this.blocked;
+    if (!this.writable) return "not-writable";
+    return null;
+  }
+
+  private publish() {
+    if (!this.context) return;
+    const readOnly = this.readOnlyReason();
+    for (const pane of this.panes) if (pane.controller) pane.controller.readOnly = readOnly !== null;
+    this.set({ status: "open", readOnly });
+  }
+
+  private released(update: Uint8Array, origin: unknown) {
+    // Server state is stored before it is applied.
+    if (origin === SESSION_REMOTE_ORIGIN) return;
+    if (this.batch) this.batch.updates.push(update);
+    else this.record([{ updates: [update], typed: "" }]);
+  }
+
+  /**
+   * Queues released updates in the journal in this turn, so that rows commit in release order (see `rowsOf`). The
+   * display does not wait for the commit. The write that would commit a row admits it only while the page is a
+   * Document in the catalog and its head exists (`headHeld`). A row refused or failed stops the build: the chain
+   * refuses every later row, the controllers refuse edits at once, and the session rebuilds from the replica, so no
+   * committed row follows a lost one.
+   */
+  private record(members: readonly Member[], server = false) {
+    const edited = this.edited;
+    const rows = rowsOf(members);
+    if (!rows.length || !edited) return;
+    const chain = this.chain;
+    const epoch = this.epoch;
+    if (chain.broken) return this.stop(chain, epoch);
+    const pageId = this.pageId;
+    const admit: JournalAdmit = function* (tx) {
+      if (chain.broken) return false;
+      if ((yield* pageOpen(tx, pageId)) && (yield* headHeld(tx, pageId))) return true;
+      chain.broken = chain.refused = true;
+      return false;
+    };
+    const { journal } = this.registry.options.drafts;
+    for (const { update, typed } of rows) {
+      journal.queue({ pageId, session: edited.session, generation: edited.generation, update, typed, server }, admit).catch(() => {
+        chain.broken = true;
+        this.stop(chain, epoch);
+      });
+    }
+  }
+
+  /** A row of the chain was refused or failed: rebuild, or for a failed write become read-only `failed`. */
+  private stop(chain: { refused: boolean }, epoch: number) {
+    if (chain.refused) this.rebuild(epoch);
+    else this.fail(epoch);
+  }
+
+  private fail(epoch: number) {
+    if (epoch !== this.epoch || this.closed) return;
+    this.failed = true;
+    this.publish();
+    void this.reload();
+  }
+
+  /** Access ended, or the rows the build stands on changed under it. */
+  private rebuild(epoch: number) {
+    if (epoch !== this.epoch || this.closed) return;
+    // Close and destroy at once; the reload decides what follows: ended, reconciling, waiting or a new document.
+    this.epoch++;
+    this.teardown();
+    this.set({ status: "loading" });
+    void this.reload();
+  }
+
+  private changed(changes: readonly { table: string; key?: string }[]) {
+    if (this.closed) return;
+    let body = false;
+    let authority = false;
+    let rows = false;
+    for (const { table, key } of changes) {
+      const mine = key === undefined || key === this.pageId;
+      if (table === "download_pages") body ||= mine || key === "unavailable";
+      else if (table === "document_heads" || table === "document_drafts") authority ||= mine;
+      else if (table === "sync_frames" || table === "sync_catalog" || table === "sync_recovery") authority = true;
+      else if (table === "document_updates" || table === "document_edits") rows ||= mine;
+    }
+    switch (this.value.status) {
+      case "waiting":
+        if (body || authority) void this.reload();
+        return;
+      case "reconciling":
+        if (rows || body || authority) void this.reload();
+        return;
+      case "ended":
+      case "unsupported":
+        if (authority) void this.reload();
+        return;
+      case "open":
+        if (body) void this.refreshBody().catch(() => undefined);
+        if (authority) void this.refreshAuthority().catch(() => undefined);
+        if (rows) void this.readAcknowledged().catch(() => undefined);
+        return;
+    }
+  }
+
+  /** Notes the sender's acknowledgments of the page's rows: each moved the server's sequence (see `pending`). */
+  private async readAcknowledged() {
+    const epoch = this.epoch;
+    const [row] = await this.registry.options.replica.read<{ top: number | null }>(
+      "SELECT max(sequence) AS top FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 1",
+      [this.pageId],
+    );
+    if (epoch === this.epoch && row?.top) this.acknowledged = Math.max(this.acknowledged, row.top);
+  }
+
+  private async refreshAuthority() {
+    const epoch = this.epoch;
+    const pageId = this.pageId;
+    const found = await this.registry.options.replica.readSnapshot((tx) => readAuthority(tx, pageId));
+    if (epoch !== this.epoch || !found) return;
+    // The rows this build stands on became recovery text or were renumbered (see `headHeld`): rebuild from the replica.
+    if (!found.head && !this.registry.options.replica.restoredFromBackup) return this.rebuild(epoch);
+    this.writable = found.writable;
+    this.blocked = found.blocked;
+    this.publish();
+  }
+
+  /**
+   * Fetches what the server holds beyond the editing document, stores it as a remote row and advances the head in one
+   * write, then applies it with the session's remote origin. A row typed meanwhile cannot depend on it; a row typed
+   * after it depends only on state already on disk.
+   */
+  private pull(full = false): Promise<void> {
+    if (this.pulling?.epoch === this.epoch) return this.pulling.done;
+    const pulling = { epoch: this.epoch, done: Promise.resolve(), waiting: false };
+    this.pulling = pulling;
+    pulling.done = this.fetch(full, pulling).finally(() => {
+      if (this.pulling === pulling) this.pulling = undefined;
+    });
+    return pulling.done;
+  }
+
+  private async fetch(full: boolean, pulling: { waiting: boolean }) {
+    const { replica, wire, available, newId, refresh } = this.registry.options;
+    const { poller, requests } = this.registry;
+    const epoch = this.epoch;
+    const edited = this.edited;
+    const context = this.context;
+    if (!edited || !context || this.tooLarge || replica.restoredFromBackup) return;
+    const built = () => !this.closed && epoch === this.epoch && sameTarget(this.edited, edited);
+    const check = () => {
+      if (!built() || !available()) throw new ConnectionError("cancelled");
+    };
+    let snapshot: RemoteSnapshot;
+    let whole: boolean;
+    let acknowledged: number;
+    try {
+      pulling.waiting = true;
+      try {
+        await poller.acquire();
+      } finally {
+        pulling.waiting = false;
+      }
+      check();
+      // The state vector of the document as the request leaves, not as it started to wait.
+      const vector = Y.encodeStateVector(this.context!.doc);
+      whole = full || vector.length > VECTOR_LIMIT;
+      acknowledged = this.acknowledged;
+      snapshot = await wire.snapshot(this.pageId, edited.generation, whole ? undefined : vector, requests.beforeSend(check));
+    } catch (error) {
+      if (poller.throttled(error) || !(error instanceof ConnectionError)) return;
+      if (error.details.serverCode === "document_too_large" && epoch === this.epoch) {
+        this.tooLarge = true;
+        this.publish();
+      } else if (error.details.serverCode === "mobile_generation_changed" || [403, 404].includes(error.details.status ?? 0)) {
+        await refresh?.().catch(() => undefined);
+      }
+      return;
+    }
+    const target = this.context;
+    if (!built() || !target) return;
+    // A full state is stored as what the editing document lacks of it, not whole (the delete set stays whole).
+    const update = whole ? Y.diffUpdate(snapshot.update, Y.encodeStateVector(target.doc)) : snapshot.update;
+    let server: Y.Snapshot | undefined;
+    try {
+      server = serverSnapshot(update, snapshot.stateVector);
+    } catch {
+      // Not decodable: stored and applied all the same, and nothing is compared.
+    }
+    const lost = !!server && !!this.known && !covers(server, this.known);
+    const store = adds(target.doc, update);
+    const pageId = this.pageId;
+    const operationId = newId();
+    try {
+      await replica.write(function* (tx) {
+        if (!available() || !built() || !(yield* current(tx, pageId, edited))) throw new ConnectionError("cancelled");
+        if (store) yield* appendDocumentUpdate(tx, { pageId, operationId, bytes: update, origin: "remote" });
+        yield* advanceHead(tx, pageId, edited.generation, snapshot);
+        guardCommit(tx, () => {
+          if (!available()) throw new ConnectionError("cancelled");
+        });
+      });
+    } catch {
+      return;
+    }
+    // Stored: a later build reads it from the replica.
+    if (!built()) return;
+    this.apply(epoch, edited, update, snapshot.sequence);
+    this.verify = false;
+    this.pulledAcknowledged = Math.max(this.pulledAcknowledged, acknowledged);
+    // What the server lost becomes a local row that the sender owns from now on: it is not compared again.
+    if (server && this.known) this.known = lost ? server : union(this.known, server);
+    if (lost && server) await this.restoreLost(epoch, edited, server, snapshot.stateVector);
+  }
+
+  /**
+   * The server lost state this iPad showed: browser typing it served from the room and never saved, for example. What
+   * the replica stored as server state (the body, the remote rows and the acknowledged rows) beyond that snapshot is
+   * journaled as a local row with no typed text, so the sender sends it exactly once, like any other replica would.
+   * Nothing is journaled while an unsent local row already carries it: a rebuild (a pane reopened, a relaunch) finds
+   * the same loss again before that row is sent. When access ends before it is sent, it is dropped: the person typed
+   * none of it. Bodies the replica replaced during this build (`replaced`) count as stored server state too.
+   */
+  private async restoreLost(epoch: number, edited: Target, server: Y.Snapshot, stateVector: Uint8Array) {
+    const pageId = this.pageId;
+    const stored = await this.registry.options.replica.readSnapshot(function* (tx) {
+      const [body] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [pageId]);
+      const rows = yield* tx.all<{ bytes: Uint8Array }>("SELECT bytes FROM document_updates WHERE page_id = ? AND acknowledged = 1 ORDER BY sequence", [
+        pageId,
+      ]);
+      const unsent = yield* tx.all<{ bytes: Uint8Array }>(
+        "SELECT bytes FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0 ORDER BY sequence",
+        [pageId],
+      );
+      return { body: body?.body, rows, unsent: unsent.map(({ bytes }) => bytes) };
+    });
+    const doc = new Y.Doc();
+    let missing: Uint8Array | undefined;
+    try {
+      for (const update of this.replaced) Y.applyUpdate(doc, update);
+      if (stored.body) Y.applyUpdate(doc, stored.body);
+      for (const { bytes } of stored.rows) Y.applyUpdate(doc, bytes);
+      if (!pending(doc)) missing = Y.encodeStateAsUpdate(doc, stateVector);
+      if (missing && held(server, stored.unsent, missing)) missing = undefined;
+    } catch {
+      missing = undefined;
+    } finally {
+      doc.destroy();
+    }
+    if (!missing) return;
+    // Larger than a row: not yet supported (the README, "Not yet supported").
+    if (missing.length > ROW_LIMIT || epoch !== this.epoch || this.closed || !sameTarget(this.edited, edited)) return;
+    // Marked as server state: it belongs to this restore generation (`reconcileDocumentRows`).
+    this.record([{ updates: [missing], typed: "" }], true);
+  }
+
+  /** Applies stored server state to the editing document, if it is still the one of that build. */
+  private apply(epoch: number, edited: Target, update: Uint8Array, sequence: string | undefined) {
+    const context = this.context;
+    if (this.closed || epoch !== this.epoch || !context || !sameTarget(this.edited, edited)) return;
+    try {
+      Y.applyUpdate(context.doc, update, SESSION_REMOTE_ORIGIN);
+    } catch {
+      // Stored already: the next build reads it again.
+    }
+    this.sequence = laterSequence(this.sequence, sequence);
+    const incomplete = pending(context.doc);
+    if (incomplete !== this.incomplete) {
+      this.incomplete = incomplete;
+      this.publish();
+    }
+  }
+
+  /** The queue published a newer body: apply what the editing document lacks, then drop the rows it covers. */
+  private async refreshBody() {
+    const edited = this.edited;
+    const epoch = this.epoch;
+    if (!edited || !this.context) return;
+    const pageId = this.pageId;
+    const found = await this.registry.options.replica.readSnapshot(function* (tx) {
+      if (!(yield* current(tx, pageId, edited))) return;
+      const [body] = yield* tx.all<{ body: Uint8Array; version: string }>(`SELECT p.body, p.version ${readableDocument}`, [pageId]);
+      return body;
+    });
+    const context = this.context;
+    if (!found || epoch !== this.epoch || !context || !sameTarget(this.edited, edited) || found.version === this.bodyVersion) return;
+    this.bodyVersion = found.version;
+    // The replica no longer holds the body it replaced. When the newer body lacks part of it, it stays in memory for
+    // the build, and the next poll fetches a snapshot to compare: the server lost that part, or the newer body is
+    // older than a pull.
+    const previous = this.body;
+    this.body = found.body;
+    if (previous && this.known && !holds(found.body, previous)) {
+      this.replaced.push(previous);
+      this.verify = true;
+    }
+    if (found.body.length > SNAPSHOT_LIMIT && !this.tooLarge) {
+      this.tooLarge = true;
+      this.publish();
+    }
+    this.apply(epoch, edited, Y.diffUpdate(found.body, Y.encodeStateVector(context.doc)), found.version);
+    // The body is server state of this generation: if the server loses part of it later, the next pull finds that.
+    if (this.known) {
+      try {
+        this.known = union(this.known, stateOf(found.body));
+      } catch {
+        // Not decodable: compared no further.
+      }
+    }
+    // Rows the newer body does not cover are newer than it, or the server lost them: the next pull compares.
+    if ((await this.dropCovered(edited)) && epoch === this.epoch) this.verify = true;
+  }
+
+  /**
+   * Deletes the page's remote rows and acknowledged local rows that the downloaded body covers: applied in sequence
+   * order to a document built from the body, each changes nothing and leaves nothing pending. Rows are kept from the
+   * first that leaves something pending. A page created on this iPad keeps its rows: the drafts' lifecycle uses them.
+   */
+  private async dropCovered(edited: Target): Promise<boolean> {
+    if (this.draft) return false;
+    const { replica, available } = this.registry.options;
+    if (replica.restoredFromBackup) return false;
+    const pageId = this.pageId;
+    // Whether an acknowledged row stays that the body does not cover.
+    return replica.write(function* (tx) {
+      if (!available() || !(yield* current(tx, pageId, edited))) return false;
+      if ((yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [pageId])).length) return false;
+      const rows = yield* tx.all<{ sequence: number; bytes: Uint8Array }>(
+        "SELECT sequence, bytes FROM document_updates WHERE page_id = ? AND acknowledged = 1 ORDER BY sequence",
+        [pageId],
+      );
+      if (!rows.length) return false;
+      const [body] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [pageId]);
+      if (!body) return true;
+      const covered: number[] = [];
+      const doc = new Y.Doc();
+      try {
+        Y.applyUpdate(doc, body.body);
+        if (pending(doc)) return true;
+        let changed = false;
+        doc.on("update", () => {
+          changed = true;
+        });
+        for (const row of rows) {
+          changed = false;
+          try {
+            Y.applyUpdate(doc, row.bytes);
+          } catch {
+            break;
+          }
+          if (pending(doc)) break;
+          if (!changed) covered.push(row.sequence);
+        }
+      } finally {
+        doc.destroy();
+      }
+      if (covered.length) {
+        guardCommit(tx, () => {
+          if (!available()) throw new ConnectionError("cancelled");
+        });
+        yield* storageTransaction(tx).runInternal(
+          { table: "document_updates", key: pageId },
+          "DELETE FROM document_updates WHERE page_id = ? AND acknowledged = 1 AND sequence IN (SELECT value FROM json_each(?))",
+          [pageId, JSON.stringify(covered)],
+        );
+      }
+      return covered.length < rows.length;
+    });
+  }
+
+  /**
+   * For `document_dependencies_missing`: the server state this iPad stored (the body, remote rows and acknowledged
+   * rows) that the server's snapshot lacks, or nothing. Read from the replica rather than the editing document, so
+   * that it never carries an unsent local item.
+   */
+  private repair: DependencyRepair = async (pageId, server) => {
+    const known = await this.registry.options.replica.readSnapshot(function* (tx) {
+      const [body] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [pageId]);
+      const rows = yield* tx.all<{ bytes: Uint8Array }>("SELECT bytes FROM document_updates WHERE page_id = ? AND acknowledged = 1 ORDER BY sequence", [
+        pageId,
+      ]);
+      return { body: body?.body, rows };
+    });
+    const doc = new Y.Doc();
+    const serverDoc = new Y.Doc();
+    try {
+      if (known.body) Y.applyUpdate(doc, known.body);
+      for (const { bytes } of known.rows) Y.applyUpdate(doc, bytes);
+      Y.applyUpdate(serverDoc, server.update);
+      const missing = Y.encodeStateAsUpdate(doc, Y.encodeStateVector(serverDoc));
+      return adds(serverDoc, missing) ? missing : undefined;
+    } finally {
+      doc.destroy();
+      serverDoc.destroy();
+    }
+  };
+}

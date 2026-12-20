@@ -1,5 +1,7 @@
 import { expect, it, onTestFinished } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import { refreshAfter } from "../../src/downloads/model";
+import { appendDocumentUpdate } from "../../src/storage";
 import { catalog, fixture, page, space } from "./fixtures";
 
 it("loads an open page on reconnect, reuses it offline, and refreshes it without a pin", async () => {
@@ -77,4 +79,118 @@ it("cancels the closed reader without restarting another space's pinned transfer
   expect(await f.queue.readDocument("reader")).toBeNull();
   expect(await f.queue.readDocument("next")).toBeTruthy();
   next();
+});
+
+it("leaves an edited page's refresh to its editing session and refreshes it when the last hold ends", async () => {
+  const root = makeTestTempDir("nibloft-editing-hold-");
+  const f = await fixture(root);
+  onTestFinished(async () => {
+    await f.close();
+    await removeTestTempDir(root);
+  });
+  const journal = (operationId: string) =>
+    f.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "note", operationId, origin: "local", bytes: Uint8Array.of(0, 0) }));
+  await catalog(f.replica, [space(), page("note")]);
+  const close = f.queue.viewPage("note");
+  await f.queue.settled();
+  expect(f.calls.bodies).toEqual(["note"]);
+  // Without a hold, a journal write makes the open reader check its page again at once.
+  await journal("before");
+  await f.queue.settled();
+  expect(f.calls.changes).toEqual(["note"]);
+
+  // Two panes edit the page: the session's journal writes check nothing.
+  const first = f.queue.holdForEditing("note");
+  const second = f.queue.holdForEditing("note");
+  f.setVersion("2");
+  await journal("typed");
+  await f.queue.settled();
+  first();
+  first();
+  await f.queue.settled();
+  expect(f.calls.changes).toEqual(["note"]);
+  // The last pane closes: the body catches up with what the session merged, before the routine 5 minutes.
+  second();
+  await f.queue.settled();
+  expect(f.calls.changes).toEqual(["note", "note"]);
+  // Local rows without a journal row are no editor rows: the reader shows the body as it is.
+  expect(await f.queue.readDocument("note")).toMatchObject({ version: "2", shown: "2" });
+
+  // While a session holds the page, the routine refresh is the session's too.
+  const third = f.queue.holdForEditing("note");
+  f.setVersion("3");
+  f.tick(refreshAfter + 1);
+  await f.queue.settled();
+  expect(f.calls.changes).toEqual(["note", "note"]);
+  third();
+  await f.queue.settled();
+  expect(f.calls.changes).toEqual(["note", "note", "note"]);
+  expect(await f.queue.readDocument("note")).toMatchObject({ version: "3", shown: "3" });
+  close();
+});
+
+it("checks nothing for a page that was due when its hold began, or became due by a reconnect, until the hold ends", async () => {
+  const root = makeTestTempDir("nibloft-editing-due-");
+  const f = await fixture(root);
+  onTestFinished(async () => {
+    await f.close();
+    await removeTestTempDir(root);
+  });
+  await catalog(f.replica, [space(), page("note")]);
+  const close = f.queue.viewPage("note");
+  await f.queue.settled();
+  expect(f.calls.bodies).toEqual(["note"]);
+  // Offline, a journal write makes the open page due; the hold begins; the reconnect makes it due again.
+  f.network("offline");
+  await f.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "note", operationId: "before", origin: "local", bytes: Uint8Array.of(0, 0) }));
+  await f.queue.settled();
+  const release = f.queue.holdForEditing("note");
+  f.setVersion("2");
+  f.network("online");
+  await f.queue.settled();
+  expect(f.calls.changes).toEqual([]);
+  release();
+  await f.queue.settled();
+  expect(f.calls.changes).toEqual(["note"]);
+  expect((await f.queue.readDocument("note"))?.version).toBe("2");
+  close();
+});
+
+it("refreshes a page when its last hold ends, though nothing else made it due", async () => {
+  const root = makeTestTempDir("nibloft-editing-release-");
+  const f = await fixture(root);
+  onTestFinished(async () => {
+    await f.close();
+    await removeTestTempDir(root);
+  });
+  await catalog(f.replica, [space(), page("note")]);
+  const close = f.queue.viewPage("note");
+  await f.queue.settled();
+  // The session pulled what the server holds into its rows; the body is older until the queue refreshes it.
+  const release = f.queue.holdForEditing("note");
+  f.setVersion("2");
+  await f.queue.settled();
+  expect(f.calls.changes).toEqual([]);
+  release();
+  await f.queue.settled();
+  expect(f.calls.changes).toEqual(["note"]);
+  expect((await f.queue.readDocument("note"))?.version).toBe("2");
+  close();
+});
+
+it("downloads a missing body for an editing session held without a reader", async () => {
+  const root = makeTestTempDir("nibloft-editing-download-");
+  const f = await fixture(root);
+  onTestFinished(async () => {
+    await f.close();
+    await removeTestTempDir(root);
+  });
+  await catalog(f.replica, [space(), page("note")]);
+  const release = f.queue.holdForEditing("note");
+  await f.queue.settled();
+  expect(f.calls.bodies).toEqual(["note"]);
+  expect((await f.queue.readDocument("note"))?.version).toBe("1");
+  release();
+  await f.queue.settled();
+  expect(f.queue.getSnapshot().pages.get("note")?.cached).toBe(true);
 });

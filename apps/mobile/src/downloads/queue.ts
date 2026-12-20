@@ -1,6 +1,7 @@
 import { canDisplayPdf, pdfCanvases, rememberPdf } from "../ink/sync/fileCheckpoint";
 import { inkGrant, inkInvalidated } from "../ink/sync/cache";
 import { cellDraftRetention } from "../database/draftRetention";
+import { readShownDocument, ShownCache } from "../document/edit/shown";
 import { indexableDocument } from "../search/document";
 import { finishSearchPurges, indexDocumentEntries } from "../search/indexing";
 import { ConnectionError } from "../connection/errors";
@@ -160,6 +161,15 @@ export type InkReadGuard = {
   close(): void;
 };
 
+/**
+ * The page a change to `download_pages` is about: its key names the page, or the page whose body became unavailable
+ * (`unavailable:` and the ID). Undefined for a change to several pages or to none in particular.
+ */
+function downloadedPage(key: string | undefined): string | undefined {
+  if (key?.startsWith("unavailable:")) return key.slice("unavailable:".length);
+  return key === "unavailable" || key?.startsWith(attachmentGrantKey) ? undefined : key;
+}
+
 export class DownloadQueue {
   private view = emptyView;
   private listeners = new Set<() => void>();
@@ -188,6 +198,10 @@ export class DownloadQueue {
 
   private reconcileAfter = -Infinity;
   private refreshDue = new Map<string, number>();
+  /** Pages an editing session holds, with the number of holds: their routine refresh is the session's. */
+  private editing = new Map<string, number>();
+  /** The layered reads of pages with editor rows (`readShownDocument`), dropped as their rows, body or access change. */
+  private readonly shown = new ShownCache();
   private invalid = true;
   private recheckingProjection = false;
   private selectionRevision = 0;
@@ -232,6 +246,10 @@ export class DownloadQueue {
       if (frames) this.seed = true;
       for (const { table, key } of changes) {
         if (table === "document_updates" && key && this.readers.current.get(key) === "auto") this.refreshDue.set(key, 0);
+        // A layered read holds page text: it goes with the rows or body it came from, and with the page's access.
+        if (table === "document_updates" || table === "document_edits") this.shown.drop(key);
+        else if (table === "download_pages") this.shown.drop(downloadedPage(key));
+        else if (table === "download_settings" && key?.startsWith("grant:")) this.shown.drop(key.slice("grant:".length));
       }
       const covers = changes.flatMap(({ table, key }) => (table === "sidebar_revisions" && key ? [key] : []));
       if (covers.length) void this.coverChanged(covers);
@@ -498,6 +516,7 @@ export class DownloadQueue {
     this.abort?.abort();
     clearTimeout(this.timer);
     this.detach();
+    this.shown.drop();
     this.setView(emptyView);
   }
 
@@ -731,7 +750,10 @@ export class DownloadQueue {
       this.invalid = true;
       if (!signal.aborted && this.accountAllowed()) this.pending = true;
     } else {
-      await this.refresh(data, new Set([...plan.pinned, ...[...this.readers.current].filter(([, mode]) => mode === "auto").map(([id]) => id)]), signal);
+      // A page an editing session holds is left out, however due: the session probes it, and the last hold's release
+      // makes it due again (`holdForEditing`).
+      const selected = [...plan.pinned, ...[...this.readers.current].filter(([, mode]) => mode === "auto").map(([id]) => id)];
+      await this.refresh(data, new Set(selected.filter((id) => !this.editing.has(id))), signal);
     }
   }
 
@@ -1618,6 +1640,32 @@ export class DownloadQueue {
     };
   }
 
+  /**
+   * Holds a page for its editing session, as an open reader does: the body is kept, and downloaded if it is missing.
+   * While any hold lasts, the queue checks the page for nothing newer, whatever made it due (the routine refresh, the
+   * session's journal writes, a reconnect): the session probes the page itself. Releasing the last hold asks for a
+   * refresh at once, so that the body catches up with what the session merged; a page that no pin or reader keeps
+   * selected then is refreshed when a reader next opens it.
+   */
+  holdForEditing(pageId: string) {
+    this.editing.set(pageId, (this.editing.get(pageId) ?? 0) + 1);
+    const pane = this.readers.open(pageId, () => {}, true);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      const remaining = this.editing.get(pageId)! - 1;
+      if (remaining) this.editing.set(pageId, remaining);
+      else {
+        this.editing.delete(pageId);
+        this.refreshDue.set(pageId, 0);
+      }
+      pane.close();
+      if (!this.readers.current.has(pageId)) this.dismissedCopies.delete(pageId);
+      this.wake();
+    };
+  }
+
   // Explicit one-shot reads are useful to callers without a mounted reader.
   openReader(pageId: string, failed: (reason: ReadFailure) => void = () => {}) {
     const pane = this.readers.open(pageId, failed);
@@ -1862,12 +1910,17 @@ export class DownloadQueue {
     return rows.length > 0 && this.previewAvailable(pageId, version);
   }
 
+  /**
+   * The downloaded body with its version, and `shown`, which names what a reader shows. A page with unsent editor rows
+   * reads with them layered on, as the editor showed it (`readShownDocument`); `version` stays the body's, for card
+   * previews, and caches of parsed blocks compare `shown`.
+   */
   async readDocument(pageId: string, pluginCandidate = false) {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) return null;
-    const [result] = await this.replica.read<{ body: Uint8Array; version: string }>(
-      `SELECT p.body, p.version ${readableDocument}
-       ${pluginCandidate ? "AND instr(p.body, CAST('plugin_' AS BLOB)) > 0" : ""}`,
-      [pageId],
+    // Taken before the read: a drop while it runs keeps what it layered out of the cache.
+    const shown = this.shown.reader();
+    const result = await this.replica.readSnapshot((tx) =>
+      readShownDocument(tx, pageId, pluginCandidate ? "AND instr(p.body, CAST('plugin_' AS BLOB)) > 0" : "", shown),
     );
     return this.accountAllowed() && !this.replica.restoredFromBackup ? (result ?? null) : null;
   }

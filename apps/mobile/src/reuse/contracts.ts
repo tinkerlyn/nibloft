@@ -28,6 +28,7 @@ export {
   MOBILE_ANNOTATION_PAGE_MAX,
   type MobileAnnotationRead,
   mobileAssetIdentitySchema,
+  MOBILE_DOCUMENT_SNAPSHOT_LIMIT,
   MOBILE_DOCUMENT_VECTOR_LIMIT,
   mobileAssetManifestResponse,
   mobileAssetFinalizeResponse,

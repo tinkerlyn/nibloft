@@ -111,6 +111,12 @@ export interface ControllerOptions {
   readOnly?: boolean;
   /** Runs a callback later; returns a cancel function. Defaults to `setTimeout`. */
   schedule?(run: () => void, ms: number): () => void;
+  /**
+   * Called after each attempt of a batch, a member or a coalesced run of members, with their sequences, and whether the
+   * model accepted it: false for a refusal, also one that left a change behind (acknowledged `applied`, diverged).
+   * Every update the editing context released since the previous call belongs to this attempt.
+   */
+  attempted?(sequences: readonly number[], accepted: boolean): void;
 }
 
 type Outcome = { ok: true; landing?: () => Selection | undefined } | { ok: false; reason: Refusal };
@@ -325,7 +331,11 @@ export class DocumentController {
       const group = coalescedGroup(edits, index);
       if (group.length > 1) {
         const combined = coalesce(group);
-        const ack = this.execute(combined, group.at(-1)!.sequence);
+        const ack = this.execute(
+          combined,
+          group.at(-1)!.sequence,
+          group.map(({ sequence }) => sequence),
+        );
         if (ack.status === "applied") {
           for (const { sequence } of group.slice(0, -1)) acks.push({ sequence, status: "applied" });
           acks.push(ack);
@@ -339,7 +349,7 @@ export class DocumentController {
         // A refused group is applied member by member, so the refusal names the member that caused it.
       }
       for (const item of group) {
-        const ack = this.execute(item.edit, item.sequence);
+        const ack = this.execute(item.edit, item.sequence, [item.sequence]);
         acks.push(ack);
         index++;
         if (ack.status === "refused" || this.diverged) {
@@ -351,8 +361,8 @@ export class DocumentController {
     return acks;
   }
 
-  /** One display edit: its model intents, then the patch that shows their result. */
-  private execute(edit: Edit, sequence: number): Acknowledgment {
+  /** One display edit: its model intents, then the patch that shows their result. `members`: the batch members it is. */
+  private execute(edit: Edit, sequence: number, members: readonly number[]): Acknowledgment {
     if (this.readOnly) return { sequence, status: "refused", reason: "read-only" };
     const target = textEditBlock(edit) ?? undefined;
     const before = target !== undefined ? this.adapter.entry(target) : undefined;
@@ -371,6 +381,7 @@ export class DocumentController {
       this.expected = undefined;
       this.history.before = null;
     }
+    this.options.attempted?.(members, outcome.ok);
     let patch = this.adapter.update(this.context.binding.project()) ?? undefined;
     // After a rebuild during this member, the rebind patch waits for the batch's acknowledgments: anything shown since
     // goes after it. The rebuilt document holds what the display showed before the member, so this is no change of its.

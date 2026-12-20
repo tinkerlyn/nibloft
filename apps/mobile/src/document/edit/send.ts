@@ -37,10 +37,13 @@ const UNITS_PER_MINUTE = 24;
 /** The snapshot, updates and changes routes share 30 requests a minute per device session. */
 export const DOCUMENT_REQUESTS_PER_MINUTE = 30;
 /**
- * The sender makes a request only while fewer than 20 were made in the last minute, by anyone. The editing session
- * therefore always has 10 a minute for its change probes (one every 10 seconds) and the snapshots they call for.
+ * The sender makes a request only while fewer than 20 were made in the last minute by anyone but the editing session,
+ * and fewer than 30 in all. The editing session makes at most 10 a minute itself (`SESSION_REQUESTS`), so its change
+ * probes (one every 10 seconds) and the snapshots they call for never take the sender's 20.
  */
 export const SENDER_REQUESTS_PER_MINUTE = 20;
+/** The source the editing session records its requests under in the `DocumentRequestBudget`. */
+export const SESSION_REQUESTS = "session";
 const MINUTE = 60_000;
 const EDIT_DELAY = 2_000;
 const OLDEST_DELAY = 10_000;
@@ -93,28 +96,33 @@ export type DraftPolicy = {
 /**
  * The 30 requests a minute that the Document snapshot, updates and changes routes share per device session, recorded
  * as each request leaves. The sender records its updates and snapshots and waits for its share of the minute. The
- * download wire records its snapshots and change probes and waits only for the server's 429. The editing session, not
- * built yet, must record its requests here too and wait while its share is full.
+ * download wire records its snapshots and change probes and waits only for the server's 429. The editing session
+ * records its requests under `SESSION_REQUESTS` and waits while its share is full; they do not count against the
+ * sender's share.
  */
 export class DocumentRequestBudget {
-  private made: number[] = [];
+  private made: { at: number; source?: string }[] = [];
 
   constructor(
     private clock: () => number = monotonic,
     readonly limit = DOCUMENT_REQUESTS_PER_MINUTE,
   ) {}
 
-  /** The monotonic time from which one more request keeps the last minute within `share` requests; 0 if it does now. */
-  next(share = this.limit): number {
+  /**
+   * The monotonic time from which one more request keeps the last minute within `share` requests; 0 if it does now.
+   * Requests recorded under `except` are not counted.
+   */
+  next(share = this.limit, except?: string): number {
     const now = this.clock();
-    this.made = this.made.filter((at) => at > now - MINUTE);
+    this.made = this.made.filter(({ at }) => at > now - MINUTE);
+    const counted = except === undefined ? this.made : this.made.filter(({ source }) => source !== except);
     const allowed = Math.max(1, Math.min(share, this.limit));
-    return this.made.length < allowed ? 0 : this.made[this.made.length - allowed]! + MINUTE;
+    return counted.length < allowed ? 0 : counted[counted.length - allowed]!.at + MINUTE;
   }
 
-  /** Records one request as it leaves. */
-  take() {
-    this.made.push(this.clock());
+  /** Records one request as it leaves, under `source` if given. */
+  take(source?: string) {
+    this.made.push({ at: this.clock(), source });
   }
 }
 
@@ -155,6 +163,8 @@ type PageState = {
   clock: number;
   clockUntil: number;
   clockOffset: number;
+  /** When the write units and the account's requests allow the page's next request; it never comes sooner. */
+  budgetUntil: number;
   due: number;
   firstEdit?: number;
   /** Counts `edited` calls, so a pass clears the schedule only when no edit arrived while it ran. */
@@ -372,6 +382,8 @@ export class DocumentSender {
   private discover = false;
   /** The page that made the last request. The next pass starts after it. */
   private last?: string;
+  /** Pages the server refused as no Document (`409 unsupported_page_type`), with the catalog they were refused in. */
+  private unsupported = new Map<string, string>();
 
   constructor(
     private replica: Replica,
@@ -416,6 +428,7 @@ export class DocumentSender {
         clock: 0,
         clockUntil: 0,
         clockOffset: 0,
+        budgetUntil: 0,
         due: Infinity,
         edits: 0,
         replans: 0,
@@ -436,6 +449,14 @@ export class DocumentSender {
       this.timer = undefined;
       this.attached = undefined;
     };
+  }
+
+  /**
+   * The catalog (its watermark, as JSON) in which the server refused the page's editor rows as no Document, if it did
+   * since this sender started. While the catalog is still that one, the page must not take edits.
+   */
+  unsupportedIn(pageId: string): string | undefined {
+    return this.unsupported.get(pageId);
   }
 
   /** The session supplies the server state that the server lost, for `document_dependencies_missing`. */
@@ -525,7 +546,7 @@ export class DocumentSender {
     const now = this.mono();
     let at = this.discover ? now : Infinity;
     for (const state of this.pages.values()) {
-      if (state.due < Infinity) at = Math.min(at, Math.max(state.due, state.softUntil, state.hardUntil));
+      if (state.due < Infinity) at = Math.min(at, this.earliest(state, now));
     }
     if (at < Infinity) at = Math.max(at, this.waitUntil);
     if (this.timer && this.timer.at <= at) return;
@@ -537,6 +558,14 @@ export class DocumentSender {
       void this.flush(attached.context, "scheduled").catch(() => undefined);
     }, Math.max(0, at - now));
     this.timer = { handle, at };
+  }
+
+  /**
+   * When a pass can next send the page: its schedule, held back by every wait the pass would skip it for. An edit
+   * moves the schedule to 2 seconds later, but never into a wait, so that no pass starts that can only skip the page.
+   */
+  private earliest(state: PageState, now: number) {
+    return Math.max(state.due, state.softUntil, state.hardUntil, state.budgetUntil, this.clockWaiting(state, now) ? state.clockUntil : 0);
   }
 
   private ready(context: SendContext) {
@@ -558,6 +587,10 @@ export class DocumentSender {
     if (!this.ready(context)) return;
     // One read lists the pages in order of their oldest row, and a row without a page when journal rows lost their
     // update to a purge elsewhere.
+    // The edits each page had before the read. A page the read finds without rows, and with no edit since, has nothing
+    // left to send: its rows were sent, discarded or became recovery text. A journal write that commits after the read
+    // counts as an edit, so its page keeps the schedule `edited` gave it.
+    const edits = new Map([...this.pages].map(([id, state]) => [id, state.edits]));
     const pages = await this.replica.read<{ page_id: string | null }>(
       `SELECT page_id FROM (
          SELECT page_id, min(sequence) AS first FROM document_updates WHERE origin = 'local' AND acknowledged = 0 GROUP BY page_id
@@ -573,7 +606,7 @@ export class DocumentSender {
     const ids = pages.flatMap(({ page_id }) => (page_id === null ? [] : [page_id]));
     const pending = new Set(ids);
     for (const [id, state] of this.pages) {
-      if (!pending.has(id) && state.due === Infinity) this.pages.delete(id);
+      if (!pending.has(id) && (state.due === Infinity || edits.get(id) === state.edits)) this.pages.delete(id);
     }
     // Start after the page that made the last request, so that a page whose failure ends passes is never always first.
     const after = this.last === undefined ? -1 : ids.indexOf(this.last);
@@ -586,7 +619,7 @@ export class DocumentSender {
       const now = this.mono();
       // Rows without a schedule, left by an earlier launch or written elsewhere, are due at once.
       if (!known) state.due = now;
-      if (state.hardUntil > now || state.softUntil > now || this.clockWaiting(state, now)) continue;
+      if (state.hardUntil > now || state.softUntil > now || state.budgetUntil > now || this.clockWaiting(state, now)) continue;
       if (mode === "scheduled" && state.due > now) continue;
       state.replans = 0;
       let outcome: Outcome;
@@ -667,7 +700,7 @@ export class DocumentSender {
         return "done";
       }
       if ("wait" in prepared) {
-        state.due = prepared.wait;
+        state.due = state.budgetUntil = prepared.wait;
         return "done";
       }
       const { plan, rows, units } = prepared;
@@ -775,9 +808,14 @@ export class DocumentSender {
     return undefined;
   }
 
-  /** The page is no longer a Document: its editor rows become recovery text, and the catalog refresh does the rest. */
+  /**
+   * The page is no longer a Document: its editor rows become recovery text, and the catalog refresh does the rest.
+   * Until the catalog changes, `unsupportedIn` names the catalog the server refused the page in, so that the editing
+   * session does not take edits the server refuses again.
+   */
   private async endAccess(id: string, state: PageState, plan: Plan, context: SendContext): Promise<Outcome> {
     const { policy, available } = this.options;
+    this.unsupported.set(id, plan.stamp);
     await this.replica.write(function* (tx) {
       const current = yield* readPlan(tx, id, policy);
       if (!sameContext(current, plan)) return;
@@ -799,7 +837,7 @@ export class DocumentSender {
   private async prepare(id: string, state: PageState): Promise<Prepared | undefined> {
     const { policy, newId, available } = this.options;
     const now = this.mono();
-    const wait = (units: number) => Math.max(this.unitWait(units), this.requests.next(SENDER_REQUESTS_PER_MINUTE));
+    const wait = (units: number) => Math.max(this.unitWait(units), this.requestWait());
     const choose = (plan: Plan) => {
       // A page waiting on the clock sends its head row alone, so that a refusal names that row.
       const limit = state.isolate || plan.blocked === "clock" ? 1 : Math.min(state.split, state.slowRows);
@@ -881,14 +919,19 @@ export class DocumentSender {
     });
   }
 
-  /** Stores a block, or the `clock` wait the reader shows, for the page's current context. */
+  /**
+   * Stores a block, or the `clock` wait the reader shows, for the page's current context, while the refused rows are
+   * still the first the page has to send. Rows that became recovery text, were discarded or were sent meanwhile leave
+   * nothing to block: a reply that arrives after access ended writes no head for the page.
+   */
   private block(id: string, state: PageState, plan: Plan, block: Block, context: SendContext, options: { refresh?: boolean; untilRetry?: boolean } = {}): Promise<Outcome> {
     const { policy, available } = this.options;
     if (block !== "clock") state.due = Infinity;
+    const head = plan.sendable[0]?.operationId;
     return this.replica
       .write(function* (tx) {
         const current = yield* readPlan(tx, id, policy);
-        if (!sameContext(current, plan)) return;
+        if (!sameContext(current, plan) || !head || current.sendable[0]?.operationId !== head) return;
         guardCommit(tx, () => {
           if (!available()) throw new ConnectionError("cancelled");
         });
@@ -915,11 +958,16 @@ export class DocumentSender {
     });
   }
 
-  /** Waits for the request budget before a snapshot; false when the page must come back later. */
+  /** The monotonic time from which the sender's share and the account's 30 allow one more request, or 0. */
+  private requestWait() {
+    return Math.max(this.requests.next(SENDER_REQUESTS_PER_MINUTE, SESSION_REQUESTS), this.requests.next());
+  }
+
+  /** Waits for the request budget before a snapshot; false when the page must come back later, and not sooner. */
   private snapshotAllowed(state: PageState) {
-    const next = this.requests.next(SENDER_REQUESTS_PER_MINUTE);
+    const next = this.requestWait();
     if (next > this.mono()) {
-      state.due = next;
+      state.due = state.budgetUntil = next;
       return false;
     }
     this.requests.take();

@@ -13,7 +13,7 @@ import {
 } from "../../storage";
 import { guardCommit, storageTransaction } from "../../storage/transaction";
 import { recoveryLocked } from "../../sync/outbox";
-import { deleteDraftText, orphanedDraftText } from "./access";
+import { deleteDraftText, orphanedDraftText, serverColumn, serverStateRows } from "./access";
 
 /** The server's limit for one decoded update. A merged row never grows past it. */
 export const UPDATE_LIMIT = 128 * 1024;
@@ -21,8 +21,12 @@ export const UPDATE_LIMIT = 128 * 1024;
 /** A refusal that stops sending a page until its condition clears. */
 export type Block = "gone" | "locked" | "forbidden" | "rejected" | "dependencies" | "too-large" | "clock";
 
-/** One local editor update, with the catalog session and restore generation the session edited under. */
-export type JournalEntry = { pageId: string; session: string; generation: string; update: Uint8Array; typed: string };
+/**
+ * One local editor update, with the catalog session and restore generation the session edited under. `server` marks a
+ * row that carries server state instead of the person's typing (migration 605): what the server lost, or the sender's
+ * repair. Such a row belongs to its restore generation (`reconcileDocumentRows`).
+ */
+export type JournalEntry = { pageId: string; session: string; generation: string; update: Uint8Array; typed: string; server?: boolean };
 
 /** An unacknowledged local row. Rows without a journal row are drafts written by `DocumentDrafts`. */
 export type PendingRow = {
@@ -34,6 +38,8 @@ export type PendingRow = {
   generation: string | null;
   dispatched: boolean;
   typed: string;
+  /** An editor row that carries server state (`JournalEntry.server`). */
+  server: boolean;
 };
 
 type RowRecord = {
@@ -61,7 +67,17 @@ function row(record: RowRecord): PendingRow {
     generation: record.generation,
     dispatched: !!record.dispatched,
     typed: record.typed ?? "",
+    server: false,
   };
+}
+
+function* insertEdit(tx: WriteTransaction, entry: JournalEntry & { operationId: string }): Task<void> {
+  const marked = !!entry.server && (yield* serverColumn(tx));
+  yield* tx.run(
+    { table: "document_edits", key: entry.pageId },
+    `INSERT INTO document_edits(operation_id, page_id, session, generation, typed${marked ? ", server" : ""}) VALUES (?, ?, ?, ?, ?${marked ? ", 1" : ""})`,
+    [entry.operationId, entry.pageId, entry.session, entry.generation, entry.typed],
+  );
 }
 
 const rowsQuery = `SELECT u.sequence, u.operation_id, u.bytes, u.origin, u.acknowledged, e.operation_id IS NOT NULL AS edit,
@@ -72,27 +88,23 @@ const rowsQuery = `SELECT u.sequence, u.operation_id, u.bytes, u.origin, u.ackno
 /** Every unacknowledged local row of a page in sequence order. */
 export function* readPendingRows(tx: ReadTransaction, pageId: string): Task<PendingRow[]> {
   const records = yield* tx.all<RowRecord>(`${rowsQuery} AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`, [pageId]);
-  return records.map(row);
+  const server = yield* serverStateRows(tx, pageId);
+  return records.map((record) => ({ ...row(record), server: server.has(record.operation_id) }));
 }
 
 /** Writes a local editor update together with its journal row. */
 export function* appendDocumentEdit(tx: WriteTransaction, entry: JournalEntry & { operationId: string }): Task<void> {
   yield* appendDocumentUpdate(tx, { pageId: entry.pageId, operationId: entry.operationId, bytes: entry.update, origin: "local" });
-  yield* tx.run(
-    { table: "document_edits", key: entry.pageId },
-    "INSERT INTO document_edits(operation_id, page_id, session, generation, typed) VALUES (?, ?, ?, ?, ?)",
-    [entry.operationId, entry.pageId, entry.session, entry.generation, entry.typed],
-  );
+  yield* insertEdit(tx, entry);
 }
 
-/** Puts a new editor row ahead of the page's pending rows so it is sent first. */
+/**
+ * Puts a new editor row ahead of the page's pending rows so it is sent first. The only such row is the sender's repair
+ * for `document_dependencies_missing`, server state the replica stored: it is marked as carrying server state.
+ */
 export function* prependDocumentEdit(tx: WriteTransaction, entry: JournalEntry & { operationId: string }): Task<void> {
   yield* prependLocalDocumentUpdate(tx, entry.pageId, { operationId: entry.operationId, bytes: entry.update });
-  yield* tx.run(
-    { table: "document_edits", key: entry.pageId },
-    "INSERT INTO document_edits(operation_id, page_id, session, generation, typed) VALUES (?, ?, ?, ?, ?)",
-    [entry.operationId, entry.pageId, entry.session, entry.generation, entry.typed],
-  );
+  yield* insertEdit(tx, { ...entry, server: true });
 }
 
 /** Must commit before the first request that carries these rows. */
@@ -171,11 +183,15 @@ export function* deleteOrphanedEdits(tx: WriteTransaction): Task<void> {
 /**
  * Merges each run of adjacent undispatched editor rows after the last dispatched row into one row with a new ID,
  * kept at the run's first sequence, while the merged update stays within `limit`. The server has never seen these
- * rows. Draft rows, remote rows and rows of another session or generation end a run. Returns the number of merges.
+ * rows. Draft rows, remote rows, rows of another session or generation and rows that carry server state end a run: a
+ * row that carries server state is never merged, so it keeps its mark and holds nothing the person typed.
+ * Returns the number of merges.
  */
 export function* mergeUndispatched(tx: WriteTransaction, pageId: string, newId: () => string, limit = UPDATE_LIMIT): Task<number> {
+  const server = yield* serverStateRows(tx, pageId);
   const records = (yield* tx.all<RowRecord>(`${rowsQuery} ORDER BY u.sequence`, [pageId])).map((record) => ({
     ...row(record),
+    server: server.has(record.operation_id),
     pending: record.origin === "local" && !record.acknowledged,
   }));
   let start = 0;
@@ -185,7 +201,7 @@ export function* mergeUndispatched(tx: WriteTransaction, pageId: string, newId: 
   const runs: PendingRow[][] = [];
   let run: PendingRow[] = [];
   for (const record of records.slice(start)) {
-    const mergeable = record.pending && record.edit && !record.dispatched;
+    const mergeable = record.pending && record.edit && !record.dispatched && !record.server;
     if (mergeable && run.length && run[0]!.session === record.session && run[0]!.generation === record.generation) run.push(record);
     else {
       if (run.length > 1) runs.push(run);
@@ -258,7 +274,14 @@ export function* setHeadBlock(tx: WriteTransaction, pageId: string, generation: 
   );
 }
 
-type Waiter = { entry: JournalEntry & { operationId: string }; resolve: () => void; reject: (error: unknown) => void };
+/**
+ * Checked inside the write that would commit a row. False leaves the row out of that write and rejects it with
+ * `forbidden`; the other rows of the write still commit. The editing session checks that the page is still one this
+ * account may edit, so that no row is written after the write that ended access to it.
+ */
+export type JournalAdmit = (tx: ReadTransaction) => Task<boolean>;
+
+type Waiter = { entry: JournalEntry & { operationId: string }; admit?: JournalAdmit; resolve: () => void; reject: (error: unknown) => void };
 
 /**
  * Queues the session's local updates. Each call issues its write in the same turn, so rows commit in call order.
@@ -274,11 +297,11 @@ export class DocumentJournal {
     private options: { newId: () => string; available?: () => boolean; written?: (pageIds: string[]) => void },
   ) {}
 
-  /** Resolves with the row's operation ID once it has committed. */
-  queue(entry: JournalEntry): Promise<string> {
+  /** Resolves with the row's operation ID once it has committed; `admit` can refuse the row in that write. */
+  queue(entry: JournalEntry, admit?: JournalAdmit): Promise<string> {
     const operationId = this.options.newId();
     return new Promise<string>((resolve, reject) => {
-      this.queued.push({ entry: { ...entry, operationId }, resolve: () => resolve(operationId), reject });
+      this.queued.push({ entry: { ...entry, operationId }, admit, resolve: () => resolve(operationId), reject });
       this.writing ??= this.drain();
     });
   }
@@ -292,10 +315,15 @@ export class DocumentJournal {
     const available = this.options.available ?? (() => true);
     while (this.queued.length) {
       const batch = this.queued.splice(0);
+      const refused = new Set<Waiter>();
       try {
         await this.replica.write(function* (tx) {
+          refused.clear();
           if (!available() || (yield* recoveryLocked(tx))) throw new ConnectionError("cancelled");
-          for (const { entry } of batch) yield* appendDocumentEdit(tx, entry);
+          for (const waiter of batch) {
+            if (waiter.admit && !(yield* waiter.admit(tx))) refused.add(waiter);
+            else yield* appendDocumentEdit(tx, waiter.entry);
+          }
           guardCommit(tx, () => {
             if (!available()) throw new ConnectionError("cancelled");
           });
@@ -304,8 +332,12 @@ export class DocumentJournal {
         for (const waiter of [...batch, ...this.queued.splice(0)]) waiter.reject(error);
         continue;
       }
-      for (const waiter of batch) waiter.resolve();
-      this.options.written?.([...new Set(batch.map(({ entry }) => entry.pageId))]);
+      for (const waiter of batch) {
+        if (refused.has(waiter)) waiter.reject(new ConnectionError("forbidden"));
+        else waiter.resolve();
+      }
+      const written = batch.filter((waiter) => !refused.has(waiter));
+      if (written.length) this.options.written?.([...new Set(written.map(({ entry }) => entry.pageId))]);
     }
     this.writing = undefined;
   }

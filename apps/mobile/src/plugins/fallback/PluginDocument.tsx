@@ -12,17 +12,17 @@ import { BrowserHandoff } from "./BrowserHandoff";
 
 type Queue = NonNullable<ReturnType<typeof useDownloadQueue>>;
 type DocumentSnapshot = NonNullable<Awaited<ReturnType<Queue["readDocument"]>>>;
-const projections = new WeakMap<Queue, Map<string, { version: string; blocks: readonly Block[] }>>();
+const projections = new WeakMap<Queue, Map<string, { shown: string; blocks: readonly Block[] }>>();
 
 function cachedProjection(queue: Queue, pageId: string, snapshot: DocumentSnapshot) {
   let pages = projections.get(queue);
   if (!pages) projections.set(queue, (pages = new Map()));
   const cached = pages.get(pageId);
-  if (cached?.version === snapshot.version) return cached.blocks;
+  if (cached?.shown === snapshot.shown) return cached.blocks;
   const blocks = projectDocument(snapshot.body);
   pages.delete(pageId);
   if (pages.size >= 4) pages.delete(pages.keys().next().value!);
-  pages.set(pageId, { version: snapshot.version, blocks });
+  pages.set(pageId, { shown: snapshot.shown, blocks });
   return blocks;
 }
 
