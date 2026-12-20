@@ -479,6 +479,8 @@ async function run(seed: number, steps: number) {
   // nor is any token of a row an earlier build wrote. Those may be lost when access ends; every other one may not.
   const unrecorded = new Set<string>();
   const dropped = new Set<string>();
+  /** The drafts each run of the app has a pane open on. */
+  const panes = new WeakMap<DocumentDrafts, Set<string>>();
 
   /**
    * The person saves the draft from a pane. The pane follows the replica, except now and then a second pane still on
@@ -490,6 +492,14 @@ async function run(seed: number, steps: number) {
     if (!draft?.open || out.has(draft.id)) return;
     const current = draft;
     const name = `d${seed}-${token++}`;
+    // The pane that saves is open on the draft, as the reader's is: it holds the draft, which a read with no pane open
+    // would retire once a downloaded body covers it. It stays open until the app is killed.
+    const open = panes.get(device.drafts) ?? new Set<string>();
+    panes.set(device.drafts, open);
+    if (!open.has(current.id)) {
+      open.add(current.id);
+      device.drafts.retain(current.id);
+    }
     const read = await device.drafts.read(current.id).catch(() => undefined);
     const editable = !!read?.base && (!read.issue || read.issue === "upgrade" || read.issue === "clock");
     const second = !!current.pane && editable && read!.text !== current.pane.text && rng.chance(0.25);
@@ -743,9 +753,14 @@ async function run(seed: number, steps: number) {
     if (copies.length) violate(`after access to ${pageId} ended the replica holds bytes of its unsent rows, in ${copies.join(", ")}`);
     await noteRecovery(device, pageId);
     const text = recoveryText.get(pageId) ?? "";
+    // A typed token counts as recovered when the recovery text holds it, also where typing next to it made it part of a
+    // longer token there, which the scan of the recovery text in noteRecovery does not see.
     for (const { id, typed } of pending) {
       endedIds.add(id);
-      for (const name of typed?.match(TOKEN) ?? []) if (!text.includes(name)) violate(`typed ${name} was dropped when access to ${pageId} ended`);
+      for (const name of typed?.match(TOKEN) ?? []) {
+        if (text.includes(name)) recovered.add(name);
+        else violate(`typed ${name} was dropped when access to ${pageId} ended`);
+      }
     }
     stale.delete(pageId);
     count("access ended");
@@ -754,8 +769,9 @@ async function run(seed: number, steps: number) {
       // in a row an earlier build wrote.
       const serverText = server.text(pageId);
       for (const [name, page] of committed) {
-        if (page !== pageId || occurrences(serverText, name) || text.includes(name) || discarded.has(name) || dropped.has(name)) continue;
-        if (unrecorded.has(name)) dropped.add(name);
+        if (page !== pageId || occurrences(serverText, name) || discarded.has(name) || dropped.has(name)) continue;
+        if (text.includes(name)) recovered.add(name);
+        else if (unrecorded.has(name)) dropped.add(name);
         else violate(`typed ${name} is neither on the server nor in the recovery text after access to ${pageId} ended`);
       }
     }
@@ -1191,7 +1207,10 @@ async function run(seed: number, steps: number) {
 // Each seed must bring more edits than this to the server. In a 40-seed run the fewest were 9 (seeds 1 and 36: access
 // to a page ended early and most of its rows became recovery text) and the median 48.5; the last phase sends 3.
 const REACHED_FLOOR = 5;
-const SEEDS = Array.from({ length: Number(process.env.NIBLOFT_SEND_SEEDS ?? 8) }, (_, i) => i + 1);
+// 16 seeds by default: the rarest cases come up about once in two seeds or less. Since the pane that saves stays open on
+// the draft, seeds 1 to 8 reach no end of a draft's access and no refusal of a stale grant; seeds 1 to 16 reach them 11
+// and 2 times. NIBLOFT_SEND_SEED_FROM sets the first seed, for runs of other seeds than 1 to NIBLOFT_SEND_SEEDS.
+const SEEDS = Array.from({ length: Number(process.env.NIBLOFT_SEND_SEEDS ?? 16) }, (_, i) => i + Number(process.env.NIBLOFT_SEND_SEED_FROM ?? 1));
 
 it.each(SEEDS)("seed %i: every committed edit reaches the server once, with stable IDs, while a failing page never holds up the others", async (seed) => {
   const { server, device, docs, committed, lost, discarded, poisoned, recovered, dropped, rolledBack, webTokens, log } = await run(seed, 300);

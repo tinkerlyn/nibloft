@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement, XmlText } from "yjs";
 import { AccountRecovery, type RecoveryIntent } from "../../../src/account/recovery/flow";
 import { DocumentDrafts } from "../../../src/document/drafts";
-import { readRecoveredText, RECOVERED_TEXT, reconcileDocumentRows, recordDraftText } from "../../../src/document/edit/access";
+import { readRecoveredText, RECOVERED_TEXT, reconcileDocumentRows, recordDraftText, recoverEditorRows } from "../../../src/document/edit/access";
 import { SidebarEdits } from "../../../src/sidebar/edits";
 import { appendDocumentUpdate, purgeReplicaDerivedData } from "../../../src/storage";
 import { storageTransaction } from "../../../src/storage/transaction";
@@ -171,12 +171,12 @@ describe("a page created on this iPad, when access to it ends", () => {
     // While access lasts, the export before an account deletion offers the typed text, not the row.
     const before = await exportBeforeDeletion(d);
     expect(before.map(({ pageId, operationId }) => [pageId, operationId])).toEqual([[id, "unsent-text"]]);
-    expect(exportedText(before[0]!)).toBe("\n and mine");
+    expect(exportedText(before[0]!)).toBe(" and mine");
     expect(holds(before[0]!.updateBase64url, BOBS_WORDS)).toBe(false);
 
     await d.publish([]);
-    expect(await d.recovered(id)).toBe("\n and mine");
-    expect(await d.drafts.read(id)).toEqual({ text: "\n and mine", issue: "gone", recovered: true });
+    expect(await d.recovered(id)).toBe(" and mine");
+    expect(await d.drafts.read(id)).toEqual({ text: " and mine", issue: "gone", recovered: true });
     expect(await d.sidebarRecovery()).toEqual([id]);
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
     expect(await scanReplica(d.replica, [row!.bytes])).toEqual([]);
@@ -184,7 +184,7 @@ describe("a page created on this iPad, when access to it ends", () => {
     expect(await draftState(d, id)).toMatchObject({ retired: 1 });
     const after = await exportBeforeDeletion(d);
     expect(after.map(({ operationId }) => operationId)).toEqual([RECOVERED_TEXT]);
-    expect(exportedText(after[0]!)).toBe("\n and mine");
+    expect(exportedText(after[0]!)).toBe(" and mine");
     expect(holds(after[0]!.updateBase64url, BOBS_WORDS)).toBe(false);
   });
 
@@ -213,14 +213,14 @@ describe("a page created on this iPad, when access to it ends", () => {
     expect(await d.recovered(id)).toBeUndefined();
     expect(commits).toEqual([]);
     await d.publish([]);
-    expect(await d.recovered(id)).toBe("\nSecond line");
+    expect(await d.recovered(id)).toBe("Second line");
     expect(commits).toHaveLength(1);
     expect(commits[0]).toEqual(
       expect.arrayContaining(["sync_catalog", "document_updates", "document_drafts", "document_draft_edits", "sync_detached_updates"]),
     );
     // A later catalog finds nothing more to end.
     await d.publish([]);
-    expect(await d.recovered(id)).toBe("\nSecond line");
+    expect(await d.recovered(id)).toBe("Second line");
     expect(await d.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([{ operation_id: RECOVERED_TEXT }]);
   });
 
@@ -267,11 +267,11 @@ describe("a page created on this iPad, when access to it ends", () => {
     await relaunched.finish();
     await relaunched.finish();
     const reopened = await d.manager.open(identity);
-    expect(await reopened.readSnapshot((tx) => readRecoveredText(tx, id))).toBe("\n and mine");
+    expect(await reopened.readSnapshot((tx) => readRecoveredText(tx, id))).toBe(" and mine");
     expect(await reopened.read("SELECT operation_id FROM document_updates WHERE origin = 'local' AND acknowledged = 0")).toEqual([]);
     expect(await reopened.read("SELECT retired FROM document_drafts")).toEqual([{ retired: 1 }]);
     expect(await scanReplica(reopened, BOBS_WORDS)).toEqual([]);
-    const offered = [{ pageId: id, operationId: RECOVERED_TEXT, text: "\n and mine", bob: false }];
+    const offered = [{ pageId: id, operationId: RECOVERED_TEXT, text: " and mine", bob: false }];
     expect(await exported(relaunched)).toEqual(offered);
     expect(await exported(relaunched)).toEqual(offered);
     await reopened.close();
@@ -286,7 +286,7 @@ describe("a page created on this iPad, when access to it ends", () => {
     await d.publish([]);
     // The first row deleted the end of Bob's line to move it, so it gives nothing, not even " and mine". The second
     // only added a paragraph, which starts a new line as it would in a recorded save.
-    expect(await d.recovered(id)).toBe("\nA line of my own");
+    expect(await d.recovered(id)).toBe("A line of my own");
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
   });
 
@@ -310,7 +310,7 @@ describe("a page created on this iPad, when access to it ends", () => {
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual(["sync_detached_updates.bytes"]);
     await d.publish([page(id)]);
     expect(await d.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([{ operation_id: RECOVERED_TEXT }]);
-    expect(await d.recovered(id)).toBe("\nA line of my own");
+    expect(await d.recovered(id)).toBe("A line of my own");
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
     // The draft was reachable again under that build, so it stays a draft. Once the server's body is downloaded and
     // nothing is unsent, it retires as any draft does, and the reader offers the text that was set aside.
@@ -320,7 +320,7 @@ describe("a page created on this iPad, when access to it ends", () => {
     const reader = new DocumentDrafts(d.replica, () => true, d.newId);
     expect(await reader.read(id)).toBeUndefined();
     expect(await draftState(d, id)).toMatchObject({ retired: 1 });
-    expect(await reader.read(id)).toEqual({ text: "\nA line of my own", issue: "ended", recovered: true });
+    expect(await reader.read(id)).toEqual({ text: "A line of my own", issue: "ended", recovered: true });
   });
 
   it("keeps what was typed into the plain-text buffer a formatted body interrupted", async () => {
@@ -401,7 +401,7 @@ describe("a page created on this iPad, when access to it ends", () => {
     await d.drafts.save(id, `${ENTER_IN_BOBS_LINE}\nmore`, base);
     expect((await recordedText(d, id)).map(({ typed }) => typed)).toEqual(["\n and mine\nmore"]);
     await d.publish([]);
-    expect(await d.recovered(id)).toBe("\n and mine\nmore");
+    expect(await d.recovered(id)).toBe(" and mine\nmore");
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
   });
 
@@ -411,7 +411,7 @@ describe("a page created on this iPad, when access to it ends", () => {
     await d.drafts.save(id, "First line\nSecond line\nThird line", (await d.drafts.read(id))!.base);
     await d.replica.write((tx) => tx.run({ table: "document_draft_edits" }, "DELETE FROM document_draft_edits"));
     await d.publish([]);
-    expect(await d.recovered(id)).toBe("\nSecond line\nThird line");
+    expect(await d.recovered(id)).toBe("Second line\nThird line");
   });
 
   it("gives no text for a set-aside row of a page with no draft row, which could have been a plain-text buffer", async () => {
@@ -444,7 +444,7 @@ describe("a page created on this iPad, when access to it ends", () => {
     expect(await recordedText(d, id)).toEqual([]);
     expect(await d.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([{ operation_id: RECOVERED_TEXT }]);
     expect(await draftState(d, id)).toMatchObject({ retired: 1 });
-    expect(await d.recovered(id)).toBe("\n and mine");
+    expect(await d.recovered(id)).toBe(" and mine");
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
   });
 
@@ -494,7 +494,7 @@ describe("a page created on this iPad, when access to it ends", () => {
     await relaunched.finish();
     expect(store.intent).toMatchObject({ phase: "choice", documentScrubbed: true, deferred: true });
     const reopened = await d.manager.open(identity);
-    expect(await reopened.readSnapshot((tx) => readRecoveredText(tx, id))).toBe("\n and mine");
+    expect(await reopened.readSnapshot((tx) => readRecoveredText(tx, id))).toBe(" and mine");
     expect(await reopened.read("SELECT operation_id FROM document_updates WHERE origin = 'local' AND acknowledged = 0")).toEqual([]);
     expect(await reopened.read("SELECT retired FROM document_drafts")).toEqual([{ retired: 1 }]);
     expect(await scanReplica(reopened, BOBS_WORDS)).toEqual([]);
@@ -639,9 +639,9 @@ describe("a page created on this iPad, after signing in again", () => {
     expect(d.server.text(id)).toBe("<paragraph>First line</paragraph>");
     expect(await pending(d, id)).toEqual([]);
     expect(await recordedText(d, id)).toEqual([]);
-    expect(await d.recovered(id)).toBe("\nSecond line\nThird line");
+    expect(await d.recovered(id)).toBe("Second line\nThird line");
     expect(await draftState(d, id)).toMatchObject({ retired: 1 });
-    expect(await d.drafts.read(id)).toEqual({ text: "\nSecond line\nThird line", issue: "dependencies", recovered: true });
+    expect(await d.drafts.read(id)).toEqual({ text: "Second line\nThird line", issue: "dependencies", recovered: true });
     expect(await d.sidebarRecovery()).toEqual([id]);
   });
 
@@ -708,19 +708,42 @@ describe("a page created on this iPad, when access to it ends and is granted aga
   it("offers the text that was unsent when access ended, and takes no more typing into the draft", async () => {
     const { d, id } = await unsentSecondLine();
     await d.publish([]);
-    expect(await d.drafts.read(id)).toEqual({ text: "\nSecond line", issue: "gone", recovered: true });
+    expect(await d.drafts.read(id)).toEqual({ text: "Second line", issue: "gone", recovered: true });
     await d.publish([page(id)]);
     // The page is back and its earlier text is in the recovery list, saying access ended while it was unsent. The
     // draft is retired, so the page opens from the server's body like any page: this build takes no typing into it.
-    expect(await d.drafts.read(id)).toEqual({ text: "\nSecond line", issue: "ended", recovered: true });
+    expect(await d.drafts.read(id)).toEqual({ text: "Second line", issue: "ended", recovered: true });
     expect(await d.sidebarRecovery()).toEqual([id]);
     await expect(d.drafts.save(id, "Third line")).rejects.toMatchObject({ code: "forbidden" });
     await d.flush();
     await download(d, id);
-    expect(await d.drafts.read(id)).toEqual({ text: "\nSecond line", issue: "ended", recovered: true });
+    expect(await d.drafts.read(id)).toEqual({ text: "Second line", issue: "ended", recovered: true });
     expect(d.server.text(id)).toBe("<paragraph>First line</paragraph>");
     await d.drafts.discard(id);
     expect(await d.drafts.read(id)).toBeUndefined();
     expect(await d.sidebarRecovery()).toEqual([]);
+  });
+});
+
+describe("the reader's label for text recovered on a page created on this iPad", () => {
+  it("says the edits depend on what the server is missing for editor rows recovered after the draft retired as any draft does", async () => {
+    const { d, id } = await draftPage();
+    await download(d, id);
+    const reader = new DocumentDrafts(d.replica, () => true, d.newId);
+    expect(await reader.read(id)).toBeUndefined();
+    expect(await draftState(d, id)).toMatchObject({ retired: 1 });
+    // As signing in again does with editor rows it cannot place: access never ended.
+    await d.replica.write((tx) => recoverEditorRows(tx, id, [{ operation_id: "editor-row", typed: "typed in the editor" }]));
+    expect(await reader.read(id)).toEqual({ text: "typed in the editor", issue: "dependencies", recovered: true });
+  });
+
+  it("says access ended only until that text is discarded", async () => {
+    const { d, id } = await unsentSecondLine();
+    await d.publish([]);
+    await d.publish([page(id)]);
+    expect(await d.drafts.read(id)).toEqual({ text: "Second line", issue: "ended", recovered: true });
+    await d.drafts.discard(id);
+    await d.replica.write((tx) => recoverEditorRows(tx, id, [{ operation_id: "editor-row", typed: "typed in the editor" }]));
+    expect(await d.drafts.read(id)).toEqual({ text: "typed in the editor", issue: "dependencies", recovered: true });
   });
 });

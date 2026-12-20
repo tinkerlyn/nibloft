@@ -120,19 +120,22 @@ export function* draftTexts(tx: ReadTransaction, pageId: string): Task<Map<strin
 /**
  * `draftTexts` of one page's rows: `pending` marks the draft rows wanted, the other rows are the page's own rows that
  * tell whose items the draft rows delete. `buffers`, the operation IDs of plain-text buffers, or undefined when they
- * are not known: then every row set aside in `sync_detached_updates` could be one, and none gives text.
+ * are not known: then every row set aside in `sync_detached_updates` could be one, and none gives text. The rule for
+ * rows written before migration 604 reads every row of the page, and its cost grows with their number squared, so it
+ * runs only when a wanted row has no recorded text.
  */
 function textsOf(
   rows: readonly { operation_id: string; bytes: Uint8Array; pending: number | boolean; detached?: boolean }[],
   typed: ReadonlyMap<string, string>,
   buffers: readonly string[] | undefined,
 ): Map<string, string> {
-  const legacy = ownRowTexts(rows.map(({ bytes }) => bytes));
+  const buffer = ({ operation_id, detached }: (typeof rows)[number]) => (buffers ? buffers.includes(operation_id) : !!detached);
+  const unrecorded = rows.some((row) => row.pending && !typed.has(row.operation_id) && !buffer(row));
+  const legacy = unrecorded ? ownRowTexts(rows.map(({ bytes }) => bytes)) : [];
   const texts = new Map<string, string>();
-  rows.forEach(({ operation_id, pending, detached }, index) => {
-    if (!pending) return;
-    const buffer = buffers ? buffers.includes(operation_id) : !!detached;
-    texts.set(operation_id, typed.get(operation_id) ?? (buffer ? "" : legacy[index]!));
+  rows.forEach((row, index) => {
+    if (!row.pending) return;
+    texts.set(row.operation_id, typed.get(row.operation_id) ?? (buffer(row) ? "" : legacy[index]!));
   });
   return texts;
 }
@@ -225,15 +228,29 @@ export function* readRecoveredText(tx: ReadTransaction, pageId: string): Task<st
   return row && textOf(row.bytes);
 }
 
+/**
+ * `text` after the text recovered before, on a new line. Line breaks at the start of `text` are dropped: rows that
+ * pressed Enter at the end of a line give text that starts with one, which reads as an empty first line. Breaks
+ * between rows stay. Undefined when there is no text at all.
+ */
+function withRecovered(earlier: string | undefined, text: string): string | undefined {
+  const added = text.replace(/^\n+/, "");
+  if (!added) return earlier;
+  return earlier === undefined ? added : `${earlier}\n${added}`;
+}
+
 /** Adds text to the page's one recovery update, after any text recovered before, as new paragraphs. */
-function* addRecoveredText(tx: WriteTransaction, pageId: string, text: string): Task<void> {
+function* addRecoveredText(tx: WriteTransaction, pageId: string, text: string): Task<boolean> {
   const earlier = yield* readRecoveredText(tx, pageId);
+  const combined = withRecovered(earlier, text);
+  if (combined === earlier) return false;
   yield* tx.run(
     { table: "sync_detached_updates", key: pageId },
     `INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES (?, ?, ?)
      ON CONFLICT(page_id, operation_id) DO UPDATE SET bytes = excluded.bytes`,
-    [pageId, RECOVERED_TEXT, recoveryUpdate(earlier === undefined ? text : `${earlier}\n${text}`)],
+    [pageId, RECOVERED_TEXT, recoveryUpdate(combined!)],
   );
+  return true;
 }
 
 /** Deletes rows and their journal rows; for the caller's reconciliation or recovery. */
@@ -297,16 +314,11 @@ export function* endDocumentBody(tx: WriteTransaction, pageId: string): Task<boo
 }
 
 /**
- * Access to a page created on this iPad ended, or (`reason` "dependencies") one of its rows cannot be placed on what
- * the server holds after signing in again. In the caller's write, the text each of its draft rows typed (`draftTexts`)
- * is added to the page's recovery update, in the order the rows were written, after any text an earlier build set
- * aside: their bytes, and the plain-text buffer kept when a formatted body arrived, are kept nowhere. The draft
- * retires, keeping the reason in `refusal` (null when access ended), so the reader offers the recovery update with Copy
- * and Discard and says why, and the page, if the catalog lists it again, opens from the server's body like any page.
- * Unacknowledged rows without a journal row that no draft owns are treated the same way. Editor rows are
- * `endDocumentAccess`'s.
+ * What ending access to a page created on this iPad keeps (`endDraftAccess`): the text each of its draft rows typed
+ * (`draftTexts`), in the order the rows were written, after any text an earlier build set aside, and the text typed
+ * into its plain-text buffer last. Each of the three starts on a line of its own.
  */
-export function* endDraftAccess(tx: WriteTransaction, pageId: string, reason: "access" | "dependencies" = "access"): Task<void> {
+function* endingDraft(tx: ReadTransaction, pageId: string) {
   const journal = yield* hasTable(tx, "document_edits");
   const [draft] = yield* tx.all<{ create_id: string; retired: number }>("SELECT create_id, retired FROM document_drafts WHERE page_id = ?", [pageId]);
   const detached = yield* tx.all<{ operation_id: string }>(
@@ -326,9 +338,23 @@ export function* endDraftAccess(tx: WriteTransaction, pageId: string, reason: "a
       group.map(({ operation_id }) => texts.get(operation_id) ?? "").join(""),
     ),
   );
-  const ids = rows.map(({ operation_id }) => operation_id);
-  if (journal) yield* deleteRows(tx, pageId, ids);
-  else if (ids.length) {
+  return { rows: rows.map(({ operation_id }) => operation_id), text };
+}
+
+/**
+ * Access to a page created on this iPad ended, or (`reason` "dependencies") one of its rows cannot be placed on what
+ * the server holds after signing in again. In the caller's write, what `endingDraft` keeps is added to the page's
+ * recovery update: the rows' bytes, and the plain-text buffer kept when a formatted body arrived, are kept nowhere.
+ * The draft retires, keeping the reason in `refusal` (null when access ended), and `access_ended` notes that the
+ * recovery update holds text typed before access ended, so the reader offers it with Copy and Discard and says why.
+ * The page, if the catalog lists it again, opens from the server's body like any page. Unacknowledged rows without a
+ * journal row that no draft owns are treated the same way. Editor rows are `endDocumentAccess`'s.
+ */
+export function* endDraftAccess(tx: WriteTransaction, pageId: string, reason: "access" | "dependencies" = "access"): Task<void> {
+  const ending = yield* endingDraft(tx, pageId);
+  if (!ending) return;
+  if (yield* hasTable(tx, "document_edits")) yield* deleteRows(tx, pageId, ending.rows);
+  else if (ending.rows.length) {
     yield* storageTransaction(tx).runInternal(
       { table: "document_updates", key: pageId },
       "DELETE FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0",
@@ -345,7 +371,18 @@ export function* endDraftAccess(tx: WriteTransaction, pageId: string, reason: "a
     "UPDATE document_drafts SET retired = 1, blocked = 0, refusal = ?, refused_catalog = NULL, recovery_text = NULL WHERE page_id = ?",
     [reason === "dependencies" ? reason : null, pageId],
   );
-  if (text) yield* addRecoveredText(tx, pageId, text);
+  if ((yield* addRecoveredText(tx, pageId, ending.text)) && reason === "access") yield* markAccessEnded(tx, pageId, true);
+}
+
+/** Whether the page's recovery update holds text typed into its draft before access to the page ended (migration 604). */
+function* markAccessEnded(tx: WriteTransaction, pageId: string, ended: boolean): Task<void> {
+  if (!(yield* hasTable(tx, "document_draft_edits"))) return;
+  yield* tx.run({ table: "document_drafts", key: pageId }, "UPDATE document_drafts SET access_ended = ? WHERE page_id = ?", [ended ? 1 : 0, pageId]);
+}
+
+/** The page's recovery update was discarded: nothing of it is left to say why. */
+export function* forgetAccessEnded(tx: WriteTransaction, pageId: string): Task<void> {
+  yield* markAccessEnded(tx, pageId, false);
 }
 
 /**
@@ -361,8 +398,9 @@ function joinLines(parts: readonly string[]): string {
 /**
  * Rows an earlier build set aside in `sync_detached_updates` when access to a page created on this iPad ended: in the
  * caller's write, their text (`draftTexts`) is added to the page's recovery update, and their bytes are deleted. The
- * draft's own rows, its plain-text buffer while the draft lasts, and the draft itself are left as they are: a draft
- * the catalog lists again was edited and sent by that build, and its rows are sent as that build would send them.
+ * draft's own rows, its plain-text buffer while the draft lasts, and the draft itself are left as they are, but for
+ * `access_ended`, which only says why the recovery update holds text: a draft the catalog lists again was edited and
+ * sent by that build, and its rows are sent as that build would send them.
  */
 function* recoverSetAsideRows(tx: WriteTransaction, pageId: string): Task<void> {
   const [draft] = yield* tx.all<{ create_id: string; retired: number }>("SELECT create_id, retired FROM document_drafts WHERE page_id = ?", [pageId]);
@@ -380,7 +418,47 @@ function* recoverSetAsideRows(tx: WriteTransaction, pageId: string): Task<void> 
     "DELETE FROM sync_detached_updates WHERE page_id = ? AND operation_id IN (SELECT value FROM json_each(?))",
     [pageId, JSON.stringify(ids)],
   );
-  if (text) yield* addRecoveredText(tx, pageId, text);
+  if (yield* addRecoveredText(tx, pageId, text)) yield* markAccessEnded(tx, pageId, true);
+}
+
+/**
+ * Whether access to this page, created on this iPad, ended on an earlier build (11 or before). Such a build's purge
+ * copied the draft's unsent rows into `sync_detached_updates`, deleted its rows, body and acknowledged create command,
+ * and kept the draft and its plain-text buffer, which hold other people's text. This build retires a draft in the
+ * purge's write, so a draft found in that state now is one: a page of the catalog (not a database row, whose access
+ * the catalog does not decide), with rows set aside or a buffer, which only a downloaded body leads to, so the catalog
+ * listed it once; and now the catalog does not list it, the trash does not hold it, and no create command of it is
+ * in the outbox in any state. A page created offline, one whose create command is queued, dispatched, refused and
+ * retried, or acknowledged before the catalog lists it, has its command in the outbox or was never listed, so it has
+ * neither rows set aside nor a buffer; none of them is touched.
+ */
+export function* accessEndedEarlier(tx: ReadTransaction, pageId: string): Task<boolean> {
+  if (!(yield* hasTable(tx, "document_draft_edits"))) return false;
+  const [draft] = yield* tx.all<{ create_id: string; database_id: string | null; recovery_text: string | null }>(
+    "SELECT create_id, database_id, recovery_text FROM document_drafts WHERE page_id = ? AND retired = 0",
+    [pageId],
+  );
+  if (!draft || draft.database_id !== null) return false;
+  const kept = yield* tx.all("SELECT 1 FROM sync_detached_updates WHERE page_id = ? AND operation_id <> ? LIMIT 1", [pageId, RECOVERED_TEXT]);
+  if (!kept.length && draft.recovery_text === null) return false;
+  const reachable = yield* tx.all(
+    `SELECT 1 WHERE EXISTS (SELECT 1 FROM sync_frames WHERE key = 'page:' || ?)
+       OR EXISTS (SELECT 1 FROM document_trash WHERE page_id = ?)
+       OR EXISTS (SELECT 1 FROM sync_outbox WHERE id = ?)`,
+    [pageId, pageId, draft.create_id],
+  );
+  return !reachable.length;
+}
+
+/**
+ * What the reader offers for a draft whose access ended on an earlier build (`accessEndedEarlier`) before the catalog
+ * write that ends it: the text `endDraftAccess` will keep, after any text recovered before. Never the bytes of the
+ * rows that build set aside, nor its buffer.
+ */
+export function* endedDraftText(tx: ReadTransaction, pageId: string): Task<string | undefined> {
+  const earlier = yield* readRecoveredText(tx, pageId);
+  const ending = yield* endingDraft(tx, pageId);
+  return ending ? withRecovered(earlier, ending.text) : earlier;
 }
 
 /**
@@ -404,16 +482,23 @@ export function* endAccountDocumentAccess(tx: WriteTransaction): Task<void> {
 }
 
 /**
- * In each catalog write, after the purge. Rows an earlier build set aside in `sync_detached_updates` when access to a
- * page created on this iPad ended still hold their bytes: they become recovery text now (`recoverSetAsideRows`), and
- * nothing else of the page changes. A draft the catalog lists again keeps its rows and stays a draft; one it does not
- * list offers the recovery text in its reader. And a draft of an earlier catalog session joins `session` when it has no
- * unsent row, or when it is of another restore generation than `generation`, whose rows are never sent: the reader then
- * offers its text. A draft with unsent rows of this generation joins it when the sender reconciles them
- * (`reconcileDocumentRows`); until then it is not offered.
+ * In each catalog write, after the purge, with the catalog's frames written. A draft whose access ended on an earlier
+ * build (`accessEndedEarlier`) ends now, as this build's purge would have ended it (`endDraftAccess`). Rows an earlier
+ * build set aside for a draft the catalog lists, holds in the trash or still creates become recovery text
+ * (`recoverSetAsideRows`), and nothing else of that draft changes: it keeps its rows and stays a draft. And a draft of
+ * an earlier catalog session joins `session` when it has no unsent row, or when it is of another restore generation
+ * than `generation`, whose rows are never sent: the reader then offers its text. A draft with unsent rows of this
+ * generation joins it when the sender reconciles them (`reconcileDocumentRows`); until then it is not offered.
  */
 export function* settleDrafts(tx: WriteTransaction, session: string, generation: string): Task<void> {
   if (!(yield* hasTable(tx, "document_draft_edits"))) return;
+  const candidates = yield* tx.all<{ page_id: string }>(
+    `SELECT d.page_id FROM document_drafts d WHERE d.retired = 0 AND d.database_id IS NULL
+       AND (d.recovery_text IS NOT NULL OR EXISTS (SELECT 1 FROM sync_detached_updates x WHERE x.page_id = d.page_id AND x.operation_id <> ?))
+     ORDER BY 1`,
+    [RECOVERED_TEXT],
+  );
+  for (const { page_id } of candidates) if (yield* accessEndedEarlier(tx, page_id)) yield* endDraftAccess(tx, page_id);
   const pages = yield* tx.all<{ page_id: string }>(
     `SELECT DISTINCT x.page_id FROM sync_detached_updates x LEFT JOIN document_drafts d ON d.page_id = x.page_id
      WHERE x.operation_id <> ? AND (d.page_id IS NULL OR d.retired = 1 OR x.operation_id <> d.create_id) ORDER BY 1`,
@@ -698,8 +783,7 @@ export function exportedDocumentUpdates(
     text.set(page_id, (text.get(page_id) ?? "") + value);
     return false;
   });
-  return [
-    ...kept,
-    ...[...text].filter(([, value]) => value).map(([page_id, value]) => ({ page_id, operation_id: "unsent-text", bytes: recoveryUpdate(value) })),
-  ];
+  // As in the recovery update, the text does not start with an empty line (`withRecovered`).
+  const offered = [...text].map(([page_id, value]) => [page_id, value.replace(/^\n+/, "")] as const);
+  return [...kept, ...offered.filter(([, value]) => value).map(([page_id, value]) => ({ page_id, operation_id: "unsent-text", bytes: recoveryUpdate(value) }))];
 }

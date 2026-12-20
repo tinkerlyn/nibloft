@@ -557,7 +557,7 @@ it("once a trashed page is deleted for good, its unsent rows become recovery tex
   ok(await f.browser.delete(`/api/pages/${id}/permanent`));
   f.advance(61_000);
   expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
-  expect(await ipad.recovered(id)).toBe("\nkvwipadword");
+  expect(await ipad.recovered(id)).toBe("kvwipadword");
   expect(await ipad.rows(id)).toEqual([]);
   expect(await ipad.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([{ operation_id: RECOVERED_TEXT }]);
   expect(await scanReplica(ipad.replica, ["qzxserverword", split, typed])).toEqual([]);
@@ -742,14 +742,14 @@ it("when the grant is revoked, keeps only the typed text: no table and no export
   const { id, split, typed } = await unsentOnServerText(f, ipad);
   ok(await f.browser.delete(`/api/workspaces/${f.workspaceId}/members/${f.memberId}`));
   expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
-  expect(await ipad.recovered(id)).toBe("\nkvwipadword");
+  expect(await ipad.recovered(id)).toBe("kvwipadword");
   expect(await scanReplica(ipad.replica, ["qzxserverword", split, typed])).toEqual([]);
   expect(await scanReplica(ipad.replica, ["kvwipadword"])).toEqual(["sync_detached_updates.bytes"]);
   const { content, data } = await recoveryExport(ipad, f.identity);
   expect(data.documentUpdates.map(({ pageId, operationId }) => [pageId, operationId])).toEqual([[id, RECOVERED_TEXT]]);
   expectOnlyTypedText(content, data, id, ["qzxserverword", split, typed]);
   expect((await ipad.engine.readSidebarSnapshot()).tree.documentRecovery).toEqual([id]);
-  expect(await ipad.drafts.read(id)).toEqual({ text: "\nkvwipadword", issue: "gone", recovered: true });
+  expect(await ipad.drafts.read(id)).toEqual({ text: "kvwipadword", issue: "gone", recovered: true });
   await ipad.drafts.discard(id);
   expect(await ipad.recovered(id)).toBeUndefined();
   expect(await scanReplica(ipad.replica, ["kvwipadword"])).toEqual([]);
@@ -765,7 +765,7 @@ it("when the page stops being a Document, recovers the typed text and removes th
   f.sqlite.prepare("UPDATE pages SET page_type = 'whiteboard' WHERE id = ?").run(id);
   await ipad.flush();
   expect(f.sent.map(({ code }) => code)).toEqual(["unsupported_page_type"]);
-  expect(await ipad.recovered(id)).toBe("\nkvwipadword");
+  expect(await ipad.recovered(id)).toBe("kvwipadword");
   expect(await ipad.rows(id)).toEqual([]);
   expect((await ipad.catalogState()).watermark).toBeDefined();
   expect((await ipad.replica.read("SELECT frame->>'pageType' AS type FROM sync_frames WHERE key = 'page:' || ?", [id]))[0]?.type).toBe("whiteboard");
@@ -788,7 +788,7 @@ it("when the session ends for good, the recovery scrub and the export keep only 
   await recovery.begin("session_revoked", ipad.replica);
   expect(await recovery.finish()).toBe(false);
   expect(await recovery.getIntent()).toMatchObject({ phase: "choice", scrubbed: true });
-  expect(await ipad.recovered(id)).toBe("\nkvwipadword");
+  expect(await ipad.recovered(id)).toBe("kvwipadword");
   expect(await scanReplica(ipad.replica, ["qzxserverword", split, typed])).toEqual([]);
   let content = "";
   await recovery.export(async (value) => {
@@ -1143,8 +1143,8 @@ it("when access to a draft page is revoked and granted again, offers only what w
   await ipad.drafts.save(id, "Draft line one\nOwner wrote \nqzxserverword here and mine", read.base);
   ok(await f.browser.delete(`/api/workspaces/${f.workspaceId}/members/${f.memberId}`));
   expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
-  expect(await ipad.recovered(id)).toBe("\n and mine");
-  expect(await ipad.drafts.read(id)).toEqual({ text: "\n and mine", issue: "gone", recovered: true });
+  expect(await ipad.recovered(id)).toBe(" and mine");
+  expect(await ipad.drafts.read(id)).toEqual({ text: " and mine", issue: "gone", recovered: true });
   expect(await scanReplica(ipad.replica, ["qzxserverword", "Owner wrote"])).toEqual([]);
   const { content: exported, data } = await recoveryExport(ipad, f.identity);
   expect(data.documentUpdates.map(({ pageId, operationId }) => [pageId, operationId])).toEqual([[id, RECOVERED_TEXT]]);
@@ -1156,7 +1156,7 @@ it("when access to a draft page is revoked and granted again, offers only what w
   // The earlier text stays offered beside the page, which opens from the server's body: the draft is retired, says
   // that access ended, and takes no more typing. Today's build shows "Continue editing on the web" once the text is
   // discarded; only with the editor switch on does typing go into the page, against the server's body.
-  expect(await ipad.drafts.read(id)).toEqual({ text: "\n and mine", issue: "ended", recovered: true });
+  expect(await ipad.drafts.read(id)).toEqual({ text: " and mine", issue: "ended", recovered: true });
   expect((await ipad.engine.readSidebarSnapshot()).tree.documentRecovery).toEqual([id]);
   expect(await draftSession(ipad, id)).toMatchObject({ retired: 1 });
   await expect(ipad.drafts.save(id, "Typed into the draft")).rejects.toMatchObject({ code: "forbidden" });
@@ -1169,7 +1169,7 @@ it("when access to a draft page is revoked and granted again, offers only what w
   expect(f.serverText(id)).toBe(editor.text());
   expect(f.serverText(id)).toContain("Owner wrote qzxserverword here</paragraph><paragraph>Typed after the grant");
   expect(f.serverText(id)).not.toContain("and mine");
-  expect(await ipad.drafts.read(id)).toEqual({ text: "\n and mine", issue: "ended", recovered: true });
+  expect(await ipad.drafts.read(id)).toEqual({ text: " and mine", issue: "ended", recovered: true });
 }, 90_000);
 
 it("opens a replica the previous schema and the old sender wrote, and sends only what the old sender would have sent", async () => {

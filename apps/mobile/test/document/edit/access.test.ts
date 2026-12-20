@@ -508,7 +508,7 @@ describe("access ends", () => {
     expect(write).toEqual(expect.arrayContaining(["sync_catalog", "document_updates", "document_edits", "sync_detached_updates"]));
     // Rows written without a journal row, by an earlier build or another feature, give the text they inserted: these
     // change nobody else's text (see "draft rows" below).
-    expect(await d.recovered()).toBe("\nkvwipadword\nraw local row");
+    expect(await d.recovered()).toBe("kvwipadword\nraw local row");
     expect(await d.recovered("d")).toBe("draft row");
     const detached = await d.replica.read<{ page_id: string; operation_id: string }>(
       "SELECT page_id, operation_id FROM sync_detached_updates ORDER BY page_id, operation_id",
@@ -520,7 +520,7 @@ describe("access ends", () => {
     expect(await journalState(d.replica)).toMatchObject({ updates: [], edits: [], heads: [], trash: [] });
     expect(await scanReplica(d.replica, ["qzxserverword", split, typed])).toEqual([]);
     expect(await scanReplica(d.replica, ["kvwipadword"])).toEqual(["sync_detached_updates.bytes"]);
-    expect(await d.drafts.read("p")).toEqual({ text: "\nkvwipadword\nraw local row", issue: "gone", recovered: true });
+    expect(await d.drafts.read("p")).toEqual({ text: "kvwipadword\nraw local row", issue: "gone", recovered: true });
     expect(await d.sidebarRecovery()).toEqual(["d", "p"]);
   });
 
@@ -549,10 +549,10 @@ describe("access ends", () => {
     const d = await device();
     const { split, typed } = await withServerText(d);
     await d.publish([{ ...page("p"), pageType: "whiteboard" }]);
-    expect(await d.recovered()).toBe("\nkvwipadword");
+    expect(await d.recovered()).toBe("kvwipadword");
     expect(await journalState(d.replica)).toMatchObject({ updates: [], edits: [], heads: [] });
     expect(await scanReplica(d.replica, ["qzxserverword", split, typed])).toEqual([]);
-    expect(await d.drafts.read("p")).toEqual({ text: "\nkvwipadword", issue: "dependencies", recovered: true });
+    expect(await d.drafts.read("p")).toEqual({ text: "kvwipadword", issue: "dependencies", recovered: true });
   });
 
   it("on 409 unsupported_page_type, recovers the rows and refreshes the catalog", async () => {
@@ -566,7 +566,7 @@ describe("access ends", () => {
     d.refuseWith(() => apiError(409, { error: "unsupported_page_type" }));
     await d.flush();
     expect(refreshed).toBe(1);
-    expect(await d.recovered()).toBe("\nkvwipadword");
+    expect(await d.recovered()).toBe("kvwipadword");
     expect(await d.rows()).toEqual([]);
     expect(await scanReplica(d.replica, ["qzxserverword", split, typed])).toEqual([]);
   });
@@ -595,7 +595,7 @@ describe("access ends", () => {
     expect(await recovery.finish()).toBe(false);
     expect(intent).toMatchObject({ phase: "choice", scrubbed: true });
     expect(await scanReplica(d.replica, ["qzxserverword", split, typed])).toEqual([]);
-    expect(await d.recovered()).toBe("\nkvwipadword");
+    expect(await d.recovered()).toBe("kvwipadword");
     let exported = "";
     await recovery.export(async (content) => {
       exported = content;
@@ -647,7 +647,7 @@ describe("access ends", () => {
       await recovery.begin("session_revoked", d.replica);
       await recovery.finish();
       await recovery.finish();
-      expect(await d.recovered()).toBe("\nkvwipadword");
+      expect(await d.recovered()).toBe("kvwipadword");
       expect(await exported(recovery)).toEqual(offered);
       expect(await exported(recovery)).toEqual(offered);
     });
@@ -810,7 +810,7 @@ describe("access ends: search", () => {
   it("deletes a revoked page's search entries in the write that ends access, and its words from the index right after", async () => {
     const d = await indexedPages();
     await d.publish([page("q")]);
-    expect(await d.recovered("p")).toBe("\nkvwipadword");
+    expect(await d.recovered("p")).toBe("kvwipadword");
     expect((await entries(d)).map(({ page_id }) => page_id)).toEqual(["q", "q"]);
     expect((await searchReplica(d.replica, "qzxserverword")).map(({ locator }) => locator.pageId)).toEqual(["q"]);
     await d.publish([]);
@@ -827,8 +827,8 @@ describe("access ends: search", () => {
   it("when several pages are revoked at once, retires their entries in that write, finds none of them, and deletes them right after", async () => {
     const d = await indexedPages();
     await d.publish([]);
-    expect(await d.recovered("p")).toBe("\nkvwipadword");
-    expect(await d.recovered("q")).toBe("\nkvwipadword");
+    expect(await d.recovered("p")).toBe("kvwipadword");
+    expect(await d.recovered("q")).toBe("kvwipadword");
     // The write that ended access has committed. The entries' text is still there, retired, and so are the words in
     // older index segments: the write removed the pages' indexed rows, no query matches a retired entry, and a hit
     // needs the page in the catalog.
@@ -905,7 +905,7 @@ describe("trash", () => {
     await d.publish([], { trash: ["t", "other"] });
     expect((await d.rows("c")).length).toBe(2);
     await d.publish([], { trash: ["other"] });
-    expect(await d.recovered("c")).toBe("\nkvwipadword");
+    expect(await d.recovered("c")).toBe("kvwipadword");
     expect(await journalState(d.replica)).toMatchObject({ updates: [], edits: [], heads: [], trash: [] });
     expect(await scanReplica(d.replica, ["qzxserverword", split, typed])).toEqual([]);
   });

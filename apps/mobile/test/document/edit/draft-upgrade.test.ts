@@ -1,11 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { applyUpdate, Doc, XmlElement, XmlText } from "yjs";
 import { DocumentDrafts } from "../../../src/document/drafts";
-import { RECOVERED_TEXT } from "../../../src/document/edit/access";
+import { RECOVERED_TEXT, recoveryUpdate } from "../../../src/document/edit/access";
 import { acknowledgeDocumentUpdate } from "../../../src/storage";
 import { storageTransaction } from "../../../src/storage/transaction";
 import { page } from "../../downloads/fixtures";
+import { RESTORED } from "./access-fixture";
 import { build11, legacyDevice } from "./legacy-device";
+import { scanReplica } from "./replica-scan";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -13,6 +16,21 @@ vi.mock("expo-crypto", () => ({
     return bytes;
   },
 }));
+// A kill inside the catalog write, after it settled the drafts and before it commits.
+const kill = vi.hoisted(() => ({ armed: false }));
+vi.mock("../../../src/document/edit/access", async (original) => {
+  const real = await original<typeof import("../../../src/document/edit/access")>();
+  return {
+    ...real,
+    *settleDrafts(...args: Parameters<typeof real.settleDrafts>) {
+      yield* real.settleDrafts(...args);
+      if (kill.armed) {
+        kill.armed = false;
+        throw new Error("killed inside the catalog write");
+      }
+    },
+  };
+});
 
 type Legacy = Awaited<ReturnType<typeof legacyDevice>>;
 
@@ -90,7 +108,7 @@ describe("a page created on this iPad, on a replica build 11 wrote", () => {
     expect(await unsent(d, id)).toEqual(after);
     expect(await retired(d, id)).toBe(0);
     expect(await d.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([{ operation_id: RECOVERED_TEXT }]);
-    expect(await d.recovered(id)).toBe("\nUnsent at revocation");
+    expect(await d.recovered(id)).toBe("Unsent at revocation");
     await d.flush();
     await d.flush();
     expect(sent(d)).toEqual(after.map(({ operation_id, bytes }) => ({ id: operation_id, bytes: Buffer.from(bytes) })));
@@ -99,7 +117,7 @@ describe("a page created on this iPad, on a replica build 11 wrote", () => {
     await d.download(id);
     const reader = new DocumentDrafts(d.replica, () => true, d.newId);
     expect(await reader.read(id)).toBeUndefined();
-    expect(await reader.read(id)).toEqual({ text: "\nUnsent at revocation", issue: "ended", recovered: true });
+    expect(await reader.read(id)).toEqual({ text: "Unsent at revocation", issue: "ended", recovered: true });
   });
 
   it("granted again after build 11 set rows aside: sends a row that pressed Enter in the person's own sent line, whose earlier row build 11 deleted", async () => {
@@ -108,10 +126,260 @@ describe("a page created on this iPad, on a replica build 11 wrote", () => {
     await d.publish([page(id)]);
     expect(await unsent(d, id)).toEqual(after);
     expect(await retired(d, id)).toBe(0);
-    expect(await d.recovered(id)).toBe("\nUnsent at revocation");
+    expect(await d.recovered(id)).toBe("Unsent at revocation");
     await d.flush();
     await d.flush();
     expect(sent(d)).toEqual(after.map(({ operation_id, bytes }) => ({ id: operation_id, bytes: Buffer.from(bytes) })));
     expect(d.server.text(id)).toBe("<paragraph>First line</paragraph><paragraph> of mine, continued by me</paragraph>");
+  });
+});
+
+const BOB = "Bob kqsecret words";
+const SECRET = ["kqsecret", "secret words"];
+const draftRow = async (d: Legacy, id: string) =>
+  (
+    await d.replica.read<{ retired: number; refusal: string | null; recovery_text: string | null; access_ended: number }>(
+      "SELECT retired, refusal, recovery_text, access_ended FROM document_drafts WHERE page_id = ?",
+      [id],
+    )
+  )[0];
+const setAside = (d: Legacy, id: string) =>
+  d.replica.read<{ operation_id: string }>("SELECT operation_id FROM sync_detached_updates WHERE page_id = ? AND operation_id <> ? ORDER BY sequence", [
+    id,
+    RECOVERED_TEXT,
+  ]);
+const setCreate = (d: Legacy, state: string) => d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = ?", [state]));
+
+/** Someone adds a line on the web, and the iPad downloads the body. */
+async function webLine(d: Legacy, id: string, text: string) {
+  const doc = new Doc();
+  applyUpdate(doc, d.server.snapshot(id).update);
+  let update: Uint8Array | undefined;
+  doc.on("update", (value: Uint8Array) => (update = value));
+  const line = new XmlElement("paragraph");
+  line.insert(0, [new XmlText(text)]);
+  doc.getXmlFragment("default").push([line]);
+  doc.destroy();
+  d.server.web(id, update!);
+  await d.download(id);
+}
+
+/** Build 11: "Mine" sent, Bob's line arrives, and an unsent save presses Enter in Bob's line, moving its end into a row. */
+async function enterInBobsLine() {
+  const { d, id } = await sentFirstLine("Mine");
+  await webLine(d, id, BOB);
+  const read = await d.drafts.read(id);
+  expect(read?.text).toBe(`Mine\n${BOB}`);
+  await d.drafts.save(id, "Mine\nBob \nkqsecret words and mine", read!.base);
+  return { d, id };
+}
+
+/** Build 11 kept a plain-text buffer: a formatted body arrived during an edit, so it holds the whole text the person saw. */
+async function build11Buffer(d: Legacy, id: string, text: string) {
+  const [draft] = await d.replica.read<{ create_id: string }>("SELECT create_id FROM document_drafts WHERE page_id = ?", [id]);
+  await d.replica.write(function* (tx) {
+    yield* tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET recovery_text = ? WHERE page_id = ?", [text, id]);
+    yield* tx.run({ table: "sync_detached_updates", key: id }, "INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES (?, ?, ?)", [
+      id,
+      draft!.create_id,
+      recoveryUpdate(text),
+    ]);
+  });
+}
+
+/**
+ * What build 11's purge did when the catalog stopped listing a page created on the iPad: it copied the unsent rows
+ * into sync_detached_updates and deleted the page's rows, body, frame and acknowledged create command, and kept the
+ * draft, its buffer included.
+ */
+async function build11Purge(d: Legacy, id: string) {
+  await d.replica.write(function* (tx) {
+    yield* tx.run(
+      { table: "sync_detached_updates" },
+      `INSERT OR IGNORE INTO sync_detached_updates(page_id, operation_id, bytes)
+       SELECT page_id, operation_id, bytes FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0`,
+      [id],
+    );
+    yield* storageTransaction(tx).runInternal({ table: "document_updates", key: id }, "DELETE FROM document_updates WHERE page_id = ?", [id]);
+    yield* storageTransaction(tx).runInternal({ table: "download_pages", key: id }, "DELETE FROM download_pages WHERE page_id = ?", [id]);
+    yield* tx.run({ table: "sync_frames", key: id }, "DELETE FROM sync_frames WHERE key = 'page:' || ?", [id]);
+    yield* tx.run({ table: "sync_outbox", key: id }, "DELETE FROM sync_outbox WHERE state = 'applied' AND json_extract(command, '$.payload.id') = ?", [id]);
+  });
+}
+
+/** After the catalog write that ends it: retired, its rows, buffer and set-aside rows gone, and nothing of Bob's left. */
+async function ended(d: Legacy, id: string, recovered: string | undefined) {
+  expect(await draftRow(d, id)).toEqual({ retired: 1, refusal: null, recovery_text: null, access_ended: recovered ? 1 : 0 });
+  expect(await setAside(d, id)).toEqual([]);
+  expect(await unsent(d, id)).toEqual([]);
+  expect(await d.recovered(id)).toBe(recovered);
+  expect(await scanReplica(d.replica, SECRET)).toEqual([]);
+  expect(await d.sidebarRecovery()).toEqual(recovered ? [id] : []);
+}
+
+// Every state a page created on the iPad can be in on a replica build 11 wrote, and what the first catalog write after
+// the upgrade does with it (settleDrafts). A draft whose access ended on build 11 ends; every other draft is left as it
+// is and sends its rows as build 11 would.
+describe("the first catalog write after the upgrade from build 11", () => {
+  it.each(["queued", "sent", "not_sent", "applied"])(
+    "leaves a page created offline, its create command %s, as it is while the catalog does not list it, and sends its rows once it does",
+    async (state) => {
+      const d = await legacyDevice();
+      const id = await d.createPage("Typed offline");
+      await setCreate(d, state);
+      const before = await unsent(d, id);
+      expect(before).toHaveLength(1);
+      await d.upgrade();
+      // Two catalogs without the page: an acknowledged create command goes with the first.
+      await d.publish([]);
+      await d.publish([]);
+      expect(await draftRow(d, id)).toEqual({ retired: 0, refusal: null, recovery_text: null, access_ended: 0 });
+      expect(await unsent(d, id)).toEqual(before);
+      expect(await d.recovered(id)).toBeUndefined();
+      await setCreate(d, "applied");
+      await d.publish([page(id)]);
+      await d.flush();
+      await d.flush();
+      expect(sent(d)).toEqual(before.map(({ operation_id, bytes }) => ({ id: operation_id, bytes: Buffer.from(bytes) })));
+      expect(d.server.text(id)).toBe("<paragraph>Typed offline</paragraph>");
+    },
+  );
+
+  it("leaves a listed draft with a plain-text buffer as it is: the person still reads the page", async () => {
+    const { d, id } = await sentFirstLine("Mine");
+    await webLine(d, id, BOB);
+    await build11Buffer(d, id, `Mine\n${BOB}\nTyped into the buffer`);
+    await d.upgrade();
+    await d.publish([page(id)]);
+    expect(await draftRow(d, id)).toMatchObject({ retired: 0, recovery_text: `Mine\n${BOB}\nTyped into the buffer` });
+    expect(await setAside(d, id)).toHaveLength(1);
+    expect(await d.drafts.read(id)).toMatchObject({ text: `Mine\n${BOB}\nTyped into the buffer`, issue: "rich" });
+  });
+
+  it("ends a draft whose access ended on build 11 with a row holding someone else's moved words: the reader never shows them", async () => {
+    const { d, id } = await enterInBobsLine();
+    await build11Purge(d, id);
+    await d.upgrade();
+    // Offline, before any catalog write: nothing of the set-aside row's bytes, which hold Bob's words.
+    expect(await d.drafts.read(id)).toBeUndefined();
+    await d.publish([]);
+    await ended(d, id, undefined);
+    expect(await d.drafts.read(id)).toBeUndefined();
+  });
+
+  it("ends a draft whose access ended on build 11 with a plain-text buffer holding someone else's line", async () => {
+    const { d, id } = await enterInBobsLine();
+    await build11Buffer(d, id, `Mine\n${BOB}\nTyped into the buffer`);
+    await build11Purge(d, id);
+    await d.upgrade();
+    expect(await d.drafts.read(id)).toBeUndefined();
+    await d.publish([]);
+    await ended(d, id, undefined);
+    await d.publish([]);
+    await ended(d, id, undefined);
+  });
+
+  it("ends a draft whose access ended on build 11 with only a plain-text buffer", async () => {
+    const { d, id } = await sentFirstLine("Mine");
+    await webLine(d, id, BOB);
+    await build11Buffer(d, id, `Mine\n${BOB}`);
+    await build11Purge(d, id);
+    await d.upgrade();
+    await d.publish([]);
+    await ended(d, id, undefined);
+  });
+
+  it("ends a draft whose access ended on build 11 with a line of the person's own, which it offers, before the catalog write and after", async () => {
+    const { d, id } = await sentFirstLine("First line");
+    await d.drafts.save(id, "First line\nUnsent at revocation", (await d.drafts.read(id))!.base);
+    await build11Purge(d, id);
+    await d.upgrade();
+    expect(await d.drafts.read(id)).toEqual({ text: "Unsent at revocation", issue: "gone", recovered: true });
+    await d.publish([]);
+    await ended(d, id, "Unsent at revocation");
+    expect(await d.drafts.read(id)).toEqual({ text: "Unsent at revocation", issue: "gone", recovered: true });
+    // Granted again later: the page opens from the server's body, and the text says that access ended.
+    await d.publish([page(id)]);
+    expect(await d.drafts.read(id)).toEqual({ text: "Unsent at revocation", issue: "ended", recovered: true });
+    await expect(d.drafts.save(id, "More")).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("ends it once when killed inside that write, after a relaunch", async () => {
+    const { d, id } = await sentFirstLine("First line");
+    await d.drafts.save(id, "First line\nUnsent at revocation", (await d.drafts.read(id))!.base);
+    await build11Buffer(d, id, `First line\n${BOB}\nUnsent at revocation`);
+    await build11Purge(d, id);
+    await d.upgrade();
+    const before = await setAside(d, id);
+    kill.armed = true;
+    await expect(d.publish([])).rejects.toThrow("killed inside the catalog write");
+    expect(await draftRow(d, id)).toMatchObject({ retired: 0, recovery_text: `First line\n${BOB}\nUnsent at revocation` });
+    expect(await setAside(d, id)).toEqual(before);
+    await d.upgrade();
+    await d.publish([]);
+    await ended(d, id, "Unsent at revocation");
+    await d.upgrade();
+    await d.publish([]);
+    await ended(d, id, "Unsent at revocation");
+  });
+
+  it("leaves a draft whose access ended on build 11 with nothing unsent as build 11 did: granted again, it retires as any draft its body covers", async () => {
+    const { d, id } = await sentFirstLine("First line");
+    await build11Purge(d, id);
+    await d.upgrade();
+    await d.publish([]);
+    expect(await draftRow(d, id)).toEqual({ retired: 0, refusal: null, recovery_text: null, access_ended: 0 });
+    expect(await d.drafts.read(id)).toBeUndefined();
+    await d.publish([page(id)]);
+    await d.download(id);
+    expect(await d.drafts.read(id)).toBeUndefined();
+    expect(await draftRow(d, id)).toEqual({ retired: 1, refusal: null, recovery_text: null, access_ended: 0 });
+    expect(await d.recovered(id)).toBeUndefined();
+  });
+
+  it("ends a draft whose page build 11 purged when it moved to the trash, which build 11 did not hold", async () => {
+    const { d, id } = await sentFirstLine("First line");
+    await d.drafts.save(id, "First line\nUnsent at revocation", (await d.drafts.read(id))!.base);
+    await build11Purge(d, id);
+    await d.upgrade();
+    await d.publish([], { trash: [id] });
+    await ended(d, id, "Unsent at revocation");
+  });
+
+  it("ends a draft of an earlier catalog session whose access ended on build 11, and keeps one the new session lists", async () => {
+    const gone = await sentFirstLine("First line");
+    await gone.d.drafts.save(gone.id, "First line\nUnsent at revocation", (await gone.d.drafts.read(gone.id))!.base);
+    await build11Purge(gone.d, gone.id);
+    await gone.d.upgrade();
+    await gone.d.publish([], { session: "session-2" });
+    await ended(gone.d, gone.id, "Unsent at revocation");
+
+    const { d, id } = await sentFirstLine("Mine");
+    await webLine(d, id, BOB);
+    await build11Buffer(d, id, `Mine\n${BOB}`);
+    await d.upgrade();
+    await d.publish([page(id)], { session: "session-2" });
+    expect(await draftRow(d, id)).toMatchObject({ retired: 0, recovery_text: `Mine\n${BOB}` });
+  });
+
+  it("ends a draft of an earlier restore generation whose access ended on build 11", async () => {
+    const { d, id } = await sentFirstLine("First line");
+    await d.drafts.save(id, "First line\nUnsent at revocation", (await d.drafts.read(id))!.base);
+    await build11Purge(d, id);
+    await d.upgrade();
+    await d.publish([], { generation: RESTORED });
+    await ended(d, id, "Unsent at revocation");
+  });
+
+  it("leaves a database row's draft, whose access the catalog does not decide: only its set-aside rows become text", async () => {
+    const { d, id } = await sentFirstLine("First line");
+    await d.drafts.save(id, "First line\nUnsent at revocation", (await d.drafts.read(id))!.base);
+    await build11Purge(d, id);
+    await d.replica.write((tx) => tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET database_id = 'database' WHERE page_id = ?", [id]));
+    await d.upgrade();
+    await d.publish([]);
+    expect(await draftRow(d, id)).toEqual({ retired: 0, refusal: null, recovery_text: null, access_ended: 1 });
+    expect(await setAside(d, id)).toEqual([]);
+    expect(await d.recovered(id)).toBe("Unsent at revocation");
   });
 });

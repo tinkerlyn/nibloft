@@ -403,7 +403,8 @@ CREATE TABLE document_heads (
 Migration 603 adds `document_trash (page_id TEXT PRIMARY KEY, root TEXT NOT NULL)`: the pages whose unsent rows the
 trash holds, with the trashed page that holds them (see [As built](#as-built)). Migration 604 adds
 `document_draft_edits (operation_id TEXT PRIMARY KEY, page_id TEXT NOT NULL, typed TEXT NOT NULL)`: the text each save
-of a page created on this iPad typed, by its row, or by the draft's creation ID for its plain-text buffer (see
+of a page created on this iPad typed, by its row, or by the draft's creation ID for its plain-text buffer, and
+`document_drafts.access_ended`: whether the draft's recovery text holds text kept when access to its page ended (see
 [Drafts made on the iPad](#drafts-made-on-the-ipad)).
 
 The migration takes the next free ID in the Document range (600–699) and is appended at the end of
@@ -634,12 +635,14 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   stay, nothing becomes recovery text and nothing is offered (see [Not yet supported](#not-yet-supported)).
 - **Recovery text.** A page's recovery update is its row of `sync_detached_updates` with operation ID
   `recovered-text`: a fresh Yjs document whose plain paragraphs hold the recovered rows' typed text, joined in
-  sequence order as merging joins it. Text recovered later for the same page follows on a new line. Rows that typed
-  nothing (formatting, deletions, moves) leave no text. The sidebar's recovery list includes these pages, and the
-  reader shows the text with Copy and Discard and no Retry: `documentReader.draft.gone` when the page left the
-  catalog. When it is still there, the page shows below the text, which says `documentReader.draft.ended` for a page
-  created on this iPad whose access ended before the catalog listed it again, and `documentReader.draft.dependencies`
-  for editor rows and for a draft whose rows could not be placed after signing in again. The account recovery export
+  sequence order as merging joins it. Text recovered later for the same page follows on a new line; the text never
+  starts with an empty line, though the line breaks between rows stay. Rows that typed nothing (formatting, deletions,
+  moves) leave no text. The sidebar's recovery list includes these pages, and the reader shows the text with Copy and
+  Discard and no Retry: `documentReader.draft.gone` when the page left the catalog. When it is still there, the page
+  shows below the text, which says `documentReader.draft.ended` when the draft of a page created on this iPad records
+  that access ended (`access_ended`, set when an access end kept text and cleared by Discard), and
+  `documentReader.draft.dependencies` otherwise: for editor rows, editor rows recovered on a page whose draft retired
+  normally included, and for a draft whose rows could not be placed after signing in again. The account recovery export
   offers the same: each page's unsent editor and draft rows as one update with operation ID `unsent-text` that holds
   only their typed text, and the recovery update as stored. No other row is exported as bytes. When a damaged
   replica's `document_edits`, `document_draft_edits` or `document_drafts` cannot be read in full, the export lists it
@@ -743,7 +746,11 @@ by character. So a draft keeps what each save typed, as editor rows do, and noth
   the ones it removed, and nothing is recorded. Whatever the save did, the record never holds more of a character than
   the save added to the text, so never a character the person did not type or paste in that save; where that and
   recording every typed character conflict, typed text is dropped (see What is lost). The rule is linear in the length
-  of the text. The plain-text buffer kept when a formatted body arrived during an edit records each save against the
+  of the text. In a simulation of iPad typing it kept every typed character with one save per keystroke, 93 % with
+  autocorrect on one word in ten, about 90 % in a realistic mix of autocorrect, pastes over a selection and retyping,
+  and 76 % when dictation revised one phrase in five. A tighter rule that keeps more is a possible later improvement:
+  inside the replaced stretch, record the new text less as many of each character as the old text held. The plain-text
+  buffer kept when a formatted body arrived during an edit records each save against the
   buffer's previous text, or the editor's base for its first save, and nothing when neither is known. The record goes
   with its row: renumbered with it, deleted when it is acknowledged or discarded.
 - **Access ends** in the purge's write, the account recovery scrub's, or wherever editor rows end (`endDraftAccess`).
@@ -777,8 +784,11 @@ by character. So a draft keeps what each save typed, as editor rows do, and noth
   its text, so two rows that each added a line give two lines, as recorded rows do. A plain-text buffer of an earlier
   build gives nothing: it holds the page's whole text as the person saw it. Rows an earlier build set aside in
   `sync_detached_updates` when access ended become recovery text by the same rule in the next catalog write, without
-  a draft row only by their recorded text. That write touches nothing else: a draft the catalog lists again keeps its
-  rows and stays a draft, and its rows are sent with the IDs and bytes the earlier build would have sent.
+  a draft row only by their recorded text. In the same write, a draft whose access ended on the earlier build ends as
+  above ([After the upgrade from build 11](#after-the-upgrade-from-build-11)). The write touches nothing else: a draft
+  the catalog lists again keeps its rows and stays a draft, and its rows are sent with the IDs and bytes the earlier
+  build would have sent. When every row has its record, the rule for older rows is not run at all, so its cost, which
+  grows with the square of the number of rows, applies only to replicas an earlier build wrote.
 - **What is lost.** Formatting: drafts are plain text, and so is their recovery text. Text deleted from the server's
   copy is not restored. Text typed and deleted again before it was sent is still offered, as for editor rows. Pasted
   text counts as typed. Of recorded saves, the rule above drops: moved text, the person's own included; everything a
@@ -788,6 +798,45 @@ by character. So a draft keeps what each save typed, as editor rows do, and noth
   someone else's text gives nothing, the characters typed with it included; so does a row saved after someone else's
   deletion reached the iPad, which it cannot tell from its own; and so do an earlier build's buffer, a row whose bytes
   cannot be decoded, and a row an earlier build set aside without a draft row.
+
+### After the upgrade from build 11
+
+Build 11 (0.2.0, whose migrations end at 601) did not retire a draft when access to its page ended. Its purge copied
+the unsent rows into `sync_detached_updates`, deleted the rows, the body, the frame and the acknowledged create command,
+and kept the draft unretired with its plain-text buffer. Both can hold other people's text. Every catalog write runs
+`settleDrafts` after writing the catalog's frames and before it clears acknowledged commands. There, a draft whose
+access ended on an earlier build (`accessEndedEarlier`) ends as this build's purge would have ended it
+(`endDraftAccess`). Such a draft:
+
+- is unretired and not a database row's;
+- has rows set aside or a buffer, which only follow a downloaded body, so the catalog listed the page once;
+- is neither listed by the catalog nor held by the trash;
+- has no create command in the outbox, in any state.
+
+| State on build 11 or on this build | What `settleDrafts` does | Why |
+| --- | --- | --- |
+| Created offline: create command `queued` | Nothing; its rows are sent once the page is listed | The command is in the outbox, and the page was never listed |
+| Create dispatched, reply lost (`sent`) | Nothing | As above |
+| Create refused and waiting to be sent again (`not_sent`) | Nothing | As above |
+| Create acknowledged before the next catalog (`applied`) | Nothing in that write, which then deletes the command; nothing in later ones | Never listed, so no rows set aside and no buffer |
+| Waiting for the creation and write grant (not listed, the parent grants creation) | Nothing | The create command is in the outbox |
+| Listed, with or without a buffer | Rows set aside become text; the draft keeps its rows and buffer | The person still reads the page |
+| Held by this build's trash | Rows set aside become text; nothing else | The trash keeps the draft until the page is restored or deleted |
+| Access ended on build 11, rows set aside or a buffer | Ends: typed text kept, rows, buffer and set-aside rows deleted, draft retired | The state build 11 left in place of this build's end of access |
+| Moved to the trash on build 11 | Ends | Build 11 had no trash hold and purged it as removed |
+| Access ended on build 11, nothing unsent and no buffer | Nothing; it retires as any draft once a body covers it | Nothing to keep, nothing of anyone else's |
+| Access ended on build 11 and granted again before the upgrade | Listed: rows set aside become text, and what was typed since is sent | As listed |
+| Access ended on build 11, then granted again after the upgrade | Ended in the first write; the reader then shows the text with `documentReader.draft.ended` above the body | As access ended |
+| Draft of an earlier catalog session or restore generation | Ends when access ended as above, otherwise as its other state | Its rows were never sent on build 11 either |
+| A database row's draft | Rows set aside become text; nothing else | The catalog does not decide its access |
+
+A kill inside the write leaves everything as it was, and the next catalog write ends the draft once. The one state left
+open is a page whose access ended while its create command sat refused in the outbox (`not_sent`): the draft stays,
+and the reader shows its buffer, until the command is sent or discarded. Until the first catalog write after the
+upgrade, the reader shows a draft whose access ended on build 11 as that write will keep it (`endedDraftText`), and
+nothing when nothing would be kept. It never decodes the bytes of rows an earlier build set aside, only their typed
+text by the rule above, and it shows a buffer only as the text its saves recorded, which for a buffer build 11 kept is
+nothing.
 
 ## The gate
 
