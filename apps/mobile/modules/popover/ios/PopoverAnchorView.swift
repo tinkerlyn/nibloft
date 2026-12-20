@@ -131,11 +131,21 @@ final class PopoverAnchorView: ExpoView, UIPopoverPresentationControllerDelegate
         popover.sourceView = self
         popover.sourceRect = bounds.insetBy(dx: 0, dy: 2)
       }
-      popover.permittedArrowDirections = [.up, .down, .left, .right]
+      popover.permittedArrowDirections = arrowDirections(configuration)
       popover.delegate = self
     }
     presented = content
     host.present(content, animated: true)
+  }
+
+  /// Every direction, or with `avoidBottom` only up or down: above the anchor when the room below it, less the covered
+  /// band, is the smaller. Beside the anchor, a tall popover would run down into that band.
+  private func arrowDirections(_ configuration: PopoverConfiguration) -> UIPopoverArrowDirection {
+    guard let avoid = configuration.avoidBottom, let window else { return [.up, .down, .left, .right] }
+    let frame = convert(bounds, to: window)
+    let above = frame.minY - window.safeAreaInsets.top
+    let below = window.bounds.height - frame.maxY - max(avoid, window.safeAreaInsets.bottom)
+    return below >= above ? .up : .down
   }
 
   /// The view drawing the navigation bar title (where the page icon is) of the screen holding this anchor.

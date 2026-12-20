@@ -10,6 +10,9 @@ struct PopoverConfiguration: Decodable {
   let icons: IconsConfiguration?
   /// `title` anchors the popover to the navigation bar title of the anchor's screen, where the page icon is drawn.
   let anchor: String?
+  /// Points at the bottom of the window something else covers (the Pencil palette): the popover then opens above or
+  /// below its anchor, wherever more of it shows, and never beside it.
+  let avoidBottom: Double?
 
   var interfaceStyle: UIUserInterfaceStyle {
     scheme == "dark" ? .dark : scheme == "light" ? .light : .unspecified

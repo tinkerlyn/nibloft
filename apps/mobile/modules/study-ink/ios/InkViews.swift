@@ -789,7 +789,8 @@ struct SheetPaper: Decodable, Equatable {
   let onTextEdit = EventDispatcher()
   let onTextSelection = EventDispatcher()
   private let canvas = InkCanvas(frame: .zero)
-  /// The sheet's or board's texts, over the ink, and Text mode (InkTextLayer.swift).
+  /// The sheet's or board's texts over the ink (notes and shapes whole in its `underlay`, under the ink), and Text mode
+  /// (InkTextLayer.swift).
   private let textLayer = InkTextLayer()
   private lazy var textTap: UITapGestureRecognizer = {
     let tap = UITapGestureRecognizer(target: self, action: #selector(textTapped(_:)))
@@ -851,11 +852,16 @@ struct SheetPaper: Decodable, Equatable {
     backgroundColor = .clear
     clipsToBounds = true
     addSubview(paper)
+    // Notes, shapes and placeholders lie between the paper and the ink, so every stroke stays visible (PencilKit is
+    // one layer).
+    addSubview(textLayer.underlay)
     addSubview(canvas)
     addSubview(textLayer)
     textLayer.host = self
     cover.attach(canvas)
     bind(canvas)
+    // PencilKit can add its recognizers when the canvas takes the picker.
+    canvas.onFirstResponder = { [weak self] in self?.applyFingerMenu() }
     // A resize during a stroke waits for the old camera to finish capturing that stroke.
     let idle = canvas.onIdle
     canvas.onIdle = { [weak self] in
@@ -880,7 +886,10 @@ struct SheetPaper: Decodable, Equatable {
   }
 
   override func toolChanged() {
-    panRecognizer.minimumNumberOfTouches = navigating || !canvas.fingerDraws ? 1 : 2
+    // With a note or shape tool a finger's drag makes one, so panning takes two fingers; it waits for the second
+    // rather than failing on the first (`twoFingersTakeOver`).
+    let placing = textMode && textTool != "text"
+    panRecognizer.minimumNumberOfTouches = !placing && (navigating || !canvas.fingerDraws) ? 1 : 2
   }
 
   // MARK: Texts
@@ -897,18 +906,61 @@ struct SheetPaper: Decodable, Equatable {
     textLayer.reply(json)
   }
 
-  /// Text mode: a finger places, selects, moves, resizes and edits texts, and pans elsewhere; only the Pencil draws.
+  /// What a finger on an empty spot makes in Text mode: "text", "sticky", or "shape:rect" (ellipse, line, arrow).
+  var textTool = "text" {
+    didSet {
+      textLayer.tool = textTool
+      toolChanged()
+    }
+  }
+
+  /// Text mode: a finger places, selects, moves, resizes and edits texts, notes and shapes, and pans elsewhere (two
+  /// fingers with the note and shape tools, whose one-finger drag draws a new one); only the Pencil draws.
   /// Off, the view behaves exactly as before: none of this mode's recognizers is attached.
   var textMode = false {
     didSet {
       guard oldValue != textMode else { return }
       canvas.fingerDrawingBlocked = textMode
+      applyFingerMenu()
       textLayer.mode = InkTextAccess.mode(textMode: textMode, readOnly: readOnly, textsEditable: textsEditable)
       for recognizer in [textTap, textDoubleTap, textDrag] as [UIGestureRecognizer] {
         if textMode { addGestureRecognizer(recognizer) } else { removeGestureRecognizer(recognizer) }
       }
       textTap.require(toFail: textDoubleTap)
       toolChanged()
+    }
+  }
+
+  /// PencilKit's own recognizers given fewer touches while the tools are on, with what they allowed before.
+  private var fingerMenuSaved: [(recognizer: UIGestureRecognizer, enabled: Bool, types: [NSNumber])] = []
+
+  /// While the tools are on, a finger places and picks texts, notes and shapes, and PencilKit's own finger taps and
+  /// presses are off: on a canvas where only the Pencil draws, a finger tap opens its "Select All / Insert Space" menu
+  /// over the item just picked. The Pencil keeps every gesture, drawing included; with the tools off, PencilKit's
+  /// recognizers get back exactly what they allowed.
+  private func applyFingerMenu() {
+    let direct = UITouch.TouchType.direct.rawValue as NSNumber
+    guard textMode else {
+      for saved in fingerMenuSaved {
+        saved.recognizer.allowedTouchTypes = saved.types
+        saved.recognizer.isEnabled = saved.enabled
+      }
+      fingerMenuSaved = []
+      return
+    }
+    var views: [UIView] = [canvas]
+    while let view = views.popLast() {
+      views.append(contentsOf: view.subviews)
+      for recognizer in view.gestureRecognizers ?? []
+      // Plain taps and presses only: UIKit's own subclasses (the scroll indicator's grab, pointer presses) keep theirs.
+      where (type(of: recognizer) == UITapGestureRecognizer.self || type(of: recognizer) == UILongPressGestureRecognizer.self)
+        && recognizer !== canvas.drawingGestureRecognizer
+        && recognizer.allowedTouchTypes.contains(direct) && !fingerMenuSaved.contains(where: { $0.recognizer === recognizer }) {
+        fingerMenuSaved.append((recognizer, recognizer.isEnabled, recognizer.allowedTouchTypes))
+        let others = recognizer.allowedTouchTypes.filter { $0 != direct }
+        // An empty list would not mean "no touches": a finger-only recognizer is switched off instead.
+        if others.isEmpty { recognizer.isEnabled = false } else { recognizer.allowedTouchTypes = others }
+      }
     }
   }
 
@@ -959,11 +1011,12 @@ struct SheetPaper: Decodable, Equatable {
     }
   }
 
-  func textSelected(_ id: String?, frame: CGRect?) {
+  func textSelected(_ id: String?, frame: CGRect?, fits: [Double: Double]?) {
     var event: [String: Any] = [:]
     if let id, let frame {
       event["id"] = id
       event["rect"] = ["x": frame.minX, "y": frame.minY, "width": frame.width, "height": frame.height]
+      if let fits { event["fits"] = Dictionary(uniqueKeysWithValues: fits.map { (String(Int($0.key)), $0.value) }) }
     }
     onTextSelection(event)
   }
@@ -1005,6 +1058,8 @@ struct SheetPaper: Decodable, Equatable {
     canvas.dark = isBoard && dark
     paper.dark = dark
     paper.board = isBoard
+    // The paper draws only when asked: switching to or from dark mode while the page is open left it in the old colour.
+    paper.setNeedsDisplay()
     updateBlend()
     refresh()
   }
@@ -1020,6 +1075,7 @@ struct SheetPaper: Decodable, Equatable {
     guard bounds != lastBounds, !bounds.isEmpty, !canvas.busy, gestureStart == nil else { return }
     lastBounds = bounds
     textLayer.frame = bounds
+    textLayer.underlay.frame = bounds
     place()
     refresh()
     markReady()
@@ -1045,19 +1101,23 @@ struct SheetPaper: Decodable, Equatable {
                   canvasFrame: region.frame, canvasScale: region.scale)
   }
 
-  /// The paper and the ink as they are on screen, for InkCanvasCover: the paper is opaque where there is ink.
+  /// The paper, the notes' colours and the ink as they are on screen, for InkCanvasCover: the paper is opaque where
+  /// there is ink.
   private func still() -> UIView? {
     guard let paperStill = paper.snapshotView(afterScreenUpdates: false),
           let inkStill = canvas.snapshotView(afterScreenUpdates: false) else { return nil }
     let still = UIView(frame: bounds)
     still.clipsToBounds = true
     paperStill.frame = paper.frame
+    let notesStill = textLayer.underlay.subviews.isEmpty ? nil : textLayer.underlay.snapshotView(afterScreenUpdates: false)
+    notesStill?.frame = textLayer.underlay.frame
     inkStill.layer.anchorPoint = canvas.layer.anchorPoint
     inkStill.bounds = canvas.bounds
     inkStill.center = canvas.center
     inkStill.transform = canvas.transform
     inkStill.layer.compositingFilter = canvas.layer.compositingFilter
     still.addSubview(paperStill)
+    if let notesStill { still.addSubview(notesStill) }
     still.addSubview(inkStill)
     return still
   }
@@ -1102,6 +1162,7 @@ struct SheetPaper: Decodable, Equatable {
     if gestureRecognizer === panRecognizer, textMode, gestureRecognizer.numberOfTouches <= 1,
        textLayer.grabs(gestureRecognizer.location(in: textLayer)) { return false }
     guard gestureRecognizer === panRecognizer || gestureRecognizer === pinchRecognizer else { return true }
+    twoFingersTakeOver()
     // A second finger turns a finger stroke that just started into a move: drop the stroke.
     if canvas.busy {
       guard canvas.fingerDraws, gestureRecognizer.numberOfTouches >= 2 else { return false }
@@ -1111,8 +1172,18 @@ struct SheetPaper: Decodable, Equatable {
     return true
   }
 
+  /// A second finger during a drag that places, moves, resizes or drags an end: the drag is cancelled with nothing made
+  /// or changed (it commits only when it ends), and the fingers pan and zoom instead.
+  private func twoFingersTakeOver() {
+    guard textMode, [.began, .changed].contains(textDrag.state) else { return }
+    textDrag.isEnabled = false
+    textDrag.isEnabled = true
+  }
+
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-    (gestureRecognizer === panRecognizer && other === pinchRecognizer) || (gestureRecognizer === pinchRecognizer && other === panRecognizer)
+    let navigation = { (r: UIGestureRecognizer) in r === self.panRecognizer || r === self.pinchRecognizer }
+    // Pan and pinch go together; and a text drag under way leaves them waiting for a second finger, which takes over.
+    return (navigation(gestureRecognizer) && navigation(other)) || (gestureRecognizer === textDrag && navigation(other)) || (navigation(gestureRecognizer) && other === textDrag)
   }
 
   @objc private func moved(_ recognizer: UIGestureRecognizer) {

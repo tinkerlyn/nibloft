@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { FileInkSync, type AnnotationReadPage, type AnnotationOutcome, type AnnotationTransport } from "../../src/ink/sync/annotations";
 import { SurfaceInkSync } from "../../src/ink/sync/surface";
+import { forgetSeen, rememberSeen, seenObject } from "../../src/ink/objects/seen";
 import type { SurfaceItemsPage, SurfaceManifest, SurfaceOperation } from "../../src/reuse/surface";
 import type { ConnectionClient, RequestOptions } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
@@ -144,6 +145,27 @@ it("revokes PDF, Notebook and Whiteboard caches for mounted readers, new readers
   const restarted = engines(await open());
   await restarted.load();
   expectHidden(restarted);
+});
+
+it("forgets the notes and shapes a page's engine saw when that engine is retired, and only that page's", async () => {
+  forgetSeen();
+  const { replica } = await setup();
+  const e = engines(replica);
+  const note = { id: "note", scopeId: "scope", type: "sticky", order: "a1", rev: 1, payload: { rect: [0, 0, 220, 220], text: "Theirs", color: "yellow" } };
+  e.surfaces.items.mockImplementation(
+    async () =>
+      ({ scopeId: "scope", epoch: e.epoch, mode: "full", next: null, cursor: 1, deleted: [], items: [note] }) as unknown as SurfaceItemsPage,
+  );
+  await e.board.sync();
+  expect(seenObject("whiteboard", "note")?.payload).toEqual(note.payload);
+  rememberSeen("elsewhere", { ...note, id: "kept" } as Parameters<typeof rememberSeen>[1]);
+  // Access ended (as on sign-out or an account switch, which retire every engine): nothing it saw may name or place
+  // another account's refused change on this iPad.
+  await catalog(replica, []);
+  expect(e.board.access.retired).toBe(true);
+  expect(seenObject("whiteboard", "note")).toBeUndefined();
+  expect(seenObject("elsewhere", "kept")).toBeDefined();
+  forgetSeen();
 });
 
 const tables = ["file_ink_reads", "file_ink_annotations", "surface_ink_heads", "surface_ink_items", "surface_ink_cursors"];

@@ -38,6 +38,7 @@ import {
 } from "./sheets";
 import { discardedInk } from "./refused";
 import { newUuid } from "./uuid";
+import { forgetSeen, rememberSeen } from "../objects/seen";
 
 /**
  * The iPad side of docs/SURFACE_SYNC.md for one Notebook or Whiteboard page.
@@ -285,6 +286,7 @@ export class SurfaceInkSync {
 
   private clear() {
     if (this.access.retired) this.unsubscribeProjection();
+    forgetSeen(this.pageId);
     this.confirmed.clear();
     this.failed = 0;
     this.ops = [];
@@ -593,7 +595,11 @@ export class SurfaceInkSync {
   }
 
   private rememberTypes(items: Iterable<LocalItem>) {
-    for (const item of items) if (item.type !== "stroke") this.objectsSeen.set(item.id, item);
+    for (const item of items)
+      if (item.type !== "stroke") {
+        this.objectsSeen.set(item.id, item);
+        rememberSeen(this.pageId, item);
+      }
   }
 
   /** An item other than a stroke as this process last saw it confirmed, also after it was deleted. */

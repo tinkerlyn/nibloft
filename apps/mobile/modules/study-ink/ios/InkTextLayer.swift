@@ -5,7 +5,9 @@ import UIKit
 /// the selected text and where it is, and a part of the view that the keyboard should leave visible.
 @MainActor protocol InkTextHost: AnyObject {
   func textIntent(_ json: String, token: String)
-  func textSelected(_ id: String?, frame: CGRect?)
+  /// `fits`: for a selected note, the height it needs at each of the browser's text sizes, so that a size picked in
+  /// Style grows it in the same change (WhiteboardSurface.tsx `restyle`).
+  func textSelected(_ id: String?, frame: CGRect?, fits: [Double: Double]?)
   /// Keep `frame` (in the view) above `keyboardTop`, the keyboard's upper edge in the view, by moving the camera.
   func textReveal(_ frame: CGRect, keyboardTop: CGFloat)
   /// A message to show: typing or pasting past the limit was refused.
@@ -48,17 +50,38 @@ import UIKit
   }
 
   static func layout(_ spec: InkTextSpec) -> InkTextLayout {
-    InkTextLayoutEngine.layout(spec.text, size: spec.size, width: spec.width, measure: { width($0, size: $1) })
+    // Shapes and placeholders have no words (and no size to set them in).
+    guard spec.objectKind == .text || spec.objectKind == .sticky, spec.size > 0 else { return InkTextLayout(lines: [], width: 0, height: 0, size: 0) }
+    return InkTextLayoutEngine.layout(spec.text, size: spec.size, width: spec.width, measure: { width($0, size: $1) })
   }
 }
 
-/// One text item, drawn at its size in ink units and scaled by the camera as a whole, so its glyphs and line breaks are
-/// the same at every zoom. Glyphs may reach past the box (italics, accents): the view has a margin around it.
+/// One item, drawn in ink units and scaled by the camera as a whole, so a text's glyphs and line breaks are the same at
+/// every zoom: a text, a note whole (its shadow, opaque colour and words, draw.ts `drawSticky`), a shape, or the quiet
+/// dashed box of an item this iPad cannot draw. Glyphs, strokes and a note's shadow may reach past the box: the view
+/// has a margin.
 @MainActor final class InkTextItemView: UIView {
   private(set) var spec: InkTextSpec
   private(set) var layout: InkTextLayout
-  var box: CGRect { InkTextLayoutEngine.box(spec, layout: layout) }
-  var margin: Double { spec.size * 0.5 }
+  var box: CGRect { InkObjectGeometry.box(spec, layout: layout) }
+  var margin: Double {
+    switch spec.objectKind {
+    case .shape: InkObjectGeometry.strokeWidth(spec) * (InkObjectGeometry.headHalfWidth + 1) + 2
+    case .other: 2
+    case .text: max(spec.size * 0.5, 2)
+    case .sticky: max(spec.size * 0.5, Self.shadowOffset + 1)
+    }
+  }
+  /// draw.ts `STICKY_SHADOW`: a note's shadow lies 0.3 × 3 to the right and 3 below.
+  static let shadowOffset = 3.0
+  /// A note's colour and shadow without its words, while its words are being edited above the ink.
+  var wordsHidden = false {
+    didSet { if oldValue != wordsHidden { setNeedsDisplay() } }
+  }
+  /// The theme's shadow under a note (`style.noteShadow`).
+  var noteShadow = UIColor(white: 0, alpha: 0.1) {
+    didSet { if oldValue != noteShadow, spec.objectKind == .sticky { setNeedsDisplay() } }
+  }
   var pixelScale: CGFloat = 1 {
     didSet { if abs(oldValue - pixelScale) > 0.01 { contentScaleFactor = pixelScale; setNeedsDisplay() } }
   }
@@ -80,7 +103,7 @@ import UIKit
 
   func update(_ next: InkTextSpec) {
     guard next != spec else { return }
-    let relayout = next.text != spec.text || next.size != spec.size || next.width != spec.width
+    let relayout = next.text != spec.text || next.size != spec.size || next.width != spec.width || next.kind != spec.kind
     spec = next
     if relayout { layout = InkTextMeasure.layout(next) }
     resize()
@@ -95,21 +118,86 @@ import UIKit
 
   /// Placed under the camera: view = world × scale + origin.
   func place(scale: CGFloat, origin: CGPoint) {
+    let box = self.box
     transform = CGAffineTransform(scaleX: scale, y: scale)
-    layer.position = CGPoint(x: (spec.x - margin) * scale + origin.x, y: (spec.y - margin) * scale + origin.y)
+    layer.position = CGPoint(x: (box.minX - margin) * scale + origin.x, y: (box.minY - margin) * scale + origin.y)
   }
 
   override func draw(_ rect: CGRect) {
+    guard let context = UIGraphicsGetCurrentContext() else { return }
+    let box = self.box
+    // World units from here on: the view's origin is the box's corner less the margin.
+    context.translateBy(x: margin - box.minX, y: margin - box.minY)
+    switch spec.objectKind {
+    case .text:
+      drawWords(width: layout.width)
+    case .sticky:
+      guard let r = InkObjectGeometry.rect(spec.rect) else { return }
+      context.setFillColor(noteShadow.cgColor)
+      context.fill(r.offsetBy(dx: Self.shadowOffset * 0.3, dy: Self.shadowOffset))
+      context.setFillColor(InkTextColor.color(spec.fill ?? "#fef08aff").cgColor)
+      context.fill(r)
+      let inner = InkObjectGeometry.stickyInner(r, size: spec.size)
+      guard !wordsHidden, inner.width > 0, inner.height > 0 else { return }
+      context.saveGState()
+      context.clip(to: inner)
+      drawWords(width: inner.width)
+      context.restoreGState()
+    case .shape:
+      drawShape(context)
+    case .other:
+      context.setStrokeColor(UIColor(white: 0.47, alpha: 0.5).cgColor)
+      context.setLineWidth(1)
+      context.setLineDash(phase: 0, lengths: [4, 4])
+      context.stroke(box)
+    }
+  }
+
+  /// The lines from the words' top-left (`x`, `y`): a text's box, a note's inner box.
+  private func drawWords(width: Double) {
     let color = InkTextColor.color(spec.color)
     let size = spec.size
     let font = InkTextMeasure.font(size)
     let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
     let top = InkTextMeasure.baseline(size) - Double(font.ascender)
     for (index, line) in layout.lines.enumerated() where !line.text.isEmpty {
-      let x = margin + InkTextLayoutEngine.lineOffset(line, boxWidth: layout.width, align: spec.align)
-      let y = margin + Double(index) * size * InkTextLayoutEngine.lineHeight + top
+      let x = spec.x + InkTextLayoutEngine.lineOffset(line, boxWidth: width, align: spec.objectKind == .text ? spec.align : nil)
+      let y = spec.y + Double(index) * size * InkTextLayoutEngine.lineHeight + top
       (line.text as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: attributes)
     }
+  }
+
+  /// draw.ts `drawShape`: round caps and joins, a closed shape's fill under its outline, arrowheads filled.
+  private func drawShape(_ context: CGContext) {
+    let stroke = InkTextColor.color(spec.color).cgColor
+    context.setLineWidth(InkObjectGeometry.strokeWidth(spec))
+    context.setLineCap(.round)
+    context.setLineJoin(.round)
+    context.setStrokeColor(stroke)
+    if InkObjectGeometry.isLine(spec) {
+      let arrow = InkObjectGeometry.arrow(spec)
+      context.move(to: arrow.from)
+      context.addLine(to: arrow.to)
+      context.strokePath()
+      context.setFillColor(stroke)
+      for head in arrow.heads {
+        context.move(to: head[0])
+        context.addLine(to: head[1])
+        context.addLine(to: head[2])
+        context.closePath()
+        context.fillPath()
+      }
+      return
+    }
+    guard let r = InkObjectGeometry.rect(spec.rect) else { return }
+    let path = spec.shape == "ellipse" ? CGPath(ellipseIn: r, transform: nil) : CGPath(rect: r, transform: nil)
+    if let fill = spec.fill {
+      context.setFillColor(InkTextColor.color(fill).cgColor)
+      context.addPath(path)
+      context.fillPath()
+    }
+    context.addPath(path)
+    context.strokePath()
   }
 }
 
@@ -123,11 +211,15 @@ enum InkTextColor {
   }
 }
 
-/// The outline of the selected text and its six handles (corners scale it, sides set its wrapping width), drawn in
-/// screen points so they keep their size at every zoom. Each handle answers touches within 22 points: a 44-point target.
+/// The outline of the selected item and its handles (a text's six, a note's or a closed shape's eight, a line's two
+/// ends), drawn in screen points so they keep their size at every zoom. Each handle answers touches within 22 points:
+/// a 44-point target.
 @MainActor final class InkTextChrome: UIView {
   var frameRect = CGRect.null { didSet { setNeedsDisplay() } }
   var showsHandles = true { didSet { setNeedsDisplay() } }
+  var handles: [InkTextHandle] = InkTextHandle.text { didSet { setNeedsDisplay() } }
+  /// A line's ends in the view: handles of their own, and no outline.
+  var ends: [CGPoint]? { didSet { setNeedsDisplay() } }
   static let handleRadius: CGFloat = 6
   static let reach: CGFloat = 22
 
@@ -146,10 +238,10 @@ enum InkTextColor {
     let accent = UIColor.systemBlue
     context.setStrokeColor(accent.cgColor)
     context.setLineWidth(1.5)
-    context.stroke(frameRect.insetBy(dx: -1, dy: -1))
+    if ends == nil { context.stroke(frameRect.insetBy(dx: -1, dy: -1)) }
     guard showsHandles else { return }
-    for handle in InkTextHandle.allCases {
-      let p = handle.point(in: frameRect.insetBy(dx: -1, dy: -1))
+    let points = ends ?? handles.map { $0.point(in: frameRect.insetBy(dx: -1, dy: -1)) }
+    for p in points {
       let circle = CGRect(x: p.x - Self.handleRadius, y: p.y - Self.handleRadius, width: 2 * Self.handleRadius, height: 2 * Self.handleRadius)
       context.setFillColor(UIColor.systemBackground.cgColor)
       context.fillEllipse(in: circle)
@@ -173,13 +265,25 @@ enum InkTextColor {
   @objc private func finish() { onEnd?() }
 }
 
-/// The texts of one sheet or board over its ink, and the Text mode that places, selects, moves, resizes and edits them.
-/// Outside Text mode nothing here takes a touch: the layer only draws, and VoiceOver reads each text.
+/// The texts, notes and shapes of one sheet or board over its ink, and the Text mode that places, selects, moves,
+/// resizes and edits them. Outside Text mode nothing here takes a touch: the layer only draws, and VoiceOver reads each
+/// item. Notes and shapes lie in `underlay`, which the view keeps under the ink; texts lie here, above it.
 @MainActor final class InkTextLayer: UIView, UITextViewDelegate {
   weak var host: InkTextHost?
   private var specs: [InkTextSpec] = []
   private var version = -1
   private var views = [String: InkTextItemView]()
+  /// Notes, shapes and placeholders, whole and in drawing order: the view puts this between the paper and the ink
+  /// (PencilKit draws every stroke in one layer, so nothing can lie between two strokes).
+  let underlay: UIView = {
+    let view = UIView()
+    view.isUserInteractionEnabled = false
+    view.backgroundColor = .clear
+    view.clipsToBounds = false
+    return view
+  }()
+  /// What a finger on an empty spot makes: "text", "sticky", or "shape:rect" (ellipse, line, arrow).
+  var tool = "text"
   private var order: [String] = []
   private(set) var scale: CGFloat = 1
   private(set) var origin = CGPoint.zero
@@ -191,7 +295,7 @@ enum InkTextColor {
     didSet { if !editable { mode = false } }
   }
 
-  /// One editing: a new text (`created` false until its create was journalled) or an existing one.
+  /// One editing: a new text (`created` false until its create was journalled), an existing one, or a note's words.
   private struct Session {
     var id: String
     var isNew: Bool
@@ -280,12 +384,21 @@ enum InkTextColor {
         return view
       }()
       view.update(spec)
+      view.noteShadow = style.noteShadow.map(InkTextColor.color) ?? UIColor(white: 0, alpha: 0.1)
       describe(view)
-      view.isHidden = session?.id == spec.id
+      showEditing(view, session?.id == spec.id)
     }
     order = list.map(\.id)
-    // Drawing order among texts: later above. All texts sit above the ink (PencilKit draws every stroke in one layer).
-    for id in order { if let view = views[id] { insertSubview(view, belowSubview: chrome) } }
+    // Drawing order, later above, in two layers: notes, shapes and placeholders under the ink, each note whole, so an
+    // upper note or a filled shape hides what lies under it among them; texts above the ink, as before.
+    for id in order {
+      guard let view = views[id] else { continue }
+      if Self.underInk(view.spec) {
+        if view.superview === underlay { underlay.bringSubviewToFront(view) } else { underlay.addSubview(view) }
+      } else {
+        insertSubview(view, belowSubview: chrome)
+      }
+    }
     if let editor { bringSubviewToFront(editor) }
     if let selectedId, views[selectedId] == nil, session?.id != selectedId { select(nil) }
     place()
@@ -296,6 +409,26 @@ enum InkTextColor {
     self.scale = scale
     self.origin = origin
     place(settled: settled)
+  }
+
+  /// Everything but a text lies under the ink.
+  static func underInk(_ spec: InkTextSpec) -> Bool { spec.objectKind != .text }
+
+  /// An item being edited: a text gives way to its editor; a note keeps its colour, and only its words give way.
+  private func showEditing(_ view: InkTextItemView, _ editing: Bool) {
+    if view.spec.objectKind == .sticky {
+      view.isHidden = false
+      view.wordsHidden = editing
+    } else {
+      view.wordsHidden = false
+      view.isHidden = editing
+    }
+  }
+
+  /// Shows `spec` while a gesture is under way, before the page has it.
+  private func preview(_ spec: InkTextSpec) {
+    views[spec.id]?.update(spec)
+    views[spec.id]?.place(scale: scale, origin: origin)
   }
 
   private func place(settled: Bool = true) {
@@ -316,13 +449,14 @@ enum InkTextColor {
   func toWorld(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - origin.x) / scale, y: (p.y - origin.y) / scale) }
   func toView(_ r: CGRect) -> CGRect { CGRect(origin: toView(r.origin), size: CGSize(width: r.width * scale, height: r.height * scale)) }
 
-  /// The text under a point of this view, topmost first, within a few points of its box.
+  /// The item under a point of this view, topmost first, within the touch slop (geometry.ts `hitItem`: a line near
+  /// its segment, an unfilled shape near its outline). A placeholder is never picked: it is kept as it is.
   func item(at point: CGPoint) -> InkTextItemView? {
-    let slop = 12 / scale
+    let slop = InkObjectGeometry.touchSlop / scale
     let world = toWorld(point)
     for id in order.reversed() {
       guard let view = views[id] else { continue }
-      if view.box.insetBy(dx: -slop, dy: -slop).contains(world) { return view }
+      if InkObjectGeometry.hit(view.spec, layout: view.layout, x: world.x, y: world.y, tolerance: slop) { return view }
     }
     return nil
   }
@@ -337,58 +471,125 @@ enum InkTextColor {
 
   private func selectedFrame() -> CGRect? {
     guard let id = selectedId else { return nil }
-    if let session, session.id == id, let editor { return editor.frame }
+    if let session, session.id == id, let editor {
+      // A note's whole box stays outlined while its words are edited.
+      if session.spec.objectKind == .sticky, let r = InkObjectGeometry.rect(session.spec.rect) { return toView(r) }
+      return editor.frame
+    }
     guard let view = views[id] else { return nil }
     return toView(view.box)
+  }
+
+  /// The selected line's ends in the view.
+  private func selectedEnds() -> [CGPoint]? {
+    guard let id = selectedId, session == nil, let spec = views[id]?.spec, spec.objectKind == .shape, InkObjectGeometry.isLine(spec),
+          let a = InkObjectGeometry.point(spec.from), let b = InkObjectGeometry.point(spec.to) else { return nil }
+    return [toView(a), toView(b)]
   }
 
   private func updateChrome() {
     let frame = selectedFrame()
     chrome.frameRect = frame ?? .null
+    chrome.handles = selectedId.flatMap { views[$0]?.spec }.map(InkObjectGeometry.handles) ?? InkTextHandle.text
+    chrome.ends = selectedEnds()
     chrome.showsHandles = session == nil && mode && editable
-    host?.textSelected(session == nil ? selectedId : nil, frame: session == nil ? frame : nil)
+    let spec = session == nil ? selectedId.flatMap { views[$0]?.spec } : nil
+    host?.textSelected(session == nil ? selectedId : nil, frame: session == nil ? frame : nil, fits: spec.flatMap(fits))
   }
 
-  /// A handle of the selected text under a point, within its 44-point target.
-  func handle(at point: CGPoint) -> InkTextHandle? {
-    guard session == nil, mode, editable, let frame = selectedFrame() else { return nil }
+  /// The height a note needs at each size Style offers (text.ts `stickyFitHeight`), measured as its words are drawn.
+  /// Measured once per text and box: the chrome follows every camera move.
+  private func fits(_ spec: InkTextSpec) -> [Double: Double]? {
+    guard spec.objectKind == .sticky, let r = InkObjectGeometry.rect(spec.rect) else { return nil }
+    if let fitted, fitted.text == spec.text, fitted.rect == r { return fitted.fits }
+    let fits = InkObjectGeometry.fits(text: spec.text, rect: r, measure: { InkTextMeasure.width($0, size: $1) })
+    fitted = (spec.text, r, fits)
+    return fits
+  }
+  private var fitted: (text: String, rect: CGRect, fits: [Double: Double])?
+
+  /// What a finger can take hold of on the selected item: a handle of its box, or a line's end.
+  enum Grip: Equatable {
+    case box(InkTextHandle)
+    case end(String)
+  }
+
+  /// A handle of the selected item under a point, within its 44-point target.
+  func grip(at point: CGPoint) -> Grip? {
+    guard session == nil, mode, editable, let frame = selectedFrame(), let id = selectedId, let spec = views[id]?.spec else { return nil }
+    let near = { (p: CGPoint) in hypot(p.x - point.x, p.y - point.y) }
+    if let ends = selectedEnds() {
+      let candidates = [("from", near(ends[0])), ("to", near(ends[1]))].filter { $0.1 <= InkTextChrome.reach }
+      return candidates.min { $0.1 < $1.1 }.map { .end($0.0) }
+    }
     let box = frame.insetBy(dx: -1, dy: -1)
-    return InkTextHandle.allCases
-      .map { ($0, hypot($0.point(in: box).x - point.x, $0.point(in: box).y - point.y)) }
+    return InkObjectGeometry.handles(spec)
+      .map { ($0, near($0.point(in: box))) }
       .filter { $0.1 <= InkTextChrome.reach }
-      .min { $0.1 < $1.1 }?.0
+      .min { $0.1 < $1.1 }
+      .map { .box($0.0) }
   }
 
-  /// Whether a finger touching this point moves or resizes a text, rather than panning.
+  /// Whether a finger touching this point moves or resizes an item, or (with the note and shape tools) draws a new
+  /// one, rather than panning: two fingers still pan.
   func grabs(_ point: CGPoint) -> Bool {
     guard mode, editable, session == nil else { return false }
-    return handle(at: point) != nil || item(at: point) != nil
+    return grip(at: point) != nil || item(at: point) != nil || tool != "text"
   }
 
   // MARK: Taps
 
-  /// A tap in Text mode: on the selected text, edit it; on another text, select it; elsewhere, end the selection or
-  /// start a new text there.
+  /// A tap in Text mode: on the selected text or note, edit it; on another item, select it; elsewhere, end the
+  /// selection or make a new item there with the tool (a text opens for typing, a note is made and opens for typing,
+  /// a shape is made at the browser's default size).
   func tap(at point: CGPoint) {
     guard mode, editable else { return }
     if session != nil { endEditing(); return }
     if let view = item(at: point) {
-      if selectedId == view.spec.id { beginEditing(view.spec, isNew: false) } else { select(view.spec.id) }
+      let words = view.spec.objectKind == .text || view.spec.objectKind == .sticky
+      if selectedId == view.spec.id, words { beginEditing(view.spec, isNew: false) } else { select(view.spec.id) }
       return
     }
     if selectedId != nil { select(nil); return }
     let world = toWorld(point)
+    if tool != "text" { place(start: world, end: world, moved: false); return }
     let at = InkTextLayoutEngine.placement(tap: world, size: style.size)
     let spec = InkTextSpec(id: UUID().uuidString.lowercased(), rev: 0, x: at.x, y: at.y, text: "", size: style.size,
                            color: style.display, width: nil, align: nil, pending: true)
     beginEditing(spec, isNew: true, storedColor: style.color)
   }
 
-  /// A double tap on a text edits it.
+  /// A double tap on a text or a note edits it.
   func doubleTap(at point: CGPoint) {
     guard mode, editable, session == nil, let view = item(at: point) else { return }
     select(view.spec.id)
-    beginEditing(view.spec, isNew: false)
+    if view.spec.objectKind == .text || view.spec.objectKind == .sticky { beginEditing(view.spec, isNew: false) }
+  }
+
+  /// What a note or a shape being placed looks like, in the tool's style.
+  private func newObject(id: String) -> InkTextSpec {
+    var spec = InkTextSpec(id: id, rev: 0, x: 0, y: 0, text: "", size: 0, color: style.display, width: nil, align: nil, pending: true)
+    if tool == "sticky" {
+      let note = style.sticky ?? InkStickyStyle(size: 20, fill: "#fef08aff", color: style.display)
+      spec.kind = "sticky"
+      spec.size = note.size
+      spec.color = note.color
+      spec.fill = note.fill
+    } else {
+      let shape = style.shape ?? InkShapeStyle(color: style.display, width: 3)
+      spec.kind = "shape"
+      spec.color = shape.color
+      spec.strokeWidth = shape.width
+      spec.fill = shape.fill
+    }
+    return spec
+  }
+
+  /// A note or a shape placed with a tap or a drag: made at once (one queued change), a note then opens for typing.
+  private func place(start: CGPoint, end: CGPoint, moved: Bool, id: String = UUID().uuidString.lowercased()) {
+    let shown = InkObjectGeometry.placed(newObject(id: id), tool: tool, start: start, end: end, moved: moved)
+    send(["type": "place", "id": id, "tool": tool, "start": [Double(start.x), Double(start.y)], "end": [Double(end.x), Double(end.y)], "moved": moved],
+         optimistic: shown)
   }
 
   // MARK: Dragging
@@ -396,17 +597,28 @@ enum InkTextColor {
   private enum Drag {
     case move(InkTextSpec, start: CGPoint)
     case resize(InkTextSpec, InkTextHandle, box: CGRect, start: CGPoint)
+    case end(InkTextSpec, String, start: CGPoint)
+    case create(InkTextSpec, start: CGPoint)
   }
   private var drag: Drag?
   private var dragMoved = false
+  /// A drag shorter than this many points makes nothing (WhiteboardSurface.tsx `DRAG_SLOP`).
+  private static let dragSlop: CGFloat = 4
 
   func beginDrag(at point: CGPoint) -> Bool {
     guard mode, editable, session == nil else { return false }
-    if let handle = handle(at: point), let id = selectedId, let view = views[id] {
-      drag = .resize(view.spec, handle, box: view.box, start: toWorld(point))
+    if let grip = grip(at: point), let id = selectedId, let view = views[id] {
+      switch grip {
+      case let .box(handle): drag = .resize(view.spec, handle, box: view.box, start: toWorld(point))
+      case let .end(end): drag = .end(view.spec, end, start: toWorld(point))
+      }
     } else if let view = item(at: point) {
       select(view.spec.id)
       drag = .move(view.spec, start: toWorld(point))
+    } else if tool != "text" {
+      // The note and shape tools draw a new one from here; its preview appears once the finger moves.
+      select(nil)
+      drag = .create(newObject(id: UUID().uuidString.lowercased()), start: toWorld(point))
     } else {
       return false
     }
@@ -420,27 +632,46 @@ enum InkTextColor {
     switch drag {
     case let .move(spec, start):
       dragMoved = true
-      var moved = spec
-      moved.x = spec.x + (world.x - start.x)
-      moved.y = spec.y + (world.y - start.y)
-      views[spec.id]?.update(moved)
-      views[spec.id]?.place(scale: scale, origin: origin)
+      preview(InkObjectGeometry.translated(spec, dx: world.x - start.x, dy: world.y - start.y))
     case let .resize(spec, handle, box, start):
       dragMoved = true
-      let next = resized(spec, handle, box: box, start: start, to: world)
-      views[spec.id]?.update(next.spec)
-      views[spec.id]?.place(scale: scale, origin: origin)
+      preview(resized(spec, handle, box: box, start: start, to: world).spec)
+    case let .end(spec, end, start):
+      dragMoved = true
+      preview(ended(spec, end, start: start, to: world).spec)
+    case let .create(spec, start):
+      guard dragMoved || hypot(world.x - start.x, world.y - start.y) * scale > Self.dragSlop else { return }
+      let shown = InkObjectGeometry.placed(spec, tool: tool, start: start, end: world, moved: true)
+      if !dragMoved {
+        dragMoved = true
+        optimistic[spec.id] = .some(shown)
+        apply()
+      } else {
+        optimistic[spec.id] = .some(shown)
+        preview(shown)
+      }
     }
     updateChrome()
   }
 
-  /// The preview of a handle drag and what it sends: a corner scales (the browser's `textScale`), a side sets the
-  /// wrapping width (`textWidth`).
+  /// A line's end dragged by the finger's travel: the preview and what it sends (WhiteboardSurface.tsx, gesture `end`).
+  private func ended(_ spec: InkTextSpec, _ end: String, start: CGPoint, to world: CGPoint) -> (spec: InkTextSpec, intent: [String: Any]) {
+    let p = (end == "from" ? spec.from : spec.to) ?? [0, 0]
+    let point = [InkTextLayoutEngine.round2(p[0] + world.x - start.x), InkTextLayoutEngine.round2(p[1] + world.y - start.y)]
+    var shown = spec
+    if end == "from" { shown.from = point } else { shown.to = point }
+    return (shown, ["type": "end", "id": spec.id, "end": end, "point": point])
+  }
+
+  /// The preview of a handle drag and what it sends: on a text a corner scales (the browser's `textScale`) and a side
+  /// sets the wrapping width (`textWidth`); a note, a rectangle and an ellipse take the new box as it is (`free`).
   private func resized(_ spec: InkTextSpec, _ handle: InkTextHandle, box: CGRect, start: CGPoint, to world: CGPoint) -> (spec: InkTextSpec, intent: [String: Any]) {
     let minimum = max(4 / scale, 1)
     let p = handle.point(in: box)
-    let next = handle.resize(box, to: CGPoint(x: p.x + world.x - start.x, y: p.y + world.y - start.y), min: minimum)
+    let text = spec.objectKind == .text
+    let next = handle.resize(box, to: CGPoint(x: p.x + world.x - start.x, y: p.y + world.y - start.y), min: minimum, keepAspect: text && handle.isCorner)
     let m = InkTextHandle.boxToBox(box, next)
+    if !text { return (InkObjectGeometry.mapped(spec, from: box, to: next), ["type": "transform", "id": spec.id, "m": m]) }
     var shown = spec
     if handle.isCorner {
       shown.x = m[0] * spec.x + m[4]
@@ -461,15 +692,22 @@ enum InkTextColor {
     switch drag {
     case let .move(spec, start):
       let dx = InkTextLayoutEngine.round2(world.x - start.x), dy = InkTextLayoutEngine.round2(world.y - start.y)
-      guard !cancelled, dragMoved, dx != 0 || dy != 0 else { views[spec.id]?.update(spec); place(); return }
-      var moved = spec
-      moved.x += dx
-      moved.y += dy
-      send(["type": "transform", "id": spec.id, "m": [1, 0, 0, 1, dx, dy]], optimistic: moved)
+      guard !cancelled, dragMoved, dx != 0 || dy != 0 else { preview(spec); place(); return }
+      send(["type": "transform", "id": spec.id, "m": [1, 0, 0, 1, dx, dy]], optimistic: InkObjectGeometry.translated(spec, dx: dx, dy: dy))
     case let .resize(spec, handle, box, start):
-      guard !cancelled, dragMoved else { views[spec.id]?.update(spec); place(); return }
+      guard !cancelled, dragMoved else { preview(spec); place(); return }
       let next = resized(spec, handle, box: box, start: start, to: world)
       send(next.intent, optimistic: next.spec)
+    case let .end(spec, end, start):
+      guard !cancelled, dragMoved else { preview(spec); place(); return }
+      let next = ended(spec, end, start: start, to: world)
+      send(next.intent, optimistic: next.spec)
+    case let .create(spec, start):
+      guard !cancelled, dragMoved else {
+        if dragMoved { optimistic[spec.id] = nil; apply() }
+        return
+      }
+      place(start: start, end: world, moved: true, id: spec.id)
     }
   }
 
@@ -489,7 +727,7 @@ enum InkTextColor {
     editor.layer.anchorPoint = .zero
     editor.delegate = self
     editor.onEnd = { [weak self] in self?.endEditing() }
-    editor.accessibilityLabel = labels["editText"] ?? "Text"
+    editor.accessibilityLabel = spec.objectKind == .sticky ? (labels["stickyText"] ?? labels["sticky"] ?? "Note") : (labels["editText"] ?? "Text")
     editor.layer.borderColor = UIColor.systemBlue.withAlphaComponent(0.6).cgColor
     let font = InkTextMeasure.font(spec.size)
     let paragraph = NSMutableParagraphStyle()
@@ -511,7 +749,7 @@ enum InkTextColor {
     editor.tintColor = InkTextColor.color(spec.color)
     self.editor = editor
     addSubview(editor)
-    views[spec.id]?.isHidden = true
+    if let view = views[spec.id] { showEditing(view, true) }
     placeEditor(editor, spec)
     editor.becomeFirstResponder()
     let end = editor.endOfDocument
@@ -527,7 +765,9 @@ enum InkTextColor {
     shown.text = editor.text ?? ""
     let layout = InkTextMeasure.layout(shown)
     let width = spec.width ?? (layout.width + spec.size * 0.6)
-    let height = max(layout.height, spec.size * InkTextLayoutEngine.lineHeight)
+    var height = max(layout.height, spec.size * InkTextLayoutEngine.lineHeight)
+    // A note's words fill its inner box; the note grows to fit them when the editing ends, as in the browser.
+    if spec.objectKind == .sticky, let r = InkObjectGeometry.rect(spec.rect) { height = max(height, InkObjectGeometry.stickyInner(r, size: spec.size).height) }
     editor.textContainer.size = CGSize(width: spec.width ?? CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
     editor.textContainer.widthTracksTextView = spec.width != nil
     editor.transform = .identity
@@ -564,16 +804,18 @@ enum InkTextColor {
     editor.delegate = nil
     editor.resignFirstResponder()
     editor.removeFromSuperview()
-    views[session.id]?.isHidden = false
+    if let view = views[session.id] { showEditing(view, false) }
     commit(session, text: text)
     updateChrome()
   }
 
   /// The app goes to the background: an open editing is journalled now and stays open, so nothing typed waits on a
-  /// process the system may end.
+  /// process the system may end. An emptied text is not journalled now: that would delete it while its editor is
+  /// still open (and the editing could go on). It is deleted when the editing ends.
   @objc private func willResignActive() {
     guard var session, let editor else { return }
     let text = editor.text ?? ""
+    if InkTextIntent.defersBackgroundCommit(kind: session.spec.objectKind, isNew: session.isNew, text: text) { return }
     let token = commit(session, text: text)
     if let token {
       session.waiting = token
@@ -591,8 +833,10 @@ enum InkTextColor {
           let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let token = reply["token"] as? String else { return }
     if let edit = reply["edit"] as? String {
-      // VoiceOver's Edit: the page turned Text mode on; the editor opens once the mode has arrived.
+      // VoiceOver's Edit: the page turned Text mode on; the editor opens once the mode has arrived. A note just
+      // placed opens for typing too, at the revision its create left.
       pendingEdit = edit
+      pendingEditRev = reply["rev"] as? Int
       openPendingEdit()
       return
     }
@@ -642,14 +886,19 @@ enum InkTextColor {
     host?.textIntent(json, token: signal)
   }
 
-  /// A text VoiceOver asked to edit, opened once Text mode is on.
+  /// A text VoiceOver asked to edit, or a note just placed, opened once Text mode is on.
   private var pendingEdit: String?
+  private var pendingEditRev: Int?
 
   private func openPendingEdit() {
     guard mode, editable, let id = pendingEdit else { return }
     pendingEdit = nil
+    let rev = pendingEditRev
+    pendingEditRev = nil
     select(id)
-    if let view = views[id] { beginEditing(view.spec, isNew: false) }
+    guard var spec = views[id]?.spec, spec.objectKind == .text || spec.objectKind == .sticky else { return }
+    if let rev, spec.rev < rev { spec.rev = rev }
+    beginEditing(spec, isNew: false)
   }
 
   @discardableResult
@@ -665,24 +914,28 @@ enum InkTextColor {
     guard text != session.initial else { return nil }
     var shown = session.spec
     shown.text = text
+    if session.spec.objectKind == .sticky, let r = InkObjectGeometry.rect(session.spec.rect) {
+      // A note keeps its words, even none, and grows to fit them (text.ts `stickyFitHeight`).
+      let grow = InkObjectGeometry.stickyFitHeight(text: text, size: session.spec.size, rect: r, measure: { InkTextMeasure.width($0, size: $1) })
+      if grow > r.height, let rect = session.spec.rect { shown = InkObjectGeometry.withRect(shown, [rect[0], rect[1], rect[2], InkTextLayoutEngine.round2(grow)]) }
+      return send(["type": "text", "kind": "sticky", "id": session.id, "rev": session.rev, "initial": session.initial, "text": text, "grow": grow,
+                   "copyId": UUID().uuidString.lowercased()], optimistic: shown)
+    }
     let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    return send(["type": "text", "id": session.id, "rev": session.rev, "initial": session.initial, "text": text,
+    return send(["type": "text", "kind": "text", "id": session.id, "rev": session.rev, "initial": session.initial, "text": text,
                  "copyId": UUID().uuidString.lowercased()], optimistic: empty ? nil : shown, removes: empty)
   }
 
   // MARK: Actions
 
-  /// VoiceOver and the keyboard: move the selected or given text by a step, or delete it.
+  /// VoiceOver and the keyboard: move the selected or given item by a step, or delete it.
   func nudge(_ id: String, dx: Double, dy: Double) {
-    guard editable, let view = views[id] else { return }
-    var moved = view.spec
-    moved.x += dx
-    moved.y += dy
-    send(["type": "transform", "id": id, "m": [1, 0, 0, 1, dx, dy]], optimistic: moved)
+    guard editable, let view = views[id], view.spec.objectKind != .other else { return }
+    send(["type": "transform", "id": id, "m": [1, 0, 0, 1, dx, dy]], optimistic: InkObjectGeometry.translated(view.spec, dx: dx, dy: dy))
   }
 
   func delete(_ id: String) {
-    guard editable, views[id] != nil else { return }
+    guard editable, let view = views[id], view.spec.objectKind != .other else { return }
     if selectedId == id { select(nil) }
     send(["type": "delete", "id": id], optimistic: nil, removes: true)
   }
@@ -713,11 +966,22 @@ enum InkTextColor {
 
   // MARK: Accessibility
 
+  /// What VoiceOver calls an item: a text, a sticky note, a shape by its own kind, or one from a newer version.
+  private func name(_ spec: InkTextSpec) -> String {
+    switch spec.objectKind {
+    case .text: labels["text"] ?? "Text"
+    case .sticky: labels["sticky"] ?? "Sticky note"
+    case .shape: labels[spec.shape ?? ""] ?? spec.shape ?? "Shape"
+    case .other: labels["other"] ?? "Item"
+    }
+  }
+
   private func describe(_ view: InkTextItemView) {
     let spec = view.spec
-    view.accessibilityLabel = spec.pending ? "\(labels["text"] ?? "Text"), \(labels["pending"] ?? "")" : (labels["text"] ?? "Text")
+    view.accessibilityLabel = spec.pending ? "\(name(spec)), \(labels["pending"] ?? "")" : name(spec)
     view.accessibilityValue = spec.text
-    guard editable else { view.accessibilityCustomActions = nil; return }
+    // A placeholder is read, never changed.
+    guard editable, spec.objectKind != .other else { view.accessibilityCustomActions = nil; return }
     // The actions capture only the item's ID: made once per view while it stays editable.
     if view.accessibilityCustomActions?.isEmpty == false { return }
     let id = spec.id
@@ -729,9 +993,11 @@ enum InkTextColor {
         return true
       }
     }
-    view.accessibilityCustomActions = [
+    let words = spec.objectKind == .text || spec.objectKind == .sticky
+    view.accessibilityCustomActions = (words ? [
       // Through the page, which owns Text mode (its toolbar, recognizers and the finger-drawing block).
       action("edit") { layer in layer.requestEdit(id) },
+    ] : []) + [
       action("moveLeft") { $0.nudge(id, dx: -step, dy: 0) },
       action("moveRight") { $0.nudge(id, dx: step, dy: 0) },
       action("moveUp") { $0.nudge(id, dx: 0, dy: -step) },
@@ -747,8 +1013,8 @@ enum InkTextColor {
     host?.textIntent(json, token: token)
   }
 
-  /// The texts in drawing order, for the view's accessibility elements.
+  /// The items in drawing order, for the view's accessibility elements.
   var accessibleItems: [UIView] {
-    order.compactMap { views[$0] }.filter { !$0.isHidden } + (editor.map { [$0] } ?? [])
+    order.compactMap { views[$0] }.filter { !$0.isHidden && !$0.wordsHidden } + (editor.map { [$0] } ?? [])
   }
 }

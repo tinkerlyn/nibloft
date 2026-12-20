@@ -1,8 +1,10 @@
 import CoreGraphics
 import Foundation
 
-/// A text item of a Notebook sheet or a Whiteboard as the page sends it (src/ink/objects/text.ts `NativeText`), in
-/// world units: a sheet is 1,000 units wide with a top-left origin, a board has any origin and negative coordinates.
+/// An item of a Notebook sheet or a Whiteboard as the page sends it (src/ink/objects/text.ts `NativeText`), in world
+/// units: a sheet is 1,000 units wide with a top-left origin, a board has any origin and negative coordinates. Every
+/// item carries a text's fields (a note's words inside its padding); a note adds its box and opaque fill, a shape its
+/// geometry and stroke, and an item this iPad cannot draw (`other`) the box of its placeholder.
 struct InkTextSpec: Decodable, Equatable {
   var id: String
   var rev: Int
@@ -15,6 +17,27 @@ struct InkTextSpec: Decodable, Equatable {
   var width: Double?
   var align: String?
   var pending: Bool
+  /// "text" (when absent), "sticky", "shape" or "other".
+  var kind: String? = nil
+  /// A note's box, a rectangle's or an ellipse's: `[x, y, w, h]`.
+  var rect: [Double]? = nil
+  /// A note's opaque colour, a closed shape's fill, `#rrggbbaa`.
+  var fill: String? = nil
+  /// "rect", "ellipse", "line" or "arrow".
+  var shape: String? = nil
+  var from: [Double]? = nil
+  var to: [Double]? = nil
+  /// An arrow's heads: "end" or "both".
+  var heads: String? = nil
+  var strokeWidth: Double? = nil
+  /// A placeholder's box: `[left, top, right, bottom]`.
+  var bounds: [Double]? = nil
+
+  var objectKind: InkObjectKind { InkObjectKind(rawValue: kind ?? "text") ?? .other }
+}
+
+enum InkObjectKind: String {
+  case text, sticky, shape, other
 }
 
 /// What the page sends the text layer (`texts`): the items of the scope in drawing order, and the strings it shows.
@@ -30,6 +53,26 @@ struct InkTextStyle: Decodable, Equatable {
   var size: Double
   var color: String
   var display: String
+  /// What a note being placed looks like until the board shows it.
+  var sticky: InkStickyStyle? = nil
+  /// What a shape being placed looks like until the board shows it.
+  var shape: InkShapeStyle? = nil
+  /// The colour of a note's shadow in this theme (draw.ts `drawSticky`).
+  var noteShadow: String? = nil
+}
+
+struct InkStickyStyle: Decodable, Equatable {
+  var size: Double
+  /// The note's opaque colour, `#rrggbbaa`.
+  var fill: String
+  /// Its words' colour.
+  var color: String
+}
+
+struct InkShapeStyle: Decodable, Equatable {
+  var color: String
+  var width: Double
+  var fill: String? = nil
 }
 
 struct InkTextLine: Equatable {
@@ -166,14 +209,18 @@ enum InkTextLayoutEngine {
     CGPoint(x: round2(tap.x), y: round2(tap.y - size * lineHeight / 2))
   }
 
-  static func round2(_ value: Double) -> Double { (value * 100).rounded(.toNearestOrAwayFromZero) / 100 + 0 }
+  /// geometry.ts `round`: `Math.round(value × 100) / 100`, halves rounded up (-99.995 is -99.99), and never -0.
+  static func round2(_ value: Double) -> Double { (value * 100 + 0.5).rounded(.down) / 100 + 0 }
 }
 
-/// The selection handles of a text and what dragging one does, as the browser's (geometry.ts `resizeBox`,
-/// `boxToBox`; WhiteboardSurface.tsx `TEXT_HANDLES`): a corner scales the text with its size, a side sets its wrapping
-/// width. There is no rotation: a text payload has no transform.
+/// The selection handles of an item and what dragging one does, as the browser's (geometry.ts `resizeBox`,
+/// `boxToBox`; WhiteboardSurface.tsx `TEXT_HANDLES`): on a text a corner scales it with its size and a side sets its
+/// wrapping width; a note, a rectangle and an ellipse have all eight and resize freely. There is no rotation.
 enum InkTextHandle: String, CaseIterable {
-  case nw, ne, se, sw, e, w
+  case nw, ne, se, sw, e, w, n, s
+
+  /// A text's six handles (WhiteboardSurface.tsx `TEXT_HANDLES`).
+  static let text: [InkTextHandle] = [.nw, .ne, .se, .sw, .e, .w]
 
   var isCorner: Bool { rawValue.count == 2 }
 
@@ -184,15 +231,15 @@ enum InkTextHandle: String, CaseIterable {
   }
 
   /// The box after dragging this handle to `p`: the opposite side or corner stays, the box keeps at least `min` and a
-  /// corner keeps its proportions.
-  func resize(_ box: CGRect, to p: CGPoint, min minimum: Double) -> CGRect {
+  /// corner keeps its proportions where `keepAspect` (a text's corners: the default).
+  func resize(_ box: CGRect, to p: CGPoint, min minimum: Double, keepAspect: Bool? = nil) -> CGRect {
     var x0 = box.minX, y0 = box.minY, x1 = box.maxX, y1 = box.maxY
     let h = rawValue
     if h.contains("w") { x0 = Swift.min(p.x, x1 - minimum) }
     if h.contains("e") { x1 = Swift.max(p.x, x0 + minimum) }
     if h.contains("n") { y0 = Swift.min(p.y, y1 - minimum) }
     if h.contains("s") { y1 = Swift.max(p.y, y0 + minimum) }
-    if isCorner {
+    if keepAspect ?? isCorner, isCorner {
       let w0 = box.width, h0 = box.height
       let k = Swift.max((x1 - x0) / Swift.max(1e-9, w0), (y1 - y0) / Swift.max(1e-9, h0), minimum / Swift.max(1e-9, Swift.min(w0, h0)))
       let w = w0 * k, hh = h0 * k
@@ -215,6 +262,13 @@ enum InkTextIntent {
   static func json(_ object: [String: Any]) -> String? {
     guard JSONSerialization.isValidJSONObject(object), let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return nil }
     return String(data: data, encoding: .utf8)
+  }
+
+  /// Whether the commit made as the app goes to the background waits for the editing to end: an emptied existing
+  /// text, whose commit is a delete while its editor is still open. A new empty text is never made anyway, and an
+  /// emptied note is kept, so both commit as usual.
+  static func defersBackgroundCommit(kind: InkObjectKind, isNew: Bool, text: String) -> Bool {
+    kind == .text && !isNew && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 
   /// At most this many Unicode scalars in a text (docs/SURFACE_SYNC.md "Limits"): the editor refuses typing or pasting more.

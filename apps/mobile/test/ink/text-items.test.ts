@@ -185,7 +185,7 @@ describe("text gestures", () => {
     expect(() => textMutations([], SHEET, { type: "create", id: id(9), payload: { ...base, text: "a".repeat(10_001) } })).toThrow(TextRefused);
   });
 
-  it("gives the native view the scope's texts in drawing order, resolved for the theme, unknown types left out", () => {
+  it("gives the native view the scope's texts in drawing order, resolved for the theme, what it can't draw as placeholders", () => {
     const items = [
       stroke(1, "a1"),
       text(2, { color: "blue", align: "center", width: 50 }, 1, "a2"),
@@ -193,8 +193,12 @@ describe("text gestures", () => {
       { ...text(4, {}), scopeId: "other" },
       text(5, { size: 0 }),
     ];
+    // A note without its box and a text without a size are kept and shown as a quiet box where their payload places them.
+    const placeholder = (n: number) => ({ id: id(n), rev: 1, kind: "other", x: 10, y: 20, text: "", size: 0, color: webColor("default", true), bounds: [10, 20, 106, 48.8], pending: false });
     expect(nativeTexts(items, SHEET, true, new Set([id(2)]))).toEqual([
-      { id: id(2), rev: 1, x: 10, y: 20, text: "Hello", size: 24, color: webColor("blue", true), width: 50, align: "center", pending: true },
+      { id: id(2), rev: 1, kind: "text", x: 10, y: 20, text: "Hello", size: 24, color: webColor("blue", true), width: 50, align: "center", pending: true },
+      placeholder(3),
+      placeholder(5),
     ]);
   });
 });
