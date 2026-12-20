@@ -51,6 +51,7 @@ exports[`preserves legacy admission across the registered route table 1`] = `
     "GET /api/mobile/v1/covers/search",
     "GET /api/mobile/v1/covers/sources",
     "GET /api/mobile/v1/database/changes",
+    "GET /api/mobile/v1/database/membership",
     "GET /api/mobile/v1/database/people",
     "GET /api/mobile/v1/database/projection",
     "GET /api/mobile/v1/documents/snapshot",
@@ -1730,6 +1731,19 @@ exports[`snapshots device admission and every registered declaration > declared 
     "target": "self",
   },
   "GET /api/mobile/v1/database/changes": {
+    "credentials": "device",
+    "guests": {
+      "method": "GET",
+      "route": "/api/databases/:id",
+    },
+    "kind": "account",
+    "methods": [
+      "GET",
+    ],
+    "minimum": "viewer",
+    "target": "self",
+  },
+  "GET /api/mobile/v1/database/membership": {
     "credentials": "device",
     "guests": {
       "method": "GET",
@@ -4314,6 +4328,7 @@ exports[`snapshots device admission and every registered declaration > device ad
     "GET /api/mobile/v1/covers/search",
     "GET /api/mobile/v1/covers/sources",
     "GET /api/mobile/v1/database/changes",
+    "GET /api/mobile/v1/database/membership",
     "GET /api/mobile/v1/database/people",
     "GET /api/mobile/v1/database/projection",
     "GET /api/mobile/v1/documents/snapshot",

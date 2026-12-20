@@ -1,5 +1,5 @@
 import type { MobileCommandTarget } from "../../reuse/contracts";
-import type { FilterKind, MobileDatabasePeople, PropertyType } from "../../reuse/database";
+import type { FilterKind, MobileDatabaseMembership, MobileDatabasePeople, PropertyType } from "../../reuse/database";
 import type { ViewTarget } from "../view-config/command";
 import type {
   CalcResult,
@@ -31,6 +31,16 @@ export type DatabaseTransport = {
     etag: string | undefined,
     signal?: AbortSignal,
   ): Promise<MobileDatabasePeople | { notModified: true }>;
+  /** The server advertises `operations.database.membership`: rows and order of saved views the device cannot evaluate. */
+  supportsMembership?(): boolean;
+  /** Membership of up to eight saved views, or `notModified` when `etag` (their kept revisions joined) still holds. */
+  membership?(
+    selection: Pick<DatabaseSelection, "databaseId" | "owner">,
+    views: readonly string[],
+    session: string,
+    etag: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<MobileDatabaseMembership | { notModified: true }>;
   viewRevisions?(view: ViewTarget, session: string, signal: AbortSignal, beforeSend?: BeforeSend): Promise<MobileCommandTarget & { incarnation: string }>;
   page(
     selection: DatabaseSelection,
@@ -68,7 +78,14 @@ export type ViewInfo = {
   schema: DatabaseSchema;
   view: DatabaseViewInfo | null;
   views: readonly DatabaseViewInfo[];
-  ordering: "local" | "disabled";
+  /**
+   * `local`: this iPad filters and sorts the view. `server`: it cannot, and shows the server's list of the view's rows in
+   * the browser's order as of the last sync (archive issue 246). `disabled`: it cannot and has no list (an older server,
+   * not read yet, or `orderingLimit`): every row in manual order, which the view must say.
+   */
+  ordering: "local" | "server" | "disabled";
+  /** With `disabled`: the server said the view has more rows than a list may hold. */
+  orderingLimit?: "too_large";
   evaluatedAt: number;
   serverEvaluatedAt: number;
   canCreate: boolean;

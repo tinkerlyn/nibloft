@@ -33,6 +33,51 @@ export const mobileDatabasePeopleSchema = z.object({
 });
 export type MobileDatabasePeople = z.infer<typeof mobileDatabasePeopleSchema>;
 
+/**
+ * Saved-view membership (archive issue 246): which rows a saved view of a database or linked placement shows the
+ * asking account, in the browser's order, for a view the device cannot evaluate itself (a plugin formula, an input the
+ * projection does not carry). At most MAX_VIEWS views per request and MAX_ROWS rows per view; a view with more rows is
+ * answered `too_large` without ids. Each view has a revision; the ETag of a reply is the requested views' revisions
+ * joined by ".", in request order, so a device that knows all of them asks with If-None-Match and receives 304.
+ */
+export const MOBILE_DATABASE_MEMBERSHIP_MAX_VIEWS = 8;
+export const MOBILE_DATABASE_MEMBERSHIP_MAX_ROWS = 5_000;
+const membershipId = z.string().min(1).max(100);
+const membershipRevision = z.string().regex(/^[A-Za-z0-9_-]{22}$/);
+export const mobileDatabaseMembershipQuery = z
+  .strictObject({
+    databaseId: membershipId,
+    pageId: membershipId.optional(),
+    blockId: membershipId.optional(),
+    views: z
+      .string()
+      .max(MOBILE_DATABASE_MEMBERSHIP_MAX_VIEWS * 101)
+      .transform((ids) => ids.split(","))
+      .pipe(z.array(membershipId).min(1).max(MOBILE_DATABASE_MEMBERSHIP_MAX_VIEWS)),
+  })
+  .refine(({ pageId, blockId }) => !!pageId === !!blockId)
+  .refine(({ views }) => new Set(views).size === views.length);
+const membershipView = z.discriminatedUnion("state", [
+  z.object({ id: membershipId, revision: membershipRevision, state: z.literal("listed"), basis: z.string().max(256 * 1024), rows: z.array(membershipId).max(MOBILE_DATABASE_MEMBERSHIP_MAX_ROWS) }),
+  z.object({ id: membershipId, revision: membershipRevision, state: z.literal("too_large"), basis: z.string().max(256 * 1024) }),
+  // Not a saved view of this selection (deleted, or another placement's).
+  z.object({ id: membershipId, revision: membershipRevision, state: z.literal("unknown") }),
+]);
+export const mobileDatabaseMembershipSchema = z.object({
+  evaluatedAt: z.number().int().nonnegative(),
+  views: z.array(membershipView).max(MOBILE_DATABASE_MEMBERSHIP_MAX_VIEWS),
+});
+export type MobileDatabaseMembership = z.infer<typeof mobileDatabaseMembershipSchema>;
+export type MobileDatabaseViewMembership = MobileDatabaseMembership["views"][number];
+
+/** What a membership list was computed from: the view's filters and sorts, the same text on server and device. */
+export function mobileViewMembershipBasis(config: Pick<DatabaseViewInfo["config"], "filters" | "filterMode" | "simpleFilters" | "sorts">): string {
+  return JSON.stringify([config.filters ?? [], config.filterMode ?? "and", config.simpleFilters ?? [], config.sorts ?? []]);
+}
+
+/** The ETag of a membership reply: its views' revisions in request order. */
+export const mobileDatabaseMembershipTag = (revisions: readonly string[]) => `"${revisions.join(".")}"`;
+
 export interface MobileDatabaseWatermark {
   incarnation: string;
   seq: string;

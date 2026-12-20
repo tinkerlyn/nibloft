@@ -1,12 +1,13 @@
 # iPad database projection
 
-A device can mirror one database, one linked placement, or one shared row. Discovery advertises `operations.database.projection` and `operations.database.deltas` at contract version 2, and `operations.database.people` for the person picker's directory.
+A device can mirror one database, one linked placement, or one shared row. Discovery advertises `operations.database.projection` and `operations.database.deltas` at contract version 2, `operations.database.people` for the person picker's directory, and `operations.database.membership` for the rows and order of saved views a device cannot evaluate itself.
 
 | Method | Route | Area | Scope | Online | Notes |
 | --- | --- | --- | --- | --- | --- |
 | `GET` | `/api/mobile/v1/database/projection` | Database | Device | Yes | Uses the same database, page, or row read check as the browser. |
 | `GET` | `/api/mobile/v1/database/changes` | Database | Device | Yes | Rechecks access before reading a batch. |
 | `GET` | `/api/mobile/v1/database/people` | Database | Device | Yes | The person picker's directory, with the rights of the browser's `GET /api/users`. |
+| `GET` | `/api/mobile/v1/database/membership` | Database | Device | Yes | Rows and order of up to eight saved views, with the database read check of the projection. |
 
 Both routes take `databaseId`. Add `rowId` for the one-row projection. It contains the column schema and the single row. Add the pair `pageId` and `blockId` for one linked placement, with no `rowId`. The placement uses its own views. A placement whose views have never been saved inherits the first source view. The inherited flag tells the client that this view has no placement-specific ID yet. Reading a placement requires read access to both pages and creates no views. Use each placement's own selector for offline mirroring.
 
@@ -17,6 +18,48 @@ Both routes take `databaseId`. Add `rowId` for the one-row projection. It contai
 Only an account that can edit the database reads it, or, with `rowId`, the one row shared with it (a guest's single row); a viewer is offered no picker in the browser and receives `404`, as do a row of another database, a row template and a database the account cannot open. The route takes device sessions only: browser cookies and personal API tokens receive `401`, as does a revoked device. The revision is bound to the device session, account, role and selection, and changes when someone joins or leaves the directory, is renamed, disabled or enabled again.
 
 A person newly added to a person cell must be an active account that the editor's picker offers (`pickablePeople`) or that can open the row's database itself (at least view access); people the cell already names are not judged, even when disabled. Rows created or edited through the row routes and device commands share the rule (`assertChoosablePeople` in `apps/server/src/person-cells.ts`), and with them the API, MCP, buttons and automations; CSV, Notion and file imports do not use it. A refusal is `400 person_unavailable`, the same for an unknown, disabled or outside account, in the browser and, for a device, a `validation` refusal whose `cell` names the row and the property.
+
+## Saved-view membership
+
+`GET /api/mobile/v1/database/membership?databaseId=<id>[&pageId=<id>&blockId=<id>]&views=<id>,<id>…` tells, for up to
+eight saved views of a database or a linked placement, which rows each shows this account and in which order. A device
+asks only for the views it cannot filter and sort itself: those whose filters, sorts or grouping read a computed column
+the projection marks partial (a plugin function, an input the projection does not carry such as a related row's
+relation, a different result), or any computed column under another evaluator revision or a stale dependency. A
+database whose views the device can evaluate costs no membership request and no extra projection work.
+
+The rows are exactly those the browser's database read gives the same account: the live rows of a database it can read,
+without row templates or trashed rows (`listRowPages`), filtered and sorted by the browser's own `applyView` on the
+values the server computes for this account (`enrichRows` with `canReadAs`: plugin formulas, relations and rollups cut
+down to the databases it can read), with "me" as this account and the projection's locale and time zone. The answer is
+computed in the transaction that rechecks the device session (`recheckMobileAccess`), after the projection's own read
+check (`selectionAccess`: database viewer, and the host page for a placement). A placement answers its own views, or the
+first source view when it never saved any; any other id is `unknown`.
+
+The read has the projection's bounds: at most 128 columns, 32 related databases, 20,000 relation and person values and
+5,000 rows, and related databases are read only for the rows the relations name, at most 5,000 in all, as the
+projection reads them (the rows nothing links to, which the browser also reads, cannot reach any value). Past any of
+these every requested view is `too_large`, with no ids and no count. A database with more than 5,000 live rows is
+`too_large` however few rows pass the filter: the projection refuses it too, so the device holds none of its rows. A
+listed view therefore never holds more than 5,000 ids, and a list is never cut short.
+
+The reply is `{ evaluatedAt, views: [{ id, revision, state: "listed", basis, rows } | { id, revision, state: "too_large",
+basis } | { id, revision, state: "unknown" }] }` in request order. `basis` is the text of the filters and sorts the list
+was computed from (`mobileViewMembershipBasis`): a device ignores a list whose basis differs from the view it shows. A
+revision is bound to the device session, account, role, selection, view, basis, state and rows. The ETag is the
+requested views' revisions joined by `.` in request order, so a device that kept all of them sends it as
+`If-None-Match` and an unchanged answer is `304`.
+
+A device sends at most one membership request per followed selection that needs lists, after a refresh that changed its
+projection (the idle sync refreshes every 30 seconds), and otherwise once every ten minutes per view; these requests
+share the device's 120 database requests a minute with projection and change reads. A 304 saves the bytes, not the
+evaluation: the answer depends on the rows, related rows, grants, registered plugin functions and the clock (relative
+dates, `now()`), and no single stored version covers all of them, so the server evaluates before it compares. Because
+a device asks only after its projection changed or ten minutes passed, and the evaluation is bounded as above, a 304
+costs at most what the projection's own read of the same database costs. On a database of 3,000 rows ordered by a
+plugin formula, one view took 12 ms and 117 KB and eight views 17 ms and 829 KB on a development Mac (a full
+projection snapshot of the same database: 77 ms and 2.1 MB). A 3-row database with a relation to a 60,000-row
+database answered in 3 ms, about what its projection costs.
 
 ## Applying pages
 

@@ -83,7 +83,7 @@ describe("the kept directory", () => {
 
   it("does nothing on a replica without the table, so purges keep working there", async () => {
     // The ledger of a build from before migration D02 504.
-    const store = await replica(replicaMigrations.filter((migration) => migration !== personDirectoryMigration));
+    const store = await replica(replicaMigrations.slice(0, replicaMigrations.indexOf(personDirectoryMigration)));
     expect(await store.write((tx) => keepDirectory(tx, "database", "db", directory, 1))).toBe(false);
     expect(await kept(store, "database", "db")).toBeUndefined();
     await store.write((tx) => purgePageData(tx, "db", false, 1, false));

@@ -1,9 +1,18 @@
-import { MOBILE_DATABASE_MAX_LIMIT, mobileCommandIdSchema, mobileDatabaseCursorSchema, mobileDatabasePeopleQuery, t, viewOwnerSchema } from "@nibloft/shared";
+import {
+  MOBILE_DATABASE_MAX_LIMIT,
+  mobileCommandIdSchema,
+  mobileDatabaseCursorSchema,
+  mobileDatabaseMembershipQuery,
+  mobileDatabasePeopleQuery,
+  t,
+  viewOwnerSchema,
+} from "@nibloft/shared";
 import { z } from "zod";
 import { HttpError, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import { catalogPublicationError } from "../changes/publication.js";
 import type { MobileArea } from "../index.js";
+import { databaseMembership } from "./membership.js";
 import { databasePeople } from "./people.js";
 import { createDatabaseStore } from "./store.js";
 
@@ -32,7 +41,7 @@ const query = z
   .refine(({ rowId, pageId, blockId, generation, position }) => !!pageId === !!blockId && !(rowId && pageId) && !!generation === !!position);
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { database: { projection: true, deltas: true, people: true } } }),
+  describe: () => ({ operations: { database: { projection: true, deltas: true, people: true, membership: true } } }),
   routes: async (app) => {
     const store = createDatabaseStore(app.db, app.config.appSecret);
     const cleanup = setInterval(() => {
@@ -74,6 +83,34 @@ export const mobileArea: MobileArea = {
           return reply.code(304).send();
         }
         return directory;
+      },
+    );
+
+    // Saved-view membership (archive issue 246): rows and order of the saved views a device cannot evaluate itself.
+    app.get(
+      "/v1/database/membership",
+      {
+        exposeHeadRoute: false,
+        // The same read as the projection: the browser's GET /api/databases/:id, which a guest may call too.
+        config: {
+          mobileScopes: [
+            { credentials: "device", methods: ["GET"], kind: "account", target: "self", minimum: "viewer", guests: { method: "GET", route: "/api/databases/:id" } },
+          ],
+        },
+      },
+      async (req, reply) => {
+        if (req.url.length > 1024 + 8 * 101) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
+        const { databaseId, pageId, blockId, views } = parseBody(mobileDatabaseMembershipQuery, req.query);
+        await budget.call(app, req, reply);
+        const owner = pageId && blockId ? { pageId, blockId } : undefined;
+        const { membership, tag } = app.db.transaction((tx) => {
+          recheckMobileAccess(tx, req);
+          return databaseMembership(tx, req.mobilePrincipal!, { databaseId, owner }, views, app.config.appSecret, Date.now());
+        });
+        const condition = req.headers["if-none-match"];
+        reply.header("cache-control", "private, no-cache").header("vary", "authorization").header("etag", tag);
+        if (condition?.match(/(?:W\/)?"[^"]*"/g)?.some((candidate) => candidate === tag || candidate === `W/${tag}`)) return reply.code(304).send();
+        return membership;
       },
     );
 
