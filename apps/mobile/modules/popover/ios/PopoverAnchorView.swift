@@ -216,6 +216,10 @@ final class MenuButtonView: ExpoView {
     button.showsMenuAsPrimaryAction = true
     button.isPointerInteractionEnabled = true
     button.preferredMenuElementOrder = .fixed
+    // Above the first accessibility size the glyph alone would outgrow its 44 pt box.
+    // The large content viewer shows it, with its label, on a long press instead.
+    button.scalesLargeContentImage = true
+    addInteraction(UILargeContentViewerInteraction())
     addSubview(button)
     applySymbol()
   }
@@ -238,6 +242,7 @@ final class MenuButtonView: ExpoView {
   func setLabel(_ label: String) {
     button.accessibilityLabel = label
     button.toolTip = label
+    button.largeContentTitle = label
   }
 
   func setColor(_ color: UIColor) {
@@ -252,6 +257,10 @@ final class MenuButtonView: ExpoView {
 
   private func applySymbol() {
     var configuration = button.configuration ?? .plain()
+    // A titled button wraps its title instead, so only the bare glyph stops growing.
+    button.maximumContentSizeCategory = title.isEmpty ? .accessibilityMedium : nil
+    button.showsLargeContentViewer = title.isEmpty
+    button.largeContentImage = title.isEmpty ? UIImage(systemName: symbol) : nil
     if title.isEmpty {
       configuration.title = nil
       configuration.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(textStyle: .body, scale: .medium))

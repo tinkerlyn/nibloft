@@ -3932,6 +3932,8 @@ export const en = {
   "mobileSidebar.loadFailed": "Couldn’t load the sidebar.",
   "mobileSidebar.moveFailed": "Couldn’t move the page to that location.",
   "mobileSidebar.more": "More",
+  "mobileSidebar.downloadIncomplete": "Offline copy incomplete",
+  "mobileSidebar.pluginInBrowser": "Available in the browser",
 
   // iPad offline downloads
   "mobilePageOffline.selected": "Selected for offline use",

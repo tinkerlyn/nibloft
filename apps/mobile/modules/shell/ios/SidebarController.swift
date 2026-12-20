@@ -21,6 +21,23 @@ struct SidebarUpdate: Decodable {
   let order: SidebarOrderPatch?
 }
 
+/// One state's mark: the page header's symbol and the Downloads screen's words for it.
+struct SidebarDownloadMark: Decodable, Equatable {
+  let symbol: String
+  let label: String
+  let checked: Bool
+}
+
+/// Download states by page ID. A page that is not downloaded is absent.
+struct SidebarDownloads: Decodable, Equatable {
+  let legend: [String: SidebarDownloadMark]
+  let pages: [String: String]
+
+  func mark(_ pageID: String?) -> SidebarDownloadMark? {
+    pageID.flatMap { pages[$0] }.flatMap { legend[$0] }
+  }
+}
+
 struct SidebarTimer: Decodable {
   let time: String
   let spoken: String
@@ -46,6 +63,7 @@ struct SidebarRow: Decodable {
   let parentRow: String?
   let workspaceId: String?
   let note: String?
+  let warning: String?
   let drag: Bool?
   let drop: Bool?
   let nest: Bool?
@@ -96,11 +114,20 @@ private final class SidebarButton: UIButton {
 
 private final class SidebarRowView: UIView, UITextFieldDelegate {
   private let body = UIStackView()
+  /// The row's lines: `body`, and at accessibility sizes a second line for the trailing controls.
+  private let column = UIStackView()
+  /// The second line: download mark, badge, ••• and +, trailing-aligned under a title that keeps the full width.
+  private let actions = UIStackView()
+  private let actionsSpacer = UIView()
+  private var stacked = false
+  /// Fills the row again from the sidebar's current state; set by the sidebar each time it fills the row.
+  var refill: (() -> Void)?
   private let main = SidebarButton(type: .custom)
   var titleButton: UIButton { main }
   private let title = UILabel()
   private let emoji = UILabel()
   private let detail = UILabel()
+  private let mark = UIImageView()
   private let more = UIButton(type: .system)
   private let add = UIButton(type: .system)
   private let editor = UITextField()
@@ -111,6 +138,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
   private let line = UIView()
   private let icon = UIImageView()
   private var row: SidebarRow?
+  var rowID: String? { row?.id }
   private var config: ShellConfiguration?
   private var callback: ((String, String?) -> Void)?
   private var selected = false
@@ -119,21 +147,31 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
   private var dropZone: String?
   private var iconTask: Task<Void, Never>?
   private var dimensions: [NSLayoutConstraint] = []
+  private lazy var markWidth = mark.widthAnchor.constraint(equalToConstant: 0)
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     body.axis = .horizontal
     body.alignment = .center
-    [fill, body, line].forEach { addSubview($0); $0.translatesAutoresizingMaskIntoConstraints = false }
+    column.axis = .vertical
+    column.alignment = .fill
+    actions.axis = .horizontal
+    actions.alignment = .center
+    actions.isHidden = true
+    actionsSpacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+    actionsSpacer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .horizontal)
+    actions.addArrangedSubview(actionsSpacer)
+    [body, actions].forEach { column.addArrangedSubview($0) }
+    [fill, column, line].forEach { addSubview($0); $0.translatesAutoresizingMaskIntoConstraints = false }
     body.directionalLayoutMargins = .zero
-    [indent, disclosure, icon, emoji, main, editor, detail, more, add].forEach { body.addArrangedSubview($0) }
+    [indent, disclosure, icon, emoji, main, editor, mark, detail, more, add].forEach { body.addArrangedSubview($0) }
     main.addSubview(title)
     title.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
       indent.heightAnchor.constraint(equalToConstant: 0),
-      body.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
-      body.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
-      body.topAnchor.constraint(equalTo: topAnchor), body.bottomAnchor.constraint(equalTo: bottomAnchor),
+      column.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
+      column.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
+      column.topAnchor.constraint(equalTo: topAnchor), column.bottomAnchor.constraint(equalTo: bottomAnchor),
       fill.leadingAnchor.constraint(equalTo: leadingAnchor), fill.trailingAnchor.constraint(equalTo: trailingAnchor),
       fill.topAnchor.constraint(equalTo: topAnchor), fill.bottomAnchor.constraint(equalTo: bottomAnchor),
       title.leadingAnchor.constraint(equalTo: main.leadingAnchor), title.trailingAnchor.constraint(equalTo: main.trailingAnchor),
@@ -142,7 +180,21 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
       title.bottomAnchor.constraint(lessThanOrEqualTo: main.bottomAnchor)
     ])
     // The 44 pt button constraints must win over the symbols' smaller intrinsic widths.
-    [emoji, icon, detail].forEach { $0.setContentHuggingPriority(.required, for: .horizontal) }
+    [emoji, icon, detail, mark].forEach { $0.setContentHuggingPriority(.required, for: .horizontal) }
+    mark.setContentCompressionResistancePriority(.required, for: .horizontal)
+    mark.contentMode = .center
+    mark.isAccessibilityElement = false
+    mark.isHidden = true
+    // The 44 pt buttons keep their glyphs inside their box at the largest text sizes.
+    // Long-pressing shows them in the large content viewer instead.
+    for button in [disclosure, more, add] {
+      button.maximumContentSizeCategory = .accessibilityMedium
+      button.showsLargeContentViewer = true
+      button.scalesLargeContentImage = true
+    }
+    markWidth.priority = UILayoutPriority(900)
+    markWidth.isActive = true
+    addInteraction(UILargeContentViewerInteraction())
     title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     editor.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     icon.contentMode = .scaleAspectFit
@@ -180,6 +232,13 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
       self?.callback?(self?.row?.kind == "section" ? "toggle" : "open", nil)
     }, for: .primaryActionTriggered)
     addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover)))
+    // The sidebar reconfigures its rows when the text size changes, possibly before a row has the new size,
+    // and a row out of sight gets it only when it scrolls back in. A row whose own size changes asks the sidebar
+    // to fill it again from the current state, so it stacks or unstacks without a relaunch and never shows
+    // colours or marks left over from before.
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: SidebarRowView, _) in
+      view.refill?()
+    }
   }
   required init?(coder: NSCoder) { nil }
 
@@ -194,6 +253,15 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     let visible = editor.isHidden && (row.kind == "section" || (row.pageID != nil && (selected || keyboard || hovered)))
     more.isHidden = !visible || more.menu == nil
     add.isHidden = !visible || (add.menu == nil && directCreate == nil)
+    actions.isHidden = !stacked || [mark, detail, more, add].allSatisfy(\.isHidden)
+  }
+
+  /// At accessibility sizes the title takes the whole row and the trailing controls move to a line beneath it,
+  /// as the system's own lists do. At other sizes they stay on the title's line.
+  private func arrange(stacked: Bool) {
+    guard stacked != self.stacked else { return }
+    self.stacked = stacked
+    for view in [mark, detail, more, add] { (stacked ? actions : body).addArrangedSubview(view) }
   }
 
   private func paint() {
@@ -218,7 +286,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     paint()
   }
 
-  func present(selected: Bool, keyboard: Bool, badge: String?) {
+  func present(selected: Bool, keyboard: Bool, badge: String?, download: SidebarDownloadMark?) {
     guard let config, let row else { return }
     self.selected = selected
     self.keyboard = keyboard
@@ -233,6 +301,17 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     main.accessibilityTraits = row.kind == "empty" ? [.staticText] : (row.kind == "section" ? [.button, .header] : [.button])
     if selected { main.accessibilityTraits.insert(.selected) }
     main.accessibilityLabel = ([row.title, row.pageType.flatMap { config.labels[$0] }, badge]).compactMap { $0 }.joined(separator: ", ")
+    let state = row.hasChildren ? config.labels[row.expanded ? "expanded" : "collapsed"] : nil
+    let values = [state, download?.label].compactMap { $0 }
+    main.accessibilityValue = values.isEmpty ? nil : values.joined(separator: ", ")
+    if let download {
+      // A caption-sized glyph that stops growing at the first accessibility size, with a little room before it.
+      let size = UIFontMetrics(forTextStyle: .caption1).scaledValue(for: 12, compatibleWith: cappedTraits)
+      mark.image = UIImage(systemName: download.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: size))
+      markWidth.constant = size + 8
+      mark.tintColor = download.checked ? .systemGreen : config.color("tertiary", fallback: .tertiaryLabel)
+    }
+    mark.isHidden = download == nil || mark.image == nil
     updateActions()
     paint()
   }
@@ -245,23 +324,27 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     let inset = section || page ? 0 : m["inset"] ?? 0
     directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset)
     body.spacing = m["gap"] ?? 0
-    for view in [indent, disclosure, more] { body.setCustomSpacing(0, after: view) }
+    actions.spacing = m["gap"] ?? 0
+    for view in [indent, disclosure] { body.setCustomSpacing(0, after: view) }
+    (stacked ? actions : body).setCustomSpacing(0, after: more)
     body.setCustomSpacing(page ? 0 : UIStackView.spacingUseDefault, after: main)
     fill.layer.cornerRadius = m[row.kind == "status" ? "pillRadius" : "radius"] ?? 0
-    let iconSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: m["iconSize"] ?? 0)
+    // The page icon stops growing with the other glyphs, so the title keeps the room to wrap in.
+    let iconSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: m["iconSize"] ?? 0, compatibleWith: cappedTraits)
     disclosure.isHidden = !(section || page)
     // Keep a blank slot on leaves so sibling glyphs line up. Let touches through to the cell.
     disclosure.isUserInteractionEnabled = row.hasChildren
     disclosure.isAccessibilityElement = row.hasChildren
     disclosure.accessibilityIdentifier = row.id + ":toggle"
     disclosure.accessibilityLabel = config.labels[row.expanded ? "collapse" : "expand"].map { "\($0), \(row.title)" }
+    disclosure.largeContentTitle = disclosure.accessibilityLabel
     disclosure.tintColor = section ? .secondaryLabel : .tertiaryLabel
     let chevron = UIImage(systemName: row.expanded ? "chevron.down" : "chevron.right",
-                          withConfiguration: UIImage.SymbolConfiguration(textStyle: section ? .subheadline : .caption1, scale: .small))
+                          withConfiguration: cappedSymbol(section ? .subheadline : .caption1, scale: .small))
     disclosure.setImage(row.hasChildren ? chevron : nil, for: .normal)
     more.tintColor = .secondaryLabel
     add.tintColor = .secondaryLabel
-    add.setPreferredSymbolConfiguration(.init(textStyle: .footnote), forImageIn: .normal)
+    add.setPreferredSymbolConfiguration(cappedSymbol(.footnote), forImageIn: .normal)
     NSLayoutConstraint.deactivate(dimensions)
     dimensions = [
       main.heightAnchor.constraint(greaterThanOrEqualToConstant: minimum),
@@ -295,24 +378,47 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     NSLayoutConstraint.activate(dimensions)
   }
 
+  /// The text size the row's glyphs stop growing at, so they stay inside their 44 pt boxes.
+  private var cappedTraits: UITraitCollection {
+    let category = traitCollection.preferredContentSizeCategory
+    return UITraitCollection(preferredContentSizeCategory: category > .accessibilityMedium ? .accessibilityMedium : category)
+  }
+
+  /// A text-style symbol size taken from the capped text size. A text-style configuration alone follows
+  /// the screen's text size after a relaunch, whatever the button's maximum content size says.
+  private func cappedSymbol(_ style: UIFont.TextStyle, scale: UIImage.SymbolScale = .default) -> UIImage.SymbolConfiguration {
+    UIImage.SymbolConfiguration(font: .preferredFont(forTextStyle: style, compatibleWith: cappedTraits), scale: scale)
+  }
+
   func configure(
     _ row: SidebarRow, config: ShellConfiguration, editing: Bool, selected: Bool, keyboard: Bool, badge: String?,
-    callback: @escaping (String, String?) -> Void
+    download: SidebarDownloadMark?, callback: @escaping (String, String?) -> Void
   ) {
     if self.row?.id != row.id { hovered = false }
     self.row = row
     self.config = config
     self.callback = callback
+    let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    arrange(stacked: large)
     configureLayout(row, config: config, editing: editing)
     title.text = row.title
-    title.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 2 : 1
+    // At accessibility sizes the title wraps onto as many lines as it needs instead of being cut.
+    title.numberOfLines = large ? 0 : 1
+    title.lineBreakMode = large ? .byWordWrapping : .byTruncatingTail
+    if large {
+      // Lines break between words. Only a word wider than the row, which would leave a line nearly empty,
+      // breaks with a hyphen rather than between any two letters.
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.hyphenationFactor = 0.2
+      paragraph.lineBreakMode = .byWordWrapping
+      title.attributedText = NSAttributedString(string: row.title, attributes: [.paragraphStyle: paragraph])
+    }
     title.textColor = row.kind == "status" ? config.color("statusText", fallback: .secondaryLabel) :
       row.untitled == true || row.kind == "empty" ? config.color("tertiary", fallback: .tertiaryLabel) :
       config.color("label", fallback: .label)
     detail.font = .preferredFont(forTextStyle: .caption1)
     detail.numberOfLines = 1
     main.accessibilityIdentifier = row.id
-    main.accessibilityValue = row.hasChildren ? config.labels[row.expanded ? "expanded" : "collapsed"] : nil
     let isSection = row.kind == "section"
     let pageMenu = row.pageType != "database"
     let template = pageMenu && (isSection || config.galleryPlacement == true) &&
@@ -321,9 +427,11 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
                                  isSection: isSection, pageMenu: pageMenu, template: template)
     more.menu = actions.more.isEmpty ? nil : makeMenu(actions.more) { callback($0, nil) }
     more.accessibilityLabel = config.labels["options"].map { "\($0), \(row.title)" }
+    more.largeContentTitle = more.accessibilityLabel
     more.accessibilityIdentifier = row.id + ":options"
     add.accessibilityIdentifier = row.id + ":new"
     add.accessibilityLabel = actions.command.map { "\($0.title), \(row.title)" }
+    add.largeContentTitle = add.accessibilityLabel
     directCreate = actions.creation == .document ? actions.command?.id : nil
     if case let .menu(types) = actions.creation, let command = actions.command {
       add.menu = UIMenu(children: types.map { type in
@@ -359,7 +467,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     }
     setIcon(row, config: config)
     showDrop(nil)
-    present(selected: selected, keyboard: keyboard, badge: badge)
+    present(selected: selected, keyboard: keyboard, badge: badge, download: download)
   }
 
   private func setIcon(_ row: SidebarRow, config: ShellConfiguration) {
@@ -371,7 +479,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     icon.image = nil
     let symbol = row.symbol ?? row.pageType.flatMap { config.labels["symbol:" + $0] ?? config.labels["symbol:unknown"] }
     if let symbol {
-      icon.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(textStyle: .body))
+      icon.image = UIImage(systemName: symbol, withConfiguration: cappedSymbol(.body))
       icon.tintColor = config.color(row.pageType == nil ? "secondary" : "tertiary", fallback: .tertiaryLabel)
       icon.isHidden = icon.image == nil
     }
@@ -383,7 +491,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
         self.icon.isHidden = false
       }
     case .glyph(let glyph):
-      emoji.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: config.metrics["iconSize"] ?? 0))
+      emoji.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: config.metrics["iconSize"] ?? 0), compatibleWith: cappedTraits)
       emoji.text = glyph
       emoji.isHidden = false
       icon.isHidden = true
@@ -443,6 +551,7 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
   private var order = SidebarOrder(ids: [], bodyStart: 0, footerStart: 0)
   private var selection = ""
   private var badges: [String: String] = [:]
+  private var downloads = SidebarDownloads(legend: [:], pages: [:])
   private var editingRow: String?
   private var keyboardRow: String?
   private var dragActive = false
@@ -519,6 +628,7 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
     collection.contentInsetAdjustmentBehavior = .never
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (controller: SidebarController, _) in
       controller.reconfigureVisible()
+      controller.updateFooter()
       controller.view.setNeedsLayout()
     }
     showRows()
@@ -554,8 +664,8 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
       }
     }
     notices.isHidden = messages.isEmpty
-    let tiles = shortcuts.filter { $0.kind == "destination" || $0.kind == "tool" }
-    toolbar.configure(tiles.map { SidebarShortcut(id: $0.id, kind: $0.kind, title: $0.title, symbol: $0.symbol) },
+    let tiles = shortcuts.filter { $0.kind == "destination" || $0.kind == "tool" || $0.kind == "plugin" }
+    toolbar.configure(tiles.map { SidebarShortcut(id: $0.id, kind: $0.kind, title: $0.title, symbol: $0.symbol, icon: $0.icon, hint: $0.note) },
                       fullWidth: config?.fullWidthShortcuts == true)
     for row in tiles where row.kind == "destination" {
       if let button = toolbar.tile(row.id) { configureDestination(button, row: row) }
@@ -658,6 +768,13 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
     if isViewLoaded { repaint { $0.pageID.map { old[$0] != next[$0] } ?? false } }
   }
 
+  func updateDownloads(_ next: SidebarDownloads) {
+    guard downloads != next else { return }
+    let old = downloads
+    downloads = next
+    if isViewLoaded { repaint { $0.pageID.map { old.mark($0) != next.mark($0) } ?? false } }
+  }
+
   private func isSelected(_ row: SidebarRow, selection: String) -> Bool {
     row.id == selection || (row.pageID.map { "page:" + $0 == selection } ?? false)
   }
@@ -667,7 +784,8 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
     footer.highlight(selection: selection, keyboard: keyboardRow)
     for item in visibleRows() {
       guard let id = item.accessibilityIdentifier, let row = rows[id], matches(row) else { continue }
-      item.present(selected: isSelected(row, selection: selection), keyboard: row.id == keyboardRow, badge: row.pageID.flatMap { badges[$0] })
+      item.present(selected: isSelected(row, selection: selection), keyboard: row.id == keyboardRow, badge: row.pageID.flatMap { badges[$0] },
+                   download: downloads.mark(row.pageID))
     }
   }
 
@@ -679,8 +797,14 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
 
   private func populate(_ item: SidebarRowView, row: SidebarRow) {
     guard let config else { return }
+    let id = row.id
+    item.refill = { [weak self, weak item] in
+      guard let self, let item, item.rowID == id, let current = self.rows[id] else { return }
+      self.populate(item, row: current)
+    }
     item.configure(row, config: config, editing: editingRow == row.id, selected: isSelected(row, selection: selection),
-                   keyboard: row.id == keyboardRow, badge: row.pageID.flatMap { badges[$0] }) { [weak self] action, text in
+                   keyboard: row.id == keyboardRow, badge: row.pageID.flatMap { badges[$0] },
+                   download: downloads.mark(row.pageID)) { [weak self] action, text in
       self?.handle(action, id: row.id, text: text)
     }
     if config.loadSidebarIcons == true, let icon = row.icon, icon.hasPrefix("icon:") || icon.hasPrefix("custom:") {

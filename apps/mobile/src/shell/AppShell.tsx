@@ -160,6 +160,8 @@ import {
 } from "../sidebar/model";
 import { shortcutGrants } from "../sidebar/readAccess";
 import { sidebarUpdate } from "../sidebar/updates";
+import { openAdministration } from "../sidebar/administration";
+import { useSidebarDownloads } from "../sidebar/downloads";
 import { describeNotSent } from "../sidebar/notSent";
 import { useSendRefused } from "../sync/useSendRefused";
 import { isCommentWrite } from "../sync/personal/commands";
@@ -548,6 +550,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     ],
   );
   const rows = useMemo(() => new Map(model.rows.map((row) => [row.id, row])), [model]);
+  const downloads = useSidebarDownloads(t);
   const reminderCount = useReminderCount(rows.has("reminders") && reminderAccountAvailable(account.identity) ? replica.engine : undefined);
   useEffect(() => {
     const view = nativeShell.current;
@@ -600,6 +603,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         return;
       }
       if (target.id === "offline") return openOffline();
+      if (target.id === "administration") return openAdministration(account.identity.issuer, t);
       if (target.id === "logout") {
         void countUnfinishedImports(account.identity)
           .then((count) =>
@@ -1162,6 +1166,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       setOverlay(false);
       return go({ type: "destination", id: action });
     }
+    if (action === "open" && row?.kind === "plugin") return Alert.alert(row.title, row.note);
     if (action === "open" && row?.kind === "tool") setOverlay(false);
     if (action === "open" && row?.id === "timer") {
       setTimerOpen(true);
@@ -2136,6 +2141,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         sceneState={savedActivity}
         selection={selected.type === "page" ? "page:" + selected.id : selected.id}
         badges={badges}
+        downloads={downloads}
         reminderCount={reminderCount}
         onShellEvent={({ nativeEvent }) => navigateEvent(nativeEvent)}
       >

@@ -41,6 +41,8 @@ export const NativeShell = requireNativeView<
     sceneState: string | null;
     selection: string;
     badges: string;
+    /** JSON of `SidebarDownloads` (`src/sidebar/downloads.ts`). */
+    downloads: string;
     reminderCount: number;
     onShellEvent: (event: { nativeEvent: ShellEvent }) => void;
   }

@@ -7,6 +7,10 @@ final class SidebarFooter: UIView {
   private let avatar = UIImageView()
   private let initials = UILabel()
   private let name = UILabel()
+  /// The browser's amber dot on the avatar while a newer version waits for an administrator.
+  private let warningDot = UIView()
+  /// The sidebar is translucent, so no ring colour matches it. A gap cut out of the avatar shows what is behind.
+  private let cutout = UIImageView(frame: CGRect(x: 0, y: 0, width: 28, height: 28))
   private var imageTask: Task<Void, Never>?
   private var imageURL: URL?
   var open: (String) -> Void = { _ in }
@@ -28,6 +32,11 @@ final class SidebarFooter: UIView {
     initials.textColor = .secondaryLabel
     initials.frame = CGRect(x: 2, y: 0, width: 24, height: 28)
     avatar.addSubview(initials)
+    warningDot.backgroundColor = .systemOrange
+    warningDot.layer.cornerRadius = 4
+    warningDot.isHidden = true
+    warningDot.isUserInteractionEnabled = false
+    warningDot.translatesAutoresizingMaskIntoConstraints = false
     name.font = .preferredFont(forTextStyle: .subheadline)
     name.adjustsFontForContentSizeCategory = true
     name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -37,12 +46,12 @@ final class SidebarFooter: UIView {
     identity.spacing = 10
     identity.translatesAutoresizingMaskIntoConstraints = false
     profile.addSubview(identity)
+    profile.addSubview(warningDot)
     profile.accessibilityIdentifier = "profile"
     profile.isPointerInteractionEnabled = true
     profile.showsMenuAsPrimaryAction = true
     trash.accessibilityIdentifier = "trash"
     trash.isPointerInteractionEnabled = true
-    trash.setImage(UIImage(systemName: "trash"), for: .normal)
     trash.addAction(UIAction { [weak self] _ in self?.open("trash") }, for: .primaryActionTriggered)
     let bar = UIStackView(arrangedSubviews: [profile, trash])
     [line, bar].forEach { addSubview($0); $0.translatesAutoresizingMaskIntoConstraints = false }
@@ -61,14 +70,46 @@ final class SidebarFooter: UIView {
       identity.centerYAnchor.constraint(equalTo: profile.centerYAnchor),
       identity.topAnchor.constraint(greaterThanOrEqualTo: profile.topAnchor, constant: 2),
       name.heightAnchor.constraint(lessThanOrEqualTo: profile.heightAnchor, constant: -12),
-      avatar.widthAnchor.constraint(equalToConstant: 28), avatar.heightAnchor.constraint(equalToConstant: 28)
+      avatar.widthAnchor.constraint(equalToConstant: 28), avatar.heightAnchor.constraint(equalToConstant: 28),
+      warningDot.widthAnchor.constraint(equalToConstant: 8), warningDot.heightAnchor.constraint(equalToConstant: 8),
+      warningDot.trailingAnchor.constraint(equalTo: avatar.trailingAnchor),
+      warningDot.bottomAnchor.constraint(equalTo: avatar.bottomAnchor)
     ])
+    sizeToText()
+    // The footer gets a new text size after the sidebar has filled it, so it fits itself again when its own arrives.
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (footer: SidebarFooter, _) in footer.sizeToText() }
   }
   required init?(coder: NSCoder) { nil }
 
+  /// The name gets a second line at accessibility sizes, and the trash glyph stops growing there at the size of
+  /// the page rows' + glyph, so it stays inside its 44 pt box. Below them both stay as they were.
+  private func sizeToText() {
+    let category = traitCollection.preferredContentSizeCategory
+    let large = category.isAccessibilityCategory
+    name.numberOfLines = large ? 2 : 1
+    let capped = UITraitCollection(preferredContentSizeCategory: category > .accessibilityMedium ? .accessibilityMedium : category)
+    let glyph = UIImage.SymbolConfiguration(font: .preferredFont(forTextStyle: .footnote, compatibleWith: capped))
+    trash.setImage(UIImage(systemName: "trash", withConfiguration: large ? glyph : nil), for: .normal)
+  }
+
   func configure(_ row: SidebarRow, trashRow: SidebarRow?) {
     name.text = row.title
-    profile.accessibilityLabel = [row.title, row.actions.first?.title].compactMap { $0 }.joined(separator: ", ")
+    sizeToText()
+    profile.accessibilityLabel = [row.title, row.actions.first?.title, row.warning].compactMap { $0 }.joined(separator: ", ")
+    profile.toolTip = row.warning
+    warningDot.isHidden = row.warning == nil
+    if row.warning == nil {
+      avatar.mask = nil
+    } else {
+      // The 8 pt dot sits in the avatar's bottom trailing corner, with a 2 pt gap around it.
+      let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+      cutout.image = UIGraphicsImageRenderer(size: cutout.bounds.size).image { context in
+        UIColor.black.setFill()
+        context.fill(cutout.bounds)
+        UIBezierPath(ovalIn: CGRect(x: rtl ? -2 : 18, y: 18, width: 12, height: 12)).fill(with: .clear, alpha: 1)
+      }
+      avatar.mask = cutout
+    }
     let words = row.title.split(whereSeparator: { $0.isWhitespace })
     initials.text = [words.first?.first, words.count > 1 ? words.last?.first : nil].compactMap { $0 }.map(String.init).joined().uppercased()
     let url = row.icon.flatMap(URL.init(string:))
@@ -86,16 +127,21 @@ final class SidebarFooter: UIView {
       }
     }
     let symbols = [
-      "account": "person", "offline": "arrow.down.to.line",
+      "account": "person", "offline": "arrow.down.to.line", "administration": "exclamationmark.triangle.fill",
       "newSpace": "plus", "logout": "rectangle.portrait.and.arrow.right",
     ]
+    func item(_ action: ShellAction) -> UIAction {
+      let warning = action.id == "administration"
+      let subtitle = warning ? row.warning : action.id == "logout" ? row.note : nil
+      var image = symbols[action.id].flatMap { UIImage(systemName: $0) }
+      if warning { image = image?.withTintColor(.systemOrange, renderingMode: .alwaysOriginal) }
+      return UIAction(title: action.title, subtitle: subtitle, image: image,
+                      attributes: action.destructive == true ? .destructive : []) { [weak self] _ in self?.open(action.id) }
+    }
+    // A menu taller than the window scrolls and wraps long lines, so every line stays at every text size.
     let groups = Dictionary(grouping: row.actions, by: { $0.group ?? 0 })
     profile.menu = UIMenu(children: groups.keys.sorted().map { key in
-      UIMenu(options: .displayInline, children: groups[key, default: []].map { action in
-        UIAction(title: action.title, subtitle: action.id == "logout" ? row.note : nil,
-                 image: symbols[action.id].flatMap { UIImage(systemName: $0) },
-                 attributes: action.destructive == true ? .destructive : []) { [weak self] _ in self?.open(action.id) }
-      })
+      UIMenu(options: .displayInline, children: groups[key, default: []].map(item))
     })
     trash.isHidden = trashRow == nil
     trash.accessibilityLabel = trashRow?.title

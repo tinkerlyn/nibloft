@@ -3968,6 +3968,8 @@ export const de: Catalogue = {
   "mobileSidebar.loadFailed": "Die Seitenleiste konnte nicht geladen werden.",
   "mobileSidebar.moveFailed": "Die Seite konnte nicht an diesen Ort verschoben werden.",
   "mobileSidebar.more": "Mehr",
+  "mobileSidebar.downloadIncomplete": "Offline-Kopie unvollständig",
+  "mobileSidebar.pluginInBrowser": "Im Browser verfügbar",
 
   // iPad offline downloads
   "mobilePageOffline.selected": "Für die Offlinenutzung ausgewählt",

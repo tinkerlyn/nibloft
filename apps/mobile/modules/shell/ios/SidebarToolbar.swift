@@ -17,10 +17,14 @@ private final class SidebarTile: UIButton {
   private let caption = UILabel()
   private let badge = UILabel()
   private let destination: Bool
+  /// A third-party plugin's item: listed as in the browser, but its code only runs there.
+  /// A tap says so; the tile stays quieter than a working shortcut.
+  private let inert: Bool
   private var hover = false
 
   init(row: SidebarShortcut, fullWidth: Bool, open: @escaping (String) -> Void) {
     destination = row.kind == "destination"
+    inert = row.kind == "plugin"
     super.init(frame: .zero)
     let id = row.id
     accessibilityIdentifier = id
@@ -30,6 +34,13 @@ private final class SidebarTile: UIButton {
     addAction(UIAction { _ in open(id) }, for: .primaryActionTriggered)
     addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(pointer)))
     glyph.image = row.symbol.flatMap { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: Layout.glyphPointSize)) }
+    if inert {
+      if case let .glyph(text) = SidebarIcon(row.icon) { glyph.image = Self.emoji(text, pointSize: Layout.glyphPointSize) }
+      glyph.image = glyph.image ?? UIImage(systemName: "puzzlepiece.extension", withConfiguration: UIImage.SymbolConfiguration(pointSize: Layout.glyphPointSize))
+      glyph.alpha = 0.5
+      accessibilityHint = row.hint
+      toolTip = row.hint
+    }
     glyph.contentMode = .scaleAspectFit
     caption.text = row.title
     caption.textAlignment = fullWidth ? .natural : .center
@@ -69,6 +80,16 @@ private final class SidebarTile: UIButton {
     paint()
   }
   required init?(coder: NSCoder) { nil }
+
+  /// The browser draws a plugin's icon as text. Draw it once as an image so it sits where a symbol would.
+  private static func emoji(_ text: String, pointSize: CGFloat) -> UIImage? {
+    let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: pointSize)]
+    let size = (text as NSString).size(withAttributes: attributes)
+    guard size.width > 0, size.height > 0 else { return nil }
+    return UIGraphicsImageRenderer(size: size).image { _ in
+      (text as NSString).draw(at: .zero, withAttributes: attributes)
+    }.withRenderingMode(.alwaysOriginal)
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -115,7 +136,7 @@ private final class SidebarTile: UIButton {
   }
 
   private func paint() {
-    caption.textColor = isSelected ? .label : .secondaryLabel
+    caption.textColor = inert ? .tertiaryLabel : isSelected ? .label : .secondaryLabel
     glyph.tintColor = caption.textColor
     backgroundColor = isSelected || isHighlighted ? .secondarySystemFill : hover ? .tertiarySystemFill : .clear
   }

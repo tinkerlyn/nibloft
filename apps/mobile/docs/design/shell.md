@@ -161,6 +161,13 @@ VoiceOver actions move a tile earlier or later. Tap a minus tile to hide it or a
 under Hidden shortcuts to restore it. Timer appears only when enabled. Favorites, Shared and supported Trash
 retain their own switches below the grid.
 
+A third-party plugin's sidebar item runs browser code, which the iPad never loads. Members see each item the
+browser shows after the built-in tiles: its name, its emoji icon (or a puzzle-piece symbol when there is
+none), dimmed, with "Available in the browser" as its VoiceOver hint and pointer tooltip. VoiceOver reads it
+as a button; a tap shows an alert with the item's name and "Available in the browser". There is no "Open in browser"
+yet, because the stored item carries no address. An item
+hidden in the browser stays hidden. These items are not in the iPad's shortcut editor and keep the server's order.
+
 The Reminders badge counts due reminders and unread activity from the local inbox. It displays up to 99+
 and exposes the full count to VoiceOver. A running Timer shows a dot. Tap the tile for the sheet or hold
 for available controls. The optional brand header starts at the window-control-aware safe area. It opens Home
@@ -177,7 +184,11 @@ branding and shortcut layout switches per account in UserDefaults, alongside col
 the bundled nib until the instance logo is available.
 
 The profile button shows an avatar or initials and the person's name. It opens My account, Offline, New space
-(members only) and Sign out. Legacy `newSpace` flags never hide the menu action. The adjacent Trash shortcut respects
+(members only) and Sign out. When the server tells an administrator about a newer Nibloft version, the avatar
+carries the browser's amber dot, VoiceOver and the pointer tooltip add "Nibloft x.y.z is available", and the menu
+gains Administration with a warning symbol and that line beneath it. Administration opens the browser's
+`/admin` page in the system browser. At accessibility text sizes the system menu wraps long lines and scrolls when
+it is taller than the window, so every line, the version included, stays. Legacy `newSpace` flags never hide the menu action. The adjacent Trash shortcut respects
 server support, guest access and the person's sidebar preferences.
 
 **Deviation** from mockup A. The sidebar lists all spaces as sections. Database rows appear inside the database.
@@ -205,12 +216,14 @@ and individual page branches still restore with the window.
 
 | Part | Spec |
 | --- | --- |
-| Height | At least 44 pt at every text size (`layout.sidebarRow.minHeight`). At accessibility sizes the title wraps to two lines and the row grows. |
+| Height | At least 44 pt at every text size (`layout.sidebarRow.minHeight`). At accessibility sizes the title wraps onto as many lines as it needs and the row grows. Lines break between words; only a word wider than the row breaks with a hyphen. |
+| Accessibility sizes | The row stacks, as the system's own lists do. The title keeps the full row width after the chevron and icon. The download mark, the unsent dot, ⋯ and + move to a second line beneath it, trailing-aligned. A row with none of them has no second line, so selecting a row without a mark adds at most that line's height. Below the accessibility sizes everything stays on one line. VoiceOver reads the title and its value first, then the controls. |
 | Indent | Space headers use a reduced leading inset. Root pages sit 12 pt inside the header. Each further level adds 12 pt until the title and actions need the remaining width. |
 | Disclosure | A 44 × 44 pt leading button in secondary label colour for sections and tertiary for pages. Leaves reserve the same space with no button. |
 | Icon | Custom images and fallback symbols fit inside a padded slot. Emoji can use their natural glyph width. The iPad uses the symbol until the custom image is available. |
 | Title | Regular 15 pt Dynamic Type subheadline (`typography.treeTitle`), including when selected. Selection uses `fillSelected` and `radius.row`. Untitled pages use `labelTertiary`. |
-| Actions | Space headers show only + when available. Pages reveal ⋯ and any + after the unsent dot on selection, keyboard focus or pointer hover. Each control is 44 × 44 pt. Hide them while renaming. |
+| Actions | Space headers show only + when available. Pages reveal ⋯ and any + after the unsent dot on selection, keyboard focus or pointer hover. Each control is 44 × 44 pt. Above the first accessibility text size their glyphs stop growing and a long press shows them in the large content viewer. Hide them while renaming. |
+| Download mark | A caption-sized symbol after the title for a page that is ready offline (green check), downloading, waiting, outdated or incomplete, using the page header's symbols. VoiceOver reads the state as the row's value. A page that is simply not downloaded has no mark. Only rows whose state changed are repainted. |
 
 **Creation** uses one + with no adjacent arrow. The page menu starts with **Empty page** and **Page from
 template** when the server supports them, followed by File (PDF), Notebook and Whiteboard as available. The
