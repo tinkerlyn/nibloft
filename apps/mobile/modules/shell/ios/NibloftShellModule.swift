@@ -214,6 +214,12 @@ final class ShellSymbolView: ExpoView {
     super.init(appContext: appContext)
     image.contentMode = .scaleAspectFit
     image.isAccessibilityElement = false
+    // A symbol image speaks its symbol name ("trash", "photo.on.rectangle"), and React Native builds
+    // the label of a button from the labels of everything inside it. An explicit empty label on the
+    // image and on this view keeps the symbol name out of the button's spoken label.
+    image.accessibilityLabel = ""
+    isAccessibilityElement = false
+    accessibilityLabel = ""
     addSubview(image)
   }
 

@@ -332,11 +332,16 @@ it("Graph pages through more than eight connections without losing its place or 
   const { replica, graphLinks } = source(list, { links: many.map(({ id }) => link("hub", id)) });
   const view = mount();
   await view.render(<GraphScreen source={replica} open={vi.fn()} />);
+  // The paging buttons belong to the connections, not to the list of pages.
+  expect(visibleButtonLabels()).not.toContain("More connections");
   await tap(view, "Connections");
   const shown = () => tree().filter((line) => line.startsWith("button: Note"));
   expect(shown().map((line) => line.split(",")[0])).toEqual(many.slice(0, 8).map((_, index) => "button: Note 0" + index));
   expect(visibleButtonLabels()).toContain("More connections");
   expect(visibleButtonLabels()).not.toContain("Previous connections");
+  // "More connections" comes after the connections it loads, not before them.
+  const lines = tree();
+  expect(lines.findIndex((line) => line.startsWith("button: More connections"))).toBeGreaterThan(lines.findLastIndex((line) => line.startsWith("button: Note")));
   await tap(view, "More connections");
   expect(graphLinks).toHaveBeenLastCalledWith("hub", 8, true, expect.anything());
   expect(shown().map((line) => line.split(",")[0])).toEqual(["button: Note 08", "button: Note 09"]);

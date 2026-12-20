@@ -5,7 +5,7 @@ import { Choices } from "../account/preferences/SettingsUI";
 import { COVER_GRADIENTS, COVER_SOURCE_NAMES, type CoverSource } from "../reuse/covers";
 import { Sheet } from "../design/Sheet";
 import { SettingsRow, SettingsSection } from "../design/SettingsList";
-import { colors, radius, space, typography, type Scheme } from "../design/tokens";
+import { colors, hitTarget, radius, space, typography, type Scheme } from "../design/tokens";
 import type { Translate } from "../sidebar/model";
 import type { LifecycleResult } from "./edits";
 import { coverFailure, type coverGallery } from "./covers";
@@ -234,7 +234,7 @@ const styles = StyleSheet.create({
   group: { gap: space[3] },
   header: { fontSize: typography.sidebarSection.size, lineHeight: typography.sidebarSection.lineHeight, paddingHorizontal: space[4] },
   options: { flexDirection: "row", flexWrap: "wrap", gap: space[2] },
-  capsule: { minHeight: 36, paddingHorizontal: space[4], justifyContent: "center", alignSelf: "flex-start", borderRadius: radius.capsule },
+  capsule: { minHeight: hitTarget.min, paddingHorizontal: space[4], justifyContent: "center", alignSelf: "flex-start", borderRadius: radius.capsule },
   capsuleLabel: { fontSize: 15, fontWeight: "600" },
   photos: { flexDirection: "row", flexWrap: "wrap", gap: space[3] },
   photo: { width: 168, gap: space[1] },
