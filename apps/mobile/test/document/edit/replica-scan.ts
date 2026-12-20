@@ -4,6 +4,10 @@ import type { Replica } from "../../../src/storage";
  * Every column of every table of the replica, virtual tables and their shadow tables included, that holds one of
  * `needles` as text or bytes, as `table.column`. Text is compared as UTF-8 bytes, so a needle found inside a Yjs
  * update or a search index block counts too.
+ *
+ * The scan reads tables through SQL. It does not see the write-ahead log file (`replica.sqlite-wal`), which keeps
+ * earlier versions of the database pages that held a deleted row until a truncating checkpoint (the editor README,
+ * "Access ends" under As built).
  */
 export async function scanReplica(replica: Replica, needles: readonly (string | Uint8Array)[]): Promise<string[]> {
   const patterns = needles.map((needle) => Buffer.from(needle));

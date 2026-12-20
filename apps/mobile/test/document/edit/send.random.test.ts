@@ -186,6 +186,8 @@ async function run(seed: number, steps: number) {
   // The device session and restore generation each ID was last sent under: the server keeps receipts per both.
   const carriedUnder = new Map<string, string>();
   const proof = new Set<string>();
+  // Snapshot requests per page.
+  const snapshots = new Map<string, number>();
   const acked = new Set<string>();
   const discardedIds = new Set<string>();
   // IDs whose rows were pending when access to their page ended.
@@ -272,6 +274,7 @@ async function run(seed: number, steps: number) {
         return guard ? guard(start) : start();
       },
       snapshot: async (pageId, incarnation) => {
+        snapshots.set(pageId, (snapshots.get(pageId) ?? 0) + 1);
         if (incarnation !== server.generation) throw refuse(409, "mobile_generation_changed");
         return server.snapshot(pageId);
       },
@@ -394,7 +397,7 @@ async function run(seed: number, steps: number) {
   const discarded = new Set<string>();
   const poisoned = new Set<string>();
 
-  async function editorEdit(device: Device, pageId: string, step: number, mayKill: boolean, near?: string) {
+  async function editorEdit(device: Device, pageId: string, step: number, mayKill: boolean, near?: string): Promise<string | undefined> {
     // No editing session is open on a page out of the catalog.
     if (out.has(pageId)) return;
     if (stale.has(pageId)) {
@@ -433,6 +436,7 @@ async function run(seed: number, steps: number) {
       () => committed.set(name, pageId),
       () => lost.add(name),
     );
+    return name;
   }
 
   let draft: Draft | undefined;
@@ -685,6 +689,11 @@ async function run(seed: number, steps: number) {
         count("sign in again after typing next to an edit the downloaded body lacks");
       }
     }
+    await startSession(device, step);
+  }
+
+  /** A new device session in the same generation, and its catalog. A draft of the previous session closes. */
+  async function startSession(device: Device, step: number) {
     server.session = `session-${++sessions}`;
     log.push(`step ${step}: sign in again`);
     count("sign in again");
@@ -961,6 +970,32 @@ async function run(seed: number, steps: number) {
   sick = undefined;
   expect(await drain(10), detail()).toBeLessThanOrEqual(10);
   expect(violations, detail()).toEqual([]);
+
+  // Every seed ends with the sign-in the random steps reach only now and then. A page's body is downloaded, an edit
+  // of the person's is acknowledged after it, the next edit is typed right after that one, and the iPad signs in
+  // again. The downloaded body alone cannot place the new edit; with the acknowledged row it can, so the edit reaches
+  // the server without a snapshot (`check` fails when it becomes recovery text). Another page's body downloads before
+  // its rows are reconciled.
+  const behind = EDITORS[seed % EDITORS.length];
+  const other = EDITORS[(seed + 1) % EDITORS.length];
+  await download(device.replica, behind);
+  const acknowledged = await editorEdit(device, behind, steps, false);
+  advance(61_000);
+  await device.drafts.sender.flush(context(device));
+  await device.drafts.sender.settled();
+  expect(acknowledged, detail()).toBeDefined();
+  expect(await pendingOf(device, [behind]), detail()).toBe(0);
+  await editorEdit(device, behind, steps, false, acknowledged);
+  count("sign in again after typing next to an edit the downloaded body lacks");
+  await editorEdit(device, other, steps, false);
+  await startSession(device, steps);
+  await download(device.replica, other);
+  // `check` judges the rows it has seen: it must see these before they are reconciled.
+  await check(device);
+  const fetched = snapshots.get(behind) ?? 0;
+  expect(await drain(10), detail()).toBeLessThanOrEqual(10);
+  expect(violations, detail()).toEqual([]);
+  expect(snapshots.get(behind) ?? 0, `${behind} fetched a snapshot\n${detail()}`).toBe(fetched);
   for (const pageId of EDITORS) pull(pageId);
   for (const pageId of [...stale]) {
     await rebuild(device, pageId);
@@ -969,6 +1004,9 @@ async function run(seed: number, steps: number) {
   return { server, device, docs, committed, lost, discarded, poisoned, recovered, rolledBack, webTokens, proof, log };
 }
 
+// Each seed must bring more edits than this to the server. In a 40-seed run the fewest were 9 (seeds 1 and 36: access
+// to a page ended early and most of its rows became recovery text) and the median 48.5; the last phase sends 3.
+const REACHED_FLOOR = 5;
 const SEEDS = Array.from({ length: Number(process.env.NIBLOFT_SEND_SEEDS ?? 8) }, (_, i) => i + 1);
 
 it.each(SEEDS)("seed %i: every committed edit reaches the server once, with stable IDs, while a failing page never holds up the others", async (seed) => {
@@ -991,8 +1029,16 @@ it.each(SEEDS)("seed %i: every committed edit reaches the server once, with stab
   // No bytes were applied under two IDs in one session and generation, where the server keys its receipts.
   const keys = server.accepted.map(({ session, generation, update }) => `${session}:${generation}:${update}`);
   expect(new Set(keys).size, detail).toBe(keys.length);
-  // The run generated real work. A seed that relaunches often types fewer edits (38 for seed 28 of a wide run).
-  expect(committed.size).toBeGreaterThan(30);
+  // The run generated real work: edits that reached the server, not only edits that ended as recovery text.
+  const reached = [...committed].filter(([name, pageId]) => occurrences(server.text(pageId), name) === 1).length;
+  if (process.env.NIBLOFT_SEND_EVENTS) {
+    const of = (names: Set<string>) => [...committed.keys()].filter((name) => names.has(name)).length;
+    console.log(
+      `seed ${seed}: committed ${committed.size}, reached the server ${reached}, recovered ${of(recovered)}, discarded ${of(discarded)}, ` +
+        `poisoned ${of(poisoned)}, rolled back ${of(rolledBack)}, lost ${lost.size}`,
+    );
+  }
+  expect(reached).toBeGreaterThan(REACHED_FLOOR);
 }, 180_000);
 
 it.runIf(SEEDS.length >= 8)("generated every case the sender must handle", () => {
@@ -1014,6 +1060,8 @@ it.runIf(SEEDS.length >= 8)("generated every case the sender must handle", () =>
     "backup",
     "download",
     "sign in again",
+    "sign in again after typing next to an edit the downloaded body lacks",
+    "download before reconcile",
     "trash",
     "untrash",
     "access ended",

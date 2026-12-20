@@ -74,7 +74,11 @@ function author() {
     return element;
   };
   const textAt = (index: number | string) =>
-    (fragment.get(typeof index === "number" ? index : fragment.toArray().findIndex((block) => block.toString() === `<paragraph>${index}</paragraph>`)) as XmlElement).get(0) as XmlText;
+    (
+      fragment.get(
+        typeof index === "number" ? index : fragment.toArray().findIndex((block) => block.toString() === `<paragraph>${index}</paragraph>`),
+      ) as XmlElement
+    ).get(0) as XmlText;
   return {
     append(text: string) {
       fragment.push([paragraph(text)]);
@@ -150,7 +154,14 @@ async function device(pages: PageFrame[] = [page("p")]) {
     await replaceCatalog(replica, session, { incarnation: catalogGeneration, seq: String(seq), frameCount: list.length, proof: "x".repeat(43) }, list, real);
   }
   await publish(pages);
-  const drafts = new DocumentDrafts(replica, () => true, newId, () => true, () => real, () => mono);
+  const drafts = new DocumentDrafts(
+    replica,
+    () => true,
+    newId,
+    () => true,
+    () => real,
+    () => mono,
+  );
   const requests: { pageId: string; generation: string; ids: string[] }[] = [];
   let lost = 0;
   let refuse: (pageId: string) => Error | undefined = () => undefined;
@@ -360,12 +371,16 @@ describe("reconciliation after a restore", () => {
       yield* appendDocumentUpdate(tx, { pageId: "q", operationId: "draft-row", bytes: author().append("draft"), origin: "local" });
       yield* appendDocumentEdit(tx, { pageId: "q", operationId: "q-stale", session: "session", generation, update: author().append("q"), typed: "q" });
     });
-    const renumbered = await d.replica.write((tx) => reconcileDocumentRows(tx, "p", new Uint8Array([0, 0]), { session: "session", generation: RESTORED }, d.newId));
+    const renumbered = await d.replica.write((tx) =>
+      reconcileDocumentRows(tx, "p", new Uint8Array([0, 0]), { session: "session", generation: RESTORED }, d.newId),
+    );
     expect(renumbered?.renumbered).toHaveLength(1);
     expect((await d.rows()).map(({ operationId }) => operationId)).toEqual([renumbered!.renumbered[0], current]);
     expect(renumbered!.renumbered[0]).not.toBe(stale);
     const q = await journalState(d.replica);
-    expect(await d.replica.write((tx) => reconcileDocumentRows(tx, "q", new Uint8Array([0, 0]), { session: "session", generation: RESTORED }, d.newId))).toBeUndefined();
+    expect(
+      await d.replica.write((tx) => reconcileDocumentRows(tx, "q", new Uint8Array([0, 0]), { session: "session", generation: RESTORED }, d.newId)),
+    ).toBeUndefined();
     expect(await journalState(d.replica)).toEqual(q);
   });
 
@@ -373,9 +388,9 @@ describe("reconciliation after a restore", () => {
     const d = await device();
     const { bytes } = await restoredHistory(d);
     const before = await journalState(d.replica);
-    await expect(
-      d.replica.write((tx) => reconcileDocumentRows(tx, "p", bytes.three, { session: "session", generation: RESTORED }, d.newId)),
-    ).rejects.toThrow("incomplete");
+    await expect(d.replica.write((tx) => reconcileDocumentRows(tx, "p", bytes.three, { session: "session", generation: RESTORED }, d.newId))).rejects.toThrow(
+      "incomplete",
+    );
     expect(await journalState(d.replica)).toEqual(before);
   });
 
@@ -391,9 +406,7 @@ describe("reconciliation after a restore", () => {
     expect(Object.values(ids)).not.toContain(restored[0]!.id);
     expect(d.requests.filter(({ generation: value }) => value === RESTORED).flatMap(({ ids: sent }) => sent)).toEqual([restored[0]!.id]);
     expect(await d.rows()).toEqual([]);
-    expect(d.server.text("p")).toBe(
-      "<paragraph>two</paragraph><paragraph>base</paragraph><paragraph>zero</paragraph><paragraph>one</paragraph>",
-    );
+    expect(d.server.text("p")).toBe("<paragraph>two</paragraph><paragraph>base</paragraph><paragraph>zero</paragraph><paragraph>one</paragraph>");
     expect(await d.recovered()).toBe("three\nfour");
     expect(await d.drafts.read("p")).toEqual({ text: "three\nfour", issue: "dependencies", recovered: true });
     expect(await d.sidebarRecovery()).toEqual(["p"]);
@@ -522,10 +535,11 @@ describe("reconciliation after a restore", () => {
     ipad.receive(base);
     if (downloaded) {
       await d.replica.write((tx) =>
-        tx.run({ table: "download_pages", key: "p" }, "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES ('p', 'document', ?, 'v1', ?)", [
-          generation,
-          d.server.snapshot("p").update,
-        ]),
+        tx.run(
+          { table: "download_pages", key: "p" },
+          "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES ('p', 'document', ?, 'v1', ?)",
+          [generation, d.server.snapshot("p").update],
+        ),
       );
     }
     await d.type(ipad.append("one"), "one");
@@ -557,10 +571,11 @@ describe("reconciliation after a restore", () => {
     d.server.web("p", base);
     ipad.receive(base);
     await d.replica.write((tx) =>
-      tx.run({ table: "download_pages", key: "p" }, "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES ('p', 'document', ?, 'v1', ?)", [
-        generation,
-        d.server.snapshot("p").update,
-      ]),
+      tx.run(
+        { table: "download_pages", key: "p" },
+        "INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES ('p', 'document', ?, 'v1', ?)",
+        [generation, d.server.snapshot("p").update],
+      ),
     );
     // A web paragraph the downloaded body lacks; the iPad saw it (from a snapshot) and typed into it.
     const later = web.append("web");
@@ -619,7 +634,9 @@ describe("reconciliation after a restore", () => {
     await d.drafts.journal.settled();
     const doc = new Doc();
     applyUpdate(doc, base);
-    const result = await d.replica.write((tx) => reconcileDocumentRows(tx, "p", encodeStateAsUpdate(doc), { session: "session", generation: RESTORED }, d.newId));
+    const result = await d.replica.write((tx) =>
+      reconcileDocumentRows(tx, "p", encodeStateAsUpdate(doc), { session: "session", generation: RESTORED }, d.newId),
+    );
     doc.destroy();
     expect(result).toEqual({ renumbered: [], contained: 0, recovered: 2 });
     expect((await d.rows()).map(({ operationId }) => operationId)).not.toContain(current);

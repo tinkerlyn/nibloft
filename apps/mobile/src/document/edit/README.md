@@ -377,12 +377,13 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   generation. While there are any, none of the page's rows is sent or merged. The rows are measured against the base,
   what the iPad knows the server holds of the page in the catalog's generation:
   - after signing in again (the session changed, the generation did not), the downloaded body together with the
-    page's remote and acknowledged rows: the server took them in this generation, and a generation change deletes them
-    from the replica, so none is of an earlier one. A body downloaded before a row was acknowledged lacks that row, and
+    page's remote and acknowledged rows: the server took them in this generation. For a catalog page none is of an
+    earlier one, because a generation change deletes them from the replica; a database row's body has no such purge
+    yet (see [Not yet supported](#not-yet-supported)). A body downloaded before a row was acknowledged lacks that row, and
     a row typed on top of it can only be placed on top of it;
   - after a restore (the generation changed), the new generation's downloaded body alone: what the server took in the
     old generation, the old acknowledged and remote rows included, is not known to be in the body it was restored to.
-    The catalog's purge has deleted those rows already;
+    For a catalog page the catalog's purge has deleted those rows already;
   - a snapshot from the server (inside the request budget) when nothing is downloaded, when the downloaded copy is
     incomplete, or when it cannot place every row: the editing session may have received server content the stored
     copy lacks (a web edit after the download), so no row becomes recovery text before the server's own copy has been
@@ -434,12 +435,20 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   `replica_search_entries` until `finishSearchPurges` deletes them, one page per write. Either way the index has no
   secure-delete, so the page's words stay in older index segments until `finishSearchPurges` rewrites the index
   (`optimize`, see [the search README](../../search/README.md)). The sync engine runs it right after the catalog's
-  write commits and at its start. No query matches a removed row or a retired entry, and a hit needs the page in the
-  catalog, so search never returns them; a kill between the two leaves the text on disk until the next sync or launch.
-  Draft rows keep their old rule: their bytes move to `sync_detached_updates` for the recovery list.
+  write commits and at its start; after a kill in between, at the next sync or launch. No query matches a removed row
+  or a retired entry, and a hit needs the page in the catalog, so search never returns them. Even after the cleanup,
+  earlier versions of the database pages that held the text stay in the replica's write-ahead log
+  (`replica.sqlite-wal`) through passive checkpoints, until the truncating checkpoint when the replica is closed.
+  Nothing in the app reads them, and search never returns them. This is how every revoked page has been treated since
+  the page search index (migration 402); a truncating checkpoint after the cleanup is a follow-up. The account
+  recovery scrub leaves nothing on disk. Draft rows keep their old rule: their bytes move to `sync_detached_updates`
+  for the recovery list.
   `DocumentDrafts.watchAccess(id, { session, generation }, ended)` calls `ended` once when the page stops being a
   Document this account may read in that session and generation; the editing session will use it to close and destroy
-  its document.
+  its document. All of this covers catalog pages only. A database row's Document body (a row that is no catalog page)
+  gets none of it: when its database leaves the catalog or the row leaves its selection, `purgeDatabasePage` clears
+  the database's projections but never touches `document_updates`, so its editor rows, remote and acknowledged rows
+  stay, nothing becomes recovery text and nothing is offered (see [Not yet supported](#not-yet-supported)).
 - **Recovery text.** A page's recovery update is its row of `sync_detached_updates` with operation ID
   `recovered-text`: a fresh Yjs document whose plain paragraphs hold the recovered rows' typed text, joined in sequence
   order as merging joins it. Text recovered later for the same page follows on a new line. Rows that typed nothing
@@ -488,7 +497,9 @@ built from the new body. Each row that integrates without pending structs or del
 generation and keeps its bytes and sequence. From the first row that does not integrate, the rows move to recovery as
 typed text. The session then reopens. A new catalog session for the same account, after signing in again, is
 reconciled the same way, except that the base also holds the acknowledged and remote rows, which stay (see Restore
-reconciliation under As built).
+reconciliation under As built). This covers catalog pages. A database row's Document body is not purged when the
+generation changes: its acknowledged and remote rows of the old generation stay, and the base of a later sign-in would
+count them as the new generation's (see [Not yet supported](#not-yet-supported)).
 
 ### Access ends
 
@@ -499,7 +510,8 @@ the same write as the purge, unacknowledged editor rows are replaced by one reco
 `sync_detached_updates`: a fresh Yjs document whose plain paragraphs hold only the rows' typed text. Their bytes are
 not kept, because a structural edit's update can carry copies of other people's text. The body, remote rows,
 acknowledged rows, head and search entries are deleted, and an open session closes and destroys its document. The
-recovered text appears in the sidebar's recovery list and in the account recovery export, with Copy and Discard.
+recovered text appears in the sidebar's recovery list and in the account recovery export, with Copy and Discard. A
+database row's Document body is not covered yet (see [Not yet supported](#not-yet-supported)).
 
 ### Kill, relaunch and lost replies
 
@@ -630,3 +642,9 @@ The simulator check and the hardware run must keep the 100 ms p95 target while t
   quotes. They stay visible as cards and intact.
 - Wrapping existing text in a quote and changing a list's type. The model has no intent for either.
 - Search of unsent edits: offline search follows the acknowledged body.
+- Access end and restore generation for a database row's Document body. When the row's database leaves the catalog
+  or the row leaves its selection, nothing ends access for its body: `purgeDatabasePage` does not touch
+  `document_updates`, so its editor rows and the server's text stay, nothing becomes recovery text and nothing is
+  offered. When the restore generation changes, its acknowledged and remote rows of the old generation stay, and the
+  base of reconciliation (`knownServerState`) would count them as the new generation's. Both must exist before
+  Documents become editable.

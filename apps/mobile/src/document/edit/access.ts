@@ -201,11 +201,13 @@ export type Reconciled = { renumbered: string[]; contained: number; recovered: n
  * must take a snapshot instead.
  *
  * When every editor row is of that generation (only the catalog session changed, after signing in again), the page's
- * remote and acknowledged rows are added: the server took them in this generation, and a restore generation change
- * deletes them from the replica (the catalog's purge, or a trash hold, which keeps an edited page's unacknowledged
- * rows only), so none of them is of an earlier one. A body downloaded before a row was acknowledged lacks that row, and an editor row
- * typed on top of it can only integrate on top of it. When a row is of an earlier generation, the body alone: what the
- * server took in the old generation is not known to be in the body it was restored to.
+ * remote and acknowledged rows are added: a body downloaded before a row was acknowledged lacks that row, and an editor
+ * row typed on top of it can only integrate on top of it. This takes those rows to be of this generation. For a
+ * catalog page they are: a restore generation change deletes them from the replica (the catalog's purge, or a trash
+ * hold, which keeps an edited page's unacknowledged rows only). A database row's Document body has no such purge yet:
+ * its remote and acknowledged rows of an earlier generation stay, and would be added here (the editor README, "Not yet
+ * supported"). When a row is of an earlier generation, the body alone: what the server took in the old generation is
+ * not known to be in the body it was restored to.
  */
 export function* knownServerState(tx: ReadTransaction, pageId: string, body: Uint8Array, target: { generation: string }): Task<Uint8Array | undefined> {
   const rows = yield* pendingRows(tx, pageId);
