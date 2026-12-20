@@ -113,11 +113,12 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     supportsPageAction: (capability) => operations()?.commands?.[capability] === true,
     lifecycleRevisions: () => operations()?.catalog?.lifecycleRevisions === true,
     coverRevisions: () => operations()?.catalog?.coverRevisions === true,
-    prepareCover: (id, context, draft, file, signal) => coverPreparation(
+    prepareCover: (id, context, draft, file, signal, operationId) => coverPreparation(
       pinned(context.session),
       operations()?.assets?.coverUpload === true,
       operations()?.assets?.coverGallery === true,
-    )(id, context, draft, file, signal),
+      operations()?.assets?.coverReplay === true,
+    )(id, context, draft, file, signal, operationId),
     supportsSidebarCommands: () => operations()?.commands?.sidebar === true,
     supportsPropertyCommands: () => operations()?.commands?.properties === true,
     supportsExactCellDependencies: () => operations()?.commands?.exactCellDependencies === true,

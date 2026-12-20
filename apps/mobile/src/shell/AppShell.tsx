@@ -2300,7 +2300,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             const file = await connectionKeychain.pickCoverImage(path, limit);
             if (file && "error" in file) throw new ConnectionError(file.error);
             return file;
-          }).then((result) => result && sendCover(result))}
+          }, operations.assets?.coverUploadMaxBytes).then((result) => result && sendCover(result))}
           close={() => setCoverPageId(undefined)}
         />
       )}

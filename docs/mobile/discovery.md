@@ -53,6 +53,12 @@ required for members, the app goes straight to the browser.
 Quick capture uses `operations.commands.inboxCapture`. Show the offline capture queue only when this flag
 is true. The flag is optional within contract 2.
 
+`operations.assets.coverReplay` means the cover preparation routes take an `operationId` and return the saved result
+for an exact replay, as described in [assets](../../apps/server/src/mobile/assets/README.md#cover-images). Send the ID
+only when the flag is set: an older server refuses unknown query fields. `operations.assets.coverUploadMaxBytes` is the
+largest file in bytes the cover upload route takes on this instance (`MAX_UPLOAD_MB`). The app refuses a larger picture
+before uploading, also offline. Without it, the app keeps its own limit and the server's `413` decides.
+
 `operations.assets.customIcons` means the device can list the server's custom page icons and read their images,
 as described in [assets](../../apps/server/src/mobile/assets/README.md#custom-icons). Without it, the app offers
 only emoji and keeps showing custom icons that pages already use.

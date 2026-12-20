@@ -8,7 +8,7 @@ import { SettingsRow, SettingsSection } from "../design/SettingsList";
 import { colors, hitTarget, radius, space, typography, type Scheme } from "../design/tokens";
 import type { Translate } from "../sidebar/model";
 import type { LifecycleResult } from "./edits";
-import { coverFailure, type coverGallery } from "./covers";
+import { CoverOverServerLimit, coverFailure, coverLimitMegabytes, type coverGallery } from "./covers";
 import { lifecycleMessages } from "./model";
 
 type Gallery = ReturnType<typeof coverGallery>;
@@ -35,6 +35,7 @@ export function CoverSheet({ t, scheme, online, canUpload, gallery, setCover, ch
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [more, setMore] = useState(false);
   const [message, setMessage] = useState<Parameters<Translate>[0]>();
+  const [messageValues, setMessageValues] = useState<Parameters<Translate>[1]>();
   const [busy, setBusy] = useState(false);
   const editing = useRef(false);
   const mounted = useRef(true);
@@ -79,6 +80,7 @@ export function CoverSheet({ t, scheme, online, canUpload, gallery, setCover, ch
     editing.current = true;
     setBusy(true);
     setMessage(undefined);
+    setMessageValues(undefined);
     try {
       const result = await change();
       if (!mounted.current) return;
@@ -86,6 +88,11 @@ export function CoverSheet({ t, scheme, online, canUpload, gallery, setCover, ch
       else if (result) setMessage(lifecycleMessages[result]);
     } catch (error) {
       if (!mounted.current) return;
+      if (error instanceof CoverOverServerLimit) {
+        setMessage("mobilePageActions.coverTooLargeLimit");
+        setMessageValues({ max: coverLimitMegabytes(error.maxBytes) });
+        return;
+      }
       const failure = coverFailure(error);
       setMessage(
         failure === "cover_storage_limit"
@@ -222,7 +229,7 @@ export function CoverSheet({ t, scheme, online, canUpload, gallery, setCover, ch
       )}
       {!!message && (
         <Text accessibilityRole="alert" style={[styles.credit, secondary]}>
-          {t(message)}
+          {t(message, messageValues)}
         </Text>
       )}
     </Sheet>

@@ -4,7 +4,7 @@ import type { CoverImage } from "../connection/assets";
 import { ConnectionError } from "../connection/errors";
 import { canEditPageTitle } from "../reuse/sidebar";
 import type { CommandDraft, PageFrame } from "../sync/types";
-import type { CoverDraft, StagedCover } from "./covers";
+import { withServerLimit, type CoverDraft, type StagedCover } from "./covers";
 import type { MobileCatalogTrashedPage } from "../reuse/contracts";
 import { assertTrashDocumentSaved, UnsentTrashDocument } from "./trashGuard";
 import { moveFavorite } from "./model";
@@ -103,9 +103,10 @@ export class PageActions {
     return this.appearance(page, { type: "page.setCover", payload: { id: page.id, cover, coverPosition: 50, coverCredit: null } }, online);
   }
 
-  async pickCover(page: PageFrame, online: boolean, pick: (path: string, limit: number) => Promise<CoverImage | null>) {
+  /** `serverMaxBytes` is the server's cover upload limit from discovery, also known offline; an older server has none. */
+  async pickCover(page: PageFrame, online: boolean, pick: (path: string, limit: number) => Promise<CoverImage | null>, serverMaxBytes?: number) {
     if (!canEditPageTitle(page)) return "unchanged";
-    const file = await this.engine.stageCoverImage(page.id, pick);
+    const file = await this.engine.stageCoverImage(page.id, withServerLimit(pick, serverMaxBytes));
     if (!file) return;
     return this.uploadCover(page, file, online);
   }

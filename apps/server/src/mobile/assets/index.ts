@@ -27,7 +27,7 @@ import {
 } from "./manifest.js";
 import { assetActor } from "./receipts.js";
 import { CHUNK_BYTES, createAssetStages } from "./stages.js";
-import { registerDeviceCovers } from "./covers.js";
+import { coverUploadMaxBytes, registerDeviceCovers } from "./covers.js";
 import { registerDeviceIcons } from "./icons.js";
 
 const PATH = "/v1/assets";
@@ -52,7 +52,24 @@ function manifestRefusal(pageId: string, error: unknown) {
 }
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { assets: { manifest: true, resumableUpload: true, coverUpload: true, coverGallery: true, customIcons: true } } }),
+  describe: (app) => {
+    const uploadMaxBytes = coverUploadMaxBytes(app.config.maxUploadMb);
+    return {
+      operations: {
+        assets: {
+          manifest: true,
+          resumableUpload: true,
+          coverUpload: true,
+          coverGallery: true,
+          customIcons: true,
+          coverReplay: true,
+          // Discovery validates the field as a positive safe integer. An "unlimited" or huge MAX_UPLOAD_MB leaves it out,
+          // so the app keeps its own limit and the server's 413 decides, as with an older server.
+          ...(Number.isSafeInteger(uploadMaxBytes) && uploadMaxBytes >= 1 && { coverUploadMaxBytes: uploadMaxBytes }),
+        },
+      },
+    };
+  },
   routes: async (app) => {
     const { db, config } = app;
     registerDeviceCovers(app);

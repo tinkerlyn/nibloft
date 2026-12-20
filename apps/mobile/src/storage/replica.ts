@@ -35,6 +35,21 @@ interface BlobRow extends Row {
   backed_up: number;
 }
 
+/**
+ * Owners whose bytes the server still has and the app can fetch again: downloads and custom icons. An original that
+ * only they own needs no device backup. Every other owner (a cover, file cell or File page draft) is authored work.
+ */
+const onlyRegenerable = `NOT EXISTS (SELECT 1 FROM replica_blob_owners WHERE hash = ? AND NOT (owner GLOB 'download:*' OR owner GLOB 'custom-icon:*'))
+  AND NOT EXISTS (SELECT 1 FROM replica_blob_holds WHERE hash = ? AND reason = 'pending_upload')`;
+
+/** The native cover upload body. `prepareCoverMultipart` writes it to the account's caches folder. */
+const coverSpool = /^cover-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/**
+ * No cover transfer lasts longer: preparation runs right before the upload, whose timeout is at most 15 minutes
+ * (`coverUploadTimeoutMs`), and the upload runs in an in-process session that ends with the app.
+ */
+export const coverSpoolLifetimeMs = 20 * 60_000;
+
 export const walLimitBytes = 8 * 1024 * 1024;
 export const walHardLimitBytes = 128 * 1024 * 1024;
 
@@ -655,6 +670,7 @@ export class Replica {
           if (originalHash.test(name) && !registered.has(name)) await this.#files.remove(child(directory, name));
         }
       }
+      await this.#sweepCoverSpools(Date.now()).catch(() => undefined);
     });
   }
 
@@ -790,7 +806,10 @@ export class Replica {
         const stillRegistered = result.changes === 0 && (await this.#writer.all("SELECT hash FROM replica_blobs WHERE hash = ?", [hash])).length > 0;
         return { deleted: result.changes > 0, referenced: stillRegistered };
       });
-      if (referenced) return false;
+      if (referenced) {
+        await this.#restoreDownloadBackupPolicy(hash, path);
+        return false;
+      }
       const existed = await this.#file(async () => {
         await this.#files.remove(child(this.#layout.authored, hash));
         if (!(await this.#files.exists(path))) return false;
@@ -799,6 +818,54 @@ export class Replica {
       });
       return existed || deleted;
     });
+  }
+
+  /**
+   * Publishing an authored draft over a downloaded original brings the shared file into backup. Once the last authored
+   * owner let go and only downloads or icons still need the file, exclude it from backup again, as a download alone
+   * would have it. Runs on the blob queue, where every publication runs, so no authored owner can arrive meanwhile.
+   */
+  async #restoreDownloadBackupPolicy(hash: string, path: string) {
+    const eligible = await this.#enqueue(this.#writes, () =>
+      this.#writer.all(`SELECT 1 AS eligible FROM replica_blobs WHERE hash = ? AND backed_up = 1 AND ${onlyRegenerable}`, [hash, hash, hash]),
+    );
+    if (!eligible.length) return;
+    const marker = child(this.#layout.authored, hash);
+    // Exclude the file before the registry says so: an interruption leaves a re-runnable purge, never authored work outside backup.
+    await this.#file(async () => {
+      if (await this.#files.exists(path)) await this.#files.protect(path, true);
+      await this.#files.remove(marker);
+    });
+    const updated = await this.#enqueue(this.#writes, () =>
+      this.#write((tx) =>
+        storageTransaction(tx).runInternal(
+          { table: "replica_blobs", key: hash },
+          `UPDATE replica_blobs SET backed_up = 0 WHERE hash = ? AND backed_up = 1 AND ${onlyRegenerable}`,
+          [hash, hash, hash],
+        ),
+      ),
+    );
+    if (updated.changes) return;
+    await this.#file(async () => {
+      if (!(await this.#files.exists(marker))) await this.#files.create(marker, false);
+      if (await this.#files.exists(path)) await this.#files.protect(path, false);
+    });
+  }
+
+  /**
+   * Remove cover upload bodies left behind when iPadOS ended the app during preparation or upload. A body younger
+   * than the longest cover transfer may still be in use and stays. Drafts keep their bytes as originals, never here.
+   */
+  async #sweepCoverSpools(now: number) {
+    const modifiedAt = this.#files.modifiedAt?.bind(this.#files);
+    // Best effort: a leftover body only takes space until the next attempt or cache purge, so it never blocks opening.
+    const names = modifiedAt && (await this.#files.exists(this.#layout.caches)) ? await this.#files.list(this.#layout.caches).catch(() => []) : [];
+    for (const name of names) {
+      if (!coverSpool.test(name)) continue;
+      const path = child(this.#layout.caches, name);
+      const modified = await modifiedAt!(path).catch(() => undefined);
+      if (modified !== undefined && modified < now - coverSpoolLifetimeMs) await this.#files.remove(path).catch(() => undefined);
+    }
   }
 
   async removeCaches(): Promise<void> {

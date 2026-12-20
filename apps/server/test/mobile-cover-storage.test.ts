@@ -228,7 +228,7 @@ it("keeps an expired draft already used as a cover", async () => {
   const sessionId = value<string>("SELECT session_id FROM mobile_cover_drafts WHERE attachment_id = ?", attachmentId)!;
   await setCover(id, cover);
   // A cover written with a page INSERT can still have a draft record. The trigger handles UPDATE.
-  app.db.$client.prepare("INSERT INTO mobile_cover_drafts VALUES (?, ?, ?)").run(attachmentId, sessionId, 1);
+  app.db.$client.prepare("INSERT INTO mobile_cover_drafts(attachment_id, session_id, expires_at) VALUES (?, ?, ?)").run(attachmentId, sessionId, 1);
 
   await expireCoverDrafts(app, afterExpiry());
 
@@ -393,7 +393,7 @@ it("rechecks a late cover update even when the draft record is still pending", a
   await writeDuringScan(id, () => {
     exec("UPDATE pages SET cover = ? WHERE id = ?", cover, id);
     // Keep the candidate pending so the late cover must be found in the changed row.
-    exec("INSERT INTO mobile_cover_drafts VALUES (?, ?, 1)", attachmentId, sessionId);
+    exec("INSERT INTO mobile_cover_drafts(attachment_id, session_id, expires_at) VALUES (?, ?, 1)", attachmentId, sessionId);
   });
 
   expect(await served(cover)).toBe(200);
