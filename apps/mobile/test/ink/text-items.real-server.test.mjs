@@ -490,6 +490,40 @@ it("undoes and redoes text gestures as new revision-checked operations, and drop
   expect((await web(f, pageId, scopeId)).map((entry) => entry.payload.text)).toEqual(["Theirs"]);
 });
 
+it("undoes several text gestures in a row back to before the text was made, and redoes them all, as the browser does", async () => {
+  const f = await fixture();
+  const { pageId, sync, scopeId } = await f.page("whiteboard");
+  const history = new TextHistory();
+  const id = randomUUID();
+  history.record(await gesture(sync, scopeId, { type: "create", id, payload: payload(0, 0, "Walk back") }));
+  history.record(await gesture(sync, scopeId, { type: "transform", id, m: [1, 0, 0, 1, 10, 20] }));
+  history.record(await gesture(sync, scopeId, { type: "transform", id, m: [2, 0, 0, 2, 0, 0], scale: 2 }));
+  history.record(await gesture(sync, scopeId, { type: "width", id, x: 20, width: 150 }));
+  history.record(await gesture(sync, scopeId, { type: "style", id, color: "red" }));
+  history.record(await gesture(sync, scopeId, { type: "delete", id }));
+  const states = [];
+  for (let step = 0; step < 6; step++) {
+    await history.undo(sync, scopeId);
+    const shown = sync.getSnapshot().items.find((entry) => entry.type === "text")?.payload;
+    states.push(shown ? [shown.x, shown.y, shown.size, shown.width ?? null, shown.color] : null);
+  }
+  expect(states).toEqual([
+    [20, 40, 48, 150, "red"],
+    [20, 40, 48, 150, "default"],
+    [20, 40, 48, null, "default"],
+    [10, 20, 24, null, "default"],
+    [0, 0, 24, null, "default"],
+    null,
+  ]);
+  expect(history.canUndo).toBe(false);
+  for (let step = 0; step < 6; step++) await history.redo(sync, scopeId);
+  expect(nativeTexts(sync.getSnapshot().items, scopeId, false, new Set())).toEqual([]);
+  for (let step = 0; step < 2; step++) await history.undo(sync, scopeId);
+  await sync.sync();
+  expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+  expect((await web(f, pageId, scopeId)).map(({ payload }) => [payload.text, payload.width ?? null, payload.color])).toEqual([["Walk back", 150, "default"]]);
+});
+
 /**
  * Make the server ask for a rebase: queued operations are frozen by a first send that never arrives, then the page's
  * low-water mark is raised past their base (as a receipt purge does). `purge` also drops the page's receipts.

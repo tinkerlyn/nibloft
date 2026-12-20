@@ -811,8 +811,6 @@ struct SheetPaper: Decodable, Equatable {
     drag.delegate = self
     return drag
   }()
-  /// Set while the view leaves the screen: a text commit then also goes through the channel (src/ink/channel.ts).
-  private var detachingText = false
   private lazy var cover = InkCanvasCover(host: self) { [weak self] in self?.still() }
   private let paper = InkPaperView()
   private var lastBounds = CGRect.zero
@@ -951,9 +949,11 @@ struct SheetPaper: Decodable, Equatable {
 
   func textIntent(_ json: String, token: String) {
     onTextEdit(["json": json])
-    // React drops a view's events once it unmounted it: a text journalled while leaving the screen also goes through
-    // the channel, and the page keeps each token once (src/ink/objects/useTextTool.ts).
-    if detachingText || window == nil, let channel,
+    // React drops a view's events once it unmounted it, and leaving the page usually ends an editing while the view is
+    // still in the window (the editor resigns as the transition starts, or Text mode is turned off in the same update
+    // that unmounts the view). So every text gesture also goes through the channel, and the page keeps each token
+    // once, whichever path delivers it first (src/ink/objects/useTextTool.tsx).
+    if let channel,
        let wrapped = InkTextIntent.json(["id": token, "edits": [] as [Any], "text": json]) {
       StudyInkModule.detachedCommit(channel: channel, json: wrapped)
     }
@@ -980,9 +980,7 @@ struct SheetPaper: Decodable, Equatable {
 
   override func willMove(toWindow newWindow: UIWindow?) {
     if newWindow == nil, window != nil {
-      detachingText = true
       textLayer.endEditing()
-      detachingText = false
     }
     super.willMove(toWindow: newWindow)
   }

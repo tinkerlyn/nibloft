@@ -6,13 +6,23 @@ import { TextRefused, textMutations, type TextGesture, type TextIntent } from ".
  * Undo and redo of the text gestures made on this iPad on one sheet or board, in Text mode (the browser's
  * history.ts does the same for a board's objects). Every step is a new revision-checked gesture journalled like any
  * other: it applies only while the text is still as the gesture left it (`expectRev`), a deleted text comes back under
- * a fresh ID, and a step that no longer applies is dropped with a message. The drawing's own undo (the tool picker,
- * ⌘Z on the canvas) keeps covering ink only, exactly as before.
+ * a fresh ID, and a step that no longer applies is dropped with a message. As in the browser's entries.ts, a step that
+ * applied puts the text back as it was before the gesture, at a newer revision (or ID): older steps, which expect the
+ * text as it was then, find it there, so undoing several gestures in a row walks back through all of them. The
+ * drawing's own undo (the tool picker, ⌘Z on the canvas) keeps covering ink only, exactly as before.
  */
 export class TextHistory {
   private undos: TextIntent[] = [];
   private redos: TextIntent[] = [];
   private listeners = new Set<() => void>();
+  /** Where a text as it was at a revision is now: `id@rev` to the ID and revision that hold that state. */
+  private links = new Map<string, { id: string; rev: number }>();
+
+  private resolve(id: string, rev: number) {
+    let at = { id, rev };
+    for (let next = this.links.get(`${at.id}@${at.rev}`); next; next = this.links.get(`${at.id}@${at.rev}`)) at = next;
+    return at;
+  }
 
   get canUndo() {
     return this.undos.length > 0;
@@ -51,10 +61,20 @@ export class TextHistory {
     const intent = from.pop();
     this.changed();
     if (!intent) return undefined;
-    const fresh: TextIntent = intent.type === "restore" ? { ...intent, id: newUuid() } : intent;
+    let fresh: TextIntent = intent;
+    if (intent.type === "restore") fresh = { ...intent, id: newUuid() };
+    else if ((intent.type === "patch" || intent.type === "delete") && intent.expectRev !== undefined) {
+      const at = this.resolve(intent.id, intent.expectRev);
+      fresh = { ...intent, id: at.id, expectRev: at.rev };
+    }
     try {
       const gesture = await engine.commitObjects(scopeId, (view) => textMutations(view, scopeId, fresh));
-      if (gesture.mutations.length && gesture.inverse) to.push(gesture.inverse);
+      if (gesture.mutations.length) {
+        // Every text gesture is one revision: what came before it (expectRev - 1) is now the revision this step left.
+        if (intent.type === "patch" && fresh.type === "patch") this.links.set(`${intent.id}@${intent.expectRev - 1}`, { id: fresh.id, rev: fresh.expectRev + 1 });
+        else if (fresh.type === "restore" && fresh.was) this.links.set(`${fresh.was.id}@${fresh.was.rev}`, { id: fresh.id, rev: 1 });
+        if (gesture.inverse) to.push(gesture.inverse);
+      }
       this.changed();
       return gesture;
     } catch (error) {

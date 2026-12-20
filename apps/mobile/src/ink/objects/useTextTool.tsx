@@ -173,9 +173,13 @@ export function useTextTool({
     [engine, scopeId, history, keep],
   );
 
-  /** A text gesture from the native view, as its event or through the channel: each token is journalled once. */
+  /**
+   * A text gesture from the native view, as its event or through the channel: each token is journalled once. Through
+   * the channel the token was already claimed when it was delivered (src/ink/channel.ts `deliverDetached`): `claimed`
+   * then skips the claim, which would otherwise find it taken and drop the text.
+   */
   const fromNative = useCallback(
-    (json: string) => {
+    (json: string, claimed = false) => {
       let parsed: TextIntent & { token?: string };
       try {
         parsed = JSON.parse(json) as TextIntent & { token?: string };
@@ -183,7 +187,7 @@ export function useTextTool({
         return;
       }
       const { token, ...rest } = parsed;
-      if (token && !claimInkCommit(channel, token)) return;
+      if (token && !claimed && !claimInkCommit(channel, token)) return;
       const signal = rest as { type: string; id?: string; of?: string };
       if (signal.type === "restored") {
         // The view shows the refused text in an editor again: it no longer needs keeping in Changes not sent.
@@ -205,6 +209,7 @@ export function useTextTool({
   );
 
   const onTextEdit = useCallback((event: TextEditEvent) => fromNative(event.nativeEvent.json), [fromNative]);
+  const fromChannel = useCallback((json: string) => fromNative(json, true), [fromNative]);
   const onTextSelection = useCallback((event: TextSelectionEvent) => {
     const { id, rect } = event.nativeEvent;
     setSelection(id && rect ? { id, rect } : null);
@@ -239,7 +244,8 @@ export function useTextTool({
         setStyle({ ...lastStyle, color });
         if (target) void run({ type: "style", id: target.id, color });
       } else if (target && (pick === "front" || pick === "back")) void run({ type: "order", id: target.id, where: pick });
-      else if (target && pick === "duplicate") void run({ type: "duplicate", id: target.id, newId: newUuid() });
+      // As in the browser, the copy is selected: the reply under a fresh token tells the view to select it.
+      else if (target && pick === "duplicate") void run({ type: "duplicate", id: target.id, newId: newUuid() }, newUuid());
       else if (target && pick === "delete") void run({ type: "delete", id: target.id });
       setPopover(false);
     },
@@ -262,7 +268,7 @@ export function useTextTool({
   return {
     viewProps: { texts, textMode: mode && editable, textsEditable: editable, textReply: reply, onTextEdit, onTextSelection },
     /** A text journalled through the channel (src/ink/channel.ts) while its view left the screen. */
-    fromChannel: fromNative,
+    fromChannel,
     selection: selectedText && selection ? { id: selectedText.id, rect: selection.rect, size: selectedText.payload.size, color: selectedText.payload.color } : null,
     style,
     popover,

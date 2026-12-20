@@ -34,7 +34,7 @@ export type TextIntent =
   /** Undo and redo of a change: fields and order set back, only while the item is still at `expectRev`. */
   | { type: "patch"; id: string; patch?: MergePatch; order?: string; expectRev: number }
   /** Undo of a delete, or "Add as a copy" from Changes not sent: the saved payload again, under a fresh ID. */
-  | { type: "restore"; id: string; scopeId: string; payload: Record<string, unknown>; order?: string };
+  | { type: "restore"; id: string; scopeId: string; payload: Record<string, unknown>; order?: string; was?: { id: string; rev: number } };
 
 /** The sizes and colours the browser's text tool offers (style.ts `TEXT_SIZES`, `TEXT_COLORS`). */
 export const TEXT_SIZES = [16, 24, 36, 56] as const;
@@ -271,7 +271,7 @@ const beforeOf = (payload: Record<string, unknown>, patch: MergePatch) =>
 function deletion(current: LocalItem): TextGesture {
   return {
     mutations: [{ op: "delete", id: current.id, baseRev: current.rev }],
-    inverse: { type: "restore", id: "", scopeId: current.scopeId, payload: current.payload, order: current.order },
+    inverse: { type: "restore", id: "", scopeId: current.scopeId, payload: current.payload, order: current.order, was: { id: current.id, rev: current.rev } },
   };
 }
 
