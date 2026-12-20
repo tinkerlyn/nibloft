@@ -50,7 +50,8 @@ describe("the text a draft save typed", () => {
     // The line ends with the letter the typing ends with.
     expect(addedText("Owner wrote qzxserverword here", "Owner wrote \nqzxserverword here and mine")).toBe("\n and mine");
     expect(addedText("note", "note note")).toBe(" note");
-    expect(addedText(`Mine\n${BOB}`, `${BOB}!`)).toBe("!");
+    // Deleting a line and typing elsewhere in one save: nothing tells the typing from a move, so nothing is recorded.
+    expect(addedText(`Mine\n${BOB}`, `${BOB}!`)).toBe("");
     expect(addedText("abc def", "abc")).toBe("");
     expect(addedText("", "")).toBe("");
   });
@@ -58,6 +59,189 @@ describe("the text a draft save typed", () => {
   it("never splits a character outside the Basic Multilingual Plane", () => {
     expect(addedText("a\u{1F600}", "a\u{1F603}")).toBe("\u{1F603}");
     expect(addedText("\u{1F600}b", "\u{1F603}b")).toBe("\u{1F603}");
+    // The same low surrogate after different high ones.
+    expect(addedText("a\u{10000}", "a\u{10400}")).toBe("\u{10400}");
+  });
+
+  it("is nothing when the save moved text: a paragraph moved above someone else's line, two lines swapped", () => {
+    const mine = "My own paragraph, longer than Bob's line";
+    expect(addedText(`${mine}\nBob kqsecret`, `Bob kqsecret\n${mine}`)).toBe("");
+    expect(addedText("ak", "ka")).toBe("");
+    expect(addedText("xxxxxxxSECRET", "SECRETxxxxxxx")).toBe("");
+    // Moved, and typed at the end, in one save: the typing goes with the move.
+    expect(addedText(`${mine}\nBob kqsecret`, `Bob kqsecret\n${mine} more`)).toBe("");
+  });
+
+  it("is the new text of a replacement that shares no character with what it replaced, and nothing otherwise", () => {
+    expect(addedText("Typed in Note\nKQ XZ", "Typed in Note\nmine")).toBe("mine");
+    expect(addedText("hello world", "hello there")).toBe("");
+  });
+});
+
+/** Text other people wrote uses this alphabet, which the person's typing never uses. */
+const FOREIGN = "KQXZWVJ";
+const OWN = "abcdefghij ";
+
+/** A small seeded generator, so that a failure can be replayed. */
+function generator(seed: number) {
+  let state = seed;
+  const next = () => (state = (state * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  const below = (n: number) => Math.floor(next() * n);
+  const pick = (alphabet: string, length: number) => Array.from({ length }, () => alphabet[below(alphabet.length)]).join("");
+  return { next, below, pick };
+}
+
+/** Every character of `part` is one of `whole`'s, as many times at most. */
+function within(part: string, whole: string) {
+  const counts = new Map<string, number>();
+  for (const character of whole) counts.set(character, (counts.get(character) ?? 0) + 1);
+  for (const character of part) {
+    const left = counts.get(character) ?? 0;
+    if (!left) return false;
+    counts.set(character, left - 1);
+  }
+  return true;
+}
+
+type Random = ReturnType<typeof generator>;
+type Edit = (text: string, random: Random) => { text: string; typed: string };
+
+/** What one save can hold, one change at a time: what the person typed with each, and nothing for a move. */
+const edits: Record<string, Edit> = {
+  insert(text, { below, pick }) {
+    const at = below(text.length + 1);
+    const typed = pick(OWN, 1 + below(6));
+    return { text: text.slice(0, at) + typed + text.slice(at), typed };
+  },
+  delete(text, { below }) {
+    const at = below(text.length + 1);
+    return { text: text.slice(0, at) + text.slice(at + below(8)), typed: "" };
+  },
+  replace(text, { below, pick }) {
+    const at = below(text.length + 1);
+    const typed = pick(OWN, 1 + below(6));
+    return { text: text.slice(0, at) + typed + text.slice(at + 1 + below(8)), typed };
+  },
+  move(text, { below }) {
+    const at = below(text.length + 1);
+    const cut = text.slice(at, at + 1 + below(12));
+    const rest = text.slice(0, at) + text.slice(at + cut.length);
+    const to = below(rest.length + 1);
+    return { text: rest.slice(0, to) + cut + rest.slice(to), typed: "" };
+  },
+  swap(text, { below }) {
+    const lines = text.split("\n");
+    const [a, b] = [below(lines.length), below(lines.length)];
+    [lines[a], lines[b]] = [lines[b]!, lines[a]!];
+    return { text: lines.join("\n"), typed: "" };
+  },
+  enter(text, { below }) {
+    const at = below(text.length + 1);
+    return { text: `${text.slice(0, at)}\n${text.slice(at)}`, typed: "\n" };
+  },
+};
+
+/** Paragraphs of the person's sent text and of other people's, as a page's body after a download. */
+function body(random: Random, foreignOnly = false) {
+  return Array.from({ length: 1 + random.below(4) }, () => {
+    const foreign = foreignOnly || random.next() < 0.6;
+    return random.pick(foreign ? FOREIGN : OWN, 1 + random.below(14));
+  }).join("\n");
+}
+
+describe("the text a draft save typed, whatever the save holds", () => {
+  const names = Object.keys(edits);
+
+  it("never holds a character of someone else's text, nor more of any character than the save typed", () => {
+    const random = generator(20261220);
+    const failures: unknown[] = [];
+    for (let run = 0; run < 30_000; run++) {
+      const before = body(random);
+      // One, two or several changes in one save: a drag, keystrokes coalesced while a save was being written, the
+      // typing done while saves were refused.
+      const count = run % 3 === 0 ? 1 : run % 3 === 1 ? 2 : 3 + random.below(4);
+      let text = before;
+      let typed = "";
+      for (let change = 0; change < count; change++) {
+        const result = edits[names[random.below(names.length)]!]!(text, random);
+        text = result.text;
+        typed += result.typed;
+      }
+      const recorded = addedText(before, text);
+      if ([...recorded].some((character) => FOREIGN.includes(character)) || !within(recorded, typed)) failures.push({ before, after: text, typed, recorded });
+    }
+    expect(failures.slice(0, 5)).toEqual([]);
+  });
+
+  it("never holds someone else's text across the saves of a plain-text buffer, each compared with the one before", () => {
+    const random = generator(7);
+    for (let run = 0; run < 3_000; run++) {
+      let text = body(random);
+      let recorded = "";
+      let typed = "";
+      for (let save = 0; save < 6; save++) {
+        let next = text;
+        for (let change = 0; change < 1 + random.below(3); change++) {
+          const result = edits[names[random.below(names.length)]!]!(next, random);
+          next = result.text;
+          typed += result.typed;
+        }
+        recorded += addedText(text, next);
+        text = next;
+      }
+      expect([...recorded].filter((character) => FOREIGN.includes(character))).toEqual([]);
+      expect(within(recorded, typed)).toBe(true);
+    }
+  });
+
+  it("is exactly what one insertion typed, and what one replacement of other people's text typed", () => {
+    const random = generator(11);
+    for (let run = 0; run < 10_000; run++) {
+      const before = body(random, true);
+      const at = random.below(before.length + 1);
+      const typed = random.pick(OWN, 1 + random.below(10));
+      expect(addedText(before, before.slice(0, at) + typed + before.slice(at))).toBe(typed);
+      const end = at + 1 + random.below(6);
+      expect(addedText(before, before.slice(0, at) + typed + before.slice(end))).toBe(typed);
+    }
+  });
+
+  it("is what one insertion typed, up to where it lies among equal characters, on a body with the person's own text", () => {
+    const random = generator(13);
+    for (let run = 0; run < 10_000; run++) {
+      const before = body(random);
+      const at = random.below(before.length + 1);
+      const typed = random.pick(OWN, 1 + random.below(10));
+      const recorded = addedText(before, before.slice(0, at) + typed + before.slice(at));
+      expect(within(recorded, typed) && within(typed, recorded)).toBe(true);
+    }
+  });
+});
+
+describe("the cost of recording what a draft save typed", () => {
+  const random = generator(3);
+  const text = Array.from({ length: 400 }, (_, line) => `Line ${line} ${random.pick("abcdefghijklmnopqrstuvwxyz ", 52)}`)
+    .join("\n")
+    .slice(0, 23_900);
+  /** The fastest of three runs, so that a pause of the test process is not counted. */
+  const time = (before: string, after: string) => {
+    let best = Infinity;
+    let recorded = "";
+    for (let run = 0; run < 3; run++) {
+      const start = performance.now();
+      recorded = addedText(before, after);
+      best = Math.min(best, performance.now() - start);
+    }
+    return { best, recorded };
+  };
+
+  it("adds a few milliseconds at most to a save of a draft of the largest size", () => {
+    const pasted = random.pick("abcdefghij ", 2_000);
+    const paste = time(text, pasted + text);
+    expect(paste.recorded).toBe(pasted);
+    const replaced = time(text, random.pick("abcdefghij \n", 5_000) + text.slice(5_000));
+    const all = time(text, random.pick("abcdefghijklmnopqrstuvwxyz \n", 23_900));
+    for (const { best } of [paste, replaced, all]) expect(best).toBeLessThan(50);
   });
 });
 
@@ -66,9 +250,10 @@ describe("the text of a row written before saves recorded it", () => {
     const { mine, base } = page();
     const enter = save(base, `Mine\nBob kqbobfirst \nkqbobsecond and mine`);
     const own = save(enter.state, `Mine\nBob kqbobfirst \nkqbobsecond and mine\nOwn line`);
-    expect(ownRowTexts([mine, enter.row, own.row])).toEqual(["Mine", "", "Own line"]);
+    // A row's new paragraph starts a new line, as Enter does in a recorded save.
+    expect(ownRowTexts([mine, enter.row, own.row])).toEqual(["Mine", "", "\nOwn line"]);
     // The order of the rows does not matter.
-    expect(ownRowTexts([own.row, enter.row, mine])).toEqual(["Own line", "", "Mine"]);
+    expect(ownRowTexts([own.row, enter.row, mine])).toEqual(["\nOwn line", "", "Mine"]);
   });
 
   it("is nothing for a row rewritten from someone else's line character by character", () => {
@@ -96,7 +281,13 @@ describe("the text of a row written before saves recorded it", () => {
     const own = save(base, `Mine\n${BOB}\nOwn`);
     const deleted = web(own.state, (fragment) => ((fragment.get(1) as XmlElement).get(0) as XmlText).delete(4, 11));
     const later = save(deleted.state, `Mine\nBob kqbobsecond\nOwn\nMore`);
-    expect(ownRowTexts([mine, own.row, later.row])).toEqual(["Mine", "Own", ""]);
+    expect(ownRowTexts([mine, own.row, later.row])).toEqual(["Mine", "\nOwn", ""]);
+  });
+
+  it("is the same for a row given twice, as when it is in both tables: a row is never its own base", () => {
+    const { mine, base } = page();
+    const enter = save(base, `Mine\nBob kqbobfirst \nkqbobsecond and mine`);
+    expect(ownRowTexts([mine, enter.row, enter.row.slice()])).toEqual(["Mine", "", ""]);
   });
 
   it("is nothing for a row that holds items of several clients, or that cannot be read", () => {

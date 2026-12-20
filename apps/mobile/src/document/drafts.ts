@@ -9,7 +9,7 @@ import { recoveryLocked } from "../sync/outbox";
 import type { CommandContext } from "../sync/types";
 import { draftParagraphs, draftText, editDraft } from "./draftText";
 import { DocumentJournal, type Block } from "./edit/journal";
-import { deleteDraftText, RECOVERED_TEXT, readRecoveredText, readTrashHolds, recordDraftText } from "./edit/access";
+import { appendDraftText, deleteDraftText, RECOVERED_TEXT, readRecoveredText, readTrashHolds, recordDraftText } from "./edit/access";
 import { addedText } from "./edit/typed";
 import { DocumentRequestBudget, DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
@@ -30,7 +30,7 @@ type Draft = CommandContext & {
 };
 type DraftRead = {
   text: string; base?: Uint8Array;
-  issue?: Refusal | "rich" | "upgrade";
+  issue?: Refusal | "rich" | "upgrade" | "ended";
   /** Text recovered from editor rows, offered with Copy and Discard only: nothing is left to retry. */
   recovered?: true;
 };
@@ -127,8 +127,10 @@ function* recoverText(tx: ReadTransaction, id: string) {
 }
 
 /**
- * Text recovered from a page's editor rows, for a page with no draft of this session: when access ended the page is
- * gone; when a restore or a new session could not place the rows, the page is there but lacks what they depend on.
+ * Text recovered from a page's editor rows or draft rows, for a page with no draft of this session. When the catalog
+ * does not list the page, it is gone. When it does, either access to it ended and was granted again, or a restore or a
+ * new session could not place the rows and the page lacks what they depend on: a page created on this iPad keeps
+ * which (`endDraftAccess`); an editor page always reads as the second.
  */
 function* recovered(tx: ReadTransaction, id: string): Task<DraftRead | undefined> {
   const catalog = yield* readCatalogState(tx);
@@ -136,7 +138,9 @@ function* recovered(tx: ReadTransaction, id: string): Task<DraftRead | undefined
   const text = yield* readRecoveredText(tx, id);
   if (text === undefined) return;
   const [page] = yield* tx.all("SELECT 1 FROM sync_frames WHERE key = 'page:' || ?", [id]);
-  return { text, issue: page ? "dependencies" : "gone", recovered: true };
+  if (!page) return { text, issue: "gone", recovered: true };
+  const [draft] = yield* tx.all<{ refusal: string | null }>("SELECT refusal FROM document_drafts WHERE page_id = ?", [id]);
+  return { text, issue: draft && draft.refusal !== "dependencies" ? "ended" : "dependencies", recovered: true };
 }
 
 function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire: boolean) {
@@ -338,9 +342,14 @@ export class DocumentDrafts {
           yield* tx.run({ table: "sync_detached_updates", key: id },
             `INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES (?, ?, ?)
              ON CONFLICT(page_id, operation_id) DO UPDATE SET bytes = excluded.bytes`, [id, access.draft.create_id, bytes]);
-          // The buffer holds the whole text as the person saw it. What they typed into it since the editor's base is
-          // what they keep if access to the page ends.
-          yield* recordDraftText(tx, id, access.draft.create_id, addedText(paragraphs ? draftText(paragraphs) : "", value));
+          // The buffer holds the whole text as the person saw it. What each save typed into it, from the text the
+          // previous save left (or the editor's base, for the first), is what they keep if access to the page ends.
+          // Without either, nothing tells what they typed: the text is the page's, other people's included.
+          const previous = access.draft.recovery_text;
+          const seen = previous ?? (paragraphs ? draftText(paragraphs) : undefined);
+          const typed = seen === undefined ? "" : addedText(seen, value);
+          if (previous === null) yield* recordDraftText(tx, id, access.draft.create_id, typed);
+          else yield* appendDraftText(tx, id, access.draft.create_id, typed);
           return base;
         }
         const before = draftText(paragraphs);

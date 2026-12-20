@@ -1,4 +1,3 @@
-import { diffChars } from "diff";
 import { ContentString, createID, decodeUpdate, ID, isDeleted, Item, mergeDeleteSets } from "yjs";
 
 /**
@@ -8,13 +7,30 @@ import { ContentString, createID, decodeUpdate, ID, isDeleted, Item, mergeDelete
  */
 
 const high = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const low = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 
 /**
- * The characters `after` adds to `before`, joined in order: what one save of the plain-text draft typed or pasted.
- * Characters that only moved (Enter in the middle of a line moves its end to a new line) are not added; text deleted
- * adds nothing. The common start is skipped before the character diff, which matches what follows the change from its
- * start: trimming a common end too would match the last character typed with the end of the line, and Enter in
- * "…here" followed by " and mine" would read "\ne and min".
+ * The text one save of the plain-text draft typed or pasted, from the text before it and after it. A save holds the
+ * whole text, so what changed is inferred, and a save can hold more than one change: a drag inside the field, keystrokes
+ * coalesced while an earlier save was being written, or typing after saves that were refused. Text that moved within
+ * the save is not typed, and it can be someone else's (moving a paragraph above someone else's line looks exactly like
+ * typing that line). So the rule records only what the save certainly added, and records nothing when that is not
+ * clear. After the common start and end of the two texts, one stretch of the old text was replaced by a stretch of new:
+ *
+ * - nothing was replaced (an insertion, Enter included): the new stretch;
+ * - the new stretch has no character in common with the old one (a deletion, or a replacement by fresh characters):
+ *   the new stretch;
+ * - otherwise, when the old text from the common start on survives whole and in order in the new text, the save only
+ *   inserted, at one place or several (Enter in someone else's line and typing at its end): what is left of the new text
+ *   once the old is taken out of it, in order, matched from the start;
+ * - otherwise the save removed characters and added some that were among those it removed: a move, a swap, or a
+ *   replacement sharing a character with what it replaced (autocorrect, a paste over a selection), or several changes
+ *   including a deletion. It records nothing.
+ *
+ * Whatever the save did, the result never holds more of any character than the save added to the text (its count after
+ * minus its count before), so never a character the person did not type or paste in that save. The common end is
+ * trimmed only to find the replaced stretch: matched from the start, the end of the line stays with the line, and Enter
+ * in "…here" followed by " and mine" reads "\n and mine". Linear in the length of the text.
  */
 export function addedText(before: string, after: string): string {
   const limit = Math.min(before.length, after.length);
@@ -22,13 +38,22 @@ export function addedText(before: string, after: string): string {
   while (start < limit && before.charCodeAt(start) === after.charCodeAt(start)) start++;
   // Never split a surrogate pair between the common part and the change.
   if (start > 0 && high(after.charCodeAt(start - 1))) start--;
-  const removed = before.slice(start);
-  const added = after.slice(start);
+  let end = 0;
+  while (end < limit - start && before.charCodeAt(before.length - 1 - end) === after.charCodeAt(after.length - 1 - end)) end++;
+  if (end > 0 && low(after.charCodeAt(after.length - end))) end--;
+  const removed = before.slice(start, before.length - end);
+  const added = after.slice(start, after.length - end);
   if (!removed || !added) return added;
-  return diffChars(removed, added)
-    .filter((change) => change.added)
-    .map((change) => change.value)
-    .join("");
+  const old = new Set(removed);
+  if (![...added].some((character) => old.has(character))) return added;
+  const rest = [...before.slice(start)];
+  const kept: string[] = [];
+  let next = 0;
+  for (const character of after.slice(start)) {
+    if (next < rest.length && character === rest[next]) next++;
+    else kept.push(character);
+  }
+  return next === rest.length ? kept.join("") : "";
 }
 
 type Decoded = ReturnType<typeof decodeUpdate>;
@@ -54,6 +79,9 @@ function shape(update: Uint8Array): Shape | undefined {
   }
   let text = "";
   const refs: ID[] = [];
+  const items = new Map<string, Item>();
+  for (const struct of decoded.structs) if (struct instanceof Item) items.set(`${struct.id.client}:${struct.id.clock}`, struct);
+  const item = (id: unknown) => (id instanceof ID ? items.get(`${id.client}:${id.clock}`) : undefined);
   for (const struct of decoded.structs) {
     if (!(struct instanceof Item)) continue;
     for (const id of [struct.origin, struct.rightOrigin, struct.parent]) if (id instanceof ID) refs.push(id);
@@ -64,8 +92,11 @@ function shape(update: Uint8Array): Shape | undefined {
       if (!isDeleted(decoded.ds, createID(client, clock + offset))) value += struct.content.str[offset];
     }
     if (!value) continue;
-    // An item with no left neighbour starts a text: a new paragraph or the start of an existing one.
-    text += text && struct.origin === null ? `\n${value}` : value;
+    // An item with no left neighbour starts a text. When the row created its paragraph after another one, the text
+    // starts a new line, as Enter does in a recorded save ("\n" and the line); otherwise it starts the text of a line
+    // that was there, which is put on a line of its own after text the row inserted elsewhere.
+    const paragraph = struct.origin === null ? item(item(struct.parent)?.parent) : undefined;
+    text += (paragraph ? paragraph.origin !== null : text && struct.origin === null) ? `\n${value}` : value;
   }
   return {
     clients: [...new Set(decoded.structs.map((struct) => struct.id.client))],
@@ -79,14 +110,17 @@ function shape(update: Uint8Array): Shape | undefined {
 /**
  * The clients whose items a row deleted itself. Its delete set also holds what was deleted before it was written, so
  * the deletions of each row it was written on are taken out: a row that holds an item this row is placed next to or
- * inside of. That row's update, its deletions included, was in this row's base. A deletion that reached the iPad from
- * the server between two rows stays in: it counts as the later row's, which then gives no text.
+ * inside of. That row's update, its deletions included, was in this row's base. A row that holds an item of this row
+ * is never its base, whatever its position in the list: the same row given twice (a row in both tables), or a later
+ * update that merged it. A deletion that reached the iPad from the server between two rows stays in: it counts as the
+ * later row's, which then gives no text.
  */
 function deletedClients(row: Shape, rows: readonly (Shape | undefined)[]): number[] {
+  const overlaps = (a: Shape["spans"][number], b: Shape["spans"][number]) => a.client === b.client && a.clock < b.end && b.clock < a.end;
   const bases = rows.filter(
     (other): other is Shape =>
       !!other &&
-      other !== row &&
+      !other.spans.some((span) => row.spans.some((own) => overlaps(span, own))) &&
       row.refs.some((id) => other.spans.some(({ client, clock, end }) => client === id.client && clock <= id.clock && id.clock < end)),
   );
   const known = mergeDeleteSets(bases.map(({ ds }) => ds));
@@ -108,7 +142,8 @@ function deletedClients(row: Shape, rows: readonly (Shape | undefined)[]): numbe
  * it deletes an item of a client that is not the iPad's own, or of an untrusted client (`deletedClients`): its copies
  * may be someone else's text, and so may the copies of those copies. A row gives its text only when it inserts items of
  * one trusted own client; otherwise "", the characters typed with it included: they cannot be told from the copies.
- * Each paragraph a row starts begins on a new line.
+ * A paragraph the row created after another one begins with a line break, as in a recorded save, so the texts of
+ * several rows join without one.
  */
 export function ownRowTexts(rows: readonly Uint8Array[]): string[] {
   const shapes = rows.map(shape);

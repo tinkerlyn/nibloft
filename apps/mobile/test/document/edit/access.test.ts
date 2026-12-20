@@ -6,7 +6,7 @@ import { applyUpdate, Doc, encodeStateAsUpdate } from "yjs";
 import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
 import { AccountRecovery, type RecoveryIntent } from "../../../src/account/recovery/flow";
 import { apiError } from "../../../src/connection/errors";
-import { knownServerState, pendingDocumentEdits, reconcileDocumentRows, RECOVERED_TEXT } from "../../../src/document/edit/access";
+import { knownServerState, pendingDocumentEdits, reconcileDocumentRows, RECOVERED_TEXT, recordDraftText } from "../../../src/document/edit/access";
 import { appendDocumentEdit, markDispatched, mergeUndispatched } from "../../../src/document/edit/journal";
 import { finishSearchPurges } from "../../../src/search/indexing";
 import { searchReplica } from "../../../src/search/query";
@@ -719,8 +719,8 @@ describe("access ends", () => {
 });
 
 describe("the recovery export of a damaged replica", () => {
-  /** A replica with an unsent draft row, opened with `migrations`, then damaged so that opening it fails. */
-  async function damaged(migrations: typeof replicaMigrations, change?: (directory: string) => Promise<void>) {
+  /** A replica with an unsent draft row (or what `fill` writes), opened with `migrations`, then damaged so that opening it fails. */
+  async function damaged(migrations: typeof replicaMigrations, change?: (directory: string) => Promise<void>, fill?: (replica: Replica) => Promise<unknown>) {
     const root = makeTestTempDir("nibloft-salvage-");
     cleanup.push(() => removeTestTempDir(root));
     let broken = false;
@@ -739,7 +739,9 @@ describe("the recovery export of a damaged replica", () => {
     manager.registerUnsentWork(pendingSyncWork);
     manager.registerUnsentWork(pendingDocumentEdits);
     const replica = await manager.open(identity);
-    await replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "draft-row", bytes: author().append("typed"), origin: "local" }));
+    await (fill
+      ? fill(replica)
+      : replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "draft-row", bytes: author().append("typed"), origin: "local" })));
     await replica.close();
     const [key] = readdirSync(join(root, "accounts"));
     await change?.(join(root, "accounts", key!));
@@ -764,6 +766,20 @@ describe("the recovery export of a damaged replica", () => {
     // The row has no recorded typed text on that schema; it changes nobody else's text, so it gives the text it inserted.
     expect(data.documentUpdates.map(({ operationId }) => operationId)).toEqual(["unsent-text"]);
     expect(exportedText(data.documentUpdates[0]!)).toBe("typed");
+  });
+
+  it("offers a draft row's recorded typed text, not the text its bytes hold", async () => {
+    const data = await damaged(replicaMigrations, undefined, (replica) =>
+      replica.write(function* (tx) {
+        // The row carries words someone else wrote, as a row that pressed Enter in their line does.
+        yield* appendDocumentUpdate(tx, { pageId: "p", operationId: "draft-row", bytes: author().append("qzxserverword and mine"), origin: "local" });
+        yield* recordDraftText(tx, "p", "draft-row", " and mine");
+      }),
+    );
+    expect(data.unreadable ?? []).toEqual([]);
+    expect(data.documentUpdates.map(({ operationId }) => operationId)).toEqual(["unsent-text"]);
+    expect(exportedText(data.documentUpdates[0]!)).toBe(" and mine");
+    expect(Buffer.from(data.documentUpdates[0]!.updateBase64url, "base64url").includes(Buffer.from("qzxserverword"))).toBe(false);
   });
 
   it("counts the journal as unreadable when the replica applied its migration and the table cannot be read", async () => {

@@ -18,12 +18,17 @@ export type RecoveryIntent = {
   scrubbed?: true;
   personalScrubbed?: true;
   inkScrubbed?: true;
+  /** Unsent Document rows became recovery text in the scrub (`endAccountDocumentAccess`); earlier releases kept them. */
+  documentScrubbed?: true;
   deferred?: true;
   expiredSession?: string | null;
   unfinishedImports?: number;
   /** The connection retired the ended session's credential. A later credential belongs to a new sign-in. */
   credentialRetired?: true;
 };
+
+/** Every step of the scrub ran, in this release or an earlier one. */
+const scrubbed = (intent: RecoveryIntent) => !!(intent.scrubbed && intent.personalScrubbed && intent.inkScrubbed && intent.documentScrubbed);
 
 export interface RecoveryJournal {
   load(): Promise<RecoveryIntent | null>;
@@ -212,7 +217,7 @@ export class AccountRecovery {
   }
 
   private async prepareChoice(intent: RecoveryIntent) {
-    if (intent.scrubbed && intent.personalScrubbed && intent.inkScrubbed) return this.journal.save(intent);
+    if (scrubbed(intent)) return this.journal.save(intent);
     let replica: Replica;
     try {
       replica = await this.manager.open(this.identity);
@@ -246,13 +251,15 @@ export class AccountRecovery {
       });
       await replica.removeDownloadedFiles();
     } else {
-      // A deferred choice may have been scrubbed by an earlier release.
+      // A deferred choice may have been scrubbed by an earlier release: what later releases added runs now, in one
+      // write, once (an interrupted write runs again whole, and each step finds nothing left to do the second time).
       await replica.write(function* (tx) {
         if (!intent.personalScrubbed) yield* scrubPersonal(tx);
         if (!intent.inkScrubbed) yield* purgeInk(tx);
+        if (!intent.documentScrubbed) yield* endAccountDocumentAccess(tx);
       });
     }
-    await this.journal.save({ ...intent, scrubbed: true, personalScrubbed: true, inkScrubbed: true });
+    await this.journal.save({ ...intent, scrubbed: true, personalScrubbed: true, inkScrubbed: true, documentScrubbed: true });
   }
 
   async confirmation(show: boolean) {
@@ -270,7 +277,7 @@ export class AccountRecovery {
   async export(share: ShareRecovery, summary: (count: number) => string) {
     const intent = await this.journal.load();
     if (intent?.phase !== "choice") return false;
-    if (!intent.scrubbed || !intent.personalScrubbed || !intent.inkScrubbed) await this.prepareChoice(intent);
+    if (!scrubbed(intent)) await this.prepareChoice(intent);
     const { shared, canPurge } = await this.sharePendingWork(share, summary);
     if (shared && canPurge) {
       await this.journal.save({ ...intent, phase: "discard" });

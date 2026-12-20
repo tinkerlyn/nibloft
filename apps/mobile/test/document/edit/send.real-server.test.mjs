@@ -1125,7 +1125,7 @@ it("after signing in again, sends a draft row of the earlier session once under 
   expect(f.serverText(id)).toBe("<paragraph>Draft line one</paragraph><paragraph>Draft line two</paragraph><paragraph>Draft line three</paragraph>");
 }, 90_000);
 
-it("when access to a draft page is revoked and granted again, offers only what was typed, and new typing goes against the server's body", async () => {
+it("when access to a draft page is revoked and granted again, offers only what was typed and takes no more typing into the draft; the editor types against the server's body", async () => {
   const f = await fixture();
   const ipad = await f.device();
   const id = await sentDraft(f, ipad);
@@ -1153,8 +1153,10 @@ it("when access to a draft page is revoked and granted again, offers only what w
 
   ok(await f.browser.put(`/api/workspaces/${f.workspaceId}/members`, { userId: f.memberId, role: "editor" }));
   expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
-  // The earlier text stays offered beside the page, which opens from the server's body: the draft is retired.
-  expect(await ipad.drafts.read(id)).toEqual({ text: "\n and mine", issue: "dependencies", recovered: true });
+  // The earlier text stays offered beside the page, which opens from the server's body: the draft is retired, says
+  // that access ended, and takes no more typing. Today's build shows "Continue editing on the web" once the text is
+  // discarded; only with the editor switch on does typing go into the page, against the server's body.
+  expect(await ipad.drafts.read(id)).toEqual({ text: "\n and mine", issue: "ended", recovered: true });
   expect((await ipad.engine.readSidebarSnapshot()).tree.documentRecovery).toEqual([id]);
   expect(await draftSession(ipad, id)).toMatchObject({ retired: 1 });
   await expect(ipad.drafts.save(id, "Typed into the draft")).rejects.toMatchObject({ code: "forbidden" });
@@ -1167,7 +1169,7 @@ it("when access to a draft page is revoked and granted again, offers only what w
   expect(f.serverText(id)).toBe(editor.text());
   expect(f.serverText(id)).toContain("Owner wrote qzxserverword here</paragraph><paragraph>Typed after the grant");
   expect(f.serverText(id)).not.toContain("and mine");
-  expect(await ipad.drafts.read(id)).toEqual({ text: "\n and mine", issue: "dependencies", recovered: true });
+  expect(await ipad.drafts.read(id)).toEqual({ text: "\n and mine", issue: "ended", recovered: true });
 }, 90_000);
 
 it("opens a replica the previous schema and the old sender wrote, and sends only what the old sender would have sent", async () => {

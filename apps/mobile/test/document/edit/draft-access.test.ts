@@ -2,13 +2,14 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement, XmlText } from "yjs";
 import { AccountRecovery, type RecoveryIntent } from "../../../src/account/recovery/flow";
+import { DocumentDrafts } from "../../../src/document/drafts";
 import { readRecoveredText, RECOVERED_TEXT, reconcileDocumentRows, recordDraftText } from "../../../src/document/edit/access";
 import { SidebarEdits } from "../../../src/sidebar/edits";
-import { appendDocumentUpdate } from "../../../src/storage";
+import { appendDocumentUpdate, purgeReplicaDerivedData } from "../../../src/storage";
 import { storageTransaction } from "../../../src/storage/transaction";
 import { SyncEngine, type SyncTransport } from "../../../src/sync";
 import { generation, identity, page } from "../../downloads/fixtures";
-import { device, exportedText, RESTORED, type Device } from "./access-fixture";
+import { author, device, exportedText, RESTORED, type Device } from "./access-fixture";
 import { scanReplica } from "./replica-scan";
 
 vi.mock("expo-crypto", () => ({
@@ -19,8 +20,26 @@ vi.mock("expo-crypto", () => ({
 }));
 
 // A process killed inside a write: the catalog's, after the end of access and before the page's purge, or the account
-// recovery scrub's, after the end of access and before the purge of the server's data.
-const fault = vi.hoisted(() => ({ pageData: false, derived: false }));
+// recovery scrub's, after the end of access and before the purge of the server's data, or after the end of access in
+// the scrub an earlier release left unfinished. And a catalog write without its settling of drafts, to see what the
+// purge itself leaves.
+const fault = vi.hoisted(() => ({ pageData: false, derived: false, documentScrub: false, settle: true }));
+vi.mock("../../../src/document/edit/access", async (original) => {
+  const actual = await original<typeof import("../../../src/document/edit/access")>();
+  return {
+    ...actual,
+    *endAccountDocumentAccess(...args: Parameters<typeof actual.endAccountDocumentAccess>) {
+      yield* actual.endAccountDocumentAccess(...args);
+      if (fault.documentScrub) {
+        fault.documentScrub = false;
+        throw new Error("killed after endAccountDocumentAccess, before the write committed");
+      }
+    },
+    *settleDrafts(...args: Parameters<typeof actual.settleDrafts>) {
+      if (fault.settle) yield* actual.settleDrafts(...args);
+    },
+  };
+});
 vi.mock("../../../src/storage", async (original) => {
   const actual = await original<typeof import("../../../src/storage")>();
   return {
@@ -172,11 +191,12 @@ describe("a page created on this iPad, when access to it ends", () => {
   it("keeps no fragment of someone else's line that the person's own line was rewritten into", async () => {
     const { d, id, base } = await draftWithBobsLine();
     // The person deletes their line and adds "!" to Bob's: the plain-text editor rewrites their paragraph into Bob's
-    // text character by character, reusing letters of their own, and deletes his.
+    // text character by character, reusing letters of their own, and deletes his. The save removed text and added
+    // text, and nothing tells the "!" from a character moved out of what it removed, so it records nothing.
     await d.drafts.save(id, `${BOB}!`, base);
-    expect((await recordedText(d, id)).map(({ typed }) => typed)).toEqual(["!"]);
+    expect((await recordedText(d, id)).map(({ typed }) => typed)).toEqual([""]);
     await d.publish([]);
-    expect(await d.drafts.read(id)).toEqual({ text: "!", issue: "gone", recovered: true });
+    expect(await d.drafts.read(id)).toBeUndefined();
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
   });
 
@@ -265,12 +285,12 @@ describe("a page created on this iPad, when access to it ends", () => {
     await d.replica.write((tx) => tx.run({ table: "document_draft_edits" }, "DELETE FROM document_draft_edits"));
     await d.publish([]);
     // The first row deleted the end of Bob's line to move it, so it gives nothing, not even " and mine". The second
-    // only added a paragraph.
-    expect(await d.recovered(id)).toBe("A line of my own");
+    // only added a paragraph, which starts a new line as it would in a recorded save.
+    expect(await d.recovered(id)).toBe("\nA line of my own");
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
   });
 
-  it("turns rows an earlier build set aside with their bytes into text at the next catalog, and retires a draft listed again", async () => {
+  it("turns rows an earlier build set aside with their bytes into text at the next catalog, and leaves a draft listed again as it was", async () => {
     const { d, id, base } = await draftWithBobsLine();
     const split = await d.drafts.save(id, ENTER_IN_BOBS_LINE, base);
     await d.drafts.save(id, `${ENTER_IN_BOBS_LINE}\nA line of my own`, split);
@@ -290,10 +310,17 @@ describe("a page created on this iPad, when access to it ends", () => {
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual(["sync_detached_updates.bytes"]);
     await d.publish([page(id)]);
     expect(await d.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([{ operation_id: RECOVERED_TEXT }]);
-    expect(await d.recovered(id)).toBe("A line of my own");
-    expect(await draftState(d, id)).toMatchObject({ retired: 1 });
-    expect(await d.drafts.read(id)).toEqual({ text: "A line of my own", issue: "dependencies", recovered: true });
+    expect(await d.recovered(id)).toBe("\nA line of my own");
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
+    // The draft was reachable again under that build, so it stays a draft. Once the server's body is downloaded and
+    // nothing is unsent, it retires as any draft does, and the reader offers the text that was set aside.
+    expect(await draftState(d, id)).toMatchObject({ retired: 0 });
+    await download(d, id);
+    // A reader with no pane open on the page, as after the person leaves it.
+    const reader = new DocumentDrafts(d.replica, () => true, d.newId);
+    expect(await reader.read(id)).toBeUndefined();
+    expect(await draftState(d, id)).toMatchObject({ retired: 1 });
+    expect(await reader.read(id)).toEqual({ text: "\nA line of my own", issue: "ended", recovered: true });
   });
 
   it("keeps what was typed into the plain-text buffer a formatted body interrupted", async () => {
@@ -317,6 +344,199 @@ describe("a page created on this iPad, when access to it ends", () => {
     expect(await d.drafts.read(id)).toBeUndefined();
     expect(await d.sidebarRecovery()).toEqual([]);
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
+  });
+
+  it("keeps what each save typed into the plain-text buffer, from the text the save before it left", async () => {
+    const { d, id, base } = await draftWithBobsLine();
+    await centreFirstLine(d, id);
+    await d.drafts.save(id, `Typed in Note\n${BOB} and mine`, base);
+    // Then the person deletes a word of Bob's: compared with the base, that save would both remove and add text.
+    await d.drafts.save(id, "Typed in Note\nBob kqbobsecond and mine", base);
+    expect(await recordedText(d, id)).toEqual([{ operation_id: expect.any(String), typed: " and mine" }]);
+    await d.publish([]);
+    expect(await d.recovered(id)).toBe(" and mine");
+    expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
+  });
+
+  it("records nothing for a plain-text buffer saved without a plain-text base, which holds the page's text as it was seen", async () => {
+    const { d, id } = await draftWithBobsLine();
+    await centreFirstLine(d, id);
+    await d.drafts.save(id, `Typed in Note\n${BOB} and mine`);
+    expect((await recordedText(d, id)).map(({ typed }) => typed)).toEqual([""]);
+    await d.publish([]);
+    expect(await d.recovered(id)).toBeUndefined();
+    expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
+  });
+
+  it("keeps nothing of someone else's line when the person moves their own paragraph below it in one save", async () => {
+    const MINE = "My own paragraph, longer than Bob's line";
+    const { d, id } = await draftPage(MINE);
+    await onTheWeb(d, id, (fragment) => {
+      const line = new XmlElement("paragraph");
+      line.insert(0, [new XmlText("Bob kqsecret")]);
+      fragment.push([line]);
+    });
+    const read = await d.drafts.read(id);
+    expect(read?.text).toBe(`${MINE}\nBob kqsecret`);
+    // A drag, or keystrokes coalesced into one save: the paragraph moved, nothing was typed.
+    await d.drafts.save(id, `Bob kqsecret\n${MINE}`, read!.base);
+    expect((await recordedText(d, id)).map(({ typed }) => typed)).toEqual([""]);
+    expect(await exportBeforeDeletion(d)).toEqual([]);
+    await d.publish([]);
+    expect(await d.recovered(id)).toBeUndefined();
+    expect(await d.drafts.read(id)).toBeUndefined();
+    expect(await exportBeforeDeletion(d)).toEqual([]);
+    expect(await scanReplica(d.replica, ["kqsecret"])).toEqual([]);
+  });
+
+  it("records the next accepted save after refused ones against the text of the last accepted save", async () => {
+    const { d, id, base } = await draftWithBobsLine();
+    // The page is briefly read-only. The pane keeps the base of its last accepted save while saves are refused.
+    await d.publish([{ ...page(id), role: "viewer" }]);
+    await expect(d.drafts.save(id, "Typed in Note\nBob kqbobfirst \nkqbobsecond", base)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(d.drafts.save(id, ENTER_IN_BOBS_LINE, base)).rejects.toMatchObject({ code: "forbidden" });
+    expect(await pending(d, id)).toEqual([]);
+    await d.publish([page(id)]);
+    // What was typed while refused arrives in one save, together with what was typed since.
+    await d.drafts.save(id, `${ENTER_IN_BOBS_LINE}\nmore`, base);
+    expect((await recordedText(d, id)).map(({ typed }) => typed)).toEqual(["\n and mine\nmore"]);
+    await d.publish([]);
+    expect(await d.recovered(id)).toBe("\n and mine\nmore");
+    expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
+  });
+
+  it("from two rows an earlier build wrote, each a new line, keeps both lines", async () => {
+    const { d, id } = await draftPage("First line");
+    await d.drafts.save(id, "First line\nSecond line", (await d.drafts.read(id))!.base);
+    await d.drafts.save(id, "First line\nSecond line\nThird line", (await d.drafts.read(id))!.base);
+    await d.replica.write((tx) => tx.run({ table: "document_draft_edits" }, "DELETE FROM document_draft_edits"));
+    await d.publish([]);
+    expect(await d.recovered(id)).toBe("\nSecond line\nThird line");
+  });
+
+  it("gives no text for a set-aside row of a page with no draft row, which could have been a plain-text buffer", async () => {
+    const d = await device([]);
+    const id = randomUUID();
+    // Bytes that change nobody else's text, so a row of a draft would give their text.
+    await d.replica.write((tx) =>
+      tx.run({ table: "sync_detached_updates", key: id }, "INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES (?, ?, ?)", [
+        id,
+        "set-aside",
+        author().append("Typed in Note and Bob kqbobfirst"),
+      ]),
+    );
+    expect(await exportBeforeDeletion(d)).toEqual([]);
+    await d.publish([]);
+    expect(await d.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([]);
+    expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
+  });
+
+  it("ends access in the purge's own write, before the catalog settles anything", async () => {
+    const { d, id, base } = await draftWithBobsLine();
+    await d.drafts.save(id, ENTER_IN_BOBS_LINE, base);
+    fault.settle = false;
+    try {
+      await d.publish([]);
+    } finally {
+      fault.settle = true;
+    }
+    expect(await pending(d, id)).toEqual([]);
+    expect(await recordedText(d, id)).toEqual([]);
+    expect(await d.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([{ operation_id: RECOVERED_TEXT }]);
+    expect(await draftState(d, id)).toMatchObject({ retired: 1 });
+    expect(await d.recovered(id)).toBe("\n and mine");
+    expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
+  });
+
+  it("turns the draft rows of a choice an earlier release scrubbed into text once: killed inside the write, killed after it, and run twice", async () => {
+    const { d, id, base } = await draftWithBobsLine();
+    await d.drafts.save(id, ENTER_IN_BOBS_LINE, base);
+    // An earlier release's scrub, which kept the rows, and the person's choice still pending at the upgrade.
+    await d.replica.write(function* (tx) {
+      yield* purgeReplicaDerivedData(tx);
+      yield* tx.run({ table: "sync_catalog" }, "DELETE FROM sync_catalog");
+      yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
+    });
+    expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual(["document_updates.bytes"]);
+    const store = {
+      intent: {
+        reason: "session_revoked",
+        phase: "choice",
+        scrubbed: true,
+        personalScrubbed: true,
+        inkScrubbed: true,
+        deferred: true,
+      } as RecoveryIntent | null,
+      failSave: false,
+    };
+    const journal = {
+      load: async () => store.intent,
+      save: async (value: RecoveryIntent) => {
+        if (store.failSave && value.documentScrubbed) {
+          store.failSave = false;
+          throw new Error("killed after the write committed, before the journal save");
+        }
+        store.intent = value;
+      },
+      remove: async () => void (store.intent = null),
+    };
+    const recovery = new AccountRecovery(d.manager, identity, journal);
+    fault.documentScrub = true;
+    await expect(recovery.finish()).rejects.toThrow("before the write committed");
+    expect(await pending(d, id)).toHaveLength(1);
+    expect(await d.recovered(id)).toBeUndefined();
+    store.failSave = true;
+    await expect(recovery.finish()).rejects.toThrow("before the journal save");
+    expect(store.intent?.documentScrubbed).toBeFalsy();
+    await d.replica.close();
+    const relaunched = new AccountRecovery(d.manager, identity, journal);
+    await relaunched.finish();
+    await relaunched.finish();
+    expect(store.intent).toMatchObject({ phase: "choice", documentScrubbed: true, deferred: true });
+    const reopened = await d.manager.open(identity);
+    expect(await reopened.readSnapshot((tx) => readRecoveredText(tx, id))).toBe("\n and mine");
+    expect(await reopened.read("SELECT operation_id FROM document_updates WHERE origin = 'local' AND acknowledged = 0")).toEqual([]);
+    expect(await reopened.read("SELECT retired FROM document_drafts")).toEqual([{ retired: 1 }]);
+    expect(await scanReplica(reopened, BOBS_WORDS)).toEqual([]);
+    await reopened.close();
+  });
+});
+
+describe("a page created on this iPad, in the trash", () => {
+  /** A page created here and never typed into, listed by the catalog. */
+  async function emptyDraft() {
+    const d = await device([]);
+    const edits = new SidebarEdits(
+      SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
+    );
+    const id = randomUUID();
+    await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+    await d.publish([page(id)]);
+    await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
+    expect(await d.drafts.read(id)).toMatchObject({ text: "" });
+    return { d, id };
+  }
+
+  it("stays a draft without rows while held, and takes typing again once restored", async () => {
+    const { d, id } = await emptyDraft();
+    await d.publish([], { trash: [id] });
+    expect(await draftState(d, id)).toMatchObject({ retired: 0 });
+    expect(await d.sidebarRecovery()).toEqual([]);
+    await d.publish([page(id)]);
+    await d.drafts.save(id, "Typed after restore");
+    await d.flush();
+    expect(d.server.text(id)).toBe("<paragraph>Typed after restore</paragraph>");
+    expect(await d.drafts.read(id)).toMatchObject({ text: "Typed after restore", issue: undefined });
+  });
+
+  it("retires, leaving nothing, when deleted for good", async () => {
+    const { d, id } = await emptyDraft();
+    await d.publish([], { trash: [id] });
+    await d.publish([], { trash: [] });
+    expect(await draftState(d, id)).toMatchObject({ retired: 1 });
+    expect(await d.recovered(id)).toBeUndefined();
+    expect(await d.drafts.read(id)).toBeUndefined();
+    expect(await d.sidebarRecovery()).toEqual([]);
   });
 });
 
@@ -365,6 +585,25 @@ describe("a page created on this iPad, after signing in again", () => {
     expect(d.server.text(id)).toBe("<paragraph>First line</paragraph><paragraph>Second line</paragraph><paragraph>Third line</paragraph>");
     expect(await d.recovered(id)).toBeUndefined();
     expect(await d.sidebarRecovery()).toEqual([]);
+  });
+
+  it("with a pane open in the gap, hides the draft and refuses its saves; once placed, saves the pane's text on its base and sends it once", async () => {
+    // draftPage keeps a pane open on the page.
+    const { d, id } = await unsentSecondLine();
+    const base = (await d.drafts.read(id))!.base;
+    await signInAgain(d, id);
+    expect(await d.drafts.read(id)).toBeUndefined();
+    await expect(d.drafts.save(id, "First line\nSecond line\nThird line", base)).rejects.toMatchObject({ code: "forbidden" });
+    expect(await pending(d, id)).toHaveLength(1);
+    expect(await d.sidebarRecovery()).toEqual([]);
+    await d.flush();
+    expect(await draftState(d, id)).toEqual({ session: "session-2", retired: 0 });
+    // The pane saves its text again on the base of its last accepted save: what was typed since is recorded.
+    await d.drafts.save(id, "First line\nSecond line\nThird line", base);
+    expect((await recordedText(d, id)).map(({ typed }) => typed)).toEqual(["\nThird line"]);
+    await d.flush();
+    expect(d.server.text(id)).toBe("<paragraph>First line</paragraph><paragraph>Second line</paragraph><paragraph>Third line</paragraph>");
+    expect(acceptedFor(d, id).map(({ session }) => session)).toEqual(["session", "session-2", "session-2"]);
   });
 
   it("acknowledges a row the server applied in the previous session when a body holds it, and does not send it again", async () => {
@@ -471,14 +710,14 @@ describe("a page created on this iPad, when access to it ends and is granted aga
     await d.publish([]);
     expect(await d.drafts.read(id)).toEqual({ text: "\nSecond line", issue: "gone", recovered: true });
     await d.publish([page(id)]);
-    // The page is back and its earlier text is in the recovery list. The draft is retired, so the page opens from the
-    // server's body, and typing goes against that body, not above it.
-    expect(await d.drafts.read(id)).toEqual({ text: "\nSecond line", issue: "dependencies", recovered: true });
+    // The page is back and its earlier text is in the recovery list, saying access ended while it was unsent. The
+    // draft is retired, so the page opens from the server's body like any page: this build takes no typing into it.
+    expect(await d.drafts.read(id)).toEqual({ text: "\nSecond line", issue: "ended", recovered: true });
     expect(await d.sidebarRecovery()).toEqual([id]);
     await expect(d.drafts.save(id, "Third line")).rejects.toMatchObject({ code: "forbidden" });
     await d.flush();
     await download(d, id);
-    expect(await d.drafts.read(id)).toEqual({ text: "\nSecond line", issue: "dependencies", recovered: true });
+    expect(await d.drafts.read(id)).toEqual({ text: "\nSecond line", issue: "ended", recovered: true });
     expect(d.server.text(id)).toBe("<paragraph>First line</paragraph>");
     await d.drafts.discard(id);
     expect(await d.drafts.read(id)).toBeUndefined();
