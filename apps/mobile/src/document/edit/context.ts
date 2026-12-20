@@ -14,6 +14,12 @@ import { bytesToBase64 } from "../../reuse/surface";
 
 /** The undo manager's capture window: edits closer together than this undo as one step. */
 export const CAPTURE_WINDOW_MS = 500;
+/**
+ * The most bytes the updates of one undo or redo step, or of one attempt, may add up to before they are released. The
+ * server refuses a decoded update over 128 KiB (the journal's `UPDATE_LIMIT`); this leaves a margin for the updates of
+ * one step merged into one.
+ */
+export const UPDATE_LIMIT = 96 * 1024;
 
 export interface ContextOptions {
   tracking?: DocumentEditTracking;
@@ -28,6 +34,11 @@ export type StepResult =
   | { readonly status: "unavailable" }
   /** The step would change content the model now protects; both stacks were cleared. */
   | { readonly status: "protected" }
+  /**
+   * The step's updates add up to more than `UPDATE_LIMIT` bytes, more than the server takes: they were withheld, the
+   * editing document rebuilt as it was before the step, and both stacks cleared.
+   */
+  | { readonly status: "too-large" }
   /**
    * Yjs produced a result other replicas would decode differently, or failed: the step's update was withheld, the
    * editing document rebuilt as it was before the step, and both stacks cleared.
@@ -60,10 +71,11 @@ const SELECTION = "nibloft:selection";
  * Undo and redo run through Yjs's undo manager, which can produce an item other replicas integrate at a different
  * place than this one did (Yjs 13.6.33; upstream issue 864). The context therefore holds back every update an undo
  * or redo step makes, checks it against a mirror replica that has received exactly the updates already released, and
- * releases it only if both replicas agree. If they do not, the editing document cannot be put back in place: the
- * context builds a new Y.Doc from the state before the step (a new client ID, but the same item IDs and so the same refs),
- * replaces the editing document with it and discards the step's update. To keep that update off the journal and the
- * network, the session must:
+ * releases it only if both replicas agree and it fits in `UPDATE_LIMIT`. Otherwise, and for an attempt the controller
+ * refuses, the editing document cannot be put back in place: the context builds a new Y.Doc holding what the editing
+ * document held before (a new client ID, but the same item IDs and so the same refs), replaces the editing document
+ * with it and discards the updates held back. Whatever wrote meanwhile, in any origin, is discarded with them. To keep
+ * those updates off the journal and the network, the session must:
  *
  * - write to the journal and send to peers only the updates `onUpdate` delivers, never from `doc.on("update")`, and
  *   never encode the editing document's state itself (`encodeReleased` gives the released state);
@@ -71,6 +83,10 @@ const SELECTION = "nibloft:selection";
  *   after `onReplace` stop using the document it replaced (the context leaves it to the session to destroy);
  * - not read the editing document between an undo step and its result: the controller's `undo` and `redo` run the
  *   whole step synchronously, so nothing else runs in between.
+ *
+ * Nothing else changes for the session after `onReplace`. Peers' updates that the replaced document still held as
+ * pending (waiting for an update they build on) are carried over into the new one, so the session goes on applying
+ * updates as they come, re-requests nothing and sends nothing again: the released state is what it was.
  */
 export class EditingContext implements UndoHistory {
   readonly trailingParagraph: boolean;
@@ -288,8 +304,17 @@ export class EditingContext implements UndoHistory {
       }
     });
     if (!run.failed && !run.value && !run.held.length) return undefined;
-    if (!run.failed && this.verify(run.held, run.transactions)) {
-      this.releaseHeld(run.held, true);
+    // Neither a step that failed nor one too large reached the mirror: it still holds the state from before.
+    if (run.failed) {
+      this.restore("mirror");
+      return { status: "diverged" };
+    }
+    if (run.bytes > UPDATE_LIMIT) {
+      this.restore("mirror");
+      return { status: "too-large" };
+    }
+    if (this.verify(run.held, run.transactions)) {
+      this.releaseHeld(run.held, run.transactions, true);
       return { status: "applied", selection: (run.value?.meta.get(SELECTION) as RelativeSelection | undefined) ?? null };
     }
     this.restore(run.transactions);
@@ -305,16 +330,16 @@ export class EditingContext implements UndoHistory {
   attempt<T>(run: () => T, keep: (result: T, bytes: number) => boolean): { readonly result: T; readonly kept: boolean; readonly bytes: number } {
     const attempt = this.holding(run);
     if (attempt.failed) {
-      this.restore(attempt.transactions);
+      this.restore("mirror");
       throw attempt.error;
     }
     const result = attempt.value as T;
     const { bytes } = attempt;
     if (!keep(result, bytes)) {
-      if (attempt.held.length) this.restore(attempt.transactions);
+      if (attempt.held.length) this.restore("mirror");
       return { result, kept: false, bytes };
     }
-    this.releaseHeld(attempt.held);
+    this.releaseHeld(attempt.held, attempt.transactions);
     return { result, kept: true, bytes };
   }
 
@@ -323,11 +348,18 @@ export class EditingContext implements UndoHistory {
     return this.heldSize;
   }
 
-  /** Runs `run` with every update and transaction held back: nothing is released or observed meanwhile. */
+  /**
+   * Runs `run` with every update and transaction held back: nothing is released or observed meanwhile. Yjs collects
+   * nothing deleted meanwhile either, whatever the origin, so that a document rebuilt from the one before the step
+   * finds every item as it was (`releaseHeld` collects it once the updates are released).
+   */
   private holding<T>(run: () => T) {
     this.held = [];
     this.heldSize = 0;
     this.stepTransactions = [];
+    const { doc } = this.current;
+    const gcFilter = doc.gcFilter;
+    doc.gcFilter = () => false;
     let value: T | undefined;
     let failed = false;
     let error: unknown;
@@ -337,6 +369,8 @@ export class EditingContext implements UndoHistory {
       // Yjs can throw in the middle of an undo step (upstream issue 858); whatever it wrote is withheld.
       failed = true;
       error = caught;
+    } finally {
+      doc.gcFilter = gcFilter;
     }
     const held = this.held;
     const transactions = this.stepTransactions;
@@ -347,12 +381,17 @@ export class EditingContext implements UndoHistory {
     return { value, failed, error, held, transactions, bytes };
   }
 
-  /** Releases held updates; `mirrored` when verifying a step already applied them to the mirror. */
-  private releaseHeld(held: readonly { update: Uint8Array; origin: unknown }[], mirrored = false) {
+  /**
+   * Releases held updates; `mirrored` when verifying a step already applied them to the mirror. Then Yjs collects what
+   * the held transactions deleted, as it would have in their cleanup.
+   */
+  private releaseHeld(held: readonly { update: Uint8Array; origin: unknown }[], transactions: readonly Y.Transaction[], mirrored = false) {
     for (const { update, origin } of held) {
       if (mirrored) for (const listener of [...this.updateListeners]) listener(update, origin);
       else this.release(update, origin);
     }
+    const { doc } = this.current;
+    if (doc.gc) for (const transaction of transactions) Y.tryGc(transaction.deleteSet, doc.store, doc.gcFilter);
     for (const listener of [...this.settledListeners]) listener();
   }
 
@@ -400,38 +439,49 @@ export class EditingContext implements UndoHistory {
   }
 
   /**
-   * Replaces the editing document with one rebuilt from the state before the step: every struct below the state
-   * vector it started from, deleted as it was then. What the step deleted is still in place, since the undo manager
-   * keeps the content of what an undo or redo deletes. The mirror is rebuilt from it too.
+   * Replaces the editing document with a new one holding what it held before the step or attempt, and clears both
+   * stacks with the undo manager. From `"mirror"`, the released state, when the held updates never reached the mirror.
+   * From the step's transactions when verifying it applied them to the mirror: every struct of the editing document
+   * below the state vector the step started from, deleted as it was then (nothing deleted during the step was collected,
+   * see `holding`); the mirror is then rebuilt from the result. Either way, the peers' updates the editing document holds
+   * as pending are carried over.
    */
-  private restore(transactions: readonly Y.Transaction[]) {
+  private restore(source: "mirror" | readonly Y.Transaction[]) {
     const previous = this.current.doc;
-    const before = transactions[0]?.beforeState ?? Y.decodeStateVector(Y.encodeStateVector(this.mirror));
-    const deletedNow = Y.createDeleteSetFromStructStore(previous.store);
-    const deletedByStep = Y.mergeDeleteSets(transactions.map((transaction) => transaction.deleteSet));
-    const deletions = Y.createDeleteSet();
-    deletedNow.clients.forEach((ranges, client) => {
-      const kept = subtractRanges(ranges, deletedByStep.clients.get(client) ?? [], before.get(client) ?? 0);
-      if (kept.length) deletions.clients.set(client, kept as typeof ranges);
-    });
+    const { gc } = previous;
     // A new client ID: Yjs takes items of its own ID arriving from elsewhere for a clash, and the withheld update used
     // clocks of the old one. Item IDs, and so refs, stay what they were.
-    const fresh = new Y.Doc({ gc: previous.gc });
+    const fresh = new Y.Doc({ gc });
     // Create the typed fragment before loading, as the model requires.
     const fragment = fresh.getXmlFragment(this.field);
-    const gc = previous.gc;
-    // createDocFromSnapshot refuses a document that collects garbage, since collected content cannot come back; here
-    // nothing the snapshot shows was collected: the step's deletions are kept by the undo manager.
-    previous.gc = false;
-    try {
-      Y.createDocFromSnapshot(previous, Y.createSnapshot(deletions, before), fresh);
-    } finally {
-      previous.gc = gc;
+    if (source === "mirror" || !source.length) Y.applyUpdate(fresh, Y.encodeStateAsUpdate(this.mirror));
+    else {
+      const before = source[0].beforeState;
+      const deletedNow = Y.createDeleteSetFromStructStore(previous.store);
+      // Copies: merging sorts and joins the ranges of the sets it is given.
+      const deletedByStep = Y.mergeDeleteSets(source.map((transaction) => copyDeleteSet(transaction.deleteSet)));
+      const deletions = Y.createDeleteSet();
+      deletedNow.clients.forEach((ranges, client) => {
+        const kept = subtractRanges(ranges, deletedByStep.clients.get(client) ?? [], before.get(client) ?? 0);
+        if (kept.length) deletions.clients.set(client, kept as typeof ranges);
+      });
+      // createDocFromSnapshot refuses a document that collects garbage, since collected content cannot come back; here
+      // nothing the snapshot shows was collected.
+      previous.gc = false;
+      try {
+        Y.createDocFromSnapshot(previous, Y.createSnapshot(deletions, before), fresh);
+      } finally {
+        previous.gc = gc;
+      }
+      this.mirror.destroy();
+      this.mirror = new Y.Doc({ gc });
+      Y.applyUpdate(this.mirror, Y.encodeStateAsUpdate(fresh));
     }
+    // Only now: the mirror holds what was released, and these updates were not (Yjs releases them once they apply).
+    const { pendingStructs, pendingDs } = previous.store;
+    if (pendingStructs) Y.applyUpdateV2(fresh, pendingStructs.update);
+    if (pendingDs) Y.applyUpdateV2(fresh, pendingDs);
     this.current.release();
-    this.mirror.destroy();
-    this.mirror = new Y.Doc({ gc });
-    Y.applyUpdate(this.mirror, Y.encodeStateAsUpdate(fresh));
     this.attach(fresh, fragment);
     for (const listener of [...this.replaceListeners]) listener(previous);
     for (const listener of [...this.stackListeners]) listener();
@@ -571,6 +621,12 @@ function fieldOf(doc: Y.Doc, fragment: Y.XmlFragment) {
 }
 
 type DeleteSet = StackItem["insertions"];
+
+function copyDeleteSet(set: DeleteSet): DeleteSet {
+  const copy = Y.createDeleteSet();
+  set.clients.forEach((ranges, client) => copy.clients.set(client, ranges.map(({ clock, len }) => ({ clock, len })) as typeof ranges));
+  return copy;
+}
 
 function eachStruct(store: Y.Doc["store"], set: DeleteSet, visit: (struct: Y.Item) => void) {
   set.clients.forEach((ranges, client) => {

@@ -30,7 +30,7 @@ import {
   type TextBlockType,
 } from "../input/protocol";
 import { DisplayAdapter, PLACEHOLDER_REF, type Describe, type Entry } from "./adapter";
-import type { EditingContext, UndoHistory } from "./context";
+import { UPDATE_LIMIT, type EditingContext, type UndoHistory } from "./context";
 import { documentDescriber } from "./describe";
 
 /** The most UTF-16 units one edit may insert, and the most lines one paste may hold. */
@@ -87,11 +87,8 @@ export function pasteFits(size: PasteSize, breaks: readonly number[], parts: num
  */
 export const COPY_LIMIT = 24_000;
 export const COPY_ALLOWANCE = { block: 64, run: 32, atom: 64 } as const;
-/**
- * The most update bytes a paste's dry run may produce: the server refuses updates over 128 KiB. The real run writes the
- * same content under another client ID, a few bytes apart, so the margin covers it.
- */
-export const UPDATE_LIMIT = 96 * 1024;
+/** The most bytes one edit's updates may add up to: a paste stops and is refused past it, as an undo step is. */
+export { UPDATE_LIMIT };
 /** Card previews follow remote changes at most this often. */
 export const CARD_REFRESH_MS = 1_000;
 
@@ -121,7 +118,7 @@ type Outcome = { ok: true; landing?: () => Selection | undefined } | { ok: false
 const refused = (reason: Refusal): Outcome => ({ ok: false, reason });
 const done: Outcome = { ok: true };
 
-/** Applies model intents through one binding: the editing document's, or a scratch copy's for a dry run. */
+/** Applies model intents to the editing document, and resolves the selections they return. */
 interface Runner {
   apply(intent: EditIntent): EditResult;
   resolve(selection: RelativeSelection | null): TextRange | null;
@@ -144,6 +141,8 @@ export class DocumentController {
   private destroyed = false;
   private published = { canUndo: false, canRedo: false };
   private cardTimer: (() => void) | undefined;
+  /** While a batch runs: remote patches that must follow its acknowledgments (see `applyBatch`). */
+  private deferred: Delivery[] | undefined;
   private readonly weights = new WeakMap<ModelBlock, number>();
   private readonly counts = new WeakMap<ModelBlock, number>();
   private readonly trees = new WeakMap<DocumentProjection, Map<string, { block: ModelBlock; parent: ModelBlock | null; index: number }>>();
@@ -167,10 +166,14 @@ export class DocumentController {
       }),
       // An undo step another pane made was released: the projections held back while it ran can show.
       context.onSettled(() => this.changed(context.binding.project())),
-      // The editing document was rebuilt as it was before a refused undo step; the display never showed the step.
+      // The editing document was rebuilt as it was before a refused step or attempt; the display never showed it.
+      // Rebinding can still change the display (a card described again): inside a batch, that patch builds on the
+      // patches of the members before, and so follows their acknowledgments.
       context.onReplace(() => {
         const patch = this.adapter.rebind(context.binding.project());
-        if (patch && !this.destroyed) this.options.send({ type: "remote", patch });
+        if (!patch || this.destroyed) return;
+        if (this.deferred) this.deferred.push({ type: "remote", patch });
+        else this.options.send({ type: "remote", patch });
       }),
     );
   }
@@ -273,8 +276,27 @@ export class DocumentController {
     }, CARD_REFRESH_MS);
   }
 
-  /** Applies a batch in one turn and replies with one acknowledgment per member. */
-  applyBatch({ revision, edits }: EditBatch): Acknowledgment[] {
+  /**
+   * Applies a batch in one turn and replies with one acknowledgment per member. Deliveries leave in the order of the
+   * display revisions they build on: the acknowledgments carry the patches of the members, and a patch that a rebuild
+   * of the editing document makes during the batch (always its last member, the one refused) follows them.
+   */
+  applyBatch(batch: EditBatch): Acknowledgment[] {
+    const deferred: Delivery[] = [];
+    this.deferred = deferred;
+    let acks: Acknowledgment[];
+    try {
+      acks = this.acknowledge(batch);
+    } finally {
+      this.deferred = undefined;
+    }
+    this.options.send({ type: "acks", acks });
+    for (const delivery of deferred) if (!this.destroyed) this.options.send(delivery);
+    this.publishState();
+    return acks;
+  }
+
+  private acknowledge({ revision, edits }: EditBatch): Acknowledgment[] {
     const acks: Acknowledgment[] = [];
     const refuseRest = (from: number) => {
       for (const { sequence } of edits.slice(from)) acks.push({ sequence, status: "refused", reason: "stale" });
@@ -282,13 +304,13 @@ export class DocumentController {
     const { doc, binding } = this.context;
     if (this.destroyed || doc._transaction || doc._transactionCleanups.length) {
       refuseRest(0);
-      return this.reply(acks);
+      return acks;
     }
     // The display must show the model's latest revision before an edit can target it.
     if (binding.project().revision !== this.adapter.modelRevision) this.changed(binding.project());
     if (revision !== this.adapter.revision) {
       refuseRest(0);
-      return this.reply(acks);
+      return acks;
     }
     this.diverged = false;
     const block = edits[0] && textEditBlock(edits[0].edit);
@@ -298,7 +320,7 @@ export class DocumentController {
       if ((index < edits.length - 1 && textual === undefined) || (textual !== undefined && textual !== block)) {
         acks.push({ sequence: member.sequence, status: "refused", reason: "unsupported" });
         refuseRest(index + 1);
-        return this.reply(acks);
+        return acks;
       }
       const group = coalescedGroup(edits, index);
       if (group.length > 1) {
@@ -310,7 +332,7 @@ export class DocumentController {
           index += group.length;
           if (this.diverged) {
             refuseRest(index);
-            return this.reply(acks);
+            return acks;
           }
           continue;
         }
@@ -322,16 +344,10 @@ export class DocumentController {
         index++;
         if (ack.status === "refused" || this.diverged) {
           refuseRest(index);
-          return this.reply(acks);
+          return acks;
         }
       }
     }
-    return this.reply(acks);
-  }
-
-  private reply(acks: Acknowledgment[]) {
-    this.options.send({ type: "acks", acks });
-    this.publishState();
     return acks;
   }
 
@@ -355,7 +371,13 @@ export class DocumentController {
       this.expected = undefined;
       this.history.before = null;
     }
-    const patch = this.adapter.update(this.context.binding.project()) ?? undefined;
+    let patch = this.adapter.update(this.context.binding.project()) ?? undefined;
+    // After a rebuild during this member, the rebind patch waits for the batch's acknowledgments: anything shown since
+    // goes after it. The rebuilt document holds what the display showed before the member, so this is no change of its.
+    if (patch && this.deferred?.length) {
+      this.deferred.push({ type: "remote", patch });
+      patch = undefined;
+    }
     if (!outcome.ok) {
       // A refusal never leaves a change behind; if one did, the view must see it, and the rest of the batch waits.
       if (patch) {
@@ -717,6 +739,7 @@ export class DocumentController {
     if (doc._transaction || doc._transactionCleanups.length) return refused("stale");
     const result = this.history.step(direction);
     if (result.status === "protected") return refused("protected");
+    if (result.status === "too-large") return refused("too-large");
     if (result.status !== "applied") return refused("undo-unavailable");
     const { selection } = result;
     if (!selection) return done;

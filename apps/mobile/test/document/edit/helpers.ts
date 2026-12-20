@@ -3,7 +3,7 @@ import { expect } from "vitest";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { base64ToBytes } from "../../../src/reuse/surface";
 import { DisplayAdapter, normalizeBlock } from "../../../src/document/edit/adapter";
-import { createEditingContext, type EditingContext } from "../../../src/document/edit/context";
+import { createEditingContext, type ContextOptions, type EditingContext } from "../../../src/document/edit/context";
 import { DocumentController, PASTE_LINE_LIMIT, pasteFits, type PasteSize } from "../../../src/document/edit/controller";
 import { documentDescriber } from "../../../src/document/edit/describe";
 import { writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
@@ -63,7 +63,7 @@ export function goldenDescriber(doc: Y.Doc) {
  * A controller over a document, with a replica of the view that changes only through the patches the controller
  * sends, and the deliveries it sent.
  */
-export function editing(doc: Y.Doc, options: { trailingParagraph?: boolean } = {}) {
+export function editing(doc: Y.Doc, options: ContextOptions = {}) {
   const context = createEditingContext(doc.getXmlFragment(DOCUMENT_FIELD), options);
   const deliveries: Delivery[] = [];
   let replica: Snapshot;

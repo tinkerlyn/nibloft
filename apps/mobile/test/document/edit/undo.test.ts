@@ -131,6 +131,58 @@ describe("undo results other replicas would decode differently (Yjs 13.6.33, ups
   });
 });
 
+describe("an undo or redo step whose update the server would refuse", () => {
+  // Three UTF-8 bytes per unit, as pasted Japanese or Chinese text would be: deleting is cheap, bringing it back is not.
+  const cjk = (count: number) => "文".repeat(count);
+
+  test("undoing a large deletion is refused as too large: nothing leaves, the document is as before and both stacks are cleared", () => {
+    const { session, peer, steps, run } = open([p(cjk(60_000)), p("after")]);
+    expect(run({ type: "delete", range: range(session.ref(0), 0, 60_000) })).toBe("applied");
+    const display = session.texts();
+    const before = canonicalState(session.doc);
+    const released = peer.updates;
+    expect(session.controller.state()).toEqual({ canUndo: true, canRedo: false });
+
+    expect(run({ type: "undo" })).toBe("too-large");
+    expect(steps.at(-1)).toBe("too-large");
+    expect(peer.updates).toBe(released);
+    expect(session.texts()).toEqual(display);
+    expect(canonicalState(session.doc)).toEqual(before);
+    expect(session.controller.state()).toEqual({ canUndo: false, canRedo: false });
+    expect(session.deliveries.filter((delivery) => delivery.type === "state").at(-1)).toEqual({ type: "state", canUndo: false, canRedo: false });
+
+    // Editing goes on in the rebuilt document.
+    expect(run({ type: "insert", at: point(session.ref(0), 0), text: "a" })).toBe("applied");
+    expect(run({ type: "undo" })).toBe("applied");
+    expect(session.texts()).toEqual(display);
+  });
+
+  test("redoing a large insertion is refused the same way, and clears the undo stack too", () => {
+    const { session, peer, steps, run } = open([p("start"), p("after")]);
+    const manager = session.context.undoManager;
+    expect(run({ type: "insert", at: point(session.ref(0), 5), text: "!" })).toBe("applied");
+    manager.stopCapturing();
+    // Two insertions in one step: each fits in one update, together they do not.
+    const timeout = manager.captureTimeout;
+    manager.captureTimeout = Number.POSITIVE_INFINITY;
+    expect(run({ type: "insert", at: point(session.ref(0), 6), text: cjk(20_000) })).toBe("applied");
+    expect(run({ type: "insert", at: point(session.ref(0), 20_006), text: cjk(20_000) })).toBe("applied");
+    manager.captureTimeout = timeout;
+    expect(run({ type: "undo" })).toBe("applied");
+    expect(session.text(0)).toBe("start!");
+    expect(session.controller.state()).toEqual({ canUndo: true, canRedo: true });
+    const before = canonicalState(session.doc);
+    const released = peer.updates;
+
+    expect(run({ type: "redo" })).toBe("too-large");
+    expect(steps.at(-1)).toBe("too-large");
+    expect(peer.updates).toBe(released);
+    expect(session.text(0)).toBe("start!");
+    expect(canonicalState(session.doc)).toEqual(before);
+    expect(session.controller.state()).toEqual({ canUndo: false, canRedo: false });
+  });
+});
+
 /** A peer's change, delivered to the device as a collaborator's update. */
 function fromPeer(doc: Y.Doc, change: (fragment: Y.XmlFragment) => void) {
   const peer = new Y.Doc();

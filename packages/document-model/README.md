@@ -137,7 +137,9 @@ subscriptions. The caller owns the Y.Doc.
   inline element), read in the transactions' cleanup while Yjs still keeps
   what they deleted, so they name where units really went and came even in
   repeated text, for local edits, peers' updates and undo alike, and for
-  several transactions published together. Their cost follows the changed
+  several transactions published together, including a write an observer
+  queues during the cleanup, whose deletions Yjs has not sorted yet. They
+  read copies: the transactions are left as they are. Their cost follows the changed
   blocks, not the Document. A revision published late, after a subscriber
   error, may lack splices that Yjs's cleanup has already collected. Text that Yjs recreates, such as
   the rest of a line that a hard break or Enter moves into a new text type,

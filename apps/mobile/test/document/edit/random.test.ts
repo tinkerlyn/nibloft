@@ -25,8 +25,9 @@ import { caretNow, expectedSpan, unitIds, ViewModel } from "./view";
 /**
  * Seeded edit scripts against the real model and controller: two panes on one editing context, each with a stand-in
  * for the Swift view that rebases its caret and waiting requests through every patch as Swift does, interleaved with a
- * peer whose updates arrive late and out of step, as a collaborator's would. The clock is injected, so undo steps
- * group edits differently from run to run. `EDITOR_FUZZ_SEEDS`, `EDITOR_FUZZ_STEPS` and `EDITOR_FUZZ_FIRST_SEED` widen
+ * peer whose updates arrive late, out of step and sometimes out of order, as a collaborator's would. Odd seeds track
+ * edits as a real Document does, and an observer on the device's document sometimes writes in the same cleanup as a
+ * peer's update. The clock is injected, so undo steps group edits differently from run to run. `EDITOR_FUZZ_SEEDS`, `EDITOR_FUZZ_STEPS` and `EDITOR_FUZZ_FIRST_SEED` widen
  * the run; `EDITOR_UNDO_SEEDS`, `EDITOR_UNDO_STEPS` and `EDITOR_UNDO_FIRST_SEED` widen the local undo run.
  */
 const SEEDS = Number(process.env.EDITOR_FUZZ_SEEDS ?? 24);
@@ -261,8 +262,76 @@ afterEach(() => {
   for (const release of cleanup.splice(0)) release();
 });
 
-type Totals = Record<"applied" | "refused" | "peer" | "remote" | "retried" | "conflicts" | "diverged" | "caretChecks" | "bytesMax", number>;
-const zero = (): Totals => ({ applied: 0, refused: 0, peer: 0, remote: 0, retried: 0, conflicts: 0, diverged: 0, caretChecks: 0, bytesMax: 0 });
+type Totals = Record<
+  | "applied"
+  | "refused"
+  | "peer"
+  | "remote"
+  | "retried"
+  | "conflicts"
+  | "diverged"
+  | "caretChecks"
+  | "bytesMax"
+  | "outOfOrder"
+  | "rebuilds"
+  | "pendingRebuilds"
+  | "observerWrites",
+  number
+>;
+const zero = (): Totals => ({
+  applied: 0,
+  refused: 0,
+  peer: 0,
+  remote: 0,
+  retried: 0,
+  conflicts: 0,
+  diverged: 0,
+  caretChecks: 0,
+  bytesMax: 0,
+  outOfOrder: 0,
+  rebuilds: 0,
+  pendingRebuilds: 0,
+  observerWrites: 0,
+});
+
+/** Edit tracking as a real Document has it, on the injected clock. */
+const tracking = { user: { id: "ipad-user", name: "iPad" }, now: () => Date.now() };
+
+/**
+ * Two units of plain text written by one client, in one text: the newer first. Deleted in that order, they leave the
+ * transaction's delete set unsorted until its own cleanup, which a binding reading it earlier must not trip over.
+ */
+function newerFirst(rnd: Random, candidates: readonly Y.XmlText[]) {
+  for (let tries = 0; tries < 4 && candidates.length; tries++) {
+    const text = rnd.pick(candidates);
+    const units = new Map<number, { clock: number; index: number }[]>();
+    let index = 0;
+    for (let item = text._start; item; item = item.right) {
+      if (item.deleted || !item.countable) continue;
+      if (item.content instanceof Y.ContentString) {
+        const value = item.content.str;
+        for (let unit = 0; unit < value.length; unit++) {
+          // Letters, digits and spaces with no combining mark after them: deleting one leaves valid text.
+          if (/[A-Za-z0-9 ]/u.test(value[unit]) && (value.charCodeAt(unit + 1) || 0) < 0x300) {
+            let list = units.get(item.id.client);
+            if (!list) units.set(item.id.client, (list = []));
+            list.push({ clock: item.id.clock + unit, index: index + unit });
+          }
+        }
+      }
+      index += item.length;
+    }
+    const lists = [...units.values()].filter((list) => list.length >= 2);
+    if (!lists.length) continue;
+    const list = rnd.pick(lists);
+    const a = rnd.int(list.length);
+    let b = rnd.int(list.length - 1);
+    if (b >= a) b++;
+    const [older, newer] = list[a].clock < list[b].clock ? [list[a], list[b]] : [list[b], list[a]];
+    return { text, newer: newer.index, older: older.index > newer.index ? older.index - 1 : older.index };
+  }
+  return undefined;
+}
 
 /** A pane: a controller over the shared context and the Swift view stand-in it sends to. */
 function pane(context: EditingContext, totals: Totals) {
@@ -288,7 +357,7 @@ function run(seed: number) {
   const initial = loadDocument(bytes(families[0]), 100_000 + seed);
   for (const update of families.slice(1)) Y.applyUpdate(initial, bytes(update));
   const peer = loadDocument(Y.encodeStateAsUpdate(initial), 200_000 + seed);
-  const context = createEditingContext(initial.getXmlFragment(DOCUMENT_FIELD), { trailingParagraph: true });
+  const context = createEditingContext(initial.getXmlFragment(DOCUMENT_FIELD), { trailingParagraph: true, ...(seed % 2 ? { tracking } : {}) });
   const device = () => context.doc;
   const unknown = unknownTypes(device().getXmlFragment(DOCUMENT_FIELD)).map((type) => rememberBoth(type, device, peer));
   expect(unknown.length).toBeGreaterThan(5);
@@ -314,16 +383,54 @@ function run(seed: number) {
   peer.on("update", (update: Uint8Array, origin: unknown) => {
     if (origin !== "device") toDevice.push(update);
   });
-  const replaced: Y.Doc[] = [];
-  const stopReplace = context.onReplace((previous) => replaced.push(previous));
-  // Undo outcomes, to count the steps the guard refused.
-  const step = context.step.bind(context);
-  context.step = (direction): StepResult => {
-    const result = step(direction);
-    if (result.status === "diverged") totals.diverged++;
-    return result;
+  // An observer that writes in the same cleanup as a peer's update, as another part of the app might: it deletes two
+  // units of plain text, the newer first. Its writes leave the device like any other. It stays quiet while content the
+  // peer has just made unknown arrives (`keep` below): a write made then, on an earlier update of the same delivery,
+  // would be an edit concurrent with the peer's, which the check of unknown content rules out by design.
+  let quiet = false;
+  const observeWrites = (doc: Y.Doc) => {
+    const fragment = doc.getXmlFragment(DOCUMENT_FIELD);
+    const observer = (_events: unknown, transaction: Y.Transaction) => {
+      if (quiet || transaction.origin !== "peer" || !rnd.chance(0.35)) return;
+      const pair = newerFirst(rnd, texts(fragment));
+      if (!pair) return;
+      totals.observerWrites++;
+      doc.transact(() => {
+        pair.text.delete(pair.newer, 1);
+        pair.text.delete(pair.older, 1);
+      }, "observer");
+    };
+    fragment.observeDeep(observer);
+    return () => fragment.unobserveDeep(observer);
   };
-  // A refusal never writes, member by member: nothing released, the document's items as they were.
+  let stopObserver = observeWrites(device());
+  const replaced: Y.Doc[] = [];
+  const stopReplace = context.onReplace((previous) => {
+    replaced.push(previous);
+    totals.rebuilds++;
+    if (previous.store.pendingStructs || previous.store.pendingDs) totals.pendingRebuilds++;
+    stopObserver();
+    stopObserver = observeWrites(device());
+  });
+  // Undo outcomes, to count the steps the guard refused. Some steps are made to diverge, so that the rebuild from the
+  // document before the step runs among everything else here.
+  const inner = context as unknown as { verify: (...args: unknown[]) => boolean };
+  const verifyStep = inner.verify;
+  const step = context.step.bind(context);
+  let diverge = false;
+  context.step = (direction): StepResult => {
+    if (diverge || rnd.chance(0.2)) inner.verify = (...args) => (verifyStep.apply(context, args), false);
+    diverge = false;
+    try {
+      const result = step(direction);
+      if (result.status === "diverged") totals.diverged++;
+      return result;
+    } finally {
+      inner.verify = verifyStep;
+    }
+  };
+  // A refusal never writes, member by member: nothing released, the document's items as they were. The encoded state
+  // holds every attribute item too, so a stamp that a refused edit wrote or lost shows here.
   for (const { controller } of panes) {
     const inner = controller as unknown as { execute(edit: Edit, sequence: number): Acknowledgment };
     const execute = inner.execute.bind(controller);
@@ -341,6 +448,7 @@ function run(seed: number) {
   cleanup.push(
     () => stopReleased(),
     () => stopReplace(),
+    () => stopObserver(),
     () => {
       for (const { controller } of panes) controller.destroy();
     },
@@ -401,12 +509,24 @@ function run(seed: number) {
     }
   };
 
+  const applyToDevice = (update: Uint8Array) => {
+    Y.applyUpdate(device(), update, "peer");
+    verify();
+    checkCarets();
+  };
   const deliverToDevice = (count = toDevice.length) => {
-    for (const update of toDevice.splice(0, count)) {
-      Y.applyUpdate(device(), update, "peer");
-      verify();
-      checkCarets();
+    const all = count >= toDevice.length;
+    // Sometimes the update after the next one arrives first. The device holds it as pending until the one it builds on
+    // comes: later in this call, or steps later when only part of the queue arrives, with edits, refusals and rebuilds
+    // in between.
+    if (toDevice.length >= 2 && rnd.chance(0.4)) {
+      totals.outOfOrder++;
+      applyToDevice(toDevice.splice(1, 1)[0]);
+      count--;
+      // A rebuild while it waits must carry it over.
+      if (device().store.pendingStructs && rnd.chance(0.3)) rebuildNow();
     }
+    for (const update of toDevice.splice(0, all ? toDevice.length : count)) applyToDevice(update);
   };
   const deliverToPeer = (count = toPeer.length) => {
     for (const update of toPeer.splice(0, count)) Y.applyUpdate(peer, update, "device");
@@ -454,7 +574,12 @@ function run(seed: number) {
     deliverToPeer();
     const fragment = peer.getXmlFragment(DOCUMENT_FIELD);
     const keep = (type: Y.XmlElement | Y.XmlText) => {
-      deliverToDevice();
+      quiet = true;
+      try {
+        deliverToDevice();
+      } finally {
+        quiet = false;
+      }
       unknown.push(rememberBoth(type, device, peer));
     };
     if (roll < 0.74) {
@@ -635,17 +760,61 @@ function run(seed: number) {
     if (second) process(second, view.revision);
   };
 
+  /**
+   * An edit the controller would refuse after the model applied it, as a paste past the size limit is: the rebuild
+   * from the released state runs among everything else here. Nothing leaves and every pane shows the Document as it was.
+   */
+  const refusedAttempt = () => {
+    const projection = context.binding.project();
+    const textLeaves = leaves(projection.blocks).filter(
+      (block) => block.kind === "text-block" && !block.inline.some((part) => part.kind !== "text" || part.protected),
+    );
+    if (!textLeaves.length) return;
+    const leaf = rnd.pick(textLeaves);
+    if (leaf.kind !== "text-block") return;
+    const before = canonicalState(device());
+    const count = released;
+    const offset = rnd.int(leaf.length + 1);
+    const { kept } = context.attempt(
+      () =>
+        context.history.group(() => {
+          context.binding.apply({ type: "replaceText", range: range(leaf.ref, offset), text: typed(rnd) }, projection.revision);
+          return context.binding.apply({ type: "splitBlock", block: leaf.ref, offset }, context.binding.project().revision);
+        }),
+      () => false,
+    );
+    expect(kept).toBe(false);
+    expect(released).toBe(count);
+    expect(canonicalState(device())).toEqual(before);
+    verify();
+  };
+
+  /** A rebuild now: from the released state, or from the document before an undo step made to diverge. */
+  const rebuildNow = () => {
+    if (rnd.chance(0.5)) return refusedAttempt();
+    diverge = true;
+    lastEdits = [{ type: "undo" }];
+    send(rnd.chance(0.75) ? panes[0] : panes[1], lastEdits);
+    diverge = false;
+    verify();
+  };
+
   for (let index = 0; index < STEPS; index++) {
     tick(rnd);
     const roll = rnd.next();
     const target = rnd.chance(0.75) ? panes[0] : panes[1];
-    const action = roll < 0.45 ? "local" : roll < 0.58 ? "concurrent" : roll < 0.74 ? "peer" : roll < 0.88 ? "to device" : "to peer";
+    const action =
+      roll < 0.45 ? "local" : roll < 0.58 ? "concurrent" : roll < 0.74 ? "peer" : roll < 0.86 ? "to device" : roll < 0.89 ? "refused attempt" : "to peer";
     stepUpdates = [];
     try {
       if (action === "local") localAction(target);
       else if (action === "concurrent") concurrentAction(target);
       else if (action === "peer") peerAction();
-      else if (action === "to device") deliverToDevice(1 + rnd.int(Math.max(1, toDevice.length)));
+      else if (action === "to device") {
+        deliverToDevice(1 + rnd.int(Math.max(1, toDevice.length)));
+        // With a peer's update still pending, sometimes rebuild at once.
+        if (device().store.pendingStructs && rnd.chance(0.6)) rebuildNow();
+      } else if (action === "refused attempt") refusedAttempt();
       else deliverToPeer(1 + rnd.int(Math.max(1, toPeer.length)));
       // No step released more than the server takes in one update.
       const merged = stepUpdates.length ? Y.mergeUpdates(stepUpdates).length : 0;
@@ -699,6 +868,13 @@ test(`random edits from two panes against a concurrent peer keep every replica, 
   expect(totals.refused).toBeGreaterThan(0);
   expect(totals.retried).toBeGreaterThan(0);
   expect(totals.caretChecks).toBeGreaterThan(0);
+  // In any run of ten seeds or more: updates out of order, observer writes, and rebuilds, also while one is pending.
+  if (seeds.length >= 10) {
+    expect(totals.outOfOrder).toBeGreaterThan(0);
+    expect(totals.observerWrites).toBeGreaterThan(0);
+    expect(totals.rebuilds).toBeGreaterThan(0);
+    expect(totals.pendingRebuilds).toBeGreaterThan(0);
+  }
   // Pastes are refused as too large, over the budget or midway once their copies add up (in any run of ten seeds or more).
   if (seeds.length >= 10) expect(byOutcome.get("paste too-large")).toBeGreaterThan(0);
 }, 600_000);
@@ -722,12 +898,16 @@ test(`local edits with undo and redo keep the live document equal to what it rel
         node("orderedList", { start: 4, type: "I" }, item(paragraph(null, "four")), item(paragraph(null, "five")), item(paragraph(null, "six"))),
         paragraph(null, "after"),
       ]),
-      { trailingParagraph: true },
+      { trailingParagraph: true, ...(seed % 2 ? { tracking } : {}) },
     );
     const peer = new Y.Doc();
     peer.getXmlFragment(DOCUMENT_FIELD);
     Y.applyUpdate(peer, session.context.encodeReleased());
-    const stop = session.context.onUpdate((update) => Y.applyUpdate(peer, update));
+    let released = 0;
+    const stop = session.context.onUpdate((update) => {
+      released++;
+      Y.applyUpdate(peer, update);
+    });
     const step = session.context.step.bind(session.context);
     session.context.step = (direction) => {
       const result = step(direction);
@@ -759,8 +939,15 @@ test(`local edits with undo and redo keep the live document equal to what it rel
                       : roll < 0.62
                         ? { type: "setBlockType", at: point(block.ref, at), blockType: rnd.pick(["paragraph", "heading1", "bullet"] as const) }
                         : { type: rnd.next() < 0.6 ? "undo" : "redo" };
+        const before = canonicalState(session.doc);
+        const count = released;
         const ack = session.edit(edit);
         log.push(`${index}: ${JSON.stringify(edit)} -> ${ack.status === "applied" ? "applied" : ack.reason}`);
+        if (ack.status === "refused") {
+          // Nothing released and every item, attribute and deletion as it was, also after a rebuild.
+          expect(released).toBe(count);
+          expect(canonicalState(session.doc)).toEqual(before);
+        }
         session.verify();
         const live = session.doc.getXmlFragment(DOCUMENT_FIELD).toJSON();
         expect(decoded(Y.encodeStateAsUpdate(session.doc))).toBe(live);

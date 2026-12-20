@@ -143,6 +143,50 @@ test("changes published together are compared across the whole stretch", () => {
   expect(all.reduce((value, change) => replay(value, change.splices, "ab".repeat(4)), "aaaa")).toBe("aaaaab");
 });
 
+test("an observer's write queued in the same cleanup, deleting a newer unit before an older one, reports both removals", () => {
+  const doc = new Y.Doc();
+  doc.clientID = 10;
+  const fragment = body(doc);
+  const y = new Y.XmlText();
+  doc.transact(() => {
+    const paragraph = new Y.XmlElement("paragraph");
+    fragment.push([paragraph]);
+    paragraph.insert(0, [y]);
+    // "def" first, then "abc" before it: the clocks run against the text's order (a3 b4 c5 d0 e1 f2).
+    y.insert(0, "def");
+    y.insert(0, "abc");
+  });
+  const binding = bindDocument(fragment);
+  const published: ProjectionChanges[] = [];
+  binding.subscribe((_, changes) => published.push(changes));
+  let armed = false;
+  fragment.observeDeep(() => {
+    if (!armed) return;
+    armed = false;
+    // Queued behind the edit and read with it before its own cleanup sorts its delete set: "b" (clock 4), then "e"
+    // (clock 1).
+    doc.transact(() => {
+      y.delete(1, 1);
+      y.delete(3, 1);
+    }, "observer");
+  });
+  armed = true;
+  doc.transact(() => y.insert(6, "x"), DOCUMENT_EDIT_ORIGIN);
+  expect(y.toString()).toBe("acdfx");
+  const ref = binding.project().blocks[0]!.ref;
+  expect(published.flatMap((changes) => changes.text)).toEqual([
+    {
+      ref,
+      splices: [
+        { offset: 1, removed: 1, inserted: 0 },
+        { offset: 3, removed: 1, inserted: 0 },
+        { offset: 4, removed: 0, inserted: 1 },
+      ],
+    },
+  ]);
+  binding.destroy();
+});
+
 test("a peer deleting an inline element and a whole text segment is reported as one removal where they were", () => {
   const doc = new Y.Doc();
   const fragment = body(doc);

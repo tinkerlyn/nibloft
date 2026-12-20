@@ -115,7 +115,8 @@ every projection it publishes, the splices of each changed text block (`Projecti
 one per UTF-16 unit and per inline element, were removed and inserted. It reads them from the transactions themselves,
 during their cleanup, when Yjs still keeps the items they deleted in place: walking the items of each changed text
 block, a unit was there before if the state vector from before the first transaction already held it and no earlier
-transaction had deleted it, and is there now if it is not deleted. So the cost follows the blocks that changed, not
+transaction had deleted it, and is there now if it is not deleted. A write that an observer queues during the cleanup
+is read with the rest, although Yjs sorts what it deleted only in its own cleanup. So the cost follows the blocks that changed, not
 the Document or the list holding them, and nothing is recorded between edits. The adapter composes the splices of every
 change set since the last patch and sends one `replaceRuns` per changed region. Typing "no " before "no no" is
 therefore reported at offset 0, where a common-prefix diff would have placed it at offset 3. Units that keep their
@@ -158,7 +159,8 @@ subscriber; remote changes arrive in their own turn.
 limit with room to spare. Before anything is applied, the controller refuses as `too-large` an edit that inserts more
 than 24,000 UTF-16 units, a structural edit whose copied content is larger than that (counting a fixed allowance for
 each mark run, atom and block), and a paste or soft-break run over the [paste budget](#paste), which bounds its model
-time. An edit of several intents also stops and is undone as soon as the updates it has written pass 96 KiB. A row that
+time. An edit of several intents also stops and is undone as soon as the updates it has written pass 96 KiB, and an
+undo or redo step whose updates pass 96 KiB is withheld and refused as `too-large` too (see [Undo](#undo)). A row that
 still exceeds the server's limit blocks the page as `too-large`.
 
 **Selection.** The landing selection is the model's relative selection resolved with `resolveSelection`; a null
@@ -259,6 +261,13 @@ step before its update may leave the device:
   [guards the step](#guarded-steps) and compares the result with a mirror replica built only from released updates. If
   they differ, the step's update is withheld, the document is put back as it was before the step, both stacks are
   cleared, and the controller refuses the request as `undo-unavailable`.
+- **Size.** A step writes again what it brings back: undoing the deletion of 60,000 units of Japanese or Chinese text
+  writes an update of about 180 KB, more than the server takes. A step whose held updates pass 96 KiB is withheld the
+  same way: the document is put back as it was before the step, both stacks are cleared, the controller refuses the
+  request as `too-large`, and a `state` delivery reports that nothing can be undone or redone. Both stacks go because
+  Yjs has no dry run for a step: its size is known only once it has run in the editing document, and putting that back
+  means a rebuilt document with a new undo manager, whose stacks start empty (the old stack items refer to items of the
+  replaced document). Keeping the step for later would not help, since it would be just as large then.
 - **Remote changes.** Undoing a structural edit can delete a Yjs element together with content a peer added inside it,
   so a remote change that touches a block an undo or redo step affected clears both stacks. A remote change touches a
   block when it changes the block's children or attributes or deletes it. Keeping text steps across remote edits is
@@ -288,23 +297,34 @@ An undo or redo step, and an attempt of several intents (a paste, soft breaks, t
 run with every Yjs update they produce held back inside the editing context. After the step, the context applies the
 held updates to its mirror, a replica that has received exactly the updates released so far, and compares the two
 documents where the step changed them: the order of the items of every changed text and list and the winning value of
-every changed attribute. If they agree, and an attempt's result is accepted, the updates are released to `onUpdate`
-listeners and the mirror. Otherwise the context builds a new `Y.Doc` from the state before the step, with a new client
-ID but the same item IDs and so the same refs, binds it, replaces the editing document with it, and calls `onReplace`
-listeners; the held updates are dropped and never leave the device.
+every changed attribute. If they agree, the updates fit in 96 KiB, and an attempt's result is accepted, the updates are
+released to `onUpdate` listeners and the mirror. Otherwise the context builds a new `Y.Doc` holding what the editing
+document held before, with a new client ID but the same item IDs and so the same refs, binds it, replaces the editing
+document with it, and calls `onReplace` listeners. The held updates are dropped and never leave the device, and so is
+everything else written while they were held, in any origin: the model's edit-tracking stamps, or an observer's writes.
+
+The new document comes from the mirror when the held updates never reached it (a refused attempt, a step too large or
+one Yjs failed in), and otherwise, for a step whose check applied them to the mirror, from the editing document as it
+was before the step: every item below the state vector the step started from, deleted as it was then. That works
+because Yjs collects nothing deleted while updates are held, whatever the origin, so every item is still there to be
+read; once held updates are released, Yjs collects what they deleted. The mirror is then rebuilt from the new document.
+Either way, peers' updates that the old document holds as pending, because an update they build on has not arrived,
+are carried over: the session goes on applying updates as they come.
 
 The session must keep this contract (written out in `context.ts`):
 
 - journal and send only the updates `onUpdate` delivers, never those of `doc.on("update")`, and sync peers with
   `encodeReleased` rather than by encoding the editing document;
 - apply server and peer updates to `context.doc` as read at that moment, and stop using a document once `onReplace`
-  has replaced it (the session destroys it);
+  has replaced it (the session destroys it); nothing else, since pending updates are carried over and the released
+  state is unchanged, so nothing needs to be requested or sent again;
 - not read the editing document while a step runs; the controller runs each step synchronously.
 
 The check adds little to an ordinary step: in Hermes on the simulator (Release, median of four runs), an undo of one
 typed character took 5.7 ms in a Document of 500 blocks and 40.5 ms at 6,000, against 5.4 ms and 35.2 ms straight
-through Yjs; at 6,000 blocks single runs of either ranged from 32 to 45 ms. Rebuilding after a divergence or a refused
-attempt took 83 ms and 919 ms. A rebuild also clears both stacks, since their items belong to the replaced document.
+through Yjs; at 6,000 blocks single runs of either ranged from 32 to 45 ms. Rebuilding from the document before the step
+took 83 ms and 919 ms; in Node, rebuilding from the mirror takes about 70 % of the time that does (57 against 80 ms at
+6,000 blocks). A rebuild also clears both stacks, since their items belong to the replaced document.
 
 ## Document state on the iPad
 

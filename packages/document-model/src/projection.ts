@@ -469,19 +469,58 @@ export function inspect(fragment: Y.XmlFragment, revision: number, reuse?: Proje
 export interface TransactionWindow {
   /** The state vector before the first of them. */
   readonly before: ReadonlyMap<number, number>;
-  /** What each of them deleted. */
-  readonly deleted: readonly Y.Transaction["deleteSet"][];
+  /** What they deleted, per client: clock ranges in order, apart from each other. */
+  readonly deleted: ReadonlyMap<number, readonly { readonly clock: number; readonly len: number }[]>;
 }
 
-/** The window of `transactions`, oldest first; undefined if there are none. */
+/**
+ * The window of `transactions`, oldest first; undefined if there are none. Their delete sets are copied, never changed:
+ * a transaction that an observer queued during the cleanup has not sorted its own yet, and `Y.isDeleted` assumes it.
+ */
 export function transactionWindow(transactions: readonly Y.Transaction[]): TransactionWindow | undefined {
-  return transactions.length ? { before: transactions[0].beforeState, deleted: transactions.map((transaction) => transaction.deleteSet) } : undefined;
+  if (!transactions.length) return undefined;
+  const ranges = new Map<number, { clock: number; len: number }[]>();
+  for (const transaction of transactions) {
+    transaction.deleteSet.clients.forEach((list, client) => {
+      let copy = ranges.get(client);
+      if (!copy) ranges.set(client, (copy = []));
+      for (const { clock, len } of list) copy.push({ clock, len });
+    });
+  }
+  const deleted = new Map<number, readonly { readonly clock: number; readonly len: number }[]>();
+  ranges.forEach((list, client) => {
+    list.sort((a, b) => a.clock - b.clock);
+    const merged: { clock: number; len: number }[] = [];
+    for (const range of list) {
+      const last = merged.at(-1);
+      if (last && range.clock <= last.clock + last.len) last.len = Math.max(last.len, range.clock + range.len - last.clock);
+      else merged.push(range);
+    }
+    deleted.set(client, merged);
+  });
+  return { before: transactions[0].beforeState, deleted };
+}
+
+/** Whether one of the window's transactions deleted the unit at `id`. */
+function deletedIn(window: TransactionWindow, id: Y.ID) {
+  const ranges = window.deleted.get(id.client);
+  if (!ranges) return false;
+  let low = 0;
+  let high = ranges.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const { clock, len } = ranges[middle];
+    if (id.clock < clock) high = middle - 1;
+    else if (id.clock >= clock + len) low = middle + 1;
+    else return true;
+  }
+  return false;
 }
 
 /** Whether a unit's item was in the document before the window: it existed then and was not deleted yet. */
 function liveBefore(item: Y.Item, window: TransactionWindow) {
   if (item.id.clock >= (window.before.get(item.id.client) ?? 0)) return false;
-  return !item.deleted || window.deleted.some((deleted) => Y.isDeleted(deleted, item.id));
+  return !item.deleted || deletedIn(window, item.id);
 }
 
 /**
@@ -499,10 +538,7 @@ function blockSplices(y: Y.XmlElement, window: TransactionWindow): TextSplice[] 
   const unit = (item: Y.Item, parentWas: boolean, is: boolean) => {
     // The item's units from before the window: its clocks the state vector then already held.
     const before = window.before.get(item.id.client) ?? 0;
-    const old =
-      parentWas && (!item.deleted || window.deleted.some((deleted) => Y.isDeleted(deleted, item.id)))
-        ? Math.min(item.length, Math.max(0, before - item.id.clock))
-        : 0;
+    const old = parentWas && (!item.deleted || deletedIn(window, item.id)) ? Math.min(item.length, Math.max(0, before - item.id.clock)) : 0;
     if (!is) {
       removed += old;
       return;
