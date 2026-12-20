@@ -13,6 +13,7 @@ import {
   type MobileDatabaseFrame,
   type RelatedRow,
 } from "../../reuse/database";
+import { readKeptDirectory } from "../../people/store";
 import type { ReadTransaction, Task } from "../../storage";
 import { frameBodies, frameKey, relatedKey, type ProjectionState } from "./replica";
 import { overlayRow, rowCommands, type RowOverlay } from "./overlay";
@@ -51,7 +52,11 @@ export function* readEvaluationContext(tx: ReadTransaction, key: string, include
     schema,
     views: frames.flatMap((entry) => (entry.type === "view" ? [entry.view] : [])).sort((a, b) => a.position - b.position),
     relatedSchemas: new Map(frames.flatMap((entry) => (entry.type === "relatedSchema" ? [[entry.databaseId, entry]] : []))),
-    people: Object.fromEntries(frames.flatMap((entry) => (entry.type === "person" ? [[entry.id, entry.name]] : []))),
+    // The server names the people its cells hold; someone chosen here and not sent yet is named by the kept picker list.
+    people: {
+      ...(yield* keptPeopleNames(tx, key)),
+      ...Object.fromEntries(frames.flatMap((entry) => (entry.type === "person" ? [[entry.id, entry.name]] : []))),
+    },
     related: Object.fromEntries(
       related.map(({ subject, label }) => {
         const parsed = JSON.parse(label) as RelatedRow;
@@ -59,6 +64,20 @@ export function* readEvaluationContext(tx: ReadTransaction, key: string, include
       }),
     ),
   };
+}
+
+/** The names in the person picker's kept list for this selection (people/store.ts), by account ID. */
+function* keptPeopleNames(tx: ReadTransaction, key: string): Task<Record<string, string>> {
+  let selection: unknown;
+  try {
+    selection = JSON.parse(key);
+  } catch {
+    return {};
+  }
+  if (!Array.isArray(selection) || typeof selection[0] !== "string") return {};
+  const [databaseId, rowId] = selection as [string, string | null];
+  const kept = yield* readKeptDirectory(tx, rowId ? "row" : "database", rowId ?? databaseId);
+  return Object.fromEntries((kept?.users ?? []).map(({ id, name }) => [id, name]));
 }
 
 export const relationRef = (databaseId: string, rowId: string) => JSON.stringify([databaseId, rowId]);

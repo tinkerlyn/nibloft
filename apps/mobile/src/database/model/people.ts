@@ -69,10 +69,8 @@ export class PeopleDirectories {
     await this.replica.write(function* (tx) {
       // The projection may have been purged while the request ran: keep nothing for a page the device lost.
       if (!canRead() || !(yield* readableProjection(tx, key))) return false;
-      if ("notModified" in answer) {
-        const current = yield* readKeptDirectory(tx, kind, pageId);
-        return current?.revision === revision ? yield* keepDirectory(tx, kind, pageId, current!, now()) : false;
-      }
+      // Unchanged: nothing to write, so open views are not told to read their names again.
+      if ("notModified" in answer) return false;
       return yield* keepDirectory(tx, kind, pageId, answer, now());
     });
   }

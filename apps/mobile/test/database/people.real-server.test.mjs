@@ -9,6 +9,7 @@ import { inviteUser } from "../../../server/test/helpers.ts";
 import { personChoices } from "../../src/database/cells/advanced/people";
 import { collectDatabaseFailures, describeDatabaseFailure } from "../../src/database/notSent";
 import { tIn } from "../../src/reuse/i18n";
+import { forgetDirectories } from "../../src/people/store";
 import { purgeReplicaDerivedData } from "../../src/storage";
 import { withPersonDirectories } from "../people/migrations";
 import { fixture, follow, ok } from "../sync/cell-edit-fixture.mjs";
@@ -176,14 +177,33 @@ it("queues a person from the kept directory offline, refuses someone outside it,
   await expect(choose([w.editor.id, w.outsider.id]), "someone outside the directory").rejects.toThrow("The selected person is unavailable.");
   expect(await editor.engine.readNotSent()).toEqual([]);
   await choose([w.editor.id, w.recruit.id]);
+  // Rita is in no cell yet, so the server never named her: the kept list does, in the cell, before any sync.
+  const view = editor.model.openView(selection);
+  try {
+    const row = await view.readRowWindow(w.row.id);
+    expect(row.rows[0].row.values[w.owner]).toEqual([w.editor.id, w.recruit.id]);
+    expect(row.people[w.recruit.id]).toBe("Rita Recruit");
+    expect((await view.read()).people[w.recruit.id], "the table's window").toBe("Rita Recruit");
+    // An open view follows the kept list: without it she is unnamed, and named again once it is read.
+    await editor.replica.write((tx) => forgetDirectories(tx, w.database.id, "database"));
+    expect((await view.read()).people[w.recruit.id]).toBeUndefined();
+    w.f.instance.setOffline(false);
+    await editor.model.people.refresh(selection);
+    w.f.instance.setOffline(true);
+    expect((await view.read()).people[w.recruit.id]).toBe("Rita Recruit");
+  } finally {
+    view.close();
+  }
   w.app.db.$client.prepare("UPDATE users SET disabled = 1 WHERE id = ?").run(w.recruit.id);
   w.f.instance.setOffline(false);
   expect(await editor.engine.sync()).toEqual({ phase: "idle" });
   const notSent = await editor.engine.readNotSent();
   expect(notSent).toMatchObject([{ reason: "validation", outcome: { cell: { rowId: w.row.id, propertyId: w.owner } } }]);
   const failures = await collectDatabaseFailures(editor.model, notSent);
-  const shown = describeDatabaseFailure(failures.get(notSent[0].command.id), undefined, t);
+  const shown = describeDatabaseFailure(failures.get(notSent[0].command.id), undefined, t, { locale: "en", dateOrder: "mdy" });
   expect(shown).toMatchObject({ title: "Shared row", label: "Owner", message: t("mobileDatabase.personUnavailable") });
+  // Changes not sent names her too, not "User".
+  expect(shown.intent).toBe(t("mobileDatabase.attemptedValue", { property: "Owner", value: "Ada Editor, Rita Recruit" }));
   expect(ok(await w.admin.get(w.db + "/rows/" + w.row.id)).row.values[w.owner]).toEqual([w.editor.id]);
   // The next read of the directory no longer offers the disabled person.
   await editor.model.people.refresh(selection);
