@@ -18,7 +18,7 @@ import { makeWindow, openBeside, openTab } from "../../src/tabs/model";
 import { catalog, fixture, identity, generation, now, page, space } from "./fixtures";
 import { independentAsset, linkedAsset, linkedAttachment } from "./linked-attachment";
 
-type ShellProps = { configuration: string; onShellEvent(event: { nativeEvent: ShellEvent }): void };
+type ShellProps = { configuration: string; downloads: string; onShellEvent(event: { nativeEvent: ShellEvent }): void };
 const native = vi.hoisted(() => ({
   shell: vi.fn((_props: ShellProps) => null),
   button: vi.fn((_props: { label: string; onPress(): void }) => null),
@@ -63,7 +63,19 @@ vi.mock("../../src/account/preferences/SettingsUI", () => ({
 }));
 vi.mock("../../modules/connection-keychain", () => ({ connectionKeychain: {} }));
 vi.mock("../../modules/notifications", () => ({ notifications: undefined }));
-vi.mock("../../src/downloads/context", () => ({ useDownloadQueue: () => native.queue }));
+vi.mock("../../src/downloads/context", async () => {
+  const { useSyncExternalStore } = await import("react");
+  const none = new Map();
+  return {
+    useDownloadQueue: () => native.queue,
+    // The sidebar's marks read the same queue's per-page states.
+    useDownloadStatuses: () =>
+      useSyncExternalStore(
+        (notify: () => void) => native.queue?.subscribeStatuses(notify) ?? (() => {}),
+        () => native.queue?.getStatuses() ?? none,
+      ),
+  };
+});
 vi.mock("../../src/storage/expo", () => ({ replicaStorage: { open: native.open } }));
 vi.mock("../../src/connection/runtime", () => ({
   connection: { forAccount: () => ({}), subscribeAuthorization: native.authorize },
@@ -287,6 +299,15 @@ it("drops a removed space pin and rejects a stale dialog during another space's 
   const old = props();
   const { token, checked } = config().pageDownload;
   expect(checked).toBe(true);
+  const marks = JSON.parse(props().downloads);
+  // The sidebar marks the pinned page and the one waiting on its held manifest, and nothing else.
+  expect(marks).toEqual({
+    pages: { note: "ready", busy: "queued" },
+    legend: {
+      ready: { symbol: "checkmark.circle.fill", label: t("mobileDownloads.ready"), checked: true },
+      queued: { symbol: "clock", label: t("mobileDownloads.queued"), checked: false },
+    },
+  });
   event("pageDownload", token);
   const choices = native.alert.mock.lastCall![2]!;
   pins.mockClear();
