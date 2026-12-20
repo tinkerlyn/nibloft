@@ -16,9 +16,10 @@ import { claimInkCommit, useInkChannel, type RetainInkChannel } from "./channel"
 import { InkUpdateQueue, NativeFeed } from "./feed";
 import type { InkCommit, InkItem, InkUpdate } from "./store";
 import type { FileInkSync } from "./sync/annotations";
-import { fileInkSync, INK_POLL_MS, isTransient, surfaceSync } from "./sync/runtime";
-import { strokeItems, type SurfaceInkSync } from "./sync/surface";
+import { fileInkSync, INK_POLL_MS, surfaceSync } from "./sync/runtime";
+import { quietSyncError, strokeItems, type SurfaceInkSync } from "./sync/surface";
 import { PDFInkView, SurfaceInkView, type StudyTool } from "./views";
+import { NotebookSheets } from "./NotebookSheets";
 import type { NativePDFReaderProps } from "../../modules/study-ink";
 import { PdfFindBar } from "./navigation/PdfFindBar";
 import { PdfOutlineSheet } from "./navigation/PdfOutlineSheet";
@@ -110,7 +111,7 @@ function useSyncLoop(engine: InkEngine, kind: "file" | "notebook" | "whiteboard"
     if (AppState.currentState !== "active" || queue?.foregroundPause() === "offline" || !engine.getSnapshot().pending) return;
     void engine.sync().then(
       () => setError(undefined),
-      (error: unknown) => setError(isTransient(error) ? undefined : message(error)),
+      (error: unknown) => setError(quietSyncError(error) ? undefined : message(error)),
     );
   }, [engine, queue]);
 
@@ -301,13 +302,15 @@ function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageP
   const state = useSyncLoop(engine, board ? "whiteboard" : "notebook", reader);
   const scopes = useMemo(() => snapshot.scopes.filter((scope) => scope.kind === (board ? "board" : "sheet")), [snapshot.scopes, board]);
   const [sheetId, setSheetId] = useState<string>();
-  const index = Math.max(
-    0,
-    scopes.findIndex((scope) => scope.id === sheetId),
-  );
+  // A sheet deleted or moved away on another device leaves the person where they were, not on the first sheet.
+  const place = useRef(0);
+  const found = scopes.findIndex((scope) => scope.id === sheetId);
+  const index = found >= 0 ? found : Math.max(0, Math.min(place.current, scopes.length - 1));
+  place.current = index;
   const scope = scopes[index];
   const [notice, setNotice] = useState<string>();
   const dark = scheme === "dark";
+  const [overview, setOverview] = useState(false);
 
   if (!scope) {
     return (
@@ -321,70 +324,53 @@ function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageP
   const incomplete = snapshot.incompleteSheets.includes(scope.id);
   return (
     <View style={[styles.page, { backgroundColor: board ? (dark ? "#18181b" : "#ffffff") : colors.fillSecondary[scheme] }]}>
-      <SurfaceCanvas
-        key={scope.id}
-        queue={reader.queue}
-        engine={engine}
-        scope={scope}
-        board={board}
-        dark={dark}
-        focused={focused}
-        palette={paletteConfig(board ? "whiteboard" : "notebook", t, snapshot.editable && !incomplete)}
-        label={board ? t("whiteboard.label", { count }) : t("notebook.sheetOf", { index: index + 1, total: scopes.length })}
-        onJournalled={state.syncNow}
-        onError={setNotice}
-      />
-      <View style={[styles.overlay, overlayInset]} pointerEvents="box-none">
-        <InkAction state={state} scheme={scheme} t={t} missing={incomplete} />
-        <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
-        {(incomplete || !snapshot.editable) && (
-          <View style={[styles.pill, { backgroundColor: syncStatus.syncing.background[scheme] }]}>
-            <Text style={[styles.pillText, { color: syncStatus.syncing.label[scheme] }]}>
-              {t(incomplete ? "ink.incompleteSheet" : board ? "whiteboard.readOnlyRole" : "notebook.readOnlyRole")}
-            </Text>
-          </View>
-        )}
-        {notice && (
-          <Pressable onPress={() => setNotice(undefined)} style={[styles.pill, { backgroundColor: syncStatus.failed.background[scheme] }]}>
-            <Text style={[styles.pillText, { color: syncStatus.failed.label[scheme] }]}>{notice}</Text>
-          </Pressable>
-        )}
-      </View>
+      {/* Above the sheet: the floating tool palette covers the bottom edge. */}
       {!board && (
-        <View style={[styles.sheets, { backgroundColor: colors.background[scheme] }]}>
-          <PageAction
-            scheme={scheme}
-            symbol="chevron.backward"
-            label={t("notebook.moveUp")}
-            disabled={index === 0}
-            onPress={() => setSheetId(scopes[index - 1]?.id)}
-          />
-          <Text style={[styles.sheetText, { color: colors.labelSecondary[scheme] }]}>{t("notebook.sheetOf", { index: index + 1, total: scopes.length })}</Text>
-          <PageAction
-            scheme={scheme}
-            symbol="chevron.forward"
-            label={t("notebook.moveDown")}
-            disabled={index >= scopes.length - 1}
-            onPress={() => setSheetId(scopes[index + 1]?.id)}
-          />
-          {snapshot.editable && (
-            <PageAction
-              scheme={scheme}
-              symbol="plus"
-              label={t("notebook.addSheet")}
-              onPress={() =>
-                engine.addSheet().then(
-                  (id) => {
-                    setSheetId(id);
-                    state.syncNow();
-                  },
-                  (error: unknown) => setNotice(message(error)),
-                )
-              }
-            />
+        <NotebookSheets
+          engine={engine}
+          snapshot={snapshot}
+          sheets={scopes}
+          index={index}
+          editable={snapshot.editable}
+          scheme={scheme}
+          t={t}
+          onSelect={setSheetId}
+          onChanged={state.syncNow}
+          onError={setNotice}
+          onOverview={setOverview}
+        />
+      )}
+      <View style={styles.body}>
+        <SurfaceCanvas
+          key={scope.id}
+          queue={reader.queue}
+          engine={engine}
+          scope={scope}
+          board={board}
+          dark={dark}
+          focused={focused && !overview}
+          palette={paletteConfig(board ? "whiteboard" : "notebook", t, snapshot.editable && !incomplete)}
+          label={board ? t("whiteboard.label", { count }) : t("notebook.sheetOf", { index: index + 1, total: scopes.length })}
+          onJournalled={state.syncNow}
+          onError={setNotice}
+        />
+        <View style={[styles.overlay, overlayInset]} pointerEvents="box-none">
+          <InkAction state={state} scheme={scheme} t={t} missing={incomplete} />
+          <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
+          {(incomplete || !snapshot.editable) && (
+            <View style={[styles.pill, { backgroundColor: syncStatus.syncing.background[scheme] }]}>
+              <Text style={[styles.pillText, { color: syncStatus.syncing.label[scheme] }]}>
+                {t(incomplete ? "ink.incompleteSheet" : snapshot.unsupported ? "mobileNotebook.newerVersion" : board ? "whiteboard.readOnlyRole" : "notebook.readOnlyRole")}
+              </Text>
+            </View>
+          )}
+          {notice && (
+            <Pressable onPress={() => setNotice(undefined)} style={[styles.pill, { backgroundColor: syncStatus.failed.background[scheme] }]}>
+              <Text style={[styles.pillText, { color: syncStatus.failed.label[scheme] }]}>{notice}</Text>
+            </Pressable>
           )}
         </View>
-      )}
+      </View>
     </View>
   );
 }
@@ -607,6 +593,7 @@ function FileCanvas({
 
 const styles = StyleSheet.create({
   page: { ...layout.page, flex: 1, minHeight: 0 },
+  body: { flex: 1, minHeight: 0 },
   fill: { flex: 1 },
   center: { flex: 1, minHeight: 240, alignItems: "center", justifyContent: "center", padding: 24 },
   message: { fontSize: 15, textAlign: "center" },
@@ -618,6 +605,4 @@ const styles = StyleSheet.create({
   notice: { alignSelf: "flex-end", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
   noticeText: { fontSize: 12 },
   pillText: { fontSize: 13, fontWeight: "600" },
-  sheets: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10, paddingVertical: 8 },
-  sheetText: { fontSize: 13, fontVariant: ["tabular-nums"], flexShrink: 1, textAlign: "center" },
 });
