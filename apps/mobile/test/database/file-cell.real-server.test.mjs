@@ -18,7 +18,8 @@ import { pendingSyncWork } from "../../src/sync/outbox";
 import { cells, follow, ok, upload } from "../sync/cell-edit-fixture.mjs";
 
 const migrations = replicaMigrations;
-const beforeFileCells = replicaMigrations.filter((migration) => migration !== fileCellUploadMigration);
+// The previous app version had nothing from 503 on.
+const beforeFileCells = replicaMigrations.slice(0, replicaMigrations.indexOf(fileCellUploadMigration));
 const cleanup = [];
 afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();

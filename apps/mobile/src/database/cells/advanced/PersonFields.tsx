@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
 import { ChoiceRow, EditorButton, EditorInput, EditorText } from "./controls";
 import { linkChoice } from "./registry";
-import { personChoice } from "./people";
+import { personChoices, personName, usePersonDirectory } from "./people";
 
 export function PersonFields({
   value,
@@ -19,17 +19,17 @@ export function PersonFields({
 }) {
   const { t } = useAccountPresentation();
   const { account } = useAccountPreferences();
+  const { directory, loading } = usePersonDirectory();
   const [query, setQuery] = useState("");
-  const id = account?.identity.userId;
-  const self = account?.displayName || (id && people[id]);
   const selected = value ?? [];
-  const choice = personChoice(account, people, selected, query);
+  const full = selected.length >= 100;
+  const choices = personChoices(directory, account, people, selected, query);
 
   return (
     <>
       <EditorInput label={t("mobileDatabase.searchPeople")} value={query} onChange={setQuery} onBlur={onBlur} submit={submit} />
       {selected.map((person) => {
-        const name = (person === id && self) || people[person] || t("cell.unknownUser");
+        const name = personName(person, account, people, directory) || t("cell.unknownUser");
         return (
           <ChoiceRow key={person}>
             <EditorText>{name}</EditorText>
@@ -41,19 +41,28 @@ export function PersonFields({
           </ChoiceRow>
         );
       })}
-      {choice && (
+      {choices.map((choice) => (
         <EditorButton
+          key={choice.id}
           label={choice.name}
           action={t("mobileDatabase.addItem", { name: choice.name })}
-          disabled={selected.length >= 100}
-          hint={selected.length >= 100 ? t("mobileDatabase.choiceLimit") : undefined}
+          disabled={full}
+          hint={full ? t("mobileDatabase.choiceLimit") : undefined}
           onPress={() => {
             const next = linkChoice(value, choice.id, 100);
             if (next !== undefined) setValue(next);
           }}
         />
+      ))}
+      {loading ? (
+        <EditorText tone="secondary">{t("common.loading")}</EditorText>
+      ) : directory === undefined ? (
+        <EditorText tone="secondary">{t("mobileDatabase.peopleLimited")}</EditorText>
+      ) : directory === null ? (
+        <EditorText tone="secondary">{t("mobileDatabase.peopleOffline")}</EditorText>
+      ) : (
+        !choices.length && !!query.trim() && <EditorText tone="secondary">{t("search.noResults")}</EditorText>
       )}
-      <EditorText tone="secondary">{t("mobileDatabase.peopleLimited")}</EditorText>
     </>
   );
 }

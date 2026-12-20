@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto";
-import { eq } from "drizzle-orm";
 import type { MobileTaskAssignees } from "@nibloft/shared";
 import type { ProseMirrorNode } from "../../collab.js";
 import type { DbLike } from "../../db/index.js";
-import { groups, users } from "../../db/schema.js";
+import { groups } from "../../db/schema.js";
 import { guestRefused, isGuest } from "../../guests.js";
-import { knownUserIds, type UserRow } from "../../users.js";
+import { pickablePeople, type UserRow } from "../../users.js";
 
 type Assignee = { kind: "user" | "group"; id: string };
 const GROUP_PREFIX = "group:";
@@ -29,14 +28,10 @@ export function explicitAssignees({ userId, groupId }: Record<string, unknown> =
 
 /** Match the editor's @ picker, which uses the account directory and the instance groups list. */
 export function taskMentionDirectory(db: DbLike, user: Pick<UserRow, "id" | "role">) {
-  const known = knownUserIds(db, user);
-  const people = db
-    .select({ id: users.id, name: users.name })
-    .from(users)
-    .where(eq(users.disabled, false))
-    .orderBy(users.id)
-    .all()
-    .filter(({ id }) => !known || known.has(id));
+  // The person picker's people (GET /api/users), in a stable order for the directory stamp.
+  const people = pickablePeople(db, user)
+    .map(({ id, name }) => ({ id, name }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const groupList =
     isGuest(user) && guestRefused("GET", "/api/groups") ? [] : db.select({ id: groups.id, name: groups.name }).from(groups).orderBy(groups.id).all();
   const byUser = new Map(people.map(({ id, name }) => [id, name]));

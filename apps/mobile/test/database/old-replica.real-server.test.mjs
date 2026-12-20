@@ -102,17 +102,14 @@ it("upgrades a replica saved before file cells through 503 without changing a ro
   expect(before.schema.database_file_uploads).toBeUndefined();
   const { identity } = fixture;
   const replicaIdentity = { canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId };
-  const manager = new ReplicaManager(nodeSql, nodeFiles(join(root, "replica")), replicaMigrations);
-  for (const work of [pendingSyncWork, pendingFileWork, pendingFileCellWork]) manager.registerUnsentWork(work);
-  await (await manager.open(replicaIdentity)).close();
+  // Later migrations are left out here so the comparison sees 503 alone; the current app opens the replica below.
+  const at503 = replicaMigrations.indexOf(fileCellUploadMigration);
+  const unsentWork = [pendingSyncWork, pendingFileWork, pendingFileCellWork];
+  const throughFileCells = new ReplicaManager(nodeSql, nodeFiles(join(root, "replica")), replicaMigrations.slice(0, at503 + 1));
+  for (const work of unsentWork) throughFileCells.registerUnsentWork(work);
+  await (await throughFileCells.open(replicaIdentity)).close();
   const after = dump(database);
-  await (
-    await new ReplicaManager(
-      nodeSql,
-      nodeFiles(join(root, "replica-main")),
-      replicaMigrations.filter((migration) => migration !== fileCellUploadMigration),
-    ).open(replicaIdentity)
-  ).close();
+  await (await new ReplicaManager(nodeSql, nodeFiles(join(root, "replica-main")), replicaMigrations.slice(0, at503)).open(replicaIdentity)).close();
   const onMain = dump(join(root, "replica-main", "accounts", account, databaseName));
   expect(Object.keys(after.rows).filter((name) => !(name in onMain.rows))).toEqual(["database_file_uploads"]);
   expect(Object.keys(onMain.rows).filter((name) => !(name in after.rows))).toEqual([]);
@@ -144,6 +141,8 @@ it("upgrades a replica saved before file cells through 503 without changing a ro
   // The queue the older app left: unchanged after the upgrade.
   const connection = injectConnection(app, fixture.token, identity);
   await connection.checkServerProfile();
+  const manager = new ReplicaManager(nodeSql, nodeFiles(join(root, "replica")), replicaMigrations);
+  for (const work of unsentWork) manager.registerUnsentWork(work);
   const replica = await manager.open(replicaIdentity);
   disposers.push(() => replica.close());
   expect(await replica.read("SELECT sequence, id, command, state FROM sync_outbox ORDER BY sequence")).toEqual(fixture.queued.outbox);

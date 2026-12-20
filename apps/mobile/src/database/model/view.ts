@@ -21,6 +21,7 @@ import {
   type ProjectionState,
 } from "./replica";
 import { reciprocalEdits, type Reciprocal } from "./reciprocal";
+import { directoryTable } from "../../people/store";
 import { framesTable, unavailableSelectionKey } from "./purge";
 import { compareDatabaseWatermark, selectionKey } from "./selection";
 import { readRowProperties } from "./rowProperties";
@@ -304,6 +305,9 @@ export class DatabaseView {
             }
           }
         }
+      } else if (table === directoryTable && (!key || key === (this.selection.rowId ?? this.selection.databaseId))) {
+        // The kept person list names people chosen here before the server does (see readEvaluationContext).
+        pending.reset = touched = true;
       } else if (table === "sync_frames" && this.supportsViewCommands() && (!key || key === "page:" + this.selection.databaseId || key === "page:" + this.selection.owner?.pageId)) {
         // Catalog changes can lock a page before the next database projection.
         touched = true;

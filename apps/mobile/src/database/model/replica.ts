@@ -25,6 +25,7 @@ import { isGenerationReset, readCatalogState } from "../../sync/catalog";
 import type { CommandContext, PageFrame } from "../../sync/types";
 import { recoveryLocked } from "../../sync/outbox";
 import { fenceReferencedInk, purgeSourceInk } from "../../ink/sync/cache";
+import { forgetDirectories } from "../../people/store";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
 import { sameCell } from "./overlay";
 import { compareDatabaseWatermark, invalidProjection, selectionKey } from "./selection";
@@ -657,7 +658,11 @@ export function selectionFromKey(key: string): DatabaseSelection {
 
 function* deleteSelection(tx: WriteTransaction, key: string): Task<void> {
   yield* tx.run({ ...selectTable, key: unavailableSelectionKey(key) }, "DELETE FROM database_selections WHERE key = ?", [key]);
-  yield* discardUnusedApplied(tx, selectionFromKey(key));
+  const selection = selectionFromKey(key);
+  yield* discardUnusedApplied(tx, selection);
+  // The person directory is kept only as long as the database or row it was read for.
+  if (selection.rowId) yield* forgetDirectories(tx, selection.rowId, "row");
+  else if (!selection.owner) yield* forgetDirectories(tx, selection.databaseId, "database");
 }
 
 class DraftChanged extends Error {}

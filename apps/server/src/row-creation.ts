@@ -5,6 +5,7 @@ import { pages } from "./db/schema.js";
 import { assignUniqueIds, listProperties, listRowPages, optionValueById, syncTwin, validateValues } from "./databases.js";
 import { HttpError, notFound } from "./http.js";
 import { assertUnlocked } from "./locks.js";
+import { assertChoosablePeople } from "./person-cells.js";
 import { nextPosition } from "./pages.js";
 import { catalogReorder } from "./mobile/catalog/reorder.js";
 import { requirePageRole } from "./permissions.js";
@@ -153,6 +154,8 @@ export function prepareRow(db: DbLike, input: NewRow) {
   const valuesById = valuesByIds(properties, input.values, input.pageType === "file");
   if (input.links) Object.assign(valuesById, linkedByTitle(db, input, properties, valuesById, input.links));
   checkRelationAccess(db, input.userId, properties, valuesById);
+  // Before validateValues: an unknown account is refused exactly like one without access (no way to tell them apart).
+  assertChoosablePeople(db, input.userId, database.id, properties, valuesById, null);
   const { values, title } = validateValues(db, properties, null, valuesById);
   checkRoleLinks(db, database.id, properties, input.id, values);
   return { database, properties, values, title };
@@ -208,6 +211,8 @@ export function prepareRowEdit(
   const properties = listProperties(db, databaseId);
   const byId = valuesByIds(properties, input.values, idsOnly);
   checkRelationAccess(db, userId, properties, byId);
+  const current = db.select({ props: pages.props }).from(pages).where(eq(pages.id, rowId)).get();
+  assertChoosablePeople(db, userId, databaseId, properties, byId, (current?.props ?? null) as Record<string, CellValue> | null);
   const { values, title } = validateValues(db, properties, rowId, byId);
   checkRoleLinks(db, databaseId, properties, rowId, values);
   return { properties, values, title: title ?? input.title };

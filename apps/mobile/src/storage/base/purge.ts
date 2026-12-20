@@ -1,5 +1,6 @@
 import { purgeInk, suspendRowInk } from "../../ink/sync/cache";
 import { purgePageDownloads, purgeReplicaDownloads } from "../../downloads/purge";
+import { forgetDirectories } from "../../people/store";
 import { storageTransaction, type Task, type WriteTransaction } from "../transaction";
 import { purgeSearchBackfill, purgeSearchPage } from "./search";
 
@@ -22,6 +23,8 @@ export function* purgePageData(
   else yield* purgeInk(tx, pageId);
   yield* purgeSearchPage(tx, pageId, deferSearch);
   yield* purgePageDownloads(tx, pageId, keepLocal, now);
+  // The people a picker offered on this page: a cache of the server's answer, read again once the page is back.
+  yield* forgetDirectories(tx, pageId);
   yield* writer.runInternal({ table: "document_snapshots", key: pageId }, "DELETE FROM document_snapshots WHERE page_id = ?", [pageId]);
   yield* writer.runInternal(
     { table: "document_updates", key: pageId },
@@ -49,6 +52,7 @@ export function* purgeReplicaDerivedData(tx: WriteTransaction): Task<void> {
   const writer = storageTransaction(tx);
   yield* tx.run({ table: "database_row_properties" }, "DELETE FROM database_row_properties");
   yield* tx.run({ table: "database_selections" }, "DELETE FROM database_selections");
+  yield* forgetDirectories(tx);
   yield* writer.runInternal({ table: "document_snapshots" }, "DELETE FROM document_snapshots");
   yield* writer.runInternal({ table: "document_updates" }, "DELETE FROM document_updates WHERE acknowledged = 1");
   yield* writer.runInternal({ table: "replica_cursors" }, "DELETE FROM replica_cursors");

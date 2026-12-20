@@ -8,7 +8,7 @@ import type { RelatedRowDraft } from "../../model";
 import { normalizeChoice, relationWindowSize } from "../../model/relationChoices";
 import { AdvancedCellContext } from "../advanced/context";
 import { dateDraft, dateValue } from "../advanced/date";
-import { personChoice } from "../advanced/people";
+import { personChoices, personName, usePersonDirectory } from "../advanced/people";
 import { linkChoice } from "../advanced/registry";
 import { useRelationChoices } from "../advanced/RelationFields";
 import type { CellFormat } from "../core/value";
@@ -44,6 +44,7 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
   const { scheme, t, locale } = useAccountPresentation();
   const { account } = useAccountPreferences();
   const context = useContext(AdvancedCellContext);
+  const people = usePersonDirectory(prop.type === "person");
   // The value the popover shows: the last write, until the replica delivers a newer one.
   const [current, setCurrent] = useState(value);
   const written = useRef<CellValue | undefined>(undefined);
@@ -100,20 +101,35 @@ export function PopoverCellEditor({ prop, value, format, rowTitle, editorRef, co
 
   function listContent(): Extract<PopoverConfiguration, { kind: "list" }>["list"] {
     if (prop.type === "person") {
-      const self = account?.identity.userId;
-      const name = (id: string) => (id === self && account?.displayName) || format.people[id] || t("cell.unknownUser");
-      const choice = personChoice(account, format.people, selected, query);
-      const items: PopoverListItem[] = selected
+      const { directory, loading } = people;
+      const name = (id: string) => personName(id, account, format.people, directory) || t("cell.unknownUser");
+      const choices = personChoices(directory, account, format.people, selected, query);
+      const chosen: PopoverListItem[] = selected
         .filter((id) => normalizeChoice(name(id)).includes(normalizeChoice(query.trim())))
         .map((id) => ({ id, title: name(id), selected: true, initials: initials(name(id)) }));
-      if (choice) items.push({ id: choice.id, title: choice.name, selected: false, initials: initials(choice.name), disabled: full });
+      const others: PopoverListItem[] = choices.map((choice) => ({
+        id: choice.id,
+        title: choice.name,
+        selected: false,
+        initials: initials(choice.name),
+        disabled: full,
+        ...(full && { hint: t("mobileDatabase.choiceLimit") }),
+      }));
       return {
         multiple: true,
-        searchable: selected.length + 1 > searchThreshold,
+        searchable: selected.length + (directory ? directory.users.length : 1) > searchThreshold,
         searchPrompt: t("mobileDatabase.searchPeople"),
         filtersLocally: false,
-        sections: [{ items }],
-        footer: t("mobileDatabase.peopleLimited"),
+        sections: directory ? [{ items: chosen }, { items: others }] : [{ items: [...chosen, ...others] }],
+        ...(loading
+          ? { message: t("common.loading") }
+          : directory === undefined
+            ? { footer: t("mobileDatabase.peopleLimited") }
+            : directory === null
+              ? { message: t("mobileDatabase.peopleOffline") }
+              : !others.length && query.trim()
+                ? { message: t("search.noResults") }
+                : {}),
       };
     }
     if (relation) {

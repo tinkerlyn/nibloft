@@ -36,6 +36,18 @@ export function relatedRowDiscardMessage(failure: NotSent, t: Translate) {
   if (failure.relatedRowCreated) return t("mobileDatabase.discardCreatedRowLink");
 }
 
+/**
+ * The server refused a person cell: someone in it can no longer be chosen (disabled, removed, or the account deleted).
+ * Its refusal names the cell; the edit's property tells it is a person cell.
+ */
+function refusedPerson({ reason, outcome, command, ...rest }: NotSent | DatabaseFailure) {
+  const cell = outcome?.outcome === "refused" && "cell" in outcome ? outcome.cell : undefined;
+  if (reason !== "validation" || !cell) return false;
+  if (command.type !== "row.create" && command.type !== "row.setCells") return false;
+  const property = "properties" in rest ? rest.properties?.["p:" + cell.propertyId] : undefined;
+  return property ? property.type === "person" : false;
+}
+
 export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fallbackTitle: string | undefined, t: Translate, presentation?: FailureFormat) {
   const { command, values, reason } = failure;
   if (command.type !== "row.create" && command.type !== "row.setCells") return;
@@ -75,8 +87,9 @@ export function describeDatabaseFailure(failure: NotSent | DatabaseFailure, fall
     current: compare("current"),
     label:
       command.type === "row.create" ? [t("table.newRow"), typeLabel].filter(Boolean).join(" · ") : [...new Set(properties)].join(", ") || t("row.properties"),
-    message:
-      reason === "locked"
+    message: refusedPerson(failure)
+      ? t("mobileDatabase.personUnavailable")
+      : reason === "locked"
         ? t("error.pageLocked")
         : reason === "conflict" || reason === "conflicted"
           ? t("mobileSidebar.syncConflicted")

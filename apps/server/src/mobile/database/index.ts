@@ -1,9 +1,10 @@
-import { MOBILE_DATABASE_MAX_LIMIT, mobileCommandIdSchema, mobileDatabaseCursorSchema, t, viewOwnerSchema } from "@nibloft/shared";
+import { MOBILE_DATABASE_MAX_LIMIT, mobileCommandIdSchema, mobileDatabaseCursorSchema, mobileDatabasePeopleQuery, t, viewOwnerSchema } from "@nibloft/shared";
 import { z } from "zod";
 import { HttpError, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import { catalogPublicationError } from "../changes/publication.js";
 import type { MobileArea } from "../index.js";
+import { databasePeople } from "./people.js";
 import { createDatabaseStore } from "./store.js";
 
 const id = z.string().min(1).max(100);
@@ -31,7 +32,7 @@ const query = z
   .refine(({ rowId, pageId, blockId, generation, position }) => !!pageId === !!blockId && !(rowId && pageId) && !!generation === !!position);
 
 export const mobileArea: MobileArea = {
-  describe: () => ({ operations: { database: { projection: true, deltas: true } } }),
+  describe: () => ({ operations: { database: { projection: true, deltas: true, people: true } } }),
   routes: async (app) => {
     const store = createDatabaseStore(app.db, app.config.appSecret);
     const cleanup = setInterval(() => {
@@ -49,6 +50,33 @@ export const mobileArea: MobileArea = {
       keyGenerator: (req) => req.mobilePrincipal!.sessionId,
       errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
     });
+    app.get(
+      "/v1/database/people",
+      {
+        exposeHeadRoute: false,
+        // The browser's person picker reads GET /api/users; a guest may read it too.
+        config: {
+          mobileScopes: [
+            { credentials: "device", methods: ["GET"], kind: "account", target: "self", minimum: "viewer", guests: { method: "GET", route: "/api/users" } },
+          ],
+        },
+      },
+      async (req, reply) => {
+        const selection = parseBody(mobileDatabasePeopleQuery, req.query);
+        const directory = app.db.transaction((tx) => {
+          recheckMobileAccess(tx, req);
+          return databasePeople(tx, req.mobilePrincipal!, selection, app.config.appSecret);
+        });
+        const tag = `"${directory.revision}"`;
+        const condition = req.headers["if-none-match"];
+        reply.header("cache-control", "private, no-cache").header("vary", "authorization").header("etag", tag);
+        if (condition?.trim() === "*" || condition?.match(/(?:W\/)?"[^"]*"/g)?.some((candidate) => candidate === tag || candidate === `W/${tag}`)) {
+          return reply.code(304).send();
+        }
+        return directory;
+      },
+    );
+
     for (const mode of ["projection", "changes"] as const) {
       app.get(
         `/v1/database/${mode}`,

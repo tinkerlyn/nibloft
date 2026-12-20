@@ -355,7 +355,7 @@ export class SyncEngine {
     const personal = this.services.transport.personal;
     if (!personal?.taskAssignees || !this.supportsTaskEdits().assignees) throw new Error("Assignees are unavailable on this server.");
     return personal.taskAssignees(pageId, await this.services.transport.session(), signal);
-  });
+  }, 64, () => this.replica);
 
   readReminderInbox = () => readReminderInbox(this.replica, () => !this.frozen && !this.replica.restoredFromBackup);
   readDownloadedReminders = () => readDownloadedReminders(this.replica, () => !this.frozen && !this.replica.restoredFromBackup, this.now());
