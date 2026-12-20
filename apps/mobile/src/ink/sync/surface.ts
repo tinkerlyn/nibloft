@@ -38,7 +38,7 @@ import {
 } from "./sheets";
 import { discardedInk } from "./refused";
 import { newUuid } from "./uuid";
-import { rememberSeen } from "../objects/seen";
+import { forgetSeen, rememberSeen } from "../objects/seen";
 
 /**
  * The iPad side of docs/SURFACE_SYNC.md for one Notebook or Whiteboard page.
@@ -286,6 +286,7 @@ export class SurfaceInkSync {
 
   private clear() {
     if (this.access.retired) this.unsubscribeProjection();
+    forgetSeen(this.pageId);
     this.confirmed.clear();
     this.failed = 0;
     this.ops = [];

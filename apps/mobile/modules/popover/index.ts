@@ -36,6 +36,8 @@ export type PopoverConfiguration = {
   done: string;
   /** `title` points the popover at the navigation bar title of the anchor's screen, where the page icon is drawn. */
   anchor?: "title";
+  /** Points at the bottom of the window something else covers: the popover opens above or below its anchor, never beside. */
+  avoidBottom?: number;
 } & (
   | {
       kind: "date";

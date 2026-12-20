@@ -852,13 +852,16 @@ struct SheetPaper: Decodable, Equatable {
     backgroundColor = .clear
     clipsToBounds = true
     addSubview(paper)
-    // Notes' colours lie between the paper and the ink, so every stroke stays visible (PencilKit is one layer).
+    // Notes, shapes and placeholders lie between the paper and the ink, so every stroke stays visible (PencilKit is
+    // one layer).
     addSubview(textLayer.underlay)
     addSubview(canvas)
     addSubview(textLayer)
     textLayer.host = self
     cover.attach(canvas)
     bind(canvas)
+    // PencilKit can add its recognizers when the canvas takes the picker.
+    canvas.onFirstResponder = { [weak self] in self?.applyFingerMenu() }
     // A resize during a stroke waits for the old camera to finish capturing that stroke.
     let idle = canvas.onIdle
     canvas.onIdle = { [weak self] in
@@ -918,12 +921,46 @@ struct SheetPaper: Decodable, Equatable {
     didSet {
       guard oldValue != textMode else { return }
       canvas.fingerDrawingBlocked = textMode
+      applyFingerMenu()
       textLayer.mode = InkTextAccess.mode(textMode: textMode, readOnly: readOnly, textsEditable: textsEditable)
       for recognizer in [textTap, textDoubleTap, textDrag] as [UIGestureRecognizer] {
         if textMode { addGestureRecognizer(recognizer) } else { removeGestureRecognizer(recognizer) }
       }
       textTap.require(toFail: textDoubleTap)
       toolChanged()
+    }
+  }
+
+  /// PencilKit's own recognizers given fewer touches while the tools are on, with what they allowed before.
+  private var fingerMenuSaved: [(recognizer: UIGestureRecognizer, enabled: Bool, types: [NSNumber])] = []
+
+  /// While the tools are on, a finger places and picks texts, notes and shapes, and PencilKit's own finger taps and
+  /// presses are off: on a canvas where only the Pencil draws, a finger tap opens its "Select All / Insert Space" menu
+  /// over the item just picked. The Pencil keeps every gesture, drawing included; with the tools off, PencilKit's
+  /// recognizers get back exactly what they allowed.
+  private func applyFingerMenu() {
+    let direct = UITouch.TouchType.direct.rawValue as NSNumber
+    guard textMode else {
+      for saved in fingerMenuSaved {
+        saved.recognizer.allowedTouchTypes = saved.types
+        saved.recognizer.isEnabled = saved.enabled
+      }
+      fingerMenuSaved = []
+      return
+    }
+    var views: [UIView] = [canvas]
+    while let view = views.popLast() {
+      views.append(contentsOf: view.subviews)
+      for recognizer in view.gestureRecognizers ?? []
+      // Plain taps and presses only: UIKit's own subclasses (the scroll indicator's grab, pointer presses) keep theirs.
+      where (type(of: recognizer) == UITapGestureRecognizer.self || type(of: recognizer) == UILongPressGestureRecognizer.self)
+        && recognizer !== canvas.drawingGestureRecognizer
+        && recognizer.allowedTouchTypes.contains(direct) && !fingerMenuSaved.contains(where: { $0.recognizer === recognizer }) {
+        fingerMenuSaved.append((recognizer, recognizer.isEnabled, recognizer.allowedTouchTypes))
+        let others = recognizer.allowedTouchTypes.filter { $0 != direct }
+        // An empty list would not mean "no touches": a finger-only recognizer is switched off instead.
+        if others.isEmpty { recognizer.isEnabled = false } else { recognizer.allowedTouchTypes = others }
+      }
     }
   }
 

@@ -405,6 +405,9 @@ const swatch = (color: string, selected: boolean, t: Translate, fill?: string): 
  * a note's four sizes and six colours, a shape's six colours, four thicknesses and (closed shapes) six fills; then the
  * arrangement, Duplicate and Delete for a selected item.
  */
+/** How much of the window's bottom the Pencil palette covers, in points (about 120 tall, standing clear of the edge). */
+export const PALETTE_BAND = 160;
+
 export function textPopover(kind: ObjectKind, current: StyleState, selected: boolean, scheme: Scheme, t: Translate): PopoverConfiguration {
   const sections: { title: string; items: PopoverListItem[] }[] = [];
   if (kind === "text" || kind === "sticky") {
@@ -442,6 +445,8 @@ export function textPopover(kind: ObjectKind, current: StyleState, selected: boo
     scheme,
     title: t(kind === "text" ? "whiteboard.text" : kind === "sticky" ? "whiteboard.sticky" : "whiteboard.shape"),
     done: t("common.close"),
+    // The Pencil palette floats over the bottom of the board: a popover at a low selection opens above it.
+    avoidBottom: PALETTE_BAND,
     kind: "list",
     list: { multiple: false, searchable: false, searchPrompt: "", filtersLocally: true, sections, ...(selected ? {} : { footer: t(next) }) },
   };
