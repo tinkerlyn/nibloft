@@ -65,7 +65,8 @@ vi.mock("../../modules/study-ink", () => ({ studyInk: { addListener() {} } }));
 // The File page's outline and Find (src/ink/navigation) have their own tests; here the PDF has no outline.
 vi.mock("../../src/ink/navigation/PdfFindBar", () => ({ PdfFindBar: () => null }));
 vi.mock("../../src/ink/navigation/PdfOutlineSheet", () => ({ PdfOutlineSheet: () => null }));
-vi.mock("../../src/design/PageAction", () => ({ PageAction: (props: Parameters<typeof button>[0]) => button(props) }));
+vi.mock("../../src/design/PageAction", () => ({ PageAction: (props: Parameters<typeof button>[0]) => button(props), PageMenu: () => null }));
+vi.mock("../../src/design/Sheet", () => ({ Sheet: () => null }));
 vi.mock("../../src/ink/views", () => ({ SurfaceInkView: (props: Canvas) => canvas(props), PDFInkView: (props: Canvas) => canvas(props) }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({ useAccountPreferences: () => ({}), useAccountPresentation: () => ({ t: (key: string) => key, scheme: "light" }) }));
 vi.mock("../../src/downloads/context", async () => {
@@ -962,7 +963,7 @@ it.each(["drawn", "blank", "partial", "items"] as const)("keeps an accepted shee
   await until(() => native.buttons.has("notebook.addSheet"));
   await tap("notebook.addSheet");
   const engine = await surfaceSync(f.owner, "notebook");
-  await until(() => engine.getSnapshot().pending === 1 && native.buttons.has("notebook.moveUp"));
+  await until(() => engine.getSnapshot().pending === 1 && native.buttons.has("mobileNotebook.previousSheet"));
   const sheets = engine.scopes().map(({ id, order, paper, height }) => ({ id, order, paper, height }));
   const id = randomUUID();
   if (mode !== "blank") {
@@ -1198,7 +1199,7 @@ it.each([fileRetryMigration.id, 303, 304, 305, 3])("recovers interleaved Build 6
   native.transports.set(owner.userId, { surfaces, annotations: { incarnation: vi.fn(), read: vi.fn(), write: vi.fn() } });
   await act(async () => root.render(<SurfaceInkPage identity={owner} pageId={pageId} t={t} scheme="light" board={false} />));
   await until(() => count() === 1);
-  for (let i = 0; i < 3; i++) await tap("notebook.moveDown");
+  for (let i = 0; i < 3; i++) await tap("mobileNotebook.nextSheet");
   const canvas = [...native.canvases.values()][0]!;
   expect(canvas.update[0]!.edits[0]!.items).toEqual(saved.map(({ id, payload }) => ({ id, payload })));
   expect(surfaces.manifest).not.toHaveBeenCalled();
@@ -1394,13 +1395,13 @@ it.each([
       const readiness = f.queue.getSnapshot().pages.get(pageId)?.readiness;
       expect(readiness).toBeDefined();
       expect(readiness?.status).not.toBe("ready");
-      for (let i = 0; i < 3; i++) await tap("notebook.moveDown");
+      for (let i = 0; i < 3; i++) await tap("mobileNotebook.nextSheet");
       if (fifth) {
-        await tap("notebook.moveDown");
+        await tap("mobileNotebook.nextSheet");
         const fifthInk = siblings.find(({ scopeId }) => scopeId === fifth.id)!.items.map(({ id, payload }) => ({ id, payload }));
         expect([...native.canvases.values()][0]!.update[0]!.edits[0]!.items).toEqual(fifthInk);
-        expect(native.buttons.has("notebook.moveDown")).toBe(false);
-        await tap("notebook.moveUp");
+        expect(native.buttons.has("mobileNotebook.nextSheet")).toBe(false);
+        await tap("mobileNotebook.previousSheet");
       }
       const canvas = [...native.canvases.values()][0]!;
       const original = pending ? [...saved, queued] : saved;
@@ -1418,7 +1419,7 @@ it.each([
         await until(() => sync.getSnapshot().pending === Number(pending) + 1);
       }
       await act(async () => f.queue.pin(pin, false));
-      await tap("notebook.moveUp");
+      await tap("mobileNotebook.previousSheet");
       const newStrokes = incomplete ? [] : [drawn, late];
       if (!incomplete) {
         const event = JSON.stringify({ ...gesture, id: randomUUID(), edits: [{ items: [late] }] });

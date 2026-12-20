@@ -23,6 +23,19 @@ import { activeSurfaceInk } from "./cache";
 import { InkRefresh } from "./refresh";
 import { confirmedItem, sameEpoch } from "./snapshot";
 import { advertised, canonicalJson, nextRequest } from "./requests";
+import {
+  applyScopeMutations,
+  chosenPaper,
+  insertOrder,
+  liveSheets,
+  moveOrder,
+  replacePatch,
+  sameItemSet,
+  wireMutation,
+  type LocalMutation,
+  type PaperKind,
+} from "./sheets";
+import { discardedInk } from "./refused";
 import { newUuid } from "./uuid";
 
 /**
@@ -39,7 +52,7 @@ export type LocalItem = { id: string; scopeId: string; type: string; order: stri
 // read. An incomplete Build 6 drawing can only be previewed.
 type LocalHead = SurfaceManifest & { authoredSheets?: string[]; incompleteSheets?: string[] };
 type Frozen = { incarnation: string; generation: number; baseSeq: number };
-type PendingOp = { sequence: number; opId: string; mutations: SurfaceMutation[]; frozen: Frozen | null };
+type PendingOp = { sequence: number; opId: string; mutations: LocalMutation[]; frozen: Frozen | null };
 
 export class ResyncRequired extends Error {
   constructor(readonly reason: string) {
@@ -51,8 +64,9 @@ export class SurfaceUnavailable extends Error {
     /**
      * `rejected` and `too_large`: the server refused a request as a whole (400 `invalid_input`, 413
      * `payload_too_large`). `proxy`: a 400 or 413 not in the server's words, so no verdict on the ink sent.
+     * `unsupported`: the page's body has a stored version this app does not speak (409 `unsupported_surface_version`).
      */
-    readonly reason: "read_only" | "offline" | "rejected" | "throttled" | "too_large" | "proxy",
+    readonly reason: "read_only" | "offline" | "rejected" | "throttled" | "too_large" | "proxy" | "unsupported",
     readonly retryAfterMs?: number,
   ) {
     super(`Surface unavailable: ${reason}`);
@@ -74,15 +88,26 @@ export interface SurfaceTransport {
   ops(pageId: string, operations: SurfaceOperation[], beforeSend: ReturnType<InkAccess["beforeSend"]>): Promise<SurfaceOpResult[]>;
 }
 
+/** A sheet operation this app refuses before journalling it, with the reason the person is shown. */
+export class SheetRefused extends Error {
+  constructor(readonly reason: "last_sheet" | "full" | "not_loaded" | "missing") {
+    super(`Sheet operation refused: ${reason}`);
+  }
+}
+
 export type SurfaceSnapshot = {
   manifest: SurfaceManifest | null;
-  /** Live sheets or the board, in order, including sheets added on this iPad and not yet sent. */
+  /** Live sheets or the board, in order, including sheets added on this iPad and not yet sent, with queued sheet changes applied. */
   scopes: readonly SurfaceScope[];
   incompleteSheets: readonly string[];
   items: readonly LocalItem[];
   pending: number;
   failed: number;
   editable: boolean;
+  /** The server keeps this body in a newer version than this app speaks: it is shown, never written to. */
+  unsupported: boolean;
+  /** Queued operations that change items on each sheet, by sheet id. */
+  unsent: Readonly<Record<string, number>>;
 };
 
 type PullGuard = Pick<InkReadGuard, "current" | "commit"> & {
@@ -168,6 +193,8 @@ function localSheet(sheet: NewSheet, rev = 0): SurfaceScope {
   return { ...sheet, rev, seq: 0, itemSeq: 0, itemCount: 0, createdAt: unknown, updatedAt: unknown, deletedAt: null };
 }
 
+/** The change key of discarding refused ink of a page from Changes not sent (../InkNotSent.tsx). */
+
 export class SurfaceInkSync {
   private confirmed = new Map<string, LocalItem>();
   /**
@@ -181,7 +208,11 @@ export class SurfaceInkSync {
   private etag: string | null = null;
   private cursors = new Map<string, { cursor: number; epoch: SurfaceEpoch }>();
   private listeners = new Set<() => void>();
-  private snapshot: SurfaceSnapshot = { manifest: null, scopes: [], incompleteSheets: [], items: [], pending: 0, failed: 0, editable: false };
+  private snapshot: SurfaceSnapshot = { manifest: null, scopes: [], incompleteSheets: [], items: [], pending: 0, failed: 0, editable: false, unsupported: false, unsent: {} };
+  /** Set when the server refuses this body's version; cleared by the next manifest it serves. */
+  private unsupported = false;
+  /** Sheets whose items this iPad changed since its last manifest: a queued delete of one waits for a fresh read. */
+  private stale = new Set<string>();
   private loading?: Promise<void>;
   private projection = 0;
   private journalLoaded = false;
@@ -205,6 +236,7 @@ export class SurfaceInkSync {
     // In that case the next open must consult SQLite again.
     this.unsubscribeProjection = replica.subscribe(({ changes }) => {
       if (this.access.retired) return;
+      if (changes.some(({ table, key }) => table === "surface_ink_ops" && key === discardedInk(pageId))) void this.recountFailed();
       const replaced = changes.some(({ table, key }) => table === "surface_ink_heads" && key === "download:" + pageId);
       const creating = this.manifest?.seq === 0 && this.manifest.authoredSheets?.includes(pageId);
       const creationChanged = creating && changes.some(({ table }) =>
@@ -224,6 +256,21 @@ export class SurfaceInkSync {
 
   readonly access: InkAccess;
   private readonly unsubscribeProjection: () => void;
+
+  /** Refused operations discarded from Changes not sent no longer count as not kept on the open page. */
+  private async recountFailed() {
+    const pageId = this.pageId;
+    const failed = await this.access.read(function* (tx) {
+      const [row] = yield* tx.all<{ n: number }>(
+        `SELECT count(*) AS n FROM surface_ink_ops WHERE page_id = ? AND (state = 'failed' OR NOT (${activeSurfaceInk}))`,
+        [pageId],
+      );
+      return row?.n ?? 0;
+    }).catch(() => undefined);
+    if (failed === undefined || this.access.retired) return;
+    this.failed = failed;
+    this.publish();
+  }
 
   private clear() {
     if (this.access.retired) this.unsubscribeProjection();
@@ -335,52 +382,175 @@ export class SurfaceInkSync {
     return this.orderedScopes().filter(({ id }) => visible.has(id));
   }
 
-  private orderedScopes() {
+  /** Every scope this iPad knows, deleted sheets included, with the queued operations' sheet changes applied in order. */
+  private projectedScopes() {
     const scopes = new Map((this.manifest?.scopes ?? []).map((scope) => [scope.id, scope]));
-    for (const op of this.ops) {
-      for (const mutation of op.mutations) {
-        if (mutation.op !== "addScope" || scopes.has(mutation.scope.id)) continue;
-        scopes.set(mutation.scope.id, localSheet(mutation.scope));
-      }
-    }
-    return [...scopes.values()].filter((scope) => scope.deletedAt === null).sort(compareByOrder);
+    const unknown = new Date(0).toISOString();
+    for (const op of this.ops) applyScopeMutations(scopes, op.mutations, unknown);
+    return scopes;
   }
 
-  /** Journal a new blank sheet after the last one, with the last sheet's paper and height. Returns its ID. */
-  async addSheet(): Promise<string> {
-    await this.load();
-    const sheets = this.orderedScopes().filter((scope) => scope.kind === "sheet");
-    const last = sheets.at(-1);
-    const id = newUuid(this.now());
-    const { kind = "ruled", spacing, margin, color } = last?.paper ?? { kind: "ruled", spacing: 33.33 };
-    const paper = {
-      kind,
-      ...(spacing !== undefined ? { spacing } : {}),
-      ...(margin !== undefined ? { margin } : {}),
-      ...(color !== undefined ? { color } : {}),
-    };
-    await this.enqueue([{ op: "addScope", scope: { id, kind: "sheet", order: keyBetween(last?.order ?? null, null), height: last?.height ?? 1414.2, paper } }]);
-    return id;
+  private orderedScopes() {
+    return [...this.projectedScopes().values()].filter((scope) => scope.deletedAt === null).sort(compareByOrder);
+  }
+
+  /**
+   * Journal a new blank sheet after `afterId` (the last sheet when absent), with that sheet's paper and height, as
+   * the browser's "Insert a sheet after" and "Add a sheet" do. Returns its ID.
+   */
+  addSheet(afterId?: string): Promise<string> {
+    return this.sheetOperation(async () => {
+      const scopes = this.projectedScopes();
+      const sheets = liveSheets(scopes.values());
+      const index = afterId === undefined ? sheets.length - 1 : sheets.findIndex((sheet) => sheet.id === afterId);
+      if (afterId !== undefined && index < 0) throw new SheetRefused("missing");
+      const limits = this.manifest!.limits;
+      const retained = [...scopes.values()].filter((scope) => scope.kind === "sheet").length;
+      if (sheets.length >= advertised(limits?.notebookSheets, SURFACE_LIMITS.notebookSheets) || retained >= advertised(limits?.retainedSheets, SURFACE_LIMITS.retainedSheets))
+        throw new SheetRefused("full");
+      const before = sheets[index];
+      const id = newUuid(this.now());
+      const { kind = "ruled", spacing, margin, color } = before?.paper ?? { kind: "ruled", spacing: 33.33 };
+      const paper = {
+        kind,
+        ...(spacing !== undefined ? { spacing } : {}),
+        ...(margin !== undefined ? { margin } : {}),
+        ...(color !== undefined ? { color } : {}),
+      };
+      const order = afterId === undefined ? keyBetween(before?.order ?? null, null) : insertOrder(sheets, index);
+      await this.enqueue([{ op: "addScope", scope: { id, kind: "sheet", order, height: before?.height ?? 1414.2, paper } }]);
+      return id;
+    });
+  }
+
+  /** Move a live sheet to position `to` among the live sheets (0 is the first), as the browser's Move up and Move down do. */
+  moveSheet(id: string, to: number): Promise<string | undefined> {
+    return this.sheetOperation(async () => {
+      const sheets = liveSheets(this.projectedScopes().values());
+      const from = sheets.findIndex((sheet) => sheet.id === id);
+      if (from < 0) throw new SheetRefused("missing");
+      const order = moveOrder(sheets, from, to);
+      if (order === null) return undefined;
+      return this.enqueue([{ op: "updateScope", id, baseRev: sheets[from]!.rev, order }]);
+    });
+  }
+
+  /** Give a live sheet a paper kind with its default spacing; fields this app does not know are kept. */
+  setPaper(id: string, kind: PaperKind): Promise<string | undefined> {
+    return this.sheetOperation(async () => {
+      const sheet = liveSheets(this.projectedScopes().values()).find((scope) => scope.id === id);
+      if (!sheet) throw new SheetRefused("missing");
+      const paper = chosenPaper(sheet.paper, kind);
+      if (!paper) return undefined;
+      return this.enqueue([{ op: "updateScope", id, baseRev: sheet.rev, paper: replacePatch(sheet.paper, paper) }]);
+    });
+  }
+
+  /**
+   * Delete a live sheet. The server keeps it, with its items, as a restorable tombstone. Queued strokes on it are sent
+   * first; the delete itself waits for a complete read of the sheet and goes out only if it still holds exactly what
+   * this iPad showed (`prepareDeletes`). Returns the delete's operation ID, for `undoDelete`.
+   */
+  deleteSheet(id: string): Promise<string> {
+    return this.sheetOperation(async () => {
+      const sheets = liveSheets(this.projectedScopes().values());
+      const sheet = sheets.find((scope) => scope.id === id);
+      if (!sheet) throw new SheetRefused("missing");
+      if (sheets.length <= 1) throw new SheetRefused("last_sheet");
+      if (this.manifest?.incompleteSheets?.includes(id) || !this.scopes().some((scope) => scope.id === id)) throw new SheetRefused("not_loaded");
+      const items = this.view().filter((item) => item.scopeId === id).map((item) => item.id);
+      const known = this.manifest?.scopes.find((scope) => scope.id === id);
+      return this.enqueue([{ op: "deleteScope", id, baseRev: sheet.rev, baseItemSeq: known?.itemSeq ?? 0, expect: { items } }]);
+    });
+  }
+
+  /**
+   * Undo a sheet delete made on this iPad. A delete that was never put on the wire is taken out of the queue; one that
+   * may have reached the server is undone by restoring the sheet, as the browser's Undo does.
+   */
+  undoDelete(id: string, opId: string): Promise<void> {
+    return this.sheetOperation(async () => {
+      const op = this.ops.find((entry) => entry.opId === opId);
+      if (op && !op.frozen && !this.running) {
+        const pageId = this.pageId;
+        const removed = await this.access.write(function* (tx) {
+          const result = yield* tx.run(
+            { table: "surface_ink_ops", key: opId },
+            "DELETE FROM surface_ink_ops WHERE page_id = ? AND op_id = ? AND frozen IS NULL AND state = 'queued'",
+            [pageId, opId],
+          );
+          return result.changes;
+        });
+        if (removed) {
+          this.ops = this.ops.filter((entry) => entry !== op);
+          this.publish();
+          return;
+        }
+      }
+      const sheet = this.projectedScopes().get(id);
+      if (!sheet || sheet.deletedAt === null) return;
+      await this.enqueue([{ op: "restoreScope", id, baseRev: sheet.rev }]);
+    });
+  }
+
+  /** A sheet operation, journalled in order with the gestures, on a notebook this app may write. */
+  private sheetOperation<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.commits.then(async () => {
+      await this.load();
+      this.access.check();
+      if (this.unsupported) throw new SurfaceUnavailable("unsupported");
+      if (!this.manifest || this.manifest.pageType !== "notebook") throw new Error("Open the notebook before changing its sheets.");
+      if (this.readOnly || !this.manifest.actions.edit) throw new SurfaceUnavailable("read_only");
+      return work();
+    });
+    this.commits = next.catch(() => undefined);
+    return next;
   }
 
   private publish() {
     const scopes = this.scopes();
+    const items = this.view();
     this.snapshot = {
       manifest: this.manifest,
       scopes,
       incompleteSheets: this.manifest?.incompleteSheets ?? [],
-      items: this.view(),
+      items,
       pending: this.ops.length,
       failed: this.failed,
-      editable: scopes.length > 0 && !this.readOnly && (this.manifest ? this.manifest.actions.edit : true),
+      editable: scopes.length > 0 && !this.readOnly && !this.unsupported && (this.manifest ? this.manifest.actions.edit : true),
+      unsupported: this.unsupported,
+      unsent: this.unsentBySheet(),
     };
     for (const listener of this.listeners) listener();
+  }
+
+  /** Queued operations that change items on each sheet. */
+  private unsentBySheet() {
+    const counts: Record<string, number> = {};
+    if (!this.ops.length) return counts;
+    const scopeOf = new Map<string, string>();
+    for (const item of this.confirmed.values()) scopeOf.set(item.id, item.scopeId);
+    for (const op of this.ops) {
+      const sheets = new Set<string>();
+      for (const mutation of op.mutations) {
+        if (mutation.op === "create") {
+          scopeOf.set(mutation.item.id, mutation.item.scopeId);
+          sheets.add(mutation.item.scopeId);
+        } else if (mutation.op === "update" || mutation.op === "delete") {
+          const scope = scopeOf.get(mutation.id);
+          if (scope) sheets.add(scope);
+        }
+      }
+      for (const id of sheets) counts[id] = (counts[id] ?? 0) + 1;
+    }
+    return counts;
   }
 
   /** Journal one gesture. Resolves once the operation is durable on this iPad. */
   commit(scopeId: string, edits: readonly InkEdit[]): Promise<string | undefined> {
     const next = this.commits.then(async () => {
       await this.load();
+      if (this.unsupported) throw new SurfaceUnavailable("unsupported");
       if (this.manifest?.incompleteSheets?.includes(scopeId)) throw new SurfaceUnavailable("read_only");
       const mutations = gestureMutations(this.view(), scopeId, edits);
       if (!mutations.length) return undefined;
@@ -394,7 +564,7 @@ export class SurfaceInkSync {
     return this.commits;
   }
 
-  async enqueue(mutations: SurfaceMutation[]): Promise<string> {
+  async enqueue(mutations: LocalMutation[]): Promise<string> {
     await this.load();
     this.access.check();
     if (!this.manifest) throw new Error("Open the surface before editing.");
@@ -486,8 +656,17 @@ export class SurfaceInkSync {
       !(await this.access.confirmed())) return;
     this.access.checkRequest();
     guard.current();
-    const answer = await this.transport.manifest(this.pageId, force ? null : this.etag, guard.beforeSend);
+    let answer: Awaited<ReturnType<SurfaceTransport["manifest"]>>;
+    try {
+      answer = await this.transport.manifest(this.pageId, force ? null : this.etag, guard.beforeSend);
+    } catch (error) {
+      this.refused(error);
+    }
     guard.current();
+    if (this.unsupported) {
+      this.unsupported = false;
+      this.publish();
+    }
     if (answer.notModified && !force && this.manifest) {
       await this.readScopes(this.manifest, guard);
       if (this.snapshot.manifest !== this.manifest) this.publish();
@@ -539,6 +718,17 @@ export class SurfaceInkSync {
     this.readOnly = !manifest.actions.edit;
     this.publish();
     await this.readScopes(manifest, guard);
+    // A complete read under this manifest covers every change this iPad made before it.
+    this.stale.clear();
+  }
+
+  /** Remember a refusal of this body's version (never written to, shown with its reason), then pass the error on. */
+  private refused(error: unknown): never {
+    if (error instanceof SurfaceUnavailable && error.reason === "unsupported" && !this.unsupported) {
+      this.unsupported = true;
+      this.publish();
+    }
+    throw error;
   }
 
   private needsRead(manifest: SurfaceManifest, scope: SurfaceScope) {
@@ -579,7 +769,12 @@ export class SurfaceInkSync {
         const pages: SurfaceItemsPage[] = [];
         this.access.checkRequest();
         guard.current();
-        let page = await this.transport.items(this.pageId, scopeId, delta === undefined ? {} : { since: delta, epoch: manifest.epoch }, guard.beforeSend);
+        let page: SurfaceItemsPage;
+        try {
+          page = await this.transport.items(this.pageId, scopeId, delta === undefined ? {} : { since: delta, epoch: manifest.epoch }, guard.beforeSend);
+        } catch (error) {
+          this.refused(error);
+        }
         pages.push(page);
         while (page.next !== null) {
           this.access.checkRequest();
@@ -671,18 +866,25 @@ export class SurfaceInkSync {
     // Lowered when the server or a proxy in front of it refuses a request as a whole (400 or 413).
     let cap = 50;
     for (let pass = 0; pass < 24 && this.ops.length && this.manifest && !this.readOnly; pass++) {
+      const ready = await this.prepareDeletes();
+      if (ready === "again") continue;
+      if (ready === 0) {
+        // The first queued operation is a sheet delete that needs a complete read of its sheet first.
+        await this.pull(true);
+        continue;
+      }
       const manifest = this.manifest;
       const { limits } = manifest;
       const frozen: Frozen = { incarnation: manifest.epoch.incarnation, generation: manifest.epoch.generation, baseSeq: this.baseSeq() };
       const operations = nextRequest(
-        this.ops,
+        this.ops.slice(0, ready),
         { operations: [] },
         {
           entries: Math.min(advertised(limits.opsPerRequest, SURFACE_LIMITS.opsPerRequest), cap),
           units: advertised(limits.mutationsPerRequest, SURFACE_LIMITS.mutationsPerRequest),
           bytes: advertised(limits.requestBytes, SURFACE_LIMITS.requestBytes),
         },
-        (op): SurfaceOperation => ({ opId: op.opId, ...(op.frozen ?? frozen), mutations: op.mutations }),
+        (op): SurfaceOperation => ({ opId: op.opId, ...(op.frozen ?? frozen), mutations: op.mutations.map(wireMutation) }),
         (op) => op.mutations.length,
       );
       if (operations === "too_large") {
@@ -693,10 +895,13 @@ export class SurfaceInkSync {
       const ids = batch.map((op) => op.opId);
       const freeze = batch.filter((op) => !op.frozen);
       if (freeze.length) {
+        // A prepared delete carries the itemSeq of the read it was checked against: saved with the freeze, so a
+        // resend after a relaunch is byte for byte the operation the server may already hold a receipt for.
         await this.access.write(function* (tx) {
           for (const op of freeze)
-            yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET frozen = ? WHERE op_id = ?", [
+            yield* tx.run({ table: "surface_ink_ops", key: op.opId }, "UPDATE surface_ink_ops SET frozen = ?, mutations = ? WHERE op_id = ?", [
               JSON.stringify(frozen),
+              JSON.stringify(op.mutations),
               op.opId,
             ]);
         }, ids);
@@ -707,6 +912,7 @@ export class SurfaceInkSync {
         this.access.checkRequest();
         results = await this.transport.ops(this.pageId, operations, this.access.beforeSend(ids));
       } catch (error) {
+        if (error instanceof SurfaceUnavailable && error.reason === "unsupported") this.refused(error);
         if (error instanceof SurfaceUnavailable && error.reason === "read_only") {
           this.readOnly = true;
           this.publish();
@@ -733,8 +939,10 @@ export class SurfaceInkSync {
         if (!op || result.opId !== op.opId) break;
         if (result.outcome === "applied") {
           await this.acknowledge(op, result);
-          // Reconcile the local projection while online. The receipt is already durable.
-          if (op.mutations.some((mutation) => mutation.op === "addScope")) repull = true;
+          // Reconcile the local projection while online. The receipt is already durable. A queued delete of a sheet
+          // whose items this changed needs the fresh read too.
+          if (op.mutations.some(isScopeMutation) || this.ops.some((queued) => queued.mutations.some((mutation) => mutation.op === "deleteScope" && this.stale.has(mutation.id))))
+            repull = true;
         } else if (result.outcome === "skipped") repull = true;
         else if (result.outcome === "rejected" && (result.error === "stale_epoch" || result.error === "rebase_required" || result.error === "base_ahead")) {
           await this.rebase();
@@ -748,6 +956,38 @@ export class SurfaceInkSync {
       }
       if (repull) await this.pull(true);
     }
+  }
+
+  /**
+   * Check each sheet delete before its first send (`deleteSheet`). Returns how many leading queued operations can go
+   * now: a delete waits behind queued operations on its sheet, and for a complete read after they were acknowledged.
+   * It then goes out with the `itemSeq` of that read only if the sheet holds exactly the items this iPad showed when
+   * it was deleted; otherwise it is refused here (`scope_changed`), as the server would refuse a stale `itemSeq`, and
+   * the sheet stays. `again`: a delete was refused, so the queue changed.
+   */
+  private async prepareDeletes(): Promise<number | "again"> {
+    const manifest = this.manifest!;
+    for (const [index, op] of this.ops.entries()) {
+      if (op.frozen) continue;
+      for (const [at, mutation] of op.mutations.entries()) {
+        if (mutation.op !== "deleteScope" || !mutation.expect) continue;
+        if (this.ops.slice(0, index).some((earlier) => touchesSheet(earlier, mutation.id, this.confirmed))) return index;
+        const scope = manifest.scopes.find((entry) => entry.id === mutation.id);
+        // Gone or deleted on the server: sent as it is, the server answers with the sheet's state.
+        if (!scope || scope.deletedAt !== null) continue;
+        const read = this.cursors.get(scope.id);
+        if (this.stale.has(scope.id) || !read || !sameEpoch(read.epoch, manifest.epoch) || read.cursor < scope.itemSeq) return index;
+        const items = [...this.confirmed.values()].filter((item) => item.scopeId === scope.id).map((item) => item.id);
+        if (!sameItemSet(items, mutation.expect.items)) {
+          await this.fail([op], "scope_changed");
+          return "again";
+        }
+        const mutations = [...op.mutations];
+        mutations[at] = { ...mutation, baseItemSeq: scope.itemSeq };
+        op.mutations = mutations;
+      }
+    }
+    return this.ops.length;
   }
 
   /** baseSeq: the highest committed seq seen in this epoch from a manifest or a completed item read. */
@@ -775,13 +1015,32 @@ export class SurfaceInkSync {
       const target = result.scopes?.find(({ id }) => id === mutation.scope.id);
       if (!target?.deleted) sheets.push(localSheet(mutation.scope, target?.rev));
     }
-    const projected = sheets.length
+    // A sheet change is projected into the head with the revision the server gave it, until the next manifest.
+    const changes = mutations.filter((mutation) => mutation.op === "updateScope" || mutation.op === "deleteScope" || mutation.op === "restoreScope");
+    let scopes: SurfaceScope[] | undefined;
+    if (sheets.length || changes.length) {
+      const known = new Map([...head.scopes, ...sheets].map((scope) => [scope.id, scope]));
+      applyScopeMutations(known, changes, new Date(this.now()).toISOString());
+      for (const target of result.scopes ?? []) {
+        const scope = known.get(target.id);
+        if (scope && changes.some((mutation) => "id" in mutation && mutation.id === target.id)) known.set(target.id, { ...scope, rev: target.rev });
+      }
+      scopes = [...known.values()].sort(compareByOrder);
+    }
+    const projected = scopes
       ? {
           ...head,
-          scopes: [...head.scopes, ...sheets].sort(compareByOrder),
-          authoredSheets: [...(head.authoredSheets ?? []), ...sheets.map((s) => s.id)],
+          scopes,
+          ...(sheets.length ? { authoredSheets: [...(head.authoredSheets ?? []), ...sheets.map((s) => s.id)] } : {}),
         }
       : undefined;
+    for (const mutation of op.mutations) {
+      if (mutation.op === "create") this.stale.add(mutation.item.scopeId);
+      else if (mutation.op === "update" || mutation.op === "delete") {
+        const scope = this.confirmed.get(mutation.id)?.scopeId;
+        if (scope) this.stale.add(scope);
+      }
+    }
     for (const mutation of mutations) {
       const id = mutation.op === "create" ? mutation.item.id : mutation.op === "update" || mutation.op === "delete" ? mutation.id : undefined;
       if (!id) continue;
@@ -867,11 +1126,12 @@ export class SurfaceInkSync {
   private dependents(failed: readonly PendingOp[]): PendingOp[] {
     const skipped = new Set(failed);
     const targets = new Set<string>();
+    const added = new Set<string>();
     const removed = new Set<string>();
     const items = new Map(this.confirmed);
     const result: PendingOp[] = [];
     for (const op of this.ops) {
-      const dependent = !skipped.has(op) && op.mutations.some((mutation) => relies(mutation, targets, removed));
+      const dependent = !skipped.has(op) && op.mutations.some((mutation) => relies(mutation, targets, added, removed));
       if (!skipped.has(op) && !dependent) {
         applyMutations(items, op.mutations);
         continue;
@@ -882,6 +1142,7 @@ export class SurfaceInkSync {
       }
       for (const mutation of op.mutations) {
         for (const id of mutationTargets(mutation)) targets.add(id);
+        if (mutation.op === "addScope") added.add(mutation.scope.id);
         if (mutation.op !== "update" && mutation.op !== "delete") continue;
         for (const before of [items.get(mutation.id), this.seen.get(mutation.id)]) if (before) removed.add(canonicalJson(before.payload));
       }
@@ -904,18 +1165,30 @@ export class SurfaceInkSync {
     });
     await this.pull(true);
     let items = new Map(this.confirmed);
+    // Sheet changes keep their base revision: one rebuilt against a sheet someone else changed meanwhile could
+    // undo that change unseen, so it goes to recovery instead. A delete is checked again before it is sent.
+    let scopes = new Map((this.manifest?.scopes ?? []).map((scope) => [scope.id, scope]));
     const keep: PendingOp[] = [];
     const drop: PendingOp[] = [];
     for (const op of this.ops) {
       const trial = new Map(items);
+      const trialScopes = new Map(scopes);
       const mutations = op.mutations.map((mutation) =>
         mutation.op === "delete" || mutation.op === "update" ? { ...mutation, baseRev: trial.get(mutation.id)?.rev ?? -1 } : mutation,
       );
-      if (mutations.some((mutation) => "baseRev" in mutation && mutation.baseRev < 0) || !applyMutations(trial, mutations)) {
+      const sheetsHold = mutations.every((mutation) => {
+        if (mutation.op === "addScope") return !trialScopes.has(mutation.scope.id);
+        if (mutation.op !== "updateScope" && mutation.op !== "deleteScope" && mutation.op !== "restoreScope") return true;
+        const scope = trialScopes.get(mutation.id);
+        return !!scope && scope.rev === mutation.baseRev && (mutation.op === "restoreScope") === (scope.deletedAt !== null);
+      });
+      if (!sheetsHold || mutations.some((mutation) => "baseRev" in mutation && mutation.baseRev < 0) || !applyMutations(trial, mutations)) {
         drop.push(op);
         continue;
       }
+      applyScopeMutations(trialScopes, mutations, new Date(0).toISOString());
       items = trial;
+      scopes = trialScopes;
       keep.push({ ...op, opId: newUuid(), mutations, frozen: null });
     }
     const before = this.ops;
@@ -959,9 +1232,30 @@ function mutationTargets(mutation: SurfaceMutation): string[] {
   }
 }
 
-function relies(mutation: SurfaceMutation, targets: ReadonlySet<string>, removed: ReadonlySet<string>) {
+/**
+ * Whether `mutation` relies on a failed operation. Strokes rely on their sheet only when a failed operation added it:
+ * a refused move, paper change, delete or restore leaves the sheet in place on the server, and the strokes go on
+ * their own (the server refuses them if the sheet is in fact deleted).
+ */
+function relies(mutation: SurfaceMutation, targets: ReadonlySet<string>, added: ReadonlySet<string>, removed: ReadonlySet<string>) {
   if (mutationTargets(mutation).some((id) => targets.has(id))) return true;
-  return mutation.op === "create" && (targets.has(mutation.item.scopeId) || (removed.size > 0 && removed.has(canonicalJson(mutation.item.payload))));
+  return mutation.op === "create" && (added.has(mutation.item.scopeId) || (removed.size > 0 && removed.has(canonicalJson(mutation.item.payload))));
+}
+
+const isScopeMutation = (mutation: SurfaceMutation) =>
+  mutation.op === "addScope" || mutation.op === "updateScope" || mutation.op === "deleteScope" || mutation.op === "restoreScope";
+
+/** Whether `op` adds, changes or removes `sheetId` or an item on it. */
+function touchesSheet(op: PendingOp, sheetId: string, confirmed: ReadonlyMap<string, LocalItem>) {
+  const created = new Set<string>();
+  return op.mutations.some((mutation) => {
+    if (mutation.op === "create") {
+      if (mutation.item.scopeId === sheetId) created.add(mutation.item.id);
+      return mutation.item.scopeId === sheetId;
+    }
+    if (mutation.op === "update" || mutation.op === "delete") return created.has(mutation.id) || confirmed.get(mutation.id)?.scopeId === sheetId;
+    return mutationTargets(mutation).includes(sheetId);
+  });
 }
 
 function rowItem(row: ItemRow): LocalItem {
@@ -972,7 +1266,7 @@ function opFromRow(row: OpRow): PendingOp {
   return {
     sequence: row.sequence,
     opId: row.op_id,
-    mutations: JSON.parse(row.mutations) as SurfaceMutation[],
+    mutations: JSON.parse(row.mutations) as LocalMutation[],
     frozen: row.frozen ? (JSON.parse(row.frozen) as Frozen) : null,
   };
 }

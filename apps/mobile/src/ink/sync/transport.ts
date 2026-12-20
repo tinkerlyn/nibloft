@@ -11,6 +11,8 @@ function surfaceError(error: unknown): never {
   if (error instanceof ConnectionError) {
     if (error.code === "gone" && error.details.serverCode === "resync_required") throw new ResyncRequired("resync_required");
     if (error.code === "forbidden" || error.code === "locked") throw new SurfaceUnavailable("read_only");
+    // The body is stored in a newer version than this app speaks (archive issue 96): never written to.
+    if (error.details.status === 409 && error.details.serverCode === "unsupported_surface_version") throw new SurfaceUnavailable("unsupported");
     if (error.code === "throttled") throw new SurfaceUnavailable("throttled", error.details.retryAfterMs);
     if (canRetry(error)) throw new SurfaceUnavailable("offline", error.details.retryAfterMs);
     // A whole-request refusal is a verdict on what was sent only in the server's own words: its body limit
