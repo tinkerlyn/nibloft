@@ -4,7 +4,7 @@ import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { base64ToBytes } from "../../../src/reuse/surface";
 import { DisplayAdapter, normalizeBlock } from "../../../src/document/edit/adapter";
 import { createEditingContext, type EditingContext } from "../../../src/document/edit/context";
-import { DocumentController } from "../../../src/document/edit/controller";
+import { DocumentController, PASTE_LINE_LIMIT, pasteFits, type PasteSize } from "../../../src/document/edit/controller";
 import { documentDescriber } from "../../../src/document/edit/describe";
 import { writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { applyPatch, type Acknowledgment, type Delivery, type Edit, type Patch, type Snapshot } from "../../../src/document/input/protocol";
@@ -137,6 +137,34 @@ export function editing(doc: Y.Doc, options: { trailingParagraph?: boolean } = {
     },
   };
   return session;
+}
+
+/** The model blocks of the Document, and of the root block holding `ref`, as the paste budget counts them. */
+export function pasteSize(context: EditingContext, ref?: string): PasteSize {
+  type Block = ReturnType<EditingContext["binding"]["project"]>["blocks"][number];
+  const count = (block: Block): number => 1 + (block.kind === "block" ? block.children.reduce((total, child) => total + count(child), 0) : 0);
+  const holds = (block: Block): boolean => block.ref === ref || (block.kind === "block" && block.children.some(holds));
+  const roots = context.binding.project().blocks;
+  const root = ref === undefined ? undefined : roots.find(holds);
+  return {
+    blocks: roots.reduce((total, block) => total + count(block), 0),
+    rootBlocks: root ? count(root) : 0,
+    topLevel: root?.ref === ref ? roots.length : 0,
+  };
+}
+
+/** The most lines one paste may hold (see `pasteFits`). */
+export function mostLines(size: PasteSize) {
+  let count = 2;
+  while (count < PASTE_LINE_LIMIT && pasteFits(size, new Array<number>(count + 1).fill(0), 1)) count++;
+  return count;
+}
+
+/** The most hard breaks one line pasted into a block of `parts` inline parts may hold. */
+export function mostBreaks(size: PasteSize, parts = 1) {
+  let count = 1;
+  while (pasteFits(size, [count + 1], parts)) count++;
+  return count;
 }
 
 export const point = (block: string, offset: number) => ({ block, offset });

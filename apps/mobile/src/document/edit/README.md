@@ -111,13 +111,18 @@ patch. Local edits put their patch in the acknowledgment; other changes, includi
 page, go out as `remote` patches on the same ordered channel.
 
 **Where text changed.** A text patch names the characters that really changed, never a guess. The model reports, with
-every projection it publishes, the splices of each changed text block (`ProjectionChanges.text`), found by comparing
-the Yjs identity of each text unit between the two revisions; the adapter composes the splices of every change set
-since the last patch and sends one `replaceRuns` per changed region. Typing "no " before "no no" is therefore reported
-at offset 0, where a common-prefix diff would have placed it at offset 3. Units that keep their identity but hold other
-text (Yjs replaces both halves of a surrogate pair it splits with U+FFFD) are reported in place. The adapter checks that
-the regions turn the old text into the new one; if they ever did not, it would replace the whole block text, and a
-counter that the tests assert stays at zero records it.
+every projection it publishes, the splices of each changed text block (`ProjectionChanges.text`): where Yjs text units,
+one per UTF-16 unit and per inline element, were removed and inserted. It reads them from the transactions themselves,
+during their cleanup, when Yjs still keeps the items they deleted in place: walking the items of each changed text
+block, a unit was there before if the state vector from before the first transaction already held it and no earlier
+transaction had deleted it, and is there now if it is not deleted. So the cost follows the blocks that changed, not
+the Document or the list holding them, and nothing is recorded between edits. The adapter composes the splices of every
+change set since the last patch and sends one `replaceRuns` per changed region. Typing "no " before "no no" is
+therefore reported at offset 0, where a common-prefix diff would have placed it at offset 3. Units that keep their
+identity but hold other text (Yjs replaces both halves of a surrogate pair it splits with U+FFFD) are reported in
+place. The adapter checks that the regions turn the old text into the new one; if they ever did not, it would replace
+the whole block text, and a counter that the tests assert stays at zero records it. The one known case is the
+binding's recovery after a throwing listener, which publishes once Yjs may have collected the deleted items.
 
 **Which model revision an edit targets.** The display revision advances by one per patch. Before applying a batch, the
 controller brings the display up to the model's latest revision, sending any patch that takes as a `remote` delivery.
@@ -150,11 +155,11 @@ Model refusals map to display refusals: `protected-content` to `protected`; `mis
 subscriber; remote changes arrive in their own turn.
 
 **Size.** No accepted edit may produce an update over 96 KiB, which keeps each journal row under the server's 128 KiB
-limit with room to spare, nor take more than about two frames of model time on an iPad in a Document of 500 blocks.
-Before anything is applied, the controller refuses as `too-large` an edit that inserts more than 24,000 UTF-16 units,
-a structural edit whose copied content is larger than that (counting a fixed allowance for each mark run, atom and
-block), and a paste or soft-break run with more lines and soft breaks than the [paste budget](#paste) allows. An edit of several intents also stops and is undone as soon as the
-updates it has written pass 96 KiB. A row that still exceeds the server's limit blocks the page as `too-large`.
+limit with room to spare. Before anything is applied, the controller refuses as `too-large` an edit that inserts more
+than 24,000 UTF-16 units, a structural edit whose copied content is larger than that (counting a fixed allowance for
+each mark run, atom and block), and a paste or soft-break run over the [paste budget](#paste), which bounds its model
+time. An edit of several intents also stops and is undone as soon as the updates it has written pass 96 KiB. A row that
+still exceeds the server's limit blocks the page as `too-large`.
 
 **Selection.** The landing selection is the model's relative selection resolved with `resolveSelection`; a null
 selection keeps the displayed one. Retyping, converting to a list, indenting and outdenting recreate the block and the
@@ -188,21 +193,50 @@ Paste inserts the pasteboard's plain text. Each line after the first becomes a n
 pressed, so lines pasted into a list item become items. Rich text from other apps and Nibloft's own copies paste as
 their plain text. Rich and multi-block paste need a fragment intent in the model and are later work.
 
-Each further line is one `splitBlock` and each soft break one `insertHardBreak`, and the model re-projects the
-Document for every intent, so a paste costs about one intent's time per piece. In Hermes on the simulator, 15 lines
-took 61 ms in a Document of 500 blocks and two lines 93 ms at 6,000. A soft break costs about three lines (14 took
-168 ms at 500 blocks), since each one re-projects its block, which grows with every break. A split also copies the
-text after the caret into the new block. The paste budget keeps a paste near two frames on an iPad and its update
-small:
+Each further line is one `splitBlock` and one `replaceText`, and each soft break one `insertHardBreak` and one
+`replaceText`. Every intent costs about the same: the model re-reads the root block it changed, and the model and the
+display walk the whole Document once. A soft break also has its text block read again, and that block grows by two
+inline parts with every break, so many breaks in one line cost more than as many lines. A split also copies the text
+after the caret into the new block. The controller estimates a paste's model time before anything is applied, from
+what Hermes measured on the simulator (`PASTE_COST` in `controller.ts`):
 
-- at most 24,000 UTF-16 units of text;
-- work of at most `min(200, ⌊7,200 / (blocks + 100)⌋)` lines, a soft break counting as three: 70 lines or 23 soft
-  breaks in a short Document, 11 lines or three soft breaks at 500 blocks. Two lines, or one line with one soft break,
-  always fit, as Enter or Shift-Return with text after it would; at 6,000 blocks that is all that fits;
-- copied text, counted as for structural edits, under 24,000 units.
+- per line or soft break, 1 ms, plus 3.5 µs for each block of the Document and 2.5 µs for each block of the root block
+  the paste lands in, counting the model's blocks, lists and list items included;
+- per line after the first, when the paste lands in a block at the top level of the Document, 1 µs for each top-level
+  block, since each new line is a new top-level block and the model reads their list again;
+- per soft break, 44 µs for each inline part its block holds at that moment;
+- for the blocks every new line adds, which the later intents walk too, 6 µs for each line, times the number of lines.
 
-A paste over budget is refused as `too-large` before anything is applied. Soft breaks are inserted last first, so the
-text after the caret is copied once, not once per break.
+A paste fits the budget when:
+
+- it holds at most 24,000 UTF-16 units and at most 200 lines;
+- its estimate is at most 500 ms, or it is two pieces (two lines, or one line with one soft break), as Enter or
+  Shift-Return with text after it would be;
+- the text it copies, counted as for structural edits, is under 24,000 units;
+- the update it writes stays under 96 KiB; it is checked as it goes, and the paste is undone and refused if it passes.
+
+A paste over budget is refused as `too-large` with nothing written. Typed text with soft breaks goes through the same
+estimate and the same copy limit. Soft breaks are inserted last first, so the text after the caret is copied once, not
+once per break. What the budget allows, and the largest accepted pastes measured in Hermes on the simulator (Release;
+the median of each run's median, slowest single paste in brackets; four runs for the long Document, three for the
+others):
+
+| Document | Blocks shown (model, root) | Lines | Hermes | Soft breaks in one line | Hermes |
+| --- | --- | --- | --- | --- | --- |
+| Long Document, 42 items | 53 (112, 109) | 181 | 269 ms (289) | 88 | 409 ms (457) |
+| Long Document, 416 items | 502 (1,085, 1,082) | 63 | 237 ms (252) | 50 | 272 ms (305) |
+| Long Document, 5,000 items | 6,015 (13,028, 2,601) | 9 | 333 ms (471) | 8 | 298 ms (451) |
+| Paragraphs | 50 (50, 1) | 200 | 170 ms (176) | 93 | 406 ms (437) |
+| Paragraphs | 500 (500, 1) | 125 | 213 ms (226) | 79 | 345 ms (462) |
+| Paragraphs | 6,000 (6,000, 1) | 18 | 394 ms (441) | 20 | 401 ms (431) |
+| One list | 50 (101, 101) | 184 | 276 ms (287) | 89 | 420 ms (473) |
+| One list | 500 (1,001, 1,001) | 67 | 263 ms (269) | 52 | 299 ms (332) |
+| One list | 6,000 (12,001, 12,001) | 6 | 337 ms (481) | 5 | 338 ms (400) |
+
+The long Document is the prototype's: lists of 1,000 numbered items, every fifth with a nested to-do. The editor
+benchmark corpus measures its rows on every runtime run; the other rows come from a one-off run with the same code.
+The review's cases stay refused: 300 or 1,000 soft breaks before a 10,000-unit tail are over the estimate, and 150
+lines before that tail are refused when their copies pass 96 KiB.
 
 ## Undo
 
@@ -215,10 +249,10 @@ paragraph) is always one step.
 Undo and redo write to the Yjs body directly, outside the model's guarded intents, so the editing context checks every
 step before its update may leave the device:
 
-- **Protected content.** A step whose changes would reach inside anything the model reports as protected or opaque, or
-  inside one of their ancestors, is not run: both stacks are cleared, the controller refuses the request as
-  `protected`, and a `state` delivery reports that nothing can be undone or redone. The check is conservative: a step
-  that changes text in a block holding any protected span is refused, even if the change lies outside the span.
+- **Protected content.** A step whose changes would reach inside anything the model reports as protected or opaque is
+  not run: both stacks are cleared, the controller refuses the request as `protected`, and a `state` delivery reports
+  that nothing can be undone or redone. Since both stacks go, the steps before it go too. How far it reaches is listed
+  below.
 - **Divergence.** Yjs 13.6.33 can restore an item in a way other replicas decode differently from the replica that
   made it: the live document then reads "fiev" where every replica built from its updates reads "five" (upstream
   issue 864, open, with an unmerged fix; the redo code on Yjs's main branch is unchanged). The context therefore
@@ -229,6 +263,21 @@ step before its update may leave the device:
   so a remote change that touches a block an undo or redo step affected clears both stacks. A remote change touches a
   block when it changes the block's children or attributes or deletes it. Keeping text steps across remote edits is
   later work.
+
+**How far the protection check reaches.** The context looks at each Yjs type the step changes: a run of text (the
+text of a text block between two inline elements), the children of a block, or a block's attributes. It refuses the
+step when:
+
+- an opaque block holds the changed type, at any depth: a block of an unknown type or with an unknown attribute, so a
+  list a newer client gave an unknown attribute refuses steps in all of its items;
+- a changed run of text holds protected text or an opaque inline anywhere, even away from the change. This is the
+  model's own unit: it refuses typing anywhere in a run of text holding a mark it does not know;
+- the step would delete a block or inline element that holds protected text or an opaque block or inline inside it.
+
+Nothing else counts. Protected content in a sibling item, in another run of text of the same block (after a hard break
+or an inline element), or anywhere else in the Document does not stop the step. So one protected item in a list does
+not disable undo for edits in its sibling items, and a step that adds or removes a sibling item is allowed as long as
+that item holds nothing protected. The undo tests cover each of these cases.
 
 Until the session exists, `createEditingContext` (`context.ts`) creates the manager with the binding, and every
 controller on that context shares its history: the selections, the checks and the stack clearing.
@@ -252,10 +301,10 @@ The session must keep this contract (written out in `context.ts`):
   has replaced it (the session destroys it);
 - not read the editing document while a step runs; the controller runs each step synchronously.
 
-The check costs nothing measurable on an ordinary step (an undo takes 1.1 ms in a Document of 500 blocks and 11.4 ms
-at 6,000 under Node, the same as an unchecked one). Rebuilding after a divergence or a refused attempt takes 21 ms and
-130 ms under Node, and 72 ms and 927 ms in Hermes on a loaded simulator. A rebuild also clears both stacks, since
-their items belong to the replaced document.
+The check adds little to an ordinary step: in Hermes on the simulator (Release, median of four runs), an undo of one
+typed character took 5.7 ms in a Document of 500 blocks and 40.5 ms at 6,000, against 5.4 ms and 35.2 ms straight
+through Yjs; at 6,000 blocks single runs of either ranged from 32 to 45 ms. Rebuilding after a divergence or a refused
+attempt took 83 ms and 919 ms. A rebuild also clears both stacks, since their items belong to the replaced document.
 
 ## Document state on the iPad
 
@@ -721,12 +770,23 @@ The model takes 11.0 ms median and 18.0 ms p95 for a keystroke in one 5,000-item
 - The remaining cost is the re-projection of the list block that holds all 5,000 items. Reducing it means changing
   how the guarded projection reuses entries, the code that protects unknown content, for a gain of about 2 ms.
 
-Recording each text block's unit identities, which the [text splices](#adapter) need, adds about 0.7 ms (some 18 %)
-to the model's keystroke in that list under Node, measured against the projection without them on the same machine.
-In Hermes on the simulator (Release) the keystroke measured 21.0 ms median and 28.2 ms p95, against 16.3 ms and
-18.5 ms before, in another session. The model re-reads every item of the list on each keystroke and records their
-units each time; deriving the previous units from the transaction's state vector and delete set, only for the blocks
-that changed, would remove that cost.
+The [text splices](#adapter) add no measurable time to it. In Hermes on the simulator (Release), `main`'s model,
+which reports no splices, against this one under the same controller, median and p95:
+
+| Keystroke | How | `main`'s model | With splices |
+| --- | --- | --- | --- |
+| Model, one 5,000-item list | Separate builds, 8 alternating launches | 20.0 / 26.2 ms | 18.4 / 22.4 ms |
+| Controller, middle of the long Document | Separate builds, 8 alternating launches | 19.1 / 26.2 ms | 20.0 / 26.9 ms |
+| Model, middle of the long Document | One app, both models key for key, 6 runs | 18.3 / 23.7 ms | 18.6 / 24.6 ms |
+| Controller, middle of the long Document | One app, both models key for key, 6 runs | 25.0 / 32.1 ms | 23.1 / 30.2 ms |
+
+Each cell is the median of the runs' medians and p95s. The launches alternated the two builds in two sessions of four
+pairs. In the one-app runs the two models edited two copies of the Document in turn, with half the runs creating
+`main`'s copy first; the median paired difference was +0.1 ms for the model and +0.35 ms for the controller. These
+measurements cannot resolve much less than that: the same build varies by several milliseconds from launch to launch,
+and in the one-app runs `main`'s model against itself differed by up to 9 ms in a single run, the copy created
+second usually being the slower. Splices cost the changed blocks' items: in Node, over 300 keystrokes in the long
+Document, deriving them took 0.02 ms a keystroke.
 
 The simulator check and the hardware run must keep the 100 ms p95 target while typing in that Document.
 

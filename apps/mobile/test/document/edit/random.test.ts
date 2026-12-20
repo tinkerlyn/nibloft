@@ -111,10 +111,12 @@ function typed(rnd: Random) {
   return Array.from({ length: 1 + rnd.int(3) }, () => rnd.pick(pieces)).join("");
 }
 
-/** A paste: a few lines, sometimes many, sometimes with hard breaks, sometimes one long line. */
+/** A paste: a few lines, sometimes many, sometimes with hard breaks, sometimes one long line or one with many breaks. */
 function pasted(rnd: Random) {
   const roll = rnd.next();
   if (roll < 0.15) return "w".repeat(200 + rnd.int(3_000));
+  // Around the paste budget's limit for hard breaks in a short Document (about 90).
+  if (roll > 0.96) return Array.from({ length: 50 + rnd.int(100) }, () => typed(rnd)).join(hardBreak);
   const count = roll < 0.6 ? 1 + rnd.int(4) : roll < 0.85 ? 5 + rnd.int(40) : 40 + rnd.int(100);
   const line = () => (rnd.chance(0.2) ? "" : rnd.chance(0.3) ? Array.from({ length: 1 + rnd.int(6) }, () => typed(rnd)).join(hardBreak) : typed(rnd));
   return Array.from({ length: count }, line).join(rnd.pick(["\n", "\r\n"]));
@@ -697,7 +699,7 @@ test(`random edits from two panes against a concurrent peer keep every replica, 
   expect(totals.refused).toBeGreaterThan(0);
   expect(totals.retried).toBeGreaterThan(0);
   expect(totals.caretChecks).toBeGreaterThan(0);
-  // Pastes are refused as too large, some of them midway, once their copies add up (in any run of ten seeds or more).
+  // Pastes are refused as too large, over the budget or midway once their copies add up (in any run of ten seeds or more).
   if (seeds.length >= 10) expect(byOutcome.get("paste too-large")).toBeGreaterThan(0);
 }, 600_000);
 

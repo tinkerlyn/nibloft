@@ -199,3 +199,38 @@ describe("undo inside content a peer has since made protected", () => {
     expect(session.texts()[1]).toBe("twoX");
   });
 });
+
+describe("how far the protection check reaches", () => {
+  const { text } = content;
+
+  test("protected content in a sibling item does not stop an undo step in another item", () => {
+    const { session, find, run } = open([node("bulletList", {}, item(p("one")), item(p("two"))), p("end")]);
+    expect(run({ type: "insert", at: point(find("two"), 3), text: "X" })).toBe("applied");
+    // The first item becomes opaque to this device; the step changes only the second item's text.
+    fromPeer(session.doc, (fragment) => at(fragment, [0, 0]).setAttribute("futureData", "peer"));
+    expect(run({ type: "undo" })).toBe("applied");
+    expect(session.texts().slice(1)).toEqual(["two", "end"]);
+  });
+
+  test("an opaque inline element separates text the step may change from it", () => {
+    for (const [where, offset] of [
+      ["before", 3],
+      ["after", 4],
+    ] as const) {
+      const { session, run } = open([paragraph(null, "one", node("futureInline", {}), "two"), p("end")]);
+      expect(run({ type: "insert", at: point(session.ref(0), offset), text: "X" }), where).toBe("applied");
+      expect(run({ type: "undo" }), where).toBe("applied");
+      expect(session.text(0), where).toBe("one\uFFFCtwo");
+    }
+  });
+
+  test("protected text covers its whole run of text, as the model's own refusals do, and stops there", () => {
+    const { session, run } = open([paragraph(null, "one ", text("kept", { type: "futureMark" }), " two", node("hardBreak"), "three"), p("end")]);
+    // The model refuses typing anywhere in a run of text holding a mark it does not know.
+    expect(run({ type: "insert", at: point(session.ref(0), 12), text: "X" })).toBe("protected");
+    // After the hard break, the next run of text in the same block can be typed in and the step undone.
+    expect(run({ type: "insert", at: point(session.ref(0), 18), text: "X" })).toBe("applied");
+    expect(run({ type: "undo" })).toBe("applied");
+    expect(session.text(0)).toBe("one kept two\u2028three");
+  });
+});

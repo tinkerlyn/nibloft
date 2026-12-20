@@ -1,7 +1,6 @@
 import { expect, test } from "vitest";
 import * as Y from "yjs";
 import { bindDocument, DOCUMENT_EDIT_ORIGIN, type ProjectionChanges, type TextSplice } from "../src/index";
-import { unitSplices } from "../src/projection";
 import { body } from "./fixtures";
 
 /** A document with one paragraph per text, and a binding that records every published change set. */
@@ -144,14 +143,35 @@ test("changes published together are compared across the whole stretch", () => {
   expect(all.reduce((value, change) => replay(value, change.splices, "ab".repeat(4)), "aaaa")).toBe("aaaaab");
 });
 
-test("unit splices: removals and insertions between surviving units, merged runs and split runs", () => {
-  // Client 1 typed "abcdef" (clocks 0-5); client 2 inserted "XY" (clocks 0-1) after "c"; "d" was deleted.
-  expect(unitSplices([1, 0, 6], [1, 0, 3, 2, 0, 2, 1, 4, 2])).toEqual([{ offset: 3, removed: 1, inserted: 2 }]);
-  expect(unitSplices([1, 0, 3, 2, 0, 2], [1, 0, 3, 2, 0, 2])).toEqual([]);
-  expect(unitSplices([1, 0, 2], [])).toEqual([{ offset: 0, removed: 2, inserted: 0 }]);
-  expect(unitSplices([], [3, 7, 4])).toEqual([{ offset: 0, removed: 0, inserted: 4 }]);
-  // Two surviving units in the opposite order cannot come from Yjs: one replacement covers them.
-  expect(unitSplices([1, 0, 1, 2, 0, 1], [2, 0, 1, 1, 0, 1])).toEqual([{ offset: 0, removed: 2, inserted: 2 }]);
+test("a peer deleting an inline element and a whole text segment is reported as one removal where they were", () => {
+  const doc = new Y.Doc();
+  const fragment = body(doc);
+  doc.transact(() => {
+    const paragraph = new Y.XmlElement("paragraph");
+    fragment.push([paragraph]);
+    const first = new Y.XmlText();
+    const second = new Y.XmlText();
+    paragraph.insert(0, [first, new Y.XmlElement("hardBreak"), second]);
+    first.insert(0, "ab");
+    second.insert(0, "cd");
+  });
+  const binding = bindDocument(fragment);
+  const published: ProjectionChanges[] = [];
+  binding.subscribe((_, changes) => published.push(changes));
+  const peer = peerOf(doc);
+  const paragraph = peer.getXmlFragment("default").get(0) as Y.XmlElement;
+  peer.transact(() => paragraph.delete(1, 2));
+  deliver(peer, doc);
+  expect(published.flatMap((changes) => changes.text)).toEqual([{ ref: binding.project().blocks[0]!.ref, splices: [{ offset: 2, removed: 3, inserted: 0 }] }]);
+  // And inserting them back names their new units at the same place.
+  peer.transact(() => {
+    const again = new Y.XmlText();
+    paragraph.insert(1, [new Y.XmlElement("hardBreak"), again]);
+    again.insert(0, "ef");
+  });
+  published.length = 0;
+  deliver(peer, doc);
+  expect(published.flatMap((changes) => changes.text)).toEqual([{ ref: binding.project().blocks[0]!.ref, splices: [{ offset: 2, removed: 0, inserted: 3 }] }]);
 });
 
 test("random edits by two peers: replaying the splices gives the new text", () => {
@@ -184,4 +204,53 @@ test("random edits by two peers: replaying the splices gives the new text", () =
       }
     }
   }
+});
+
+test("random edits to text and inline elements by two peers, published one by one or together: the splices replay", () => {
+  let seed = 23;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+  const pick = (count: number) => Math.floor(random() * count);
+  let checked = 0;
+  for (let round = 0; round < 150; round++) {
+    const s = setup("seed");
+    (s.fragment.get(0) as Y.XmlElement).insert(1, [new Y.XmlElement("hardBreak"), new Y.XmlText("more")]);
+    const peer = peerOf(s.doc);
+    const paragraphOf = (doc: Y.Doc) => (doc === s.doc ? s.fragment : peer.getXmlFragment("default")).get(0) as Y.XmlElement;
+    const edit = (doc: Y.Doc) => {
+      const paragraph = paragraphOf(doc);
+      const children = paragraph.toArray();
+      const texts = children.filter((child): child is Y.XmlText => child instanceof Y.XmlText);
+      const roll = random();
+      if (roll < 0.4 && texts.length) {
+        const text = texts[pick(texts.length)]!;
+        text.insert(pick(text.length + 1), ["a", "bc", "d e"][pick(3)]!);
+      } else if (roll < 0.65 && texts.some((text) => text.length)) {
+        const text = texts.filter((candidate) => candidate.length)[0]!;
+        const at = pick(text.length);
+        text.delete(at, 1 + pick(Math.min(3, text.length - at)));
+      } else if (roll < 0.85) paragraph.insert(pick(children.length + 1), [new Y.XmlElement("hardBreak")]);
+      else if (children.length > 1) paragraph.delete(pick(children.length), 1);
+    };
+    for (let step = 0; step < 16; step++) {
+      // Several local edits in one transaction publish together.
+      if (random() < 0.3) s.doc.transact(() => [0, 1, 2].forEach(() => edit(s.doc)));
+      else edit(random() < 0.5 ? s.doc : peer);
+      if (random() < 0.4) {
+        const before = s.text(0);
+        const wasText = s.binding.project().blocks[0]!.kind === "text-block";
+        s.published.length = 0;
+        deliver(peer, s.doc);
+        const after = s.text(0);
+        if (!wasText || s.binding.project().blocks[0]!.kind !== "text-block") continue;
+        const splices = s.splices().flatMap((change) => change.splices);
+        const replayed = replay(before, splices, "?".repeat(after.length));
+        expect(replayed.length).toBe(after.length);
+        for (let index = 0; index < after.length; index++) if (replayed[index] !== "?") expect(replayed[index]).toBe(after[index]);
+        if (before !== after) expect(splices.length).toBeGreaterThan(0);
+        checked++;
+        deliver(s.doc, peer);
+      }
+    }
+  }
+  expect(checked).toBeGreaterThan(500);
 });

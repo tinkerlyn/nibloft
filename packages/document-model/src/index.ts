@@ -5,6 +5,7 @@ import {
   entryIsCurrent,
   inspect,
   projectionChanges,
+  transactionWindow,
   type BlockRef,
   type DocumentProjection,
   type Entry,
@@ -184,20 +185,20 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
   const invalidated = new Set<unknown>();
   let notifying = false;
   let subscriberError: { error: unknown } | undefined;
-  const pendingDirty = () =>
-    dirtyProjectionTypes(
-      fragment,
-      doc._transactionCleanups.filter((transaction) => !observed.has(transaction)),
-      new Set(invalidated),
-    );
-  const publish = (dirty: ReadonlySet<unknown>) => {
+  // Transactions whose writes a published revision already shows, so that text splices count each write once.
+  const covered = new WeakSet<Y.Transaction>();
+  const pending = () => doc._transactionCleanups.filter((transaction) => !observed.has(transaction));
+  const pendingDirty = () => dirtyProjectionTypes(fragment, pending(), new Set(invalidated));
+  const publish = (dirty: ReadonlySet<unknown>, transactions: readonly Y.Transaction[]) => {
     invalidated.clear();
     if (!dirty.size) return;
     const previous = current;
     const snapshot = inspect(fragment, ++revision, { previous, dirty });
     current = snapshot;
+    const fresh = transactions.filter((transaction) => !covered.has(transaction));
+    for (const transaction of transactions) covered.add(transaction);
     if (listeners.size) {
-      const changes = projectionChanges(previous, snapshot);
+      const changes = projectionChanges(previous, snapshot, transactionWindow(fresh));
       notifying = true;
       try {
         for (const listener of [...listeners]) {
@@ -216,9 +217,10 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
     if (destroyed) return;
     // Earlier observers can queue writes during cleanup. All those writes
     // are already live, including ones whose events have yet to run.
-    const dirty = pendingDirty();
+    const transactions = pending();
+    const dirty = dirtyProjectionTypes(fragment, transactions, new Set(invalidated));
     observed.add(transaction);
-    publish(dirty);
+    publish(dirty, transactions);
   };
   const finish = (_doc: Y.Doc, transactions: Y.Transaction[]) => {
     // A throwing afterTransaction listener can prevent this binding's
@@ -226,7 +228,8 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
     if (destroyed) doc.off("afterAllTransactions", finish);
     else {
       const missed = transactions.filter((transaction) => !observed.has(transaction));
-      if (missed.length) publish(dirtyProjectionTypes(fragment, missed, new Set(invalidated)));
+      // Yjs may have collected what these deleted: text splices can miss, and the display then replaces the block.
+      if (missed.length) publish(dirtyProjectionTypes(fragment, missed, new Set(invalidated)), missed);
     }
     // Let Yjs finish its observers (including UndoManager) before throwing.
     const error = subscriberError;

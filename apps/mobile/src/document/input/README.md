@@ -315,21 +315,26 @@ Document is the model's: the Hermes runtime tests (Release) give 18.1 / 24.0 ms
 for a controller keystroke in the middle of a 5,000-item list, against
 16.3 / 18.5 ms for the model's own keystroke in one 5,000-item list.
 
-After guarded undo and text splices were added, three runs on the same
-simulator, on a Mac busy with other work, gave (median / p95):
+With guarded undo and text splices, three runs on the same simulator (Debug,
+December 2026, on a Mac busy with other work, load average 10 to 17) gave
+(median / p95):
 
 | | Run 1 | Run 2 | Run 3 |
 | --- | --- | --- | --- |
-| Paced typing, small Document | 26.2 / 57.8 ms | 26.0 / 31.1 ms | 26.0 / 53.8 ms |
-| Burst, small Document | 42.6 / 42.7 ms | 33.1 / 33.2 ms | 20.8 / 37.4 ms |
-| Paced typing, 6,015 blocks | 74.7 / 128.2 ms | 64.8 / 113.7 ms | 64.9 / 115.1 ms |
-| Burst, 6,015 blocks | 120.3 / 122.0 ms | 98.2 / 99.5 ms | 93.9 / 95.3 ms |
+| Paced typing, small Document | 14.9 / 53.1 ms | 15.7 / 32.0 ms | 26.2 / 53.4 ms |
+| Burst, small Document | 22.1 / 38.7 ms | 64.6 / 64.8 ms | 22.9 / 67.2 ms |
+| Paced typing, 6,015 blocks | 64.0 / 106.1 ms | 65.0 / 106.0 ms | 64.9 / 103.5 ms |
+| Burst, 6,015 blocks | 82.2 / 98.8 ms | 97.1 / 98.4 ms | 84.2 / 100.9 ms |
 
-The small Document is unchanged. Paced typing in the long one is
-consistently slower than before, and its p95 is over the 100 ms target: the
-model records the unit identities of every item of the 5,000-item list on
-each keystroke, for the text splices
-([performance](../edit/README.md#performance)).
+Paced keys in the long Document show at the third or the fourth frame: their
+samples sit at about 48 ms or about 65 ms, with one slower key per run. With
+twelve samples the median is whichever group holds the sixth and seventh, and
+the p95 is the slowest key. Three earlier runs of the same code, on the
+previous `main`, gave medians of 48.5, 64.1 and 48.1 ms (the first version
+had 47.9 ms, the version before the splice rework 65 to 75 ms). The Hermes
+runtime tests show no model time added by the splices
+([performance](../edit/README.md#performance)); the hardware run in Release
+decides the 100 ms target.
 
 The scripted check uses UIKit's input and position APIs. A physical iPad is
 needed to measure hardware input latency and assess candidate providers,

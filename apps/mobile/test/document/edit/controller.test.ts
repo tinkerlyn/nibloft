@@ -6,9 +6,9 @@ import type { ContentNode } from "../../../src/document/input/prototypeDocument"
 import { applyPatch, type Acknowledgment, type Edit, type Refusal, type Snapshot } from "../../../src/document/input/protocol";
 import { normalizeBlock } from "../../../src/document/edit/adapter";
 import { createEditingContext } from "../../../src/document/edit/context";
-import { DocumentController, pasteWorkLimit } from "../../../src/document/edit/controller";
+import { DocumentController } from "../../../src/document/edit/controller";
 import { documentDescriber } from "../../../src/document/edit/describe";
-import { canonicalState, contentDocument, editing, point, range } from "./helpers";
+import { canonicalState, contentDocument, editing, mostLines, pasteSize, point, range } from "./helpers";
 
 const { text, paragraph, heading, node } = content;
 const item = (...children: ContentNode[]) => node("listItem", {}, ...children);
@@ -165,7 +165,7 @@ describe("paste", () => {
     const session = open([p("abc"), p("left ", node("futureInline", {}), " right")]);
     const ref = session.ref(0);
     // The line budget of a short Document (see the limits tests for how it shrinks with the Document).
-    const limit = pasteWorkLimit(session.replica.blocks.length);
+    const limit = mostLines(pasteSize(session.context, ref));
     refuses(session, { type: "paste", range: range(ref, 1, 1), text: Array.from({ length: limit + 1 }, () => "l").join("\n") }, "too-large");
     refuses(session, { type: "paste", range: range(ref, 1, 1), text: "y".repeat(24_001) }, "too-large");
     refuses(session, { type: "paste", range: range(ref, 1, 1), text: "a\uFFFCb" }, "invalid-text");

@@ -33,30 +33,52 @@ import { DisplayAdapter, PLACEHOLDER_REF, type Describe, type Entry } from "./ad
 import type { EditingContext, UndoHistory } from "./context";
 import { documentDescriber } from "./describe";
 
-/** The most UTF-16 units one edit may insert, and the most lines and hard breaks one paste may hold. */
+/** The most UTF-16 units one edit may insert, and the most lines one paste may hold. */
 export const INSERT_LIMIT = 24_000;
 export const PASTE_LINE_LIMIT = 200;
 /**
- * Every line of a paste is a model intent or two, and the model's time for one grows with the Document: in Hermes on
- * the simulator, a 15-line paste took 61 ms at 500 blocks and a paste of two lines 93 ms at 6,000. A hard break costs
- * about three lines (14 took 168 ms at 500 blocks), since each one re-projects its block, which grows with every break.
- * A paste may cost as much as keeps it near two frames on an iPad: this budget, counted in lines, over (blocks + 100),
- * so 11 lines or three hard breaks at 500 blocks and 70 lines in a short Document. Two pieces (two lines, or one line
- * with one hard break) always fit, as Enter or Shift-Return with text after it would.
+ * What a paste costs the model in Hermes, in milliseconds, as measured on the simulator (see the README's "Paste"). Every
+ * line and every hard break is two model intents, and each intent costs about `piece`, plus `perBlock` for each block
+ * of the Document, which the model and the display walk once, plus `perRootBlock` for each block in the root block the
+ * paste lands in, which the model reads again: blocks of the model, containers such as lists and list items included.
+ * A new line in a top-level block adds a top-level block, and the model reads the list of them again: `perTopLevelBlock`
+ * for each. A hard break also makes its text block be read again, whose inline parts grow by two with every break:
+ * `perPart` for each part the block holds.
  */
-export const PASTE_WORK_LIMIT = 7_200;
+export const PASTE_COST = { piece: 1, perBlock: 0.0035, perRootBlock: 0.0025, perTopLevelBlock: 0.001, perPart: 0.044 } as const;
+/** The estimated model time one paste may take, in milliseconds. */
+export const PASTE_TIME_LIMIT = 500;
 
-/** What one hard break costs, counted in lines. */
-export const HARD_BREAK_WORK = 3;
-
-/** The work, counted in lines, that one paste may cost in a Document of `blocks` display blocks. */
-export function pasteWorkLimit(blocks: number) {
-  return Math.min(PASTE_LINE_LIMIT, Math.floor(PASTE_WORK_LIMIT / (blocks + 100)));
+/** The size of a Document as the paste budget counts it, in blocks of the model, containers included. */
+export interface PasteSize {
+  readonly blocks: number;
+  /** The blocks of the root block the paste lands in, itself included. */
+  readonly rootBlocks: number;
+  /** The Document's top-level blocks when the paste lands in one of them; 0 otherwise. */
+  readonly topLevel: number;
 }
 
-/** Whether `lines` lines holding `breaks` hard breaks in all fit the paste budget of a Document of `blocks` blocks. */
-export function pasteFits(blocks: number, lines: number, breaks: number) {
-  return lines + breaks <= 2 || lines + breaks * HARD_BREAK_WORK <= pasteWorkLimit(blocks);
+/**
+ * The estimated model time, in milliseconds, of pasting lines holding `breaks[i]` hard breaks each into a text block
+ * of `parts` inline parts. Every new line adds up to two blocks to the Document and its root block, which the intents
+ * after it walk too.
+ */
+export function pasteEstimate({ blocks, rootBlocks, topLevel }: PasteSize, breaks: readonly number[], parts: number) {
+  const lines = breaks.length;
+  const pieces = breaks.reduce((total, count) => total + count, lines);
+  const { piece, perBlock, perRootBlock, perTopLevelBlock, perPart } = PASTE_COST;
+  let estimate = pieces * (piece + perBlock * blocks + perRootBlock * rootBlocks) + (lines - 1) * perTopLevelBlock * topLevel;
+  estimate += (perBlock + perRootBlock) * lines * lines;
+  for (const count of breaks) estimate += perPart * count * (parts + count);
+  return estimate;
+}
+
+/**
+ * Whether lines holding `breaks[i]` hard breaks each fit the paste budget (see `pasteEstimate`). Two pieces, two lines
+ * or one line with one hard break, always fit, as Enter or Shift-Return with text after it would.
+ */
+export function pasteFits(size: PasteSize, breaks: readonly number[], parts: number) {
+  return breaks.reduce((total, count) => total + count, breaks.length) <= 2 || pasteEstimate(size, breaks, parts) <= PASTE_TIME_LIMIT;
 }
 
 /**
@@ -123,6 +145,7 @@ export class DocumentController {
   private published = { canUndo: false, canRedo: false };
   private cardTimer: (() => void) | undefined;
   private readonly weights = new WeakMap<ModelBlock, number>();
+  private readonly counts = new WeakMap<ModelBlock, number>();
   private readonly trees = new WeakMap<DocumentProjection, Map<string, { block: ModelBlock; parent: ModelBlock | null; index: number }>>();
   readOnly: boolean;
 
@@ -455,16 +478,18 @@ export class DocumentController {
   private replace(range: Selection, text: string): Outcome {
     if (!validText(text)) return refused("invalid-text");
     if (text.length > INSERT_LIMIT) return refused("too-large");
-    if (range.from.block === PLACEHOLDER_REF || range.to.block === PLACEHOLDER_REF) return this.intoPlaceholder(range, [text]);
     const pieces = text.split(hardBreak);
-    if (pieces.length === 1) return this.outcome(this.runner().apply({ type: "replaceText", range, text }));
+    const breaks = pieces.length - 1;
+    if (range.from.block === PLACEHOLDER_REF || range.to.block === PLACEHOLDER_REF) {
+      return this.fits([breaks]) ? this.intoPlaceholder(range, [text]) : refused("too-large");
+    }
+    if (!breaks) return this.outcome(this.runner().apply({ type: "replaceText", range, text }));
     const located = this.locate(range.from);
     if (typeof located === "string") return refused(located);
     // A hard break is an element the model inserts in a clean block only: refuse before the text goes in.
     if (located.entry.block.protected?.length) return refused("protected");
     // The last hard break copies the text after it in its run once (see `insertText`), as Enter copies its block.
-    const breaks = pieces.length - 1;
-    if (!pasteFits(this.adapter.size, 1, breaks) || this.weight(located.entry.model) + text.length + breaks * COPY_ALLOWANCE.atom > COPY_LIMIT) {
+    if (!this.fits([breaks], located.entry) || this.weight(located.entry.model) + text.length + breaks * COPY_ALLOWANCE.atom > COPY_LIMIT) {
       return refused("too-large");
     }
     return this.outcome(this.program((runner) => insertText(runner, range, text)));
@@ -472,16 +497,43 @@ export class DocumentController {
 
   private paste(range: Selection, text: string): Outcome {
     const lines = text.split(/\r\n|\r|\n/u);
-    // Every line and hard break is a model intent or two: their number bounds the model's time; `tried` bounds the size.
-    if (text.length > INSERT_LIMIT || !pasteFits(this.adapter.size, lines.length, text.split(hardBreak).length - 1)) return refused("too-large");
+    // Every line and hard break is two model intents: `fits` bounds the model's time, `tried` the update's size.
+    if (text.length > INSERT_LIMIT || lines.length > PASTE_LINE_LIMIT) return refused("too-large");
     if (!lines.every(validText)) return refused("invalid-text");
-    if (range.from.block === PLACEHOLDER_REF || range.to.block === PLACEHOLDER_REF) return this.intoPlaceholder(range, lines);
+    const breaks = lines.map((line) => line.split(hardBreak).length - 1);
+    if (range.from.block === PLACEHOLDER_REF || range.to.block === PLACEHOLDER_REF) {
+      return this.fits(breaks) ? this.intoPlaceholder(range, lines) : refused("too-large");
+    }
     if (lines.length === 1) return this.replace(range, lines[0]);
     const located = this.locate(range.from);
     if (typeof located === "string") return refused(located);
     if (located.entry.block.protected?.length || isAtom(located.entry.block)) return refused("protected");
+    if (!this.fits(breaks, located.entry)) return refused("too-large");
     if (this.splitWeight(located.entry) + text.length + lines.length * COPY_ALLOWANCE.block > COPY_LIMIT) return refused("too-large");
     return this.tried((runner) => pasteLines(runner, range, lines));
+  }
+
+  /** Whether lines holding `breaks[i]` hard breaks each, pasted into `entry` (or the placeholder), fit the budget. */
+  private fits(breaks: readonly number[], entry?: Entry) {
+    const roots = this.context.binding.project().blocks;
+    const root = entry && roots.find((block) => block.ref === entry.root);
+    const size = {
+      blocks: roots.reduce((total, block) => total + this.count(block), 0),
+      rootBlocks: root ? this.count(root) : 0,
+      topLevel: entry?.parent === null ? roots.length : 0,
+    };
+    return pasteFits(size, breaks, entry?.model?.kind === "text-block" ? entry.model.inline.length : 0);
+  }
+
+  /** How many model blocks `block` is, itself and every block inside it included. */
+  private count(block: ModelBlock): number {
+    let total = this.counts.get(block);
+    if (total === undefined) {
+      total = 1;
+      if (block.kind === "block") for (const child of block.children) total += this.count(child);
+      this.counts.set(block, total);
+    }
+    return total;
   }
 
   /** Text typed or pasted into an empty Document's placeholder: the first paragraph, then the text. */

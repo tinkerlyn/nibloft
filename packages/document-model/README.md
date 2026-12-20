@@ -133,10 +133,13 @@ subscriptions. The caller owns the Y.Doc.
   `text` lists, for each text block present in both revisions whose units
   changed, its splices in order: `offset`, `removed` and `inserted` unit
   counts, each offset counted after the block's earlier splices. They come
-  from the Yjs identity of every unit (a UTF-16 code unit of text or an
-  inline element), so they name where units really went and came even in
+  from the Yjs items of every unit (a UTF-16 code unit of text or an
+  inline element), read in the transactions' cleanup while Yjs still keeps
+  what they deleted, so they name where units really went and came even in
   repeated text, for local edits, peers' updates and undo alike, and for
-  several transactions published together. Text that Yjs recreates, such as
+  several transactions published together. Their cost follows the changed
+  blocks, not the Document. A revision published late, after a subscriber
+  error, may lack splices that Yjs's cleanup has already collected. Text that Yjs recreates, such as
   the rest of a line that a hard break or Enter moves into a new text type,
   counts as removed and inserted. A change to marks alone adds no entry.
   Start from `project()`, then apply a change set when `fromRevision`
