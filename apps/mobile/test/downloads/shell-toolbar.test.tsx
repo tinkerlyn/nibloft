@@ -640,3 +640,17 @@ it("withholds the toolbar during a catalog grant reset even when a transfer dela
     await f.queue.settled();
   });
 });
+
+it("answers a tap on a browser-only plugin item with its name and where it works, and does nothing else", async () => {
+  const plugins = [
+    { id: "timer", title: "Timer", icon: "⏱️", enabled: true },
+    { id: "example_nav", title: "Sunny board", icon: "☀", enabled: true },
+  ];
+  const { props, role, config, pins } = await mount([{ ...sidebar, plugins }, space("a"), member]);
+  await role("member");
+  const before = config();
+  await act(async () => props().onShellEvent({ nativeEvent: { action: "open", row: "plugin:example_nav" } }));
+  expect(native.alert.mock.calls).toEqual([["Sunny board", t("mobileSidebar.pluginInBrowser")]]);
+  expect(config().title).toBe(before.title);
+  expect(pins).not.toHaveBeenCalled();
+});

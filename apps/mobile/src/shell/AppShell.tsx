@@ -1166,6 +1166,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
       setOverlay(false);
       return go({ type: "destination", id: action });
     }
+    if (action === "open" && row?.kind === "plugin") return Alert.alert(row.title, row.note);
     if (action === "open" && row?.kind === "tool") setOverlay(false);
     if (action === "open" && row?.id === "timer") {
       setTimerOpen(true);

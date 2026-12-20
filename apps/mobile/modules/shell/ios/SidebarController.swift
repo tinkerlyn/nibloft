@@ -272,9 +272,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     main.accessibilityValue = values.isEmpty ? nil : values.joined(separator: ", ")
     if let download {
       // A caption-sized glyph that stops growing at the first accessibility size, with a little room before it.
-      let category = traitCollection.preferredContentSizeCategory
-      let capped = category > .accessibilityMedium ? UIContentSizeCategory.accessibilityMedium : category
-      let size = UIFontMetrics(forTextStyle: .caption1).scaledValue(for: 12, compatibleWith: UITraitCollection(preferredContentSizeCategory: capped))
+      let size = UIFontMetrics(forTextStyle: .caption1).scaledValue(for: 12, compatibleWith: cappedTraits)
       mark.image = UIImage(systemName: download.symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: size))
       markWidth.constant = size + 8
       mark.tintColor = download.checked ? .systemGreen : config.color("tertiary", fallback: .tertiaryLabel)
@@ -295,7 +293,8 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     for view in [indent, disclosure, more] { body.setCustomSpacing(0, after: view) }
     body.setCustomSpacing(page ? 0 : UIStackView.spacingUseDefault, after: main)
     fill.layer.cornerRadius = m[row.kind == "status" ? "pillRadius" : "radius"] ?? 0
-    let iconSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: m["iconSize"] ?? 0)
+    // The page icon stops growing with the other glyphs, so the title keeps the room to wrap in.
+    let iconSize = UIFontMetrics(forTextStyle: .body).scaledValue(for: m["iconSize"] ?? 0, compatibleWith: cappedTraits)
     disclosure.isHidden = !(section || page)
     // Keep a blank slot on leaves so sibling glyphs line up. Let touches through to the cell.
     disclosure.isUserInteractionEnabled = row.hasChildren
@@ -305,11 +304,11 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     disclosure.largeContentTitle = disclosure.accessibilityLabel
     disclosure.tintColor = section ? .secondaryLabel : .tertiaryLabel
     let chevron = UIImage(systemName: row.expanded ? "chevron.down" : "chevron.right",
-                          withConfiguration: UIImage.SymbolConfiguration(textStyle: section ? .subheadline : .caption1, scale: .small))
+                          withConfiguration: cappedSymbol(section ? .subheadline : .caption1, scale: .small))
     disclosure.setImage(row.hasChildren ? chevron : nil, for: .normal)
     more.tintColor = .secondaryLabel
     add.tintColor = .secondaryLabel
-    add.setPreferredSymbolConfiguration(.init(textStyle: .footnote), forImageIn: .normal)
+    add.setPreferredSymbolConfiguration(cappedSymbol(.footnote), forImageIn: .normal)
     NSLayoutConstraint.deactivate(dimensions)
     dimensions = [
       main.heightAnchor.constraint(greaterThanOrEqualToConstant: minimum),
@@ -343,6 +342,18 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     NSLayoutConstraint.activate(dimensions)
   }
 
+  /// The text size the row's glyphs stop growing at, so they stay inside their 44 pt boxes.
+  private var cappedTraits: UITraitCollection {
+    let category = traitCollection.preferredContentSizeCategory
+    return UITraitCollection(preferredContentSizeCategory: category > .accessibilityMedium ? .accessibilityMedium : category)
+  }
+
+  /// A text-style symbol size taken from the capped text size. A text-style configuration alone follows
+  /// the screen's text size after a relaunch, whatever the button's maximum content size says.
+  private func cappedSymbol(_ style: UIFont.TextStyle, scale: UIImage.SymbolScale = .default) -> UIImage.SymbolConfiguration {
+    UIImage.SymbolConfiguration(font: .preferredFont(forTextStyle: style, compatibleWith: cappedTraits), scale: scale)
+  }
+
   func configure(
     _ row: SidebarRow, config: ShellConfiguration, editing: Bool, selected: Bool, keyboard: Bool, badge: String?,
     download: SidebarDownloadMark?, callback: @escaping (String, String?) -> Void
@@ -357,6 +368,13 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
     title.numberOfLines = large ? 0 : 1
     title.lineBreakMode = large ? .byWordWrapping : .byTruncatingTail
+    if large {
+      // A word wider than the column breaks with a hyphen rather than between any two letters.
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.hyphenationFactor = 1
+      paragraph.lineBreakMode = .byWordWrapping
+      title.attributedText = NSAttributedString(string: row.title, attributes: [.paragraphStyle: paragraph])
+    }
     title.textColor = row.kind == "status" ? config.color("statusText", fallback: .secondaryLabel) :
       row.untitled == true || row.kind == "empty" ? config.color("tertiary", fallback: .tertiaryLabel) :
       config.color("label", fallback: .label)
@@ -423,7 +441,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
     icon.image = nil
     let symbol = row.symbol ?? row.pageType.flatMap { config.labels["symbol:" + $0] ?? config.labels["symbol:unknown"] }
     if let symbol {
-      icon.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(textStyle: .body))
+      icon.image = UIImage(systemName: symbol, withConfiguration: cappedSymbol(.body))
       icon.tintColor = config.color(row.pageType == nil ? "secondary" : "tertiary", fallback: .tertiaryLabel)
       icon.isHidden = icon.image == nil
     }
@@ -435,7 +453,7 @@ private final class SidebarRowView: UIView, UITextFieldDelegate {
         self.icon.isHidden = false
       }
     case .glyph(let glyph):
-      emoji.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: config.metrics["iconSize"] ?? 0))
+      emoji.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: config.metrics["iconSize"] ?? 0), compatibleWith: cappedTraits)
       emoji.text = glyph
       emoji.isHidden = false
       icon.isHidden = true

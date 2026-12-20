@@ -18,6 +18,7 @@ private final class SidebarTile: UIButton {
   private let badge = UILabel()
   private let destination: Bool
   /// A third-party plugin's item: listed as in the browser, but its code only runs there.
+  /// A tap says so; the tile stays quieter than a working shortcut.
   private let inert: Bool
   private var hover = false
 
@@ -37,7 +38,6 @@ private final class SidebarTile: UIButton {
       if case let .glyph(text) = SidebarIcon(row.icon) { glyph.image = Self.emoji(text, pointSize: Layout.glyphPointSize) }
       glyph.image = glyph.image ?? UIImage(systemName: "puzzlepiece.extension", withConfiguration: UIImage.SymbolConfiguration(pointSize: Layout.glyphPointSize))
       glyph.alpha = 0.5
-      isEnabled = false
       accessibilityHint = row.hint
       toolTip = row.hint
     }

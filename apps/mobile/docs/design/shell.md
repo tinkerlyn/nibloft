@@ -163,7 +163,9 @@ retain their own switches below the grid.
 
 A third-party plugin's sidebar item runs browser code, which the iPad never loads. Members see each item the
 browser shows after the built-in tiles: its name, its emoji icon (or a puzzle-piece symbol when there is
-none), dimmed and inactive, with "Available in the browser" as its VoiceOver hint and pointer tooltip. An item
+none), dimmed, with "Available in the browser" as its VoiceOver hint and pointer tooltip. VoiceOver reads it
+as a button; a tap shows an alert with the item's name and "Available in the browser". There is no "Open in browser"
+yet, because the stored item carries no address. An item
 hidden in the browser stays hidden. These items are not in the iPad's shortcut editor and keep the server's order.
 
 The Reminders badge counts due reminders and unread activity from the local inbox. It displays up to 99+
@@ -185,8 +187,8 @@ The profile button shows an avatar or initials and the person's name. It opens M
 (members only) and Sign out. When the server tells an administrator about a newer Nibloft version, the avatar
 carries the browser's amber dot, VoiceOver and the pointer tooltip add "Nibloft x.y.z is available", and the menu
 gains Administration with a warning symbol and that line beneath it. Administration opens the browser's
-`/admin` page in the system browser. At accessibility text sizes the menu is a single section and Sign out drops
-the version line, so the whole menu fits. Legacy `newSpace` flags never hide the menu action. The adjacent Trash shortcut respects
+`/admin` page in the system browser. At accessibility text sizes the system menu wraps long lines and scrolls when
+it is taller than the window, so every line, the version included, stays. Legacy `newSpace` flags never hide the menu action. The adjacent Trash shortcut respects
 server support, guest access and the person's sidebar preferences.
 
 **Deviation** from mockup A. The sidebar lists all spaces as sections. Database rows appear inside the database.
@@ -214,7 +216,7 @@ and individual page branches still restore with the window.
 
 | Part | Spec |
 | --- | --- |
-| Height | At least 44 pt at every text size (`layout.sidebarRow.minHeight`). At accessibility sizes the title wraps onto as many lines as it needs and the row grows. |
+| Height | At least 44 pt at every text size (`layout.sidebarRow.minHeight`). At accessibility sizes the title wraps onto as many lines as it needs, hyphenating a word wider than the column, and the row grows. |
 | Indent | Space headers use a reduced leading inset. Root pages sit 12 pt inside the header. Each further level adds 12 pt until the title and actions need the remaining width. |
 | Disclosure | A 44 × 44 pt leading button in secondary label colour for sections and tertiary for pages. Leaves reserve the same space with no button. |
 | Icon | Custom images and fallback symbols fit inside a padded slot. Emoji can use their natural glyph width. The iPad uses the symbol until the custom image is available. |
