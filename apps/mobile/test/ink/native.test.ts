@@ -57,6 +57,12 @@ describe.skipIf(!hasSwift())("InkCanvas (Swift, PencilKit stand-ins)", () => {
   }, 120_000);
 });
 
+describe.skipIf(!hasSwift())("PDF outline and Find (Swift, PDFKit on macOS)", () => {
+  it("reads nested outlines and finds text across pages like the browser, from the page shown, capped, cancellable, and knows a scan has no text", () => {
+    expect(runSwiftChecks("PDFNavigationTests.swift", ["PDFNavigation.swift"])).toContain("all checks passed");
+  }, 120_000);
+});
+
 it.skipIf(!hasSwift())("fits notebook paper and PDFs to changing pane widths while preserving zoom and pan limits", () => {
   expect(runSwiftChecks("InkPageLayoutTests.swift", ["InkPageLayout.swift"])).toContain("all checks passed");
 }, 120_000);

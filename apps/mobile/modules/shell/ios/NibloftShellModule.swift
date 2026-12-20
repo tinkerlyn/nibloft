@@ -140,6 +140,7 @@ public final class NibloftShellModule: Module {
       Prop("autoFocus") { (view: SearchFieldView, value: Bool) in
         if value { view.focus() }
       }
+      Prop("shiftReturnPrevious", false) { (view: SearchFieldView, value: Bool) in view.field.shiftReturnPrevious = value }
     }
 
     View(TaskKeysView.self) {
@@ -352,15 +353,18 @@ final class SearchFieldView: ExpoView, UITextFieldDelegate {
 
 final class SearchTextField: UISearchTextField {
   var route: (String) -> Void = { _ in }
+  /// Shift-Return goes to the previous result (Find in a document, where Return goes to the next).
+  var shiftReturnPrevious = false
 
   override var keyCommands: [UIKeyCommand]? {
-    let keys = [
-      (UIKeyCommand.inputUpArrow, "previous"),
-      (UIKeyCommand.inputDownArrow, "next"),
-      (UIKeyCommand.inputEscape, "close")
+    var keys: [(String, UIKeyModifierFlags, String)] = [
+      (UIKeyCommand.inputUpArrow, [], "previous"),
+      (UIKeyCommand.inputDownArrow, [], "next"),
+      (UIKeyCommand.inputEscape, [], "close")
     ]
-    return (super.keyCommands ?? []) + keys.map { input, command in
-      let action = UIKeyCommand(title: "", action: #selector(pressed), input: input, propertyList: command)
+    if shiftReturnPrevious { keys.append(("\r", .shift, "previous")) }
+    return (super.keyCommands ?? []) + keys.map { input, flags, command in
+      let action = UIKeyCommand(title: "", action: #selector(pressed), input: input, modifierFlags: flags, propertyList: command)
       action.wantsPriorityOverSystemBehavior = true
       return action
     }

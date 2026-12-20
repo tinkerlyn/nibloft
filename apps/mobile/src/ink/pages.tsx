@@ -19,6 +19,10 @@ import type { FileInkSync } from "./sync/annotations";
 import { fileInkSync, INK_POLL_MS, isTransient, surfaceSync } from "./sync/runtime";
 import { strokeItems, type SurfaceInkSync } from "./sync/surface";
 import { PDFInkView, SurfaceInkView, type StudyTool } from "./views";
+import type { NativePDFReaderProps } from "../../modules/study-ink";
+import { PdfFindBar } from "./navigation/PdfFindBar";
+import { PdfOutlineSheet } from "./navigation/PdfOutlineSheet";
+import { usePdfNavigation } from "./navigation/usePdfNavigation";
 
 /**
  * Notebook, Whiteboard and File pages on iPad: the native PencilKit views with Apple's tool picker, fed by the
@@ -456,6 +460,8 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
   const file = snapshot.file;
 
   const path = local && local.queue === queue && local.file === file ? local.path : null;
+  const localFile = path ? "file://" + encodeURI(path) : null;
+  const navigation = usePdfNavigation(localFile);
   useEffect(() => {
     if (!queue || !file) return;
     let active = true;
@@ -483,15 +489,32 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
       <FileCanvas
         key={path}
         engine={engine}
-        path={path}
+        localFile={localFile!}
         dark={scheme === "dark"}
         focused={focused}
         palette={paletteConfig("file", t, true)}
+        reader={navigation.viewProps}
         onJournalled={state.syncNow}
         onError={setNotice}
       />
       <View style={[styles.overlay, overlayInset]} pointerEvents="box-none">
-        <InkAction state={state} scheme={scheme} t={t} />
+        <View style={styles.fileTools} pointerEvents="box-none">
+          {/* Outline and Find read the local PDF only, so they work offline. */}
+          <View style={[styles.readerActions, { backgroundColor: colors.background[scheme] }]}>
+            {navigation.rows.length > 0 && (
+              <PageAction scheme={scheme} symbol="list.bullet.indent" label={t("reader.outline")} onPress={() => navigation.setOutlineOpen(true)} />
+            )}
+            <PageAction
+              scheme={scheme}
+              symbol="magnifyingglass"
+              label={t("reader.find")}
+              selected={navigation.find.open}
+              onPress={navigation.find.open ? navigation.closeFind : navigation.openFind}
+            />
+          </View>
+          <InkAction state={state} scheme={scheme} t={t} />
+        </View>
+        {navigation.find.open && <PdfFindBar state={navigation.find} dispatch={navigation.dispatch} focusKey={navigation.focusKey} scheme={scheme} t={t} />}
         <Unsaved scheme={scheme} t={t} failed={snapshot.failed} error={state.error} />
         {notice && (
           <Pressable onPress={() => setNotice(undefined)} style={[styles.pill, { backgroundColor: syncStatus.failed.background[scheme] }]}>
@@ -499,6 +522,16 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
           </Pressable>
         )}
       </View>
+      {navigation.outlineOpen && (
+        <PdfOutlineSheet
+          rows={navigation.rows}
+          current={navigation.current}
+          scheme={scheme}
+          t={t}
+          onGo={navigation.go}
+          onClose={() => navigation.setOutlineOpen(false)}
+        />
+      )}
     </View>
   );
 }
@@ -506,18 +539,21 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
 /** The PDF view and its feed, mounted together. */
 function FileCanvas({
   engine,
-  path,
+  localFile,
   dark,
   focused,
   palette,
+  reader,
   onJournalled,
   onError,
 }: {
   engine: FileInkSync;
-  path: string;
+  localFile: string;
   dark: boolean;
   focused: boolean;
   palette: string;
+  /** The outline's jumps and Find's search and marks (./navigation). */
+  reader: Omit<NativePDFReaderProps, "localFile" | "page">;
   onJournalled: () => void;
   onError: (message: string) => void;
 }) {
@@ -527,7 +563,8 @@ function FileCanvas({
   return (
     <PDFInkView
       style={styles.fill}
-      localFile={"file://" + encodeURI(path)}
+      {...reader}
+      localFile={localFile}
       page={0}
       tool={unusedTool}
       palette={palette}
@@ -548,6 +585,8 @@ const styles = StyleSheet.create({
   message: { fontSize: 15, textAlign: "center" },
   overlay: { position: "absolute", top: 12, left: 12, right: 12, alignItems: "center", gap: 6 },
   action: { alignItems: "flex-end", borderRadius: 12 },
+  fileTools: { alignSelf: "flex-end", flexDirection: "row", alignItems: "flex-start", gap: 6 },
+  readerActions: { flexDirection: "row", borderRadius: 12 },
   pill: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
   notice: { alignSelf: "flex-end", paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
   noticeText: { fontSize: 12 },

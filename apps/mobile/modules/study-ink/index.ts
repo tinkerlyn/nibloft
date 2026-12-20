@@ -18,7 +18,27 @@ export type NativeInkViewProps = ViewProps & {
   onReady?: () => void;
 };
 
-export const NativePDFInk = requireNativeView<NativeInkViewProps & { localFile?: string; page: number }>("StudyInk", "PDFInk");
+/** What a File page's Find has found so far (src/ink/navigation/find.ts). */
+export type NativeFindEvent = { token: number; total: number; done: boolean; capped: boolean; hasText: boolean; start?: number };
+export type NativeReaderKey = "find" | "next" | "previous" | "close";
+
+export type NativePDFReaderProps = {
+  localFile?: string;
+  page: number;
+  /** JSON `{ token, query }`: a new token starts a search; empty (or absent) closes Find and removes its marks. */
+  find?: string;
+  /** JSON `{ token, index }`: the current match, marked and scrolled into view. */
+  findFocus?: string;
+  /** JSON `{ token, page, x?, y? }`: go to an outline entry, once per token. */
+  goTo?: string;
+  onFind?: (event: NativeSyntheticEvent<NativeFindEvent>) => void;
+  /** The page on screen changed (from 0). */
+  onPage?: (event: NativeSyntheticEvent<{ page: number }>) => void;
+  /** A hardware key while the PDF has the keyboard focus. */
+  onReaderKey?: (event: NativeSyntheticEvent<{ key: NativeReaderKey }>) => void;
+};
+
+export const NativePDFInk = requireNativeView<NativeInkViewProps & NativePDFReaderProps>("StudyInk", "PDFInk");
 export const NativeSurfaceInk = requireNativeView<NativeInkViewProps & { board: boolean; sheet?: string }>("StudyInk", "SurfaceInk");
 
 type StudyInkEvents = {
@@ -33,5 +53,7 @@ export const studyInk = requireNativeModule<
     runNativeChecks(): Promise<string>;
     persistProbe(json: string): Promise<void>;
     writeCheckResult(json: string): Promise<void>;
+    /** JSON of the local PDF's outline (`NativeOutlineNode[]`, src/ink/navigation/outline.ts), read off the main thread. */
+    pdfOutline(localFile: string): Promise<string>;
   }
 >("StudyInk");
