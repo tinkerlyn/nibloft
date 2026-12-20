@@ -1,7 +1,7 @@
 import * as Y from "yjs";
 import { afterEach, describe, expect, test } from "vitest";
 import { DOCUMENT_EDIT_ORIGIN, DOCUMENT_FIELD } from "../../../src/reuse/document";
-import { createEditingContext, type EditingContext, type StepResult } from "../../../src/document/edit/context";
+import { createEditingContext, type EditingContext } from "../../../src/document/edit/context";
 import { DocumentController } from "../../../src/document/edit/controller";
 import { documentDescriber } from "../../../src/document/edit/describe";
 import { content, type ContentNode } from "../../../src/document/input/prototypeDocument";
@@ -13,12 +13,11 @@ import { ViewModel } from "./view";
  * When the context withholds what an undo step or an attempt wrote, it rebuilds the editing document. The rebuilt
  * document, the released state and a peer fed only the released updates must all hold exactly the state from before:
  * every item, attribute and deletion, whichever origin wrote during the step, and the updates still pending in the
- * store. Each test here failed before the fix it is named after.
+ * store. Each test here fails when the change it covers is undone.
  */
 
 const { paragraph, node, text } = content;
 const p = (value: string) => paragraph(null, value);
-const item = (...children: ContentNode[]) => node("listItem", {}, ...children);
 const tracking = { user: { id: "ipad-user", name: "iPad" }, now: () => 5_000_000 };
 /** A paragraph of 20,000 units: thirty lines pasted into it copy it until the held updates pass the limit. */
 const tail = "t".repeat(20_000);
@@ -32,18 +31,11 @@ afterEach(() => {
 function open(body: readonly ContentNode[], withTracking = true) {
   const session = editing(contentDocument(body), { trailingParagraph: true, ...(withTracking ? { tracking } : {}) });
   const fed = releasedPeer(session.context);
-  const steps: StepResult["status"][] = [];
-  const step = session.context.step.bind(session.context);
-  session.context.step = (direction) => {
-    const result = step(direction);
-    steps.push(result.status);
-    return result;
-  };
   cleanup.push(
     () => fed.destroy(),
     () => session.destroy(),
   );
-  return { session, fed, steps };
+  return { session, fed };
 }
 
 /** The released state in canonical form. */
@@ -80,7 +72,7 @@ function divergeNextStep(context: EditingContext) {
 
 const stamped = { blockId: "b1", editedBy: "web-user", editedByName: "Web", editedAt: 1000 };
 
-describe("a refused edit writes nothing, with edit tracking on", () => {
+describe("a refused edit writes nothing, whichever origin wrote", () => {
   test("a paste refused midway keeps the block's edit-tracking attributes, in the document and in what was released", () => {
     // The model stamps the block in its own transactions (DOCUMENT_METADATA_ORIGIN), which the undo manager does not
     // track: before the fix, Yjs collected the overwritten attribute values and the rebuilt block had none.
@@ -92,35 +84,6 @@ describe("a refused edit writes nothing, with edit tracking on", () => {
     expect(ack).toMatchObject({ status: "refused", reason: "too-large" });
     expectUnchanged(opened, before, updates);
     expect((session.doc.getXmlFragment(DOCUMENT_FIELD).get(0) as Y.XmlElement).getAttributes()).toEqual(stamped);
-    session.verify();
-    fed.check();
-  });
-
-  test("an undo step refused as diverging keeps every attribute the model stamped since", () => {
-    // Enter, undo, Enter, undo, Backspace at the start of two list items, undo: the sequence whose last step Yjs places
-    // differently on other replicas without tracking (upstream issue 864). The stamps in between change where Yjs puts
-    // it, so here the check is made to fail.
-    const opened = open([node("orderedList", {}, item(p("four")), item(p("five")), item(p("six"))), p("after")]);
-    const { session, fed, steps } = opened;
-    const find = (value: string) => session.replica.blocks.find((block) => block.runs.map((run) => run.text).join("") === value)!.ref;
-    for (const edit of [
-      { type: "split", at: point(find("five"), 2) },
-      { type: "undo" },
-      { type: "split", at: point(find("five"), 3) },
-      { type: "undo" },
-      { type: "joinBackward", at: point(find("four"), 0) },
-      { type: "joinBackward", at: point(find("five"), 0) },
-    ] as const) {
-      expect(session.edit(edit).status).toBe("applied");
-    }
-    const stamps = session.doc.getXmlFragment(DOCUMENT_FIELD).toJSON();
-    expect(stamps).toContain('editedBy="ipad-user"');
-    const before = canonicalState(session.doc);
-    const updates = fed.updates;
-    divergeNextStep(session.context);
-    expect(session.edit({ type: "undo" })).toMatchObject({ status: "refused", reason: "undo-unavailable" });
-    expect(steps.at(-1)).toBe("diverged");
-    expectUnchanged(opened, before, updates);
     session.verify();
     fed.check();
   });

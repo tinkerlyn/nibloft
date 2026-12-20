@@ -307,9 +307,16 @@ The new document comes from the mirror when the held updates never reached it (a
 one Yjs failed in), and otherwise, for a step whose check applied them to the mirror, from the editing document as it
 was before the step: every item below the state vector the step started from, deleted as it was then. That works
 because Yjs collects nothing deleted while updates are held, whatever the origin, so every item is still there to be
-read; once held updates are released, Yjs collects what they deleted. The mirror is then rebuilt from the new document.
-Either way, peers' updates that the old document holds as pending, because an update they build on has not arrived,
-are carried over: the session goes on applying updates as they come.
+read; once held updates are released, Yjs collects what they deleted. The mirror is then rebuilt from the new
+document. Either way, peers' updates that the old document holds as pending, because an update they build on has not
+arrived, are carried over: the session goes on applying updates as they come. The carry-over reads Yjs's
+`store.pendingStructs` and `store.pendingDs`, declared in its typings but not documented; the pending tests in
+`rebuild.test.ts` would catch a change, so a Yjs upgrade must run them.
+
+Because Yjs collects nothing while updates are held, a released update can carry content deleted within the same step
+or attempt: a transaction in an origin the undo manager does not track that inserts and deletes the same text releases
+the deleted text in full, where Yjs would otherwise send a placeholder. No model path writes that way and replicas
+decode the same document, but those bytes count toward the 96 KiB and the deleted text reaches the journal.
 
 The session must keep this contract (written out in `context.ts`):
 

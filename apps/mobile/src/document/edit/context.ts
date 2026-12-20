@@ -86,7 +86,14 @@ const SELECTION = "nibloft:selection";
  *
  * Nothing else changes for the session after `onReplace`. Peers' updates that the replaced document still held as
  * pending (waiting for an update they build on) are carried over into the new one, so the session goes on applying
- * updates as they come, re-requests nothing and sends nothing again: the released state is what it was.
+ * updates as they come, re-requests nothing and sends nothing again: the released state is what it was. The carry-over
+ * reads `store.pendingStructs` and `store.pendingDs`, which Yjs declares in its typings but does not document; the
+ * pending tests in `test/document/edit/rebuild.test.ts` are what would catch a change, so a Yjs upgrade must run them.
+ *
+ * A released update can carry content deleted within the same step or attempt. Yjs collects nothing while updates are
+ * held, so a transaction in an origin the undo manager does not track that inserts and deletes the same text releases
+ * the deleted text in full, where Yjs would otherwise send a placeholder. No model path writes that way and replicas
+ * decode the same document, but those bytes count toward `UPDATE_LIMIT` and the deleted text reaches the journal.
  */
 export class EditingContext implements UndoHistory {
   readonly trailingParagraph: boolean;
@@ -359,6 +366,8 @@ export class EditingContext implements UndoHistory {
     this.stepTransactions = [];
     const { doc } = this.current;
     const gcFilter = doc.gcFilter;
+    // Held updates are encoded with nothing collected: a transaction in an origin the undo manager does not track that
+    // inserts and deletes the same text releases the deleted text in full (no model path does; see the contract).
     doc.gcFilter = () => false;
     let value: T | undefined;
     let failed = false;
@@ -478,6 +487,8 @@ export class EditingContext implements UndoHistory {
       Y.applyUpdate(this.mirror, Y.encodeStateAsUpdate(fresh));
     }
     // Only now: the mirror holds what was released, and these updates were not (Yjs releases them once they apply).
+    // Yjs declares these two in its typings but does not document them: the pending tests in rebuild.test.ts catch a
+    // change, so a Yjs upgrade must run them.
     const { pendingStructs, pendingDs } = previous.store;
     if (pendingStructs) Y.applyUpdateV2(fresh, pendingStructs.update);
     if (pendingDs) Y.applyUpdateV2(fresh, pendingDs);
