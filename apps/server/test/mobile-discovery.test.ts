@@ -87,7 +87,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
       oauthClient: { clientId: "nibloft-ipad", redirectUris: ["https://nibloft.com/ipad/callback"] },
       operations: {
         access: { scopedRequests: true },
-        accountAdmin: { captureTarget: true, preferences: true, deletion: true, security: true, administration: true, otherSessions: true },
+        accountAdmin: { captureTarget: true, preferences: true, readerPreferences: true, deletion: true, security: true, administration: true, otherSessions: true },
         spaceAdmin: {
           spaces: true,
           membership: true,

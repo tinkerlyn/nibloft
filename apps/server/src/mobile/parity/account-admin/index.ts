@@ -28,7 +28,17 @@ function self(method: "GET" | "POST"): MobileRouteScope {
 
 export const mobileArea: MobileArea = {
   describe: () => ({
-    operations: { accountAdmin: { preferences: true, deletion: true, security: true, administration: true, captureTarget: true, otherSessions: true } },
+    operations: {
+      accountAdmin: {
+        preferences: true,
+        readerPreferences: true,
+        deletion: true,
+        security: true,
+        administration: true,
+        captureTarget: true,
+        otherSessions: true,
+      },
+    },
   }),
   routes: async (app) => {
     const { db } = app;

@@ -12,7 +12,7 @@ import { SpaceAdminStore } from "../../spaces/store";
 import type { Replica } from "../../storage";
 import { ReplicaManager } from "../../storage/manager";
 import { replicaMigrations } from "../../storage/migrations";
-import { accountFormatting, defaults, fields, type ObservedPreferences, type PreferenceCommand } from "./model";
+import { accountFormatting, defaults, fields, readerEdits, readServerField, type ObservedPreferences, type PreferenceCommand } from "./model";
 import { SqlitePreferences } from "./queue";
 import { preferenceApi, preferenceCommandId, PreferenceSync, type AccountRequest } from "./sync";
 
@@ -304,5 +304,170 @@ describe("account preferences", () => {
     expect(await store.snapshot()).toMatchObject({ reset: true, pending: 0, values: { locale: "fr" } });
     expect(server.posts).toHaveLength(1);
     expect(server.posts[0]?.id).not.toBe(original);
+  });
+
+  // A server from before reader settings joined the preferences command.
+  const withoutReader = () => {
+    const observed = snapshot();
+    for (const field of Object.keys(observed.target.fields)) if (field.startsWith("reader.")) delete observed.target.fields[field];
+    return observed;
+  };
+
+  it("keeps reader settings on this iPad while the server cannot keep them", async () => {
+    const { store } = await open();
+    await store.observe(withoutReader());
+    await store.setReader({ defaultZoom: 1.25, colorLabels: { purple: "Theorem" } });
+    await store.adoptDeviceReader();
+    expect(await store.snapshot()).toMatchObject({ readerSynced: false, reader: { defaultZoom: 1.25, colorLabels: { purple: "Theorem" } }, pending: 0 });
+  });
+
+  it("queues reader settings as preference edits once the server keeps them, and shows the queued value at once", async () => {
+    const { store } = await open();
+    const observed = snapshot();
+    observed.target.fields["reader.quoteTarget"] = { revision: revision(3), value: "ask" };
+    await store.observe(observed);
+    for (const edit of readerEdits({ defaultZoom: "fit-page", colorLabels: { purple: "Theorem" } })) await store.enqueue(id(), edit);
+    const view = await store.snapshot();
+    expect(view).toMatchObject({ readerSynced: true, pending: 2 });
+    expect(view.reader).toEqual({ quoteTarget: "ask", defaultZoom: "fit-page", colorLabels: { purple: "Theorem" } });
+    const queued = await store.pending();
+    expect(queued.map(({ field, command }) => [field, command.payload.reader, command.base])).toEqual([
+      ["reader.defaultZoom", { defaultZoom: "fit-page" }, { "reader.defaultZoom": revision() }],
+      ["reader.colorLabels.purple", { colorLabels: { purple: "Theorem" } }, { "reader.colorLabels.purple": revision() }],
+    ]);
+  });
+
+  it("carries reader settings kept on this iPad over to the account once, without replacing what the account chose", async () => {
+    const { store, replica } = await open();
+    await store.observe(withoutReader());
+    await store.setReader({ defaultZoom: 1.25, quoteTarget: "ask", dimPagesInDarkMode: false, colorLabels: { purple: "Theorem", green: "Example" } });
+    const observed = snapshot();
+    observed.target.fields["reader.quoteTarget"] = { revision: revision(3), value: "side-pane" };
+    await store.observe(observed);
+    await store.enqueue(id(), { field: "reader.dimPagesInDarkMode", value: true });
+
+    await store.adoptDeviceReader();
+    const queued = await store.pending();
+    expect(queued.map(({ field }) => field)).toEqual([
+      "reader.dimPagesInDarkMode",
+      "reader.defaultZoom",
+      "reader.colorLabels.purple",
+      "reader.colorLabels.green",
+    ]);
+    expect(queued.find(({ field }) => field === "reader.dimPagesInDarkMode")?.command.payload.reader).toEqual({ dimPagesInDarkMode: true });
+    // Carried values apply only on their exact base; the edit made here keeps the ordinary rule.
+    expect(queued.map(({ command }) => command.payload.exactBases ?? false)).toEqual([false, true, true, true]);
+    expect((await store.snapshot()).reader).toEqual({
+      defaultZoom: 1.25,
+      quoteTarget: "side-pane",
+      dimPagesInDarkMode: true,
+      colorLabels: { purple: "Theorem", green: "Example" },
+    });
+    expect(await replica.read("SELECT reader FROM account_preferences")).toEqual([{ reader: "{}" }]);
+    await store.adoptDeviceReader();
+    expect(await store.pending()).toHaveLength(4);
+  });
+
+  it("sends a carried-over reader setting with the same receipt and conflict handling as other preferences", async () => {
+    const { store } = await open();
+    const server = fixture();
+    await store.observe(withoutReader());
+    await store.setReader({ defaultZoom: 1.25 });
+    const reader = new Map<string, unknown>();
+    const request: AccountRequest = async (path, options) => {
+      if (path.endsWith("/sessions/current")) return { status: 200, notModified: false, data: { session: { id: server.state.lineage } } };
+      if (path.endsWith("/account/preferences"))
+        return { status: 200, notModified: false, data: { ...structuredClone(server.state.target), incarnation: server.state.incarnation } };
+      const { commands, incarnation } = mobileCommandBatchSchema.parse(options?.body);
+      const outcomes = commands.map((command) => {
+        if (command.type !== "preferences.set") throw new Error("Unexpected command");
+        expect(command.base["reader.defaultZoom"]).toBe(server.state.target.fields["reader.defaultZoom"]?.revision);
+        reader.set("defaultZoom", command.payload.reader?.defaultZoom);
+        server.state.target.fields["reader.defaultZoom"] = { value: command.payload.reader!.defaultZoom!, revision: revision(4) };
+        return {
+          id: command.id,
+          outcome: "applied",
+          target: { ...server.state.target, fields: { "reader.defaultZoom": server.state.target.fields["reader.defaultZoom"] } },
+        };
+      });
+      return { status: 200, notModified: false, data: { incarnation, outcomes } };
+    };
+    await new PreferenceSync(store, preferenceApi(request)).run();
+    expect(reader.get("defaultZoom")).toBe(1.25);
+    expect(await store.snapshot()).toMatchObject({ readerSynced: true, pending: 0, reader: { defaultZoom: 1.25 } });
+  });
+
+  it("reads reader settings the server never stored as null and a value this version cannot show as unknown", () => {
+    expect(readServerField("reader.defaultZoom", null)).toBeNull();
+    expect(readServerField("reader.defaultZoom", 1.5)).toBe(1.5);
+    expect(readServerField("reader.defaultZoom", 50)).toBeUndefined();
+    expect(readServerField("reader.colorLabels.purple", "Theorem")).toBe("Theorem");
+    expect(readServerField("reader.colorLabels.purple", "x".repeat(61))).toBeUndefined();
+    expect(readServerField("reader.quoteTarget", "elsewhere")).toBeUndefined();
+  });
+
+  it("carries the valid local reader settings even when another kept value is one this version cannot use", async () => {
+    const { store, replica } = await open();
+    await store.observe(snapshot());
+    const local = { defaultZoom: 50, quoteTarget: "ask", colorLabels: { purple: "Theorem", brown: "x", red: 5 } };
+    await replica.write((tx) => tx.run({ table: "account_preferences" }, "UPDATE account_preferences SET reader = ?", [JSON.stringify(local)]));
+    await store.adoptDeviceReader();
+    expect((await store.pending()).map(({ field }) => field)).toEqual(["reader.quoteTarget", "reader.colorLabels.purple"]);
+  });
+
+  it("lets a carried-over setting that conflicts give way to the account's value without a notice", async () => {
+    const { store } = await open();
+    await store.observe(withoutReader());
+    await store.setReader({ defaultZoom: 1.25 });
+    const observed = snapshot();
+    await store.observe(observed);
+    await store.adoptDeviceReader();
+    const [item] = await store.pending();
+    const current = { ...observed.target, fields: { "reader.defaultZoom": { value: 1.5, revision: revision(9) } } };
+    await store.acknowledge(item!, { id: item!.command.id, outcome: "conflicted", current });
+    expect(await store.snapshot()).toMatchObject({ pending: 0, notices: {}, reader: { defaultZoom: 1.5 } });
+  });
+
+  it("keeps the conflict notice for an ordinary edit stored before carried edits existed", async () => {
+    const { store, replica } = await open();
+    const observed = snapshot();
+    await store.observe(observed);
+    // The command as an earlier version stored it: no exactBases member.
+    const command = {
+      id: id(),
+      type: "preferences.set",
+      dependsOn: [],
+      payload: { id: "preferences", reader: { defaultColor: "blue" } },
+      base: { "reader.defaultColor": revision() },
+    };
+    await replica.write((tx) =>
+      tx.run({ table: "preference_commands" }, "INSERT INTO preference_commands(id, field, lineage, incarnation, command) VALUES (?, ?, ?, ?, ?)", [
+        command.id,
+        "reader.defaultColor",
+        observed.lineage,
+        observed.incarnation,
+        JSON.stringify(command),
+      ]),
+    );
+    const [item] = await store.readyBatch();
+    expect(item!.command).toEqual(command);
+    const current = { ...observed.target, fields: { "reader.defaultColor": { value: "red", revision: revision(9) } } };
+    await store.acknowledge(item!, { id: command.id, outcome: "conflicted", current });
+    expect(await store.snapshot()).toMatchObject({ pending: 0, notices: { "reader.defaultColor": "conflict" }, reader: { defaultColor: "red" } });
+  });
+
+  it("drops a carried-over setting when a new device session finds the account chose one, and rebases it otherwise", async () => {
+    const { store } = await open();
+    await store.observe(withoutReader());
+    await store.setReader({ defaultZoom: 1.25, quoteTarget: "ask" });
+    await store.observe(snapshot());
+    await store.adoptDeviceReader();
+    expect((await store.pending()).map(({ field }) => field)).toEqual(["reader.defaultZoom", "reader.quoteTarget"]);
+    const next = snapshot("device-2");
+    next.target.fields["reader.quoteTarget"] = { revision: revision(5), value: "side-pane" };
+    await store.observe(next);
+    const queued = await store.pending();
+    expect(queued.map(({ field, lineage, command }) => [field, lineage, command.payload.exactBases])).toEqual([["reader.defaultZoom", "device-2", true]]);
+    expect((await store.snapshot()).reader).toEqual({ defaultZoom: 1.25, quoteTarget: "side-pane" });
   });
 });

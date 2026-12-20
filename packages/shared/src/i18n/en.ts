@@ -3971,6 +3971,7 @@ export const en = {
   "mobileAccount.pending": "Changes waiting to sync: {count}",
   "mobileAccount.profileOnline": "Connect to the server to view or edit your profile.",
   "mobileAccount.readerLocal": "Reading settings are saved for this account on this iPad.",
+  "mobileAccount.readerSynced": "Reading settings are saved with your account and are the same in the browser.",
   "mobileAccount.requestFailed": "Could not complete the change.",
   "mobileAccount.securitySettings": "You can change your email address in the web app.",
   "mobileAccount.syncUnavailable": "Could not sync settings.",

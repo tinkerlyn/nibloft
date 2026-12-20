@@ -283,19 +283,54 @@ export interface ReaderSettings {
   [key: string]: unknown;
 }
 
+const readerSettingsShape = {
+  colorLabels: z.partialRecord(z.enum(ANNOTATION_COLORS), z.string().trim().max(60)).optional(),
+  defaultColor: z.enum(ANNOTATION_COLORS).optional(),
+  defaultZoom: zoomSchema.optional(),
+  dimPagesInDarkMode: z.boolean().optional(),
+  showOthersAnnotations: z.boolean().optional(),
+  quoteTarget: z.enum(QUOTE_TARGETS).optional(),
+};
+
 /** PUT /api/me/reader-settings: the settings given change, the others stay. Unknown keys are kept for newer clients. */
 export const readerSettingsInput = z
-  .object({
-    colorLabels: z.partialRecord(z.enum(ANNOTATION_COLORS), z.string().trim().max(60)).optional(),
-    defaultColor: z.enum(ANNOTATION_COLORS).optional(),
-    defaultZoom: zoomSchema.optional(),
-    dimPagesInDarkMode: z.boolean().optional(),
-    showOthersAnnotations: z.boolean().optional(),
-    quoteTarget: z.enum(QUOTE_TARGETS).optional(),
-  })
+  .object(readerSettingsShape)
   .loose()
   .refine((s) => JSON.stringify(s).length <= 16_000, { message: "Too large." });
 export type ReaderSettingsInput = z.infer<typeof readerSettingsInput>;
+
+/** The reader settings the iPad's queued `preferences.set` command can change: the known ones only. */
+export const readerPreferencesInput = z.strictObject(readerSettingsShape);
+export type ReaderPreferencesInput = z.infer<typeof readerPreferencesInput>;
+
+/** The reader settings that are one preference field each; every color label is a field of its own. */
+export const READER_PREFERENCE_KEYS = ["defaultZoom", "quoteTarget", "dimPagesInDarkMode", "showOthersAnnotations", "defaultColor"] as const;
+export type ReaderPreferenceKey = (typeof READER_PREFERENCE_KEYS)[number];
+export type ReaderPreferenceField = `reader.${ReaderPreferenceKey}` | `reader.colorLabels.${AnnotationColor}`;
+export const READER_PREFERENCE_FIELDS: readonly ReaderPreferenceField[] = [
+  ...READER_PREFERENCE_KEYS.map((key) => `reader.${key}` as const),
+  ...ANNOTATION_COLORS.map((color) => `reader.colorLabels.${color}` as const),
+];
+
+/**
+ * The reader settings as preference fields: the value stored for each, or null when the account never chose one (the
+ * default then applies, color labels in the reader's language). Values an older or newer client stored that this
+ * version does not accept read as null too.
+ */
+export function readerPreferenceValues(stored: Record<string, unknown>): Record<ReaderPreferenceField, string | number | boolean | null> {
+  const parsed = (key: ReaderPreferenceKey) => {
+    const result = readerSettingsShape[key].safeParse(stored[key]);
+    return result.success && result.data !== undefined ? result.data : null;
+  };
+  const labels = stored.colorLabels && typeof stored.colorLabels === "object" ? (stored.colorLabels as Record<string, unknown>) : {};
+  return Object.fromEntries([
+    ...READER_PREFERENCE_KEYS.map((key) => [`reader.${key}`, parsed(key)]),
+    ...ANNOTATION_COLORS.map((color) => {
+      const label = labels[color];
+      return [`reader.colorLabels.${color}`, typeof label === "string" && label.length <= 60 ? label : null];
+    }),
+  ]) as Record<ReaderPreferenceField, string | number | boolean | null>;
+}
 
 /** The colors with a label by default (translated: reader.label.<color>); the others have none. */
 export const LABELED_COLORS = ["yellow", "green", "blue", "pink"] as const;

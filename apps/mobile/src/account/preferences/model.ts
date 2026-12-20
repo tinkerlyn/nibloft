@@ -9,11 +9,17 @@ import {
   updateMeInput,
   LABELED_COLORS,
   mobileCommandSchema,
+  READER_PREFERENCE_FIELDS,
+  READER_PREFERENCE_KEYS,
+  readerPreferencesInput,
   readerSettingsInput,
+  type AnnotationColor,
   type DateOrder,
   type EmailKind,
   type MobileCommand,
   type MobileCommandTarget,
+  type ReaderPreferenceField,
+  type ReaderPreferenceKey,
   type ReaderSettings,
   type ReaderSettingsInput,
 } from "../../reuse/account";
@@ -39,15 +45,32 @@ export function parsePreferenceCommand(value: PreferenceCommand): PreferenceComm
 export const themes = ["system", "light", "dark"] as const;
 export type Theme = (typeof themes)[number];
 
+type ReaderValue<K extends ReaderPreferenceKey> = NonNullable<ReaderSettingsInput[K]>;
+/** Reader settings as the server stores them: null when the account never chose one, so the default applies. */
+export type ReaderPreferenceValues = { [K in ReaderPreferenceKey as `reader.${K}`]: ReaderValue<K> | null } & Record<
+  `reader.colorLabels.${AnnotationColor}`,
+  string | null
+>;
+
 export type ServerPreferences = {
   locale: Locale;
   dateOrder: DateOrder | null;
   sidebarHidden: string[];
-} & Record<`email.${EmailKind}`, boolean>;
+} & Record<`email.${EmailKind}`, boolean> &
+  ReaderPreferenceValues;
 
 export type Field = keyof ServerPreferences;
-export type PreferenceEdit = { [K in Field]: { field: K; value: ServerPreferences[K] } }[Field];
-export const fields = ["locale", "dateOrder", "sidebarHidden", ...EMAIL_KINDS.map((kind) => `email.${kind}` as const)] as const;
+// A reader setting is only ever set, as in the browser; null stays the server's "never chosen".
+export type PreferenceEdit = {
+  [K in Field]: { field: K; value: K extends ReaderPreferenceField ? NonNullable<ServerPreferences[K]> : ServerPreferences[K] };
+}[Field];
+export const fields = [
+  "locale",
+  "dateOrder",
+  "sidebarHidden",
+  ...EMAIL_KINDS.map((kind) => `email.${kind}` as const),
+  ...READER_PREFERENCE_FIELDS,
+] as const satisfies readonly Field[];
 export const defaults: ServerPreferences = {
   locale: DEFAULT_LOCALE,
   dateOrder: null,
@@ -55,7 +78,65 @@ export const defaults: ServerPreferences = {
   "email.reminders": true,
   "email.mentions": true,
   "email.replies": true,
+  ...(Object.fromEntries(READER_PREFERENCE_FIELDS.map((field) => [field, null])) as ReaderPreferenceValues),
 };
+
+function isReaderField(field: Field): field is ReaderPreferenceField {
+  return field.startsWith("reader.");
+}
+const colorLabelPrefix = "reader.colorLabels.";
+
+/** The reader settings the server holds for the account, in the shape the reader settings screen edits. */
+export function readerFromValues(values: ServerPreferences): ReaderSettingsInput {
+  const settings: ReaderSettingsInput = {};
+  const colorLabels: Partial<Record<AnnotationColor, string>> = {};
+  for (const field of READER_PREFERENCE_FIELDS) {
+    const value = values[field];
+    if (value === null) continue;
+    if (field.startsWith(colorLabelPrefix)) colorLabels[field.slice(colorLabelPrefix.length) as AnnotationColor] = value as string;
+    else Object.assign(settings, { [field.slice("reader.".length)]: value });
+  }
+  return Object.keys(colorLabels).length ? { ...settings, colorLabels } : settings;
+}
+
+/**
+ * The reader settings kept on this iPad, read setting by setting: a value this version cannot use is left out, and the
+ * others are kept.
+ */
+export function localReader(raw: string): ReaderSettingsInput {
+  let stored: Record<string, unknown>;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    stored = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+  const settings: ReaderSettingsInput = {};
+  for (const key of READER_PREFERENCE_KEYS) {
+    const value = readerPreferencesInput.shape[key].safeParse(stored[key]).data;
+    if (value !== undefined) Object.assign(settings, { [key]: value });
+  }
+  const labels = stored.colorLabels && typeof stored.colorLabels === "object" ? (stored.colorLabels as Record<string, unknown>) : {};
+  const colorLabels: Partial<Record<AnnotationColor, string>> = {};
+  for (const [color, label] of Object.entries(labels)) {
+    const value = readerPreferencesInput.shape.colorLabels.unwrap().safeParse({ [color]: label }).data?.[color as AnnotationColor];
+    if (value !== undefined) colorLabels[color as AnnotationColor] = value;
+  }
+  return Object.keys(colorLabels).length ? { ...settings, colorLabels } : settings;
+}
+
+/** One queued edit for each reader setting a change sets, a color label each. */
+export function readerEdits(input: ReaderSettingsInput): PreferenceEdit[] {
+  const edits: PreferenceEdit[] = [];
+  for (const key of READER_PREFERENCE_KEYS) {
+    const value = input[key];
+    if (value !== undefined) edits.push({ field: `reader.${key}`, value } as PreferenceEdit);
+  }
+  for (const [color, value] of Object.entries(input.colorLabels ?? {})) {
+    if (typeof value === "string") edits.push({ field: `${colorLabelPrefix}${color}`, value } as PreferenceEdit);
+  }
+  return edits;
+}
 
 export type ObservedPreferences = { lineage: string; incarnation: string; target: MobileCommandTarget };
 export type Notice = "conflict" | "refused" | "clock" | "parked";
@@ -66,6 +147,8 @@ export type PreferenceSnapshot = {
   shortcutOrder: ShortcutId[];
   theme: Theme;
   reader: ReaderSettingsInput;
+  /** The server keeps the reader settings for the account; otherwise they are kept on this iPad. */
+  readerSynced: boolean;
   ready: boolean;
   pending: number;
   reset?: boolean;
@@ -77,6 +160,7 @@ export const initialPreferences: PreferenceSnapshot = {
   shortcutOrder: shortcutOrder([]),
   theme: "system",
   reader: {},
+  readerSynced: false,
   ready: false,
   pending: 0,
   notices: {},
@@ -92,6 +176,15 @@ export function editPayload(edit: PreferenceEdit): PreferenceCommand["payload"] 
     case "sidebarHidden":
       return { id: "preferences", sidebarHidden: edit.value };
     default:
+      if (isReaderField(edit.field)) {
+        const key = edit.field.slice("reader.".length);
+        return {
+          id: "preferences",
+          reader: edit.field.startsWith(colorLabelPrefix)
+            ? { colorLabels: { [edit.field.slice(colorLabelPrefix.length)]: edit.value } }
+            : { [key]: edit.value },
+        };
+      }
       return { id: "preferences", email: { [edit.field.slice("email.".length)]: edit.value } };
   }
 }
@@ -103,6 +196,11 @@ export function fieldValue(payload: PreferenceCommand["payload"], field: Field) 
     case "sidebarHidden":
       return payload[field];
     default:
+      if (isReaderField(field)) {
+        return field.startsWith(colorLabelPrefix)
+          ? payload.reader?.colorLabels?.[field.slice(colorLabelPrefix.length) as AnnotationColor]
+          : payload.reader?.[field.slice("reader.".length) as ReaderPreferenceKey];
+      }
       return payload.email?.[field.slice("email.".length) as EmailKind];
   }
 }
@@ -115,6 +213,14 @@ export function readServerField(field: Field, value: unknown) {
     case "sidebarHidden":
       return stringList(value) ? value.filter((item) => item !== "inbox") : undefined;
     default:
+      if (isReaderField(field)) {
+        if (value === null) return null;
+        if (field.startsWith(colorLabelPrefix)) {
+          const color = field.slice(colorLabelPrefix.length);
+          return readerPreferencesInput.shape.colorLabels.unwrap().safeParse({ [color]: value }).data?.[color as AnnotationColor];
+        }
+        return readerPreferencesInput.shape[field.slice("reader.".length) as ReaderPreferenceKey].unwrap().safeParse(value).data;
+      }
       return emailPrefsInput.shape[field.slice("email.".length) as EmailKind].unwrap().safeParse(value).data;
   }
 }
