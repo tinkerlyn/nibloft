@@ -367,7 +367,9 @@ describe("journal rows", () => {
 });
 
 
-it("merges rows with deletions, deletions of server items, two client IDs and formatting into one equivalent row", async () => {
+// Each editing build is a Yjs client, and a row of one build can be placed without another's: rows of two clients are
+// never merged. A row of deletions only (no items, so no client) between two rows of one client is that build's.
+it("merges one client's rows with deletions, deletions of server items and formatting into one equivalent row, and keeps another client's apart", async () => {
   const replica = await setup(["p"]);
   // The server body: two paragraphs.
   const server = new Doc();
@@ -409,8 +411,9 @@ it("merges rows with deletions, deletions of server items, two client IDs and fo
   await append(replica, ...updates.map((update, i) => entry(update, `r${i}`)));
   expect(await replica.write((tx) => mergeUndispatched(tx, "p", newId))).toBe(1);
   const merged = await rows(replica);
-  expect(merged).toHaveLength(1);
-  expect(merged[0]!.typed).toBe("r0r1r2r3r4r5r6");
+  // The first build's five rows, its deletions between them included; the second build's deletion, which could be
+  // either build's, and its typing.
+  expect(merged.map(({ typed }) => typed)).toEqual(["r0r1r2r3r4", "r5", "r6"]);
   const state = (list: Uint8Array[]) => {
     const doc = new Doc();
     applyUpdate(doc, base);
@@ -424,6 +427,84 @@ it("merges rows with deletions, deletions of server items, two client IDs and fo
   expect(expected.pending).toBe(false);
   expect(expected.xml).toContain("<italic>");
   expect(expected.xml).not.toContain("Beta");
+});
+
+// Bytes that are not a Yjs update name no client, so nothing says they belong to one build: they are merged with
+// nothing, and the merge does not fail on them inside the sender's write.
+it("merges no row whose bytes it cannot read, and leaves those rows as they are", async () => {
+  const replica = await setup(["p"]);
+  const unreadable = () => new Uint8Array([0xff, 0xff, 0xff, 0xff]);
+  await append(replica, entry(unreadable(), "x0"), entry(unreadable(), "x1"));
+  expect(await replica.write((tx) => mergeUndispatched(tx, "p", newId))).toBe(0);
+  expect((await rows(replica)).map(({ typed, bytes }) => [typed, [...bytes]])).toEqual([
+    ["x0", [0xff, 0xff, 0xff, 0xff]],
+    ["x1", [0xff, 0xff, 0xff, 0xff]],
+  ]);
+});
+
+// Every order of up to four rows of three editing builds A, B and C, each row typing (`A`) or deleting only (`dA`),
+// builds in sequence order, with up to two rows in between that are not merged: a remote row (`N`) or one whose bytes
+// cannot be read (`U`). No merged row holds rows of two builds: a deletion-only row between rows of two builds could
+// be either build's, and merged with one of them it would share its fate (the third review's R3 table).
+it("never merges rows of two editing builds, whatever the order of their typing, deletions and other rows", async () => {
+  const symbols = ["A", "dA", "B", "dB", "C", "dC", "N", "U"];
+  const buildOf = (symbol: string) => (symbol === "N" || symbol === "U" ? undefined : symbol.slice(-1));
+  const orders: string[][] = [];
+  const visit = (order: string[]) => {
+    const builds = order.map(buildOf).filter((build) => build !== undefined);
+    if (builds.join("") !== [...builds].sort().join("") || order.filter((symbol) => !buildOf(symbol)).length > 2) return;
+    if (order.length) orders.push(order);
+    if (order.length < 4) for (const symbol of symbols) visit([...order, symbol]);
+  };
+  visit([]);
+  expect(orders).toHaveLength(1_812);
+  const pages = orders.map((_, i) => `p${i}`);
+  const replica = await setup(pages);
+  const builds = { A: editor(), B: editor(), C: editor() };
+  const deletion = (build: keyof typeof builds) => {
+    const e = builds[build];
+    e.edit("gone");
+    const fragment = e.doc.getXmlFragment("default");
+    fragment.delete(fragment.length - 1, 1);
+    return e.take();
+  };
+  await replica.write(function* (tx) {
+    for (const [i, order] of orders.entries()) {
+      for (const [j, symbol] of order.entries()) {
+        const pageId = pages[i]!;
+        if (symbol === "N") {
+          yield* appendDocumentUpdate(tx, { pageId, operationId: newId(), bytes: builds.A.edit("remote"), origin: "remote" });
+          continue;
+        }
+        const build = buildOf(symbol) as keyof typeof builds | undefined;
+        const update = !build ? new Uint8Array([0xff, 0xff, 0xff, 0xff]) : symbol.startsWith("d") ? deletion(build) : builds[build].edit(`${symbol}${j}`);
+        yield* appendDocumentEdit(tx, { ...entry(update, `${symbol}${j},`, { pageId }), operationId: newId() });
+      }
+    }
+  });
+  const merges = await replica.write(function* (tx) {
+    let count = 0;
+    for (const pageId of pages) count += yield* mergeUndispatched(tx, pageId, newId);
+    return count;
+  });
+  expect(merges).toBeGreaterThan(0);
+  const merged = await Promise.all(pages.map((pageId) => rows(replica, pageId)));
+  const across: string[] = [];
+  for (const [i, order] of orders.entries()) {
+    const typed = merged[i]!.map((row) => row.typed);
+    // Nothing lost or reordered: the rows the iPad journaled, in order.
+    expect(typed.join("")).toBe(order.flatMap((symbol, j) => (symbol === "N" ? [] : [`${symbol}${j},`])).join(""));
+    for (const value of typed) {
+      const labels = value.split(",").filter(Boolean);
+      if (new Set(labels.map((label) => buildOf(label.replace(/\d+$/, "")))).size > 1) across.push(`${order.join(" ")}: ${value}`);
+    }
+  }
+  expect(across).toEqual([]);
+  const of = (order: string[]) => merged[orders.findIndex((candidate) => candidate.join(" ") === order.join(" "))]!.map((row) => row.typed);
+  // A deletion between two rows of its build is that build's, and merged with them.
+  expect(of(["A", "dA", "A"])).toEqual(["A0,dA1,A2,"]);
+  // Deletion-only rows between two builds merge with nothing, also with each other.
+  expect(of(["A", "dA", "dB", "B"])).toEqual(["A0,", "dA1,", "dB2,", "B3,"]);
 });
 
 describe("sender", () => {
@@ -804,9 +885,11 @@ describe("sender", () => {
     const s = await sender({ supported: () => discovery!.updates });
     const journal = new DocumentJournal(s.replica, { newId: s.newId, written: (pages) => s.sender.edited(pages) });
     expect(() => s.attach()).not.toThrow();
-    await expect(journal.queue(entry(editor().edit("typed"), "", { pageId: "p" }))).resolves.toBeTypeOf("string");
+    // One editing build: rows of two builds are never merged.
+    const typing = editor();
+    await expect(journal.queue(entry(typing.edit("typed"), "", { pageId: "p" }))).resolves.toBeTypeOf("string");
     // The journal still writes: a check that threw inside its write callback would have stopped it.
-    await expect(journal.queue(entry(editor().edit("more"), "", { pageId: "p" }))).resolves.toBeTypeOf("string");
+    await expect(journal.queue(entry(typing.edit("more"), "", { pageId: "p" }))).resolves.toBeTypeOf("string");
     expect(() => s.sender.resume()).not.toThrow();
     await s.run(10_000);
     await expect(s.flush()).resolves.toBeUndefined();

@@ -192,11 +192,11 @@ describe("a held database row whose unsent work goes otherwise: released in that
 });
 
 describe("the release triggers keep a hold that still has something to keep", () => {
-  /** An unsent editor row of `r1`, typed into its body, with its journal row. */
+  /** An unsent editor row of `r1`, typed into its body by the client that typed its first, with its journal row. */
   async function editorRow(d: UnsentRow, text: string) {
     const operationId = d.newId();
     await d.replica.write((tx) =>
-      appendDocumentEdit(tx, { pageId: "r1", operationId, update: author().append(text), session: d.session(), generation, typed: text }),
+      appendDocumentEdit(tx, { pageId: "r1", operationId, update: d.ipad.append(text), session: d.session(), generation, typed: text }),
     );
     return operationId;
   }

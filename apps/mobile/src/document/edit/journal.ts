@@ -1,4 +1,4 @@
-import { mergeUpdates } from "yjs";
+import { mergeUpdates, parseUpdateMeta } from "yjs";
 import { ConnectionError } from "../../connection/errors";
 import {
   acknowledgeDocumentUpdate,
@@ -180,11 +180,52 @@ export function* deleteOrphanedEdits(tx: WriteTransaction): Task<void> {
   );
 }
 
+/** The Yjs clients whose items an update holds, sorted: one for a row of one editing build, none for deletions only. */
+function clientsOf(bytes: Uint8Array): string {
+  try {
+    return [...parseUpdateMeta(bytes).from.keys()].sort((a, b) => a - b).join(",");
+  } catch {
+    // Not decodable: merged with nothing.
+    return "?";
+  }
+}
+
+/**
+ * The key a run of mergeable rows shares, from each row's clients (`null`: the row is not mergeable): its clients when
+ * it has items. A row of deletions only has none: between two rows of one client it is that build's, since builds
+ * follow one another in sequence order; elsewhere it could be either neighbour's, and it merges with nothing.
+ * `null`: merged with nothing.
+ */
+function buildKeys(clients: readonly (string | null)[]): (string | null)[] {
+  const known = (value: string | null) => (value === null || value === "?" ? null : value);
+  const before: (string | null)[] = [];
+  let last: string | null = null;
+  clients.forEach((value, index) => {
+    if (value !== "") last = known(value);
+    before[index] = last;
+  });
+  const keys: (string | null)[] = [];
+  let next: string | null = null;
+  for (let index = clients.length - 1; index >= 0; index--) {
+    const value = clients[index]!;
+    if (value !== "") {
+      next = known(value);
+      keys[index] = next;
+    } else keys[index] = before[index] !== null && before[index] === next ? before[index]! : null;
+  }
+  return keys;
+}
+
 /**
  * Merges each run of adjacent undispatched editor rows after the last dispatched row into one row with a new ID,
  * kept at the run's first sequence, while the merged update stays within `limit`. The server has never seen these
- * rows. Draft rows, remote rows, rows of another session or generation and rows that carry server state end a run: a
- * row that carries server state is never merged, so it keeps its mark and holds nothing the person typed.
+ * rows. Draft rows, remote rows, rows of another session or generation, rows of another Yjs client and rows that
+ * carry server state end a run: a row that carries server state is never merged, so it keeps its mark and holds
+ * nothing the person typed. Each editing build (each time the pane opens, each relaunch) is a Yjs client of its own,
+ * and a row of one build can be placed without the rows of another (`recoverUnplaceableRows`), so merged with them it
+ * would share their fate: a later build's typing or deletion would become recovery text with an earlier build's
+ * typing that nothing can place. A row with only deletions has no items, so no client: between two rows of one client
+ * it is merged with them, elsewhere with nothing (`buildKeys`).
  * Returns the number of merges.
  */
 export function* mergeUndispatched(tx: WriteTransaction, pageId: string, newId: () => string, limit = UPDATE_LIMIT): Task<number> {
@@ -198,16 +239,20 @@ export function* mergeUndispatched(tx: WriteTransaction, pageId: string, newId: 
   records.forEach((record, index) => {
     if (record.pending && record.edit && record.dispatched) start = index + 1;
   });
+  const tail = records.slice(start);
+  const keys = buildKeys(tail.map((record) => (record.pending && record.edit && !record.dispatched && !record.server ? clientsOf(record.bytes) : null)));
   const runs: PendingRow[][] = [];
   let run: PendingRow[] = [];
-  for (const record of records.slice(start)) {
-    const mergeable = record.pending && record.edit && !record.dispatched && !record.server;
-    if (mergeable && run.length && run[0]!.session === record.session && run[0]!.generation === record.generation) run.push(record);
+  let runKey: string | null = null;
+  tail.forEach((record, index) => {
+    const key = keys[index]!;
+    if (key !== null && run.length && run[0]!.session === record.session && run[0]!.generation === record.generation && key === runKey) run.push(record);
     else {
       if (run.length > 1) runs.push(run);
-      run = mergeable ? [record] : [];
+      run = key !== null ? [record] : [];
+      runKey = key;
     }
-  }
+  });
   if (run.length > 1) runs.push(run);
   let merges = 0;
   for (const candidates of runs) {

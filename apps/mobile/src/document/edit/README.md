@@ -426,11 +426,16 @@ ranges never collides; only the append position changes, and the release-order t
   acknowledgment, so rows commit in edit order. While a write is in flight, later batches join the next write. Display
   does not wait for the commit, so a kill in the interval of one replica commit between display and commit loses that
   batch; every committed edit survives. Moving to the background waits for pending writes.
-- **Merging.** A row is marked dispatched in a committed write before its first request. Before dispatch, the sender
-  may merge the undispatched rows that follow the last dispatched row into one row with a new UUIDv7, kept at the
-  first row's sequence, up to 128 KiB. The server has never seen undispatched rows. Dispatched rows keep their ID and
-  bytes until acknowledged. Rows without a `document_edits` row (drafts) and rows that carry server state are never
-  merged.
+- **Merging.** A row is marked dispatched in a committed write before its first request. Before dispatch, the sender may
+  merge the undispatched rows that follow the last dispatched row into one row with a new UUIDv7, kept at the first
+  row's sequence, up to 128 KiB. The server has never seen undispatched rows. Dispatched rows keep their ID and bytes
+  until acknowledged. Rows without a `document_edits` row (drafts) and rows that carry server state are never merged,
+  and neither are rows of two editing builds: each build (each time the pane opens, each relaunch) is a Yjs client of
+  its own, and a row of one build can be placed without another's (Missing dependencies, below), so merged with them it
+  would share their fate. A row of deletions only has no items and so no client: between two rows of one client it is
+  that build's, since builds follow one another in sequence order. Elsewhere it could be either neighbour's, or a
+  build's that journaled only deletions, so it merges with nothing, not even with another such row (`buildKeys` in
+  `journal.ts`). A row whose bytes cannot be read names no client and merges with nothing.
 - **Order and batches.** Rows are sent per page in sequence order, one request in flight per page, with 1 to 16 rows
   and at most 256 KiB per request. Acknowledgment marks the rows acknowledged and deletes their `document_edits` rows
   in one write, after rechecking the catalog session, generation and grant.
@@ -601,9 +606,11 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   be placed either. Within one editing build that is every later row, deletions included: Yjs integrates a client's
   items only in clock order, and the rows of a build are one client's. So the person's later typing in the same build
   becomes recovery text with the first row, while rows of another build (after the pane reopened or the app relaunched),
-  are placed on their own merits. Restore reconciliation keeps its own rule
-  (`placeRows`): there every typed row after the first that cannot be placed becomes recovery text. When every row
-  places, nothing explains the refusal and the page blocks as `dependencies`, its rows kept until Retry or Discard.
+  never merged with them (Merging, above), are placed on their own merits. An earlier row of the same build fares no
+  better when the merge joined it to such a row before the first send (Merging, above): it becomes recovery text with
+  it, though it could be placed alone (see [Not yet supported](#not-yet-supported)). Restore reconciliation keeps its
+  own rule (`placeRows`): there every typed row after the first that cannot be placed becomes recovery text. When every
+  row places, nothing explains the refusal and the page blocks as `dependencies`, its rows kept until Retry or Discard.
   Without a snapshot route nothing is placed: server-state rows only move, and the third refusal blocks.
 
   What the person sees: while the rounds run, the page stays open and editable with the typing in it. When typing
@@ -1310,8 +1317,8 @@ The next slice mounts the session in a screen. What the screen has to handle:
   row is recovered, later rows of the same build are recovered with it, a server-state row nothing places is deleted and
   the typing behind it sent, every round waits and takes a snapshot inside the request budget, the count starts again
   after another refusal, a moved row, a journaled repair or a recovery and stays across a timeout or a `5xx`, a round
-  that moved a row or journaled a repair places nothing,
-  the browser's text that only a replaced body holds is sent once ahead
+  that moved a row or journaled a repair places nothing, a later build's typing or deletion journaled offline is sent
+  while the earlier build's typing is recovered, the browser's text that only a replaced body holds is sent once ahead
   of the typing while the session's polls fail, also past the third refusal, typing a second iPad sends back only after
   the third refusal is offered once, the stored copy's repair goes ahead of the typing with the editor closed, and a
   third refusal nothing explains blocks as `dependencies`, keeps the rows, shows the block rather than `incomplete`

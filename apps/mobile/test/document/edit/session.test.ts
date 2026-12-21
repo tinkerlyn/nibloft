@@ -2939,6 +2939,107 @@ describe("refusals and blocks", () => {
     expect(a.text()).toEqual(["aha more"]);
   });
 
+  /**
+   * The review's Q1b and Q1c: offline, the person types into the browser's text, closes the pane, reopens it (a new
+   * build, a new Yjs client) and types into "alpha" or deletes part of it; the server loses the browser's text and the
+   * trash hold purges the iPad's copy. Rows of the two builds were merged before their first request, so the later
+   * build's row shared the fate of the first: its typing became recovery text with it, or its deletion was undone. Rows
+   * of two builds are no longer merged (`mergeUndispatched`), and the later build's row is placed on its own.
+   */
+  async function laterBuildOffline(change: (pane: TestPane) => void) {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    let online = false;
+    d.setOnline(() => online);
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    a.close();
+    await d.settle();
+    const b = d.open();
+    await d.settle();
+    change(b);
+    await d.settle();
+    b.close();
+    await d.settle();
+    await d.publish({ frames: [], trash: ["p"] });
+    await d.settle();
+    w.server.restore("p", before);
+    await d.publish({ frames: [page("p")], trash: [] });
+    await d.download();
+    await d.settle();
+    online = true;
+    d.drafts.sender.resume();
+    await d.send();
+    // Two rows, each its build's, never merged.
+    expect((await d.rows()).map(({ typed }) => typed)).toEqual([" typed", expect.any(String)]);
+    await refusalRounds(w, d);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe(" typed");
+    return { w, d };
+  }
+
+  it("sends a later build's typing that was journaled offline with typing nothing can place, and recovers only that", async () => {
+    const { w } = await laterBuildOffline((pane) => expect(pane.type(" more", 0).status).toBe("applied"));
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha more"]);
+  });
+
+  it("sends a later build's deletion that was journaled offline with typing nothing can place, rather than undo it", async () => {
+    const { w, d } = await laterBuildOffline((pane) => expect(pane.remove(0, 1, 3).status).toBe("applied"));
+    expect(paragraphs(w.server.doc("p"))).toEqual(["aha"]);
+    const c = d.open();
+    await d.settle();
+    expect(c.text()).toEqual(["aha"]);
+  });
+
+  // The review's R3d: build A types " typed" into the browser's text offline and deletes its last character; the pane
+  // opens again and build B deletes "lp" of "alpha" (deletion only: the block keeps its edit stamp). A row that only
+  // deletes merges only between two rows of one build, so A's deletion and B's stay apart: A's rows are recovered and
+  // B's deletion is sent. The two deletions used to merge, and B's was undone with A's typing without notice.
+  it("sends a later build's deletion that follows an earlier build's deletion, rather than undo it with the earlier build's typing", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect(a.type(" x", 0).status).toBe("applied");
+    await d.settle();
+    await d.send();
+    expect(await d.rows()).toEqual([]);
+    let online = false;
+    d.setOnline(() => online);
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    expect(a.remove(1, "unsaved typed".length - 1, "unsaved typed".length).status).toBe("applied");
+    await d.settle();
+    a.close();
+    await d.settle();
+    const b = d.open();
+    await d.settle();
+    expect(b.remove(0, 1, 3).status).toBe("applied");
+    await d.settle();
+    b.close();
+    await d.settle();
+    await d.publish({ frames: [], trash: ["p"] });
+    await d.settle();
+    w.server.restore("p", before);
+    await d.publish({ frames: [page("p")], trash: [] });
+    await d.download();
+    await d.settle();
+    online = true;
+    d.drafts.sender.resume();
+    await d.send();
+    expect((await d.rows()).map(({ typed }) => typed)).toEqual([" typed", "", ""]);
+    await refusalRounds(w, d, 6);
+    expect(await d.recovered()).toBe(" typed");
+    expect(paragraphs(w.server.doc("p"))).toEqual(["aha"]);
+    const c = d.open();
+    await d.settle();
+    expect(c.text()).toEqual(["aha"]);
+  });
+
   // Rows typed in the same build after it share its Yjs client, and Yjs integrates a client's items only in order: they
   // depend on it, so they cannot be placed without it and become recovery text with it.
   it("recovers the later rows of the same build with a row that cannot be placed", async () => {

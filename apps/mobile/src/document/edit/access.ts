@@ -1031,7 +1031,8 @@ export function* serverStateFirst(tx: WriteTransaction, pageId: string, target: 
  *   editing session kept in memory). The person typed none of it.
  *
  * A row that depends on a row that was not placed cannot be placed either: what it depends on is not in the document.
- * Rows after one that cannot be placed are placed on their own merits, unlike restore reconciliation (`placeRows`),
+ * Rows after one that cannot be placed are placed on their own merits (rows of two editing builds are never merged,
+ * `mergeUndispatched`), unlike restore reconciliation (`placeRows`),
  * where every typed row after the first that cannot be placed becomes recovery text. Unplaced, such rows would never be
  * sent, and nothing would show them. When a row was recovered or deleted, the head is deleted, so the session opens
  * again on what is left. Returns false, changing nothing, when every row places (the refusal stays unexplained and the
