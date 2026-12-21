@@ -484,8 +484,9 @@ export function* accessEndedEarlier(tx: ReadTransaction, pageId: string): Task<b
  * The plain-text buffer as the reader shows it. A buffer holds the whole text the person saw, other people's included,
  * so for a draft out of reach (`outOfReach`), whatever its create command's state, and for a database row's draft
  * the trash holds while the row is not readable (`heldRow`, `heldRowBody` in rows.ts), it is shown only as the text an
- * end of access would keep (`endedDraftText`). Nothing stored changes: the buffer stays until the draft ends or is
- * discarded, and a row released from its hold shows it again.
+ * end of access would keep (`endedDraftText`). Nothing stored changes here. A draft out of reach keeps its buffer until
+ * the draft ends or is discarded; a held row's buffer keeps only its typing from the write that holds the row
+ * (`keepTypedBuffer` in rows.ts), and that is what a row released from its hold shows.
  */
 export function* shownBuffer(tx: ReadTransaction, pageId: string, buffer: string | null, heldRow = false): Task<string | null> {
   if (buffer === null || (!heldRow && (yield* outOfReach(tx, pageId)) === undefined)) return buffer;

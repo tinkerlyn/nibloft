@@ -13,9 +13,6 @@ export const TYPED = "kvwtypedonipad";
 
 type Catalog = Parameters<typeof replaceCatalog>[3];
 
-/** What a row hold waits for, as `document_trash.pending` records it. */
-export type Pending = "batch" | "catalog" | "unresolved" | null;
-
 /**
  * Rows `r1` and `r2` of database `DB`, each holding the server's text. Row `r1` has unsent work: a draft (it was created
  * on this iPad, its create applied, and the projection lists it) with an unsent draft row, or an unsent editor row.
@@ -51,8 +48,12 @@ export async function unsentRow(kind: "draft" | "editor") {
     /** The unsent row's bytes, as the update route carries them. */
     beforeBytes: Buffer.from(bytes).toString("base64url"),
     unsent,
-    pending: async () => (await d.replica.read<{ pending: string | null }>("SELECT pending FROM document_trash WHERE page_id = 'r1'"))[0]?.pending,
-    hold: () => d.replica.read<{ root: string; database_id: string | null; pending: string | null }>("SELECT root, database_id, pending FROM document_trash"),
+    /** Whether the trash holds row `r1`. */
+    held: async () => (await d.replica.read("SELECT 1 FROM document_trash WHERE page_id = 'r1'")).length > 0,
+    hold: () =>
+      d.replica.read<{ root: string; database_id: string | null; workspace_id: string | null; ancestors: string | null }>(
+        "SELECT root, database_id, workspace_id, ancestors FROM document_trash",
+      ),
     draft: async () => (await d.replica.read<{ retired: number }>("SELECT retired FROM document_drafts WHERE page_id = 'r1'"))[0]?.retired,
     sent: () => d.requests.filter(({ pageId }) => pageId === "r1").flatMap(({ ids }) => ids),
     /** The rows of `r1` the server accepted, with their bytes. */
@@ -64,8 +65,8 @@ export async function unsentRow(kind: "draft" | "editor") {
 export type UnsentRow = Awaited<ReturnType<typeof unsentRow>>;
 
 /** Held: nothing of the row's server state is left or readable, its unsent row stays with its ID, nothing is sent. */
-export async function expectHeld(d: UnsentRow, pending: Pending) {
-  expect(await d.pending()).toBe(pending);
+export async function expectHeld(d: UnsentRow) {
+  expect(await d.hold()).toEqual([expect.objectContaining({ root: "r1", database_id: DB })]);
   expect(await d.readable("r1")).toBe(false);
   expect(await scanReplica(d.replica, [SERVER + "r1"])).toEqual([]);
   expect((await d.unsent()).map(({ operation_id }) => operation_id)).toEqual(d.before);
@@ -89,7 +90,7 @@ export async function expectHeld(d: UnsentRow, pending: Pending) {
 export async function expectSentAfterRestore(d: UnsentRow, frame: PageFrame = database()) {
   await d.publish([frame]);
   await d.upsert("r1");
-  expect(await d.pending()).toBeUndefined();
+  expect(await d.held()).toBe(false);
   await d.publish([frame]);
   await d.download(d.server.snapshot("r1").update, "r1");
   await d.flush();
@@ -101,19 +102,22 @@ export async function expectSentAfterRestore(d: UnsentRow, frame: PageFrame = da
   expect(await d.recovered("r1")).toBeUndefined();
 }
 
-/** Deleted for good: a catalog shows it outside the trash, then a batch still does not list it; its typing is recovered. */
-export async function expectEndedAfterDelete(d: UnsentRow) {
+/**
+ * Deleted for good on the web: a catalog no longer shows it in the trash, and its database's batches still leave it
+ * out. Nothing tells that from a row out of the account's reach for a while, so it stays held, its typing offered.
+ */
+export async function expectHeldAfterWebDelete(d: UnsentRow) {
   await d.publish([database()]);
-  expect(await d.pending()).toBe("catalog");
-  expect(await d.unsent()).toHaveLength(1);
+  await expectHeld(d);
   d.projection.next([]);
   expect(await d.model.refresh(selection)).toBe("current");
-  await expectEnded(d);
+  await d.publish([database()]);
+  await expectHeld(d);
 }
 
 /** Access ended: no hold, nothing unsent, the typing recovered once and offered, nothing of the body, nothing sent. */
 export async function expectEnded(d: UnsentRow) {
-  expect(await d.pending()).toBeUndefined();
+  expect(await d.held()).toBe(false);
   expect(await d.unsent()).toEqual([]);
   expect(await d.recovered("r1")).toBe(TYPED);
   expect(await d.sidebarRecovery()).toContain("r1");

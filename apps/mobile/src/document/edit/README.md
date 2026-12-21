@@ -683,18 +683,17 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
 - **A database row's Document body** (a row that is no catalog page; `rows.ts`). The iPad may read it while
   `readableDocument` (`downloads/store.ts`) holds: a Document body of the catalog's generation, and the row's frame in
   its database's source projection (`readableRows`: the selection of the whole database, current, in the catalog's
-  session and generation, the database in the catalog). A row-scoped selection never grants it. The writes that end
-  it, each in the same write that stops the row being readable:
-  - a catalog that no longer lists the database (`replaceCatalog`, `applyChanges`), when its trash is authoritative
-    for the database and shows nothing above the row (below), or when this iPad left the database's space; this iPad
-    deleting the database for good (`purgeConfirmedPermanentDelete`) or its space (`removeConfirmedSpace`);
-  - a source projection batch without the row (`publishProjection` in `database/model/replica.ts`, at every batch of
-    the database's source selection, with or without changes), fetched after a catalog that lists the database and
-    whose trash would have shown the row did not (`pending = 'catalog'`);
+  session and generation, the database in the catalog). A row-scoped selection never grants it. What makes a row
+  unreadable: a catalog that no longer lists the database (`replaceCatalog`, `applyChanges`), a source projection
+  batch without the row (`publishProjection` in `database/model/replica.ts`, at every batch of the database's source
+  selection, with or without changes, whoever fetched it: the database model's refresh or the download queue's pulls),
+  and a refusal of the database's or the row's projection (`invalidateProjection`, 403, 404 or 410). A row with no
+  unsent work ends in the write that makes it unreadable. Every row, with unsent work or without, ends in the same
+  write as:
   - a batch that lists the row as another page type than a Document;
-  - for a row with no unsent work, also every other batch without the row and every refusal of the database's or the
-    row's projection (`invalidateProjection`, 403, 404 or 410);
-  - the account recovery scrub (`endAccountDocumentAccess`, `purgeReplicaDerivedData`).
+  - this iPad deleting for good the row, its database, a page above the database (`purgeConfirmedPermanentDelete`) or
+    its space (`removeConfirmedSpace`), as the server's answer confirms it (`endDeletedRowBodies`);
+  - the account recovery scrub (`endAccountDocumentAccess`, `purgeReplicaDerivedData`), which signing out runs.
 
   Dropping a projection ends nothing: unfollowing, trimming, a new session, `grants_changed` and
   `generation_changed` clear projections that come back, and the next batch that does not list the row decides. So
@@ -703,147 +702,139 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   draft; 10,000 row frames deleted at once took 41 to 59 ms with it, 39 to 41 ms without). The migration also
   records the rows that already had such data when it ran, from their frames and row-scoped selections; a row whose
   frame went before the upgrade (a dropped projection, a trimmed one) is not recorded, and its Document state stays
-  until the account recovery scrub or a restore generation. When access ends
-  (`endRowBodies`, `endRowBody`) the row is treated as a catalog page removed: editor rows become recovery text
-  (`endDocumentAccess`), a row created on this iPad keeps only what was typed (`endDraftAccess`; its draft stays while
-  its database is listed, since the catalog does not list the row), and the body, remote and acknowledged rows, head,
-  snapshot, search entries and the association go (`purgePageData`). A row the sidebar's trash lists, or whose
-  database or a parent of it the trash lists, keeps its unsent rows as a catalog page in the trash does
-  (`document_trash`, with the row's database in `database_id`, migration 606). Every catalog write settles such a hold
-  against that database (`settleHeldRow` in `settleTrash`) and never with the purge of a catalog page, which would
-  clear the database's projections; a row body's hold with nothing left to keep is never left behind (below).
+  until the account recovery scrub or a restore generation. When access ends (`endRowBody`) the row is treated as a
+  catalog page removed: editor rows become recovery text (`endDocumentAccess`), a row created on this iPad keeps only
+  what was typed (`endDraftAccess`), and the body, remote and acknowledged rows, head, snapshot, search entries and the
+  association go (`purgePageData`).
 
-  **A row body with unsent work (an unretired draft or unsent editor rows) is ended by inference only by a catalog
-  whose trash is authoritative for it, or by a batch that omits the row after such a catalog. Every other signal that
-  makes the row unreadable holds it.** A row trashed on the web leaves its database's source projection, and its
-  projection is refused, before the catalog's trash shows it, and the build before this one would have sent such a
-  row's draft rows once it was restored. Held as the trash holds a row (`holdRow` in `rows.ts`): in the write that
-  holds it, the body, remote and acknowledged rows (but a draft's), snapshot and search entries go, the unsent rows
-  stay with their IDs, an editor head is blocked as `gone`, and the row is not readable, so nothing is sent and the
-  reader shows nothing of the body. The hold names the row itself as its trashed page and records what decides it
-  next (`document_trash.pending`): `batch` (a batch or a refusal held it; a catalog fetched after that write decides),
-  `catalog` (a catalog whose trash would have shown it did not; a batch fetched after that catalog decides) or
-  `unresolved` (no trash that would have to show it is authoritative; each later catalog decides again). A batch that
-  lists the row never ends it by inference: it is released once the stored catalog lets it be read. A row with no
-  unsent work ends at once.
+  **A row body with unsent work (an unretired draft or unsent editor rows) is never ended by inference.** Nothing the
+  iPad is told tells a row in the trash, or out of the account's reach for a while, from one deleted for good: the
+  projection routes answer `404 not_found` whatever happened to the row (below), a batch leaves out a trashed row as
+  it leaves out a deleted one, and a catalog's trash lists a trashed page only to a member of its space (never to a
+  guest, and no space frame covers the account's own workspace) whose role on it is full, and only the first 50
+  (`more`; `catalogTrash` in `apps/server/src/mobile/catalog/trash.ts`). A row restored on the web and trashed again
+  between two fetches looks, to every fetch, like one deleted for good. So every signal that makes such a row
+  unreadable holds it (`holdRowBody`), whatever the roles, the trash and `more` say: a batch that leaves it out, a
+  refusal, and a catalog that drops its database. In the write that holds it, the body, remote rows, snapshot and
+  search entries go (and acknowledged rows, but a draft's), the unsent rows stay with their IDs, an editor head is
+  blocked as `gone`, a draft's plain-text buffer keeps only its typing (below), and the row is not readable, so nothing
+  is sent and the reader shows nothing of the body. The hold (`document_trash`, migration 606) names the row itself as
+  its trashed page, its database (`database_id`), and where that database is (`workspace_id`, and `ancestors`, the
+  pages above it, nearest first): from the catalog before the write that drops the database, or else the stored
+  catalog. Each catalog that drops the database again, and each batch or refusal that finds the row held, records it
+  again while a catalog lists the database, so the hold keeps where the last catalog that listed the database had it.
+  Every catalog write settles the hold (`settleHeldRow` in `settleTrash`) and never with the purge of a catalog page,
+  which would clear the database's projections.
 
-  **Which catalog's trash is authoritative.** The server lists a trashed page to a member of its space (never to a
-  guest) whose role on that page is full, through the space or a grant on the page or one above it, and only the
-  first 50 (`more`; `catalogTrash` in `apps/server/src/mobile/catalog/trash.ts`). The catalog sends a space frame for
-  each space the account is a member of, but none for the account's own workspace and none to a guest. So:
-  - a row of a database the catalog lists can be in the trash only by itself, with at least its database's role: the
-    trash is authoritative for it when the database's space has a space frame, the database's role is full and the
-    list is complete (`trashShowsRows`);
-  - a database the catalog no longer lists went with itself or a page above it: the trash is authoritative for it
-    when, in the catalog before the write, the database and every page above it have full access in a space the new
-    catalog lists, and the list is complete (`RowTrash.authoritative` in `sync/catalog.ts`). A page's parent is
-    always in its own space (the server refuses any other), and a member sees the whole space, so the catalog lists
-    every page above the database. A database of a space this iPad left, which the catalog after the leave does not
-    list, was left for good: its rows end. Once a catalog has dropped the database, no later one can tell a deletion
-    for good from access that changed: a row it holds stays held.
-  - never authoritative, so always `unresolved`: a database in the account's own workspace (no space frame), any
-    database for a guest, a database shared from another space, edit or lesser access to the database or to a page
-    above it, and a trash of more than 50 pages.
+  The hold ends only by a fact:
+  - the row is readable again: the batch that lists it with its database listed, or the catalog that lists its
+    database again after such a batch, releases it, and its rows are sent once under their IDs;
+  - a batch lists it as another page type: its rows have no Document to go to, and access ends;
+  - its last unsent work goes: the person discards the draft, or the draft retires (an end of access, rows that cannot
+    be placed) and no unsent row is left, or the last unsent row is acknowledged or deleted and no draft is left (the
+    `document_row_hold_*` triggers of migration 606);
+  - the account recovery scrub, or signing out, which runs it;
+  - this iPad deletes for good the row, its database, a page above it or its space (`endDeletedRowBodies`): a hold
+    whose database a catalog lists matches by the row and the database, and the catalog's pages below the deleted page;
+    one whose database no catalog lists matches by the recorded space and ancestors. Access ends, and the typing is
+    offered once.
 
   **Refusals.** The source projection routes (`/v1/database/projection`, `/v1/database/changes`) check access with
   `requireDatabase` and `requireRow` (`requirePageRole` in `apps/server/src/permissions.ts`), which answer
   `404 not_found` alike for a page deleted for good, a page in the trash or under one, no role and a role below
-  viewer; 403 and 410 come from the device session's and the route's own checks, not from the page. No answer tells
-  lost access from the trash, so none is authoritative and none ends a row with unsent work: a refusal holds it
-  (`batch`, or keeps `unresolved`), and the catalogs and batches after it decide. `row-refusals.real-server.test.mjs`
-  shows the real server's answers: a row in the trash leaves its database's projection, which still answers, and its
-  own row-scoped projection answers `404 not_found`; its database in the trash, the page above it in the trash, the
-  account removed from the space and the database deleted for good each make the database's projection answer
-  `404 not_found`. The row is held each time; the catalog after it holds it as the trash does (the first three),
-  `unresolved` (removed from the space: no space frame), or ends it (deleted for good: the trash is complete and
-  covers the database and the page above it).
+  viewer; 403 and 410 come from the device session's and the route's own checks, not from the page.
+  `row-refusals.real-server.test.mjs` shows the real server's answers: a row in the trash leaves its database's
+  projection, which still answers, and its own row-scoped projection answers `404 not_found`; its database in the
+  trash, the page above it in the trash, the account removed from the space and the database deleted for good each
+  make the database's projection answer `404 not_found`. The row is held each time and stays held through the
+  catalogs after it; restored, it is released, and after the deletion for good it stays held until the scrub.
 
-  Every state and event of a row body with unsent work, as `test/document/edit/row-hold-table.test.ts` runs it:
+  Every state and event of a row body with unsent work, as `test/document/edit/row-hold-table.test.ts` runs it, one
+  test event per row, every state:
 
-  | Event | Not held | `batch` | Trash hold (`null`) | `catalog` | `unresolved` |
-  | --- | --- | --- | --- | --- | --- |
-  | A batch lists it as a Document, its database listed | Nothing changes | Released | Released | Released | Released |
-  | A batch lists it as a Document while the stored catalog does not list its database (restored, the catalog not yet fetched)† | Nothing changes | Nothing changes | Nothing changes | Nothing changes | Nothing changes |
-  | A batch lists it as another page type | Nothing changes (see Not yet supported) | Access ends | Access ends | Access ends | Access ends |
-  | A batch omits it, or a projection is refused, and the stored trash shows it, its database or a page above | Trash hold | Trash hold | Trash hold (root moved) | Trash hold | Trash hold |
-  | A watched batch fetched after the hold's last move omits it, no stored trash shows it | `batch` | `batch` | — | Access ends | `unresolved` |
-  | Any other batch omits it (fetched while the hold moved, or the download queue's), no stored trash shows it | `batch` | `batch` | — | `catalog` | `unresolved` |
-  | The database's or the row's projection refused (403, 404, 410), no stored trash shows it | `batch` | `batch` | — | `batch` | `unresolved` |
-  | A catalog: its trash shows the row, its database or a page above it | Nothing until a batch omits it; a trash hold if its database left the catalog | Trash hold | Trash hold (root moved) | Trash hold | Trash hold |
-  | A catalog lists its database; its trash shows nothing and would have shown the row | Nothing changes | `catalog`\* | `catalog` | `catalog` | `catalog` |
-  | A catalog lists its database; its trash shows nothing and could not have shown it | Nothing changes | `unresolved`\* | `unresolved` | `unresolved` | `unresolved` |
-  | A catalog drops its database; its trash shows nothing above the row and is authoritative for the database, or this iPad left its space | Access ends | Access ends | Access ends | Access ends | Access ends |
-  | A catalog drops its database; its trash shows nothing above the row and is not authoritative for it | `unresolved` | `unresolved` | `unresolved` | `unresolved` | `unresolved` |
-  | A catalog without its database, which an earlier catalog dropped; its trash shows nothing that holds the row | — | `unresolved` | `unresolved` | `unresolved` | `unresolved` |
-  | This iPad deletes the database for good, or its space | Access ends | Access ends | Access ends | Access ends | Access ends |
-  | A catalog of another restore generation, or of a new session (signed in again); its projections are cleared | Nothing changes; unreadable until the next batch‡ | As any catalog above | As any catalog above | As any catalog above | As any catalog above |
-  | Discard | Discarded | Discarded | Discarded | Discarded | Discarded |
-  | Its last unsent row acknowledged or deleted while its draft stays | Nothing changes | Nothing changes | Nothing changes | Nothing changes | Nothing changes |
-  | Its last unsent row acknowledged or deleted with no draft left (an editor row's late reply) | Nothing changes | The hold goes | The hold goes | The hold goes | The hold goes |
-  | The account recovery scrub | Access ends | Access ends | Access ends | Access ends | Access ends |
+  | Event | Not held | Held, its database listed | Held, its database not listed |
+  | --- | --- | --- | --- |
+  | A batch lists it as a Document | Nothing changes | Released | Held until a catalog lists its database, which releases it |
+  | A batch lists it as another page type | Nothing changes (see Not yet supported) | Access ends | Access ends |
+  | A batch leaves it out | Held | Nothing changes | Nothing changes |
+  | Its database's projection refused (403, 404, 410) | Held | Nothing changes | Nothing changes |
+  | A batch while the catalog awaits a grant check (`access_changed`): not published | Unreadable until the next batch | Nothing changes | Nothing changes |
+  | A catalog lists its database, and its trash shows the row | Nothing changes | Nothing changes | Held, its database listed |
+  | A catalog lists its database, and its trash shows nothing | Nothing changes | Nothing changes | Held, its database listed |
+  | A catalog drops its database, and its trash shows the database | Held | Held, its database not listed | Nothing changes |
+  | A catalog drops its database, and its trash shows nothing, complete and with full access | Held | Held, its database not listed | Nothing changes |
+  | This iPad leaves its space, and the next catalog lists neither the space nor anything in it | Held | Held, its database not listed | Nothing changes |
+  | A catalog of another restore generation, which lists its database | Unreadable until the next batch\* | Nothing changes | Held, its database listed |
+  | A catalog of a new session (signed in again), which lists its database | Unreadable until the next batch\* | Nothing changes | Held, its database listed |
+  | This iPad deletes the row for good | Access ends | Access ends | Access ends |
+  | This iPad deletes its database for good | Access ends | Access ends | Access ends |
+  | This iPad deletes the page above its database for good | Access ends | Access ends | Access ends |
+  | This iPad deletes its space | Access ends | Access ends | Access ends |
+  | Discard | Discarded | Discarded | Discarded |
+  | Its last unsent row acknowledged by a late reply while its draft stays | Nothing changes | Nothing changes | Nothing changes |
+  | Its last unsent editor row acknowledged by a late reply, with no draft | Nothing changes | The hold goes | The hold goes |
+  | The account recovery scrub | Access ends† | Access ends | Access ends |
 
-  \* A catalog fetched while the batch's or the refusal's write committed may predate the trash: the hold stays `batch`
-  for the next one. † A catalog that lists the database again releases the row (it is then readable), sent once; a batch
-  while the catalog awaits a grant check (`access_changed`) is not published at all. ‡ A draft of an earlier session
-  waits for its row to be listed again, and the sender then sends its rows once under new IDs (`reconcileDocumentRows`);
-  rows of another restore generation are never sent, and the reader offers their typing with
-  `documentReader.draft.generation`.
+  \* A draft of an earlier session waits for its row to be listed again, and the sender then sends its rows once under
+  new IDs (`reconcileDocumentRows`); rows of another restore generation are never sent, and the reader offers their
+  typing with `documentReader.draft.generation`. † The scrub's later step purges every downloaded body
+  (`purgeReplicaDerivedData`), a readable row's too.
 
-  "Released": the hold goes, and the unsent rows are sent under their IDs once a newer catalog lets them. "Access ends":
-  unsent editor rows and the draft's typing become recovery text, offered once in the recovery list, the reader and the
+  "Released": the hold goes in that write, and the unsent rows are sent under their IDs once. "Access ends": unsent
+  editor rows and the draft's typing become recovery text, offered once in the recovery list, the reader and the
   account recovery export; the draft retires, and the row's source is forgotten. "Discarded": as the person asked,
-  nothing of the typing is kept or offered. "The hold goes": nothing is left to keep or send. "—": no write leaves a row
-  in that state (a trash hold's trashed page is always in the stored trash: every catalog write settles it).
+  nothing of the typing is kept or offered. "The hold goes": nothing is left to keep or send.
 
-  After every cell the test checks four invariants: the typing is still sendable or offered once (or the server has it,
-  or the person discarded it); nothing is sent twice; nothing of other people's text is readable for an unreadable row;
-  a readable row is never blank (it is never held).
+  After every cell the test checks four invariants: the typing is still sendable or offered once (or the server has
+  it, or the person discarded it); nothing is sent twice; nothing of other people's text is readable for a row its
+  database's projection does not list; a row readable as a Document is never blank: it is not held, and its body is
+  stored and shown, the server's text with the typing.
 
-  An `unresolved` hold whose database never comes back stays until Discard or the account recovery scrub (which signing
-  out runs), offered once all along: listed in the recovery list and shown by the reader as its typing. Nothing of other
-  people's text is kept for it: the hold purged the row's server state, and a plain-text buffer keeps only its typing
-  from the write that makes the hold `unresolved` (below). Its unsent rows stay, to be sent if the row comes back; they
-  hold what the person's edits wrote, which can include copies of other people's characters (Enter in the middle of
-  their line moves its end to a new paragraph), as any unsent row does.
+  **The price of the rule.** A row deleted for good on the web or by another device, a row whose database's space this
+  account lost for good, and a row in a database the catalog never lists again stay held until the person discards
+  them or signs out: the typing is listed once in the sidebar's recovery list, and the reader shows it with Retry,
+  Copy and Discard, all along. With no catalog for days, the row stays held the same way. The hold is in the replica,
+  so a kill between any two writes changes nothing, and nothing a fetch saw while another write committed matters:
+  only facts end it.
 
-  "Fetched after a write": no write that changed the hold committed while the catalog or the batch was being fetched.
-  The sync engine's catalog fetch (`withCatalogRead`, `CatalogRead.rowHolds`) and the database model's refresh
-  (`DatabaseReplica.refresh`) watch the replica's commits for the hold's changes (`observeRowHolds`), from before the
-  request until their own write; a fetch that saw one decides only the positive outcomes. A catalog written without
-  that watch counts as newer (the tests' catalogs); a batch written without it counts as older, so it only releases.
-  The download queue's projection pulls are such batches, and for a pinned database the queue owns the source pulls
-  (`queueOwnsSources` in `database/model/replica.ts`): a held row there is decided by the refresh when the person
-  opens the database or a cell edit or file upload refreshes it. The hold is in the replica, so it survives a kill,
-  and every fetch after a relaunch is newer. With no catalog for days the row stays held: its text stays unsent and
-  unreadable as a Document.
+  **What of other people's text stays for a held row**, and why: its unsent rows and, for a draft, its acknowledged
+  rows (`document_updates.bytes`). They hold what the person's own edits wrote, which can include copies of other
+  people's characters: the draft's editor writes line by line (`editDraft`), so splitting, joining or reordering lines
+  or editing inside another person's line rewrites that line as the person's insertion, and Enter inside a line moves
+  its end to a new paragraph. The unsent rows are what the hold is for. The acknowledged rows are needed on release: a
+  draft is edited on them until its body is downloaded again, and without them a released draft would read as empty
+  and editable before its body comes back (`purgeBody` with `keepUnsent = 'local'`, as `holdTrashedDocument` decides).
+  Nothing else is kept: the body, remote rows, snapshot and search entries go in the write that holds the row, the
+  buffer keeps only the typing from that write, and that write owes a log scrub, so the write-ahead log is truncated
+  after it. Once the hold goes, what is left of the row's body goes with it: at once when the row is readable again
+  or its access ends; when its last unsent work goes while its database is listed, at that database's next batch or
+  refusal; and while no catalog lists its database, at the next catalog write (`endUnlistedRowBodies`), since the
+  triggers that release the hold cannot end a body.
 
   A row body's hold is released in the write in which nothing is left to keep, as `holdTrashedDocument` decides what
-  to keep: the `document_row_hold_*` triggers of migration 606 delete it when the draft retires (Discard, an end of
-  access, rows that cannot be placed) and no unsent row is left, and when the last unsent row is acknowledged or
-  deleted and no draft is left. A catalog page's hold with nothing left stays until the catalog's purge of that page,
-  which is its rule. A row body's hold found with nothing to keep anyway (no write leaves one) is ended by the next
-  catalog write, the row's own body only. The two writes that rewrite a page's unsent rows keep an unsent row in
-  place at every step, so the triggers never see a page without one mid-write: merging rows updates the first in
-  place before the others go (`replaceLocalDocumentUpdates`), and putting a row ahead inserts it before the others
-  are deleted and inserted again (`prependLocalDocumentUpdate`, `storage/base/documents.ts`).
+  to keep: the `document_row_hold_*` triggers delete it when the draft retires (Discard, an end of access, rows that
+  cannot be placed) and no unsent row is left, and when the last unsent row is acknowledged or deleted and no draft is
+  left. A catalog page's hold with nothing left stays until the catalog's purge of that page, which is its rule. The
+  two writes that rewrite a page's unsent rows keep an unsent row in place at every step, so the triggers never see a
+  page without one mid-write: merging rows updates the first in place before the others go
+  (`replaceLocalDocumentUpdates`), and putting a row ahead inserts it before the others are deleted and inserted again
+  (`prependLocalDocumentUpdate`, `storage/base/documents.ts`).
 
-  While a row is held, a draft's unsent text shows in the sidebar's recovery list, and the reader shows
-  `documentReader.draft.forbidden` with Retry, Copy and Discard, and only the text typed into the draft: a plain-text
-  buffer (`recovery_text`, which holds the whole text the person saw, other people's included) is shown only as the
-  typed text the draft records (`shownBuffer` with `heldRowBody`, as for a page out of reach). While a catalog soon
-  decides (a trash hold, `batch`, `catalog`), nothing stored changes: the buffer stays whole, and shows whole again
-  once the row is released. An `unresolved` hold may never end, so in the write that makes a hold `unresolved` the
-  buffer and its bytes kept for the account export (`sync_detached_updates`) become the text typed into it
-  (`keepTypedBuffer`), and a log scrub is owed; released, the draft offers that text. Discard ends the draft at once
-  and deletes them. Unsent editor rows of a held row body show nowhere, as row bodies are not editable yet.
-
-  Known gap: a row restored on the web (a catalog whose trash would show it shows it outside the trash: `catalog`) and
-  trashed again before its database's next watched batch is fetched ends at that batch: its typing becomes recovery
-  text, offered once with Copy and Discard, instead of being sent under its IDs after a later restore. Asking one more
-  catalog before ending only moves the gap (trashed, then restored again before that catalog, the row ends the same
-  way), and every further alternation of catalog and batch can be outrun by one more trash and restore. Telling a row
-  in the trash from one deleted for good needs a server answer that says which in one reply; no route the app calls
-  gives one today.
+  **A held row's buffer.** While a row is held, a draft's unsent text shows in the sidebar's recovery list, and the
+  reader shows `documentReader.draft.forbidden` with Retry, Copy and Discard, and only the text typed into the draft.
+  A plain-text buffer (`recovery_text`, which holds the whole text the person saw, other people's included) may never
+  be released, since its row may be deleted for good, so in the write that holds the row the buffer and its bytes kept
+  for the account export (`sync_detached_updates`) become the text the draft records as typed into it
+  (`keepTypedBuffer`), and a log scrub is owed; released, the draft offers that text with Copy, as any buffer. Cutting
+  at once loses one thing the person would otherwise get back on release: the buffer's arrangement of their typing
+  among other people's lines. The typed record keeps only the characters added (`addedText`), so a save that only
+  moved, swapped or autocorrected text records nothing of it. Waiting for a fact instead would leave other people's
+  text on the iPad for as long as the hold lasts, which may be for ever, so the buffer is cut in the hold's write. A
+  buffer with no typing recorded (the person only deleted text, or an earlier build wrote it) goes whole, its typed
+  record too, as ending access keeps nothing of it (`draftTexts` reads such a buffer as nothing): the draft is left
+  with its rows, which hold their own typing, and is offered by them; with no row of its own it is offered nowhere
+  while held, and once released it retires as any draft. Discard ends the draft at once and deletes them. Unsent
+  editor rows of a held row body show nowhere, as row bodies are not editable yet.
   Recovery text of a row shows like any page's: in the sidebar's recovery list, and, since the row has no catalog
   entry, in the reader with `documentReader.draft.gone`, Copy and Discard; the account recovery export offers it too.
   On a restore generation, the catalog's write deletes the downloaded body, snapshot, search entries and acknowledged
@@ -1322,7 +1313,7 @@ access ended on an earlier build (`accessEndedEarlier`) ends as this build's pur
 | Access ended on build 11 and granted again before the upgrade | Listed: rows set aside become text, and what was typed since is sent | As listed |
 | Access ended on build 11, then granted again after the upgrade | Ended in the first write; the reader then shows the text with `documentReader.draft.ended` above the body | As access ended |
 | Draft of an earlier catalog session or restore generation | Ends when access ended as above, otherwise as its other state | Its rows were never sent on build 11 either |
-| A database row's draft | Rows set aside become text; nothing else | Its database's catalog entry and projection decide its access (`endRowBodies`); a batch that drops it holds it until a newer catalog and batch decide (the state table under As built), so it is sent after a restore as before |
+| A database row's draft | Rows set aside become text; nothing else | Its database's catalog entry and projection decide its access (`endRowBodies`); with unsent work, whatever makes it unreadable holds it until a fact ends the hold (the state table under As built), so it is sent after a restore as before |
 
 A kill inside the write leaves everything as it was, and the next catalog write ends the draft once.
 
@@ -1335,9 +1326,8 @@ What the reader shows of such drafts:
   `sync_detached_updates`) until the command is sent or discarded and a catalog write ends the draft. Discard, offered
   with that text, ends the draft at once and deletes them. A page never listed has no buffer and reads as before.
 - **A held row's buffer.** For a database row's draft the trash holds while the row is not readable (`heldRowBody`),
-  the reader shows a buffer the same way, only as the typed text the draft records. Its bytes stay in the replica
-  while a catalog soon decides and show again once it is released; an `unresolved` hold keeps only the typed text
-  (As built). Discard ends the draft and deletes them.
+  the write that holds it keeps only the typed text the draft records, in the buffer and its bytes, and the reader
+  shows that (As built). Discard ends the draft and deletes them.
 - **Before the first catalog write after the upgrade**, a draft whose access ended on build 11 reads as that write will
   keep it (`endedDraftText`), with `documentReader.draft.gone`, and as nothing when nothing would be kept. The sidebar's
   recovery list still offers such a draft until that write even when nothing would be kept, and opening it then shows
@@ -1485,30 +1475,22 @@ The simulator check and the hardware run must keep the 100 ms p95 target while t
 - Database rows' bodies are not editable on the iPad yet, but a row created on this iPad has a draft, and a draft's
   row leaving its database is held today (the state table in [As built](#as-built)). What a person with such a draft
   meets now:
-  - the row is unreadable and its draft unsent from the batch that drops it until a catalog and then a watched batch
-    of its database's source projection decide. Only watched batches decide: the refresh when the person opens the
-    database, a cell edit or file upload refreshes it, and the database model's periodic refresh. For a pinned
-    database the download queue owns the source pulls, and its batches only release a listed row: a held row there
-    waits until the person opens or edits the database;
-  - a row trashed where the catalog's trash cannot show it (a database in the account's own workspace, any database for
-    a guest, edit access only to its database or a page above it, a database shared from another space, more than 50
-    pages in the trash) stays held (`unresolved`), and so does a row whose database a catalog drops when that catalog's
-    trash cannot tell where it went (removed from the space, say). It stays until it is listed again, a later catalog
-    listing its database could show it in the trash (a batch after that catalog then decides), this iPad deletes its
-    database or space, the account recovery scrub (signing out), or Discard. Deleted for good, its draft stays unsent
-    until one of those; all along its typing is offered once, in the recovery list and the reader, and a plain-text
-    buffer keeps only its typing;
-  - restored and trashed again before its database's next watched batch, the row's access ends at that batch, and
-    its typing becomes recovery text instead of being sent after a later restore (the known gap in As built);
-  - while held, the reader shows the draft only as its typed text, never a plain-text buffer's other text, with Retry,
-    Copy and Discard.
+  - the row is unreadable and its draft unsent from the write that holds it until a fact ends the hold: the row listed
+    again, another page type, Discard, signing out, or this iPad deleting the row, its database, a page above it or
+    its space;
+  - a row deleted for good on the web or by another device stays held until Discard or signing out: its typing is
+    listed once in the recovery list and shown by the reader with Retry, Copy and Discard all along. A server answer
+    that tells a page in the trash from one deleted for good (in one reply, for a page the account may no longer
+    read) would let the iPad end such holds; no route the app calls gives one today;
+  - while held, the reader shows the draft only as its typed text, and a plain-text buffer keeps only that text from
+    the write that holds the row: how the typing sat among other people's lines is not kept.
 - A row body that stops being a Document while the row stays in its database keeps its Document rows until its access
   ends otherwise, unless the row is held: a held row listed as another page type ends.
 - Before a database row's body becomes editable on the iPad:
   - rows written in a race after their frame was deleted (an editor row saved as the batch that drops the row
     commits) are not recorded in `document_row_sources`, so no later write ends their access;
-  - unsent editor rows of a held row body are listed nowhere while held, and an `unresolved` hold whose database
-    never comes back keeps them until the account recovery scrub.
+  - unsent editor rows of a held row body are listed nowhere while held, and a hold no fact ends keeps them until the
+    account recovery scrub.
 - Paragraphs with two text nodes. This is a change to `packages/document-model` that must land before real Documents
   become editable. The smallest sequence that loses text, checked against the model:
   1. An empty paragraph is on the server and on iPads A and B.

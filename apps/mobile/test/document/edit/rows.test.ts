@@ -6,7 +6,7 @@ import { DatabaseReplica } from "../../../src/database/model/replica";
 import { readableRows } from "../../../src/downloads/store";
 import { mobileDatabaseFrameKey, type MobileDatabaseFrame } from "../../../src/reuse/database";
 import { appendDocumentUpdate } from "../../../src/storage";
-import { markReset, purgeConfirmedPermanentDelete, removeConfirmedSpace } from "../../../src/sync/catalog";
+import { applyChanges, base64url, markReset, purgeConfirmedPermanentDelete, readFrames, removeConfirmedSpace } from "../../../src/sync/catalog";
 import type { PageFrame } from "../../../src/sync/types";
 import { fakeProjection, row, selection } from "../../database/fixture";
 import { generation, identity, page } from "../../downloads/fixtures";
@@ -137,11 +137,11 @@ async function expectEnded(d: RowDevice, id = "r1") {
 }
 
 /**
- * Held after a source batch dropped it (`pending`, what decides next): as in the trash, only its unsent rows stay, with
- * their IDs, nothing is sent and nothing is recovered yet.
+ * Held, its hold naming the row itself and its database: as in the trash, only its unsent rows stay, with their IDs,
+ * nothing is sent and nothing is recovered yet.
  */
-async function expectHeld(d: RowDevice, pending: "batch" | "catalog" | "unresolved" | null, id = "r1") {
-  expect(await d.replica.read("SELECT pending FROM document_trash WHERE page_id = ?", [id])).toEqual([{ pending }]);
+async function expectHeld(d: RowDevice, id = "r1") {
+  expect(await d.replica.read("SELECT root, database_id FROM document_trash WHERE page_id = ?", [id])).toEqual([{ root: id, database_id: DB }]);
   expect(await d.readable(id)).toBe(false);
   expect(await d.body(id)).toEqual([]);
   expect(await d.documentRows(id)).toEqual([
@@ -152,13 +152,31 @@ async function expectHeld(d: RowDevice, pending: "batch" | "catalog" | "unresolv
   expect(await d.recovered(id)).toBeUndefined();
 }
 
+/**
+ * Released and its body downloaded again: its unsent rows, merged before their first request, are sent once under the
+ * journal's ID, and nothing is recovered.
+ */
+async function expectSentOnce(d: RowDevice) {
+  expect(await d.replica.read("SELECT 1 FROM document_trash WHERE page_id = 'r1'")).toEqual([]);
+  await d.download(d.server.snapshot("r1").update, "r1");
+  await d.flush();
+  const sent = d.requests.filter(({ pageId }) => pageId === "r1").flatMap(({ ids }) => ids);
+  expect(sent).toHaveLength(2);
+  expect(d.server.accepted.filter(({ pageId }) => pageId === "r1").map(({ id }) => id)).toEqual(sent);
+  expect(d.server.text("r1")).toContain("<paragraph>typed here</paragraph>");
+  expect(await d.rows("r1")).toEqual([]);
+  expect(await d.recovered()).toBeUndefined();
+}
+
 /** Row `r2`, which kept access, is as it was. */
 async function expectKept(d: RowDevice) {
   expect(await d.readable("r2")).toBe(true);
   expect(await d.body("r2")).toHaveLength(1);
 }
 
-describe("a database row's body: access ends", () => {
+// A row with unsent work is held whatever makes it unreadable, as nothing the iPad is told can tell the trash from
+// deletion for good, and only a fact ends the hold (rows.ts). A row with nothing unsent ends at once.
+describe("a database row's body: held or ended", () => {
   it("holds the server's text while readable", async () => {
     const d = await rowDevice();
     expect(await d.readable()).toBe(true);
@@ -167,32 +185,69 @@ describe("a database row's body: access ends", () => {
     expect(await d.server.accepted).toHaveLength(1);
   });
 
-  it("when its database leaves the catalog, in the catalog's write", async () => {
+  it("held when its database leaves the catalog, through the catalogs after it, until this iPad deletes the database for good; a row with nothing unsent ends at once", async () => {
     const d = await rowDevice();
     await d.publish([]);
-    await expectEnded(d);
+    await expectHeld(d);
     expect(await d.body("r2")).toEqual([]);
     expect(await d.recovered("r2")).toBeUndefined();
+    await d.publish([]);
+    await expectHeld(d);
+    await d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, DB, START));
+    await expectEnded(d);
   });
 
-  it("when a source projection batch removes the row (deleted, moved out), a later catalog shows no trash holding it and the next batch still does not list it", async () => {
+  it("held when a delta catalog removes its database, as when a whole catalog drops it", async () => {
+    const d = await rowDevice();
+    const frames = await d.replica.readSnapshot(readFrames);
+    const index = frames.findIndex((frame) => frame.type === "page" && frame.id === DB);
+    const mask = new Uint8Array(Math.ceil(frames.length / 8));
+    mask[index >> 3]! |= 1 << (index % 8);
+    await applyChanges(
+      d.replica,
+      d.session(),
+      frames,
+      {
+        changes: [{ type: "remove", mask: base64url(mask) }],
+        watermark: { incarnation: generation, seq: "100", frameCount: frames.length - 1, proof: "x".repeat(43) },
+        cursor: { stream: "catalog", generation, position: "100" },
+      },
+      START,
+    );
+    await expectHeld(d);
+    expect(await d.replica.read("SELECT workspace_id, ancestors FROM document_trash WHERE page_id = 'r1'")).toEqual([{ workspace_id: "w", ancestors: "[]" }]);
+    expect(await d.body("r2")).toEqual([]);
+  });
+
+  it("a row the catalog lists as its own page, in the write that drops its database, is the catalog's: its body stays", async () => {
+    const d = await rowDevice();
+    await d.publish([page("r2")]);
+    await expectHeld(d);
+    expect(await d.body("r2")).toHaveLength(1);
+    await d.publish([page("r2")]);
+    expect(await d.body("r2")).toHaveLength(1);
+  });
+
+  it("held when a source projection batch removes the row (trashed, deleted or moved out), through every catalog and batch after it, until this iPad deletes the row for good", async () => {
     const d = await rowDevice();
     await d.remove("r1");
-    // The batch alone ends nothing: the row may have gone to the trash, which the catalog has yet to show.
-    await expectHeld(d, "batch");
+    await expectHeld(d);
     await expectKept(d);
     await d.publish([database()]);
-    await expectHeld(d, "catalog");
     d.projection.next([]);
     expect(await d.model.refresh(selection)).toBe("current");
-    await expectEnded(d);
+    await d.publish([database()], { trash: [] });
+    await expectHeld(d);
     await expectKept(d);
-    // Nothing is sent: the row's unsent edits are recovery text.
+    // Nothing is sent while it is held.
     await d.flush();
     expect(d.requests.filter(({ pageId }) => pageId === "r1")).toHaveLength(1);
+    await d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, "r1", START));
+    await expectEnded(d);
+    await expectKept(d);
   });
 
-  it("when the first projection after the replica dropped it no longer lists the row; dropping it ends nothing", async () => {
+  it("held when the first projection after the replica dropped it no longer lists the row; dropping it holds nothing", async () => {
     const d = await rowDevice();
     await d.model.unfollow(selection);
     expect(await d.readable()).toBe(false);
@@ -201,36 +256,36 @@ describe("a database row's body: access ends", () => {
     d.projection.snapshot(DB, [schema, ...rowFrames(["r2"])]);
     await d.model.follow(selection);
     expect(await d.model.refresh(selection)).toBe("current");
-    await expectHeld(d, "batch");
+    await expectHeld(d);
     await d.publish([database()]);
     expect(await d.model.refresh(selection)).toBe("current");
-    await expectEnded(d);
+    await expectHeld(d);
     await expectKept(d);
   });
 
-  // A refusal cannot tell revoked access from the trash (the server answers 404 for both): it holds the row, and the
-  // catalogs and batches after it decide.
+  // A refusal cannot tell revoked access from the trash or deletion for good (the server answers 404 for all three).
   for (const status of [403, 404, 410]) {
-    it(`when the database's projection is refused (${status}): held, then a catalog and a batch after it decide`, async () => {
+    it(`held when the database's projection is refused (${status}), through the catalogs and batches after it; listed again, released and sent once`, async () => {
       const d = await rowDevice();
       d.projection.fault(() => {
         throw apiError(status, { error: status === 403 ? "forbidden" : "not_found" });
       });
       d.projection.next([]);
       expect(await d.model.refresh(selection)).toBe("unavailable");
-      await expectHeld(d, "batch");
+      await expectHeld(d);
       d.projection.fault();
       await d.publish([database()]);
-      await expectHeld(d, "catalog");
       d.change(["r2"], ["r1"]);
       expect(await d.model.refresh(selection)).toBe("current");
-      await expectEnded(d);
+      await expectHeld(d);
       // Row `r2` had no unsent work: the refusal ended its body at once, and the batch makes it readable again.
       expect(await d.readable("r2")).toBe(true);
+      await d.upsert("r1");
+      await expectSentOnce(d);
     });
   }
 
-  it("when its own row-scoped projection is refused, while the database's still lists it: held until a catalog and a batch decide", async () => {
+  it("held when its own row-scoped projection is refused, while the database's still lists it, through the catalogs and batches after it", async () => {
     const d = await rowDevice();
     const scoped = { ...selection, rowId: "r1" };
     await d.model.follow(scoped);
@@ -240,14 +295,13 @@ describe("a database row's body: access ends", () => {
     });
     d.scoped.next([]);
     expect(await d.model.refresh(scoped)).toBe("unavailable");
-    await expectHeld(d, "batch");
+    await expectHeld(d);
     await d.publish([database()]);
-    await expectHeld(d, "catalog");
     // The refusal also cleared the database's projections that listed the row (`purgeDatabasePage`); the next one
-    // makes row `r2` readable again, and without row `r1` it ends that row's access.
+    // makes row `r2` readable again, and without row `r1` it holds that row still.
     d.change(["r2"], ["r1"]);
     expect(await d.model.refresh(selection)).toBe("current");
-    await expectEnded(d);
+    await expectHeld(d);
     await expectKept(d);
   });
 
@@ -266,7 +320,7 @@ describe("a database row's body: access ends", () => {
     expect(await d.documentRows()).toHaveLength(4);
   });
 
-  it("when its space is deleted, or left and the next catalog does not list the database", async () => {
+  it("ended when this iPad deletes its space; held when the space is left and the next catalog does not list the database", async () => {
     const deleted = await rowDevice();
     await removeConfirmedSpace(deleted.replica, "w", generation, START, "delete");
     await expectEnded(deleted);
@@ -275,16 +329,16 @@ describe("a database row's body: access ends", () => {
     await removeConfirmedSpace(left.replica, "w", generation, START, "leave");
     expect(await left.documentRows()).toHaveLength(4);
     await left.publish([]);
-    await expectEnded(left);
+    await expectHeld(left);
   });
 
-  it("when its database is deleted for good from this iPad", async () => {
+  it("ended when its database is deleted for good from this iPad", async () => {
     const d = await rowDevice();
     await d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, DB, START));
     await expectEnded(d);
   });
 
-  it("in the account recovery scrub, which offers only the typed text, in the replica and in the export", async () => {
+  it("ended in the account recovery scrub, which offers only the typed text, in the replica and in the export", async () => {
     const d = await rowDevice();
     let intent: RecoveryIntent | null = null;
     const recovery = new AccountRecovery(d.manager, identity, {
@@ -320,7 +374,7 @@ describe("a database row's body: access ends", () => {
     expect(await d.serverText()).not.toEqual([]);
   });
 
-  it("keeps a row created on this iPad that no projection lists yet, until its database goes", async () => {
+  it("keeps a row created on this iPad that no projection lists yet through a batch; held once its database leaves the catalog, ended once this iPad deletes the database", async () => {
     const d = await rowDevice();
     await d.replica.write(function* (tx) {
       yield* tx.run(
@@ -331,7 +385,25 @@ describe("a database row's body: access ends", () => {
     });
     await d.remove("r1");
     expect(await d.replica.read("SELECT retired FROM document_drafts WHERE page_id = 'draft-row'")).toEqual([{ retired: 0 }]);
+    expect(await d.replica.read("SELECT 1 FROM document_trash WHERE page_id = 'draft-row'")).toEqual([]);
     await d.publish([]);
+    expect(await d.replica.read("SELECT retired FROM document_drafts WHERE page_id = 'draft-row'")).toEqual([{ retired: 0 }]);
+    expect(await d.replica.read("SELECT root FROM document_trash WHERE page_id = 'draft-row'")).toEqual([{ root: "draft-row" }]);
+    await d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, DB, START));
+    expect(await d.replica.read("SELECT retired FROM document_drafts WHERE page_id = 'draft-row'")).toEqual([{ retired: 1 }]);
+    expect(await d.replica.read("SELECT 1 FROM document_trash WHERE page_id = 'draft-row'")).toEqual([]);
+  });
+
+  it("ends a row created on this iPad that no projection lists yet, never held, once this iPad deletes its database", async () => {
+    const d = await rowDevice();
+    await d.replica.write(function* (tx) {
+      yield* tx.run(
+        { table: "document_drafts", key: "draft-row" },
+        "INSERT INTO document_drafts(page_id, create_id, session, generation, database_id) VALUES ('draft-row', 'create-1', ?, ?, ?)",
+        [d.session(), generation, DB],
+      );
+    });
+    await d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, DB, START));
     expect(await d.replica.read("SELECT retired FROM document_drafts WHERE page_id = 'draft-row'")).toEqual([{ retired: 1 }]);
   });
 
@@ -344,27 +416,26 @@ describe("a database row's body: access ends", () => {
     expect(await d.recovered()).toBeUndefined();
     expect(await d.readable()).toBe(true);
     await d.remove("r1");
-    await expectHeld(d, "batch");
+    await expectHeld(d);
     await d.publish([database()]);
-    // Killed inside the batch's write that ends access.
+    // Killed inside this iPad's write that deletes the row for good, which ends access.
     fault.purge = "r1";
-    d.change(["r2"], ["r1"]);
-    await expect(d.model.refresh(selection)).rejects.toThrow("killed inside the write");
-    await expectHeld(d, "catalog");
+    await expect(d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, "r1", START))).rejects.toThrow("killed inside the write");
+    await expectHeld(d);
     await d.replica.close();
     const replica = await d.manager.open(identity);
     try {
-      const model = new DatabaseReplica(replica, { ...d.projection.transport, session: async () => d.session() });
-      d.change(["r2"], ["r1"]);
-      expect(await model.refresh(selection)).toBe("current");
+      // The server confirmed the delete: the relaunch's sync engine writes it again.
+      await replica.write((tx) => purgeConfirmedPermanentDelete(tx, "r1", START));
       expect(await scanReplica(replica, [SERVER])).toEqual([]);
       expect(await replica.read("SELECT 1 FROM document_updates WHERE page_id = 'r1'")).toEqual([]);
       const recovered = await replica.read<{ n: number }>("SELECT count(*) AS n FROM sync_detached_updates WHERE page_id = 'r1'");
       expect(recovered).toEqual([{ n: 1 }]);
-      // Killed after the commit: the relaunch finds it done, and a second batch and catalog write add nothing.
+      // Killed after the commit: the relaunch finds it done, and a second delete and batch add nothing.
       await replica.close();
       const again = await d.manager.open(identity);
       try {
+        await again.write((tx) => purgeConfirmedPermanentDelete(tx, "r1", START));
         const relaunched = new DatabaseReplica(again, { ...d.projection.transport, session: async () => d.session() });
         d.change(["r2"], ["r1"]);
         expect(await relaunched.refresh(selection)).toBe("current");
@@ -379,16 +450,16 @@ describe("a database row's body: access ends", () => {
     }
   });
 
-  it("killed inside the catalog's write that removes the database changes nothing, and the next catalog write ends access", async () => {
+  it("killed inside the catalog's write that removes the database changes nothing, and the next catalog write holds the row", async () => {
     const d = await rowDevice();
     fault.purge = "r1";
     await expect(d.publish([])).rejects.toThrow("killed inside the write");
     expect(await d.documentRows()).toHaveLength(4);
     expect(await d.readable()).toBe(true);
     await d.publish([]);
-    await expectEnded(d);
+    await expectHeld(d);
     await d.publish([]);
-    expect(await d.recovered()).toBe("typed here");
+    await expectHeld(d);
   });
 });
 
@@ -426,34 +497,33 @@ describe("a database row's body in the trash", () => {
     expect(await d.recovered()).toBeUndefined();
   });
 
-  it("once the trash no longer shows it, ends access at its database's next projection batch that does not list it", async () => {
+  it("stays held once the trash no longer shows it, through its database's batches: deleted for good and out of view look alike", async () => {
     const d = await rowDevice();
     await d.publish([database()], { trash: ["r1"] });
     await d.remove("r1");
-    await expectHeld(d, null);
-    // Deleted for good, or restored: the catalog cannot tell, so the hold stays until the projection says.
+    await expectHeld(d);
     await d.publish([database()]);
-    await expectHeld(d, "catalog");
+    await expectHeld(d);
     // A batch with no changes still says the row is not in the database.
     d.projection.next([]);
     expect(await d.model.refresh(selection)).toBe("current");
-    await expectEnded(d);
+    await expectHeld(d);
   });
 
-  // Once its database has left the catalog, no later catalog can tell a database deleted for good from one whose
-  // access changed while it stayed in the trash: the row stays held (`unresolved`) until its database is listed again,
-  // this iPad deletes it for good or its space, the account recovery scrub, or sign-out.
+  // No catalog can tell a database deleted for good from one whose access changed while it stayed in the trash: the
+  // row stays held until its database is listed again, this iPad deletes it for good or its space, the account
+  // recovery scrub, or sign-out.
   it("keeps holding the row while the trash shows its database instead, and still when the database leaves the trash", async () => {
     const d = await rowDevice();
     await d.publish([database()], { trash: ["r1"] });
     await d.remove("r1");
     await d.publish([], { trash: [DB] });
-    expect(await d.replica.read("SELECT root FROM document_trash WHERE page_id = 'r1'")).toEqual([{ root: DB }]);
+    await expectHeld(d);
     expect(await d.rows("r1")).toHaveLength(2);
     await d.publish([]);
-    await expectHeld(d, "unresolved");
+    await expectHeld(d);
     await d.publish([]);
-    await expectHeld(d, "unresolved");
+    await expectHeld(d);
     await d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, DB, Date.now()));
     await expectEnded(d);
   });
@@ -466,9 +536,9 @@ describe("a database row's body in the trash", () => {
     expect(await d.rows("r1")).toHaveLength(2);
     expect(await d.head("r1")).toBe("gone");
     await d.publish([]);
-    await expectHeld(d, "unresolved");
+    await expectHeld(d);
     await d.publish([database()]);
-    await expectHeld(d, "catalog");
+    await expectHeld(d);
     expect(await d.model.refresh(selection)).toBe("current");
     await d.publish([database()]);
     await d.download(d.server.snapshot("r1").update, "r1");

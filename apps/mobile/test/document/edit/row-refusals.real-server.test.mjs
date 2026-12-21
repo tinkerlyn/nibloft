@@ -1,11 +1,12 @@
 // What the real server answers when a database row's projection becomes unreadable, and what the iPad does with a row
 // body that has unsent work (a draft) then: the row trashed, its database trashed, the page above the database
 // trashed, the account removed from the space, the database deleted for good. Every refusal is the same 404 with
-// `not_found`, so none can tell revoked access from the trash: each holds the row, and a catalog decides.
+// `not_found`, and no catalog's trash tells the rest apart either: each holds the row, and only a fact ends the hold
+// (the row readable again here; the account recovery scrub at the end).
 import { afterEach, expect, it } from "vitest";
 import { Doc, encodeStateAsUpdate, XmlElement, XmlText } from "yjs";
 import { inviteUser } from "../../../../server/test/helpers.ts";
-import { readRecoveredText } from "../../../src/document/edit/access";
+import { endAccountDocumentAccess, readRecoveredText } from "../../../src/document/edit/access";
 import { appendDocumentUpdate } from "../../../src/storage";
 import { markReset, readCatalogState } from "../../../src/sync/catalog";
 import { fixture, ok } from "../../sync/cell-edit-fixture.mjs";
@@ -26,7 +27,7 @@ function paragraph(text) {
   return encodeStateAsUpdate(doc);
 }
 
-it("refuses every unreadable row projection with 404 not_found; the iPad holds the row each time, and a catalog decides", async () => {
+it("refuses every unreadable row projection with 404 not_found; the iPad holds the row each time, through every catalog after it", async () => {
   const f = await fixture(cleanup);
   const admin = f.browser;
   const ada = await inviteUser(f.instance.app, admin, { name: "Ada Editor", email: "ada@example.test", password: "refusals-passphrase" });
@@ -61,7 +62,7 @@ it("refuses every unreadable row projection with 404 not_found; the iPad holds t
     ]);
   });
 
-  const hold = async () => (await ipad.replica.read("SELECT root, pending FROM document_trash WHERE page_id = ?", [r1]))[0];
+  const hold = async () => (await ipad.replica.read("SELECT root, database_id FROM document_trash WHERE page_id = ?", [r1]))[0];
   const draft = async () => (await ipad.replica.read("SELECT retired FROM document_drafts WHERE page_id = ?", [r1]))[0]?.retired;
   const recovered = () => ipad.replica.readSnapshot((tx) => readRecoveredText(tx, r1));
   const unsent = async () =>
@@ -73,9 +74,9 @@ it("refuses every unreadable row projection with 404 not_found; the iPad holds t
       .flatMap(({ path, query, status, error }) =>
         path.endsWith("/database/projection") ? [{ row: new URLSearchParams(query).get("rowId"), status, error }] : [],
       );
-  /** Held, as the hold says, with its typing unsent and not recovered. */
-  const expectHeld = async (pending, root = r1) => {
-    expect(await hold()).toEqual({ root, pending });
+  /** Held, the hold naming the row and its database, with its typing unsent and not recovered. */
+  const expectHeld = async () => {
+    expect(await hold()).toEqual({ root: r1, database_id: db });
     expect(await draft()).toBe(0);
     expect(await unsent()).toBe(1);
     expect(await recovered()).toBeUndefined();
@@ -100,30 +101,30 @@ it("refuses every unreadable row projection with 404 not_found; the iPad holds t
   const notFound = { status: 404, error: "not_found" };
 
   // The row trashed: its database's projection still answers and no longer lists it (a batch holds the row); its own
-  // row-scoped projection is refused. The next catalog's trash shows it.
+  // row-scoped projection is refused. The next catalog's trash shows it, which changes nothing.
   let from = f.answers.length;
   ok(await admin.delete(`/api/pages/${r1}`));
   expect(await ipad.model.refresh(selection)).toBe("current");
-  await expectHeld("batch");
+  await expectHeld();
   expect(await ipad.model.refresh(scoped)).toBe("unavailable");
   expect(refusals(from)).toEqual([{ row: r1, ...notFound }]);
-  await expectHeld("batch");
+  await expectHeld();
   await catalog();
-  await expectHeld(null);
+  await expectHeld();
   // Restored: the source projection lists it again, which releases it once the catalog lists its database.
   ok(await admin.post(`/api/pages/${r1}/restore`, {}));
   await restore();
 
-  // The database trashed, then the page above it: the database's projection is refused, the row held until the
-  // catalog's trash shows the trashed page.
+  // The database trashed, then the page above it: the database's projection is refused, and the row stays held through
+  // the catalog whose trash shows the trashed page.
   for (const trashed of [db, parent]) {
     from = f.answers.length;
     ok(await admin.delete(`/api/pages/${trashed}`));
     expect(await ipad.model.refresh(selection)).toBe("unavailable");
     expect(refusals(from)).toEqual([{ row: null, ...notFound }]);
-    await expectHeld("batch");
+    await expectHeld();
     await catalog();
-    await expectHeld(null, trashed);
+    await expectHeld();
     ok(await admin.post(`/api/pages/${trashed}/restore`, {}));
     await restore();
   }
@@ -134,21 +135,24 @@ it("refuses every unreadable row projection with 404 not_found; the iPad holds t
   ok(await admin.delete(`/api/workspaces/${team}/members/${adaId}`));
   expect(await ipad.model.refresh(selection)).toBe("unavailable");
   expect(refusals(from)).toEqual([{ row: null, ...notFound }]);
-  await expectHeld("batch");
+  await expectHeld();
   await catalog();
-  await expectHeld("unresolved");
+  await expectHeld();
   ok(await admin.put(`/api/workspaces/${team}/members`, { userId: adaId, role: "editor" }));
   await restore();
 
-  // The database deleted for good: the same refusal holds the row; the next catalog's trash, complete and covering
-  // the database and the page above it, does not show it, so access ends and the typing is offered once.
+  // The database deleted for good on the web: the same refusal holds the row, and the catalog after it, whose trash
+  // does not show it, looks as it would for a database out of view. It stays held, its typing unsent, until a fact
+  // ends it: here the account recovery scrub, which signing out runs, which offers the typing once.
   from = f.answers.length;
   ok(await admin.delete(`/api/pages/${db}`));
   ok(await admin.delete(`/api/pages/${db}/permanent`));
   expect(await ipad.model.refresh(selection)).toBe("unavailable");
   expect(refusals(from)).toEqual([{ row: null, ...notFound }]);
-  await expectHeld("batch");
+  await expectHeld();
   await catalog();
+  await expectHeld();
+  await ipad.replica.write((tx) => endAccountDocumentAccess(tx));
   expect(await hold()).toBeUndefined();
   expect(await draft()).toBe(1);
   expect(await unsent()).toBe(0);
