@@ -721,7 +721,8 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   blocked as `gone`, a draft's plain-text buffer stays as it is and is shown only as its typing (below), and the row
   is not readable, so nothing is sent and the reader shows nothing of the body. The hold (`document_trash`, migration
   606) names the row itself as its trashed page, and its database (`database_id`). Every catalog write settles the
-  hold (`settleHeldRow` in `settleTrash`) and never with the purge of a catalog page, which would clear the
+  hold in `settleTrash`: through `settleHeldRow` while the catalog does not list the row itself, and as a catalog
+  page's hold, released in that write, once it does; never with the purge of a catalog page, which would clear the
   database's projections.
 
   **The exception: a row the catalog lists itself.** The catalog lists a row as a page of its own when it is shared
@@ -731,12 +732,15 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   typing becomes recovery text, offered once; the draft retires; nothing is sent), unless the catalog's trash shows
   it, which holds it only until the trash no longer shows it; and that purge clears its database's projection until
   the database's next batch. So a row with unsent work that drops out of the recents while its database still lists
-  it ends, by inference. Not yet supported (below); `row-hold-table.test.ts` keeps three such cases as expected
-  failures.
+  it ends, by inference. Not yet supported (below); `row-hold-table.test.ts` keeps three such cases as four expected
+  failures, the first one's ended access and cleared projection each in a test of its own.
 
   The hold ends only by a fact:
-  - the row is readable again: the batch that lists it with its database listed, or the catalog that lists its
-    database again after such a batch, releases it, and its rows are sent once under their IDs;
+  - the row is readable again, and its rows are sent once under their IDs. Three writes release it: the batch that
+    lists it with its database listed (`endRowBodies`); the catalog that lists its database again after such a batch
+    (`settleHeldRow`); and a catalog that lists the row itself, for example restored on the web and opened there, so
+    that it is one of the recents (`settleTrash` releases it as a catalog page's hold, not through `settleHeldRow`).
+    None of them changes its draft's buffer;
   - a batch lists it as another page type: its rows have no Document to go to, and access ends;
   - its last unsent work goes: the person discards the draft, or the draft retires (an end of access, rows that cannot
     be placed) and no unsent row is left, or the last unsent row is acknowledged or deleted and no draft is left (the
@@ -748,6 +752,14 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
     purge). Access ends, and the typing is offered once. A database the catalog does not list may have moved since it
     was last listed, under another page or to another space, so the deletion may not have touched it: its held rows
     stay held.
+
+  Two known limits of the delete rule, both from reading the stored catalog rather than the server:
+  - this iPad deletes a page for good, the reply is lost or the app is killed, and a catalog that no longer lists
+    the page lands before the retry's confirmation: the walk then finds nothing below the page, and the rows under it
+    stay held, as when the database left the catalog before the deletion;
+  - the stored catalog can be one refresh out of date, so deleting a page here can end a held row whose database was
+    moved away from under it on the web in the meantime. It needs the page still listed when it is deleted for good,
+    and a move at the same time.
 
   **Refusals.** The source projection routes (`/v1/database/projection`, `/v1/database/changes`) check access with
   `requireDatabase` and `requireRow` (`requirePageRole` in `apps/server/src/permissions.ts`), which answer
@@ -1528,7 +1540,12 @@ The simulator check and the hardware run must keep the 100 ms p95 target while t
   - rows written in a race after their frame was deleted (an editor row saved as the batch that drops the row
     commits) are not recorded in `document_row_sources`, so no later write ends their access;
   - unsent editor rows of a held row body are listed nowhere while held, and a hold no fact ends keeps them until the
-    account recovery scrub.
+    account recovery scrub;
+  - no test pins down which catalog's watermark a hold records. A catalog write that holds a row passes its own
+    (`endRowBodies` in `replaceCatalog` and `applyChanges`); two mutants that leave it out, so that the hold takes the
+    stored catalog's, the one before it, pass every test. With that, an editor row's `gone` block could lift one
+    catalog early on a readable row, and a second `404` would block it again until Retry. Harmless today, because a
+    held row is never writable and row bodies have no editor rows.
 - Paragraphs with two text nodes. This is a change to `packages/document-model` that must land before real Documents
   become editable. The smallest sequence that loses text, checked against the model:
   1. An empty paragraph is on the server and on iPads A and B.

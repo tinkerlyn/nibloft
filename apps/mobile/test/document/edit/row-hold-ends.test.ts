@@ -371,6 +371,33 @@ describe("a held row's draft with a plain-text buffer", () => {
     });
   }
 
+  // The third release path: a catalog that lists the row itself (restored on the web and opened there, so it is one of
+  // the recents) releases the hold in `settleTrash` as it does a catalog page's, not through `settleHeldRow`.
+  it("held, then a catalog lists the row itself (restored on the web and opened there): released, the buffer and its bytes as they were, its row sent once", async () => {
+    const { d, buffer, stored } = await withBuffer();
+    const bytes = () =>
+      d.replica.read<{ bytes: Uint8Array }>(
+        "SELECT x.bytes FROM sync_detached_updates x JOIN document_drafts d ON d.page_id = x.page_id AND d.create_id = x.operation_id WHERE d.page_id = 'r1'",
+      );
+    const before = await bytes();
+    expect(before).toHaveLength(1);
+    await d.remove("r1");
+    expect(await d.held()).toBe(true);
+    expect(await d.drafts.read("r1")).toEqual({ text: `${TYPED}\n${typing}`, issue: "forbidden" });
+    const listed = [database(), { ...page("r1"), kind: "row", parentId: DB } as PageFrame];
+    await d.publish(listed);
+    expect(await d.held()).toBe(false);
+    expect(await stored()).toEqual([buffer, buffer]);
+    expect(await bytes()).toEqual(before);
+    expect(await d.drafts.read("r1")).toMatchObject({ text: buffer, issue: "rich" });
+    await d.upsert("r1");
+    await d.publish(listed);
+    await d.download(d.server.snapshot("r1").update, "r1");
+    for (let i = 0; i < 3; i++) await d.flush();
+    expect(d.accepted()).toEqual([{ id: d.before[0], update: d.beforeBytes }]);
+    expect(await bytes()).toEqual(before);
+  });
+
   it("held by a catalog that drops its database, then listed by a batch: the catalog that lists the database again releases it, the whole buffer shown again", async () => {
     const { d, buffer, stored } = await withBuffer();
     await d.publish([]);

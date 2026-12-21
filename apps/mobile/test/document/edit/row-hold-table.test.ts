@@ -635,13 +635,18 @@ describe("this iPad deleting for good what is above a held row ends it only wher
 describe("a row with unsent work that the catalog lists itself (a favourite or one of the recents) follows the catalog-page rule, as on main and v0.2.0 (not yet supported)", () => {
   // Expected failures: each asserts the row rule, and fails because `purgePage` ends the row's access when the catalog
   // stops listing it (and clears its database's projection) unless the catalog's trash shows it. See "Not yet supported".
-  it.fails("FAULT: dropped from the recents while its database still lists it, the row's access ends and its database's projection is cleared", async () => {
+  it.fails("FAULT: dropped from the recents while its database still lists it, the row's access ends", async () => {
     const d = await unsentRow("draft");
     await d.publish([database(), rowFrame()]);
     await d.publish([database()]);
     expect(await d.draft()).toBe(0);
-    expect(await d.recovered("r1")).toBeUndefined();
-    expect(await d.readable("r1")).toBe(true);
+  });
+
+  it.fails("FAULT: dropped from the recents while its database still lists it, its database's projection is cleared", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([database(), rowFrame()]);
+    await d.publish([database()]);
+    expect(await d.projected()).toBe(true);
   });
 
   it.fails("FAULT: trashed on the web, the trash shows it, then a catalog whose trash is past its first 50: access ends", async () => {

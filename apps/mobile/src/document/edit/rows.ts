@@ -26,7 +26,8 @@ import { endDocumentAccess, endDraftAccess, holdTrashedDocument, releaseTrashHol
  * and the hold records its database. Its draft's plain-text buffer stays as it is, and while the row cannot be read
  * the reader shows it only as the text typed into it (`heldRowBody`). The hold ends only by a fact:
  *
- * - the row is readable again: released in that write, its rows sent as they are (`endRowBodies`, `settleHeldRow`);
+ * - the row is readable again: released in that write, its rows sent as they are (`endRowBodies`, `settleHeldRow`, or
+ *   `settleTrash` when a catalog lists the row itself);
  * - a source batch lists it as another page type: its rows have no Document to go to, and access ends;
  * - its last unsent work goes: the person discards the draft, or the draft retires and no unsent row is left, or the
  *   last unsent row is sent or deleted and there is no draft (the `document_row_hold_*` triggers of migration 606);
