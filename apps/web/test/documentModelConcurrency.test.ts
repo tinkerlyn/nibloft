@@ -169,7 +169,38 @@ function runCase(s: Scenario, c: Concurrent, actor: "native" | "web", order: "a"
   return { kept: c.check(text, d), anchor: anchor ? "relative" : "lost", text };
 }
 
+/**
+ * Where the native edit keeps other original items than the web's: Enter in the middle keeps the longer half in place
+ * (here the right one, "brave world"), so the comment anchored on "world" and a peer's mark on it stay, while text the
+ * peer types into the shorter half moves to the start of the right paragraph. The web keeps the left half.
+ */
+const splitMid = "splitBlock mid (offset 6)";
+const lost = (text: string) => ({ kept: true, anchor: "lost", text });
+const expectedDifferences = {
+  [`${splitMid} + type Z at end of 'world'`]: {
+    native: { kept: true, anchor: "relative", text: "Hello |brave worldZ|Second line" },
+    web: lost("Hello Z|brave world|Second line"),
+  },
+  [`${splitMid} + type A at start of block`]: {
+    native: { kept: true, anchor: "relative", text: "Hello |Abrave world|Second line" },
+    web: lost("AHello |brave world|Second line"),
+  },
+  [`${splitMid} + type Q in 'Second'`]: {
+    native: { kept: true, anchor: "relative", text: "Hello |brave world|Second Qline" },
+    web: lost("Hello |brave world|Second Qline"),
+  },
+  [`${splitMid} + bold 'world'`]: {
+    native: { kept: true, anchor: "relative", text: "Hello |brave world|Second line" },
+    web: { kept: false, anchor: "lost", text: "Hello |brave world|Second line" },
+  },
+  [`${splitMid} + color first block`]: {
+    native: { kept: true, anchor: "relative", text: "Hello |brave world|Second line" },
+    web: lost("Hello |brave world|Second line"),
+  },
+};
+
 test("concurrency matrix: native vs web for the same structural edit", () => {
+  const differences: Record<string, unknown> = {};
   for (const scenario of scenarios) {
     for (const concurrent of concurrentFor(scenario)) {
       const label = scenario.name + " + " + concurrent.name;
@@ -179,7 +210,8 @@ test("concurrency matrix: native vs web for the same structural edit", () => {
       const webLast = runCase(scenario, concurrent, "web", "b");
       expect(nativeFirst, label).toEqual(nativeLast);
       expect(webFirst, label).toEqual(webLast);
-      expect(nativeFirst, label).toEqual(webFirst);
+      if (JSON.stringify(nativeFirst) !== JSON.stringify(webFirst)) differences[label] = { native: nativeFirst, web: webFirst };
     }
   }
+  expect(differences).toEqual(expectedDifferences);
 });

@@ -1,7 +1,8 @@
-import { getExtensionField } from "@tiptap/core";
+import { findParentNode, getExtensionField } from "@tiptap/core";
 import { type Node as PMNode } from "@tiptap/pm/model";
 import { liftListItem, sinkListItem, wrapInList } from "@tiptap/pm/schema-list";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
+import { canJoin } from "@tiptap/pm/transform";
 import * as Y from "yjs";
 import { expect, test, vi } from "vitest";
 import { EditTracking } from "../src/editor/blockAttrs";
@@ -44,6 +45,23 @@ const run = (command: (s: EditorState, d?: (tr: Transaction) => void) => boolean
     out = tr;
   });
   return out as Transaction | null;
+};
+/** TipTap's `toggleList` on a paragraph: wrap it, then join a list of the same kind right before and right after. */
+const toggleList = (state: EditorState, pos: number) => {
+  const tr = run(wrapInList(schema.nodes.bulletList), state, pos);
+  if (!tr) return null;
+  const list = () => findParentNode((node) => node.type === schema.nodes.bulletList)(tr.selection);
+  const backward = list();
+  if (backward) {
+    const before = tr.doc.resolve(Math.max(0, backward.pos - 1)).before(backward.depth);
+    if (before !== undefined && tr.doc.nodeAt(before)?.type === backward.node.type && canJoin(tr.doc, backward.pos)) tr.join(backward.pos);
+  }
+  const forward = list();
+  if (forward) {
+    const after = tr.doc.resolve(forward.start).after(forward.depth);
+    if (after !== undefined && tr.doc.nodeAt(after)?.type === forward.node.type && canJoin(tr.doc, after)) tr.join(after);
+  }
+  return tr;
 };
 const blocksOf = (model: ReturnType<typeof bindDocument>, d: PMNode) => {
   const refs = blocksInOrder(model.project().blocks).filter((b) => b.kind === "text-block");
@@ -94,7 +112,7 @@ for (const stamp of ["none", "same-recent", "other-recent", "same-old"] as const
           cases.push({
             label: `list "${name}"#${i}`,
             intent: (m) => ({ type: "convertToList", block: ref(m), listType: "bulletList" }),
-            web: (s) => run(wrapInList(schema.nodes.bulletList), s, b.start),
+            web: (s) => toggleList(s, b.start),
           });
         });
         const items = blocksInOrder(probe.project().blocks).filter((b) => b.kind === "block" && (b.name === "listItem" || b.name === "taskItem"));

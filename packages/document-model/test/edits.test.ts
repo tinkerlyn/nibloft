@@ -113,9 +113,10 @@ test("split, join, and type changes preserve known formatting and stay between n
   const originalY = element(body(doc), 0);
   expect(apply(model, { type: "setBlockAttribute", block: original.ref, key: "blockId", value: "kept" })).toMatchObject({ ok: true });
   expect(apply(model, { type: "toggleMark", range: textRange(original.ref, 0, 6), mark: "highlight", attrs: { color: "red" } })).toMatchObject({ ok: true });
-  expect(apply(model, { type: "splitBlock", block: original.ref, offset: 2 })).toMatchObject({ ok: true });
+  // The longer half keeps the element, so a split after "befo" leaves it in the first paragraph.
+  expect(apply(model, { type: "splitBlock", block: original.ref, offset: 4 })).toMatchObject({ ok: true });
   let blocks = model.project().blocks;
-  expect(blocks.map(text)).toEqual(["be", "fore", "", "after"]);
+  expect(blocks.map(text)).toEqual(["befo", "re", "", "after"]);
   expect(body(doc).get(0)).toBe(originalY);
   expect(apply(model, { type: "joinBlocks", block: blocks[0].ref, next: blocks[1].ref })).toMatchObject({ ok: true });
   expect(apply(model, { type: "setBlockType", block: original.ref, blockType: "heading", level: 2 })).toMatchObject({ ok: true });
@@ -126,6 +127,21 @@ test("split, join, and type changes preserve known formatting and stay between n
     inline: [{ text: "before", marks: [{ type: "highlight", attrs: { color: "red" } }] }],
   });
   expect(body(doc).get(1)).toBe(opaque);
+});
+
+test("a split nearer the start keeps the element, its attributes and its marks in the right half", () => {
+  const doc = load("unknownBlock");
+  const model = bindDocument(body(doc));
+  const original = model.project().blocks[0];
+  const originalY = element(body(doc), 0);
+  expect(apply(model, { type: "setBlockAttribute", block: original.ref, key: "blockId", value: "kept" })).toMatchObject({ ok: true });
+  expect(apply(model, { type: "toggleMark", range: textRange(original.ref, 0, 6), mark: "highlight", attrs: { color: "red" } })).toMatchObject({ ok: true });
+  expect(apply(model, { type: "splitBlock", block: original.ref, offset: 2 })).toMatchObject({ ok: true });
+  const blocks = model.project().blocks;
+  expect(blocks.map(text)).toEqual(["be", "fore", "", "after"]);
+  expect(body(doc).get(1)).toBe(originalY);
+  expect(blocks[1]).toMatchObject({ attrs: { blockId: "kept" }, inline: [{ text: "fore", marks: [{ type: "highlight", attrs: { color: "red" } }] }] });
+  expect(blocks[0]).toMatchObject({ inline: [{ text: "be", marks: [{ type: "highlight", attrs: { color: "red" } }] }] });
 });
 
 test("insert and delete a hard break while retaining the left text item", () => {

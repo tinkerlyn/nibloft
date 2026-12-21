@@ -15,6 +15,14 @@ const item = (...children: ContentNode[]) => node("listItem", {}, ...children);
 /** The server refuses a single update larger than this. */
 const SERVER_LIMIT = 128 * 1024;
 const tail = "t".repeat(10_000);
+/**
+ * 160 one-letter runs, every other one a link with a 4,000-character address: under the copy estimate, which counts a
+ * run and not its marks, but Enter in the middle copies 40 addresses (160 KB), so lines pasted there pass the update
+ * limit midway. Enter keeps the longer half in place, so plain text no longer can.
+ */
+const linkedRuns = () =>
+  Array.from({ length: 160 }, (_, i) => (i % 2 ? text("b") : text("a", { type: "link", attrs: { href: `https://example.test/${i}/${"x".repeat(4_000)}` } })));
+const linkedMiddle = 80;
 const lines = (count: number, line = "l") => Array.from({ length: count }, () => line).join("\n");
 const breaks = (count: number, piece = "l") => Array.from({ length: count + 1 }, () => piece).join(hardBreak);
 /** The size of a Document for the paste budget, for a paste into the block `target` names (the first one by default). */
@@ -61,11 +69,19 @@ function measure(body: readonly ContentNode[], edit: (session: Session) => Edit,
 }
 
 describe("edits that would copy text many times", () => {
-  test("lines pasted before a 10,000-unit tail are refused as too large, after copying little more than the limit", () => {
-    // Each Enter between the lines copies the rest of the paragraph: 150 lines made 1.5 MB before this was refused.
-    expect(measure([p("head " + tail)], (session) => ({ type: "paste", range: range(session.ref(0), 5), text: lines(150) })).status).toBe("too-large");
-    // Within the line budget, the update limit refuses it once the copies add up.
-    const result = measure([p("head " + tail)], (session) => ({ type: "paste", range: range(session.ref(0), 5), text: lines(40) }));
+  test("lines pasted before a 10,000-unit tail stay far under the server's limit: Enter leaves the longer tail in place", () => {
+    // While each Enter between the lines copied the rest of the paragraph, 150 lines made 1.5 MB and were refused.
+    for (const count of [40, 150]) {
+      const result = measure([p("head " + tail)], (session) => ({ type: "paste", range: range(session.ref(0), 5), text: lines(count) }));
+      expect(result.status).toBe("applied");
+      expect(result.bytes).toBeLessThan(SERVER_LIMIT / 8);
+      expect(result.texts[0]).toBe("head l");
+      expect(result.texts.filter((value) => value.includes(tail))).toEqual(["l" + tail]);
+    }
+  });
+
+  test("lines pasted where Enter copies more than the update limit (long link addresses) are refused as too large", () => {
+    const result = measure([paragraph(null, ...linkedRuns())], (session) => ({ type: "paste", range: range(session.ref(0), linkedMiddle), text: lines(40) }));
     expect(result.status).toBe("too-large");
   });
 
@@ -183,12 +199,12 @@ describe("edits that would copy text many times", () => {
 
 describe("a paste refused midway", () => {
   test("past the update limit: nothing leaves, the document is as before and the undo history goes with the rebuilt document", () => {
-    // Within the paste budget and under the estimate checked first (one copy of the block), over the limit once every
-    // line copies the tail: 60 copies of 2,000 units.
-    expect(mostLines(sizeOf([p("head " + "m".repeat(2_000)), p("end")]))).toBeGreaterThanOrEqual(60);
+    // Within the paste budget and under the estimate checked first (one copy of the block), over the limit once the first
+    // Enter copies the addresses of the shorter half.
+    expect(mostLines(sizeOf([paragraph(null, ...linkedRuns()), p("end")]))).toBeGreaterThanOrEqual(60);
     const result = measure(
-      [p("head " + "m".repeat(2_000)), p("end")],
-      (session) => ({ type: "paste", range: range(session.ref(0), 5), text: lines(60, "line") }),
+      [paragraph(null, ...linkedRuns()), p("end")],
+      (session) => ({ type: "paste", range: range(session.ref(0), linkedMiddle), text: lines(60, "line") }),
       (session) => {
         session.edit({ type: "insert", at: point(session.ref(1), 3), text: "!" });
         expect(session.controller.state().canUndo).toBe(true);

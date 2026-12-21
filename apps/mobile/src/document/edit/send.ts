@@ -1,16 +1,18 @@
-import { applyUpdate, Doc, mergeUpdates } from "yjs";
+import { applyUpdate, diffUpdate, Doc, encodeStateVector, mergeUpdates } from "yjs";
 import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../connection/client";
 import { ConnectionError, isTerminal } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
 import { readableDocument, readableRows } from "../../downloads/store";
-import { mobileDocumentSnapshotSchema, mobileDocumentUpdatesResultSchema } from "../../reuse/contracts";
-import { renumberLocalDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
+import { MOBILE_DOCUMENT_VECTOR_LIMIT as VECTOR_LIMIT, mobileDocumentSnapshotSchema, mobileDocumentUpdatesResultSchema } from "../../reuse/contracts";
+import { DOCUMENT_REPAIR_ORIGIN } from "../../reuse/document";
+import { appendDocumentUpdate, renumberLocalDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
 import { base64url, readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
 import { endDocumentBody, knownServerState, reconcileDocumentRows, reconcilingRecovers, recoverUnplaceableRows, renumberDraftText, serverStateFirst, storedBeyond } from "./access";
 import {
   acknowledgeDocumentEdits,
+  appendDocumentEdit,
   deleteOrphanedEdits,
   markDispatched,
   mergeUndispatched,
@@ -25,6 +27,7 @@ import {
   type JournalEntry,
   type PendingRow,
 } from "./journal";
+import { adds, mayMove, openTracked, pending, readStoredRows, serverSnapshot } from "./moves";
 
 /** Server limits: 16 updates and 256 KiB of decoded updates per request. */
 const ROWS_PER_REQUEST = 16;
@@ -69,8 +72,11 @@ export type DocumentSnapshot = { update: Uint8Array; stateVector: Uint8Array };
 export type DocumentUpdateWire = {
   /** Resolves only when the server applied or replayed every update of the request. */
   send: SendUpdates;
-  /** The server's full state, used to check expired rows and to repair missing dependencies. */
-  snapshot?: (id: string, generation: string) => Promise<DocumentSnapshot>;
+  /**
+   * The server's full state, used to check expired rows and to repair missing dependencies; with `stateVector`, what it
+   * holds beyond that (its delete set stays whole), as the read before a send asks.
+   */
+  snapshot?: (id: string, generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>;
 };
 export type SendContext = {
   wire: DocumentUpdateWire;
@@ -85,6 +91,13 @@ export type SendContext = {
  * as one Yjs update, or nothing. The sender journals it as a row ahead of the pending rows.
  */
 export type DependencyRepair = (pageId: string, server: DocumentSnapshot) => Promise<Uint8Array | undefined> | Uint8Array | undefined;
+/**
+ * Supplied by the editing session while it has the page open: before the page's rows leave, it reads the server's
+ * state with `read` when its document holds a move or typing another replica may have written into or moved away (the
+ * README, "Edits that move text"), stores it, repairs against it and resolves once the repair's row is journaled.
+ * `read` rejects when the request budget makes the page wait; the hook lets that and transport errors through.
+ */
+export type MoveRepair = (pageId: string, read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>) => Promise<void>;
 
 /** A page created on this iPad keeps its refusal in `document_drafts`; `DocumentDrafts` supplies these rules. */
 export type DraftState = { session: string; generation: string; writable: boolean; blocked: Block | null; blockedCatalog: string | null };
@@ -178,6 +191,13 @@ type PageState = {
 class ContextChanged extends Error {
   constructor() {
     super("The document sync context changed.");
+  }
+}
+
+/** The request budget holds a read before a send: the page comes back when it allows one. */
+class SnapshotWait extends Error {
+  constructor() {
+    super("The snapshot waits for the request budget.");
   }
 }
 
@@ -387,6 +407,7 @@ export class DocumentSender {
   private attached?: { context: SendContext; timers: Timers };
   private timer?: { handle: unknown; at: number };
   private repairs = new Map<string, DependencyRepair>();
+  private moveRepairs = new Map<string, MoveRepair>();
   /** Set when attached: the first scheduled pass looks for rows that an earlier launch left. */
   private discover = false;
   /** The page that made the last request. The next pass starts after it. */
@@ -416,7 +437,8 @@ export class DocumentSender {
     return (this.options.now ?? Date.now)();
   }
 
-  private mono() {
+  /** The sender's monotonic clock, which its sessions share (`MOVE_READ_FRESH_MS`). */
+  mono() {
     return (this.options.monotonic ?? monotonic)();
   }
 
@@ -472,6 +494,12 @@ export class DocumentSender {
   setRepair(pageId: string, repair: DependencyRepair | undefined) {
     if (repair) this.repairs.set(pageId, repair);
     else this.repairs.delete(pageId);
+  }
+
+  /** The open session does the repair before a send to its page (`MoveRepair`); without one, the sender does. */
+  setMoveRepair(pageId: string, repair: MoveRepair | undefined) {
+    if (repair) this.moveRepairs.set(pageId, repair);
+    else this.moveRepairs.delete(pageId);
   }
 
   /** Schedules a send 2 seconds after the last edit or 10 seconds after the oldest unsent edit, whichever comes first. */
@@ -700,6 +728,8 @@ export class DocumentSender {
     };
     const reconciled = await this.reconcile(id, state, context);
     if (reconciled) return reconciled;
+    const moved = await this.repairMoves(id, state, context);
+    if (moved) return moved;
     for (let round = 0; round < 64; round++) {
       if (!this.ready(context)) return "stop";
       const edits = state.edits;
@@ -825,6 +855,104 @@ export class DocumentSender {
       yield* reconcileDocumentRows(tx, id, update, target, newId);
     });
     return undefined;
+  }
+
+  /**
+   * Before the page's rows leave, once per send: when they hold a move another replica may have written into (a join, a
+   * split that moves text) or typing into a text node a browser may merge away, the server's state is read and the
+   * moves are repaired against it first (the README, "Edits that move text"). The open session repairs its own document
+   * (`MoveRepair`); without one, `repairStored` builds the same document from the replica. A change of context ends the
+   * attempt, and the request budget makes the page wait (the outcome returned). Any other failure, of the read or the
+   * repair, lets the rows go as they are: the update route's answer, a refusal included, decides as it did before.
+   */
+  private async repairMoves(id: string, state: PageState, context: SendContext): Promise<Outcome | undefined> {
+    const snapshot = context.wire.snapshot;
+    if (!snapshot) return;
+    let waiting = false;
+    const read = async (generation: string, stateVector?: Uint8Array) => {
+      if (!this.snapshotAllowed(state)) {
+        waiting = true;
+        throw new SnapshotWait();
+      }
+      return snapshot(id, generation, stateVector);
+    };
+    try {
+      const repair = this.moveRepairs.get(id);
+      await (repair ? repair(id, read) : this.repairStored(id, read));
+    } catch (error) {
+      if (waiting) return "done";
+      if (error instanceof ContextChanged) throw error;
+    }
+    return undefined;
+  }
+
+  /**
+   * The repair before a send while no session has the page open, on the document a session would build from the
+   * replica. When it reads, what the server holds beyond the replica and the repair are stored in one write, as a
+   * remote row and an editor row with no typed text, provided the page's rows did not change meanwhile and no session
+   * opened the page. A page created on this iPad has no other replica's edits until it is sent, so it is left out.
+   */
+  private async repairStored(id: string, read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>) {
+    const { policy, newId, available } = this.options;
+    const found = await this.replica.readSnapshot(function* (tx) {
+      const plan = yield* readPlan(tx, id, policy);
+      if (!plan?.sendable.length || plan.draft || !plan.writable || isBlocked(plan)) return;
+      const rows = yield* readStoredRows(tx, id);
+      // Decided from the rows first: the document is built only when an unsent row may move text or need a read.
+      if (!rows.some((row) => row.origin === "local" && !row.acknowledged && !row.server && mayMove(row.bytes))) return;
+      const [downloaded] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [id]);
+      if (!downloaded) return;
+      return { plan, body: downloaded.body, rows };
+    });
+    if (!found || this.moveRepairs.has(id)) return;
+    const { plan, rows } = found;
+    const { doc, tracker, known, broken } = openTracked(found.body, rows);
+    try {
+      if (broken || !known || pending(doc) || !tracker.unsettled(known)) return;
+      const vector = encodeStateVector(doc);
+      const snapshot = await read(plan.generation, vector.length <= VECTOR_LIMIT ? vector : undefined);
+      // Stored as what the document lacks of the reply, whether the server answered with all it holds or the rest.
+      const update = diffUpdate(snapshot.update, vector);
+      const server = serverSnapshot(update, snapshot.stateVector);
+      const store = adds(doc, update);
+      // What the server holds now, as the session tells the tracker before it applies a read.
+      tracker.serverHolds(server.sv);
+      applyUpdate(doc, update);
+      if (pending(doc)) return;
+      const repaired: Uint8Array[] = [];
+      const record = (bytes: Uint8Array, origin: unknown) => {
+        if (origin === DOCUMENT_REPAIR_ORIGIN) repaired.push(bytes);
+      };
+      doc.on("update", record);
+      try {
+        tracker.repair(server);
+      } finally {
+        doc.off("update", record);
+      }
+      const repair = repaired.length ? mergeUpdates(repaired) : undefined;
+      // Larger than a row: not repaired (the README, "Edits that move text").
+      if ((!store && !repair) || (repair && repair.length > UPDATE_LIMIT)) return;
+      const sequences = rows.map(({ sequence }) => sequence);
+      const remote = newId();
+      const operationId = newId();
+      const sessions = this.moveRepairs;
+      await this.replica.write(function* (tx) {
+        const current = yield* readPlan(tx, id, policy);
+        const now = yield* tx.all<{ sequence: number }>("SELECT sequence FROM document_updates WHERE page_id = ? ORDER BY sequence", [id]);
+        if (!sameContext(current, plan) || !current.writable || now.length !== sequences.length || now.some(({ sequence }, i) => sequence !== sequences[i])) {
+          throw new ContextChanged();
+        }
+        guardCommit(tx, () => {
+          if (!available()) throw new ConnectionError("cancelled");
+          if (sessions.has(id)) throw new ContextChanged();
+        });
+        if (store) yield* appendDocumentUpdate(tx, { pageId: id, operationId: remote, bytes: update, origin: "remote" });
+        if (repair) yield* appendDocumentEdit(tx, { pageId: id, session: plan.session, generation: plan.generation, update: repair, typed: "", operationId });
+      });
+    } finally {
+      tracker.destroy();
+      doc.destroy();
+    }
   }
 
   /**
@@ -1298,9 +1426,11 @@ export function documentUpdateWire(connection: Pick<ConnectionClient, "pinAccoun
         throw new Error("Invalid Document receipt.");
       }
     },
-    async snapshot(id, incarnation) {
+    async snapshot(id, incarnation, stateVector) {
       const account = await connection.pinAccount(identity);
-      const response = await account.request(`${mobileApiPrefix}/documents/snapshot?${new URLSearchParams({ id, incarnation })}`);
+      const query = new URLSearchParams({ id, incarnation });
+      if (stateVector) query.set("stateVector", base64url(stateVector));
+      const response = await account.request(`${mobileApiPrefix}/documents/snapshot?${query}`);
       const snapshot = mobileDocumentSnapshotSchema.parse(response.notModified ? null : response.data);
       if (snapshot.id !== id || snapshot.incarnation !== incarnation) throw new Error("Invalid Document snapshot.");
       return { update: decode(snapshot.update), stateVector: decode(snapshot.stateVector) };

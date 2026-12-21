@@ -16,6 +16,8 @@ interface Scenario {
   removesText?: readonly [path: string, from: number, to: number];
   webAlsoRemoves?: readonly string[];
   webAlsoRemovesText?: readonly [path: string, from: number, to: number];
+  /** Text types the native edit empties where the web deletes them (`webAlsoRemoves`): their characters go. */
+  nativeAlsoRemovesText?: readonly (readonly [path: string, from: number, to: number])[];
   trailingParagraph?: boolean;
 }
 
@@ -271,7 +273,13 @@ export const structureScenarios: readonly Scenario[] = [
     document: breakProse,
     target: [1],
     command: { type: "splitBlock", offset: 3 },
-    removes: ["1/1", "1/2", "1/3", "1/4"],
+    // The native split empties the moved text types and keeps them, so typing that lands in them stays.
+    removes: ["1/1", "1/3"],
+    webAlsoRemoves: ["1/2", "1/4"],
+    nativeAlsoRemovesText: [
+      ["1/2", 0, 3],
+      ["1/4", 0, 3],
+    ],
   },
   {
     name: "split list item with mapped right siblings",
@@ -410,7 +418,11 @@ export function expectedRemovedNodes(scenario: Scenario, nodes: ReturnType<typeo
 }
 
 export function expectedRemovedCharacters(scenario: Scenario, actor: "native" | "web") {
-  const ranges = [scenario.removesText, actor === "web" ? scenario.webAlsoRemovesText : undefined];
+  const ranges = [
+    scenario.removesText,
+    actor === "web" ? scenario.webAlsoRemovesText : undefined,
+    ...(actor === "native" ? (scenario.nativeAlsoRemovesText ?? []) : []),
+  ];
   return ranges.flatMap((range) => {
     if (!range) return [];
     const [path, from, to] = range;

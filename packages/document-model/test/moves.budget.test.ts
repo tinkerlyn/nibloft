@@ -1,0 +1,223 @@
+import { describe, expect, test } from "vitest";
+import * as Y from "yjs";
+import { bindDocument, MoveTracker } from "../src/index";
+import { apply, blocks, field, replica } from "./moves-fixture";
+
+/**
+ * What the tracker costs on large changes (the README, "Moves and their repair", bounds): the time a document spends
+ * applying a change with a tracker, beside the same change applied without one (main's iPad), for changes from the
+ * browser and from the iPad. Matching stops once `MAX_WORK` units are compared and keeps what it found, so the time
+ * stays bounded whatever the change. The ceilings are generous (a slow shared test machine); `MOVES_BUDGET_REPORT=1`
+ * prints the times.
+ */
+
+const { env } = (globalThis as typeof globalThis & { process: { env: Record<string, string | undefined> } }).process;
+const report = Boolean(env.MOVES_BUDGET_REPORT);
+/** Generous ceiling on the tracker's own time for one change, in milliseconds. */
+const CEILING_MS = 5_000;
+
+function paragraphs(n: number, prefix: string) {
+  return Array.from({ length: n }, (_, i) => {
+    const paragraph = new Y.XmlElement("paragraph");
+    const text = new Y.XmlText();
+    text.insert(0, `${prefix} paragraph ${i} of the text, with a few more words`);
+    paragraph.insert(0, [text]);
+    return paragraph;
+  });
+}
+
+function list(n: number, name: string) {
+  const node = new Y.XmlElement(name);
+  node.insert(
+    0,
+    Array.from({ length: n }, (_, i) => {
+      const item = new Y.XmlElement("listItem");
+      const paragraph = new Y.XmlElement("paragraph");
+      const text = new Y.XmlText();
+      text.insert(0, `Entry item number ${i} with some words`);
+      paragraph.insert(0, [text]);
+      item.insert(0, [paragraph]);
+      return item;
+    }),
+  );
+  return node;
+}
+
+function origin(fill: (fragment: Y.XmlFragment) => void) {
+  const doc = new Y.Doc();
+  doc.clientID = 1;
+  fill(doc.getXmlFragment(field));
+  return Y.encodeStateAsUpdate(doc);
+}
+
+/** Milliseconds to apply `update` on a document like the iPad's, with a tracker and without one. */
+function timed(start: Uint8Array, update: Uint8Array) {
+  const plain = replica(start, false);
+  let at = performance.now();
+  Y.applyUpdate(plain, update);
+  const without = performance.now() - at;
+  const doc = replica(start, false);
+  const tracker = new MoveTracker(doc);
+  at = performance.now();
+  Y.applyUpdate(doc, update);
+  const withTracker = performance.now() - at;
+  tracker.destroy();
+  return { without, withTracker, overhead: Math.max(0, withTracker - without) };
+}
+
+function check(label: string, times: ReturnType<typeof timed>) {
+  if (report) console.log(`${label}: ${times.without.toFixed(0)} ms without a tracker, ${times.withTracker.toFixed(0)} ms with one`);
+  expect(times.overhead).toBeLessThan(CEILING_MS);
+}
+
+describe("a change from the browser, read by the iPad", () => {
+  for (const n of [200, 1_000, 5_000]) {
+    test(`select all and paste: ${n} paragraphs replaced by ${n} others`, () => {
+      const start = origin((fragment) => fragment.insert(0, paragraphs(n, "Old")));
+      const web = replica(start);
+      const before = Y.encodeStateVector(web);
+      web.transact(() => {
+        const fragment = web.getXmlFragment(field);
+        fragment.delete(0, fragment.length);
+        fragment.insert(0, paragraphs(n, "New"));
+      });
+      check(`browser replaces ${n} paragraphs`, timed(start, Y.encodeStateAsUpdate(web, before)));
+    }, 120_000);
+
+    test(`a ${n}-item bullet list made an ordered list (every item copied)`, () => {
+      const start = origin((fragment) => fragment.insert(0, [list(n, "bulletList")]));
+      const web = replica(start);
+      const before = Y.encodeStateVector(web);
+      web.transact(() => {
+        const fragment = web.getXmlFragment(field);
+        fragment.delete(0, 1);
+        fragment.insert(0, [list(n, "orderedList")]);
+      });
+      check(`browser recreates a ${n}-item list`, timed(start, Y.encodeStateAsUpdate(web, before)));
+    }, 120_000);
+  }
+
+  test("a large paste: 5,000 paragraphs added", () => {
+    const start = origin((fragment) => fragment.insert(0, paragraphs(10, "Old")));
+    const web = replica(start);
+    const before = Y.encodeStateVector(web);
+    web.getXmlFragment(field).insert(5, paragraphs(5_000, "Pasted"));
+    check("browser pastes 5,000 paragraphs", timed(start, Y.encodeStateAsUpdate(web, before)));
+  }, 120_000);
+
+  test("select all and delete: 5,000 paragraphs removed", () => {
+    const start = origin((fragment) => fragment.insert(0, paragraphs(5_000, "Old")));
+    const web = replica(start);
+    const before = Y.encodeStateVector(web);
+    web.transact(() => {
+      const fragment = web.getXmlFragment(field);
+      fragment.delete(0, fragment.length);
+      fragment.insert(0, paragraphs(1, "Empty"));
+    });
+    check("browser deletes 5,000 paragraphs", timed(start, Y.encodeStateAsUpdate(web, before)));
+  }, 120_000);
+});
+
+describe("a change made on the iPad", () => {
+  for (const n of [200, 1_000, 5_000]) {
+    test(`select all and paste of ${n} paragraphs over ${n} others`, () => {
+      const start = origin((fragment) => fragment.insert(0, paragraphs(n, "Old")));
+      const times = { without: 0, withTracker: 0, overhead: 0 };
+      for (const tracked of [false, true]) {
+        const doc = replica(start, false);
+        const tracker = tracked ? new MoveTracker(doc) : undefined;
+        const at = performance.now();
+        doc.transact(() => {
+          const fragment = doc.getXmlFragment(field);
+          fragment.delete(0, fragment.length);
+          fragment.insert(0, paragraphs(n, "New"));
+        });
+        const spent = performance.now() - at;
+        if (tracked) times.withTracker = spent;
+        else times.without = spent;
+        tracker?.destroy();
+      }
+      times.overhead = Math.max(0, times.withTracker - times.without);
+      check(`iPad replaces ${n} paragraphs`, times);
+    }, 120_000);
+  }
+
+  test("Enter in a paragraph of 100,000 characters: the half that moves is matched within the bounds", () => {
+    const long = "word ".repeat(20_000);
+    const start = origin((fragment) => {
+      const paragraph = new Y.XmlElement("paragraph");
+      const text = new Y.XmlText();
+      text.insert(0, long);
+      paragraph.insert(0, [text]);
+      fragment.insert(0, [paragraph]);
+    });
+    const times = { without: 0, withTracker: 0, overhead: 0 };
+    for (const tracked of [false, true]) {
+      const doc = replica(start, false);
+      const tracker = tracked ? new MoveTracker(doc) : undefined;
+      const model = bindDocument(doc.getXmlFragment(field));
+      const at = performance.now();
+      expect(apply(model, { type: "splitBlock", block: model.project().blocks[0]!.ref, offset: 30_000 })).toMatchObject({ ok: true });
+      const spent = performance.now() - at;
+      if (tracked) {
+        times.withTracker = spent;
+        // The move was found: the iPad asks for a read before it sends it.
+        expect(tracker!.unsettled()).toBe(true);
+      } else times.without = spent;
+      tracker?.destroy();
+    }
+    times.overhead = Math.max(0, times.withTracker - times.without);
+    check("iPad splits a 100,000-character paragraph", times);
+  }, 120_000);
+});
+
+describe("a read that settles the iPad's copy of text the browser moved into a paragraph the iPad removed", () => {
+  // The settle compares the copy with the text hidden on the iPad (`hiddenCopies`): units times units, by diagonals
+  // up to `MAX_WORK`, by character past it.
+  for (const n of [1_500, 20_000]) {
+    test(`${n.toLocaleString("en")} characters moved by both: compared ${n * n > 4_000_000 ? "by character, past the bound" : "in full"}`, () => {
+      const paragraph = (value: string) => {
+        const node = new Y.XmlElement("paragraph");
+        const text = new Y.XmlText();
+        text.insert(0, value);
+        node.insert(0, [text]);
+        return node;
+      };
+      const long = "word ".repeat(n / 5);
+      const start = origin((fragment) => fragment.insert(0, [paragraph("Alpha"), paragraph("Empty"), paragraph(long)]));
+      const server = replica(start);
+      const web = replica(start);
+      // The browser joins the long paragraph into the one the iPad deletes.
+      const before = Y.encodeStateVector(web);
+      web.transact(() => {
+        const fragment = web.getXmlFragment(field);
+        const left = (fragment.get(1) as Y.XmlElement).get(0) as Y.XmlText;
+        left.insert(left.length, long);
+        fragment.delete(2, 1);
+      });
+      Y.applyUpdate(server, Y.encodeStateAsUpdate(web, before));
+      const update = Y.encodeStateAsUpdate(server, Y.encodeStateVector(replica(start)));
+      const times = { without: 0, withTracker: 0, overhead: 0 };
+      for (const tracked of [false, true]) {
+        const doc = replica(start, false);
+        const tracker = tracked ? new MoveTracker(doc) : undefined;
+        tracker?.serverHolds(Y.snapshot(replica(start)).sv);
+        const model = bindDocument(doc.getXmlFragment(field));
+        expect(apply(model, { type: "deleteBlock", block: model.project().blocks[1]!.ref })).toMatchObject({ ok: true });
+        expect(apply(model, { type: "joinBlocks", block: model.project().blocks[0]!.ref, next: model.project().blocks[1]!.ref })).toMatchObject({ ok: true });
+        const at = performance.now();
+        Y.applyUpdate(doc, update);
+        tracker?.repair(Y.snapshot(server));
+        const spent = performance.now() - at;
+        if (tracked) {
+          times.withTracker = spent;
+          // Nothing shows the browser's copy on the iPad: the iPad's stays.
+          expect(blocks(doc)).toEqual([`Alpha${long}`]);
+        } else times.without = spent;
+        tracker?.destroy();
+      }
+      times.overhead = Math.max(0, times.withTracker - times.without);
+      check(`iPad settles against ${n} hidden characters`, times);
+    }, 120_000);
+  }
+});

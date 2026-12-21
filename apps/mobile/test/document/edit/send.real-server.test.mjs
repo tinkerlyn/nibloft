@@ -682,8 +682,9 @@ it("after signing in again, reconciles the rows of the earlier session against t
   const snapshots = f.snapshots.length;
   f.advance(61_000);
   await ipad.flush();
-  // The downloaded body with the acknowledged row is a complete copy: no snapshot.
-  expect(f.snapshots.length).toBe(snapshots);
+  // The downloaded body with the acknowledged row is a complete copy: no snapshot to place the rows. The one read is
+  // the one before the send: the last typing is in a paragraph that holds nothing the server holds.
+  expect(f.snapshots.length).toBe(snapshots + 1);
   const after = f.sent.slice(before);
   expect(after.map(({ status }) => status)).toEqual([200]);
   const [renumbered] = ids(after[0]);
@@ -781,8 +782,12 @@ it("when the session ends for good, the recovery scrub and the export keep only 
   const ipad = await f.device();
   const { id, split, typed } = await unsentOnServerText(f, ipad);
   ok(await f.browser.post("/api/admin/settings/revoke-device-sessions", {}));
+  const snapshots = f.snapshots.length;
   await ipad.flush();
-  expect(f.sent.map(({ status }) => status)).toEqual([401]);
+  // The rows hold a split, so the sender reads the server before it sends them: that read meets the ended session, and
+  // the client makes no request after it.
+  expect(f.snapshots.slice(snapshots)).toEqual([id]);
+  expect(f.sent).toEqual([]);
   // The two rows were merged into one before the request, and the refusal kept it.
   expect(await ipad.rows(id)).toEqual([expect.objectContaining({ dispatched: 1, acknowledged: 0 })]);
   const { recovery } = await recoveryExport(ipad, f.identity);

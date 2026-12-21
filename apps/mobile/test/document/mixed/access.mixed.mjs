@@ -57,7 +57,8 @@ const OWN = ["iunsentone", "iunsenttwo"];
 /**
  * An open session on a page holding the owner's text, the browser's typing (remote rows), the iPad's sent edit
  * (acknowledged rows) and two unsent edits; with `enter`, also an unsent Enter in the middle of the owner's line,
- * whose row copies the rest of the line, the owner's and the browser's text with it.
+ * whose row copies the shorter half of the line, the owner's words and the iPad's sent edit with it (the longer half
+ * stays in place).
  */
 async function revokeWithUnsent({ enter }) {
   const w = await mixedWorld();
@@ -87,7 +88,7 @@ async function revokeWithUnsent({ enter }) {
   if (enter) {
     // The Enter's unsent row carries other people's text (it is no typing of the iPad's).
     const rows = await unsent(ipad, pageId);
-    expect(rows.some(({ bytes }) => updateTexts(bytes).some((text) => text.includes("qzxownertoken") && text.includes("wbrowsertoken")))).toBe(true);
+    expect(rows.some(({ bytes }) => updateTexts(bytes).some((text) => text.includes("Owner") && text.includes("iackedtoken")))).toBe(true);
   }
 
   okJson(await tab.api("DELETE", `/workspaces/${w.workspaceId}/members/${w.writerId}`));
@@ -135,6 +136,62 @@ it("after a revoke, neither the replica's database file nor its write-ahead log 
   const { ipad } = await revokeWithUnsent({ enter: true });
   const kept = await keptAnywhere(ipad, FOREIGN);
   expect(kept).toEqual(Object.fromEntries(FOREIGN.map((token) => [token, []])));
+});
+
+/**
+ * A Backspace join and own typing, both unsent, then the browser's typing in the paragraph the join removed, which the
+ * iPad's next read rescues into the joined paragraph as an unsent repair row (the iPad editor's README, "Edits that move
+ * text"); then `end` ends access. The browser's rescued typing is kept nowhere, decoded or raw, the write-ahead log
+ * included, and the recovery text holds the iPad's typing alone.
+ */
+async function endWithRepair(end) {
+  const w = await mixedWorld();
+  const ipad = await w.device();
+  const pageId = await w.page([paragraph("Alpha qzxownermove"), paragraph("Beta qzxsecondline")], ipad);
+  const pane = ipad.open(pageId);
+  await ipad.settle();
+  const tab = await w.web.open(pageId);
+  w.network.holdUpdates = true;
+  expect(applied(pane.typeAt("qzxownermove", " iunsentmove"))).toBe(true);
+  expect(applied(pane.joinBackward("Beta"))).toBe(true);
+  await ipad.drafts.journal.settled();
+  await tab.typeEnd(1, " wrescuetoken");
+  await w.waitStored(pageId, ["wrescuetoken"]);
+  await ipad.poll();
+  expect(pane.text()).toEqual(["Alpha qzxownermove iunsentmoveBeta qzxsecondline wrescuetoken"]);
+  await ipad.drafts.journal.settled();
+  // The repair's unsent row carries the browser's typing (it is no typing of the iPad's).
+  const rows = await unsent(ipad, pageId);
+  expect(rows.some(({ bytes }) => updateTexts(bytes).some((text) => text.includes("wrescuetoken")))).toBe(true);
+  await end({ w, tab, ipad, pageId });
+  expect(ipad.state(pageId)).toEqual({ status: "ended" });
+  expect(await held(ipad, pageId)).toEqual(none);
+  expect(await ipad.recovered(pageId)).toBe(" iunsentmove");
+  const recovery = updateTexts(await recoveryBytes(ipad, pageId));
+  expect(recovery.some((text) => text.includes("wrescuetoken"))).toBe(false);
+  const tokens = ["wrescuetoken", "qzxownermove", "qzxsecondline"];
+  expect(await keptAnywhere(ipad, tokens)).toEqual(Object.fromEntries(tokens.map((token) => [token, []])));
+}
+
+it("when access ends with an unsent repair that rescued the browser's typing, keeps that typing nowhere, decoded or raw", async () => {
+  await endWithRepair(async ({ w, tab, ipad }) => {
+    okJson(await tab.api("DELETE", `/workspaces/${w.workspaceId}/members/${w.writerId}`));
+    expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
+    await ipad.settle();
+  });
+});
+
+it("when a page with an unsent repair is deleted for good from the trash, keeps the rescued typing nowhere, decoded or raw", async () => {
+  await endWithRepair(async ({ tab, ipad, pageId }) => {
+    okJson(await tab.api("DELETE", `/pages/${pageId}`));
+    expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
+    await ipad.settle();
+    // In the trash, the rows are held with their IDs and bytes (README, "Trash"); deleted for good, access ends.
+    expect(await ipad.replica.read("SELECT page_id FROM document_trash")).toEqual([{ page_id: pageId }]);
+    okJson(await tab.api("DELETE", `/pages/${pageId}/permanent`));
+    expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
+    await ipad.settle();
+  });
 });
 
 it("when access to several pages ends at once, one of them with a snapshot row, keeps nothing of any of them", async () => {
@@ -232,7 +289,8 @@ it("merges with a history restore made in the browser while the iPad edited offl
   expect(pane.text()).toEqual(["Hist alpha wfirstword wlaterword", "Hist beta"]);
 
   w.network.online = false;
-  // Typed inside a paragraph the restore replaces: hidden with it (server README, "Submit updates").
+  // Typed inside a paragraph the restore replaces, unseen by the browser: it follows the restored copy of the
+  // paragraph's text instead of being hidden with it (the iPad editor's README, "Edits that move text").
   expect(applied(pane.typeAt("wlaterword", " ihiddenword"))).toBe(true);
   // A new paragraph at the top level, whose parent survives the restore.
   expect(applied(pane.splitAt("beta"))).toBe(true);
@@ -259,7 +317,7 @@ it("merges with a history restore made in the browser while the iPad edited offl
     expect(count(text, "Hist alpha"), `Hist alpha in ${side}`).toBe(1);
     expect(count(text, "Hist beta"), `Hist beta in ${side}`).toBe(1);
     expect(count(text, "wlaterword"), `wlaterword in ${side}`).toBe(0);
-    expect(count(text, "ihiddenword"), `ihiddenword in ${side}`).toBe(0);
+    expect(count(text, "ihiddenword"), `ihiddenword in ${side}`).toBe(1);
   }
   expect(texts.browser).toBe(texts.server);
   expect(texts.ipadModel).toBe(texts.server);
@@ -289,6 +347,8 @@ it("follows a history restore made in the browser while the iPad is online with 
   expect(applied(pane.typeAt("beta", " isentword"))).toBe(true);
   await ipad.flush();
   await w.waitStored(pageId, ["isentword"]);
+  // The browser shows the sent word, and restores over it before the iPad reads again: the acknowledgment holds it.
+  await tab.waitFor("isentword", true);
   expect(pane.text()).toEqual(["Live alpha wfirstword wlaterword", "Live beta isentword"]);
 
   // The browser restores the version from before both; the iPad, online with the page open, follows.

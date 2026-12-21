@@ -33,6 +33,7 @@ export type {
   TextSplice,
 } from "./projection";
 export type { Attribute, Attributes, BlockName, InlineAtomName, MarkName } from "./schema";
+export { DOCUMENT_REPAIR_ORIGIN, MoveTracker, type MoveTrackerOptions } from "./moves";
 
 export const DOCUMENT_FIELD = "default";
 export const DOCUMENT_EDIT_ORIGIN = Symbol("Nibloft Document edit");

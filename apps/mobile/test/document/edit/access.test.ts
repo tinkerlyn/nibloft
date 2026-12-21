@@ -236,7 +236,7 @@ describe("reconciliation after a restore", () => {
   });
 
   it.each([
-    ["places every row, without asking for a snapshot", false],
+    ["places every row, reading only before it sends typing in a new paragraph", false],
     ["cannot place some rows, and asks the server for its copy once before they become recovery text", true],
   ])("reconciles from the downloaded body of the new generation when it %s", async (_, dependent) => {
     const d = await device();
@@ -252,7 +252,9 @@ describe("reconciliation after a restore", () => {
     );
     const snapshot = vi.spyOn(d.server, "snapshot");
     await d.flush();
-    expect(snapshot).toHaveBeenCalledTimes(dependent ? 1 : 0);
+    // One read before the send: "two" is unsent typing in a paragraph that holds nothing the server holds (README,
+    // "Edits that move text"). The server's copy is asked for only when some rows cannot be placed.
+    expect(snapshot).toHaveBeenCalledTimes(dependent ? 2 : 1);
     expect(d.server.accepted.filter(({ generation: value }) => value === RESTORED)).toHaveLength(1);
     expect(await d.recovered()).toBe(dependent ? "three\nfour" : undefined);
   });

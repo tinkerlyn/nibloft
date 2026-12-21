@@ -160,6 +160,8 @@ export function freshFlattening(doc: Y.Doc) {
 
 export type Fault = {
   snapshot?: (pageId: string) => Error | "lose" | undefined;
+  /** The sender's read before a send (`MoveRepair`), which `snapshot` does not see. */
+  senderSnapshot?: (pageId: string) => Error | "lose" | undefined;
   changes?: () => Error | undefined;
   send?: (pageId: string, updates: readonly { id: string; update: string }[]) => Error | "lose" | undefined;
 };
@@ -170,8 +172,9 @@ export type Fault = {
  * a launch publishes it.
  */
 /**
- * `clientIds`: the Yjs client ID each editing document takes before its first edit. Yjs orders concurrent inserts by
- * client ID, so a run that should repeat exactly draws them from its seed.
+ * `clientIds`: the Yjs client ID each editing document takes before its first edit, which its session's move tracker
+ * learns as this iPad's own. Yjs orders concurrent inserts by client ID, so a run that should repeat exactly draws them
+ * from its seed.
  */
 export async function world(cleanup: (() => Promise<unknown>)[], pages: PageFrame[] = [page("p")], options: { clientIds?: () => number } = {}) {
   const time = manualTime();
@@ -195,6 +198,13 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
    * clock after it, which orders it among every write to the page.
    */
   const sent: { at: number; order: number; id: string; update: Uint8Array }[] = [];
+  /**
+   * The page's head on the server's Document clock at each read whose answer reached this iPad: its sessions' pulls
+   * (`session`), its body downloads (`body`), its sender's read before a send for moves (`moves`), all of which the iPad
+   * stores, and the sender's other reads (`sender`), which leave its document as it was. A read with a lower head than
+   * a send (`sent`) came before it.
+   */
+  const reads: { kind: "session" | "body" | "moves" | "sender"; pageId: string; order: number }[] = [];
 
   /**
    * `realQueue`: the session holds the page through a real `DownloadQueue`, which downloads a missing body itself
@@ -230,7 +240,16 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
           };
           await (guard ? guard(start) : start());
         },
-        snapshot: async (pageId, wireGeneration) => server.snapshotAt(pageId, wireGeneration),
+        // Only the read before a send for moves (`repairMoves` in send.ts) passes a state vector, undefined or not; the
+        // sender's other reads (reconciling, expired IDs, missing dependencies) pass none.
+        snapshot: async (pageId, wireGeneration, ...vector: [stateVector?: Uint8Array]) => {
+          const failure = fault.senderSnapshot?.(pageId);
+          if (failure instanceof Error) throw failure;
+          const snapshot = server.snapshotAt(pageId, wireGeneration, vector[0]);
+          if (failure === "lose") throw new ConnectionError("timeout", { delivery: "unknown" });
+          reads.push({ kind: vector.length ? "moves" : "sender", pageId, order: Number(server.sequence(pageId)) });
+          return snapshot;
+        },
       },
       online: () => alive && online(),
       refresh: async () => {
@@ -249,6 +268,7 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
           beforeSend?.checkAtDispatch?.();
           if (wanted !== server.generation) throw refuse(409, "mobile_generation_changed");
           if (server.access.get(pageId) === "hidden") throw refuse(404, "not_found");
+          reads.push({ kind: "body", pageId, order: Number(server.sequence(pageId)) });
           return { version: server.sequence(pageId), bytes: server.snapshot(pageId).update, dependencies: [], requiredAssets: [] };
         },
         verify: () => true,
@@ -292,6 +312,7 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
         if (failure instanceof Error) throw failure;
         const snapshot = server.snapshotAt(pageId, generation, stateVector);
         if (failure === "lose") throw new ConnectionError("timeout", { delivery: "unknown" });
+        reads.push({ kind: "session", pageId, order: Number(server.sequence(pageId)) });
         return snapshot;
       },
     };
@@ -323,6 +344,12 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
         if (clientIds && !seeded.has(doc())) {
           seeded.add(doc());
           doc().clientID = clientIds();
+          // The build's move tracker took the document's first client ID as this iPad's own; the app never changes it.
+          // Without the new one, the tracker would count this iPad's typing as another replica's: nothing to follow,
+          // and no read before a send for it.
+          (sessions as unknown as { sessions: Map<string, { tracker?: { addOwn(client: number): void } }> }).sessions
+            .get(pageId)
+            ?.tracker?.addOwn(doc().clientID);
         }
         // Card previews refresh on the manual clock, after the controller's debounce.
         const schedule = (run: () => void, ms: number) => {
@@ -455,6 +482,7 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
       async download(pageId = "p") {
         const { update } = server.snapshot(pageId);
         const version = server.sequence(pageId);
+        reads.push({ kind: "body", pageId, order: Number(version) });
         await replica.write(function* (tx) {
           yield* saveBody(tx, pageId, update, catalog.generation);
           yield* tx.run({ table: "download_pages", key: pageId }, "UPDATE download_pages SET version = ? WHERE page_id = ?", [version, pageId]);
@@ -516,7 +544,7 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
     };
   }
 
-  return { root, catalog, fault, log, sent, launch };
+  return { root, catalog, fault, log, sent, reads, launch };
 }
 export type Device = ReturnType<typeof ipad>;
 export type World = Awaited<ReturnType<typeof world>>;

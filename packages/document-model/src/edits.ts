@@ -295,7 +295,26 @@ function truncate(entry: Entry, offset: number) {
   const keep = segment.kind === "text" && (segment.start < offset || entry.segments.length === 1);
   if (keep && segment.kind === "text" && segment.end > offset) segment.y.delete(offset - segment.start, segment.end - offset);
   const drop = boundary + Number(keep);
-  if (drop < y.length) y.delete(drop, y.length - drop);
+  // A later text node loses its characters but stays: typing another device adds to it stays in this paragraph.
+  for (let index = y.length - 1; index >= drop; index--) {
+    const child = y.get(index);
+    if (child instanceof Y.XmlText) {
+      if (child.length) child.delete(0, child.length);
+    } else y.delete(index, 1);
+  }
+}
+
+/**
+ * Removes the first `offset` units of a paragraph without atoms, the mirror of `truncate`: a text node before the
+ * caret loses its characters but stays, so that what another device adds to it (y-tiptap writes its typing into the
+ * paragraph's first text node) stays in this paragraph.
+ */
+function trimStart(entry: Entry, offset: number) {
+  for (let index = entry.segments.length - 1; index >= 0; index--) {
+    const part = entry.segments[index];
+    if (part.kind !== "text" || part.start >= offset) continue;
+    part.y.delete(0, Math.min(part.end, offset) - part.start);
+  }
 }
 
 /** Two unchanged siblings with at least one shifted sibling anchor y-tiptap's reconciliation.
@@ -449,15 +468,17 @@ function split(snapshot: Inspection, entry: Entry, offset: number, read: ReadBlo
   const right = rightType.create(atEnd ? prose(original.attrs, ["textAlign"]) : original.attrs, original.content.cut(offset));
   if (!allows(snapshot, entry, 1, left, right)) return "unsupported-structure";
   const siblings = holder?.children ?? snapshot.roots;
+  // The half that stays keeps its items, and so a comment anchored in it and typing another device adds to it: the
+  // longer one, when the web's own choice does not decide (an atom split between mapped siblings).
+  const atoms = entry.segments.some((part) => part.kind === "atom");
   const keepRight =
     !atEnd &&
     (offset === 0 ||
-      (entry.segments.some((part) => part.kind === "atom") &&
-        !hasShiftedSiblingAnchors(siblings, entry.index) &&
-        prefersRight(entry, entry, left.content, right.content)));
+      (atoms && !hasShiftedSiblingAnchors(siblings, entry.index) && prefersRight(entry, entry, left.content, right.content)) ||
+      (!atoms && entry.view.length - offset > offset));
   if (keepRight) {
     const prefix = newElement(left);
-    const rewrite = rewriteSplitSuffix(entry, right, offset);
+    const rewrite = atoms ? rewriteSplitSuffix(entry, right, offset) : () => trimStart(entry, offset);
     return () => {
       rewrite();
       entry.parent.insert(entry.index, [prefix]);
@@ -804,13 +825,36 @@ function insertListItem(inspection: Inspection, intent: Extract<EditIntent, { ty
   };
 }
 
-function convertToList(inspection: Inspection, entry: Entry, name: ListName): Plan {
+/**
+ * Wraps a paragraph in a list. As TipTap's `toggleList` does, the item joins the list right before it, or else the
+ * list right after it, when that list is of the same kind; only a list between two such lists stays apart from the
+ * one after it (the web joins all three, which would recreate that list's items).
+ */
+function convertToList(inspection: Inspection, entry: Entry, name: ListName, read: ReadBlock): Plan {
   if (!entry.clean) return "protected-content";
   if (entry.view.kind !== "text-block" || !isList(name)) return "unsupported-structure";
   const paragraph = schema.nodes.paragraph.create(entry.clean.attrs, entry.clean.content);
   const itemType = schema.nodes[name === "taskList" ? "taskItem" : "listItem"];
-  const list = schema.nodes[name].createChecked(null, itemType.createChecked(null, paragraph));
+  const item = itemType.createChecked(null, paragraph);
+  const list = schema.nodes[name].createChecked(null, item);
   if (!allows(inspection, entry, 1, list)) return "unsupported-structure";
+  const siblings = inspection.parents.get(entry.parent)?.children ?? inspection.roots;
+  const position = siblings.indexOf(entry);
+  const sameKind = (neighbor: Entry | undefined) =>
+    neighbor && neighbor.view.kind === "block" && neighbor.view.name === name && neighbor.parent === entry.parent ? neighbor : undefined;
+  const before = position > 0 ? sameKind(siblings[position - 1]) : undefined;
+  const after = before ? undefined : sameKind(siblings[position + 1]);
+  const join = before ?? after;
+  if (join) {
+    read(join, "attributes");
+    const y = newElement(item);
+    const target = join.y as Y.XmlElement;
+    return () => {
+      entry.parent.delete(entry.index, 1);
+      target.insert(before ? target.length : 0, [y]);
+      return firstCaret(y);
+    };
+  }
   const y = newElement(list);
   return () => {
     entry.parent.delete(entry.index, 1);
@@ -1218,7 +1262,7 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
       return join(inspection, previous, entry, read);
     }
     case "convertToList":
-      return convertToList(inspection, entry, intent.listType);
+      return convertToList(inspection, entry, intent.listType, read);
     case "indentListItem":
       return changeIndent(inspection, entry, true, read);
     case "outdentListItem":

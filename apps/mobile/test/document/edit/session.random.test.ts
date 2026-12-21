@@ -181,6 +181,8 @@ async function run(seed: number, steps: number) {
   const webTokens = { exact: new Set<string>(), present: new Set<string>() };
   /** Every update the browser saved, with the page's head on the server's Document clock after it. */
   const webSaves: { order: number; update: Uint8Array }[] = [];
+  /** The head after each of the browser's Backspace joins (`JOINS`), among `webSaves`. */
+  const webJoins = new Set<number>();
   /** The server's state before each recent browser save, for a server that loses the saves after it. */
   let beforeSaves: { order: number; generation: string; update: Uint8Array }[] = [];
   const save = () => {
@@ -247,11 +249,17 @@ async function run(seed: number, steps: number) {
    */
   const lostByServer = new Set<string>();
   /**
-   * Tokens in the tail of a paragraph that Enter or a pasted line break moved to a new paragraph. Yjs moves text by
-   * deleting it and inserting a copy, so two iPads that split the same paragraph concurrently both copy its tail: such
-   * a token can end up there twice. Each must still be there at least once.
+   * Tokens in the half of a paragraph that Enter or a pasted line break moved to a new paragraph, or in a paragraph the
+   * browser joined to the one before. Yjs moves text by deleting it and inserting a copy, so two iPads that split the
+   * same paragraph concurrently both copy that half: such a token can end up there twice. Each must still be there at
+   * least once.
    */
   const moved = new Set<string>();
+  /**
+   * Tokens an iPad sent into a paragraph the browser had joined away, before it stored a read with the join, found when
+   * access ended (`sentIntoJoined`): the accepted loss of the edit README's "What remains".
+   */
+  const arrivedDeleted = new Set<string>();
   /** The Yjs item of each token found in a journal row, and the item of the text node it was typed into. */
   const items = new Map<string, Y.ID>();
   const parents = new Map<string, Y.ID>();
@@ -380,6 +388,11 @@ async function run(seed: number, steps: number) {
     // Every token it journaled and the server never acknowledged is in its recovery text.
     for (const name of ipad.journaled) {
       if (!recovered.has(name) && !occurrences(server.text("p"), name) && !droppedByRestore.has(name) && !deleted.has(name) && !rewritten(name)) {
+        if (sentIntoJoined(name)) {
+          count("sent into a paragraph the browser had joined away");
+          arrivedDeleted.add(name);
+          continue;
+        }
         violate(`${ipad.name}: ${name} was journaled, is not on the server and not in the recovery text`);
       }
     }
@@ -493,6 +506,32 @@ async function run(seed: number, steps: number) {
     return !((deleter.stored.get(name) ?? Infinity) < made);
   }
   /**
+   * The server holds the token's item deleted because the browser's Backspace joined its paragraph away (`webJoins`)
+   * before the token reached the server, and the iPad that sent it had not stored a read with the join before (a pull,
+   * a body, the read before a send for moves): typing into text the server holds leaves without a read, so there was
+   * nothing to follow, and it was deleted on arrival. Once acknowledged it is held text, which never follows a copy (the
+   * edit README, "Edits that move text"), and the acknowledgment made it the server's, not the iPad's to keep: "Typing
+   * sent into a node the server had deleted" under "What remains". A token whose iPad stored such a read first counts as
+   * lost.
+   */
+  function sentIntoJoined(name: string) {
+    const id = items.get(name);
+    if (!id) return false;
+    const updates = applied();
+    const parentOf = parentsOf(updates);
+    const chain: Y.ID[] = [id];
+    for (let parent = parents.get(name) ?? parentOf(id); parent && chain.length < 64; parent = parentOf(parent)) chain.push(parent);
+    const first = updates.filter(({ update }) => chain.some((node) => Y.isDeleted(deletesOf(update), node))).sort((a, b) => a.order - b.order)[0];
+    const holds = (update: Uint8Array) =>
+      Y.decodeUpdate(update).structs.some(
+        (struct) => struct.id.client === id.client && struct.id.clock <= id.clock && id.clock < struct.id.clock + struct.length,
+      );
+    const arrived = updates.filter(({ update }) => holds(update)).sort((a, b) => a.order - b.order)[0];
+    if (!first || first.ipad || !webJoins.has(first.order) || !arrived?.ipad || arrived.order <= first.order) return false;
+    // A read the iPad stored, with the join (a head at least the join's), before the send (a head below the send's).
+    return !arrived.ipad.device.reads.some(({ kind, pageId, order }) => kind !== "sender" && pageId === "p" && order >= first.order && order < arrived.order);
+  }
+  /**
    * Every item that carried this web mark or attribute is deleted on the server: an iPad whose document did not have it
    * yet moved that text or paragraph, and the model moves by deleting and inserting a copy, so the mark or attribute
    * stays on what was deleted. The text itself survives in the copy and is checked by its own tokens. Or they were
@@ -543,7 +582,8 @@ async function run(seed: number, steps: number) {
     const { index, text } = rng.pick(blocks);
     const ref = pane.view!.blocks[index]!.ref;
     const at = { block: ref, offset: boundary(text) };
-    const tail = tokensOf(text.slice(at.offset));
+    // The model keeps the longer half in place and moves the other one.
+    const tail = tokensOf(text.length - at.offset > at.offset ? text.slice(0, at.offset) : text.slice(at.offset));
     if (rng.chance(0.5)) {
       if (pane.edit({ type: "split", at }).status === "applied") {
         for (const name of tail) moved.add(name);
@@ -662,6 +702,36 @@ async function run(seed: number, steps: number) {
       (text.toDelta() as { attributes?: Record<string, unknown> }[]).every((op) => !Object.keys(op.attributes ?? {}).some((key) => key.startsWith("tm"))),
     );
     const kind = unmarked ? picked : "paragraph";
+    // With NIBLOFT_SESSION_JOINS=1, every third new paragraph is a Backspace at the start of one instead, as
+    // y-prosemirror writes it: its text, with its marks, goes to the end of the paragraph before, and it is deleted. No
+    // draw of its own: the walk up to it stays as it was. Off by default while seeds 9, 25 and 30 lose a journaled token
+    // with it on: the join reaches the iPad in a body stored while no session had the page open, and the next build has
+    // nothing to match the copy against (the FAULT test in session.moves.test.ts, and the edit README, "What remains").
+    const children = fragment.toArray();
+    const joined =
+      JOINS && kind === "paragraph" && serial % 3 === 0
+        ? paragraphs.find((element, index) => index > 0 && children.indexOf(element) === children.indexOf(paragraphs[index - 1]!) + 1)
+        : undefined;
+    if (joined) {
+      const before = children[children.indexOf(joined) - 1] as Y.XmlElement;
+      const target = before.toArray().find((child): child is Y.XmlText => child instanceof Y.XmlText) ?? new Y.XmlText();
+      const ops = joined
+        .toArray()
+        .flatMap((text) => (text instanceof Y.XmlText ? (text.toDelta() as { insert?: unknown; attributes?: Record<string, unknown> }[]) : []))
+        .filter((op): op is { insert: string; attributes?: Record<string, unknown> } => typeof op.insert === "string");
+      browser.doc.transact(() => {
+        if (ops.length && !target.parent) before.insert(before.length, [target]);
+        for (const op of ops) {
+          target.insert(target.length, op.insert, op.attributes ?? {});
+          for (const match of op.insert.matchAll(TOKEN)) moved.add(match[0]);
+        }
+        fragment.delete(children.indexOf(joined), 1);
+      });
+      save();
+      webJoins.add(Number(server.sequence("p")));
+      count("web join");
+      return;
+    }
     if (kind === "delete") {
       // The browser deletes a token and the space after it.
       const found = texts.flatMap((text) => {
@@ -1133,6 +1203,7 @@ async function run(seed: number, steps: number) {
     droppedByRestore,
     lostByServer,
     moved,
+    arrivedDeleted,
     deleted,
     webTokens,
     violations,
@@ -1142,6 +1213,7 @@ async function run(seed: number, steps: number) {
     converged: await converged(),
     rewritten,
     carriedAway,
+    sentIntoJoined,
   };
 }
 
@@ -1154,6 +1226,8 @@ const SEEDS = process.env.NIBLOFT_SESSION_SEED
   ? [Number(process.env.NIBLOFT_SESSION_SEED)]
   : Array.from({ length: Number(process.env.NIBLOFT_SESSION_SEEDS ?? 6) }, (_, i) => FIRST_SEED + i);
 const STEPS = Number(process.env.NIBLOFT_SESSION_STEPS ?? 160);
+// NIBLOFT_SESSION_JOINS=1 adds the browser's Backspace at the start of a paragraph (see `web`).
+const JOINS = process.env.NIBLOFT_SESSION_JOINS === "1";
 
 it.each(SEEDS)(
   "seed %i: sessions on three iPads and a browser converge, each journaled token reaches the server once",
@@ -1165,8 +1239,24 @@ it.each(SEEDS)(
 );
 
 async function sessionSeed(seed: number) {
-  const { server, ipads, typed, droppedByRestore, lostByServer, moved, deleted, webTokens, violations, log, states, converged, rewritten, carriedAway } =
-    await run(seed, STEPS);
+  const {
+    server,
+    ipads,
+    typed,
+    droppedByRestore,
+    lostByServer,
+    moved,
+    arrivedDeleted,
+    deleted,
+    webTokens,
+    violations,
+    log,
+    states,
+    converged,
+    rewritten,
+    carriedAway,
+    sentIntoJoined,
+  } = await run(seed, STEPS);
   const detail = `${log.slice(-25).join("\n")}\n${states.join("\n")}`;
   expect(violations, detail).toEqual([]);
   expect(converged, detail).toBe(true);
@@ -1196,12 +1286,14 @@ async function sessionSeed(seed: number) {
     }
     // A token typed into a model and journaled is on the server, unless access ended before it was sent (it is then
     // in the recovery text), a restore took it off the server, a writer deleted it, or the server holds it inside a
-    // text node another editor replaced before that editor's document had the token (`rewritten`).
+    // text node another editor replaced before that editor's document had the token (`rewritten`), or the browser joined
+    // its paragraph away before the iPad that sent it stored a read with the join (`sentIntoJoined`).
     if (ipad.journaled.has(name) && !ipad.recovered.has(name) && !droppedByRestore.has(name)) {
       if (rewritten(name)) {
         hiddenByRewrite++;
         continue;
       }
+      if (arrivedDeleted.has(name) || sentIntoJoined(name)) continue;
       expect.fail(`${name} lost\n${detail}`);
     }
   }
@@ -1272,6 +1364,7 @@ it.runIf(SEEDS.length >= 6)("generated every case the session must handle, and m
     "web unknown",
     "web mark",
     "web attribute",
+    ...(JOINS ? ["web join"] : []),
     "kill",
     "relaunch",
     "send lose",

@@ -1676,14 +1676,24 @@ Actions is off for this repository). A change to the editor session, the journal
 | An update request lost before it reaches the server | Every retry has the same ID and bytes; the server applies it once. | `delivery` | Pass |
 | The owner revokes access during an open session with unsent edits; also with an unsent Enter in the middle of another person's line | The session ends with the read-only refusal; no body, row, snapshot, head, edit or search entry is left; no other person's token in any table, decoded or raw; the iPad's own tokens only in the recovery update, which decodes to its typed text alone; no request afterwards. | `access` | Pass |
 | After a revoke, the replica's files | Neither the database file nor its write-ahead log holds another person's token, decoded or raw. | `access` | Pass |
+| Access ends with an unsent repair that rescued the browser's typing, by a revoke or by the page deleted for good from the trash | The rescued typing is in no table, file or write-ahead log, decoded or raw; the recovery text holds only the iPad's typing. | `access` | Pass |
 | Access to three pages ends at once, one of them with a snapshot row | Nothing of any of them is left, decoded or raw. | `access` | Pass |
 | Access ends while a request is in flight, before the server takes it and after it applied it | Only what never reached the server becomes recovery text. | `access` | Pass |
-| History restore in the browser while the iPad edits offline; and while the iPad is online with the page open | Convergence; the iPad's edit at a surviving parent once; its edit inside the replaced paragraph and the browser's later text nowhere. | `access` | Pass |
+| History restore in the browser while the iPad edits offline; and while the iPad is online with the page open | Convergence; the iPad's edit at a surviving parent once. Offline, its edit inside the replaced paragraph once, in the restored paragraph (see [Edits that move text](#edits-that-move-text)); online, its edit the server held before the restore and the browser's later text nowhere. | `access` | Pass |
 | Restore generation rotated while the iPad holds unsent edits | Integrating rows are sent once under the new generation with new IDs; the others are recovery text; no old ID is sent; a browser opening the page afresh writes nothing. | `access` | Pass |
 | Locked page, page moved to the trash and restored | The editor turns read-only and refuses typing; in the trash the session ends and the trash hold keeps the rows; after unlocking and restoring the same IDs and bytes are sent. | `access` | Pass |
 | The server loses text the iPad showed; the iPad signs in again with the editor closed | The iPad's copy keeps the text; it reaches the server once when the page next opens. | `faults` | Pass |
 | The server loses text that the iPad then typed into while its sends failed; sends resume | No bytes accepted twice; each token once. | `faults` | Pass |
 | Two text nodes, Enter on the iPad at the end of the paragraph while the browser types at the end | Every piece of text once, on every side; one block more. | `faults` | Pass |
+| Two text nodes: the iPad types at the end of a paragraph whose second text node the browser has just merged away | The typing shows once on every side, after the browser's text. | `faults` | Pass |
+| Two text nodes ("wqy", then the iPad's "iqxk"): Enter on the iPad between the nodes, and inside the iPad's node, while the browser types at the end | Every piece of text once, on every side, and one block more. | `faults` | Pass |
+| Backspace-join on the iPad while the browser types at the end of the second paragraph, online within one probe; and after three hours offline | The browser's typing in the joined paragraph, once, where it was typed, on every side. | `faults` | Pass |
+| Enter on the iPad before a commented passage | The anchor still resolves to the passage, in the second paragraph. | `faults` | Pass |
+| A paragraph after a bulleted list made a bullet | It joins the list above, on the iPad as on the web. | `parity` | Pass |
+| Two iPads join the same paragraphs offline while the browser types into the joined paragraph | Every text once, on every side. | `moves` | Pass |
+| Killed between the join and its repair | The relaunched iPad's sender reads and repairs before it sends; every text once. | `moves` | Pass |
+| The repair runs after two reads and meets undo | Every text once, on every side. | `moves` | Pass |
+| An Enter every three seconds for two minutes, the page open | A read before each send of a move; no request refused; at most 25 requests in any minute; every word once on the server. | `moves` | Pass |
 | The faults in the table below | The correct behaviour, as stated there. | `faults`, `families.web`, `parity` | Pinned |
 
 **Fixtures per block family.** Web-authored fixtures are the model's own (`test/document/fixtures/editor-families.json`,
@@ -1720,15 +1730,11 @@ test; the reason is printed. Each runs alone by its name, for the fix that will 
 
 | Scenario | Fault today | Correct, after a fix | Where |
 | --- | --- | --- | --- |
-| Two text nodes: the iPad types at the end of a paragraph whose second text node the browser has just merged away | The typing is acknowledged and then shows nowhere. | The typing shows once on every side. | `replace` in `packages/document-model/src/edits.ts` writes into the last text node; see Paragraphs with two text nodes under [Not yet supported](#not-yet-supported). |
-| Two text nodes ("wqy", then the iPad's "iqxk"): the iPad presses Enter between the nodes while the browser types at the end | The iPad's whole node shows twice. | Every piece of text once, on every side, and one block more. Where the browser's text lands, in the first part or the second, is not asserted. | `split` and `truncate` in `edits.ts` delete the iPad's text after the caret and write a copy, while the browser's typing has copied the iPad's node into its own. |
-| The same with Enter inside the iPad's node | Everything after the caret shows twice. | The same. Enter at the end of the paragraph copies nothing and passes. | The same. |
-| Backspace-join on the iPad while the browser types at the end of the second paragraph, online within one probe; and after three hours offline | The browser's saved typing shows nowhere. | Assumed: the typing ends up in the joined paragraph, once, where it was typed, on every side. | `joinBackward` in `edits.ts` deletes the second paragraph and writes a copy of its text into the first. Yjs has no move. |
-| The same between two browsers (control) | The same: the web's own join loses it. | The same. | The web editor (y-tiptap's diff of the two paragraphs). |
-| Enter on the iPad before a commented passage; and in the browser (control) | The comment's anchor resolves to nothing, and the browser highlights nothing. | The anchor still resolves to the passage, in the second paragraph. | `split` in `edits.ts` (and y-tiptap on the web) deletes the text after the caret and writes a copy; the anchor's relative positions point into the deleted items. |
+| Backspace-join in one browser while another types at the end of the second paragraph (control; the iPad's form passes) | The other browser's saved typing shows nowhere. | The typing in the joined paragraph, once, where it was typed. | The web editor (y-tiptap's diff of the two paragraphs). Yjs has no move. |
+| Enter in the browser before a commented passage (control; the iPad's form passes) | The comment's anchor resolves to nothing, and the browser highlights nothing. | The anchor still resolves to the passage, in the second paragraph. | y-tiptap deletes the text after the caret and writes a copy; the anchor's relative positions point into the deleted items. |
 | After signing in again with the editor closed, the text the server lost is sent without waiting for the editor | It is sent only when the page next opens. | It reaches the server without the editor. | `reconcile` in `send.ts` with `knownServerState`; see [Known differences from the web](#known-differences-from-the-web). |
 | Today's web opens a body holding content of a newer web version | The web writes: it deletes the unknown inline node and block and the text under the unknown mark, and in some runs rewrites the paragraph with an unknown attribute. | The web writes nothing. | The web editor (y-tiptap), not the iPad. |
-| A paragraph after a bulleted list made a bullet | The iPad makes a new list; the web joins the list above. | The iPad joins it too. | `convertToList` in `edits.ts`. |
+| A paragraph between two bulleted lists made a bullet | The iPad joins the list above only; the web joins both. | The iPad joins both too. | `convertToList` in `edits.ts`: joining the list below as well recreates its items, a move this change leaves out. |
 
 **Shown to fail.** Each change below was made to product code for one run of the whole suite and reverted afterwards;
 every one turned at least one scenario red. A pinned fault whose observation changes counts as red too.
@@ -1798,6 +1804,15 @@ Document, deriving them took 0.02 ms a keystroke.
 
 The simulator check and the hardware run must keep the 100 ms p95 target while typing in that Document.
 
+No cost of the [move tracker](#edits-that-move-text) on a keystroke could be told apart from the spread between runs.
+In `session.measure.test.ts` (Node, 300 keystrokes, a shared machine with a load of 7 to 10), eight alternating runs
+of `main`'s session and model against this one gave medians of 0.52 and 0.56 ms for one block, 7.47 and 9.00 ms for
+the 5,000-item list and 7.29 and 8.17 ms for the long Document. The same code varied by up to 2.5 ms from run to run:
+six more runs of this change gave 7.7 to 9.4 ms for the list, against 7.6 ms for `main` in between, and this change
+measured within that spread with the tracker not listening (7.7 and 8.9 ms), with `main`'s model edits (7.9 and
+8.8 ms) and with an editing document that collects garbage (7.6 and 7.9 ms). A quieter machine is needed to measure
+below a millisecond. This holds for keystrokes; reads and repairs cost what "Edits that move text" gives.
+
 ## Edits that move text
 
 Yjs has no move. An edit that changes a paragraph's shape (Enter, Backspace at a block's start, a heading or list
@@ -1853,9 +1868,8 @@ written before the code.
    - *Settle*: when the server has deleted a unit the iPad moved and that move has not reached the server, the iPad
      deletes its copy. The server applies moves one at a time: of two devices that moved the same text, the first to
      reach the server keeps its copy, the other sees the source deleted and drops its own. Unless the other device's
-     copy may be in a node the iPad removed (a move of text the iPad deleted already, so not inferred: any character
-     the copy shares with such text, the copy decided whole) and no rescue shows it: then the iPad's copy stays, as
-     without the tracker.
+     copy may be in a node the iPad removed (any character the copy shares with such text, the copy decided whole) and
+     no rescue shows it (below): then the iPad's copy stays.
    - *Follow*: the iPad's own typing, not yet acknowledged, that ended inside a node another device moved, where a copy
      of that node's content is found, is copied after that device's copy of the unit before it.
    A rescued or followed item is also listed in the repair's delete set (it is deleted already, so this changes
@@ -1870,17 +1884,425 @@ written before the code.
    characters and keeps text nodes. `convertToList` joins the list above, or else the list below, when it is of the
    same kind.
 
+### As built
+
+The rule behind every choice below: when the tracker is not sure, it does nothing, and the loss is the one `main` has.
+A repair rests on what the iPad knows (its own edits, the rows the server acknowledged, what a read returned), never on
+a guess about what another device saw.
+
+- **Inferring moves** (`MoveTracker` in `packages/document-model/src/moves.ts`). A deleted run and an inserted run
+  are compared only when the deleted run lies in a node the transaction deleted, or the inserted run in a node it
+  created: text replaced inside one live text node is never a move. Every transaction first takes runs found whole in
+  another.
+  - *Own transactions* (the iPad's edits, undo and redo steps, replayed unsent rows and repairs) keep the looser
+    passes: a common stretch of at least four units (`MIN_PARTIAL`), then the units two runs share in order with few
+    others between them (at most a quarter of the shared units, two at least, while the two stretches hold at most
+    250,000 unit pairs, `MAX_NEAR`), as when an undo of a join restores text with typing inside it. They decide only
+    which of the iPad's own copies holds which of its own text.
+  - *Another device's transactions* are a move only on evidence covering a node: stretches of at least two units
+    (`MIN_STRICT`), compared pair by pair while the transaction holds at most 64 pairs of runs (`ALL_PAIRS`; a larger
+    one finds only whole runs), and a match is kept only while the matches together cover more than half of its deleted
+    run and more than half of each inserted item its copy lies in. A browser that deletes a paragraph and writes an
+    unrelated one sharing a few characters moved nothing. A node another device deletes together with an equal copy
+    written in the same read counts as a move whatever its length, down to one character (decided in review): a cut and
+    paste or a drag looks like that, and the iPad cannot tell it from deleting the text and typing it again elsewhere
+    within one read. The iPad's unsent typing in that node then goes into the copy, beside the text it was typed after,
+    and shows once; on `main` it is lost. Typing the server acknowledged stays out of it: delete wins. Pinned in
+    `moves.rules.test.ts`, "decided: another device deletes a paragraph and writes an equal one". So does different text
+    sharing more than half of each in stretches of two units or more, written in the same read (decided in review): a
+    browser rewriting a paragraph looks like that, the common case, which must keep working, and the typing was never
+    sent. It lands where its nearest shared character maps to, inside the other person's new text, so it can end
+    mid-word, and shows once; `main` drops it. Pinned in `moves.rules.test.ts`, "decided: another device deletes a
+    paragraph and writes a similar one". What is left is matched against what each insertion wrote in clock order, since
+    y-prosemirror writes a copy and then typing inside it. A match extends over text the iPad deleted before that the
+    other device still had and copied too (`deletedAlready`), and over text an own move took that the other device
+    copied from the original (`movedAlready`). Such units count toward coverage and pair nothing. Own units the server
+    does not hold are left out of another device's deleted runs: it cannot have had them. Text another device typed and
+    moved before the iPad read either reaches the iPad without its text, as the server collects deleted content: the
+    copy matches only what was there before.
+  - *Bounds.* A transaction of more than 200,000 units, deleted and inserted (`MAX_UNITS`), infers no move: delete
+    wins, as on `main`. Matching one transaction compares at most 4,000,000 units (`MAX_WORK`) and keeps what it found
+    by then. Chains of copies are followed for 32 steps (`MAX_CHAIN`); at most 2,000 own moves (`MAX_MOVES`, a bound on
+    moves, not on the pairs they hold: [Not yet supported](#not-yet-supported)) and
+    20,000 deleted nodes (`MAX_DELETED_NODES`) are kept; one repair writes at most four rounds (`REPAIR_ROUNDS`), as a
+    rescue can anchor at a copy the round before wrote.
+- **Held text.** Own text is held from the moment the server acknowledges its row (`acknowledged`: in the live session,
+  and when a build replays acknowledged rows) or a read shows it (`serverHolds`, called before a read's or a newer
+  body's state is applied). A build holds what every row of server state deletes as well, since the server had it: own
+  text the server took though its reply was lost, which the live read held by its state vector, stays held when the page
+  opens again before the row is resent. Held text never follows a copy, and a paragraph removed holding it is never made
+  again: another device that removed it could see it, so delete wins. Only own text not yet acknowledged follows. Typing
+  made offline in a paragraph another device replaced, a history restore for one, is kept in the restored copy of that
+  paragraph's text, since no other device saw it. Typing sent into a node the server had already deleted is deleted
+  there on arrival and stays lost ([What remains](#what-remains)).
+- **Text another device had.** A text node or paragraph another device deleted holding text it could have had takes
+  what is in it along, the iPad's unsent typing included, unless a copy covering most of it carries that text. Text it
+  could have had: another device's, own text the server held, and text the iPad deleted whose deletion the server did
+  not have at the last read (`heldDeletedText`, from the read's delete set).
+- **Rescue and follow.** A piece goes after the copy of the nearest moved unit in its text node, else in the text nodes
+  before and after it in its paragraph. Pieces with one anchor are written as one rescue, in their order. With no copy
+  around it:
+  - own text in a text node another device merged away goes to the end of the text node before it, or the start of
+    the one after it;
+  - another device's text in a text node an own undo removed (undoing the typing that made it) goes there too, or into
+    a text node made again in its place;
+  - own text in a paragraph another device removed while it was empty there, and another device's text moved into a
+    paragraph an own move removed, get the paragraph made again in its place, with its name and attributes. An own
+    deletion with no copy (Backspace over a whole paragraph) counts as such a move.
+- **Node copies.** A node a repair copies (`cloneVisible`) holds what the node showed and nothing else: its live items,
+  or for another device's node what the server shows; never the source of a move, whose text is in its copy already.
+  A repair row decodes to no deleted content (`moves.rules.test.ts`, "a node copy holds what the node showed, once").
+- **Undo and redo.** An undo or redo writes what it brings back as new items, and Yjs notes the link only on the item
+  it replaced (`redone`). When it undoes an own move by deleting the move's copy, what it writes is a move of that copy
+  back (`noteRewritten`): another device's join of the copy meanwhile carries the text, and its deletion of the copy
+  holds. When nothing copied it, what it writes of held text is held (`rewritesHeld`).
+- **Settle.** A settled copy takes with it the copies later own moves made of it (Enter in a joined paragraph, undoing
+  a join, a redo), up to 32 steps. A rescue's own copy settles too while the own move that caused the rescue has not
+  reached the server and the server deleted its source.
+- **A copy the other device may have hidden.** When the browser moves text the iPad moved too into a paragraph the
+  iPad removed, that move deletes nothing the iPad still shows, so it is not inferred; its copy arrives inside the
+  removed paragraph and goes with it once the iPad's change reaches the server. A settle there would leave the text
+  nowhere. So a copy about to settle first looks for its text among what the server shows and the iPad has hidden:
+  units another device added inside a node the iPad removed (rescue candidates). Its possible copies are the units
+  with its character inside the longest stretch its text shares with that text, one unit or more, all of them where
+  several tie (`hiddenCopies`), and a stretch of copies is decided whole: when any unit of it has a possible copy,
+  every unit of it waits on the possible copies of all. With none, it settles as before. Otherwise it waits for the
+  repair's rescues: it settles if they showed a possible copy, as before, and stays, as without the tracker, if they
+  showed none. No later read settles a copy that stayed, or a copy made of it (`keptCopies`). Comparing costs the
+  copies' units times the hidden units; past `MAX_WORK`, every hidden unit with a copy's character is a possible copy.
+  The first version needed a shared stretch of two units and decided unit by unit, so a unit outside the stretch the
+  two copies still shared settled: the browser typing Q inside its copy of "XYZ" left "AlphaYZ", where `main` keeps
+  "AlphaXYZ". The review's correction (one shared unit, a stretch decided whole) keeps `main`'s outcome there; the
+  browser's own edits to its hidden copy go with the paragraph the iPad removed, as on `main`. Pinned in
+  `moves.rules.test.ts`, "the iPad joined text away that the browser joined into a paragraph the iPad removed", and
+  timed in `moves.budget.test.ts`. In the walk, the correction changes three seeds, all in 6001-6400 with `extended`
+  ([What remains](#what-remains)).
+- **A refused edit.** When the editing context rebuilds its document after refusing an edit (an attempt holding
+  unknown content, a diverged undo step), the tracker forgets what it recorded beyond the rebuilt document. A move
+  kept from it would never reach the server, so the sender would read before every send for the rest of the build, and
+  its source would count as copied, so a rescue would skip text that exists nowhere else.
+- **The read before sending.** A send reads first while the page holds an own move not known to be on the server, or
+  unsent typing in a text node that follows another or in a paragraph that holds nothing the server holds (empty or
+  new). The read sends the editing document's state vector, so the reply holds only what the iPad lacks. With no session
+  open, the sender decides from the rows first (`mayMove`): the document is built, and the read made, only when an
+  unsent row makes a node or both inserts and deletes. Typing alone into an existing paragraph, its second text node
+  included, goes without a read then, as on `main`. Each read counts against the request budget like any other request:
+  the sender's 20 of the 30 a minute that the server allows each device session across the snapshot, updates and changes
+  routes. When the budget is full the page waits and its send waits with it; the read is never skipped. The session
+  skips a read when it read within 10 seconds and recorded nothing of the kind since (`MOVE_READ_FRESH_MS`). A read that
+  fails lets the rows go as before; the update route's answer decides.
+- **Model edits.** Enter keeps the longer half in place, the left one when both are as long, and the web's choice for a
+  paragraph with inline atoms. Keeping the right half, the text nodes before the caret lose their characters and stay
+  (`trimStart`); keeping the left, the text nodes after it do (`truncate`). `convertToList` joins the list right before
+  the paragraph, or else the one right after it, when it is of the same kind; a paragraph between two such lists joins
+  only the one before (the web joins both; pinned in `parity`).
+
+**What is stored.** No new table or column. A repair is a row of the editing session's, with no typed text, journaled
+and sent like any edit; a read before a send is stored as a remote row, and with no session open the read and its
+repair are stored in one write. A repair adds content only where text would otherwise be lost: one copy of the text
+it rescues or follows.
+
+**Repair rows in the journal.** A repair row is an editor row with no typed text, not a row of server state. A rescue or
+a follow inserts copies under the editing build's Yjs client, so the journal merges it with that build's rows beside it
+and never with another build's (`mergeUndispatched`); a settle only deletes, so it merges only between two rows of one
+build, and at the end of the rows with nothing. After a read, the read's remote row stands between a move and its rescue
+or follow, so they stay two rows; after a newer body, which stores no row, they can merge. A move and its settle are two
+rows when the settle comes last. They reach the server in one request unless the request is split (a 413, a refusal that
+sends rows one at a time, a slow link) or the move left before the read; in between, the server holds the move alone, as
+`main` keeps it for good: the rescued typing is missing there, or the settled text shows again, until the next request
+carries the repair, which the journal keeps across a kill. A relaunch replays the rows, merged or not, and repairs
+nothing again. In the rounds for missing dependencies, `serverStateFirst` leaves repair rows where they are, after the
+move they build on, and `recoverUnplaceableRows` tries them like typed rows: one that nothing can place goes and adds no
+recovery text, as it holds nothing the person typed (a follow moves typing whose own row keeps its typed text); the
+person's typing merged into it comes back as recovery text. Pinned in `session.moves.test.ts`, "repair rows through the
+journal's merging, renumbering, a split request and the rounds for missing dependencies".
+
+**Cost.** Applying one change with a tracker against without (`moves.budget.test.ts`, Node, one run; the test allows
+5 seconds of overhead):
+
+| Change | Without | With |
+| --- | --- | --- |
+| The browser replaces 200 paragraphs (select all, paste) | 1 ms | 14 ms |
+| The browser replaces 1,000 paragraphs | 4 ms | 51 ms |
+| The browser replaces 5,000 paragraphs: past `MAX_UNITS`, no move inferred | 13 ms | 14 ms |
+| The browser makes a 200-item bullet list an ordered list | 1 ms | 17 ms |
+| The browser makes a 1,000-item list an ordered list | 4 ms | 45 ms |
+| The browser makes a 5,000-item list an ordered list | 22 ms | 26 ms |
+| The browser pastes 5,000 paragraphs | 8 ms | 9 ms |
+| The browser deletes 5,000 paragraphs (select all) | 1 ms | 5 ms |
+| The iPad replaces 200 paragraphs | 0 ms | 3 ms |
+| The iPad replaces 1,000 paragraphs | 1 ms | 19 ms |
+| The iPad replaces 5,000 paragraphs | 9 ms | 19 ms |
+| Enter in a paragraph of 100,000 characters on the iPad | 2 ms | 16 ms |
+| A read settles the iPad's copy of 1,500 characters the browser moved into a paragraph the iPad removed | 0 ms | 67 ms |
+| The same with 20,000 characters: past `MAX_WORK`, compared by character | 0 ms | 40 ms |
+
+A keystroke costs what [Performance](#performance) gives. The times above are for whole changes read or made at once.
+
+**Requests.** An Enter every three seconds for two minutes with the page open and online, the session's probe every
+ten seconds:
+
+| | Updates | Snapshots | Of them before a send | Changes | Busiest minute |
+| --- | --- | --- | --- | --- | --- |
+| Session test, 300 paragraphs (`session.moves.test.ts`) | 20 | 29 | 22 | 6 | 26 |
+| The real server, 40 paragraphs (`moves.mixed.mjs`) | 20 | 30 | | 1 | 25 |
+
+Every snapshot sent the state vector; the real server refused none (its limit is 30 a minute). After an acknowledged
+send the session reads its page without a probe, which is why the real server saw one probe.
+
+**Tests.** The model's `test/moves.test.ts` (plain Yjs replicas, each delivery order named), `test/moves.rules.test.ts`
+(each rule and each threshold on both sides), `test/moves.budget.test.ts` and `test/edits.test.ts`;
+`apps/web/test/documentModelMoves.test.ts` with the web's real binding; `session.moves.test.ts` (offline and online,
+a kill between the move and the read, and between the stored read and a rescue, undo, two iPads, the ten-second read,
+the request count; a kill between the stored read and a settle is not covered, see [Not yet
+supported](#not-yet-supported)); the
+harness's `moves.mixed.mjs`, `access.mixed.mjs` and the formerly pinned scenarios of `faults` and `parity`; and the
+structural walk in `random.test.ts`.
+
+The walk runs an iPad's editing context, pane and tracker, a browser written as y-prosemirror writes, and a server that
+collects garbage. The browser types (rewriting a paragraph's text into its first text node), presses Backspace and
+Enter, and with `extended` also deletes ranges, restores history and writes paragraphs sharing stretches with others.
+With a fresh browser, which reads before each edit and saves at once, every token must end on every side exactly once,
+and no other text (the fillers typed after tokens) may show more often than its tokens allow; a send of the iPad's rows
+that leaves the page with no token is named in the failure as the whole page gone. With a stale one, which edits an old
+copy so that two editors move text at once, only convergence is asserted. The walk's header says what each count means,
+`removedKept` among them, and why it fails no seed. `EDITOR_MOVES_SEEDS`, `EDITOR_MOVES_FIRST_SEED`,
+`EDITOR_MOVES_STEPS` and `EDITOR_MOVES_REPORT=1` widen it; `EDITOR_MOVES_TRACKER=0` runs it with no repair and no read
+before a send, as `main` does, and `EDITOR_MOVES_TRACKER=reads` with the reads but no repair. Seeds that broke a rule
+are kept as named tests, each failing when its rule is taken out. The session walk (`session.random.test.ts`) takes the
+browser's Backspace with `NIBLOFT_SESSION_JOINS=1`.
+
+**The walk.** Seeds that fail with a fresh browser, 80 steps each; `main` is the same walk run on `main` in review,
+without `extended`. A failure is a token lost at the end (the iPad's typing, the browser's, or the page's original
+text) or a token on the server twice after a step.
+
+| Seeds | `main` | This change | Lost: iPad's, browser's, original; twice | With `extended` | Lost: iPad's, browser's, original; twice |
+| --- | --- | --- | --- | --- | --- |
+| 1-40 | 40 | 0 | | 0 | |
+| 1001-1400 | 391 (384 in the second review) | 10 | 6, 2, 2 | 16 | 12, 4, 0 |
+| 2001-2400 | 390 | 7 | 4, 2, 1 | 19 | 13, 4, 2 |
+| 5001-5400 | 391 | 12 | 6, 2, 4 | 14 | 11, 2, 1 |
+| 6001-6400 | | 12 | 9, 0, 3 | 21 | 8, 9, 2; 2 |
+| 7001-7400 | | 5 | 1, 3, 1 | 16 | 10, 3, 3 |
+| 9001-9400 | | 10 | 6, 1, 2; 1 | 18 | 10, 6, 1; 1 |
+
+No repair removed text and no repair showed a token twice: the walk checks both after every read. Text twice shows in
+four seeds of these ranges, each at a send and each as with the tracker off: 6038 and 6320 (`extended`), where the
+tracker keeps a copy it is unsure of and `main`'s double follows, and 9062 and 9206, a Yjs merge double after a read,
+before any repair; outside them, see [What remains](#what-remains). No seed doubles other text. A send that left the
+page with no token, the whole page gone, happened only with `extended`: in 15 of the failing seeds, and 35 times in
+seeds that pass, where every token that went is one of `main`'s losses the walk names (the iPad's join into a paragraph
+the browser had removed, for one). With a stale browser every seed converges. Most of `main`'s failures are text twice
+after an Enter (315 of the 391 in 1001-1400), the fault the longer half kept in place removes. On this change's model,
+with `EDITOR_MOVES_TRACKER=0`, 439 of the 1,640 seeds fail, and 434 with `extended`.
+
+**Mutations.** Each rule taken out on its own, on the finished code, and the tests that then fail: the model's tests
+(`model`), the web's three model test files (`web`), the structural walk's tests (`walk`: seeds 1-40 in both modes and
+the named seeds, listed), `session.moves.test.ts` (`session`), and the walk of 1001-1400 in report mode, given as
+failing seeds without and with `extended` where they differ from this change's 10 and 16. Thresholds and switches come
+first, then the rules for undo and redo, then the parts of As built. An earlier pass over the same mutations ran the
+iPad's `session`, `rebuild` and `limits` tests too; they caught nothing these suites miss. The last rows, for a copy the
+other device may have hidden, were added with that check; the rows for rescue, follow, settle, the delete set, a
+paragraph made again, a rescue's cause, the settle chain and copies arriving deleted were run again with it, and the
+others before it, which changed no failing seed of the measured ranges.
+
+| Taken out | Failing |
+| --- | --- |
+| `MIN_PARTIAL` 4 to 6 | model 1 |
+| `MIN_PARTIAL` 4 to 3 | model 1 |
+| No common stretches between runs (`ALL_PAIRS` 0) | model 6, walk 2, 1001-1400: 25/27 |
+| Own near matches off (`MAX_NEAR`) | model 2 |
+| Own units the server does not hold left in another device's deleted runs | model 4, web 1, walk 5 (seeds 1008, 1081, 5338), 1001-1400: 100/64 |
+| Coverage counted once, not again after a match is dropped | model 1, 1001-1400: 10/13 |
+| `REPAIR_ROUNDS` 4 to 1 | model 1, walk 2, 1001-1400: 36/34 |
+| A node copy of own text copies what was taken, not what the server shows | model 1 |
+| Another device's node copies counted without coverage (`nodePairs`) | model 1 |
+| Held own text a candidate to follow (at the change) | survives |
+| An acknowledgment does not hold | model 1, walk 1, session 3, 1001-1400: 7/18 |
+| Held own text deleted by another device not text it had (first pass) | removed from the code |
+| Delete wins for a text node deleted with text | model 11, walk 8 (seeds 1008, 1039, 1081, 1171, 1376, 5338), session 5, 1001-1400: 100/100 |
+| A paragraph made again for own text not yet acknowledged | model 2 |
+| No read before a send | session 16 |
+| `MOVE_READ_FRESH_MS` 0 | session 1 |
+| `MOVE_READ_FRESH_MS` 1e9 | session 1 |
+| The editing document collects garbage | session 13 |
+| Enter keeps the left half, as on `main` | model 3, web 6, 1001-1400: 9/18 |
+| What an undo or redo wrote again of held text is not held | model 1 |
+| An undo that moves a copy back pairs nothing | model 1, walk 4 (seeds 1039, 1107, 1376, 7351), 1001-1400: 15/17 |
+| What an undo or redo wrote again is not noted | model 1, walk 4 (seeds 1107, 1376, 7351), 1001-1400: 12/17 |
+| The redo of text deleted already is not carried by its copy | model 1 |
+| The settle chain does not follow a redo | walk 1 (seed 7390) |
+| Text an own move took does not count toward another device's copy | walk 2 (seeds 1008, 1171), 1001-1400: 19/20 |
+| No matching in clock order | walk 1 (seed 1081), 1001-1400: 12/16 |
+| A match does not extend over text deleted here before | model 1, walk 1 (seed 1171), 1001-1400: 11/17 |
+| A node deleted holding text the other device had is not deleted with it | model 20, session 5 |
+| A deletion with no insertion settles nothing | walk 1 (seed 1263), 1001-1400: 11/16 |
+| Each piece its own rescue, though they share an anchor | walk 1 (seed 5338), 1001-1400: 11/16 |
+| A node a repair copies does not carry what it shows | walk 1 (seed 4230) |
+| Rescue | model 16, web 1, walk 9 (seeds 1039, 1081, 1171, 1263, 1376, 4230, 7351), session 8, 1001-1400: 100/100 |
+| Follow | model 19, web 1, walk 8 (seeds 1008, 1039, 1081, 1171, 1376, 5338), session 5, 1001-1400: 100/100 |
+| Settle | model 10, web 1, walk 13 (seeds 1008, 1039, 1081, 1107, 1171, 1263, 1376, 4230, 5338, 7351, 7390), session 1, 1001-1400: 100/100 |
+| Settle only when the server deleted the source (settles always) | model 22, web 4, walk 13 (seeds 1008, 1039, 1081, 1107, 1171, 1263, 1376, 4230, 5338, 7351, 7390), session 13, 1001-1400: 100/100 |
+| Listing rescued and followed items in the repair's delete set | model 31, web 2, walk 13 (seeds 1008, 1039, 1081, 1107, 1171, 1263, 1376, 4230, 5338, 7351, 7390), session 13, 1001-1400: 100/100 |
+| A bullet joins the list beside it | web 4 |
+| Keeping the right half empties the text nodes before the caret (they are deleted) | model 2, web 1, 1001-1400: 9/16 |
+| Keeping the left half empties the text nodes after it (they are deleted) | model 1 |
+| Text nodes beside the piece's own | walk 1, 1001-1400: 16/18 |
+| A paragraph made again for moved text | walk 1 (seed 1263), 1001-1400: 14/18 |
+| A removed text node's neighbours, or one made again | model 1, 1001-1400: 11/16 |
+| Forgetting a refused edit's moves | model 1, walk 1, 1001-1400: 13/17 |
+| What the server holds, told before a read is applied | session 2 |
+| What the server holds, told by the sender | session 1 |
+| What the server holds, told by the build (the body) | survives |
+| What the server holds, told by the build (the stored state) | survives |
+| Acknowledged rows told by the build | session 2 |
+| Acknowledged rows told by the live session | session 1 |
+| Own text the server holds does not follow (at the repair) | web 1 |
+| A rescue's cause settles | walk 3 (seed 7351), 1001-1400: 37/29 |
+| The settle chain | walk 8 (seeds 1039, 1171, 1376, 4230, 5338, 7351), 1001-1400: 100/100 |
+| Each repair transaction within a row | session 1 |
+| What a row of server state deletes is held (a lost reply, after a rebuild) | session 1 |
+| Copies that arrive deleted in a node the iPad deleted count as copies | model 1, walk 3 (seed 1263), 1001-1400: 34/29 |
+| Units another device added and moved within one read counted as moved | removed from the code: the server collects that content, so it never arrives |
+| A settle does not look for its text hidden on the iPad | model 5 |
+| A copy with a possible copy hidden on the iPad never settles | model 4, walk 7 (seeds 1039, 1081, 1107, 1376, 7351), 1001-1400: 71/63 |
+| A copy that stayed settles at a later read | model 2 |
+| Every possible copy must be shown for a settle | model 2 |
+| Every shared stretch counts, not only the longest | model 1 |
+| Two shared units needed, a copy one unit long included (as before the correction) | model 4 |
+| A stretch of copies not decided whole, each unit on its own | model 2 |
+| Any text of another device deleted on the iPad counts, not only rescue candidates | model 1 |
+| Hidden text the server deleted counts | survives |
+| Always too much to compare (`MAX_WORK` 0) | model 2 |
+| Never too much to compare | model 1 (the budget test: 16 s for 20,000 characters) |
+
+Four mutations survive, and two of the rules are gone:
+
+- *Held own text a candidate to follow*: the repair drops held units again before it places anything (*own text the
+  server holds does not follow*, which the web's tests catch), so leaving them out early only saves work.
+- *What the server holds, told by the build*, for the body and for the stored state: each covers the other. The
+  stored state holds the body; without it, the body and the acknowledged rows, each held as it applies, hold the
+  same own text, as a client is this iPad's own in a build only through a row it replays, which comes after that
+  client's text in the body. What remains is the delete set each notes, which only decides where delete wins: without
+  it the tracker is more cautious, never less.
+- *The first pass that marked a node deleted with text*: `heldDeletedText` marks every node it did, unit by unit, and
+  was kept alone.
+- *Units another device added and moved within one read*: the server's documents collect garbage, so such text
+  reaches the iPad without its content and could never count; `moves.rules.test.ts` pins what happens instead.
+- *Hidden text the server deleted counts*: text the server deleted reaches the iPad without its characters, and a
+  rescue candidate left without an anchor at one read is dropped there, so no later read finds it; the check keeps
+  the rule as stated.
+
+**The second review's mutations.** Its 24 mutants, run again on the final code with its scripts, and two more for the
+corrected settle check: thresholds and coverage, the bounds, the settle check, the read before sending, the
+acknowledgment, and faults written into the repairs (a rescue that writes each piece twice, or twice only the text that
+is no token; a settle that deletes one unit more). Every one fails the model's, the web's, the session's or the walk's
+tests, but two: *another device's whole runs need `MIN_STRICT` units*, since an equal copy of any length is matched
+through the other whole-run paths, as decided (one more failing seed in 1001-1400 with `extended`, no test); and *the
+iPad's own text counts as possibly hidden*, which changes nothing, as the hidden units leave out the iPad's own clients
+and no stretch is empty. The review's mutant of a three-unit stretch no longer applies, since the corrected check has no
+such number; the two-unit row above takes its place. Since that review a named test catches each survivor of its run
+that was not equivalent: `nodePairs` without its coverage check (model 1), a settle that deletes one unit more (model 2,
+besides walk 8), and the two-unit stretch (model 4). Twice only the text that is no token now fails the walk's count of
+other text (walk 1). Counts in the table's other rows were taken before this round's tests; the settle check without its
+search, for one, now fails 10 of the model's tests.
+
 ### What remains
 
-- Typing another device adds inside a node the iPad moved is rescued if the iPad reads it before the server applies the
-  move: always for a move made offline, and online unless it reaches the server in the one round trip between the
-  sender's snapshot and its update. That window is the web's own for its joins.
-- A rescue places text by the nearest moved character; formatting is what the server shows on the original. A peer's
-  concurrent mark or attribute on moved text stays on the deleted original, as on the web.
-- Two iPads that both read before either move reaches the server both keep their copies: text shows twice, never
+- **Typing sent into a node the server had deleted.** The iPad's typing that reaches the server after another device
+  removed its paragraph or text node is deleted there on arrival. Once acknowledged it is held, so it does not follow
+  the other device's copy, and it is no longer the iPad's to keep: lost, as on `main`. The walk counts these as
+  "dropped on arrival". Three things would let the iPad keep it, none built: the update route reporting which
+  content arrived deleted; the tracker following exactly that content and nothing else; and dropped typing that has
+  nowhere to go becoming recovery text.
+- **The window.** Typing another device adds inside a node the iPad moved is rescued if the iPad reads it before the
+  server applies the move: always for a move made offline, and online unless it reaches the server in the one round
+  trip between the read and the send. The web has the same window for its own joins.
+- **Comments on the moved half.** Enter keeps the longer half in place, so a comment on the shorter half still loses
+  its passage: its anchor points into the characters the split deleted, as on the web for either half.
+- **Formatting.** A rescue places text by the nearest moved character; formatting is what the server shows on the
+  original. Another device's concurrent mark or attribute on moved text stays on the deleted original, as on the web.
+- **Two iPads** that both read before either move reaches the server both keep their copies: text shows twice, never
   disappears.
-- When the server deleted a moved unit, the iPad's copy goes: an Enter whose moved half the browser rewrote at the same
-  moment leaves that half in the first paragraph.
+- **A copy whose source the server deleted goes**: an Enter whose moved half the browser rewrote at the same moment
+  leaves that half in the first paragraph.
+- **The same text hidden twice.** When the browser moves text the iPad moved into a paragraph the iPad removed, and the
+  same text is also hidden where a rescue shows it (typed again in a paragraph the iPad joined away), the iPad cannot
+  tell which is the move: its copy settles, as before the check above, and the moved text goes. Keeping it instead would
+  show the text twice whenever the rescued one was the move, as a variant of the check that kept it did in the walk.
+  `moves.rules.test.ts` pins both cases. A copy that stayed also stays when the browser deletes its own copy later: the
+  deleted text comes back, as on `main`.
+- **A paragraph deleted and an equal one written in one read is a move** (decided in review). When another device
+  deletes a node and writes a copy of it with the same text in the same read, whatever its length (`x`, `ok`, an emoji,
+  two spaces, an equal list item), the iPad takes it for a move, and its unsent typing in the deleted node goes into the
+  copy: " Anna" typed into a list item "Call" ends in the browser's new "Call" item. Deleting a paragraph and typing the
+  same text elsewhere within one read cannot be told from moving it, and the typing was never sent, so nobody deleted it
+  knowingly: it shows once, beside the text it was typed after, where `main` loses it without a trace. No threshold
+  tells the two apart (the second review measured a minimum of two units: 37 failing seeds in 1001-1400 instead of 10;
+  sixteen: 193), and equal paragraphs of any length match anyway. Typing the server acknowledged is not moved: delete
+  wins. Pinned in `moves.rules.test.ts`, "decided: ...", the acknowledged case included.
+- **A paragraph deleted and a similar one written in one read is a move too** (decided in review). The same holds for
+  different text that shares more than half of each in stretches of two units or more: the browser deletes "the cat sat
+  on the mat", which the iPad is typing " IPAD" at the end of, and writes "the dog sat on the log" elsewhere in the same
+  read. The iPad takes it for a move, and its unsent typing lands where its nearest shared character maps to, inside the
+  other person's new text, which can be mid-word: `the dog sat on the  IPADlog`; "Buy milk and bread" and "Buy eggs and
+  butter" give `Buy eggs and b IPADutter`. That is what a browser rewriting a paragraph looks like, the common case,
+  which must keep working, and the typing was never sent: it shows once, where `main` drops it. Two reads apart, the
+  deletion and the new text are no move and the typing goes, as on `main`. Typing the server acknowledged is not moved:
+  delete wins. Pinned in `moves.rules.test.ts`, "decided: ... a similar one", both examples, the two reads and the
+  acknowledged case included.
+- **Thresholds.** A copy covering no more than half of a node or of the item it lies in is no move, so what was typed
+  into its original goes with it (walk seed 1204, below). An equal copy of a whole node is a move whatever its length
+  (above). Walk seed 1117: an Enter moved a one-character left half into a new paragraph, the browser joined that
+  paragraph away, and the iPad's unsent join into it went with it. With Enter keeping the left half, as on `main`, that
+  seed passes; four fresh-browser seeds fail only with the longer half kept (1117, 1271, 1327, 5391), against eight that
+  fail only without it.
+- **Text moved between two reads.** Text another device types and moves between two reads of the iPad reaches the iPad
+  only as the copy (the server collected the original), so nothing beside it can follow it; where that typing is most
+  of what moved, the copy is no move, and the iPad's typing in the paragraph goes with it, as on `main`.
+- **No session open.** A repair larger than a row (`UPDATE_LIMIT`) is not made: the sender stores neither it nor its
+  read and sends as before, so what another device typed into the moved part goes, as it did before this change.
+- **Access ending before the read** that would repair: own typing the server dropped inside a paragraph the browser
+  joined away is neither on the server nor in the recovery text.
+- **A browser that edits without reading** while the iPad moves the same text: both moves apply, and text can show
+  twice or go. The walk's stale browser only checks that every side converges.
+- **Seeds that still fail** in the walk with a fresh browser (the table above). Each is a token lost at the end that the
+  walk could not count as one of `main`'s losses it names (dropped on arrival, gone with its paragraph, moved by both),
+  or text twice at a send as with the tracker off; none is text a repair removed or doubled. Without `extended`: the
+  iPad's typing in 1005, 1204, 1241, 1269, 1271, 1362, 2144, 2338, 2356, 2393, 5204, 5208, 5335, 5340, 5350, 5394, 6041,
+  6113, 6144, 6148, 6169, 6180, 6204, 6234, 6399, 7197, 9056, 9139, 9310, 9314, 9341 and 9382; the browser's in 1301,
+  1359, 2069, 2078, 5242, 5391, 7276, 7336, 7347 and 9086; the page's original text in 1117, 1327, 2163, 5001, 5051,
+  5073, 5322, 6010, 6093, 6346, 7034, 9035 and 9272; text twice in 9062. With `extended`, 64 lose the iPad's typing, 28
+  the browser's and 9 original text, and 3 show text twice (6038, 6320, 9206). Reduced, one per kind of token: 1117 (the
+  threshold above); 1204, where the browser joins two paragraphs into the one before, the second just split off from a
+  longer one, and the iPad reads both joins at once: Yjs merges the two copies into one item, the second copy's original
+  stayed in a live text node (the split kept it in place) and cannot be compared, so the first match covers half the
+  item and is no move, and the iPad's typing in that paragraph goes with it; 1301, where the browser types into a
+  paragraph an iPad undo removed and wrote again as a new node before the iPad read the typing, in a text node of the
+  browser's own with no copied unit beside it to anchor at, so it goes with the paragraph. `main` loses the last two the
+  same way.
+- **Seeds the settle correction changed** (6001-6400, `extended`). 6038 lost a character to a settle before the first
+  check, then a token of the browser's that went with a paragraph; now the copy stays and the seed shows a character
+  twice at step 35, as it does with the reads alone and with the tracker off. 6320 passed and now shows a character
+  twice at step 78, as with the tracker off: the tracker keeps a copy it is unsure of. 6316 passed and now loses two of
+  the browser's tokens at the end; the steps run the same with and without the correction up to the last one, and the
+  tokens go at step 39 either way, with the whole page (the iPad joins a paragraph into one the browser had removed),
+  which the walk counted as gone with its paragraph. At step 79 the correction keeps a copy that brings the paragraph's
+  other text back, as `main` does, so that count no longer applies.
+- **Text twice from Yjs's merge.** Seeds 9062 and 9206 show text twice after a read, before any repair, and seeds 8186,
+  8263 and 8346, outside the measured ranges, at a send, with the tracker, with the reads alone
+  (`EDITOR_MOVES_TRACKER=reads`) and with neither (`EDITOR_MOVES_TRACKER=0`); 8186, 8263 and 8346 also with `main`'s
+  Enter, which keeps the left half: Yjs's merge of concurrent edits doubles it, as on `main`, not a repair or a read.
+- **A join that reaches the iPad only in a body.** Unsent typing in a paragraph another device joined away follows the
+  copy when the iPad sees the join change text it holds: a read or a newer body applied to the open session. A body
+  stored while no session has the page open (the trash ended it, a relaunch, a reconcile) replaces the one before, and
+  the server has collected the joined paragraph's text, so the build that replays the typing onto it has nothing to
+  match the copy against: the typing goes, as on `main`. Keeping it means keeping that text past the body it was in
+  (see [Not yet supported](#not-yet-supported), replaced bodies). Pinned as a failing test in `session.moves.test.ts`
+  ("FAULT: is followed into the joined paragraph by the next build"). The session walk with the browser's Backspace
+  (`NIBLOFT_SESSION_JOINS=1`) loses a token this way in seeds 9, 25 and 30 of 1-40, so the option stays off by
+  default; its other losses with the option on are typing sent before the iPad stored a read with the join (the first
+  item of this list), which the walk counts (`sentIntoJoined`).
 
 ## Known differences from the web
 
@@ -1941,32 +2363,32 @@ written before the code.
     stored catalog's, the one before it, pass every test. With that, an editor row's `gone` block could lift one
     catalog early on a readable row, and a second `404` would block it again until Retry. Harmless today, because a
     held row is never writable and row bodies have no editor rows.
-- Paragraphs with two text nodes. This is a change to `packages/document-model` that must land before real Documents
-  become editable. The smallest sequence that loses text, checked against the model:
-  1. An empty paragraph is on the server and on iPads A and B.
-  2. A types `x` and B types `y` into it at the same time. Each model inserts a new text node, so once both have
-     synced the paragraph holds two text nodes, `yx`.
-  3. A presses Enter between them while B, which does not have that yet, types `w` at the end.
-  4. A's model moves the tail by deleting the whole second text node and writing a copy into the new paragraph. B's
-     `w` is inside the deleted node, so after both sync every copy and the server show `y` and `x` in two paragraphs.
-     The `w` shows nowhere, and it is not recovery text, because B's row was acknowledged.
-
-  With one text node the same Enter keeps the `w`, in the first paragraph. Other edits that rewrite a paragraph's
-  inline content through the full reconciler (`reconcileInline`) can delete a text node in the same way. The web
-  repairs such a paragraph at once: y-tiptap's `mergeNextYText`, called when the browser renders a text node, moves
-  the content of a following text node into it and deletes that node. Only the device whose client ID created the
-  second node does this, so peers never repair the same paragraph twice, and on the web the two-node state lasts one
-  render. The iPad's model never repairs: the paragraph keeps two nodes, and every later Enter or rewrite in it can
-  drop concurrent typing. A safe repair on the iPad must guarantee:
-  - one device repairs a given paragraph, decided from the document alone, so two iPads that see the same two-node
-    paragraph at the same time never both copy the second node's text into the first, which would duplicate it;
-  - the rule still picks a repairer when the second node's creator is gone. Each editing session takes a fresh client
-    ID per build, so after a relaunch no iPad is the creator of its own earlier nodes, and the web's rule as written
-    would leave the paragraph unrepaired;
-  - the repair is a journal row like any edit, sent soon.
-
-  The alternative needs no repairer: the model treats adjacent text nodes as one run and deletes characters, never a
-  whole text node, so typing that lands in either node survives.
+- Three things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on,
+  found in the second review and not built:
+  - **A kill between a read and the settle it leads to.** When the app is killed after a read is stored and before
+    the repair's row is written, the next launch makes the rescues again but not the settles: the paragraph the
+    browser deleted comes back, or text the browser and the iPad both moved shows twice, as on `main`. The rebuild
+    applies every acknowledged row before the unacknowledged ones, so it never sees the state the live settle saw, and
+    the copies a settle kept (`keptCopies`) are not stored. Replaying the rows in their stored order would fix the
+    first (the review's patch did, in its probe); that assumes the stored order is the order the edits happened in,
+    which has to be checked against `prependLocalDocumentUpdate` and the journal's row moves and merging first.
+  - **Slower sends while typing.** The read before a send counts against the same request budget as the sends, so a
+    page edited all the time sends about half as often: an Enter every three seconds for three minutes made 28 sends,
+    the longest gap 36 seconds, against 60 sends three seconds apart on `main`. Nothing is lost; other people see the
+    edits later. The cure is on the server, as described under [What remains](#what-remains): the update route saying
+    which content arrived deleted, or refusing a move made on an old state. Fewer reads would bring the losses back.
+  - **Memory on a long editing session.** `MAX_MOVES` bounds the number of moves kept, not the character pairs they
+    hold, and an acknowledgment drops none of them. 2,000 cycles of Enter and Backspace on 400-character paragraphs
+    took the heap from 24 to 97 MB (26 MB on `main`), and a join that keeps copying a growing paragraph reached 12.45
+    million pairs and 2.6 GB. It needs a budget on pairs that forgets the oldest first.
+- Merging a paragraph's two text nodes. Two devices that type into an empty paragraph at once leave it with two; the
+  web merges them at its next render (y-tiptap's `mergeNextYText`, on the device that made the second), the iPad's
+  model never does. Its edits no longer delete a text node (Enter empties one), and typing that lands in a node the
+  browser merges away follows the browser's copy (see [Edits that move text](#edits-that-move-text)). So the sequence
+  that lost text here before keeps every character: two iPads type `x` and `y` into an empty paragraph at once, then
+  one presses Enter between the nodes while the other types `w` at the end. Edits that rewrite a paragraph's inline
+  content through the full reconciler (`reconcileInline`) can still delete a text node; the repair treats that like
+  any other move.
 
 - Before the editor is switched on, four cases of the rounds for missing dependencies must be fixed. Review found them;
   this change leaves them as they are:
