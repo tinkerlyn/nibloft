@@ -10,7 +10,7 @@ import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { finishSearchPurges } from "../../../src/search/indexing";
 import { page } from "../../downloads/fixtures";
 import { refuse } from "./fake-server";
-import { canonicalState } from "./helpers";
+import { canonicalState, rerunnable } from "./helpers";
 import { scanReplica } from "./replica-scan";
 import { freshFlattening, world, type Device, type Launch, type TestPane, type World } from "./session-fixture";
 
@@ -1136,115 +1136,123 @@ async function run(seed: number, steps: number) {
   };
 }
 
-// NIBLOFT_SESSION_SEEDS=40 runs wide; NIBLOFT_SESSION_SEED=7 runs one seed; NIBLOFT_SESSION_EVENTS=1 prints what
-// each seed reached and the count of each case; NIBLOFT_SESSION_DEBUG=1 prints every token's fate and the steps.
+// NIBLOFT_SESSION_SEED_FROM and NIBLOFT_SESSION_SEEDS run NIBLOFT_SESSION_SEEDS seeds (default 6) from
+// NIBLOFT_SESSION_SEED_FROM (default 1); NIBLOFT_SESSION_BASE=7200 is the older spelling of NIBLOFT_SESSION_SEED_FROM=7201.
+// NIBLOFT_SESSION_SEED=7 runs one seed, and a failing seed names that command. NIBLOFT_SESSION_EVENTS=1 prints what each
+// seed reached and the count of each case; NIBLOFT_SESSION_DEBUG=1 prints every token's fate and the steps.
+const FIRST_SEED = Number(process.env.NIBLOFT_SESSION_SEED_FROM ?? Number(process.env.NIBLOFT_SESSION_BASE ?? 0) + 1);
 const SEEDS = process.env.NIBLOFT_SESSION_SEED
   ? [Number(process.env.NIBLOFT_SESSION_SEED)]
-  : Array.from({ length: Number(process.env.NIBLOFT_SESSION_SEEDS ?? 6) }, (_, i) => Number(process.env.NIBLOFT_SESSION_BASE ?? 0) + i + 1);
+  : Array.from({ length: Number(process.env.NIBLOFT_SESSION_SEEDS ?? 6) }, (_, i) => FIRST_SEED + i);
 const STEPS = Number(process.env.NIBLOFT_SESSION_STEPS ?? 160);
 
 it.each(SEEDS)(
   "seed %i: sessions on three iPads and a browser converge, each journaled token reaches the server once",
-  async (seed) => {
-    const { server, ipads, typed, droppedByRestore, lostByServer, moved, deleted, webTokens, violations, log, states, converged, rewritten, carriedAway } =
-      await run(seed, STEPS);
-    const detail = `${log.slice(-25).join("\n")}\n${states.join("\n")}`;
-    expect(violations, detail).toEqual([]);
-    expect(converged, detail).toBe(true);
-    const text = server.text("p");
-    for (const ipad of ipads) {
-      const l = ipad.launch!;
-      expect(await l.head("p").then((head) => head?.blocked ?? null), detail).toBeNull();
-      // The display and the stored rows both equal the model.
-      const stored = await l.stored("p");
-      expect(Buffer.from(canonicalState(stored)).equals(Buffer.from(canonicalState(server.doc("p")))), `${ipad.name} stored\n${detail}`).toBe(true);
-      stored.destroy();
+  (seed) =>
+    rerunnable(seed, `NIBLOFT_SESSION_SEED=${seed} pnpm --filter @nibloft/mobile exec vitest run test/document/edit/session.random.test.ts`, () =>
+      sessionSeed(seed),
+    ),
+  Number(process.env.NIBLOFT_SESSION_TIMEOUT ?? 300_000),
+);
+
+async function sessionSeed(seed: number) {
+  const { server, ipads, typed, droppedByRestore, lostByServer, moved, deleted, webTokens, violations, log, states, converged, rewritten, carriedAway } =
+    await run(seed, STEPS);
+  const detail = `${log.slice(-25).join("\n")}\n${states.join("\n")}`;
+  expect(violations, detail).toEqual([]);
+  expect(converged, detail).toBe(true);
+  const text = server.text("p");
+  for (const ipad of ipads) {
+    const l = ipad.launch!;
+    expect(await l.head("p").then((head) => head?.blocked ?? null), detail).toBeNull();
+    // The display and the stored rows both equal the model.
+    const stored = await l.stored("p");
+    expect(Buffer.from(canonicalState(stored)).equals(Buffer.from(canonicalState(server.doc("p")))), `${ipad.name} stored\n${detail}`).toBe(true);
+    stored.destroy();
+  }
+  let onServer = 0;
+  let reached = 0;
+  let removed = 0;
+  let hiddenByRewrite = 0;
+  for (const [name, ipad] of typed) {
+    const times = occurrences(text, name);
+    if (!moved.has(name)) expect(times, `${name}\n${detail}`).toBeLessThanOrEqual(1);
+    if (times) onServer++;
+    // Delivered: on the server now, or until a restore took it off.
+    if (times || droppedByRestore.has(name)) reached++;
+    if (times) continue;
+    if (deleted.has(name)) {
+      removed++;
+      continue;
     }
-    let onServer = 0;
-    let reached = 0;
-    let removed = 0;
-    let hiddenByRewrite = 0;
-    for (const [name, ipad] of typed) {
-      const times = occurrences(text, name);
-      if (!moved.has(name)) expect(times, `${name}\n${detail}`).toBeLessThanOrEqual(1);
-      if (times) onServer++;
-      // Delivered: on the server now, or until a restore took it off.
-      if (times || droppedByRestore.has(name)) reached++;
-      if (times) continue;
-      if (deleted.has(name)) {
-        removed++;
-        continue;
-      }
-      // A token typed into a model and journaled is on the server, unless access ended before it was sent (it is then
-      // in the recovery text), a restore took it off the server, a writer deleted it, or the server holds it inside a
-      // text node another editor replaced before that editor's document had the token (`rewritten`).
-      if (ipad.journaled.has(name) && !ipad.recovered.has(name) && !droppedByRestore.has(name)) {
-        if (rewritten(name)) {
-          hiddenByRewrite++;
-          continue;
-        }
-        expect.fail(`${name} lost\n${detail}`);
-      }
-    }
-    for (const name of webTokens.exact) {
-      if (droppedByRestore.has(name) || (deleted.has(name) && !occurrences(text, name))) continue;
-      // Lost by the server: back once if an iPad held it and sent it as lost state.
-      if (lostByServer.has(name) && !occurrences(text, name)) continue;
-      if (!occurrences(text, name) && rewritten(name)) {
+    // A token typed into a model and journaled is on the server, unless access ended before it was sent (it is then
+    // in the recovery text), a restore took it off the server, a writer deleted it, or the server holds it inside a
+    // text node another editor replaced before that editor's document had the token (`rewritten`).
+    if (ipad.journaled.has(name) && !ipad.recovered.has(name) && !droppedByRestore.has(name)) {
+      if (rewritten(name)) {
         hiddenByRewrite++;
         continue;
       }
-      if (moved.has(name)) expect(occurrences(text, name), `${name}\n${detail}`).toBeGreaterThanOrEqual(1);
-      else expect(occurrences(text, name), `${name}\n${detail}`).toBe(1);
+      expect.fail(`${name} lost\n${detail}`);
     }
-    let carried = 0;
-    for (const name of webTokens.present) {
-      if (droppedByRestore.has(name) || lostByServer.has(name) || occurrences(text, name)) continue;
-      // Gone only with the text or paragraph that carried it (`carriedAway`).
-      if (carriedAway(name)) carried++;
-      else expect.fail(`${name} lost\n${detail}`);
+  }
+  for (const name of webTokens.exact) {
+    if (droppedByRestore.has(name) || (deleted.has(name) && !occurrences(text, name))) continue;
+    // Lost by the server: back once if an iPad held it and sent it as lost state.
+    if (lostByServer.has(name) && !occurrences(text, name)) continue;
+    if (!occurrences(text, name) && rewritten(name)) {
+      hiddenByRewrite++;
+      continue;
     }
-    // No bytes were applied under two IDs in one session and generation, where the server keys its receipts, but once
-    // for each iPad that sent them: this server keys the receipts of all three under one session, where the real one
-    // has a device session each, and two iPads that showed the same browser typing each send it again when the server
-    // loses it before either has.
-    const copies = new Map<string, number>();
-    for (const { session, generation, update } of server.accepted) {
-      const key = `${session}:${generation}:${update}`;
-      copies.set(key, (copies.get(key) ?? 0) + 1);
-    }
-    for (const [key, count] of copies) {
-      if (count === 1) continue;
-      const update = key.slice(key.lastIndexOf(":") + 1);
-      const senders = ipads.filter((ipad) => ipad.device.sent.some((sent) => Buffer.from(sent.update).toString("base64url") === update));
-      expect(count, `${key}\n${detail}`).toBeLessThanOrEqual(senders.length);
-    }
-    if (process.env.NIBLOFT_SESSION_EVENTS)
-      console.log(
-        `seed ${seed}: typed ${typed.size}, on the server at the end ${onServer}, delivered ${reached}, deleted ${removed}, hidden by a rewrite ${hiddenByRewrite}, marks carried away ${carried}`,
-      );
-    if (process.env.NIBLOFT_SESSION_DEBUG)
-      console.log(
-        [...typed]
-          .map(([name, ipad]) => `${name} ${ipad.name} j=${ipad.journaled.has(name)} r=${ipad.recovered.has(name)} d=${droppedByRestore.has(name)}`)
-          .join("\n"),
-        "\n",
-        text,
-        "\n",
-        log.join("\n"),
-      );
-    // A seed with long revocations can send little: most of its typing becomes recovery text. Over all seeds most of
-    // the typing must arrive (see "generated every case").
-    expect(reached).toBeGreaterThan(0);
-    delivery.typed += typed.size;
-    delivery.onServer += onServer;
-    delivery.reached += reached;
-    delivery.deleted += removed;
-    delivery.hiddenByRewrite += hiddenByRewrite;
-    delivery.marksCarriedAway += carried;
-  },
-  Number(process.env.NIBLOFT_SESSION_TIMEOUT ?? 300_000),
-);
+    if (moved.has(name)) expect(occurrences(text, name), `${name}\n${detail}`).toBeGreaterThanOrEqual(1);
+    else expect(occurrences(text, name), `${name}\n${detail}`).toBe(1);
+  }
+  let carried = 0;
+  for (const name of webTokens.present) {
+    if (droppedByRestore.has(name) || lostByServer.has(name) || occurrences(text, name)) continue;
+    // Gone only with the text or paragraph that carried it (`carriedAway`).
+    if (carriedAway(name)) carried++;
+    else expect.fail(`${name} lost\n${detail}`);
+  }
+  // No bytes were applied under two IDs in one session and generation, where the server keys its receipts, but once
+  // for each iPad that sent them: this server keys the receipts of all three under one session, where the real one
+  // has a device session each, and two iPads that showed the same browser typing each send it again when the server
+  // loses it before either has.
+  const copies = new Map<string, number>();
+  for (const { session, generation, update } of server.accepted) {
+    const key = `${session}:${generation}:${update}`;
+    copies.set(key, (copies.get(key) ?? 0) + 1);
+  }
+  for (const [key, count] of copies) {
+    if (count === 1) continue;
+    const update = key.slice(key.lastIndexOf(":") + 1);
+    const senders = ipads.filter((ipad) => ipad.device.sent.some((sent) => Buffer.from(sent.update).toString("base64url") === update));
+    expect(count, `${key}\n${detail}`).toBeLessThanOrEqual(senders.length);
+  }
+  if (process.env.NIBLOFT_SESSION_EVENTS)
+    console.log(
+      `seed ${seed}: typed ${typed.size}, on the server at the end ${onServer}, delivered ${reached}, deleted ${removed}, hidden by a rewrite ${hiddenByRewrite}, marks carried away ${carried}`,
+    );
+  if (process.env.NIBLOFT_SESSION_DEBUG)
+    console.log(
+      [...typed]
+        .map(([name, ipad]) => `${name} ${ipad.name} j=${ipad.journaled.has(name)} r=${ipad.recovered.has(name)} d=${droppedByRestore.has(name)}`)
+        .join("\n"),
+      "\n",
+      text,
+      "\n",
+      log.join("\n"),
+    );
+  // A seed with long revocations can send little: most of its typing becomes recovery text. Over all seeds most of
+  // the typing must arrive (see "generated every case").
+  expect(reached).toBeGreaterThan(0);
+  delivery.typed += typed.size;
+  delivery.onServer += onServer;
+  delivery.reached += reached;
+  delivery.deleted += removed;
+  delivery.hiddenByRewrite += hiddenByRewrite;
+  delivery.marksCarriedAway += carried;
+}
 
 it.runIf(SEEDS.length >= 6)("generated every case the session must handle, and most typing reached the server", () => {
   const required = [

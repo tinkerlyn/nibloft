@@ -224,3 +224,16 @@ export function releasedPeer(context: EditingContext) {
     },
   };
 }
+
+/**
+ * Runs `check` for one seed of a random test; when it fails, its message starts with the command that runs that seed
+ * alone.
+ */
+export async function rerunnable(seed: number, command: string, check: () => Promise<void>) {
+  try {
+    await check();
+  } catch (error) {
+    if (error instanceof Error) error.message = `seed ${seed} failed; run it alone with: ${command}\n${error.message}`;
+    throw error;
+  }
+}

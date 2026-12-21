@@ -1219,7 +1219,9 @@ The next slice mounts the session in a screen. What the screen has to handle:
   an iPad's deletion, a deletion after the restore or a rewrite. The fake server keys the receipts of all three iPads
   under one session, so the same bytes may be accepted once for each iPad that sent them: two iPads that showed the
   same browser typing each send it again when the server loses it before either has. Six seeds run in the suite;
-  `NIBLOFT_SESSION_SEEDS`, `NIBLOFT_SESSION_BASE` and `NIBLOFT_SESSION_EVENTS=1` run more and print the counts. It
+  `NIBLOFT_SESSION_SEED_FROM` and `NIBLOFT_SESSION_SEEDS` run a range (the sender's test takes `NIBLOFT_SEND_SEED_FROM`
+  and `NIBLOFT_SEND_SEEDS`), `NIBLOFT_SESSION_EVENTS=1` prints the counts, and a failing seed names the command that
+  runs it alone. It
   cannot generate a live room on the server (the fake server applies browser saves directly), Scribble, dictation or
   marked text (Swift), or a damaged replica. Seeds 1–160 (`--silent=false`): 4,878 tokens typed, 2,741 on the server at
   the end (56.2 %), 3,456 delivered (70.8 %: on the server, or until a restore took them off), 470 deleted by a writer,

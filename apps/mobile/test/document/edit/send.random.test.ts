@@ -16,6 +16,7 @@ import { uuid7 } from "../../../src/sync/outbox";
 import { generation as firstGeneration, identity, page, space } from "../../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { FakeServer, refuse, type Access } from "./fake-server";
+import { rerunnable } from "./helpers";
 import { scanReplica } from "./replica-scan";
 
 vi.mock("expo-crypto", () => ({
@@ -117,7 +118,14 @@ async function run(seed: number, steps: number) {
     const replica = await new ReplicaManager(nodeSql, files).open(identity);
     cleanup.push(() => replica.close().catch(() => undefined));
     let alive = true;
-    const drafts = new DocumentDrafts(replica, () => alive, newId, () => true, wall, () => mono);
+    const drafts = new DocumentDrafts(
+      replica,
+      () => alive,
+      newId,
+      () => true,
+      wall,
+      () => mono,
+    );
     for (const pageId of EDITORS) drafts.sender.setRepair(pageId, repair(pageId));
     return {
       replica,
@@ -161,7 +169,13 @@ async function run(seed: number, steps: number) {
       ...[...EDITORS, ...draftPages].filter((id) => out.get(id) !== "trash" && out.get(id) !== "gone").map(frame),
     ] as Catalog;
     seq++;
-    await replaceCatalog(replica, server.session, { incarnation: server.generation, seq: String(seq), frameCount: frames.length, proof: "x".repeat(43) }, frames, real);
+    await replaceCatalog(
+      replica,
+      server.session,
+      { incarnation: server.generation, seq: String(seq), frameCount: frames.length, proof: "x".repeat(43) },
+      frames,
+      real,
+    );
     const restore = deviceGeneration !== server.generation;
     if (restore || deviceSession !== server.session) for (const pageId of EDITORS) stale.add(pageId);
     // The sessions reopen from the new generation's body: what they received in the old one may not be in it.
@@ -188,7 +202,11 @@ async function run(seed: number, steps: number) {
     );
     if (lastWeb?.pageId === pageId) lastWeb = undefined;
     count("download");
-    const waiting = await replica.read("SELECT 1 FROM document_edits WHERE page_id = ? AND (session <> ? OR generation <> ?)", [pageId, deviceSession, deviceGeneration]);
+    const waiting = await replica.read("SELECT 1 FROM document_edits WHERE page_id = ? AND (session <> ? OR generation <> ?)", [
+      pageId,
+      deviceSession,
+      deviceGeneration,
+    ]);
     if (waiting.length) count("download before reconcile");
   }
 
@@ -557,7 +575,10 @@ async function run(seed: number, steps: number) {
     if (rng.chance(0.1)) {
       // As builds up to 11 wrote draft rows.
       await device.replica.write((tx) =>
-        tx.run({ table: "document_draft_edits", key: current.id }, "DELETE FROM document_draft_edits WHERE page_id = ? AND operation_id = ?", [current.id, row.operation_id]),
+        tx.run({ table: "document_draft_edits", key: current.id }, "DELETE FROM document_draft_edits WHERE page_id = ? AND operation_id = ?", [
+          current.id,
+          row.operation_id,
+        ]),
       );
       if (typed) unrecorded.add(name);
       count("draft row of an earlier build");
@@ -1220,10 +1241,20 @@ async function run(seed: number, steps: number) {
 const REACHED_FLOOR = 5;
 // 16 seeds by default: the rarest cases come up about once in two seeds or less. Since the pane that saves stays open on
 // the draft, seeds 1 to 8 reach no end of a draft's access and no refusal of a stale grant; seeds 1 to 16 reach them 11
-// and 2 times. NIBLOFT_SEND_SEED_FROM sets the first seed, for runs of other seeds than 1 to NIBLOFT_SEND_SEEDS.
-const SEEDS = Array.from({ length: Number(process.env.NIBLOFT_SEND_SEEDS ?? 16) }, (_, i) => i + Number(process.env.NIBLOFT_SEND_SEED_FROM ?? 1));
+// and 2 times. NIBLOFT_SEND_SEED_FROM and NIBLOFT_SEND_SEEDS run NIBLOFT_SEND_SEEDS seeds from NIBLOFT_SEND_SEED_FROM
+// (default 1); NIBLOFT_SEND_SEED runs one seed. A failing seed names the command that runs it alone.
+const SEEDS = process.env.NIBLOFT_SEND_SEED
+  ? [Number(process.env.NIBLOFT_SEND_SEED)]
+  : Array.from({ length: Number(process.env.NIBLOFT_SEND_SEEDS ?? 16) }, (_, i) => i + Number(process.env.NIBLOFT_SEND_SEED_FROM ?? 1));
 
-it.each(SEEDS)("seed %i: every committed edit reaches the server once, with stable IDs, while a failing page never holds up the others", async (seed) => {
+it.each(SEEDS)(
+  "seed %i: every committed edit reaches the server once, with stable IDs, while a failing page never holds up the others",
+  (seed) =>
+    rerunnable(seed, `NIBLOFT_SEND_SEED=${seed} pnpm --filter @nibloft/mobile exec vitest run test/document/edit/send.random.test.ts`, () => sendSeed(seed)),
+  180_000,
+);
+
+async function sendSeed(seed: number) {
   const { server, device, docs, committed, lost, discarded, poisoned, recovered, dropped, rolledBack, webTokens, log } = await run(seed, 300);
   const detail = log.slice(-30).join("\n");
   expect(await device.replica.read("SELECT operation_id FROM document_updates WHERE origin = 'local' AND acknowledged = 0"), detail).toEqual([]);
@@ -1253,7 +1284,7 @@ it.each(SEEDS)("seed %i: every committed edit reaches the server once, with stab
     );
   }
   expect(reached).toBeGreaterThan(REACHED_FLOOR);
-}, 180_000);
+}
 
 it.runIf(SEEDS.length >= 8)("generated every case the sender must handle", () => {
   const required = [
@@ -1300,5 +1331,8 @@ it.runIf(SEEDS.length >= 8)("generated every case the sender must handle", () =>
   ];
   // NIBLOFT_SEND_EVENTS=1 prints how often each case occurred.
   if (process.env.NIBLOFT_SEND_EVENTS) console.log(JSON.stringify(events, null, 1));
-  expect(required.filter((event) => !events[event]), JSON.stringify(events)).toEqual([]);
+  expect(
+    required.filter((event) => !events[event]),
+    JSON.stringify(events),
+  ).toEqual([]);
 });
