@@ -194,7 +194,7 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
    * Every update this iPad's sender delivered to the server, with the time and the page's head on the server's Document
    * clock after it, which orders it among every write to the page.
    */
-  const sent: { at: number; order: number; update: Uint8Array }[] = [];
+  const sent: { at: number; order: number; id: string; update: Uint8Array }[] = [];
 
   /**
    * `realQueue`: the session holds the page through a real `DownloadQueue`, which downloads a missing body itself
@@ -224,7 +224,8 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
             // The device session this iPad signed in with: the server binds its receipts to it.
             server.session = catalog.session;
             server.handle(pageId, wireGeneration, updates);
-            for (const { update } of updates) sent.push({ at: time.now(), order: Number(server.sequence(pageId)), update: Buffer.from(update, "base64url") });
+            for (const { id, update } of updates)
+              sent.push({ at: time.now(), order: Number(server.sequence(pageId)), id, update: Buffer.from(update, "base64url") });
             if (failure === "lose") throw new ConnectionError("timeout", { delivery: "unknown" });
           };
           await (guard ? guard(start) : start());

@@ -1196,7 +1196,8 @@ The next slice mounts the session in a screen. What the screen has to handle:
   recovered, a kill between the restore's catalog write and the reconciling write, two restores in a row, signing in
   again, a body kept before a restore), drafts, and one test for each guard a mutation run found unguarded. One test
   is an expected failure for a known fault: the repair after a refusal for a missing dependency sends what the server
-  lost a second time when it was journaled behind a row typed into it (seed 7202 of `session.random`). The epoch
+  lost a second time when it was journaled behind a row typed into it (seed 7202 of `session.random`). The seeds of
+  `session.random` that show it are listed in `KNOWN_RESENT` and say so in the test's name instead of failing. The epoch
   checks in `refreshBody` and `apply` have none: each backs the other, and a body that reaches a later build adds
   nothing that build lacks, because the body is server state the build read itself, so no test can tell either check
   apart.
