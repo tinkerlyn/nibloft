@@ -263,6 +263,7 @@ async function fixture() {
 
   return {
     browser,
+    client,
     sqlite,
     instance,
     identity,
@@ -1256,3 +1257,208 @@ it("opens a replica the previous schema and the old sender wrote, and sends only
   expect(ids(f.sent.at(-1))).toEqual([rejected.id]);
   expect(await issues()).toMatchObject({ Rejected: null });
 }, 60_000);
+
+/**
+ * Seeds 7101 and 7117 of send.random, through the real server. A draft "Cc / Aa / Bb" made on the iPad, sent; Bob's
+ * line "Bob kq" saved above it in the browser, downloaded; then `save`, unsent, from what the iPad read. The page goes
+ * to the trash, which removes its downloaded body on the iPad, and is restored. The draft's row builds on that body:
+ * until it is downloaded again, the draft offers no text and refuses saves, and nothing is lost.
+ */
+async function restoredBeforeItsBody(save) {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await sentDraft(f, ipad, "Cc");
+  await ipad.drafts.save(id, "Cc\nAa\nBb", (await ipad.drafts.read(id)).base);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(f.serverText(id)).toBe("<paragraph>Cc</paragraph><paragraph>Aa</paragraph><paragraph>Bb</paragraph>");
+  const web = new Doc();
+  applyUpdate(web, f.state(id));
+  const line = new XmlElement("paragraph");
+  line.insert(0, [new XmlText("Bob kq")]);
+  web.getXmlFragment("default").insert(0, [line]);
+  f.rollback(id, Buffer.from(encodeStateAsUpdate(web)));
+  web.destroy();
+  await ipad.download(id);
+  const read = await ipad.drafts.read(id);
+  expect(read.text).toBe("Bob kq\nCc\nAa\nBb");
+  await ipad.drafts.save(id, save, read.base);
+  ok(await f.browser.delete(`/api/pages/${id}`));
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await ipad.replica.read("SELECT page_id FROM download_pages WHERE page_id = ?", [id])).toEqual([]);
+  ok(await f.browser.post(`/api/pages/${id}/restore`, {}));
+  // The catalog lists the page again on the first pull after its throttle.
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await ipad.replica.read("SELECT page_id FROM document_trash")).toEqual([]);
+  expect(await ipad.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+  const before = await ipad.rows(id);
+  await expect(ipad.drafts.save(id, "Aa\nCc")).rejects.toMatchObject({ code: "cancelled" });
+  expect(await ipad.rows(id)).toEqual(before);
+  return { f, ipad, id };
+}
+
+/** Each line is on the server once, and no update was accepted under two IDs. */
+function once(f, id, lines) {
+  const text = f.serverText(id);
+  for (const line of lines) expect(text.split(line).length - 1, `${line} in ${text}`).toBe(1);
+  const accepted = f.sent.filter(({ status, pageId }) => status === 200 && pageId === id).flatMap(({ updates }) => updates.map(({ update }) => update));
+  expect(new Set(accepted).size).toBe(accepted.length);
+}
+
+it("a draft restored from the trash before its body is downloaded again keeps what was typed into the person's own line", async () => {
+  const { f, ipad, id } = await restoredBeforeItsBody("Bb\nBob kq\nCc km\nAa");
+  f.advance(61_000);
+  await ipad.flush();
+  once(f, id, ["Bb", "Bob kq", "Cc km", "Aa"]);
+  expect(await ipad.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+  await ipad.download(id);
+  const read = await ipad.drafts.read(id);
+  expect(read).toMatchObject({ text: "Bb\nBob kq\nCc km\nAa", issue: undefined });
+  await ipad.drafts.save(id, `${read.text}\nmore`, read.base);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(f.serverText(id)).toBe(
+    "<paragraph>Bb</paragraph><paragraph>Bob kq</paragraph><paragraph>Cc km</paragraph><paragraph>Aa</paragraph><paragraph>more</paragraph>",
+  );
+  once(f, id, ["more"]);
+}, 90_000);
+
+it("a draft restored from the trash before its body is downloaded again keeps Bob's line that a save moved", async () => {
+  const { f, ipad, id } = await restoredBeforeItsBody("Aa km\nCc\nBob kq\nBb");
+  // Downloaded before the row is sent: the row then applies on the body, and the draft is whole again.
+  await ipad.download(id);
+  const read = await ipad.drafts.read(id);
+  expect(read).toMatchObject({ text: "Aa km\nCc\nBob kq\nBb", issue: undefined });
+  await ipad.drafts.save(id, "Aa km\nCc and on\nBob kq\nBb", read.base);
+  f.advance(61_000);
+  await ipad.flush();
+  once(f, id, ["Aa km", "Cc and on", "Bob kq", "Bb"]);
+  expect(await ipad.rows(id)).toEqual(expect.not.arrayContaining([expect.objectContaining({ acknowledged: 0 })]));
+}, 90_000);
+
+/**
+ * A draft "Cc / Aa / Bb" made on the iPad, sent; `web` edits it in the browser, and the iPad downloads that. The page
+ * goes to the trash, which removes its downloaded body on the iPad, and is restored. The draft's rows need nothing of
+ * the body, but they alone show the page as it was before the web edit: until a body is downloaded again, the draft
+ * offers no text and refuses saves.
+ */
+async function restoredAfterWebEdit(web, seen) {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await sentDraft(f, ipad, "Cc");
+  await ipad.drafts.save(id, "Cc\nAa\nBb", (await ipad.drafts.read(id)).base);
+  f.advance(61_000);
+  await ipad.flush();
+  const doc = new Doc();
+  applyUpdate(doc, f.state(id));
+  web(doc.getXmlFragment("default"));
+  f.rollback(id, Buffer.from(encodeStateAsUpdate(doc)));
+  doc.destroy();
+  await ipad.download(id);
+  expect((await ipad.drafts.read(id)).text).toBe(seen);
+  ok(await f.browser.delete(`/api/pages/${id}`));
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await ipad.replica.read("SELECT page_id FROM download_pages WHERE page_id = ?", [id])).toEqual([]);
+  ok(await f.browser.post(`/api/pages/${id}/restore`, {}));
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await ipad.replica.read("SELECT page_id FROM document_trash")).toEqual([]);
+  expect(await ipad.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+  const before = await ipad.rows(id);
+  await expect(ipad.drafts.save(id, "Cc\nAa typed now\nBb")).rejects.toMatchObject({ code: "cancelled" });
+  expect(await ipad.rows(id)).toEqual(before);
+  await ipad.download(id);
+  const read = await ipad.drafts.read(id);
+  expect(read).toMatchObject({ text: seen, issue: undefined });
+  expect(read.base).toBeDefined();
+  return { f, ipad, id, read };
+}
+
+const lines = (f, id) => f.serverText(id).replace(/<paragraph>/g, "").replace(/<\/paragraph>/g, "\n").trimEnd();
+const webLine = (text) => {
+  const line = new XmlElement("paragraph");
+  line.insert(0, [new XmlText(text)]);
+  return line;
+};
+
+it("a draft restored from the trash after a web edit shows Bob's line no row touched only with the whole page", async () => {
+  const { f, ipad, id, read } = await restoredAfterWebEdit((fragment) => fragment.insert(0, [webLine("Bob kq")]), "Bob kq\nCc\nAa\nBb");
+  await ipad.drafts.save(id, `${read.text}\nmore`, read.base);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(lines(f, id)).toBe("Bob kq\nCc\nAa\nBb\nmore");
+}, 90_000);
+
+it("a draft restored from the trash after a web edit never offers again a line Bob deleted", async () => {
+  const { f, ipad, id, read } = await restoredAfterWebEdit((fragment) => fragment.delete(1, 1), "Cc\nBb");
+  await ipad.drafts.save(id, "Cc typed now\nBb", read.base);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(lines(f, id)).toBe("Cc typed now\nBb");
+}, 90_000);
+
+it("a draft restored from the trash after a web edit shows the words Bob typed into the person's line", async () => {
+  const { f, ipad, id, read } = await restoredAfterWebEdit((fragment) => fragment.get(1).get(0).insert(2, " bobwords"), "Cc\nAa bobwords\nBb");
+  await ipad.drafts.save(id, "Cc\nAa bobwords\nBb and mine", read.base);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(lines(f, id)).toBe("Cc\nAa bobwords\nBb and mine");
+}, 90_000);
+
+it("a draft whose page the open reader's refresh finds unavailable before the catalog does waits, and typing into a line Bob deleted is not lost", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await sentDraft(f, ipad, "Cc");
+  await ipad.drafts.save(id, "Cc\nAa\nBb", (await ipad.drafts.read(id)).base);
+  f.advance(61_000);
+  await ipad.flush();
+  const doc = new Doc();
+  applyUpdate(doc, f.state(id));
+  doc.getXmlFragment("default").delete(1, 1);
+  f.rollback(id, Buffer.from(encodeStateAsUpdate(doc)));
+  doc.destroy();
+  await ipad.download(id);
+  expect((await ipad.drafts.read(id)).text).toBe("Cc\nBb");
+  // Bob moves the page to the trash on the web; the iPad's open reader refreshes before its next catalog sync, and the
+  // queue writes `body_unavailable` onto the stored body in place.
+  ok(await f.browser.delete(`/api/pages/${id}`));
+  f.advance(6 * 60_000);
+  const queue = new DownloadQueue(ipad.replica, {
+    wire: downloadWire(f.client, f.identity),
+    now: () => Date.now(),
+    freeBytes: async () => 8 * 1024 ** 3,
+    network: () => "online",
+    account: () => true,
+    randomId: () => randomUUID(),
+    digest: async () => new Uint8Array(32),
+  });
+  const close = queue.viewPage(id);
+  queue.wake();
+  await queue.settled();
+  close();
+  queue.stop();
+  await queue.settled();
+  expect(await ipad.replica.read("SELECT reason, body IS NOT NULL AS body FROM download_pages WHERE page_id = ?", [id])).toEqual([
+    { reason: "body_unavailable", body: 1 },
+  ]);
+  expect(await ipad.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+  const before = await ipad.rows(id);
+  await expect(ipad.drafts.save(id, "Cc\nAa typed now\nBb")).rejects.toMatchObject({ code: "cancelled" });
+  expect(await ipad.rows(id)).toEqual(before);
+  ok(await f.browser.post(`/api/pages/${id}/restore`, {}));
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  // The queue tries the body again after the refresh's backoff.
+  f.advance(5 * 60_000);
+  await ipad.download(id);
+  const read = await ipad.drafts.read(id);
+  expect(read).toMatchObject({ text: "Cc\nBb", issue: undefined });
+  await ipad.drafts.save(id, "Cc typed now\nBb", read.base);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(lines(f, id)).toBe("Cc typed now\nBb");
+}, 120_000);

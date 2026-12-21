@@ -156,6 +156,77 @@ it.each([
   expect(h.labels.has("The page itself")).toBe(pageShown);
 });
 
+it("shows the reader's loading state, and no text or input, while the draft waits for its body; then the whole text, editable", async () => {
+  const { Text } = await import("react-native");
+  const base = Uint8Array.of(1);
+  h.store.read.mockResolvedValue({ text: "", awaitingBody: true });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(<LocalDocument pageId="page" waiting={<Text>common.loading</Text>}><Text>common.loading</Text></LocalDocument>));
+  expect(h.input).toBeUndefined();
+  expect(h.labels.has("common.loading")).toBe(true);
+  expect(h.buttons.size).toBe(0);
+  expect(h.store.save).not.toHaveBeenCalled();
+  // The reader has the body before the draft's own read sees it: still the loading state, not the body read-only.
+  await act(async () =>
+    root.render(<LocalDocument pageId="page" waiting={<Text>common.loading</Text>}><Text>The body, read-only</Text></LocalDocument>),
+  );
+  expect(h.labels.has("The body, read-only")).toBe(false);
+  expect(h.labels.has("common.loading")).toBe(true);
+  // The body arrives: the page's whole text, editable, in place of the loading state.
+  h.store.read.mockResolvedValue({ text: "Bb\nCc km", base });
+  await act(async () => change());
+  expect(h.input).toMatchObject({ value: "Bb\nCc km", editable: true });
+  expect(h.labels.has("common.loading")).toBe(false);
+  h.store.save.mockResolvedValue(base);
+  await act(async () => h.input?.onChangeText("Bb\nCc km more"));
+  expect(h.store.save).toHaveBeenLastCalledWith("page", "Bb\nCc km more", base);
+});
+
+it("shows rows that cannot apply on the body as refused: what the person typed, read-only, with Copy and Discard", async () => {
+  const { Text } = await import("react-native");
+  h.store.read.mockResolvedValue({ text: "new km", issue: "dependencies" });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(<LocalDocument pageId="page" waiting={<Text>common.loading</Text>}><Text>The page itself</Text></LocalDocument>));
+  expect(h.input).toMatchObject({ value: "new km", editable: false });
+  expect(h.labels.has("documentReader.draft.dependencies")).toBe(true);
+  expect(h.labels.has("common.loading")).toBe(false);
+  await act(async () => h.buttons.get("documentReader.copyDraft")?.());
+  expect(h.copy).toHaveBeenCalledWith("new km");
+  expect(h.buttons.has("documentReader.discardDraft")).toBe(true);
+});
+
+it("offers no Copy for a refusal with nothing typed to copy, only Retry and Discard", async () => {
+  h.store.read.mockResolvedValue({ text: "", issue: "dependencies" });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  expect(h.labels.has("documentReader.draft.dependencies")).toBe(true);
+  expect(h.buttons.has("documentReader.copyDraft")).toBe(false);
+  expect(h.buttons.has("documentReader.discardDraft")).toBe(true);
+  expect(h.buttons.has("mobileDiscussion.retry")).toBe(true);
+});
+
+it("turns an open, editable pane to the loading state when its body becomes unusable, after saving what is in the field", async () => {
+  const { Text } = await import("react-native");
+  const base = Uint8Array.of(1);
+  const saved = Uint8Array.of(2);
+  h.store.read.mockResolvedValue({ text: "Cc\nBb", base });
+  h.store.retain.mockReturnValue(async () => undefined);
+  let finish: (value: Uint8Array) => void = () => undefined;
+  h.store.save.mockImplementation(() => new Promise<Uint8Array>((resolve) => (finish = resolve)));
+  await act(async () => root.render(<LocalDocument pageId="page" waiting={<Text>common.loading</Text>}><Text>The body</Text></LocalDocument>));
+  expect(h.input).toMatchObject({ value: "Cc\nBb", editable: true });
+  // The person types; while the save is in flight, the queue marks the body unavailable and the draft's read waits.
+  await act(async () => h.input?.onChangeText("Cc typed\nBb"));
+  h.store.read.mockResolvedValue({ text: "", awaitingBody: true });
+  await act(async () => change());
+  expect(h.store.save).toHaveBeenLastCalledWith("page", "Cc typed\nBb", base);
+  // The save of what was in the field completes on its whole base; then the pane shows the loading state.
+  await act(async () => finish(saved));
+  expect(h.input).toBeUndefined();
+  expect(h.labels.has("common.loading")).toBe(true);
+  expect(h.labels.has("The body")).toBe(false);
+});
+
 it("keeps typing while the clocks disagree, and offers Retry but neither Copy nor Discard", async () => {
   const doc = new Doc();
   editDraft(doc, [], "Unsent");

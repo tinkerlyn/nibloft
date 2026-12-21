@@ -78,6 +78,49 @@ describe("offline creation", () => {
     remote.destroy();
   });
 
+  it("keeps a page made offline editable with no body: typed, saved, killed, reopened, edited again, then sent once", async () => {
+    const { f, root } = await checkout();
+    const edits = new SidebarEdits(engineFor(f.replica));
+    const id = randomUUID();
+    await edits.create({ id, workspaceId: "w", title: "Offline", parentId: null, linkInParent: false });
+    const drafts = new DocumentDrafts(f.replica, () => true, operation);
+    drafts.retain(id);
+    const first = await drafts.read(id);
+    expect(first).toMatchObject({ text: "", base: expect.anything() });
+    await drafts.save(id, "Typed offline", first!.base);
+    expect(await drafts.read(id)).toMatchObject({ text: "Typed offline", issue: undefined, base: expect.anything() });
+    await f.close();
+
+    const next = await fixture(root);
+    onTestFinished(() => next.close());
+    const reopened = new DocumentDrafts(next.replica, () => true, operation);
+    reopened.retain(id);
+    const read = await reopened.read(id);
+    expect(read).toMatchObject({ text: "Typed offline", issue: undefined, base: expect.anything() });
+    expect(read?.awaitingBody).toBeUndefined();
+    await reopened.save(id, "Typed offline\nEdited again", read!.base);
+    expect(await reopened.read(id)).toMatchObject({ text: "Typed offline\nEdited again", issue: undefined, base: expect.anything() });
+
+    const sent: string[] = [];
+    const remote = new Doc();
+    const send = async (_id: string, _generation: string, updates: readonly { id: string; update: string }[]) => {
+      for (const { id: operationId, update } of updates) {
+        sent.push(operationId);
+        applyUpdate(remote, Buffer.from(update, "base64url"));
+      }
+    };
+    await catalog(next.replica, [space(), page(id)], "2");
+    await next.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
+    await reopened.flush(send, () => true);
+    await reopened.flush(send, () => true);
+    expect(new Set(sent).size).toBe(sent.length);
+    expect(remote.getXmlFragment("default").toString()).toBe("<paragraph>Typed offline</paragraph><paragraph>Edited again</paragraph>");
+    expect(await next.replica.read("SELECT * FROM document_updates WHERE acknowledged = 0")).toEqual([]);
+    // Sent, and still no body downloaded: no body was ever removed, so the draft stays editable on what it holds.
+    expect(await reopened.read(id)).toMatchObject({ text: "Typed offline\nEdited again", issue: undefined, base: expect.anything() });
+    remote.destroy();
+  });
+
   it("retires an empty iPad draft on confirmation so it cannot hide later web edits", async () => {
     const { f } = await checkout();
     f.queue.stop();

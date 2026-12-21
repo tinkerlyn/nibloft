@@ -103,3 +103,28 @@ export const documentRowSourceMigration: Migration = {
         OR EXISTS (SELECT 1 FROM document_drafts d WHERE d.page_id = c.page_id AND d.retired = 0)`,
   ],
 };
+
+/**
+ * Marks a draft made on this iPad whose page's downloaded body was deleted while the draft lasted (`body_removed`):
+ * the catalog's purge of a page in the trash or of a held row body, Remove downloads, eviction, a body replaced across
+ * a restore generation. Its rows can then build on, or show lines that, the iPad no longer holds as the server has
+ * them, so until a body is downloaded again the reader offers no text and saves are refused (`inspect` in drafts.ts).
+ * A draft that never had a body, such as a page made offline, is never marked, and neither is one whose page only had
+ * the queue's placeholder row (no body yet) removed. A body stored but not readable needs no mark: the draft read
+ * compares the two. The last statement marks the drafts an earlier build may have left that way: no body, and a row
+ * the server acknowledged. It cannot tell a draft that never had a body from one that lost it, so a sent draft never
+ * downloaded is marked too, and waits for its body after the upgrade; its unsent rows are still sent once.
+ */
+export const documentDraftBodyMigration: Migration = {
+  owner: "Document",
+  id: 607,
+  statements: [
+    "ALTER TABLE document_drafts ADD COLUMN body_removed INTEGER NOT NULL DEFAULT 0 CHECK (body_removed IN (0, 1))",
+    `CREATE TRIGGER document_draft_body_removed AFTER DELETE ON download_pages WHEN old.kind = 'document' AND old.body IS NOT NULL BEGIN
+      UPDATE document_drafts SET body_removed = 1 WHERE page_id = old.page_id AND retired = 0;
+    END`,
+    `UPDATE document_drafts SET body_removed = 1 WHERE retired = 0
+      AND NOT EXISTS (SELECT 1 FROM download_pages p WHERE p.page_id = document_drafts.page_id AND p.kind = 'document' AND p.body IS NOT NULL)
+      AND EXISTS (SELECT 1 FROM document_updates u WHERE u.page_id = document_drafts.page_id AND u.origin = 'local' AND u.acknowledged = 1)`,
+  ],
+};

@@ -57,6 +57,8 @@ async function fixture() {
   ok(await browser.put(`/api/workspaces/${workspaceId}/members`, { userId: memberId, role: "editor" }));
 
   const requests = [];
+  /** Every update request the server answered: its updates' bytes and the error code it refused with, if any. */
+  const updateRequests = [];
   let catalog = { profiles: [], accounts: [] };
   const tokens = new Map();
   const client = new ConnectionClient({
@@ -79,7 +81,12 @@ async function fixture() {
       const path = new URL(request.url).pathname;
       const kind = ["updates", "snapshot", "changes"].find((name) => path.endsWith(`/documents/${name}`));
       if (kind) requests.push(kind);
-      return local.transport(request);
+      const response = await local.transport(request);
+      if (kind === "updates") {
+        const refusal = response.status === 200 ? undefined : JSON.parse(response.body).error;
+        updateRequests.push({ updates: JSON.parse(request.body).updates.map(({ update }) => update), refusal });
+      }
+      return response;
     },
     crypto: {
       randomToken: () => randomBytes(32).toString("base64url"),
@@ -257,6 +264,7 @@ async function fixture() {
     workspaceId,
     memberId,
     requests,
+    updateRequests,
     device,
     serverText,
     /** Moves the client's and the server's clocks, then runs the sessions' timers that came due. */
@@ -391,3 +399,45 @@ it("when access is revoked while a pane is open, ends the session and keeps only
   await ipad.settle(id);
   expect(f.requests.slice(before)).toEqual([]);
 }, 90_000);
+
+// Expected to fail until the sender's repair stops sending the server state the server lost a second time: the server
+// refuses the typed row ahead of the journaled row it needs, the repair sends the same bytes ahead of the typed row
+// (`repair` in session.ts does not look at unsent rows), and then the journaled row is sent too. The text is held
+// once; the same update is accepted under two IDs. The fake-server test of the same case is in session.test.ts.
+it.fails(
+  "sends the server state the server lost once, also when a row typed on it waits in front of it",
+  async () => {
+    const f = await fixture();
+    const ipad = await f.device();
+    const id = await f.page(ipad);
+    const pane = ipad.open(id);
+    await ipad.settle(id);
+    const backup = f.state(id);
+    // A browser adds a paragraph; the iPad pulls it and types into it. Nothing is sent yet.
+    await f.append(id, "Added in the browser");
+    await f.advance(PROBE_INTERVAL);
+    await ipad.settle(id);
+    expect(pane.text()).toEqual(["Written on the web", "Added in the browser"]);
+    expect(pane.type(" then typed", 1)).toMatchObject({ status: "applied" });
+    await ipad.drafts.journal.settled();
+    // The server loses the paragraph, as a server that stopped before saving it would, and saves a later change: the next
+    // probe finds the page changed, and its snapshot lacks what the iPad pulled. The session journals that part again,
+    // behind the typed row that builds on it.
+    f.rollback(id, backup);
+    await f.append(id, "Later");
+    await f.advance(PROBE_INTERVAL);
+    await ipad.settle(id);
+    expect((await ipad.rows(id)).filter(({ origin, acknowledged }) => origin === "local" && !acknowledged)).toHaveLength(2);
+    await ipad.flush();
+    await ipad.settle(id);
+    const text = f.serverText(id);
+    expect(count(text, "Added in the browser then typed")).toBe(1);
+    expect(await ipad.replica.read("SELECT * FROM document_edits")).toEqual([]);
+    // The server refuses the typed row ahead of the row it needs: the update route checks each update in order.
+    expect(f.updateRequests[0]?.refusal).toBe("document_dependencies_missing");
+    // What the server lost is sent once: never the same bytes under two IDs.
+    const accepted = f.updateRequests.filter(({ refusal }) => !refusal).flatMap(({ updates }) => updates);
+    expect(accepted.length - new Set(accepted).size).toBe(0);
+  },
+  90_000,
+);

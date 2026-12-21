@@ -549,3 +549,54 @@ describe("a draft out of reach while its create command waits, after the upgrade
     expect(sent(d)).toEqual(before.map(({ operation_id, bytes }) => ({ id: operation_id, bytes: Buffer.from(bytes) })));
   });
 });
+
+describe("a page created on this iPad, upgraded to migration 607 with its body", () => {
+  const marked = async (d: Legacy, id: string) =>
+    (await d.replica.read<{ body_removed: number }>("SELECT body_removed FROM document_drafts WHERE page_id = ?", [id]))[0]?.body_removed;
+
+  it("removed while a row was acknowledged: waits for the body, then offers the whole text", async () => {
+    const { d, id } = await sentFirstLine("Mine");
+    await webLine(d, id, BOB);
+    // An earlier build's purge or eviction took the body, and kept the draft's rows; nothing marked it then.
+    await d.replica.write((tx) => tx.run({ table: "download_pages", key: id }, "DELETE FROM download_pages WHERE page_id = ?", [id]));
+    await d.upgrade();
+    d.drafts.retain(id);
+    await d.publish([page(id)]);
+    expect(await marked(d, id)).toBe(1);
+    expect(await d.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+    await d.download(id);
+    expect(await d.drafts.read(id)).toMatchObject({ text: `Mine\n${BOB}`, issue: undefined, base: expect.anything() });
+  });
+
+  it("sent and never downloaded, with only the queue's placeholder row: marked, as an earlier build cannot tell it from a lost body; waits, its row sent once", async () => {
+    const { d, id } = await sentFirstLine("Mine");
+    await d.drafts.save(id, "Mine\nUnsent", (await d.drafts.read(id))!.base);
+    const before = await unsent(d, id);
+    await d.replica.write((tx) =>
+      tx.run({ table: "download_pages", key: id }, "INSERT INTO download_pages(page_id, kind, generation) VALUES (?, 'document', ?)", [id, d.generation()]),
+    );
+    await d.upgrade();
+    d.drafts.retain(id);
+    await d.publish([page(id)]);
+    expect(await marked(d, id)).toBe(1);
+    expect(await d.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+    await d.flush();
+    await d.flush();
+    expect(sent(d)).toEqual(before.map(({ operation_id, bytes }) => ({ id: operation_id, bytes: Buffer.from(bytes) })));
+    await d.download(id);
+    expect(await d.drafts.read(id)).toMatchObject({ text: "Mine\nUnsent", issue: undefined, base: expect.anything() });
+  });
+
+  it("still there, or never downloaded and nothing acknowledged: stays editable as before", async () => {
+    const { d, id } = await sentFirstLine("Mine");
+    await d.download(id);
+    const offline = await d.createPage("Typed offline");
+    await d.upgrade();
+    d.drafts.retain(id);
+    d.drafts.retain(offline);
+    await d.publish([page(id)]);
+    expect([await marked(d, id), await marked(d, offline)]).toEqual([0, 0]);
+    expect(await d.drafts.read(id)).toMatchObject({ text: "Mine", issue: undefined, base: expect.anything() });
+    expect(await d.drafts.read(offline)).toMatchObject({ text: "Typed offline", issue: undefined, base: expect.anything() });
+  });
+});

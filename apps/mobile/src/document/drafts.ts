@@ -40,12 +40,19 @@ type Draft = CommandContext & {
   // with `blocked = 0`: the sender keeps sending, the sidebar does not list it as unsaved work, and the reader shows
   // it only while the rows can still be sent.
   refusal: Refusal | Block | null; refused_catalog: string | null; recovery_text: string | null;
+  /** The page's downloaded body was removed while the draft lasted (migration 607; absent before it). */
+  body_removed?: number;
 };
 type DraftRead = {
   text: string; base?: Uint8Array;
   issue?: Refusal | "rich" | "upgrade" | "ended";
   /** Text recovered from editor rows, offered with Copy and Discard only: nothing is left to retry. */
   recovered?: true;
+  /**
+   * The page's body is to be downloaded again (`partial`): the reader shows the page loading, offers no text and takes
+   * no typing until it is back.
+   */
+  awaitingBody?: true;
 };
 const authority = new Set(["document_drafts", "sync_catalog", "sync_outbox", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const watched = new Set([...authority, "document_updates", "sync_detached_updates", "download_pages"]);
@@ -113,8 +120,34 @@ function* localDocument(tx: ReadTransaction, id: string) {
   const merged = checkpoint && encodeStateAsUpdate(doc);
   // Compare the complete update, including deletions, before relinquishing the journal.
   const covered = !updates.length || (!!merged && checkpoint!.length === merged.length && merged.every((byte, i) => byte === checkpoint![i]));
-  return { doc, pending, covered, version: snapshot?.version };
+  // A body the replica holds whether or not the read may use it (`partial`).
+  const stored = !!(yield* tx.all("SELECT 1 FROM download_pages WHERE page_id = ? AND body IS NOT NULL", [id])).length;
+  return { doc, pending, covered, version: snapshot?.version, stored };
 }
+
+/** Rows that build on text the document lacks: Yjs holds back each of them from its first change to that text on. */
+const incomplete = (doc: Doc) => !!(doc.store.pendingStructs || doc.store.pendingDs);
+
+/**
+ * Whether what the replica holds of the draft is less than the iPad knew of the page, so that a save diffed from it
+ * could delete what it does not show: never show an older state than was shown. Two ways:
+ *
+ * - No body the read may use (`readableDocument`), though the iPad held one: one is stored and the read may not use it
+ *   (whatever says no: `body_unavailable` written in place by the queue, another generation or kind, the page listed
+ *   as another type, or any reason added later), or one was deleted while the draft lasted (`body_removed`, set by
+ *   migration 607's trigger: the catalog's purge of a page in the trash or of a held row body, Remove downloads,
+ *   eviction once no reader holds it). The rows alone then show lines the server may have changed or deleted since
+ *   (the iPad had downloaded that), and none of other people's: typing into a line someone deleted was lost, deleting
+ *   a line took words someone typed into it, unseen.
+ * - The rows leave structs or deletions pending (`incomplete`): they build on text neither the body nor the rows hold.
+ *   A save diffed from what integrates deletes whole paragraphs whose held-back text it never saw: the person's words,
+ *   or another person's line a save moved (seeds 7101 and 7117 of send.random).
+ *
+ * A draft that never had a body (a page made offline, or not downloaded yet) is not partial: everything it shows is
+ * the person's own, and other people's edits since merge as two clients' concurrent edits do. It stays editable.
+ */
+const partial = (doc: Doc, draft: Draft, { version, stored }: { version?: string; stored: boolean }) =>
+  incomplete(doc) || (version === undefined && (stored || !!draft.body_removed));
 
 function* recoverText(tx: ReadTransaction, id: string, createId: string) {
   // Use locally written bytes only when the catalog no longer grants access. Rows an earlier build set aside when access
@@ -190,9 +223,21 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
     return { text: buffer ?? text ?? "", issue: draft.generation !== catalog.watermark.incarnation
       ? "generation" : refusal ?? "forbidden" } satisfies DraftRead;
   }
-  const { doc, pending, covered, version } = yield* localDocument(tx, id);
+  const local = yield* localDocument(tx, id);
+  const { doc, pending, covered, version } = local;
   try {
     if (mayRetire && access.confirmed && !pending && covered && version !== undefined && draft.recovery_text === null && !refusal) return { retire: true } as const;
+    if (partial(doc, draft, local)) {
+      // Never the rows' text as the page's: it is only part of it. A refusal or a buffer shows as before, with what
+      // the person typed to copy; otherwise the body is either still to come (the reader shows the page loading), or
+      // there and the rows still cannot apply on it: what they build on is no longer on the server, and the sender
+      // refuses them as `dependencies`.
+      const typed = buffer ?? (yield* endedDraftText(tx, id)) ?? "";
+      if (refusal) return { text: typed, issue: refusal } satisfies DraftRead;
+      if (buffer !== null) return { text: buffer, issue: "rich" } satisfies DraftRead;
+      if (version === undefined) return { text: "", awaitingBody: true } satisfies DraftRead;
+      return { text: typed, issue: "dependencies" } satisfies DraftRead;
+    }
     const paragraphs = draftParagraphs(doc);
     return {
       text: buffer ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
@@ -352,10 +397,14 @@ export class DocumentDrafts {
       allowed();
       const access = yield* draftAccess(tx, id);
       if (!access) throw new ConnectionError("forbidden");
-      const { doc } = yield* localDocument(tx, id);
+      const local = yield* localDocument(tx, id);
+      const { doc } = local;
       const editor = base ? new Doc() : doc;
       try {
         if (base) applyUpdate(editor, base);
+        // A save is diffed from its base, or from the replica without one: never from part of the draft (`partial`). A
+        // base read while the body was there stays whole, so typing in flight when the body goes is still saved.
+        if (base ? incomplete(editor) : partial(doc, access.draft, local)) throw new ConnectionError("cancelled");
         const paragraphs = draftParagraphs(editor);
         if (!paragraphs || !draftParagraphs(doc)) {
           // A rich snapshot arrived during this edit. Preserve the typed buffer

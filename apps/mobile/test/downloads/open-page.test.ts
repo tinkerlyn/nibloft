@@ -194,3 +194,30 @@ it("downloads a missing body for an editing session held without a reader", asyn
   await f.queue.settled();
   expect(f.queue.getSnapshot().pages.get("note")?.cached).toBe(true);
 });
+
+it("downloads again, for a reader still open on it, the body of a page restored after the catalog's purge removed it; offline, once connected", async () => {
+  // A draft whose rows build on that body waits for it (`awaitingBody` in document/drafts.ts): the reader that shows
+  // it loading is what asks for the body, with nothing for the person to do.
+  const root = makeTestTempDir("nibloft-restored-page-");
+  const f = await fixture(root);
+  onTestFinished(async () => {
+    await f.close();
+    await removeTestTempDir(root);
+  });
+  await catalog(f.replica, [space(), page("note")]);
+  const close = f.queue.viewPage("note");
+  await f.queue.settled();
+  expect(f.calls.bodies).toEqual(["note"]);
+  await catalog(f.replica, [space()], "2");
+  await f.queue.settled();
+  expect(await f.queue.readDocument("note")).toBeNull();
+  f.network("offline");
+  await catalog(f.replica, [space(), page("note")], "3");
+  await f.queue.settled();
+  expect(f.queue.getSnapshot().pages.get("note")?.readiness).toEqual({ status: "queued", paused: "offline" });
+  f.network("online");
+  await f.queue.settled();
+  expect(f.calls.bodies).toEqual(["note", "note"]);
+  expect(await f.queue.readDocument("note")).toBeTruthy();
+  close();
+});

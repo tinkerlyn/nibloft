@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { apiError } from "../../../src/connection/errors";
+import { apiError, ConnectionError } from "../../../src/connection/errors";
 import { selectionKey } from "../../../src/database/model/selection";
 import { endAccountDocumentAccess } from "../../../src/document/edit/access";
 import { readableDocument, readableRows } from "../../../src/downloads/store";
@@ -265,17 +265,24 @@ async function expectOutcome(d: UnsentRow, outcome: Outcome) {
 
 /**
  * Invariant 4's first moment, right after a release and before the row's body is downloaded again (the hold purged
- * it): readable as a Document and not held, no body stored, the reader shows the person's own lines and they can be
- * edited; what is typed then is kept, and sent once with the rest (`expectSent`).
+ * it): readable as a Document and not held, no body stored. The draft had its body once, so the server holds text its
+ * read now lacks: it waits (the reader's loading state), with no text and no base, and a save is refused; the earlier
+ * typing stays in its unsent row. Once the body is back the whole text is shown, the server's and the typing, and can
+ * be edited; what is typed then is kept, and sent once with the rest (`expectSent`).
  */
 async function expectReleased(d: UnsentRow) {
   expect(await asDocument(d)).toBe(true);
   expect(await d.held()).toBe(false);
   expect(await body(d)).toBe(false);
+  expect(await d.drafts.read("r1")).toEqual({ text: "", awaitingBody: true });
+  await expect(d.drafts.save("r1", `${TYPED}\n${LATER}`, undefined)).rejects.toBeInstanceOf(ConnectionError);
+  expect(await d.unsent()).toHaveLength(1);
+  await d.download(d.server.snapshot("r1").update, "r1");
   const reader = await d.drafts.read("r1");
-  expect(reader).toMatchObject({ text: TYPED, issue: undefined });
+  expect(reader).toMatchObject({ issue: undefined, base: expect.anything() });
+  expect(reader!.text.split("\n").sort()).toEqual([`alpha ${SERVER}r1 omega`, TYPED].sort());
   await d.drafts.save("r1", `${reader!.text}\n${LATER}`, reader!.base);
-  expect((await d.drafts.read("r1"))?.text).toBe(`${TYPED}\n${LATER}`);
+  expect((await d.drafts.read("r1"))?.text).toBe(`${reader!.text}\n${LATER}`);
 }
 
 /**
