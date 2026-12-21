@@ -215,7 +215,6 @@ describe("a database row's body: held or ended", () => {
       START,
     );
     await expectHeld(d);
-    expect(await d.replica.read("SELECT workspace_id, ancestors FROM document_trash WHERE page_id = 'r1'")).toEqual([{ workspace_id: "w", ancestors: "[]" }]);
     expect(await d.body("r2")).toEqual([]);
   });
 

@@ -27,7 +27,7 @@ import {
   releaseTrashHold,
   settleDrafts,
 } from "../document/edit/access";
-import { endDeletedRowBodies, endRowBodies, endRowBodyGeneration, endUnlistedRowBodies, rowPlace, settleHeldRow, type RowCatalog } from "../document/edit/rows";
+import { endDeletedRowBodies, endRowBodies, endRowBodyGeneration, endUnlistedRowBodies, settleHeldRow } from "../document/edit/rows";
 import { purgePageDownloads } from "../downloads/purge";
 import type { CatalogCursor, CatalogState, CompleteChanges, PageFrame, SyncServices } from "./types";
 
@@ -152,11 +152,6 @@ function trashHold(frame: PageFrame, previous: ReadonlyMap<string, PageFrame>, t
     if (trash.has(current.id)) return { root: current.id, generation: watermark.incarnation, stamp: JSON.stringify(watermark) } satisfies TrashHold;
     current = current.parentId ? previous.get(current.parentId) : undefined;
   }
-}
-
-/** A catalog write that no longer lists a database, for its rows' bodies: where the database was in `previous`. */
-function rowCatalog(previous: ReadonlyMap<string, PageFrame>, watermark: MobileCatalogWatermark): RowCatalog {
-  return { watermark, place: (databaseId) => rowPlace(databaseId, (id) => previous.get(id)) };
 }
 
 /** A page that stops being a Document: access ends for its editor rows, and its Document body goes. */
@@ -307,7 +302,7 @@ export async function removeConfirmedSpace(replica: Replica, id: string, generat
         }
       }
     }
-    if (kind === "delete") yield* endDeletedRowBodies(tx, now, [...pages], id);
+    if (kind === "delete") yield* endDeletedRowBodies(tx, now, [...pages]);
     yield* removeSavedSearchAuthority(tx, "workspaceId", id);
     yield* pruneSpaceMembership(tx, state.session, generation);
     yield* refreshLinkedDocuments(tx, [...pages]);
@@ -367,7 +362,6 @@ export async function replaceCatalog(
     const lost = before.filter((frame) => !kept.has(frameKey(frame)));
     const purge = changedGeneration || replica.restoredFromBackup ? before : lost;
     const trash = trashedPages(frames);
-    const rows = rowCatalog(previousPages, watermark);
     for (const frame of purge) {
       const source = changedGeneration || replica.restoredFromBackup ? undefined : omittedRowSource(frame, kept);
       const removed = !kept.has(frameKey(frame));
@@ -381,7 +375,7 @@ export async function replaceCatalog(
     for (const frame of lost) {
       if (frame.kind !== "database") continue;
       yield* purgeSourceInk(tx, frame.id);
-      yield* endRowBodies(tx, now, { database: frame.id }, rows);
+      yield* endRowBodies(tx, now, { database: frame.id }, watermark);
     }
     const lostSpaces = previousFrames.flatMap((frame) => (frame.type === "space" && !kept.has(frameKey(frame)) ? [frame.id] : []));
     for (const id of lostSpaces) yield* removeSavedSearchAuthority(tx, "workspaceId", id);
@@ -509,7 +503,6 @@ export async function applyChanges(
     const accessChanged: string[] = [];
     const trash = trashedPages(kept.values());
     const previousPages = new Map(frames.flatMap((frame) => (frame.type === "page" ? [[frame.id, frame] as const] : [])));
-    const rows = rowCatalog(previousPages, batch.watermark);
     for (const [key, frame] of removed) {
       const replacement = upserts.get(key);
       if (replacement) {
@@ -537,7 +530,7 @@ export async function applyChanges(
     for (const [key, frame] of removed) {
       if (frame.type !== "page" || frame.kind !== "database" || upserts.has(key)) continue;
       yield* purgeSourceInk(tx, frame.id);
-      yield* endRowBodies(tx, now, { database: frame.id }, rows);
+      yield* endRowBodies(tx, now, { database: frame.id }, batch.watermark);
     }
     yield* pruneSpaceMembership(tx, session, batch.watermark.incarnation);
     yield* refreshLinkedDocuments(tx, accessChanged);

@@ -56,12 +56,10 @@ export const documentServerStateMigration: Migration = {
  * the last statement records the rows that already have such data, from their frames and row projections.
  *
  * A row body's trash hold records its database (`document_trash.database_id`; a catalog page's hold has none), so a
- * catalog write settles it against that database (`settleHeldRow`) and never with the catalog's purge of its own pages,
- * and where that database is: its space (`workspace_id`) and the pages above it (`ancestors`, a JSON array, nearest
- * first), as the last catalog that listed it had them, so that this iPad deleting one of them for good ends the hold
- * (`endDeletedRowBodies`). The `document_row_hold_*` triggers release a row body's hold in the write in which it has
- * nothing left to keep, as `holdTrashedDocument` decides what to keep: its draft retires and no unsent row is left, or
- * its last unsent row is sent or deleted and it has no draft.
+ * catalog write settles it against that database (`settleHeldRow`) and never with the catalog's purge of its own pages.
+ * The `document_row_hold_*` triggers release a row body's hold in the write in which it has nothing left to keep, as
+ * `holdTrashedDocument` decides what to keep: its draft retires and no unsent row is left, or its last unsent row is
+ * sent or deleted and it has no draft.
  */
 export const documentRowSourceMigration: Migration = {
   owner: "Document",
@@ -73,8 +71,6 @@ export const documentRowSourceMigration: Migration = {
     ) STRICT, WITHOUT ROWID`,
     "CREATE INDEX document_row_source_database ON document_row_sources(database_id)",
     "ALTER TABLE document_trash ADD COLUMN database_id TEXT",
-    "ALTER TABLE document_trash ADD COLUMN workspace_id TEXT",
-    "ALTER TABLE document_trash ADD COLUMN ancestors TEXT",
     `CREATE TRIGGER document_row_hold_draft_retired AFTER UPDATE OF retired ON document_drafts WHEN new.retired = 1 BEGIN
       DELETE FROM document_trash WHERE page_id = new.page_id AND database_id IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM document_updates WHERE page_id = new.page_id AND origin = 'local' AND acknowledged = 0);

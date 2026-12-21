@@ -50,10 +50,7 @@ export async function unsentRow(kind: "draft" | "editor") {
     unsent,
     /** Whether the trash holds row `r1`. */
     held: async () => (await d.replica.read("SELECT 1 FROM document_trash WHERE page_id = 'r1'")).length > 0,
-    hold: () =>
-      d.replica.read<{ root: string; database_id: string | null; workspace_id: string | null; ancestors: string | null }>(
-        "SELECT root, database_id, workspace_id, ancestors FROM document_trash",
-      ),
+    hold: () => d.replica.read<{ root: string; database_id: string | null }>("SELECT root, database_id FROM document_trash"),
     draft: async () => (await d.replica.read<{ retired: number }>("SELECT retired FROM document_drafts WHERE page_id = 'r1'"))[0]?.retired,
     sent: () => d.requests.filter(({ pageId }) => pageId === "r1").flatMap(({ ids }) => ids),
     /** The rows of `r1` the server accepted, with their bytes. */

@@ -45,6 +45,10 @@ const states: readonly State[] = ["none", "listed", "unlisted"];
 
 /** Database `DB` under page `P` in space `w`, both listed with full access. */
 const under = (): PageFrame[] => [page("P"), { ...database(), parentId: "P" } as PageFrame];
+/** Row `r1` as the catalog lists it when it is a favourite or one of the recents: a page frame of a row under `DB`. */
+const rowFrame = (): PageFrame => ({ ...page("r1"), kind: "row", parentId: DB }) as PageFrame;
+/** Typed into row `r1` right after its release, before its body is back. */
+const LATER = "kvwtypedafterrelease";
 
 /** Brings row `r1` to `state`: its database under page `P`; a batch leaves the row out; a catalog drops its database. */
 async function reach(d: UnsentRow, state: State) {
@@ -164,13 +168,23 @@ const events: { name: string; kind?: "editor"; run: (d: UnsentRow, state: State)
     outcome: all("ended"),
   },
   {
+    // A fact only where the catalog lists the database under that page: one it does not list may have moved.
     name: "this iPad deletes the page above its database for good",
     run: (d) => d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, "P", Date.now())),
-    outcome: all("ended"),
+    outcome: { none: "ended", listed: "ended", unlisted: "unlisted" },
   },
   {
     name: "this iPad deletes its space",
     run: (d) => removeConfirmedSpace(d.replica, "w", generation, Date.now()),
+    outcome: { none: "ended", listed: "ended", unlisted: "unlisted" },
+  },
+  {
+    // The exception, as on main: a row the catalog lists itself follows the catalog-page rule (see the README).
+    name: "the catalog lists the row itself (a favourite or one of the recents), then drops it while it still lists its database",
+    run: async (d) => {
+      await d.publish([...under(), rowFrame()]);
+      await d.publish(under());
+    },
     outcome: all("ended"),
   },
   {
@@ -242,8 +256,6 @@ async function expectOutcome(d: UnsentRow, outcome: Outcome) {
   expect(await d.recovered("r1")).toBeUndefined();
   if (d.kind === "draft") expect(await d.draft()).toBe(0);
   expect(await listed(d)).toBe(outcome === "listed");
-  // Where its database was when the catalog dropped it: space `w`, under page `P`.
-  if (outcome === "unlisted") expect(await d.hold()).toEqual([expect.objectContaining({ workspace_id: "w", ancestors: '["P"]' })]);
   if (outcome === "released-later") {
     await d.publish(under());
     expect(await d.held()).toBe(false);
@@ -252,13 +264,29 @@ async function expectOutcome(d: UnsentRow, outcome: Outcome) {
 }
 
 /**
+ * Invariant 4's first moment, right after a release and before the row's body is downloaded again (the hold purged
+ * it): readable as a Document and not held, no body stored, the reader shows the person's own lines and they can be
+ * edited; what is typed then is kept, and sent once with the rest (`expectSent`).
+ */
+async function expectReleased(d: UnsentRow) {
+  expect(await asDocument(d)).toBe(true);
+  expect(await d.held()).toBe(false);
+  expect(await body(d)).toBe(false);
+  const reader = await d.drafts.read("r1");
+  expect(reader).toMatchObject({ text: TYPED, issue: undefined });
+  await d.drafts.save("r1", `${reader!.text}\n${LATER}`, reader!.base);
+  expect((await d.drafts.read("r1"))?.text).toBe(`${TYPED}\n${LATER}`);
+}
+
+/**
  * The four invariants, whatever the cell: the typing is still sendable or offered once (or the server has it, or the
  * person discarded it); nothing is sent twice; nothing of other people's text is readable for a row its database's
- * projection does not list; a row readable as a Document is never blank: it is not held, and its body is stored and
- * shown, the server's text with the typing. (A row listed as another page type keeps its Document rows while it is not
- * held: see "Not yet supported" in the README.)
+ * projection does not list; a row readable as a Document is not held, and once its body is back (always, but right
+ * after a release: `expectReleased`) its body is stored and shown, the server's text with the typing. `later`: text
+ * was typed right after the release. (A row listed as another page type keeps its Document rows while it is not held:
+ * see "Not yet supported" in the README.)
  */
-async function expectInvariants(d: UnsentRow, outcome: Outcome) {
+async function expectInvariants(d: UnsentRow, outcome: Outcome, later = false) {
   const listedRow = await d.readable("r1");
   const readable = await asDocument(d);
   const isHeld = await d.held();
@@ -287,13 +315,18 @@ async function expectInvariants(d: UnsentRow, outcome: Outcome) {
   if (readable) {
     expect(isHeld).toBe(false);
     expect(await body(d)).toBe(true);
-    if (d.kind === "draft" && reader && !retired) expect(reader.text).toContain(SERVER + "r1");
+    if (d.kind === "draft" && reader && !retired) {
+      expect(reader.text).toContain(SERVER + "r1");
+      expect(reader.text).toContain(TYPED);
+      if (later) expect(reader.text).toContain(LATER);
+    }
   }
   for (let i = 0; i < 2; i++) await d.flush();
   const accepted = d.accepted();
   expect(new Set(accepted.map(({ id }) => id)).size).toBe(accepted.length);
-  expect(accepted.length).toBeLessThanOrEqual(1);
+  expect(accepted.length).toBeLessThanOrEqual(later ? 2 : 1);
   expect(d.server.text("r1").split(TYPED).length - 1).toBeLessThanOrEqual(1);
+  expect(d.server.text("r1").split(LATER).length - 1).toBe(later ? 1 : 0);
   if (isHeld) expect(d.sent()).toEqual([]);
   if (sendable && !["released", "released-later"].includes(outcome)) {
     if (!readable) await d.publish(under());
@@ -304,14 +337,18 @@ async function expectInvariants(d: UnsentRow, outcome: Outcome) {
 
 /**
  * Released: its unsent row is sent once with its bytes, under its ID, or under a new one when it was written in an
- * earlier session (the sender reconciles it, `reconcileDocumentRows`), once its body is downloaded again.
+ * earlier session (the sender reconciles it, `reconcileDocumentRows`), once its body is downloaded again; and what was
+ * typed right after the release (`later`), once, after it.
  */
-async function expectSent(d: UnsentRow) {
+async function expectSent(d: UnsentRow, later = false) {
   await d.publish(under());
   await d.download(d.server.snapshot("r1").update, "r1");
   for (let i = 0; i < 3; i++) await d.flush();
-  expect(d.accepted()).toEqual([{ id: d.session() === "session" ? d.before[0] : expect.any(String), update: d.beforeBytes }]);
+  const accepted = d.accepted();
+  expect(accepted[0]).toEqual({ id: d.session() === "session" ? d.before[0] : expect.any(String), update: d.beforeBytes });
+  expect(accepted).toHaveLength(later ? 2 : 1);
   expect(d.server.text("r1").split(TYPED).length - 1).toBe(1);
+  expect(d.server.text("r1").split(LATER).length - 1).toBe(later ? 1 : 0);
   expect(await d.recovered("r1")).toBeUndefined();
 }
 
@@ -325,8 +362,12 @@ describe("the state table of a database row body with unsent work", () => {
           await reach(d, state);
           await event.run(d, state);
           await expectOutcome(d, outcome);
-          if (outcome === "released" || outcome === "released-later") await expectSent(d);
-          await expectInvariants(d, outcome);
+          const released = outcome === "released" || outcome === "released-later";
+          if (released) {
+            await expectReleased(d);
+            await expectSent(d, true);
+          }
+          await expectInvariants(d, outcome, released);
         });
       }
     });
@@ -366,11 +407,10 @@ describe("a row whose database leaves the catalog is held, whatever the catalog'
     // On the web the database moves under P2, then P2 is trashed: the trash lists P2 only.
     await d.publish([page("P1")], { trash: ["P2"] });
     await expectHeld(d);
-    expect(await d.hold()).toEqual([expect.objectContaining({ ancestors: '["P1"]' })]);
     await expectSentAfterRestore(d, [page("P1"), page("P2"), { ...database(), parentId: "P2" } as PageFrame]);
   });
 
-  it("…or P2 deleted for good from this iPad: the hold records P1, so it stays held; deleting the database ends it", async () => {
+  it("…or P2 deleted for good from this iPad: the catalog does not list the database, so it stays held; deleting the database ends it", async () => {
     const d = await unsentRow("draft");
     await d.publish([page("P1"), page("P2"), { ...database(), parentId: "P1" } as PageFrame]);
     await d.publish([page("P1")], { trash: ["P2"] });
@@ -431,55 +471,89 @@ describe("a row whose database leaves the catalog is held, whatever the catalog'
   });
 });
 
-describe("this iPad deleting for good what is above a held row ends it, at every level (the fourth check's findings)", () => {
+describe("this iPad deleting for good what is above a held row ends it only where the catalog lists its database (the fifth check's findings)", () => {
   /** Database `DB` under page `P`, under page `G`, in space `w`. */
   const nested = (): PageFrame[] => [page("G"), { ...page("P"), parentId: "G" } as PageFrame, { ...database(), parentId: "P" } as PageFrame];
   const deleteHere = (d: UnsentRow, id: string) => d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, id, Date.now()));
-
-  it("held under a trashed page above its database (the trash shows P): this iPad deletes P, access ends; deleting the database does too", async () => {
-    const d = await unsentRow("draft");
-    await d.publish(under());
-    await d.publish([], { trash: ["P"] });
-    await expectHeld(d);
-    await deleteHere(d, "P");
-    await expectEnded(d);
-    // Later catalogs leave the ended row alone.
-    await d.publish([]);
-    await d.publish([]);
-    expect(await d.recovered("r1")).toBe(TYPED);
-    const e = await unsentRow("draft");
-    await e.publish([], { trash: [DB] });
-    await deleteHere(e, DB);
-    await expectEnded(e);
-  });
+  /** A catalog with the spaces given (the access fixture's always has space `w`), and `trash` in its trash. */
+  async function publishSpaces(d: UnsentRow, spaces: string[], frames: PageFrame[]) {
+    const list = [
+      { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null, trash: { pages: [], more: false } },
+      ...spaces.map((id) => space(id)),
+      ...frames,
+    ] as Catalog;
+    seq++;
+    await replaceCatalog(
+      d.replica,
+      d.session(),
+      { incarnation: generation, seq: String(seq), frameCount: list.length, proof: "x".repeat(43) },
+      list,
+      Date.now(),
+    );
+  }
 
   for (const [level, deleted] of [
-    ["the row", "r1"],
-    ["its database", DB],
     ["the page above its database", "P"],
     ["the page above that", "G"],
   ] as const) {
-    it(`its database no longer listed, this iPad deletes ${level} for good: access ends, the typing offered once`, async () => {
+    it(`held while the catalog lists its database there, this iPad deletes ${level} for good: access ends, the typing offered once`, async () => {
       const d = await unsentRow("draft");
       await d.publish(nested());
-      // Deleted for good on the web, or out of reach: the catalog drops the database, and its trash shows nothing.
-      await d.publish([page("G"), { ...page("P"), parentId: "G" } as PageFrame]);
+      await d.remove("r1");
       await expectHeld(d);
-      expect(await d.hold()).toEqual([expect.objectContaining({ workspace_id: "w", ancestors: '["P","G"]' })]);
       await deleteHere(d, deleted);
       await expectEnded(d);
       expect(await offered(d)).toBe(1);
     });
   }
 
-  it("its database no longer listed, this iPad deletes its space: access ends", async () => {
+  it("held while the catalog lists its database in its space, this iPad deletes the space: access ends", async () => {
     const d = await unsentRow("draft");
     await d.publish(nested());
-    await d.publish([]);
-    await expectHeld(d);
+    await d.remove("r1");
     await removeConfirmedSpace(d.replica, "w", generation, Date.now());
     await expectEnded(d);
   });
+
+  it("a database the catalog lists under a parent it does not list (a grant on the database alone): deleting that parent ends it", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([{ ...database(), parentId: "X" } as PageFrame]);
+    await d.remove("r1");
+    await deleteHere(d, "Y");
+    await expectHeld(d);
+    await deleteHere(d, "X");
+    await expectEnded(d);
+  });
+
+  for (const [level, deleted] of [
+    ["the row", "r1"],
+    ["its database", DB],
+  ] as const) {
+    it(`its database no longer listed, this iPad deletes ${level} for good: access ends, the typing offered once`, async () => {
+      const d = await unsentRow("draft");
+      await d.publish(nested());
+      await d.publish([page("G"), { ...page("P"), parentId: "G" } as PageFrame]);
+      await expectHeld(d);
+      await deleteHere(d, deleted);
+      await expectEnded(d);
+      expect(await offered(d)).toBe(1);
+    });
+  }
+
+  for (const [level, remove] of [
+    ["the page above its database", (d: UnsentRow) => deleteHere(d, "P")],
+    ["the page above that", (d: UnsentRow) => deleteHere(d, "G")],
+    ["its space", (d: UnsentRow) => removeConfirmedSpace(d.replica, "w", generation, Date.now())],
+  ] as const) {
+    it(`its database no longer listed, this iPad deletes ${level} for good: still held, as where the database is now is unknown`, async () => {
+      const d = await unsentRow("draft");
+      await d.publish(nested());
+      await d.publish([page("G"), { ...page("P"), parentId: "G" } as PageFrame]);
+      await remove(d);
+      await expectHeld(d);
+      expect(await offered(d)).toBe(1);
+    });
+  }
 
   it("this iPad deletes a page not above it, or leaves its space: still held", async () => {
     const d = await unsentRow("draft");
@@ -497,7 +571,6 @@ describe("this iPad deleting for good what is above a held row ends it, at every
     const d = await unsentRow("draft");
     await d.publish([...nested(), page("Q")]);
     await d.remove("r1");
-    expect(await d.hold()).toEqual([expect.objectContaining({ ancestors: '["P","G"]' })]);
     // The database moves under Q; the catalog lists it there, so that is where it is.
     await d.publish([...nested().slice(0, 2), page("Q"), { ...database(), parentId: "Q" } as PageFrame]);
     await deleteHere(d, "P");
@@ -506,30 +579,99 @@ describe("this iPad deleting for good what is above a held row ends it, at every
     await expectEnded(d);
   });
 
-  it("held while its database is listed: the catalog that drops the database records where it was then", async () => {
+  it("E1: the database moved under P2, then P2 trashed, between two catalogs; this iPad deletes P1, where it was last listed: still held; P2 restored, sent once", async () => {
     const d = await unsentRow("draft");
-    await d.publish([...nested(), page("Q")]);
-    await d.remove("r1");
-    // Moved under Q, then Q trashed.
-    await d.publish([...nested().slice(0, 2), page("Q"), { ...database(), parentId: "Q" } as PageFrame]);
-    await d.publish(nested().slice(0, 2), { trash: ["Q"] });
-    expect(await d.hold()).toEqual([expect.objectContaining({ root: "r1", workspace_id: "w", ancestors: '["Q"]' })]);
-    await deleteHere(d, "P");
+    await d.publish([page("P1"), page("P2"), { ...database(), parentId: "P1" } as PageFrame]);
+    await d.publish([page("P1")], { trash: ["P2"] });
+    await d.publish([], { trash: ["P2", "P1"] });
+    // The server deletes P1 and what is under it now: the database is under P2.
+    await deleteHere(d, "P1");
     await expectHeld(d);
-    await deleteHere(d, "Q");
-    await expectEnded(d);
+    await expectSentAfterRestore(d, [page("P2"), { ...database(), parentId: "P2" } as PageFrame]);
   });
 
-  it("a database whose parent the catalog does not list (a grant on the database alone): the hold records the parent's ID only", async () => {
+  it("E3: the page above it moved from G to H while the database is out of view; this iPad deletes G: still held; restored, sent once", async () => {
     const d = await unsentRow("draft");
-    await d.publish([{ ...database(), parentId: "X" } as PageFrame]);
-    expect(await d.readable("r1")).toBe(true);
-    await d.publish([]);
+    const P = (parent: string) => ({ ...page("P"), parentId: parent }) as PageFrame;
+    await d.publish([page("G"), page("H"), P("G"), { ...database(), parentId: "P" } as PageFrame]);
+    // The database trashed on the web, the trash past its first 50; then P moved under H.
+    await d.publish([page("G"), page("H"), P("G")], { more: true });
+    await d.publish([page("G"), page("H"), P("H")], { more: true });
+    await d.publish([page("H"), P("H")], { trash: ["G"] });
+    await deleteHere(d, "G");
     await expectHeld(d);
-    expect(await d.hold()).toEqual([expect.objectContaining({ workspace_id: "w", ancestors: '["X"]' })]);
-    await deleteHere(d, "Y");
+    await expectSentAfterRestore(d, [page("H"), P("H"), { ...database(), parentId: "P" } as PageFrame]);
+  });
+
+  it("E2: the database moved to a space the account is no member of; this iPad deletes the old space: still held; listed there later, sent once", async () => {
+    const d = await unsentRow("draft");
+    await publishSpaces(d, ["w"], [database()]);
+    await publishSpaces(d, ["w"], []);
+    await removeConfirmedSpace(d.replica, "w", generation, Date.now(), "delete");
     await expectHeld(d);
-    await deleteHere(d, "X");
+    // Invited to w2: the database is listed there, and its projection lists the row.
+    const there = [{ ...database(), workspaceId: "w2" } as PageFrame];
+    await publishSpaces(d, ["w2"], there);
+    await d.upsert("r1");
+    await publishSpaces(d, ["w2"], there);
+    expect(await d.held()).toBe(false);
+    await d.download(d.server.snapshot("r1").update, "r1");
+    for (let i = 0; i < 2; i++) await d.flush();
+    expect(d.accepted()).toEqual([{ id: d.before[0], update: d.beforeBytes }]);
+  });
+
+  it("E4: nothing moved, the database dropped (the trash past its first 50), then the page above it trashed and deleted from this iPad: still held, as in E1, which no catalog tells from it; deleting the database ends it", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([page("P1"), { ...database(), parentId: "P1" } as PageFrame]);
+    await d.publish([page("P1")], { more: true });
+    await d.publish([], { trash: ["P1"] });
+    await deleteHere(d, "P1");
+    await expectHeld(d);
+    await deleteHere(d, DB);
     await expectEnded(d);
+  });
+});
+
+describe("a row with unsent work that the catalog lists itself (a favourite or one of the recents) follows the catalog-page rule, as on main and v0.2.0 (not yet supported)", () => {
+  // Expected failures: each asserts the row rule, and fails because `purgePage` ends the row's access when the catalog
+  // stops listing it (and clears its database's projection) unless the catalog's trash shows it. See "Not yet supported".
+  it.fails("FAULT: dropped from the recents while its database still lists it, the row's access ends and its database's projection is cleared", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([database(), rowFrame()]);
+    await d.publish([database()]);
+    expect(await d.draft()).toBe(0);
+    expect(await d.recovered("r1")).toBeUndefined();
+    expect(await d.readable("r1")).toBe(true);
+  });
+
+  it.fails("FAULT: trashed on the web, the trash shows it, then a catalog whose trash is past its first 50: access ends", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([database(), rowFrame()]);
+    await d.remove("r1");
+    await d.publish([database()], { trash: ["r1"] });
+    await d.publish([database()], { more: true });
+    expect(await d.draft()).toBe(0);
+  });
+
+  it.fails("FAULT: trashed by itself while the account has edit access only (the trash cannot show it): access ends", async () => {
+    const d = await unsentRow("draft");
+    const editor = (frame: PageFrame) => ({ ...frame, role: "editor" }) as PageFrame;
+    await d.publish([editor(database()), editor(rowFrame())]);
+    await d.remove("r1");
+    await d.publish([editor(database())]);
+    expect(await d.draft()).toBe(0);
+  });
+
+  it("control: trashed on the web, the trash shows it, restored: sent once", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([database(), rowFrame()]);
+    await d.remove("r1");
+    await d.publish([database()], { trash: ["r1"] });
+    await d.publish([database(), rowFrame()]);
+    await d.upsert("r1");
+    await d.publish([database(), rowFrame()]);
+    await d.download(d.server.snapshot("r1").update, "r1");
+    for (let i = 0; i < 3; i++) await d.flush();
+    expect(d.accepted()).toEqual([{ id: d.before[0], update: d.beforeBytes }]);
   });
 });

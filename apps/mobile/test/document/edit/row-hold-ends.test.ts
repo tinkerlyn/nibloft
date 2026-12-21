@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { applyUpdate, Doc, encodeStateAsUpdate } from "yjs";
+import { applyUpdate, Doc, encodeStateAsUpdate, XmlElement, XmlText } from "yjs";
 import { apiError } from "../../../src/connection/errors";
 import { draftParagraphs, draftText, editDraft } from "../../../src/document/draftText";
 import { endDraftAccess, recordDraftText, recoverEditorRows } from "../../../src/document/edit/access";
 import { acknowledgeDocumentEdits, appendDocumentEdit, mergeUndispatched, prependDocumentEdit } from "../../../src/document/edit/journal";
-import { acknowledgeDocumentUpdate } from "../../../src/storage";
+import { acknowledgeDocumentUpdate, appendDocumentUpdate } from "../../../src/storage";
 import { storageTransaction } from "../../../src/storage/transaction";
 import { purgeConfirmedPermanentDelete } from "../../../src/sync/catalog";
 import type { PageFrame } from "../../../src/sync/types";
@@ -323,26 +323,21 @@ describe("a held row's draft with a plain-text buffer", () => {
       ]);
       if (typed !== null) yield* recordDraftText(tx, "r1", create_id, typed);
     });
-    /** The buffer's text and the text of its bytes, if it has any. */
-    const stored = async () => {
-      const [row] = await d.replica.read<{ recovery_text: string | null; bytes: Uint8Array | null }>(
-        `SELECT d.recovery_text, x.bytes FROM document_drafts d
-         LEFT JOIN sync_detached_updates x ON x.page_id = d.page_id AND x.operation_id = d.create_id WHERE d.page_id = 'r1'`,
-      );
-      if (!row!.bytes) return [row!.recovery_text, null];
-      const copy = new Doc();
-      applyUpdate(copy, row!.bytes);
-      const text = draftText(draftParagraphs(copy)!);
-      copy.destroy();
-      return [row!.recovery_text, text];
-    };
-    const typedRecord = () => d.replica.read("SELECT typed FROM document_draft_edits WHERE operation_id = ?", [create_id]);
-    const expectNoOtherText = async () => {
-      expect(await scanReplica(d.replica, [`${SERVER}r1`])).toEqual([]);
-      // Nor in the files: the write that cut the buffer owed a log scrub.
-      expect(await scanFiles(d.replica, d.root, [`${SERVER}r1`])).toEqual([]);
-    };
-    return { d, buffer, stored, typedRecord, expectNoOtherText };
+    return { d, buffer, stored: () => stored(d) };
+  }
+
+  /** The buffer's text and the text of its bytes, if it has any. */
+  async function stored(d: UnsentRow) {
+    const [row] = await d.replica.read<{ recovery_text: string | null; bytes: Uint8Array | null }>(
+      `SELECT d.recovery_text, x.bytes FROM document_drafts d
+       LEFT JOIN sync_detached_updates x ON x.page_id = d.page_id AND x.operation_id = d.create_id WHERE d.page_id = 'r1'`,
+    );
+    if (!row!.bytes) return [row!.recovery_text, null];
+    const copy = new Doc();
+    applyUpdate(copy, row!.bytes);
+    const paragraphs = draftParagraphs(copy);
+    copy.destroy();
+    return [row!.recovery_text, paragraphs ? draftText(paragraphs) : null];
   }
 
   /** Released: listed again, its body downloaded again, and its row sent once. */
@@ -355,54 +350,82 @@ describe("a held row's draft with a plain-text buffer", () => {
     expect(d.accepted()).toEqual([{ id: d.before[0], update: d.beforeBytes }]);
   }
 
-  // A hold may never end (deleted for good, or access lost for good), so whatever holds it, nothing of other people's
-  // text is kept for it from that write on: a pinned database that is never opened included (a catalog drops it).
+  // A hold changes nothing stored: the buffer and its bytes stay as they were, other people's lines included, until a
+  // fact ends the row's access, the person discards it or signs out. While the row cannot be read, nothing shows them.
   for (const [label, hold] of [...routes, ["a refusal of its database's projection", refuse] as const]) {
-    it(`held by ${label}: in that write the buffer keeps only the typing, offered once; released, it offers the typing and sends its row once`, async () => {
-      const { d, stored, expectNoOtherText } = await withBuffer();
+    it(`held by ${label}: the buffer stays as it was, the reader shows only the typing; released, the whole buffer again, its row sent once`, async () => {
+      const { d, buffer, stored } = await withBuffer();
       await hold(d);
       expect(await d.held()).toBe(true);
-      expect(await stored()).toEqual([typing, typing]);
+      expect(await stored()).toEqual([buffer, buffer]);
       expect(await d.drafts.read("r1")).toEqual({ text: `${TYPED}\n${typing}`, issue: "forbidden" });
       expect((await d.sidebarRecovery()).filter((id) => id === "r1")).toEqual(["r1"]);
-      await expectNoOtherText();
-      // Later catalogs and batches change nothing more.
+      // Later catalogs and batches change nothing.
       await d.publish([database()], { more: true });
       d.projection.next([]);
       await d.model.refresh(selection);
-      expect(await stored()).toEqual([typing, typing]);
+      expect(await stored()).toEqual([buffer, buffer]);
       await release(d);
-      expect(await d.drafts.read("r1")).toMatchObject({ text: typing, issue: "rich" });
+      expect(await stored()).toEqual([buffer, buffer]);
+      expect(await d.drafts.read("r1")).toMatchObject({ text: buffer, issue: "rich" });
     });
   }
 
-  // Nothing tells what the person typed into such a buffer: it goes whole, as ending access keeps nothing of it, and
-  // the draft is left with its own rows, which carry their typing (the rule for buffers an earlier build wrote).
+  it("held by a catalog that drops its database, then listed by a batch: the catalog that lists the database again releases it, the whole buffer shown again", async () => {
+    const { d, buffer, stored } = await withBuffer();
+    await d.publish([]);
+    await d.upsert("r1");
+    expect(await d.held()).toBe(true);
+    expect(await d.drafts.read("r1")).toEqual({ text: `${TYPED}\n${typing}`, issue: "forbidden" });
+    await d.publish([database()]);
+    expect(await d.held()).toBe(false);
+    expect(await stored()).toEqual([buffer, buffer]);
+    expect(await d.drafts.read("r1")).toMatchObject({ text: buffer, issue: "rich" });
+  });
+
+  // At a fact the buffer goes as a catalog page's does when its access ends (`endDraftAccess`): its recorded typing is
+  // kept with the rows' typing; a buffer an earlier build wrote gives nothing (README, "Rows written before migration
+  // 604"). Nothing of other people's text is left, in the tables or the files.
+  for (const [label, typed, kept] of [
+    ["its typing recorded", typing, `${TYPED}\n${typing}`],
+    ["the person only deleted text in it (its typing recorded as nothing)", "", TYPED],
+    ["written by an earlier build (no typing recorded)", null, TYPED],
+  ] as const) {
+    it(`held, then this iPad deletes its database for good, a buffer ${label}: the typing kept, the buffer gone`, async () => {
+      const { d, stored } = await withBuffer(typed);
+      await d.remove("r1");
+      await d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, DB, Date.now()));
+      expect(await d.held()).toBe(false);
+      expect(await d.draft()).toBe(1);
+      expect(await d.recovered("r1")).toBe(kept);
+      expect(await stored()).toEqual([null, null]);
+      expect(await scanReplica(d.replica, [`${SERVER}r1`])).toEqual([]);
+      expect(await scanFiles(d.replica, d.root, [`${SERVER}r1`])).toEqual([]);
+    });
+  }
+
   for (const [label, typed] of [
     ["the person only deleted text in the buffer (its typing recorded as nothing)", ""],
-    ["the person typed only spaces and line breaks into the buffer", " \n "],
     ["a buffer an earlier build wrote (no typing recorded)", null],
   ] as const) {
-    it(`${label}: held, the buffer goes; the draft offers its row's typing, and once released it retires`, async () => {
-      const { d, stored, typedRecord, expectNoOtherText } = await withBuffer(typed);
+    it(`${label}: held, the reader shows the row's typing; released, the whole buffer with Copy and Discard, which removes it`, async () => {
+      const { d, buffer, stored } = await withBuffer(typed);
       await d.remove("r1");
-      expect(await d.held()).toBe(true);
-      expect(await stored()).toEqual([null, null]);
-      expect(await typedRecord()).toEqual([]);
+      expect(await stored()).toEqual([buffer, buffer]);
       expect(await d.drafts.read("r1")).toEqual({ text: TYPED, issue: "forbidden" });
-      expect((await d.sidebarRecovery()).filter((id) => id === "r1")).toEqual(["r1"]);
-      await expectNoOtherText();
       await release(d);
-      // Nothing stuck: once its body holds its row, the draft retires as any draft, and leaves the recovery list.
-      await d.download(d.server.snapshot("r1").update, "r1");
-      await d.drafts.read("r1");
-      expect(await d.draft()).toBe(1);
+      // Never an empty offer: the reader shows the buffer, so Copy and Discard are there (LocalDocument.tsx).
+      expect(await d.drafts.read("r1")).toMatchObject({ text: buffer, issue: "rich" });
+      expect(await d.sidebarRecovery()).toContain("r1");
+      await d.drafts.discard("r1");
       expect(await d.sidebarRecovery()).not.toContain("r1");
+      expect(await d.replica.read("SELECT 1 FROM document_drafts WHERE page_id = 'r1' AND recovery_text IS NOT NULL")).toEqual([]);
+      expect(await d.replica.read("SELECT 1 FROM sync_detached_updates WHERE page_id = 'r1'")).toEqual([]);
     });
   }
 
-  it("a buffer with no typing recorded and a draft with no row of its own: held, nothing is offered; released, the draft retires", async () => {
-    const { d, stored, expectNoOtherText } = await withBuffer("");
+  it("a buffer with no typing recorded and a draft with no row of its own: held, it is kept; released, the whole buffer again", async () => {
+    const { d, buffer, stored } = await withBuffer("");
     await d.replica.write((tx) =>
       storageTransaction(tx).runInternal(
         { table: "document_updates", key: "r1" },
@@ -412,16 +435,61 @@ describe("a held row's draft with a plain-text buffer", () => {
     );
     await d.remove("r1");
     expect(await d.held()).toBe(true);
-    expect(await stored()).toEqual([null, null]);
-    expect(await d.drafts.read("r1")).toBeUndefined();
-    expect(await d.sidebarRecovery()).not.toContain("r1");
-    await expectNoOtherText();
+    expect(await stored()).toEqual([buffer, buffer]);
+    expect(JSON.stringify((await d.drafts.read("r1")) ?? null)).not.toContain(SERVER);
     await d.upsert("r1");
     await d.publish([database()]);
     await d.download(d.server.snapshot("r1").update, "r1");
-    await d.drafts.read("r1");
-    expect(await d.draft()).toBe(1);
     expect(await d.held()).toBe(false);
+    expect(await d.drafts.read("r1")).toMatchObject({ text: buffer, issue: "rich" });
+  });
+
+  it("a buffer written through the editor, with a correction and an autocorrect, then a short trash and a restore: the buffer as it was", async () => {
+    const d = await unsentRow("draft");
+    const read = await d.drafts.read("r1");
+    const seen = read!.text;
+    // Someone on the web adds a heading: the draft is no longer plain paragraphs, so its saves write a buffer.
+    const doc = new Doc();
+    const heading = new XmlElement("heading");
+    heading.setAttribute("level", "2");
+    heading.insert(0, [new XmlText("zzheadingword")]);
+    doc.getXmlFragment("default").insert(0, [heading]);
+    const web = encodeStateAsUpdate(doc);
+    doc.destroy();
+    await d.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "r1", operationId: "web-heading", bytes: web, origin: "remote" }));
+    // "teh", "eh" deleted, "he" typed, then " recieve", autocorrected.
+    for (const value of [`${seen}\nteh`, `${seen}\nt`, `${seen}\nthe`, `${seen}\nthe recieve`, `${seen}\nthe receive`])
+      await d.drafts.save("r1", value, read!.base);
+    const before = await stored(d);
+    expect(before[0]).toContain("the receive");
+    await d.remove("r1");
+    expect(await stored(d)).toEqual(before);
+    await release(d);
+    expect(await stored(d)).toEqual(before);
+    expect((await d.drafts.read("r1"))?.text).toBe(before[0]);
+  });
+
+  it("a buffer an earlier build wrote, with bytes of no text, holding the person's own line: kept through a short trash and a restore", async () => {
+    const d = await unsentRow("draft");
+    const [{ create_id }] = await d.replica.read<{ create_id: string }>("SELECT create_id FROM document_drafts WHERE page_id = 'r1'");
+    const own = "my own line written on an earlier build";
+    const text = `alpha ${SERVER}r1 omega\n${TYPED}\n${own}`;
+    const doc = new Doc();
+    doc.getXmlFragment("default");
+    const bytes = encodeStateAsUpdate(doc);
+    doc.destroy();
+    await d.replica.write(function* (tx) {
+      yield* tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET recovery_text = ? WHERE page_id = 'r1'", [text]);
+      yield* tx.run({ table: "sync_detached_updates", key: "r1" }, "INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES ('r1', ?, ?)", [
+        create_id,
+        bytes,
+      ]);
+    });
+    await d.remove("r1");
+    expect((await stored(d))[0]).toBe(text);
+    await release(d);
+    expect((await stored(d))[0]).toBe(text);
+    expect((await d.drafts.read("r1"))?.text).toBe(text);
   });
 });
 
