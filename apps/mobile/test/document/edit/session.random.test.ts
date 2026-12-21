@@ -1146,27 +1146,12 @@ const SEEDS = process.env.NIBLOFT_SESSION_SEED
   : Array.from({ length: Number(process.env.NIBLOFT_SESSION_SEEDS ?? 6) }, (_, i) => FIRST_SEED + i);
 const STEPS = Number(process.env.NIBLOFT_SESSION_STEPS ?? 160);
 
-/**
- * Seeds that fail for another, unknown fault of the editing session, not reduced or explained yet: on seed 61243 iPad
- * b's session ends read-only ("incomplete"), its head blocked as `dependencies` after three refusals, its stored
- * document differs from the server's, and its journaled token tb0034x neither reaches the server nor is recovered
- * (near steps 141-157: server losses on b and c, a loss then a restore, a refused batch on b). It predates the draft
- * changes. Such a seed must fail, and says so in its name; once it passes, take it off this list.
- */
-const KNOWN_UNEXPLAINED = new Set([61243]);
-
-const seedNote = (seed: number) => (KNOWN_UNEXPLAINED.has(seed) ? " (fails: an unknown session fault, not reduced yet)" : "");
-it.each(SEEDS.map((seed) => ({ seed, note: seedNote(seed) })))(
-  "seed $seed: sessions on three iPads and a browser converge, each journaled token reaches the server once$note",
-  ({ seed }) =>
-    rerunnable(seed, `NIBLOFT_SESSION_SEED=${seed} pnpm --filter @nibloft/mobile exec vitest run test/document/edit/session.random.test.ts`, async () => {
-      if (!KNOWN_UNEXPLAINED.has(seed)) return sessionSeed(seed);
-      const failed = await sessionSeed(seed).then(
-        () => false,
-        () => true,
-      );
-      expect(failed, `seed ${seed} no longer fails: take it off KNOWN_UNEXPLAINED`).toBe(true);
-    }),
+it.each(SEEDS)(
+  "seed %i: sessions on three iPads and a browser converge, each journaled token reaches the server once",
+  (seed) =>
+    rerunnable(seed, `NIBLOFT_SESSION_SEED=${seed} pnpm --filter @nibloft/mobile exec vitest run test/document/edit/session.random.test.ts`, () =>
+      sessionSeed(seed),
+    ),
   Number(process.env.NIBLOFT_SESSION_TIMEOUT ?? 300_000),
 );
 

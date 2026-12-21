@@ -22,6 +22,8 @@ import { startConnectionServers } from "../../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { scanReplica } from "./replica-scan";
 import { ViewModel } from "./view";
+import { saveBody } from "../../search/fixtures";
+import { readCatalogState } from "../../../src/sync/catalog";
 
 /**
  * The editing session against the real server: the update, snapshot and changes routes, the catalog and the
@@ -427,6 +429,9 @@ it("sends the server state the server lost once, also when a row typed on it wai
   await ipad.settle(id);
   expect((await ipad.rows(id)).filter(({ origin, acknowledged }) => origin === "local" && !acknowledged)).toHaveLength(2);
   await ipad.flush();
+  // Each round of a refusal for a missing dependency waits before the rows go again.
+  await f.advance(5_000);
+  await ipad.flush();
   await ipad.settle(id);
   const text = f.serverText(id);
   expect(count(text, "Added in the browser then typed")).toBe(1);
@@ -437,3 +442,99 @@ it("sends the server state the server lost once, also when a row typed on it wai
   const accepted = f.updateRequests.filter(({ refusal }) => !refusal).flatMap(({ updates }) => updates);
   expect(accepted.length - new Set(accepted).size).toBe(0);
 }, 90_000);
+
+// Seed 61243 of session.random, reduced; the fake-server test of the same name is in session.test.ts. The person types
+// into browser text the server has not kept; moving the page to the trash purges the iPad's copy of that text (the
+// body and the remote row) and keeps the typed row; then the server loses the text. The real update route refuses the
+// row for a missing dependency, as the fake one does, and neither the snapshot nor the iPad holds what it was typed
+// into. At the third refusal the row becomes recovery text, and the session opens again on the server's copy.
+it("offers typing as recovery text when what it was typed into is gone from the server and from the iPad's copy", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const pane = ipad.open(id);
+  await ipad.settle(id);
+  const backup = f.state(id);
+  await f.append(id, "Added in the browser");
+  await f.advance(PROBE_INTERVAL);
+  await ipad.settle(id);
+  expect(pane.text()).toEqual(["Written on the web", "Added in the browser"]);
+  expect(pane.type(" then typed", 1)).toMatchObject({ status: "applied" });
+  await ipad.drafts.journal.settled();
+  expect(f.updateRequests).toEqual([]);
+  ok(await f.browser.delete(`/api/pages/${id}`));
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  await ipad.settle(id);
+  expect(ipad.state(id)).toEqual({ status: "ended" });
+  expect(await ipad.rows(id)).toEqual([{ origin: "local", acknowledged: 0 }]);
+  f.rollback(id, backup);
+  ok(await f.browser.post(`/api/pages/${id}/restore`, {}));
+  // The catalog lists the page again on the first pull after its throttle.
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  await f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  await ipad.settle(id);
+  expect(await ipad.replica.read("SELECT * FROM document_trash")).toEqual([]);
+  for (const wait of [0, 5_000, 10_000]) {
+    await f.advance(wait);
+    await ipad.flush();
+    await ipad.settle(id);
+  }
+  expect(f.updateRequests.map(({ refusal }) => refusal)).toEqual(Array(3).fill("document_dependencies_missing"));
+  expect(await ipad.recovered(id)).toBe(" then typed");
+  expect(await ipad.rows(id)).toEqual([]);
+  expect(ipad.state(id)).toEqual({ status: "open", readOnly: null });
+  expect(pane.text()).toEqual(["Written on the web"]);
+  expect(count(f.serverText(id), "then typed")).toBe(0);
+}, 90_000);
+
+// The third review's R1 against the real server. The download queue stores a newer body that holds "Added"; the
+// browser then adds "More" after it, which the session pulls as a remote row; the person types into "More". The
+// stored body becomes unreadable and the server loses both paragraphs, with the editor closed. The iPad's stored copy
+// builds on text that no copy holds: the repair sends only what the server can place, so the rounds end at the third
+// refusal with the typing as recovery text, instead of journaling "More" again in every round.
+it("ends the refusal rounds when the stored copy builds on text that no copy holds", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  let pane = ipad.open(id);
+  await ipad.settle(id);
+  const backup = f.state(id);
+  await f.append(id, "Added");
+  await f.advance(PROBE_INTERVAL);
+  await ipad.settle(id);
+  // The download queue stores a newer body holding "Added", as it does for a held page whose version moved.
+  const withAdded = f.state(id);
+  await ipad.replica.write(function* (tx) {
+    const catalog = yield* readCatalogState(tx);
+    yield* saveBody(tx, id, withAdded, catalog.watermark.incarnation);
+  });
+  // A new build drops the remote rows the body covers.
+  pane.close();
+  await ipad.settle(id);
+  pane = ipad.open(id);
+  await ipad.settle(id);
+  await f.append(id, "More");
+  await f.advance(PROBE_INTERVAL);
+  await ipad.settle(id);
+  expect(pane.text()).toEqual(["Written on the web", "Added", "More"]);
+  expect(pane.type(" typed", 2)).toMatchObject({ status: "applied" });
+  await ipad.drafts.journal.settled();
+  pane.close();
+  await ipad.settle(id);
+  await ipad.replica.write((tx) =>
+    tx.run({ table: "download_pages", key: id }, "UPDATE download_pages SET reason = 'body_unavailable' WHERE page_id = ?", [id]),
+  );
+  f.rollback(id, backup);
+  const unsent = [];
+  for (let i = 0; i < 12; i++) {
+    await f.advance(i === 0 ? 0 : 10_000);
+    await ipad.flush();
+    await ipad.settle(id);
+    unsent.push((await ipad.rows(id)).filter(({ origin, acknowledged }) => origin === "local" && !acknowledged).length);
+  }
+  expect(f.updateRequests.map(({ updates, refusal }) => [updates.length, refusal ?? "ok"])).toEqual(Array(3).fill([1, "document_dependencies_missing"]));
+  expect(unsent).toEqual([1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  expect(await ipad.recovered(id)).toBe(" typed");
+  expect(count(f.serverText(id), "typed")).toBe(0);
+}, 120_000);

@@ -988,9 +988,13 @@ describe("sender", () => {
       s.reply(handle);
       await s.journal.queue(entry(r2, "r2"));
       // The session supplies the paragraph the server lacks. This iPad's clock runs ten minutes fast when the repair
-      // row gets its ID, so the server refuses [repair, r1, r2] and then the repair row alone.
+      // row gets its ID, so once the round's wait has passed the server refuses [repair, r1, r2] and then the repair
+      // row alone.
       s.sender.setRepair("p", () => lost);
       s.skew(10 * MINUTE);
+      await s.flush();
+      expect(await s.head()).toBeNull();
+      s.advance(5_000);
       await s.flush();
       expect(await s.head()).toBe("clock");
       expect((await rows(s.replica)).map(({ operationId }) => operationId)).toContain(id1);

@@ -801,7 +801,41 @@ it("when the session ends for good, the recovery scrub and the export keep only 
   expectOnlyTypedText(content, data, id, ["qzxserverword", split, typed]);
 }, 90_000);
 
-it("on 409 document_dependencies_missing fetches nothing without a repair, blocks after three attempts, and sends a repair first", async () => {
+it("on 409 document_dependencies_missing takes a snapshot each round, waits between rounds, and makes a row nothing can place recovery text at the third", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const editor = await ipad.editor(id);
+  // The editor holds a change the journal lost. The next row depends on it, and neither the server nor the iPad's
+  // stored copy holds that change.
+  editor.edit("Lost before it was journaled");
+  await editor.type("Depends on the lost change");
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code)).toEqual(["document_dependencies_missing"]);
+  // Every round waits before the rows go again: 5 seconds, then 10.
+  await ipad.flush();
+  expect(f.sent).toHaveLength(1);
+  f.advance(5_000);
+  await ipad.flush();
+  expect(f.sent).toHaveLength(2);
+  f.advance(5_000);
+  await ipad.flush();
+  expect(f.sent).toHaveLength(2);
+  f.advance(5_000);
+  await ipad.flush();
+  expect(f.sent.map(({ code }) => code)).toEqual(Array(3).fill("document_dependencies_missing"));
+  for (const entry of f.sent) expect(entry.updates).toEqual(f.sent[0].updates);
+  // The editor's own snapshot, then one for each round.
+  expect(f.snapshots.filter((page) => page === id)).toHaveLength(4);
+  expect(await ipad.rows(id)).toEqual([]);
+  expect(await ipad.recovered(id)).toBe("Depends on the lost change");
+  expect(await ipad.head(id)).toBeNull();
+  f.advance(60_000);
+  await ipad.flush();
+  expect(f.sent).toHaveLength(3);
+}, 60_000);
+
+it("on 409 document_dependencies_missing sends the session's repair first, once the round's wait has passed", async () => {
   const f = await fixture();
   const ipad = await f.device();
   const id = await f.page(ipad);
@@ -809,30 +843,16 @@ it("on 409 document_dependencies_missing fetches nothing without a repair, block
   // The session holds a change the journal lost. The next row depends on it.
   const missing = editor.edit("Lost before it was journaled");
   await editor.type("Depends on the lost change");
+  ipad.drafts.sender.setRepair(id, () => missing);
   await ipad.flush();
   expect(f.sent.map(({ code }) => code)).toEqual(["document_dependencies_missing"]);
+  expect(f.snapshots.filter((page) => page === id)).toHaveLength(2);
   await ipad.flush();
   expect(f.sent).toHaveLength(1);
   f.advance(5_000);
   await ipad.flush();
-  f.advance(10_000);
-  await ipad.flush();
-  expect(f.sent.map(({ code }) => code)).toEqual(Array(3).fill("document_dependencies_missing"));
-  expect(f.snapshots.filter((page) => page === id)).toHaveLength(1);
-  expect(await ipad.head(id)).toBe("dependencies");
-  const kept = await ipad.rows(id);
-  expect(kept).toEqual([expect.objectContaining({ id: f.sent[0].updates[0].id, dispatched: 1, acknowledged: 0 })]);
-  for (const entry of f.sent) expect(entry.updates).toEqual(f.sent[0].updates);
-  f.advance(60_000);
-  await ipad.flush();
-  expect(f.sent).toHaveLength(3);
-
-  ipad.drafts.sender.setRepair(id, () => missing);
-  await ipad.drafts.sender.retry(id);
-  await ipad.flush();
-  expect(f.sent.map(({ code }) => code).slice(3)).toEqual(["document_dependencies_missing", undefined]);
-  expect(f.snapshots.filter((page) => page === id)).toHaveLength(2);
-  const [repair, row] = f.sent[4].updates;
+  expect(f.sent.map(({ code }) => code)).toEqual(["document_dependencies_missing", undefined]);
+  const [repair, row] = f.sent[1].updates;
   expect(row).toEqual(f.sent[0].updates[0]);
   expect(Buffer.from(repair.update, "base64url")).toEqual(Buffer.from(missing));
   expect(f.serverText(id)).toBe(editor.text());

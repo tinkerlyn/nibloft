@@ -8,6 +8,7 @@ import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
 import type { DocumentDrafts } from "../drafts";
 import type { Delivery, EditBatch, InputEvent, Snapshot } from "../input/protocol";
+import { storedBeyond } from "./access";
 import { createEditingContext, type EditingContext } from "./context";
 import { DocumentController, type ControllerOptions } from "./controller";
 import { setHeadBlock, UPDATE_LIMIT as ROW_LIMIT, type Block, type JournalAdmit } from "./journal";
@@ -758,9 +759,11 @@ export class DocumentSession {
   private readOnlyReason(): ReadOnlyReason | null {
     if (this.registry.options.replica.restoredFromBackup) return "restored";
     if (this.failed) return "failed";
+    // A sender block shows before `incomplete`: rows the server refused can be what leaves the document incomplete,
+    // and only the block's Retry or Discard ends it.
+    if (this.blocked && this.blocked !== "clock") return this.blocked;
     if (this.incomplete) return "incomplete";
     if (this.tooLarge) return "too-large";
-    if (this.blocked && this.blocked !== "clock") return this.blocked;
     if (!this.writable) return "not-writable";
     return null;
   }
@@ -1130,28 +1133,13 @@ export class DocumentSession {
 
   /**
    * For `document_dependencies_missing`: the server state this iPad stored (the body, remote rows and acknowledged
-   * rows) that the server's snapshot lacks, or nothing. Read from the replica rather than the editing document, so
-   * that it never carries an unsent local item.
+   * rows) that the server's snapshot lacks, or nothing, as the sender computes it with the editor closed
+   * (`storedBeyond`), plus the bodies only this build still holds (`replaced`). Those can hold the last copy of text the
+   * server lost: without them the third refusal would turn the typing into recovery text and the rebuild would drop
+   * that text. Read from the replica rather than the editing document, so that it never carries an unsent local item.
    */
-  private repair: DependencyRepair = async (pageId, server) => {
-    const known = await this.registry.options.replica.readSnapshot(function* (tx) {
-      const [body] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [pageId]);
-      const rows = yield* tx.all<{ bytes: Uint8Array }>("SELECT bytes FROM document_updates WHERE page_id = ? AND acknowledged = 1 ORDER BY sequence", [
-        pageId,
-      ]);
-      return { body: body?.body, rows };
-    });
-    const doc = new Y.Doc();
-    const serverDoc = new Y.Doc();
-    try {
-      if (known.body) Y.applyUpdate(doc, known.body);
-      for (const { bytes } of known.rows) Y.applyUpdate(doc, bytes);
-      Y.applyUpdate(serverDoc, server.update);
-      const missing = Y.encodeStateAsUpdate(doc, Y.encodeStateVector(serverDoc));
-      return adds(serverDoc, missing) ? missing : undefined;
-    } finally {
-      doc.destroy();
-      serverDoc.destroy();
-    }
+  private repair: DependencyRepair = (pageId, server) => {
+    const replaced = this.replaced;
+    return this.registry.options.replica.readSnapshot((tx) => storedBeyond(tx, pageId, server.update, replaced));
   };
 }
