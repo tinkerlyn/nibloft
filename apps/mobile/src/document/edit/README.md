@@ -456,7 +456,7 @@ dispatch.
 | `409 mobile_generation_changed` | Stop and follow [restore generation](#restore-generation). |
 | `400 invalid_input` | Block as `rejected`. Offer Copy and Discard. |
 | `400 invalid_document_update` | Send the batch's rows one at a time to find the first refused row, then block as `rejected` from that row on. Offer Copy and Discard. |
-| `409 document_dependencies_missing` | Fetch a full snapshot. If the editing document holds server state the server now lacks, journal the difference between them (remote items only) as a new row ahead of the pending rows and send it first. After three attempts, block as `dependencies`. |
+| `409 document_dependencies_missing` | Fetch a full snapshot. If the editing document holds server state the server now lacks, journal the difference between them (remote items only) as a new row ahead of the pending rows and send it first. Server-state rows never dispatched that the snapshot and that row hold are deleted in the same write, and the others move ahead of the person's rows. After three attempts, block as `dependencies`. |
 | `409 document_update_id_reused` | Give that row a new UUIDv7 in a committed write and send again. A second refusal blocks as `rejected`. |
 | `409 document_update_expired` | Fetch a snapshot. If the server already contains the row's items and deletions, acknowledge it; otherwise give it a new UUIDv7 and send again. |
 | `409 document_clock_skew` | Keep the rows and show that the iPad's clock is wrong. When the clock changes, give the refused rows new UUIDv7s and send again. |
@@ -564,7 +564,19 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   after `413` stays for the page until Retry, Discard or the page has nothing left to send.
 - **Missing dependencies.** Without a repair from the session, the sender fetches nothing, backs off 5 then 10
   seconds while the catalog refreshes, and blocks as `dependencies` at the third refusal. With a repair, it fetches a
-  snapshot, journals the repair's update ahead of the pending rows and sends again.
+  snapshot, journals the repair's update ahead of the pending rows and sends again. The repair leaves out what the
+  page's dispatched server-state rows carry. In that write (`serverStateFirst` in `access.ts`), the page's
+  server-state rows (what the server lost, an earlier repair) that were never dispatched and that the snapshot, the
+  dispatched ones and the repair hold are deleted, since the repair goes first and the server would otherwise accept
+  the same server state again under another ID. A dispatched one keeps its ID and is sent again, as every dispatched
+  row is until the server acknowledges it, because the server may hold it under that ID. The other server-state rows
+  move ahead of the person's rows, keeping their IDs, bytes and order. They hold only server state, which never
+  depends on a row the server has not acknowledged, while a row typed into text the server lost depends on them.
+  Without a repair only the move happens, with no snapshot, and the page sends again at once when a row moved; with a
+  draft row on the page nothing moves. A page created on this iPad whose draft has not retired keeps the drafts' path,
+  as before, also when its only unsent rows are the editor's: with the session's repair the first two refusals fetch a
+  snapshot, journal the repair ahead of the rows and send again at once; without one they wait 5 and then 10 seconds;
+  the third blocks. Nothing on such a page is moved or deleted.
 - **Merging** joins the typed text of the merged rows. Journal rows whose update another feature deleted are removed
   at the next pass.
 - **Restore reconciliation** (`reconcile` in `send.ts`, `knownServerState` and `reconcileDocumentRows` in
@@ -1098,7 +1110,9 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   rows'), so the row is stored once however often the page reopens while sends fail. A missing part over 128 KiB is
   not sent (see [Not yet supported](#not-yet-supported)). No contract change was needed. Until the iPad learns of the
   loss, rows it sends can depend on the lost items, and `document_dependencies_missing` with the sender's repair
-  covers that. The row, like the sender's repair, is marked as server state (`document_edits.server`, migration 605)
+  covers that; a row typed into the lost text before the loss was found is journaled ahead of the row that restores
+  it, and that refusal moves the restoring row ahead (see Missing dependencies under [As built](#as-built)). The row,
+  like the sender's repair, is marked as server state (`document_edits.server`, migration 605)
   for as long as it exists: merging never joins it with the person's rows, and renumbering, dispatching and a kill
   keep the mark. Within its restore generation it is sent once. Across a restore it is deleted unsent (see Restore
   reconciliation under [As built](#as-built)): the server keeps what the restore gave it, and the iPad never brings back
@@ -1116,7 +1130,11 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   downloaded, then `open`. A replica restored from a device backup opens read-only (`restored`), stores nothing and is
   not probed.
 - **Repair.** The session supplies the sender's repair for `document_dependencies_missing` from what the replica
-  stored: the body and the acknowledged and remote rows, less what the server's snapshot holds.
+  stored: the body and the acknowledged and remote rows, less what the server's snapshot and the page's dispatched
+  server-state rows hold (the sender passes both as the snapshot). It does not read the bodies the build replaced or
+  the unsent rows: in the repair's write the sender deletes the server-state rows never dispatched that the snapshot
+  and the repair hold and moves the others ahead of the person's rows, so what the server lost goes once and ahead of
+  the typing that builds on it, also when only a replaced body held it.
 - **Refused as no Document.** After `409 unsupported_page_type` the sender ends access for the page's editor rows,
   asks for a catalog refresh and records the catalog watermark it was refused in (`sender.unsupportedIn`). While the
   iPad still holds that catalog, the session opens the page `unsupported`, with no document and no edits, so nothing
@@ -1194,23 +1212,22 @@ The next slice mounts the session in a screen. What the screen has to handle:
 
 - **`session.test.ts`** (Vitest, fake server and fake catalog, the real replica, journal, sender and controller):
   opening, recording, rows cut between batch members, kills between writes and between the rows of one batch, access
-  ending mid-write, refusals in both orders, late replies, restores, sender blocks, body refreshes, the reader after
-  the last pane closes (with the real download queue), the request budget and its cost while typing, the size of rows
-  stored from full snapshots, server loss (also of browser typing learned from a body that a later body without it
-  replaced before the next pull, and lost again after the server got it back), server state across a restore
-  generation (a lost-state row and a repair row dropped, the typing after them sent or, when it builds on them,
-  recovered, a kill between the restore's catalog write and the reconciling write, two restores in a row, signing in
-  again, a body kept before a restore), drafts, and one test for each guard a mutation run found unguarded. One test
-  is an expected failure for a known fault: the repair after a refusal for a missing dependency sends what the server
-  lost a second time when it was journaled behind a row typed into it (seed 7202 of `session.random`). The seeds of
-  `session.random` that show it are listed in `KNOWN_RESENT` and say so in the test's name instead of failing, only
-  where the update accepted once too often was sent by one iPad under two IDs and its decoded text holds text the
-  server lost and none of that iPad's typing: the iPad's own typing accepted twice fails any seed. Seed 61243 shows
-  another, unknown fault of the session (an iPad's session ends read-only with a journaled token neither sent nor
-  recovered), not reduced yet: it is listed in `KNOWN_UNEXPLAINED`, must fail, and says so in its name. The epoch
-  checks in `refreshBody` and `apply` have none: each backs the other, and a body that reaches a later build adds
-  nothing that build lacks, because the body is server state the build read itself, so no test can tell either check
-  apart.
+  ending mid-write, refusals in both orders, late replies, restores, sender blocks, body refreshes, the reader after the
+  last pane closes (with the real download queue), the request budget and its cost while typing, the size of rows stored
+  from full snapshots, server loss (also of browser typing learned from a body that a later body without it replaced
+  before the next pull, and lost again after the server got it back), server state across a restore generation (a
+  lost-state row and a repair row dropped, the typing after them sent or, when it builds on them, recovered, a kill
+  between the restore's catalog write and the reconciling write, two restores in a row, signing in again, a body kept
+  before a restore), what the server lost journaled behind a row typed into it (sent once, also when the repair holds
+  the same text, as in seed 7202 of `session.random`, and moved ahead of the typing when only a replaced body held it,
+  with the editor open or closed; a dispatched row of it sent again under its ID, an undispatched one the repair or a
+  dispatched row holds deleted), drafts (the drafts' path for missing dependencies with one write), and one test for
+  each guard a mutation run found unguarded. `session.random` accepts the same update once for each iPad that sent it
+  and never more. Seed 61243 shows another, unknown fault of the session (an iPad's session ends read-only with a
+  journaled token neither sent nor recovered), not reduced yet: it is listed in `KNOWN_UNEXPLAINED`, must fail, and says
+  so in its name. The epoch checks in `refreshBody` and `apply` have none: each backs the other, and a body that reaches
+  a later build adds nothing that build lacks, because the body is server state the build read itself, so no test can
+  tell either check apart.
 - **`shown.test.ts`**: the reader's body. For today's draft flow (before the first acknowledgement, retired, with an
   unsent row on a rich body, refused) and every other page a build without the editor can hold (no rows, a draft-shaped
   row, remote and acknowledged rows only, editor rows of an earlier session or generation only, a plugin block, a
@@ -1546,6 +1563,7 @@ Actions is off for this repository). A change to the editor session, the journal
 | Restore generation rotated while the iPad holds unsent edits | Integrating rows are sent once under the new generation with new IDs; the others are recovery text; no old ID is sent; a browser opening the page afresh writes nothing. | `access` | Pass |
 | Locked page, page moved to the trash and restored | The editor turns read-only and refuses typing; in the trash the session ends and the trash hold keeps the rows; after unlocking and restoring the same IDs and bytes are sent. | `access` | Pass |
 | The server loses text the iPad showed; the iPad signs in again with the editor closed | The iPad's copy keeps the text; it reaches the server once when the page next opens. | `faults` | Pass |
+| The server loses text that the iPad then typed into while its sends failed; sends resume | No bytes accepted twice; each token once. | `faults` | Pass |
 | Two text nodes, Enter on the iPad at the end of the paragraph while the browser types at the end | Every piece of text once, on every side; one block more. | `faults` | Pass |
 | The faults in the table below | The correct behaviour, as stated there. | `faults`, `families.web`, `parity` | Pinned |
 
@@ -1590,7 +1608,6 @@ test; the reason is printed. Each runs alone by its name, for the fix that will 
 | The same between two browsers (control) | The same: the web's own join loses it. | The same. | The web editor (y-tiptap's diff of the two paragraphs). |
 | Enter on the iPad before a commented passage; and in the browser (control) | The comment's anchor resolves to nothing, and the browser highlights nothing. | The anchor still resolves to the passage, in the second paragraph. | `split` in `edits.ts` (and y-tiptap on the web) deletes the text after the caret and writes a copy; the anchor's relative positions point into the deleted items. |
 | After signing in again with the editor closed, the text the server lost is sent without waiting for the editor | It is sent only when the page next opens. | It reaches the server without the editor. | `reconcile` in `send.ts` with `knownServerState`; see [Known differences from the web](#known-differences-from-the-web). |
-| The server loses text that the iPad then typed into while its sends failed; sends resume | The lost text is accepted twice, under two IDs: three receipts, two of identical bytes. The text shows once. | No bytes accepted twice. | `repair` in `session.ts`, used by `dependencies` in `send.ts`: it builds the difference from the body and acknowledged rows only, so it misses the row the probe journaled with the same bytes. |
 | Today's web opens a body holding content of a newer web version | The web writes: it deletes the unknown inline node and block and the text under the unknown mark, and in some runs rewrites the paragraph with an unknown attribute. | The web writes nothing. | The web editor (y-tiptap), not the iPad. |
 | A paragraph after a bulleted list made a bullet | The iPad makes a new list; the web joins the list above. | The iPad joins it too. | `convertToList` in `edits.ts`. |
 

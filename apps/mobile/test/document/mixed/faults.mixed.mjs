@@ -369,59 +369,56 @@ it.fails(
   }),
 );
 
-// Known fault: the session sends what the server lost a second time, under a second ID. Smallest sequence:
+// The server loses text the iPad typed into while its sends failed:
 //   1. The browser types " wlostword"; the server stores it and the iPad pulls it.
 //   2. The iPad types " ityped" after it while its sends fail: the row is dispatched and kept for retry.
 //   3. The server loses the browser's text (the stored body goes back to a copy without it), and another browser
 //      moves the page on.
 //   4. The iPad's next probe journals what the server lost as a row of server state, behind the dispatched row.
-//   5. Sends resume. The dispatched row is refused with `document_dependencies_missing` (it extends the lost text);
-//      the session's repair (`repair` in apps/mobile/src/document/edit/session.ts, used by `dependencies` in send.ts)
-//      computes the same difference from the body and the acknowledged rows only, so it misses the journaled row and
-//      prepends a new row holding the same bytes. All three are accepted: the server applies the lost text twice,
-//      which Yjs absorbs, and keeps two receipts of identical bytes.
-// Correct: no bytes accepted twice. (The text itself shows once either way.)
-it.fails(
-  "after the server lost text the iPad then typed into, sends the lost text once, not again under a second ID",
-  pinnedFault({ what: "the lost text is accepted twice, under two IDs", correct: 0, observed: 1 }, async (check) => {
-    const w = await mixedWorld();
-    const ipad = await w.device();
-    const pageId = await w.page([paragraph("Loss start")], ipad);
-    const pane = ipad.open(pageId);
-    await ipad.settle();
-    const tab = await w.web.open(pageId);
-    const backup = Buffer.from(w.contentState(pageId));
-    await tab.typeAt("start", " wlostword");
-    await w.waitStored(pageId, ["wlostword"]);
-    await ipad.poll();
-    expect(pane.text()).toEqual(["Loss start wlostword"]);
-    // Every send is lost before it reaches the server.
-    w.network.onUpdate = () => "lose";
-    expect(applied(pane.typeAt("wlostword", " ityped"))).toBe(true);
-    await ipad.settle();
-    await w.advance(2_000);
-    await ipad.settle();
-    const [typed] = (await ipad.rows(pageId)).filter((row) => row.origin === "local");
-    expect(typed).toMatchObject({ acknowledged: 0, dispatched: 1, typed: " ityped" });
-    await tab.close();
-    await waitUntil(() => w.roomDoc(pageId) === undefined, { what: "the room to close" });
-    w.rollback(pageId, backup);
-    const second = await (await w.freshWeb()).open(pageId);
-    await second.typeAt("start", " wnextword");
-    await w.waitStored(pageId, ["wnextword"]);
-    await ipad.poll();
-    const pending = (await ipad.rows(pageId)).filter((row) => row.origin === "local" && row.acknowledged === 0);
-    expect(pending.map(({ dispatched, typed, server }) => ({ dispatched, typed, server }))).toEqual([
-      { dispatched: 1, typed: " ityped", server: 0 },
-      { dispatched: 0, typed: "", server: 1 },
-    ]);
-    w.network.onUpdate = undefined;
-    await w.advance(61_000);
-    await ipad.reconnected();
-    await ipad.flush();
-    await w.converge(pageId, ipad, second);
-    for (const token of ["wlostword", "ityped", "wnextword"]) expect(count(w.storedText(pageId), token)).toBe(1);
-    const hashes = w.receipts().map(({ hash }) => hash);
-    check(hashes.length - new Set(hashes).size);
-  }),
-);
+//   5. Sends resume. The dispatched row is refused with `document_dependencies_missing` (it extends the lost text).
+//      The session's repair (`repair` in apps/mobile/src/document/edit/session.ts, used by `dependencies` in send.ts)
+//      holds the same text, from the iPad's remote row, and the journaled row is deleted in the write that puts the
+//      repair first (`serverStateFirst` in access.ts). Before that, all three were accepted: the server applied the
+//      lost text twice, which Yjs absorbs, and kept two receipts of identical bytes.
+// No bytes are accepted twice, and the text shows once.
+it("after the server lost text the iPad then typed into, sends the lost text once, not again under a second ID", async () => {
+  const w = await mixedWorld();
+  const ipad = await w.device();
+  const pageId = await w.page([paragraph("Loss start")], ipad);
+  const pane = ipad.open(pageId);
+  await ipad.settle();
+  const tab = await w.web.open(pageId);
+  const backup = Buffer.from(w.contentState(pageId));
+  await tab.typeAt("start", " wlostword");
+  await w.waitStored(pageId, ["wlostword"]);
+  await ipad.poll();
+  expect(pane.text()).toEqual(["Loss start wlostword"]);
+  // Every send is lost before it reaches the server.
+  w.network.onUpdate = () => "lose";
+  expect(applied(pane.typeAt("wlostword", " ityped"))).toBe(true);
+  await ipad.settle();
+  await w.advance(2_000);
+  await ipad.settle();
+  const [typed] = (await ipad.rows(pageId)).filter((row) => row.origin === "local");
+  expect(typed).toMatchObject({ acknowledged: 0, dispatched: 1, typed: " ityped" });
+  await tab.close();
+  await waitUntil(() => w.roomDoc(pageId) === undefined, { what: "the room to close" });
+  w.rollback(pageId, backup);
+  const second = await (await w.freshWeb()).open(pageId);
+  await second.typeAt("start", " wnextword");
+  await w.waitStored(pageId, ["wnextword"]);
+  await ipad.poll();
+  const pending = (await ipad.rows(pageId)).filter((row) => row.origin === "local" && row.acknowledged === 0);
+  expect(pending.map(({ dispatched, typed, server }) => ({ dispatched, typed, server }))).toEqual([
+    { dispatched: 1, typed: " ityped", server: 0 },
+    { dispatched: 0, typed: "", server: 1 },
+  ]);
+  w.network.onUpdate = undefined;
+  await w.advance(61_000);
+  await ipad.reconnected();
+  await ipad.flush();
+  await w.converge(pageId, ipad, second);
+  for (const token of ["wlostword", "ityped", "wnextword"]) expect(count(w.storedText(pageId), token)).toBe(1);
+  const hashes = w.receipts().map(({ hash }) => hash);
+  expect(hashes.length - new Set(hashes).size).toBe(0);
+});

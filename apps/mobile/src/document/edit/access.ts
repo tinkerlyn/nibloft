@@ -1,4 +1,4 @@
-import { applyUpdate, Doc, encodeStateAsUpdate } from "yjs";
+import { applyUpdate, Doc, encodeStateAsUpdate, snapshot, snapshotContainsUpdate } from "yjs";
 import { acknowledgeDocumentUpdate, type ReadTransaction, type Task, type UnsentWorkRegistration, type WriteTransaction } from "../../storage";
 import { storageTransaction } from "../../storage/transaction";
 import { documentDraftMigration, documentDraftTypedMigration } from "../migration";
@@ -207,8 +207,9 @@ export function salvagedDraftTexts(
 
 /** Every unacknowledged local row of a page in sequence order; `edit` is 0 for a draft row. */
 function* pendingRows(tx: ReadTransaction, pageId: string) {
-  const rows = yield* tx.all<Omit<EditorRow, "server"> & { edit: number }>(
-    `SELECT u.sequence, u.operation_id, u.bytes, e.operation_id IS NOT NULL AS edit, e.session, e.generation, coalesce(e.typed, '') AS typed
+  const rows = yield* tx.all<Omit<EditorRow, "server"> & { edit: number; dispatched: number }>(
+    `SELECT u.sequence, u.operation_id, u.bytes, e.operation_id IS NOT NULL AS edit, e.session, e.generation, coalesce(e.typed, '') AS typed,
+       coalesce(e.dispatched, 0) AS dispatched
      FROM document_updates u LEFT JOIN document_edits e ON e.operation_id = u.operation_id AND e.page_id = u.page_id
      WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`,
     [pageId],
@@ -897,6 +898,76 @@ export function* reconcileDocumentRows(
     contained: contained.length,
     recovered: retire ? recovered.length + renumbered.filter(({ edit }) => !edit).length : recovered.length,
   };
+}
+
+/**
+ * Whether the page has a draft that has not retired. Its rows keep the drafts' path for `document_dependencies_missing`
+ * (`plan.draft` in send.ts), also when they are editor rows: typing in the editor on a page created on this iPad
+ * journals editor rows, and once the draft's own rows are acknowledged they can be the only rows the page has.
+ */
+function* unretiredDraft(tx: ReadTransaction, pageId: string): Task<boolean> {
+  return (yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [pageId])).length > 0;
+}
+
+/**
+ * After `document_dependencies_missing` for an editor page, in the sender's write. `base` is the server's snapshot with
+ * the repair the same write journals ahead of the rows, if there is one.
+ *
+ * - The page's server-state rows of `target` (what the server lost, an earlier repair) that were never dispatched, and
+ *   that `base` with the dispatched ones holds, are deleted: sending one too would have the server accept the same
+ *   server state again under another ID. A dispatched one keeps its ID and is sent again, as every dispatched row is
+ *   until the server acknowledges it; the sender computes its repair without what such a row carries.
+ * - The other server-state rows move ahead of the person's rows, keeping their IDs, bytes and order: they hold only
+ *   server state, which never depends on a row the server has not acknowledged, while a row typed into text the server
+ *   lost depends on the row that brings that text back.
+ *
+ * Without `base` (no snapshot route) only the move happens. With a draft row on the page, or a draft that has not
+ * retired, nothing changes. Returns whether a row was deleted or moved.
+ */
+export function* serverStateFirst(tx: WriteTransaction, pageId: string, target: Target, base?: Uint8Array): Task<boolean> {
+  if (yield* unretiredDraft(tx, pageId)) return false;
+  const rows = yield* pendingRows(tx, pageId);
+  const state = (row: (typeof rows)[number]) => !!row.edit && row.server && row.session === target.session && row.generation === target.generation;
+  const held = new Set<string>();
+  if (base) {
+    const doc = new Doc();
+    try {
+      applyUpdate(doc, base);
+      for (const row of rows) {
+        if (!state(row) || !row.dispatched) continue;
+        try {
+          applyUpdate(doc, row.bytes);
+        } catch {
+          // Not decodable: it holds nothing the other rows can count on.
+        }
+      }
+      const known = snapshot(doc);
+      for (const row of rows) if (state(row) && !row.dispatched && snapshotContainsUpdate(known, row.bytes)) held.add(row.operation_id);
+    } finally {
+      doc.destroy();
+    }
+  }
+  const kept = rows.filter(({ operation_id }) => !held.has(operation_id));
+  const order = kept.every(({ edit }) => edit) ? [...kept.filter(state), ...kept.filter((row) => !state(row))] : kept;
+  const moved = order.findIndex((row, i) => row !== kept[i]);
+  yield* deleteRows(tx, pageId, [...held]);
+  if (moved >= 0) {
+    // Inserted again in the new order from the first row that moved, as a prepended row is: sequences only grow.
+    const writer = storageTransaction(tx);
+    const change = { table: "document_updates", key: pageId };
+    for (const { operation_id, bytes } of order.slice(moved)) {
+      yield* writer.runInternal(change, "DELETE FROM document_updates WHERE page_id = ? AND operation_id = ? AND origin = 'local' AND acknowledged = 0", [
+        pageId,
+        operation_id,
+      ]);
+      yield* writer.runInternal(change, "INSERT INTO document_updates(page_id, operation_id, bytes, origin, acknowledged) VALUES (?, ?, ?, 'local', 0)", [
+        pageId,
+        operation_id,
+        bytes,
+      ]);
+    }
+  }
+  return held.size > 0 || moved >= 0;
 }
 
 /**

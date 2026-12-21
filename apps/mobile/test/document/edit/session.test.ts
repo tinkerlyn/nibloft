@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { endDocumentBody } from "../../../src/document/edit/access";
+import { endDocumentBody, serverStateFirst } from "../../../src/document/edit/access";
 import { appendDocumentEdit, setHeadBlock, UPDATE_LIMIT as ROW_LIMIT } from "../../../src/document/edit/journal";
 import { normalizeBlock } from "../../../src/document/edit/adapter";
 import { UPDATE_REFUSALS } from "../../../src/document/edit/send";
@@ -1508,11 +1508,10 @@ describe("server state the server lost", () => {
 
   // Seed 7202 of session.random, and the real-server test of the same name. The row of what the server lost is
   // journaled behind the person's unsent row that types into that text, so the server refuses the batch for a missing
-  // dependency; the sender's repair then sends the same bytes again ahead of the typed row (`repair` in session.ts
-  // does not look at unsent rows, which `restoreLost` does), and the journaled row follows. The server holds the text
-  // once, but accepts the same update under two IDs. Expected to fail until the repair also deletes the unsent row of
-  // server state it covers, in the same write, or `restoreLost` journals that row ahead of the unsent ones.
-  it.fails("sends what the server lost once, also when the person's unsent row types into it", async () => {
+  // dependency. The sender's repair holds the same text, from the iPad's remote row: the row of what the server lost
+  // is deleted in the write that journals the repair (`serverStateFirst`), or the server accepts the same update under
+  // two IDs.
+  it("sends what the server lost once, also when the person's unsent row types into it", async () => {
     const { w, d, a } = await opened([p("alpha")]);
     const before = w.server.snapshot("p").update;
     browser(w).append("unsaved");
@@ -1529,6 +1528,145 @@ describe("server state the server lost", () => {
     expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
     const updates = w.server.accepted.map(({ update }) => update);
     expect(new Set(updates).size).toBe(updates.length);
+  });
+
+  /**
+   * The browser's paragraph "unsaved" reaches the iPad only in a downloaded body, the person types into it while sends
+   * fail, and the server loses it: the queue's next body lacks it, so the session keeps the replaced body in memory and
+   * journals what the server lost behind the typed row. The sender's repair reads only the stored body and rows, which
+   * no longer hold "unsaved".
+   */
+  async function typedIntoReplacedBody() {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await d.download();
+    await d.settle();
+    expect(a.text()).toEqual(["alpha", "unsaved"]);
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect((await d.rows()).map(({ typed, server }) => [typed, server])).toEqual([
+      [" typed", false],
+      ["", true],
+    ]);
+    return { w, d, a };
+  }
+
+  // Refused for the missing dependency, the row of what the server lost moves ahead of the typed row, keeping its ID:
+  // it holds only server state. Left behind it, the page blocked as `dependencies` with every row unsent.
+  it("sends what the server lost ahead of the person's row typed into it, when only a replaced body held that text", async () => {
+    const { w, d, a } = await typedIntoReplacedBody();
+    const lost = (await d.rows())[1]!.operationId;
+    await sendRest(w, d);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    expect(w.server.accepted.map(({ id }) => id)[0]).toBe(lost);
+    expect(w.server.accepted).toHaveLength(2);
+    expect(await d.head()).toMatchObject({ blocked: null });
+    expect(a.text()).toEqual(paragraphs(w.server.doc("p")));
+  });
+
+  it("moves what the server lost ahead of the typed row with no snapshot when the editor is closed", async () => {
+    const { w, d, a } = await typedIntoReplacedBody();
+    a.close();
+    await d.settle();
+    const requests = w.log.length;
+    await sendRest(w, d);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    expect(w.server.accepted).toHaveLength(2);
+    expect(w.log.slice(requests).map(({ kind }) => kind)).not.toContain("snapshot");
+  });
+
+  // The row of what the server lost went out in the refused request, and another replica sent the same text back
+  // before the round's snapshot. A row that was dispatched keeps its ID and goes again, as every dispatched row does
+  // until the server acknowledges it: the server records it without changing the body.
+  it("sends a row of what the server lost again under its ID when it was dispatched, also when the server holds it by then", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    const withText = w.server.snapshot("p").update;
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    w.server.restore("p", before);
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    const [typed, lost] = await d.rows();
+    expect([typed!.typed, lost!.server]).toEqual([" typed", true]);
+    w.fault.send = () => {
+      w.fault.send = undefined;
+      w.server.restore("p", withText);
+      return refuse(409, "document_dependencies_missing");
+    };
+    d.drafts.sender.resume();
+    await d.send();
+    await sendRest(w, d);
+    expect(w.server.accepted.map(({ id }) => id)).toEqual([lost!.operationId, typed!.operationId]);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    expect(a.text()).toEqual(["alpha", "unsaved typed"]);
+  });
+
+  // The row of what the server lost is journaled while the request that is refused is on its way, so it was never
+  // dispatched. The round's repair holds the same text, from the iPad's remote row, and goes first: the row is deleted
+  // in the same write, or the server would accept that text again under a second ID.
+  it("deletes a row of what the server lost that was never dispatched when the repair ahead of it holds the same text", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    // What the session journals when it finds the loss: the server state the iPad stored beyond the server's copy.
+    const missing = Y.diffUpdate(w.server.snapshot("p").update, Y.encodeStateVectorFromUpdate(before));
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    w.server.restore("p", before);
+    let lost: Promise<string> | undefined;
+    w.fault.send = () => {
+      w.fault.send = undefined;
+      lost = d.drafts.journal.queue({ pageId: "p", session: w.catalog.session, generation: w.catalog.generation, update: missing, typed: "", server: true });
+      return refuse(409, "document_dependencies_missing");
+    };
+    d.drafts.sender.resume();
+    await d.send();
+    const id = await lost!;
+    await sendRest(w, d);
+    expect(w.server.accepted.map(({ id: accepted }) => accepted)).not.toContain(id);
+    const updates = w.server.accepted.map(({ update }) => update);
+    expect(new Set(updates).size).toBe(updates.length);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    expect(a.text()).toEqual(["alpha", "unsaved typed"]);
+  });
+
+  // The sender's repair leaves out what a dispatched row of server state carries, so the write that sorts the rows
+  // counts that as held: an undispatched row of the same server state is deleted, and the dispatched one stays.
+  it("deletes an undispatched row of server state that a dispatched row already carries, and keeps the dispatched one", async () => {
+    const w = await world(cleanup);
+    seed(w, [p("alpha")]);
+    const d = await w.launch();
+    await d.download();
+    const lost = author();
+    cleanup.push(async () => lost.destroy());
+    lost.receive(w.server.snapshot("p").update);
+    const target = { session: w.catalog.session, generation: w.catalog.generation };
+    const entry = { ...target, pageId: "p", update: lost.append("lost"), typed: "", server: true };
+    const first = await d.drafts.journal.queue(entry);
+    w.fault.send = () => refuse(500, "internal");
+    await d.send();
+    const second = await d.drafts.journal.queue(entry);
+    expect((await d.rows()).map(({ operationId, dispatched }) => [operationId, dispatched])).toEqual([
+      [first, true],
+      [second, false],
+    ]);
+    expect(await d.replica.write((tx) => serverStateFirst(tx, "p", target, w.server.snapshot("p").update))).toBe(true);
+    expect((await d.rows()).map(({ operationId }) => operationId)).toEqual([first]);
   });
 
   it("journals nothing when what the server lost is larger than a row, and stays editable", async () => {
@@ -2306,6 +2444,43 @@ describe("drafts", () => {
     expect(w.server.accepted.map(({ id: value }) => value)).toEqual(rows.map(({ operationId }) => operationId));
     expect(paragraphs(w.server.doc(id))).toEqual(["Typed in Note and more"]);
     await expectSound(d, a, id);
+  });
+
+  /** A page created on this iPad with one saved draft row, listed by the catalog. */
+  async function savedDraft() {
+    const w = await world(cleanup, []);
+    const d = await w.launch();
+    const edits = new SidebarEdits(
+      SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
+    );
+    const id = randomUUID();
+    await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+    await d.drafts.save(id, "Typed in Note");
+    await d.publish({ frames: [page(id)] });
+    await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
+    return { w, d, id };
+  }
+
+  // For missing dependencies a page created on this iPad keeps the path it took before, with none of the writes an
+  // editor page's rounds make: every write and every snapshot of its three refusals is counted.
+  it("keeps the drafts' path for missing dependencies: waits of 5 and 10 seconds, no snapshot without a repair, one write for the block", async () => {
+    const { w, d, id } = await savedDraft();
+    const times: number[] = [];
+    w.fault.send = () => {
+      times.push(w.time.now());
+      return refuse(409, "document_dependencies_missing");
+    };
+    const snapshots = vi.spyOn(w.server, "snapshotAt");
+    const writes = vi.spyOn(d.replica, "write");
+    await d.send();
+    for (let i = 0; i < 30; i++) {
+      await w.time.advance(1_000);
+      await d.settle();
+    }
+    expect(times.map((at) => at - times[0]!)).toEqual([0, 5_000, 15_000]);
+    expect(snapshots).not.toHaveBeenCalled();
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(await d.replica.read("SELECT blocked, refusal FROM document_drafts WHERE page_id = ?", [id])).toEqual([{ blocked: 1, refusal: "dependencies" }]);
   });
 });
 
