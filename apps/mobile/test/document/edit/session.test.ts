@@ -1,11 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { endDocumentBody } from "../../../src/document/edit/access";
+import { ConnectionError } from "../../../src/connection/errors";
+import { endDocumentBody, recoverUnplaceableRows, serverStateFirst } from "../../../src/document/edit/access";
 import { appendDocumentEdit, setHeadBlock, UPDATE_LIMIT as ROW_LIMIT } from "../../../src/document/edit/journal";
 import { normalizeBlock } from "../../../src/document/edit/adapter";
 import { UPDATE_REFUSALS } from "../../../src/document/edit/send";
 import { held, rowsOf, SESSION_REMOTE_ORIGIN, type SessionState } from "../../../src/document/edit/session";
+import { readShownDocument } from "../../../src/document/edit/shown";
 import { PROBE_INTERVAL, RequestsFull, SESSION_REQUESTS_PER_MINUTE, SessionRequests } from "../../../src/document/edit/remote";
 import { blockText, type Acknowledgment } from "../../../src/document/input/protocol";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
@@ -14,6 +16,7 @@ import { finishSearchPurges } from "../../../src/search/indexing";
 import { SidebarEdits } from "../../../src/sidebar/edits";
 import { appendDocumentUpdate } from "../../../src/storage";
 import { SyncEngine, type SyncTransport } from "../../../src/sync";
+import { removePages } from "../../../src/downloads/purge";
 import { page } from "../../downloads/fixtures";
 import { refuse } from "./fake-server";
 import { canonicalState } from "./helpers";
@@ -1260,7 +1263,8 @@ describe("server state the server lost", () => {
     await w.time.advance(PROBE_INTERVAL);
     await d.settle();
     expect(await d.rows()).toEqual([]);
-    // The server loses it again: only the replaced body still holds it on this iPad, besides the editing document.
+    // The server loses it again: the iPad sends it back from what it stored when the server had it again, or from the
+    // replaced body.
     w.server.restore("p", lost);
     await w.time.advance(PROBE_INTERVAL);
     await d.settle();
@@ -1269,6 +1273,221 @@ describe("server state the server lost", () => {
     expect([...paragraphs(w.server.doc("p"))].sort()).toEqual(["alpha", "later", "unsaved"]);
     expect(a.text()).toEqual(paragraphs(w.server.doc("p")));
     await expectSound(d, a);
+  });
+
+  // Seeds 70169 and 90299 of session.random, reduced. The browser's paragraph reaches the iPad only in a body, a later
+  // body without it replaces that body, and the server then gets it back from elsewhere. Nothing was lost by the time of
+  // the next pull, and the pull asks only for what the editing document lacks, which still shows the paragraph: the
+  // replica's copy kept lacking it, until a relaunch at the earliest.
+  it("stores browser typing the server got back after a later body without it replaced the body that held it", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    const withText = w.server.snapshot("p").update;
+    await d.download();
+    await d.settle();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.server.restore("p", withText);
+    for (let i = 0; i < 4; i++) {
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    expect(await d.rows()).toEqual([]);
+    expect(a.text()).toEqual(["alpha", "unsaved"]);
+    const stored = await d.stored();
+    expect(paragraphs(stored)).toEqual(["alpha", "unsaved"]);
+    expect(Buffer.from(canonicalState(stored)).equals(Buffer.from(canonicalState(w.server.doc("p"))))).toBe(true);
+    stored.destroy();
+  });
+
+  // Seed 90299 of session.random, reduced: the server gets back only part of what the replaced body held, and the
+  // browser types into that part before the next pull. That pull's remote row builds on text the replica lacks, and the
+  // row of what the server still lacks is journaled. Once the server acknowledges that row, the next pull stores the
+  // rest: the replica's copy is complete and equal to the server's.
+  it("stores what the server got back of a replaced body once the row of what it still lacked is acknowledged", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    const web = browser(w);
+    web.append("one");
+    const one = w.server.snapshot("p").update;
+    web.append("two");
+    await d.download();
+    await d.settle();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.server.restore("p", one);
+    web.insert(1, 3, " more");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect((await d.rows()).map(({ typed, server }) => [typed, server])).toEqual([["", true]]);
+    await d.send();
+    for (let i = 0; i < 2; i++) {
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    expect(await d.rows()).toEqual([]);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "one more", "two"]);
+    expect(a.text()).toEqual(paragraphs(w.server.doc("p")));
+    const stored = await d.stored();
+    expect(paragraphs(stored)).toEqual(["alpha", "one more", "two"]);
+    expect(Buffer.from(canonicalState(stored)).equals(Buffer.from(canonicalState(w.server.doc("p"))))).toBe(true);
+    stored.destroy();
+  });
+
+  // Until the server holds it again, what only a replaced body held stays out of the stored copy: the row of it waits
+  // unsent, and a stored copy that held it would count it as the server's, so signing in again would drop that row.
+  it("keeps what the server still lacks of a replaced body out of the stored copy while the row of it waits", async () => {
+    const { w, d, a } = await typedIntoReplacedBody();
+    browser(w).append("later");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    // The order of the two paragraphs depends on the documents' client IDs.
+    expect([...a.text()].sort()).toEqual(["alpha", "later", "unsaved typed"]);
+    // The server state the replica stored: the body and the remote and acknowledged rows.
+    const [body] = await d.replica.read<{ body: Uint8Array }>("SELECT body FROM download_pages WHERE page_id = 'p'");
+    const rows = await d.replica.read<{ bytes: Uint8Array }>(
+      "SELECT bytes FROM document_updates WHERE page_id = 'p' AND (origin = 'remote' OR acknowledged = 1) ORDER BY sequence",
+    );
+    const stored = new Y.Doc();
+    cleanup.push(async () => stored.destroy());
+    stored.getXmlFragment(DOCUMENT_FIELD);
+    Y.applyUpdate(stored, body!.body);
+    for (const { bytes } of rows) Y.applyUpdate(stored, bytes);
+    expect(paragraphs(stored)).toEqual(["alpha", "later"]);
+    expect((await d.rows()).map(({ server }) => server)).toEqual([false, true]);
+  });
+
+  // Once stored, what the server got back is not stored again: a later pull stores only its own change.
+  it("stores what the server got back of a replaced body once, not again at later pulls", async () => {
+    const { w, d } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    const withText = w.server.snapshot("p").update;
+    await d.download();
+    await d.settle();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.server.restore("p", withText);
+    for (let i = 0; i < 2; i++) {
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    const remote = async () =>
+      (await d.replica.read<{ n: number }>("SELECT count(*) AS n FROM document_updates WHERE page_id = 'p' AND origin = 'remote'"))[0]!.n;
+    const after = await remote();
+    for (const text of ["later", "and later"]) {
+      browser(w).append(text);
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    expect(await remote()).toBe(after + 2);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved", "later", "and later"]);
+  });
+
+  /**
+   * Counts the pull's reads of the stored copy for the replaced bodies (`regained`: the body and the acknowledged rows,
+   * without the unsent rows `restoreLost` reads too), and runs `during` while the first waits.
+   */
+  function regainReads(d: Launch, during?: () => Promise<void>) {
+    const replica = d.replica as unknown as { readSnapshot: (fn: unknown) => Promise<unknown> };
+    const original = replica.readSnapshot.bind(replica);
+    const reads = { count: 0 };
+    replica.readSnapshot = async (fn: unknown) => {
+      const result = (await original(fn)) as Record<string, unknown> | undefined;
+      if (result && typeof result === "object" && "rows" in result && "body" in result && !("unsent" in result)) {
+        reads.count++;
+        if (reads.count === 1) await during?.();
+      }
+      return result;
+    };
+    cleanup.push(async () => void (replica.readSnapshot = original));
+    return reads;
+  }
+
+  async function replacedThenRegained() {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    const web = author();
+    cleanup.push(async () => web.destroy());
+    web.receive(w.server.snapshot("p").update);
+    w.server.web("p", web.append("unsaved"));
+    const withText = w.server.snapshot("p").update;
+    await d.download();
+    await d.settle();
+    expect(a.text()).toEqual(["alpha", "unsaved"]);
+    return { w, d, a, web, before, withText };
+  }
+
+  // The review's Q8. What the server got back used to be stored after the pull's row, in a write of its own. When the
+  // browser deleted that text before the pull, the pull's row held a deletion of items the stored copy lacked, which
+  // waited at its place, and the reader, which layers the unsent rows on the stored copy in order, showed the deleted
+  // text that neither the editor nor the server had. Stored first, in the pull's write, the deletion applies.
+  it("stores what the server got back ahead of the pull's row in one write, so the reader leaves out what the browser deleted", async () => {
+    const { w, d, a, web, before, withText } = await replacedThenRegained();
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 0).status).toBe("applied");
+    await d.settle();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.server.restore("p", withText);
+    let deletion: Uint8Array | undefined;
+    const take = (update: Uint8Array) => (deletion = update);
+    web.doc.on("update", take);
+    web.doc.getXmlFragment(DOCUMENT_FIELD).delete(1, 1);
+    web.doc.off("update", take);
+    w.server.web("p", deletion!);
+    const remote = async () =>
+      (await d.replica.read<{ n: number }>("SELECT count(*) AS n FROM document_updates WHERE page_id = 'p' AND origin = 'remote'"))[0]!.n;
+    const counts: number[] = [await remote()];
+    const replica = d.replica as unknown as { write: (fn: unknown) => Promise<unknown> };
+    const write = replica.write.bind(replica);
+    replica.write = async (fn: unknown) => {
+      const result = await write(fn);
+      counts.push(await remote());
+      return result;
+    };
+    cleanup.push(async () => void (replica.write = write));
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    replica.write = write;
+    // The pull wrote both rows in one write: a kill keeps both or neither.
+    const steps = counts.slice(1).map((count, index) => count - counts[index]!);
+    expect(steps.filter((step) => step > 0)).toEqual([2]);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha"]);
+    expect(a.text()).toEqual(["alpha typed"]);
+    const shown = await d.replica.readSnapshot((tx) => readShownDocument(tx, "p"));
+    const reader = new Y.Doc();
+    cleanup.push(async () => reader.destroy());
+    reader.getXmlFragment(DOCUMENT_FIELD);
+    Y.applyUpdate(reader, shown!.body);
+    expect(paragraphs(reader)).toEqual(["alpha typed"]);
+    const stored = await d.stored();
+    expect(paragraphs(stored)).toEqual(["alpha typed"]);
+    stored.destroy();
+  });
+
+  // The review's Q3a and Q3b: access ends while the pull reads the stored copy for the replaced bodies. The pull's
+  // write checks that the build is still current (`current`), so no row of the page is stored after access ended.
+  it.each(["removed", "trash"] as const)("stores nothing of what the server got back when access ends while the pull compares (%s)", async (ending) => {
+    const { w, d, before, withText } = await replacedThenRegained();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.server.restore("p", withText);
+    const reads = regainReads(d, async () => {
+      await d.publish({ frames: [], trash: ending === "trash" ? ["p"] : [] });
+    });
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect(reads.count).toBeGreaterThan(0);
+    const rows = await d.allRows();
+    if (ending === "removed") expect(rows).toEqual([]);
+    else expect(rows.filter(({ origin }) => origin === "remote")).toEqual([]);
   });
 
   it("keeps a replaced body after a loss it journaled from, for a later loss of what the server still held then", async () => {
@@ -1508,11 +1727,10 @@ describe("server state the server lost", () => {
 
   // Seed 7202 of session.random, and the real-server test of the same name. The row of what the server lost is
   // journaled behind the person's unsent row that types into that text, so the server refuses the batch for a missing
-  // dependency; the sender's repair then sends the same bytes again ahead of the typed row (`repair` in session.ts
-  // does not look at unsent rows, which `restoreLost` does), and the journaled row follows. The server holds the text
-  // once, but accepts the same update under two IDs. Expected to fail until the repair also deletes the unsent row of
-  // server state it covers, in the same write, or `restoreLost` journals that row ahead of the unsent ones.
-  it.fails("sends what the server lost once, also when the person's unsent row types into it", async () => {
+  // dependency. The sender's repair holds the same text, from the iPad's remote row: the row of what the server lost
+  // is deleted in the write that journals the repair (`serverStateFirst`), or the server accepts the same update under
+  // two IDs.
+  it("sends what the server lost once, also when the person's unsent row types into it", async () => {
     const { w, d, a } = await opened([p("alpha")]);
     const before = w.server.snapshot("p").update;
     browser(w).append("unsaved");
@@ -1529,6 +1747,283 @@ describe("server state the server lost", () => {
     expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
     const updates = w.server.accepted.map(({ update }) => update);
     expect(new Set(updates).size).toBe(updates.length);
+  });
+
+  /**
+   * The browser's paragraph "unsaved" reaches the iPad only in a downloaded body, the person types into it while sends
+   * fail, and the server loses it: the queue's next body lacks it, so the session keeps the replaced body in memory and
+   * journals what the server lost behind the typed row. The sender's repair reads only the stored body and rows, which
+   * no longer hold "unsaved".
+   */
+  async function typedIntoReplacedBody() {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await d.download();
+    await d.settle();
+    expect(a.text()).toEqual(["alpha", "unsaved"]);
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect((await d.rows()).map(({ typed, server }) => [typed, server])).toEqual([
+      [" typed", false],
+      ["", true],
+    ]);
+    return { w, d, a };
+  }
+
+  // Refused for the missing dependency, the row of what the server lost moves ahead of the typed row, keeping its ID:
+  // it holds only server state. Left behind it, the page blocked as `dependencies` with every row unsent.
+  it("sends what the server lost ahead of the person's row typed into it, when only a replaced body held that text", async () => {
+    const { w, d, a } = await typedIntoReplacedBody();
+    const lost = (await d.rows())[1]!.operationId;
+    await sendRest(w, d);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    expect(w.server.accepted.map(({ id }) => id)[0]).toBe(lost);
+    expect(w.server.accepted).toHaveLength(2);
+    expect(await d.head()).toMatchObject({ blocked: null });
+    expect(a.text()).toEqual(paragraphs(w.server.doc("p")));
+  });
+
+  it("moves what the server lost ahead of the typed row when the editor is closed", async () => {
+    const { w, d, a } = await typedIntoReplacedBody();
+    a.close();
+    await d.settle();
+    await sendRest(w, d);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    expect(w.server.accepted).toHaveLength(2);
+  });
+
+  // A sender with no snapshot route has no repair to take and nothing to place the rows on: server state only moves
+  // ahead of the typing, and the third refusal blocks.
+  it("moves what the server lost ahead of the typing with no snapshot route, and takes no snapshot", async () => {
+    const { w, d, a } = await typedIntoReplacedBody();
+    a.close();
+    await d.settle();
+    d.sendContext.wire = { send: d.sendContext.wire.send };
+    const snapshots = vi.spyOn(w.server, "snapshotAt");
+    await sendRest(w, d);
+    expect(snapshots).not.toHaveBeenCalled();
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    expect(w.server.accepted).toHaveLength(2);
+  });
+
+  /**
+   * As `typedIntoReplacedBody`, except that sends work again before the session's poll finds the loss: the row of what
+   * the server lost is journaled behind the typed row while the sender's refusal rounds run, after their second when the
+   * poll comes late. The round that finds it moves it ahead and places nothing; placing first would turn the typing into
+   * recovery text and drop the row, losing the browser's text for good. Only the phase of the poll varies.
+   */
+  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])("sends what the server lost ahead of the typing in it, whatever the phase of the poll (%i s)", async (offset) => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await d.download();
+    await d.settle();
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    await w.time.advance(offset * 1_000);
+    await d.settle();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.fault.send = undefined;
+    d.drafts.sender.resume();
+    await d.send();
+    for (let i = 0; i < 60; i++) {
+      await w.time.advance(1_000);
+      await d.settle();
+    }
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    expect(await d.recovered()).toBeUndefined();
+    expect(await d.rows()).toEqual([]);
+    expect(a.text()).toEqual(["alpha", "unsaved typed"]);
+  });
+
+  // The same, with the session's polls failing (pulls and snapshots) through the refusals, so that no poll finds the
+  // loss: only the build's replaced body holds the browser's text. The session's repair reads that body too, so the
+  // first refusal journals the text ahead of the typing and the rows go once that round's wait has passed. Before, the
+  // rows waited for the poll (this test expected them unsent after the second refusal), and when the polls failed past
+  // the third refusal the typing became recovery text and the rebuild dropped the replaced body, the last copy of the
+  // browser's text (the review's Q5, below).
+  it("sends what only a replaced body holds ahead of the typing at the first refusal, while the session's polls fail", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await d.download();
+    await d.settle();
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    w.fault.changes = () => refuse(500, "internal");
+    w.fault.snapshot = () => refuse(500, "internal");
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.fault.send = undefined;
+    d.drafts.sender.resume();
+    await d.send();
+    expect((await d.rows()).map(({ typed, server }) => [typed, server])).toEqual([
+      ["", true],
+      [" typed", false],
+    ]);
+    expect(w.server.accepted).toEqual([]);
+    await w.time.advance(5_000);
+    await d.send();
+    expect(w.server.accepted).toHaveLength(2);
+    expect(await d.rows()).toEqual([]);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    w.fault.changes = undefined;
+    w.fault.snapshot = undefined;
+    for (let i = 0; i < 3; i++) {
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      await d.send();
+    }
+    expect(w.server.accepted).toHaveLength(2);
+    expect(await d.recovered()).toBeUndefined();
+    expect(a.text()).toEqual(["alpha", "unsaved typed"]);
+  });
+
+  // The review's Q5: the polls fail for 40 seconds, past the third refusal. Nothing is recovered and nothing is lost.
+  it("keeps the browser's text that only a replaced body holds when the session's polls fail past the third refusal", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await d.download();
+    await d.settle();
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    w.fault.changes = () => refuse(500, "internal");
+    w.fault.snapshot = () => refuse(500, "internal");
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.fault.send = undefined;
+    d.drafts.sender.resume();
+    for (let i = 0; i < 40; i++) {
+      await d.send();
+      await w.time.advance(1_000);
+      await d.settle();
+      expect(await d.recovered()).toBeUndefined();
+    }
+    w.fault.changes = undefined;
+    w.fault.snapshot = undefined;
+    for (let i = 0; i < 6; i++) {
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      await d.send();
+    }
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    expect(w.server.accepted).toHaveLength(2);
+    expect(a.text()).toEqual(["alpha", "unsaved typed"]);
+    const stored = await d.stored();
+    expect(paragraphs(stored)).toEqual(["alpha", "unsaved typed"]);
+    stored.destroy();
+  });
+
+  // The row of what the server lost went out in the refused request, and another replica sent the same text back
+  // before the round's snapshot. A row that was dispatched keeps its ID and goes again, as every dispatched row does
+  // until the server acknowledges it: the server records it without changing the body.
+  it("sends a row of what the server lost again under its ID when it was dispatched, also when the server holds it by then", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    const withText = w.server.snapshot("p").update;
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    w.server.restore("p", before);
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    const [typed, lost] = await d.rows();
+    expect([typed!.typed, lost!.server]).toEqual([" typed", true]);
+    w.fault.send = () => {
+      w.fault.send = undefined;
+      w.server.restore("p", withText);
+      return refuse(409, "document_dependencies_missing");
+    };
+    d.drafts.sender.resume();
+    await d.send();
+    expect((await d.rows()).map(({ operationId, dispatched }) => [operationId, dispatched])).toEqual([
+      [lost!.operationId, true],
+      [typed!.operationId, true],
+    ]);
+    await sendRest(w, d);
+    expect(w.server.accepted.map(({ id }) => id)).toEqual([lost!.operationId, typed!.operationId]);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    expect(a.text()).toEqual(["alpha", "unsaved typed"]);
+  });
+
+  // The row of what the server lost is journaled while the request that is refused is on its way, so it was never
+  // dispatched. The round's repair holds the same text, from the iPad's remote row, and goes first: the row is deleted
+  // in the same write, or the server would accept that text again under a second ID.
+  it("deletes a row of what the server lost that was never dispatched when the repair ahead of it holds the same text", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    // What the session journals when it finds the loss: the server state the iPad stored beyond the server's copy.
+    const missing = Y.diffUpdate(w.server.snapshot("p").update, Y.encodeStateVectorFromUpdate(before));
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    w.server.restore("p", before);
+    let lost: Promise<string> | undefined;
+    w.fault.send = () => {
+      w.fault.send = undefined;
+      lost = d.drafts.journal.queue({ pageId: "p", session: w.catalog.session, generation: w.catalog.generation, update: missing, typed: "", server: true });
+      return refuse(409, "document_dependencies_missing");
+    };
+    d.drafts.sender.resume();
+    await d.send();
+    const id = await lost!;
+    const rows = await d.rows();
+    expect(rows.map(({ typed, server, dispatched }) => [typed, server, dispatched])).toEqual([
+      ["", true, false],
+      [" typed", false, true],
+    ]);
+    expect(rows.map(({ operationId }) => operationId)).not.toContain(id);
+    await sendRest(w, d);
+    expect(w.server.accepted.map(({ id: accepted }) => accepted)).not.toContain(id);
+    const updates = w.server.accepted.map(({ update }) => update);
+    expect(new Set(updates).size).toBe(updates.length);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    expect(a.text()).toEqual(["alpha", "unsaved typed"]);
+  });
+
+  // The sender's repair leaves out what a dispatched row of server state carries, so the write that sorts the rows
+  // counts that as held: an undispatched row of the same server state is deleted, and the dispatched one stays.
+  it("deletes an undispatched row of server state that a dispatched row already carries, and keeps the dispatched one", async () => {
+    const w = await world(cleanup);
+    seed(w, [p("alpha")]);
+    const d = await w.launch();
+    await d.download();
+    const lost = author();
+    cleanup.push(async () => lost.destroy());
+    lost.receive(w.server.snapshot("p").update);
+    const target = { session: w.catalog.session, generation: w.catalog.generation };
+    const entry = { ...target, pageId: "p", update: lost.append("lost"), typed: "", server: true };
+    const first = await d.drafts.journal.queue(entry);
+    w.fault.send = () => refuse(500, "internal");
+    await d.send();
+    const second = await d.drafts.journal.queue(entry);
+    expect((await d.rows()).map(({ operationId, dispatched }) => [operationId, dispatched])).toEqual([
+      [first, true],
+      [second, false],
+    ]);
+    expect(await d.replica.write((tx) => serverStateFirst(tx, "p", target, w.server.snapshot("p").update))).toBe(true);
+    expect((await d.rows()).map(({ operationId }) => operationId)).toEqual([first]);
   });
 
   it("journals nothing when what the server lost is larger than a row, and stays editable", async () => {
@@ -2256,6 +2751,936 @@ describe("refusals and blocks", () => {
     expect(a.text()).toEqual(["alpha first"]);
   });
 
+  // Seed 61243 of session.random, reduced, and the real-server test of the same name. The person types into browser
+  // text the server has not saved; the trash's hold purges the iPad's copy of that text (the body and the remote row)
+  // and keeps the typed row; then the server loses the text. Nothing holds what the row was typed into any more, so
+  // the server refuses it for a missing dependency and the repair finds nothing to send. At the third refusal the row
+  // becomes recovery text (`recoverUnplaceableRows`). It used to stay unsent, blocked as `dependencies`, behind a
+  // session read-only as `incomplete` that never ended, and nothing showed it.
+  it("offers typing as recovery text when what it was typed into is gone from the server and from the iPad's copy", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect(a.text()).toEqual(["alpha", "unsaved"]);
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    await d.publish({ frames: [], trash: ["p"] });
+    await d.settle();
+    expect(state(d)).toEqual({ status: "ended" });
+    expect((await d.allRows()).map(({ origin }) => origin)).toEqual(["local"]);
+    w.server.restore("p", before);
+    w.fault.send = undefined;
+    await d.publish({ frames: [page("p")], trash: [] });
+    await d.download();
+    await d.settle();
+    const requests = w.log.length;
+    for (let i = 0; i < 4; i++) {
+      await d.send();
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    expect(w.log.slice(requests).filter(({ kind }) => kind === "send")).toHaveLength(3);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe(" typed");
+    expect(await d.head()).toMatchObject({ blocked: null });
+    expect(state(d)).toEqual({ status: "open", readOnly: null });
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha"]);
+    expect(a.text()).toEqual(["alpha"]);
+    expect(a.type(" again", 0).status).toBe("applied");
+  });
+
+  // The same refusal when the server's copy places every row: nothing explains it, so the rows stay, unsent and blocked
+  // as `dependencies`, until Retry or Discard. None becomes recovery text.
+  it("keeps the rows and blocks as dependencies after three refusals that the server's copy does not explain", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    w.fault.send = () => refuse(409, "document_dependencies_missing");
+    expect(a.type(" typed", 0).status).toBe("applied");
+    await d.settle();
+    for (let i = 0; i < 4; i++) {
+      await d.send();
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    expect(w.log.filter(({ kind }) => kind === "send")).toHaveLength(3);
+    expect(await d.head()).toMatchObject({ blocked: "dependencies" });
+    expect((await d.rows()).map(({ typed }) => typed)).toEqual([" typed"]);
+    expect(await d.recovered()).toBeUndefined();
+    expect(state(d)).toEqual({ status: "open", readOnly: "dependencies" });
+    expect(a.text()).toEqual(["alpha typed"]);
+  });
+
+  /**
+   * As in seed 61243: the person types into browser text the server has not saved, the trash's hold purges the iPad's
+   * copy of that text, and the server loses it. `more` types in a pane opened again after the typed row was dispatched,
+   * while sends fail: a new build, whose rows have a Yjs client of their own.
+   */
+  async function typedIntoPurgedText(more?: (pane: TestPane) => void) {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    await d.send();
+    let pane = a;
+    if (more) {
+      pane.close();
+      await d.settle();
+      pane = d.open();
+      await d.settle();
+      more(pane);
+      await d.settle();
+    }
+    await d.publish({ frames: [], trash: ["p"] });
+    await d.settle();
+    w.server.restore("p", before);
+    w.fault.send = undefined;
+    await d.publish({ frames: [page("p")], trash: [] });
+    await d.download();
+    await d.settle();
+    return { w, d, a: pane };
+  }
+
+  async function refusalRounds(w: World, d: Launch, rounds = 4) {
+    for (let i = 0; i < rounds; i++) {
+      await d.send();
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+  }
+
+  // The same as with the editor open, with no editing session: the sender places the rows on a fresh snapshot and on
+  // what the iPad's stored copy holds beyond it (`knownServerState`). It used to block as `dependencies`, and the editor
+  // then opened read-only as `incomplete`, with no way to act.
+  it("offers typing as recovery text at the third refusal also when the editor is closed, and opens editable", async () => {
+    const { w, d, a } = await typedIntoPurgedText();
+    a.close();
+    await d.settle();
+    await refusalRounds(w, d);
+    expect(w.log.filter(({ kind }) => kind === "send").length).toBeGreaterThanOrEqual(3);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe(" typed");
+    expect((await d.head())?.blocked ?? null).toBeNull();
+    const b = d.open();
+    await d.settle();
+    expect(state(d)).toEqual({ status: "open", readOnly: null });
+    expect(b.text()).toEqual(["alpha"]);
+    expect(b.type(" again", 0).status).toBe("applied");
+  });
+
+  // With the editor closed nothing finds that the server lost the browser's text, so no row of it is journaled. The
+  // iPad's stored copy holds it (the remote row of the last pull): the sender journals it ahead of the typing, and the
+  // rows go once the round's wait has passed.
+  it("sends what the iPad's stored copy holds ahead of the typing that needs it when the editor is closed", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    a.close();
+    await d.settle();
+    w.server.restore("p", before);
+    w.fault.send = undefined;
+    d.drafts.sender.resume();
+    const sends = () => w.log.filter(({ kind }) => kind === "send").length;
+    const at = sends();
+    await d.send();
+    expect(sends() - at).toBe(1);
+    expect((await d.rows()).map(({ typed, server }) => [typed, server])).toEqual([
+      ["", true],
+      [" typed", false],
+    ]);
+    await w.time.advance(4_000);
+    await d.settle();
+    expect(sends() - at).toBe(1);
+    await w.time.advance(1_000);
+    await d.settle();
+    expect(sends() - at).toBe(2);
+    expect(await d.rows()).toEqual([]);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    const updates = w.server.accepted.map(({ update }) => update);
+    expect(new Set(updates).size).toBe(updates.length);
+  });
+
+  // The review's R4b: the editor is open and its polls fail, so only the stored copy's repair can send the browser's
+  // text the server lost. Each part of the stored copy is applied on its own: an unreadable stored row next to it adds
+  // nothing and takes nothing away, and the typing is sent behind the browser's text rather than recovered.
+  it.each([false, true])("sends the stored copy's repair ahead of the typing, also next to an unreadable stored row (%s)", async (unreadable) => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    w.fault.changes = () => refuse(500, "internal");
+    w.fault.snapshot = () => refuse(500, "internal");
+    if (unreadable) {
+      const bytes = new Uint8Array([0xff, 0xff, 0xff, 0xff]);
+      await d.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: w.newId(), bytes, origin: "remote" }));
+    }
+    w.server.restore("p", before);
+    w.fault.send = undefined;
+    d.drafts.sender.resume();
+    for (let i = 0; i < 120; i++) {
+      await d.send();
+      await w.time.advance(1_000);
+      await d.settle();
+    }
+    expect(await d.recovered()).toBeUndefined();
+    expect(await d.rows()).toEqual([]);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    expect(state(d)).toEqual({ status: "open", readOnly: null });
+  });
+
+  /**
+   * One scripted sequence, run with the editor closed before the refusals or with it open and its polls failing (so
+   * that nothing but the refusal rounds acts), recording after each send the unsent rows, the recovery text and the
+   * block, and at the end the server's paragraphs. Open or closed, the same rows must be sent and the same rows
+   * recovered: the sender's round with the editor closed takes what the editor's repair takes (`storedBeyond`).
+   *
+   * - `kept`: the browser's text is in the stored copy (the remote row of the last pull);
+   * - `removed`: the downloaded body is removed, the remote row with the browser's text stays (the review's Q2);
+   * - `unavailable`: the downloaded body is marked unreadable, the remote row stays (Q2);
+   * - `pending`: the stored copy cannot be integrated: a pulled row builds on the iPad's own row, whose reply was lost
+   *   and which the iPad has not seen acknowledged (Q4);
+   * - `purged`: the typing is in text that no copy holds any more (the trash hold purged it): recovered either way.
+   */
+  type Script = "kept" | "removed" | "unavailable" | "pending" | "purged";
+  async function scripted(script: Script, closed: boolean) {
+    let w: World, d: Launch, a: TestPane;
+    let before: Uint8Array | undefined;
+    if (script === "purged") ({ w, d, a } = await typedIntoPurgedText());
+    else if (script === "pending") {
+      ({ w, d, a } = await opened([p("alpha")]));
+      let once = true;
+      w.fault.send = () => {
+        if (!once) return refuse(500, "internal");
+        once = false;
+        return "lose";
+      };
+      expect(a.type(" one", 0).status).toBe("applied");
+      await d.settle();
+      await d.send();
+      const before = w.server.snapshot("p").update;
+      browser(w).insert(0, "alpha one".length, " web");
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      expect(a.text()).toEqual(["alpha one web"]);
+      w.server.restore("p", before);
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      expect(a.type(" typed", 0).status).toBe("applied");
+      await d.settle();
+    } else {
+      ({ w, d, a } = await opened([p("alpha")]));
+      before = w.server.snapshot("p").update;
+      browser(w).append("unsaved");
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      w.fault.send = () => refuse(500, "internal");
+      expect(a.type(" typed", 1).status).toBe("applied");
+      await d.settle();
+    }
+    if (closed) {
+      a.close();
+      await d.settle();
+    } else {
+      w.fault.changes = () => refuse(500, "internal");
+      w.fault.snapshot = () => refuse(500, "internal");
+    }
+    if (script === "removed") await d.replica.write((tx) => removePages(tx, ["p"]));
+    if (script === "unavailable")
+      await d.replica.write((tx) =>
+        tx.run({ table: "download_pages", key: "p" }, "UPDATE download_pages SET reason = 'body_unavailable' WHERE page_id = ?", ["p"]),
+      );
+    // The server loses the browser's text.
+    if (before) w.server.restore("p", before);
+    w.fault.send = undefined;
+    d.drafts.sender.resume();
+    const trace: unknown[] = [];
+    for (let i = 0; i < 6; i++) {
+      await d.send();
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      trace.push([(await d.rows()).map(({ typed, server }) => [typed, server]), (await d.recovered()) ?? null, (await d.head())?.blocked ?? null]);
+    }
+    return { trace, server: paragraphs(w.server.doc("p")), recovered: (await d.recovered()) ?? null, rows: (await d.rows()).length };
+  }
+
+  it.each(["kept", "removed", "unavailable", "pending", "purged"] as const)(
+    "sends and recovers the same rows with the editor open or closed (%s)",
+    async (script) => {
+      const open = await scripted(script, false);
+      const closed = await scripted(script, true);
+      expect(closed).toEqual(open);
+      if (script === "purged") {
+        expect(closed.recovered).toBe(" typed");
+        expect(closed.server).toEqual(["alpha"]);
+      } else {
+        expect(closed.recovered).toBeNull();
+        expect(closed.server).toEqual(script === "pending" ? ["alpha one web typed"] : ["alpha", "unsaved typed"]);
+      }
+      expect(closed.rows).toBe(0);
+    },
+  );
+
+  /**
+   * The review's R1. The stored copy holds a remote row (" web", typed by the browser into "unsaved") that builds on
+   * "unsaved", which only the downloaded body held. The person types " typed" after " web" while sends and the
+   * session's polls fail; the server loses "unsaved" and " web", and a newer body without them replaces the old one, or
+   * the body becomes unreadable. The remote row stays, and no copy holds what it builds on. The repair holds only what
+   * places on the server's snapshot, nothing here, so the third refusal recovers the typing. The repair used to carry
+   * the remote row, which stayed pending on the server: every round journaled it again and started the count again,
+   * and the page sent without end (100 sends and 100 rows in ten minutes).
+   */
+  it.each(["closed", "reopened", "unreadable"] as const)(
+    "ends the refusal rounds when the stored copy builds on text that no copy holds (%s)",
+    async (variant) => {
+      const { w, d, a } = await opened([p("alpha")]);
+      const before = w.server.snapshot("p").update;
+      const web = browser(w);
+      web.append("unsaved");
+      await d.download();
+      await d.settle();
+      expect(a.text()).toEqual(["alpha", "unsaved"]);
+      web.insert(1, "unsaved".length, " web");
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      expect(a.text()).toEqual(["alpha", "unsaved web"]);
+      w.fault.send = () => refuse(500, "internal");
+      expect(a.type(" typed", 1).status).toBe("applied");
+      await d.settle();
+      w.fault.changes = () => refuse(500, "internal");
+      w.fault.snapshot = () => refuse(500, "internal");
+      w.server.restore("p", before);
+      if (variant === "unreadable") {
+        await d.replica.write((tx) =>
+          tx.run({ table: "download_pages", key: "p" }, "UPDATE download_pages SET reason = 'body_unavailable' WHERE page_id = ?", ["p"]),
+        );
+      } else {
+        await d.download();
+        await d.settle();
+      }
+      a.close();
+      await d.settle();
+      w.fault.changes = undefined;
+      w.fault.snapshot = undefined;
+      expect((await d.allRows()).map(({ origin, acknowledged }) => `${origin}:${acknowledged}`)).toEqual(["remote:1", "local:0"]);
+      if (variant === "reopened") {
+        d.open();
+        await d.settle();
+      }
+      w.fault.send = undefined;
+      d.drafts.sender.resume();
+      const sends = () => w.log.filter(({ kind }) => kind === "send").length;
+      const at = sends();
+      // The journal's rows at the end of each of ten minutes: no repair row is journaled again.
+      const journal: number[] = [];
+      for (let minute = 0; minute < 10; minute++) {
+        for (let i = 0; i < 60; i++) {
+          await d.send();
+          await w.time.advance(1_000);
+          await d.settle();
+        }
+        journal.push((await d.rows()).length);
+      }
+      expect(sends() - at).toBe(3);
+      expect(journal).toEqual(Array.from({ length: 10 }, () => 0));
+      expect(await d.recovered()).toBe(" typed");
+      expect((await d.head())?.blocked ?? null).toBeNull();
+      expect(paragraphs(w.server.doc("p"))).toEqual(["alpha"]);
+      expect(w.server.accepted).toEqual([]);
+    },
+  );
+
+  // A `dependencies` block that stays, here as the sender of an earlier build left it after its third refusal, with the
+  // typed row unplaceable on the iPad's copy. The editor shows the block and its Retry, not `incomplete`, which would
+  // last for good: the row it is waiting for is the one the block keeps. A kill and relaunch keep it so.
+  it("shows a dependencies block rather than incomplete, also after a kill and relaunch, and Retry places the rows", async () => {
+    const { w, d, a } = await typedIntoPurgedText();
+    a.close();
+    await d.settle();
+    await d.replica.write((tx) => setHeadBlock(tx, "p", w.catalog.generation, "dependencies", null));
+    const b = d.open();
+    await d.settle();
+    expect(state(d)).toEqual({ status: "open", readOnly: "dependencies" });
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect(state(d)).toEqual({ status: "open", readOnly: "dependencies" });
+    b.close();
+    await d.settle();
+    d.kill();
+    const e = await w.launch();
+    const c = e.open();
+    await e.settle();
+    expect(state(e)).toEqual({ status: "open", readOnly: "dependencies" });
+    expect((await e.rows()).map(({ typed }) => typed)).toEqual([" typed"]);
+    await e.drafts.sender.retry("p");
+    await refusalRounds(w, e);
+    expect(await e.rows()).toEqual([]);
+    expect(await e.recovered()).toBe(" typed");
+    expect(state(e)).toEqual({ status: "open", readOnly: null });
+    expect(c.text()).toEqual(["alpha"]);
+  });
+
+  // Rows after one that cannot be placed are placed on their own merits: a deletion and typing in "alpha", in a later
+  // build, depend on nothing the server lost, so they are sent with their IDs; only the typing into the lost text
+  // becomes recovery text.
+  it("sends the rows that place after a row that becomes recovery text, and recovers only that row", async () => {
+    const { w, d, a } = await typedIntoPurgedText((pane) => {
+      expect(pane.remove(0, 1, 3).status).toBe("applied");
+      expect(pane.type(" more", 0).status).toBe("applied");
+    });
+    // The first refused request dispatches the later build's rows, which keep their IDs from then on.
+    d.drafts.sender.resume();
+    await d.send();
+    const kept = (await d.rows()).filter(({ typed }) => typed !== " typed");
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.every(({ dispatched }) => dispatched)).toBe(true);
+    await refusalRounds(w, d);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe(" typed");
+    expect(w.server.accepted.map(({ id }) => id)).toEqual(kept.map(({ operationId }) => operationId));
+    expect(paragraphs(w.server.doc("p"))).toEqual(["aha more"]);
+    expect(state(d)).toEqual({ status: "open", readOnly: null });
+    expect(a.text()).toEqual(["aha more"]);
+  });
+
+  /**
+   * The review's Q1b and Q1c: offline, the person types into the browser's text, closes the pane, reopens it (a new
+   * build, a new Yjs client) and types into "alpha" or deletes part of it; the server loses the browser's text and the
+   * trash hold purges the iPad's copy. Rows of the two builds were merged before their first request, so the later
+   * build's row shared the fate of the first: its typing became recovery text with it, or its deletion was undone. Rows
+   * of two builds are no longer merged (`mergeUndispatched`), and the later build's row is placed on its own.
+   */
+  async function laterBuildOffline(change: (pane: TestPane) => void) {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    let online = false;
+    d.setOnline(() => online);
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    a.close();
+    await d.settle();
+    const b = d.open();
+    await d.settle();
+    change(b);
+    await d.settle();
+    b.close();
+    await d.settle();
+    await d.publish({ frames: [], trash: ["p"] });
+    await d.settle();
+    w.server.restore("p", before);
+    await d.publish({ frames: [page("p")], trash: [] });
+    await d.download();
+    await d.settle();
+    online = true;
+    d.drafts.sender.resume();
+    await d.send();
+    // Two rows, each its build's, never merged.
+    expect((await d.rows()).map(({ typed }) => typed)).toEqual([" typed", expect.any(String)]);
+    await refusalRounds(w, d);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe(" typed");
+    return { w, d };
+  }
+
+  it("sends a later build's typing that was journaled offline with typing nothing can place, and recovers only that", async () => {
+    const { w } = await laterBuildOffline((pane) => expect(pane.type(" more", 0).status).toBe("applied"));
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha more"]);
+  });
+
+  it("sends a later build's deletion that was journaled offline with typing nothing can place, rather than undo it", async () => {
+    const { w, d } = await laterBuildOffline((pane) => expect(pane.remove(0, 1, 3).status).toBe("applied"));
+    expect(paragraphs(w.server.doc("p"))).toEqual(["aha"]);
+    const c = d.open();
+    await d.settle();
+    expect(c.text()).toEqual(["aha"]);
+  });
+
+  // The review's R3d: build A types " typed" into the browser's text offline and deletes its last character; the pane
+  // opens again and build B deletes "lp" of "alpha" (deletion only: the block keeps its edit stamp). A row that only
+  // deletes merges only between two rows of one build, so A's deletion and B's stay apart: A's rows are recovered and
+  // B's deletion is sent. The two deletions used to merge, and B's was undone with A's typing without notice.
+  it("sends a later build's deletion that follows an earlier build's deletion, rather than undo it with the earlier build's typing", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect(a.type(" x", 0).status).toBe("applied");
+    await d.settle();
+    await d.send();
+    expect(await d.rows()).toEqual([]);
+    let online = false;
+    d.setOnline(() => online);
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    expect(a.remove(1, "unsaved typed".length - 1, "unsaved typed".length).status).toBe("applied");
+    await d.settle();
+    a.close();
+    await d.settle();
+    const b = d.open();
+    await d.settle();
+    expect(b.remove(0, 1, 3).status).toBe("applied");
+    await d.settle();
+    b.close();
+    await d.settle();
+    await d.publish({ frames: [], trash: ["p"] });
+    await d.settle();
+    w.server.restore("p", before);
+    await d.publish({ frames: [page("p")], trash: [] });
+    await d.download();
+    await d.settle();
+    online = true;
+    d.drafts.sender.resume();
+    await d.send();
+    expect((await d.rows()).map(({ typed }) => typed)).toEqual([" typed", "", ""]);
+    await refusalRounds(w, d, 6);
+    expect(await d.recovered()).toBe(" typed");
+    expect(paragraphs(w.server.doc("p"))).toEqual(["aha"]);
+    const c = d.open();
+    await d.settle();
+    expect(c.text()).toEqual(["aha"]);
+  });
+
+  // Rows typed in the same build after it share its Yjs client, and Yjs integrates a client's items only in order: they
+  // depend on it, so they cannot be placed without it and become recovery text with it.
+  it("recovers the later rows of the same build with a row that cannot be placed", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    await d.send();
+    expect(a.type(" more", 0).status).toBe("applied");
+    await d.settle();
+    await d.publish({ frames: [], trash: ["p"] });
+    await d.settle();
+    w.server.restore("p", before);
+    w.fault.send = undefined;
+    await d.publish({ frames: [page("p")], trash: [] });
+    await d.download();
+    await d.settle();
+    expect((await d.rows()).map(({ typed }) => typed)).toEqual([" typed", " more"]);
+    await refusalRounds(w, d);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe(" typed more");
+    expect(w.server.accepted).toEqual([]);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha"]);
+  });
+
+  // A server-state row built on something neither the server nor this iPad holds is dropped at the third refusal: the
+  // person typed none of it, and the iPad's stored copy still holds what it carries if it ever did. The typed row
+  // behind it places and is sent.
+  it("drops a server-state row nothing can place at the third refusal and sends the typing behind it", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    a.close();
+    await d.settle();
+    const ghost = author();
+    cleanup.push(async () => ghost.destroy());
+    ghost.receive(w.server.snapshot("p").update);
+    ghost.append("ghost");
+    const inside = ghost.extend(1, " text");
+    const typing = author();
+    cleanup.push(async () => typing.destroy());
+    typing.receive(w.server.snapshot("p").update);
+    const target = { pageId: "p", session: w.catalog.session, generation: w.catalog.generation };
+    await d.drafts.journal.queue({ ...target, update: inside, typed: "", server: true });
+    const typed = await d.drafts.journal.queue({ ...target, update: typing.extend(0, " typed"), typed: " typed" });
+    await refusalRounds(w, d, 6);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBeUndefined();
+    expect(w.server.accepted.map(({ id }) => id)).toEqual([typed]);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha typed"]);
+  });
+
+  // Every round waits before the rows go again (5 seconds, then 10) and takes a fresh snapshot; the third places the
+  // rows, and when every row places it blocks. Another refusal between rounds (here the ID refused as reused, which
+  // gives the row a new ID) starts the count again, as a round that changes the rows does.
+  it("waits between refusal rounds, takes a snapshot in each, and counts again after another refusal", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const answers = [
+      "document_dependencies_missing",
+      "document_dependencies_missing",
+      "document_update_id_reused",
+      ...Array(3).fill("document_dependencies_missing"),
+    ];
+    const times: number[] = [];
+    w.fault.send = () => {
+      times.push(w.time.now());
+      return refuse(409, answers.shift() ?? "document_dependencies_missing");
+    };
+    const snapshots = vi.spyOn(w.server, "snapshotAt");
+    expect(a.type(" typed", 0).status).toBe("applied");
+    // With the editor closed, every snapshot is the sender's.
+    a.close();
+    await d.settle();
+    for (let i = 0; i < 60; i++) {
+      await w.time.advance(1_000);
+      await d.settle();
+    }
+    const start = times[0]!;
+    expect(times.map((at) => at - start)).toEqual([0, 5_000, 15_000, 15_000, 20_000, 30_000]);
+    expect(snapshots).toHaveBeenCalledTimes(5);
+    expect(await d.head()).toMatchObject({ blocked: "dependencies" });
+    expect((await d.rows()).map(({ typed }) => typed)).toEqual([" typed"]);
+    expect(await d.recovered()).toBeUndefined();
+  });
+
+  // An answer that says nothing about the rows leaves the count as it is (`KEEPS_DEPENDENCY_COUNT`): a timeout, a 5xx, a
+  // 429, no connection, the end of the session (401), the checkpoint's 503, clock skew, or a 413 without the server's
+  // code. Before, such answers started the count again, so refusals alternating with timeouts went on for good (28
+  // sends in ten minutes, the review's Q7).
+  it.each(["timeout", "500", "429", "offline", "401", "checkpoint", "clock skew", "proxy 413"] as const)(
+    "keeps the count of refusals across %s answers between them, and blocks at the third",
+    async (other) => {
+      const { w, d, a } = await opened([p("alpha")]);
+      const answers = {
+        timeout: () => new ConnectionError("timeout", { delivery: "unknown" }),
+        500: () => refuse(500, "internal"),
+        429: () => refuse(429, "too_many_requests", 15_000),
+        offline: () => new ConnectionError("offline"),
+        401: () => refuse(401, "session_revoked"),
+        checkpoint: () => refuse(503, "catalog_checkpoint_unavailable"),
+        "clock skew": () => refuse(409, "document_clock_skew"),
+        "proxy 413": () => refuse(413, "request_entity_too_large"),
+      };
+      let n = 0;
+      w.fault.send = () => (n++ % 2 === 0 ? refuse(409, "document_dependencies_missing") : answers[other]());
+      expect(a.type(" typed", 0).status).toBe("applied");
+      await d.settle();
+      const sent = w.log.filter(({ kind }) => kind === "send").length;
+      for (let i = 0; i < 600; i++) {
+        await d.send();
+        await w.time.advance(1_000);
+      }
+      await d.settle();
+      expect(w.log.filter(({ kind }) => kind === "send").length - sent).toBe(5);
+      expect(await d.head()).toMatchObject({ blocked: "dependencies" });
+      expect((await d.rows()).map(({ typed }) => typed)).toEqual([" typed"]);
+      expect(await d.recovered()).toBeUndefined();
+    },
+  );
+
+  // The server's 413 for a request too large halves the request: the rows sent next are not the rows refused, so the
+  // count starts again, as after any other refusal, and three more refusals pass before the page blocks.
+  it("counts the refusals again after a 413 that halves the request", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    let sends = 0;
+    w.fault.send = () => (++sends === 2 ? refuse(413, "payload_too_large") : refuse(409, "document_dependencies_missing"));
+    expect(a.type(" typed", 0).status).toBe("applied");
+    await d.settle();
+    await d.send();
+    // A second row, typed after the first was sent: the second request carries both, and the server finds it too
+    // large. A single row would block as `too-large`; two are halved and sent one at a time.
+    expect(a.type(" more", 0).status).toBe("applied");
+    await d.settle();
+    for (let i = 0; i < 120; i++) {
+      await d.send();
+      await w.time.advance(1_000);
+      await d.settle();
+    }
+    // One refusal before the 413, then three after it.
+    expect(sends).toBe(5);
+    expect(await d.head()).toMatchObject({ blocked: "dependencies" });
+    expect((await d.rows()).map(({ typed }) => typed)).toEqual([" typed", " more"]);
+    expect(await d.recovered()).toBeUndefined();
+  });
+
+  // A round that moved a row starts the count again: the rows sent next are not the rows refused, so three more
+  // refusals pass before the rows are placed (here every row places, and the page blocks).
+  it("counts the refusals again after a round that moved a row of server state", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const times: number[] = [];
+    w.fault.send = () => {
+      times.push(w.time.now());
+      return refuse(409, "document_dependencies_missing");
+    };
+    expect(a.type(" typed", 0).status).toBe("applied");
+    a.close();
+    await d.settle();
+    await w.time.advance(5_000);
+    await d.settle();
+    expect(times).toHaveLength(2);
+    // Server state journaled behind the typing before the third refusal: that round moves it ahead.
+    const lost = author();
+    cleanup.push(async () => lost.destroy());
+    lost.receive(w.server.snapshot("p").update);
+    await d.drafts.journal.queue({
+      pageId: "p",
+      session: w.catalog.session,
+      generation: w.catalog.generation,
+      update: lost.append("lost"),
+      typed: "",
+      server: true,
+    });
+    for (let i = 0; i < 60; i++) {
+      await w.time.advance(1_000);
+      await d.settle();
+    }
+    const start = times[0]!;
+    expect(times.map((at) => at - start)).toEqual([0, 5_000, 15_000, 20_000, 25_000, 35_000]);
+    expect((await d.rows()).map(({ typed, server }) => [typed, server])).toEqual([
+      ["", true],
+      [" typed", false],
+    ]);
+    expect(await d.head()).toMatchObject({ blocked: "dependencies" });
+  });
+
+  // A round that moved a row places nothing, also at the third refusal: the rows sent next are not the rows refused, and
+  // three more rounds compare them with fresh snapshots before any is placed.
+  it("places nothing in a round that moved a row of server state, also at the third refusal", async () => {
+    const { w, d, a } = await typedIntoPurgedText();
+    const sends = () => w.log.filter(({ kind }) => kind === "send").length;
+    const earlier = sends();
+    a.close();
+    await d.settle();
+    await w.time.advance(5_000);
+    await d.settle();
+    const lost = author();
+    cleanup.push(async () => lost.destroy());
+    lost.receive(w.server.snapshot("p").update);
+    await d.drafts.journal.queue({
+      pageId: "p",
+      session: w.catalog.session,
+      generation: w.catalog.generation,
+      update: lost.append("lost"),
+      typed: "",
+      server: true,
+    });
+    await w.time.advance(10_000);
+    await d.settle();
+    expect(sends() - earlier).toBe(3);
+    expect(await d.recovered()).toBeUndefined();
+    expect((await d.rows()).map(({ typed, server }) => [typed, server])).toEqual([
+      ["", true],
+      [" typed", false],
+    ]);
+    for (let i = 0; i < 60; i++) {
+      await w.time.advance(1_000);
+      await d.settle();
+    }
+    expect(await d.recovered()).toBe(" typed");
+    expect(await d.rows()).toEqual([]);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "lost"]);
+  });
+
+  // After a round that turned typing into recovery text, the count starts again: a refusal of the rows left is the
+  // first of three, not a fourth that would place them at once.
+  // The review's Q9. Typing into text no copy holds, the editor closed: two rounds find nothing to repair. Before the
+  // third, the iPad's stored copy gains text that the server then loses, so the third round journals a repair. A round
+  // that journals a row starts the count again: it places nothing, and the typing is recovered only three refusals on.
+  it("counts the refusals again after a round that journaled a repair, and places nothing in that round", async () => {
+    const { w, d, a } = await typedIntoPurgedText();
+    const times: number[] = [];
+    w.fault.send = () => {
+      times.push(w.time.now());
+      return undefined;
+    };
+    a.close();
+    await d.settle();
+    let injected = false;
+    let third: { rows: unknown; recovered: unknown } | undefined;
+    for (let i = 0; i < 40 && !third; i++) {
+      if (times.length === 2 && !injected) {
+        injected = true;
+        const plain = w.server.snapshot("p").update;
+        browser(w).append("zed");
+        await d.download();
+        w.server.restore("p", plain);
+      }
+      await w.time.advance(1_000);
+      await d.settle();
+      if (times.length >= 3) third = { rows: (await d.rows()).map(({ typed, server }) => [typed, server]), recovered: await d.recovered() };
+    }
+    expect(times.map((at) => at - times[0]!)).toEqual([0, 5_000, 15_000]);
+    expect(third).toEqual({
+      rows: [
+        ["", true],
+        [" typed", false],
+      ],
+      recovered: undefined,
+    });
+    await refusalRounds(w, d, 6);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "zed"]);
+    expect(await d.recovered()).toBe(" typed");
+    expect(await d.rows()).toEqual([]);
+  });
+
+  it("counts the refusals again after a round that turned typing into recovery text", async () => {
+    const { w, d, a } = await typedIntoPurgedText((pane) => {
+      expect(pane.remove(0, 1, 3).status).toBe("applied");
+      expect(pane.type(" more", 0).status).toBe("applied");
+    });
+    d.drafts.sender.resume();
+    let refusals = 0;
+    for (let i = 0; i < 8; i++) {
+      await d.send();
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      if ((await d.recovered()) && !refusals++) {
+        w.fault.send = () => {
+          w.fault.send = undefined;
+          return refuse(409, "document_dependencies_missing");
+        };
+      }
+    }
+    expect(await d.recovered()).toBe(" typed");
+    expect(await d.rows()).toEqual([]);
+    expect(await d.head()).not.toMatchObject({ blocked: "dependencies" });
+    expect(paragraphs(w.server.doc("p"))).toEqual(["aha more"]);
+    expect(a.text()).toEqual(["aha more"]);
+  });
+
+  it("blocks as dependencies at the third refusal with no snapshot route, and keeps the rows", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    d.sendContext.wire = { send: d.sendContext.wire.send };
+    w.fault.send = () => refuse(409, "document_dependencies_missing");
+    expect(a.type(" typed", 0).status).toBe("applied");
+    a.close();
+    await d.settle();
+    for (let i = 0; i < 90; i++) {
+      await w.time.advance(1_000);
+      await d.settle();
+    }
+    expect(w.log.filter(({ kind }) => kind === "send")).toHaveLength(3);
+    expect((await d.rows()).map(({ typed }) => typed)).toEqual([" typed"]);
+    expect(await d.head()).toMatchObject({ blocked: "dependencies" });
+  });
+
+  // The round's snapshot counts against the request budget like the send: when the refused send used up the
+  // sender's share of the minute, the round takes no snapshot until the budget allows one.
+  it("waits for the request budget before a refusal round's snapshot", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    w.fault.send = () => refuse(409, "document_dependencies_missing");
+    const snapshots = vi.spyOn(w.server, "snapshotAt");
+    expect(a.type(" typed", 0).status).toBe("applied");
+    for (let i = 0; i < 19; i++) d.drafts.requests.take();
+    a.close();
+    await d.settle();
+    expect(w.log.filter(({ kind }) => kind === "send")).toHaveLength(1);
+    expect(snapshots).not.toHaveBeenCalled();
+    for (let i = 0; i < 70; i++) {
+      await w.time.advance(1_000);
+      await d.settle();
+    }
+    expect(snapshots).toHaveBeenCalled();
+  });
+
+  // The guards behind the sender's, which never refuses the rows while rows of another catalog session or restore
+  // generation wait for reconciliation: neither write touches a page that holds such a row.
+  it("leaves rows as they are when asked to place them or move server state first while a row of another session waits", async () => {
+    const w = await world(cleanup);
+    seed(w, [p("alpha")]);
+    const d = await w.launch();
+    await d.download();
+    const ghost = author();
+    cleanup.push(async () => ghost.destroy());
+    ghost.receive(w.server.snapshot("p").update);
+    ghost.append("ghost");
+    const lost = author();
+    cleanup.push(async () => lost.destroy());
+    lost.receive(w.server.snapshot("p").update);
+    const target = { session: w.catalog.session, generation: w.catalog.generation };
+    await d.drafts.journal.queue({ ...target, pageId: "p", update: ghost.extend(1, " typed"), typed: " typed" });
+    await d.drafts.journal.queue({ ...target, session: "an earlier session", pageId: "p", update: lost.append("lost"), typed: "", server: true });
+    const before = await d.rows();
+    const base = w.server.snapshot("p").update;
+    expect(await d.replica.write((tx) => serverStateFirst(tx, "p", target, base))).toBe(false);
+    expect(await d.replica.write((tx) => recoverUnplaceableRows(tx, "p", base, target))).toBe(false);
+    expect(await d.rows()).toEqual(before);
+    expect(await d.recovered()).toBeUndefined();
+  });
+
+  // Rows are placed only on a complete base: on a snapshot and repair that miss something themselves, every row would
+  // look unplaceable, and the person's typing would become recovery text for a gap that is not the rows'.
+  it("places no row on a snapshot and repair that are incomplete themselves", async () => {
+    const w = await world(cleanup);
+    seed(w, [p("alpha")]);
+    const d = await w.launch();
+    await d.download();
+    const typist = author();
+    cleanup.push(async () => typist.destroy());
+    typist.receive(w.server.snapshot("p").update);
+    const target = { session: w.catalog.session, generation: w.catalog.generation };
+    await d.drafts.journal.queue({ ...target, pageId: "p", update: typist.extend(0, " typed"), typed: " typed" });
+    // A repair built on an item neither it nor the snapshot holds.
+    const gap = author();
+    cleanup.push(async () => gap.destroy());
+    gap.receive(w.server.snapshot("p").update);
+    gap.append("gap");
+    const base = Y.mergeUpdates([w.server.snapshot("p").update, gap.extend(1, " more")]);
+    const before = await d.rows();
+    expect(await d.replica.write((tx) => recoverUnplaceableRows(tx, "p", base, target))).toBe(false);
+    expect(await d.rows()).toEqual(before);
+    expect(await d.recovered()).toBeUndefined();
+  });
+
+  // Another iPad still holds the browser's text but is offline until after this iPad's third refusal: the typing becomes recovery text, complete and offered once, and only its place in the
+  // text is lost. The other iPad sends the text back later; it does not bring the typing back, and the recovery text
+  // stays as it was.
+  it("offers the typing as recovery text once when another iPad sends the lost text back only after the third refusal", async () => {
+    const w = await world(cleanup);
+    seed(w, [p("alpha")]);
+    const d = await w.launch();
+    await d.download();
+    const a = d.open();
+    await d.settle();
+    const other = w.device();
+    const e = await other.launch();
+    await e.download();
+    const b = e.open();
+    await e.settle();
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    await e.settle();
+    expect(b.text()).toEqual(["alpha", "unsaved"]);
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    e.setOnline(() => false);
+    await d.publish({ frames: [], trash: ["p"] });
+    await d.settle();
+    w.server.restore("p", before);
+    w.fault.send = undefined;
+    await d.publish({ frames: [page("p")], trash: [] });
+    await d.download();
+    await d.settle();
+    await refusalRounds(w, d);
+    expect(await d.recovered()).toBe(" typed");
+    expect(await d.rows()).toEqual([]);
+    e.setOnline(() => true);
+    e.sessions.resume();
+    for (let i = 0; i < 4; i++) {
+      await w.time.advance(PROBE_INTERVAL);
+      await e.settle();
+      await e.send();
+      await d.settle();
+    }
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved"]);
+    expect(a.text()).toEqual(["alpha", "unsaved"]);
+    expect(await d.recovered()).toBe(" typed");
+  });
+
   it("stores no server state while an editor row of another catalog session or generation waits", async () => {
     const { w, d, a } = await opened([p("alpha")]);
     const head = await d.head();
@@ -2306,6 +3731,118 @@ describe("drafts", () => {
     expect(w.server.accepted.map(({ id: value }) => value)).toEqual(rows.map(({ operationId }) => operationId));
     expect(paragraphs(w.server.doc(id))).toEqual(["Typed in Note and more"]);
     await expectSound(d, a, id);
+  });
+
+  /** A page created on this iPad with one saved draft row, listed by the catalog. */
+  async function savedDraft() {
+    const w = await world(cleanup, []);
+    const d = await w.launch();
+    const edits = new SidebarEdits(
+      SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
+    );
+    const id = randomUUID();
+    await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+    await d.drafts.save(id, "Typed in Note");
+    await d.publish({ frames: [page(id)] });
+    await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
+    return { w, d, id };
+  }
+
+  /** The draft's own row is acknowledged; the open editor keeps the draft from retiring, so its rows are editor rows. */
+  async function draftWithEditorRowsOnly() {
+    const { w, d, id } = await savedDraft();
+    const a = d.open(id);
+    await d.settle();
+    await d.send();
+    await d.settle();
+    expect(await d.rows(id)).toEqual([]);
+    return { w, d, id, a };
+  }
+
+  // For missing dependencies a page created on this iPad keeps the path it took before, with none of the writes an
+  // editor page's rounds make: every write and every snapshot of its three refusals is counted.
+  it("keeps the drafts' path for missing dependencies: waits of 5 and 10 seconds, no snapshot without a repair, one write for the block", async () => {
+    const { w, d, id } = await savedDraft();
+    const times: number[] = [];
+    w.fault.send = () => {
+      times.push(w.time.now());
+      return refuse(409, "document_dependencies_missing");
+    };
+    const snapshots = vi.spyOn(w.server, "snapshotAt");
+    const writes = vi.spyOn(d.replica, "write");
+    await d.send();
+    for (let i = 0; i < 30; i++) {
+      await w.time.advance(1_000);
+      await d.settle();
+    }
+    expect(times.map((at) => at - times[0]!)).toEqual([0, 5_000, 15_000]);
+    expect(snapshots).not.toHaveBeenCalled();
+    expect(writes).toHaveBeenCalledTimes(1);
+    expect(await d.replica.read("SELECT blocked, refusal FROM document_drafts WHERE page_id = ?", [id])).toEqual([{ blocked: 1, refusal: "dependencies" }]);
+  });
+
+  // A draft keeps its count across other refusals, as before: the third refusal for missing dependencies blocks it,
+  // whatever came between. The refusal between is one that starts an editor page's count again (the ID refused as
+  // reused); a `5xx` would leave any page's count as it is and so would not tell the two paths apart.
+  it("blocks a page created on this iPad at its third refusal for missing dependencies, also with another refusal between", async () => {
+    const { w, d, id } = await savedDraft();
+    const answers = ["document_dependencies_missing", "document_update_id_reused", "document_dependencies_missing", "document_dependencies_missing"];
+    w.fault.send = () => refuse(409, answers.shift() ?? "document_dependencies_missing");
+    await d.send();
+    for (let i = 0; i < 60; i++) {
+      await w.time.advance(1_000);
+      await d.settle();
+    }
+    expect(answers).toEqual([]);
+    expect(w.log.filter(({ kind }) => kind === "send")).toHaveLength(4);
+    expect(await d.replica.read("SELECT blocked, refusal FROM document_drafts WHERE page_id = ?", [id])).toEqual([{ blocked: 1, refusal: "dependencies" }]);
+  });
+
+  // Typing in the editor on a page created on this iPad journals editor rows, and once the draft's own row is
+  // acknowledged they are its only unsent rows while the editor keeps the draft. The drafts' path still holds: the third
+  // refusal blocks the draft, and no row becomes recovery text.
+  it("blocks a page created on this iPad at the third refusal when its only unsent rows are editor rows, and recovers nothing", async () => {
+    const { w, d, id, a } = await draftWithEditorRowsOnly();
+    w.fault.send = () => refuse(409, "document_dependencies_missing");
+    expect(a.type(" and more").status).toBe("applied");
+    await d.settle();
+    for (let i = 0; i < 4; i++) {
+      await d.send();
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    expect(w.log.filter(({ kind }) => kind === "send")).toHaveLength(4);
+    expect((await d.rows(id)).map(({ edit, typed }) => [edit, typed])).toEqual([[true, " and more"]]);
+    expect(await d.recovered(id)).toBeUndefined();
+    expect(await d.replica.read("SELECT blocked, refusal FROM document_drafts WHERE page_id = ?", [id])).toEqual([{ blocked: 1, refusal: "dependencies" }]);
+    expect(state(d, id)).toEqual({ status: "open", readOnly: "dependencies" });
+  });
+
+  // The guard behind the sender's: placing rows and moving server state first change nothing on a page whose draft has
+  // not retired, also when all its rows are editor rows.
+  it("leaves the editor rows of a page created on this iPad as they are when asked to place them or move server state first", async () => {
+    const { w, d, id } = await draftWithEditorRowsOnly();
+    const ghost = author();
+    cleanup.push(async () => ghost.destroy());
+    ghost.receive(w.server.snapshot(id).update);
+    ghost.append("ghost");
+    const lost = author();
+    cleanup.push(async () => lost.destroy());
+    lost.receive(w.server.snapshot(id).update);
+    const entry = { pageId: id, session: w.catalog.session, generation: w.catalog.generation };
+    await d.drafts.journal.queue({ ...entry, update: ghost.extend(1, " typed"), typed: " typed" });
+    await d.drafts.journal.queue({ ...entry, update: lost.append("lost"), typed: "", server: true });
+    const before = await d.rows(id);
+    expect(before.map(({ edit, server }) => [edit, server])).toEqual([
+      [true, false],
+      [true, true],
+    ]);
+    const base = w.server.snapshot(id).update;
+    const target = { session: w.catalog.session, generation: w.catalog.generation };
+    expect(await d.replica.write((tx) => serverStateFirst(tx, id, target, base))).toBe(false);
+    expect(await d.replica.write((tx) => recoverUnplaceableRows(tx, id, base, target))).toBe(false);
+    expect(await d.rows(id)).toEqual(before);
+    expect(await d.recovered(id)).toBeUndefined();
   });
 });
 

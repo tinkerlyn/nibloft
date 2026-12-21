@@ -44,6 +44,8 @@ export async function unsentRow(kind: "draft" | "editor") {
   return {
     ...d,
     kind,
+    /** The Yjs client that typed row `r1`'s unsent row: rows of one client can be merged (`mergeUndispatched`). */
+    ipad,
     before,
     /** The unsent row's bytes, as the update route carries them. */
     beforeBytes: Buffer.from(bytes).toString("base64url"),

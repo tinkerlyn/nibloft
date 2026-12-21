@@ -728,7 +728,16 @@ async function run(seed: number, steps: number) {
     const kind = rng.pick(["send", "send", "send", "snapshot", "changes"] as const);
     if (kind === "send") {
       const choice = rng.chance(0.4) ? "lose" : rng.pick(refusals);
-      fault.send = () => {
+      fault.send = (pageId, updates) => {
+        // The server refuses an ID as reused only when a receipt binds it to other bytes, and checks the clock only for
+        // IDs it holds no receipt for. A request whose every row it already took under that ID, as after a lost reply,
+        // is a replay it can answer neither way: it goes through, and the refusal waits for the next request. A request
+        // with one fresh row can get either answer, for that row.
+        if (
+          (choice === "409 document_update_id_reused" || choice === "409 document_clock_skew") &&
+          updates.every(({ id }) => server.receipt(pageId, id) !== undefined)
+        )
+          return undefined;
         fault.send = undefined;
         count(`send ${choice}`);
         if (choice === "lose") return "lose";
@@ -1146,63 +1155,14 @@ const SEEDS = process.env.NIBLOFT_SESSION_SEED
   : Array.from({ length: Number(process.env.NIBLOFT_SESSION_SEEDS ?? 6) }, (_, i) => FIRST_SEED + i);
 const STEPS = Number(process.env.NIBLOFT_SESSION_STEPS ?? 160);
 
-/**
- * Seeds that show the known session fault, the expected failure "sends what the server lost once, also when the
- * person's unsent row types into it" in session.test.ts: an iPad journals what the server lost behind its unsent row
- * typed into that text, the server refuses the pair for a missing dependency, the sender's repair sends the same bytes
- * under a new ID and the journaled row follows, so the server accepts them twice. On these seeds, and only there, an
- * update accepted once more than by the iPads that sent it, by one iPad under two IDs, is reported as that fault in the
- * test's name instead of failing; every other check still fails the seed, and a listed seed that no longer shows the
- * fault fails too, so the list is emptied once the fault is fixed. Found in seeds 1-40, 7201-7240, 30001-30500,
- * 50001-50300 and 61001-61300.
- */
-const KNOWN_RESENT = new Set([23, 7202, 30025, 30175, 30295, 30347, 30429, 50023, 50116, 61088, 61093, 61130, 61280]);
-
-/**
- * Seeds that fail for another, unknown fault of the editing session, not reduced or explained yet: on seed 61243 iPad
- * b's session ends read-only ("incomplete"), its head blocked as `dependencies` after three refusals, its stored
- * document differs from the server's, and its journaled token tb0034x neither reaches the server nor is recovered
- * (near steps 141-157: server losses on b and c, a loss then a restore, a refused batch on b). It predates the draft
- * changes. Such a seed must fail, and says so in its name; once it passes, take it off this list.
- */
-const KNOWN_UNEXPLAINED = new Set([61243]);
-
-const seedNote = (seed: number) =>
-  KNOWN_UNEXPLAINED.has(seed)
-    ? " (fails: an unknown session fault, not reduced yet)"
-    : KNOWN_RESENT.has(seed)
-      ? " (known session fault: the repair sends what the server lost a second time)"
-      : "";
-it.each(SEEDS.map((seed) => ({ seed, note: seedNote(seed) })))(
-  "seed $seed: sessions on three iPads and a browser converge, each journaled token reaches the server once$note",
-  ({ seed }) =>
-    rerunnable(seed, `NIBLOFT_SESSION_SEED=${seed} pnpm --filter @nibloft/mobile exec vitest run test/document/edit/session.random.test.ts`, async () => {
-      if (!KNOWN_UNEXPLAINED.has(seed)) return sessionSeed(seed);
-      const failed = await sessionSeed(seed).then(
-        () => false,
-        () => true,
-      );
-      expect(failed, `seed ${seed} no longer fails: take it off KNOWN_UNEXPLAINED`).toBe(true);
-    }),
+it.each(SEEDS)(
+  "seed %i: sessions on three iPads and a browser converge, each journaled token reaches the server once",
+  (seed) =>
+    rerunnable(seed, `NIBLOFT_SESSION_SEED=${seed} pnpm --filter @nibloft/mobile exec vitest run test/document/edit/session.random.test.ts`, () =>
+      sessionSeed(seed),
+    ),
   Number(process.env.NIBLOFT_SESSION_TIMEOUT ?? 300_000),
 );
-
-/** The text an update inserts, per client in clock order, so a token split across that client's items reads whole. */
-function decodedText(update: Uint8Array) {
-  const byClient = new Map<number, { clock: number; text: string }[]>();
-  for (const struct of Y.decodeUpdate(update).structs)
-    if (struct instanceof Y.Item && struct.content instanceof Y.ContentString) {
-      const list = byClient.get(struct.id.client) ?? [];
-      list.push({ clock: struct.id.clock, text: struct.content.str });
-      byClient.set(struct.id.client, list);
-    }
-  return [...byClient.values()].map((list) =>
-    list
-      .sort((a, b) => a.clock - b.clock)
-      .map(({ text }) => text)
-      .join(""),
-  );
-}
 
 async function sessionSeed(seed: number) {
   const { server, ipads, typed, droppedByRestore, lostByServer, moved, deleted, webTokens, violations, log, states, converged, rewritten, carriedAway } =
@@ -1272,26 +1232,12 @@ async function sessionSeed(seed: number) {
     const key = `${session}:${generation}:${update}`;
     copies.set(key, (copies.get(key) ?? 0) + 1);
   }
-  let knownResent = 0;
   for (const [key, count] of copies) {
     if (count === 1) continue;
     const update = key.slice(key.lastIndexOf(":") + 1);
-    const sentBy = (ipad: (typeof ipads)[number]) => ipad.device.sent.filter((sent) => Buffer.from(sent.update).toString("base64url") === update);
-    const senders = ipads.filter((ipad) => sentBy(ipad).length > 0);
-    const twice = ipads.filter((ipad) => new Set(sentBy(ipad).map(({ id }) => id)).size > 1);
-    // The fault's cause, in the bytes: text the server lost, which the iPad resends as server state, and nothing that
-    // iPad typed. The person's own typing accepted twice is another fault, and fails the seed.
-    const decoded = decodedText(Buffer.from(update, "base64url"));
-    const holds = (name: string) => decoded.some((text) => text.includes(name));
-    const resentState = twice.some((ipad) => [...lostByServer].some(holds) && ![...typed].some(([name, by]) => by === ipad && holds(name)));
-    if (KNOWN_RESENT.has(seed) && count === senders.length + 1 && twice.length === 1 && resentState) {
-      knownResent++;
-      continue;
-    }
+    const senders = ipads.filter((ipad) => ipad.device.sent.some((sent) => Buffer.from(sent.update).toString("base64url") === update));
     expect(count, `${key}\n${detail}`).toBeLessThanOrEqual(senders.length);
   }
-  if (KNOWN_RESENT.has(seed))
-    expect(knownResent, `seed ${seed} no longer shows the known session fault: take it off KNOWN_RESENT\n${detail}`).toBeGreaterThan(0);
   if (process.env.NIBLOFT_SESSION_EVENTS)
     console.log(
       `seed ${seed}: typed ${typed.size}, on the server at the end ${onServer}, delivered ${reached}, deleted ${removed}, hidden by a rewrite ${hiddenByRewrite}, marks carried away ${carried}`,

@@ -1,4 +1,4 @@
-import { applyUpdate, Doc } from "yjs";
+import { applyUpdate, Doc, mergeUpdates } from "yjs";
 import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../connection/client";
 import { ConnectionError, isTerminal } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
@@ -8,7 +8,7 @@ import { renumberLocalDocumentUpdate, type ReadTransaction, type Replica, type T
 import { guardCommit } from "../../storage/transaction";
 import { base64url, readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
-import { endDocumentBody, knownServerState, reconcileDocumentRows, reconcilingRecovers, renumberDraftText } from "./access";
+import { endDocumentBody, knownServerState, reconcileDocumentRows, reconcilingRecovers, recoverUnplaceableRows, renumberDraftText, serverStateFirst, storedBeyond } from "./access";
 import {
   acknowledgeDocumentEdits,
   deleteOrphanedEdits,
@@ -22,6 +22,7 @@ import {
   setHeadBlock,
   UPDATE_LIMIT,
   type Block,
+  type JournalEntry,
   type PendingRow,
 } from "./journal";
 
@@ -232,6 +233,14 @@ type Action =
   | "unreachable"
   | "slow"
   | "transient";
+
+/**
+ * Answers that refuse nothing the rows hold: the end of the pass, a wait (`429`, the checkpoint's `503`, clock skew), a
+ * timeout, an unreachable server, a `5xx` or another transport error, and a `413` without the server's code. They leave
+ * an editor page's count of refusals for missing dependencies as it is, so such answers between the refusals cannot
+ * keep a page from its third.
+ */
+const KEEPS_DEPENDENCY_COUNT = new Set<Action>(["stop", "throttled", "checkpoint", "clock", "unreachable", "slow", "transient", "smaller"]);
 
 /**
  * The server's table of refusals ("Refusals and limits" in apps/server/src/mobile/documents/README.md), in its order,
@@ -998,7 +1007,11 @@ export class DocumentSender {
     const { retryAfterMs } = error.details;
     const now = this.mono();
     const [head] = rows;
-    switch (classifyRefusal(error)) {
+    const action = classifyRefusal(error);
+    // An editor page counts refusals for missing dependencies in a row (`dependencies`): another refusal starts the
+    // count again, a wait or a transport error leaves it. A draft keeps its count.
+    if (action !== "dependencies" && !plan.draft && !KEEPS_DEPENDENCY_COUNT.has(action)) state.dependencies = 0;
+    switch (action) {
       case "stop":
         return "stop";
       case "unreachable":
@@ -1156,7 +1169,68 @@ export class DocumentSender {
     return "again";
   }
 
+  /**
+   * `document_dependencies_missing` for an editor page. Every round takes a fresh snapshot, and the repair is what the
+   * iPad's stored copy holds beyond it (`storedBeyond`: through the editing session's `repair`, which adds the bodies
+   * only it still holds, or directly when no editor is open), leaving out what dispatched server-state rows carry: they
+   * are sent again with their IDs. In one write, server-state rows are sorted out first (`serverStateFirst`), then the
+   * repair, if any, is journaled ahead of the rows. A round in which neither changed anything and that is the third
+   * refusal in a row places the rows (`recoverUnplaceableRows`): typed rows nothing can place become recovery text,
+   * and the page blocks as `dependencies` only when every row places. A round that changed anything starts the count
+   * again, as an accepted send and another refusal do; a wait or a transport error leaves it (`KEEPS_DEPENDENCY_COUNT`).
+   * Every round waits before the rows
+   * go again, whatever it did, so another replica has time to send back what the server lost before this one places
+   * the rows without it. Without a snapshot route nothing is placed: server-state rows only move, and the third
+   * refusal blocks. A page created on this iPad keeps the drafts' path (`draftDependencies`).
+   */
   private async dependencies(id: string, state: PageState, plan: Plan, context: SendContext): Promise<Outcome> {
+    if (plan.draft) return this.draftDependencies(id, state, plan, context);
+    const route = context.wire.snapshot;
+    if (route && !this.snapshotAllowed(state)) return "done";
+    state.dependencies++;
+    if (!route && state.dependencies >= DEPENDENCY_ATTEMPTS) return this.block(id, state, plan, "dependencies", context);
+    const target = { session: plan.session, generation: plan.generation };
+    let base: Uint8Array | undefined;
+    let entry: (JournalEntry & { operationId: string }) | undefined;
+    if (route) {
+      const server = await route(id, plan.generation);
+      const repair = this.repairs.get(id);
+      const found = await this.replica.readSnapshot(function* (tx) {
+        const rows = yield* readPendingRows(tx, id);
+        const replayed = rows.flatMap((row) => (row.edit && row.server && row.dispatched && row.session === target.session && row.generation === target.generation ? [row.bytes] : []));
+        const known = replayed.length ? mergeUpdates([server.update, ...replayed]) : server.update;
+        // With the editor closed, the same as its repair: what the stored copy holds beyond the server and the rows.
+        return { known, stored: repair ? undefined : yield* storedBeyond(tx, id, known) };
+      });
+      const update = repair ? await repair(id, { ...server, update: found.known }) : found.stored;
+      base = update?.length ? mergeUpdates([server.update, update]) : server.update;
+      // A new row that has never been sent, ahead of the rows. The rows behind it keep their IDs.
+      if (update?.length) entry = { ...target, pageId: id, update, typed: "", operationId: this.options.newId() };
+    }
+    const placing = !!base && state.dependencies >= DEPENDENCY_ATTEMPTS;
+    let changed = false;
+    await this.amend(id, plan, [], function* (tx) {
+      changed = yield* serverStateFirst(tx, id, target, base);
+      if (entry) {
+        yield* prependDocumentEdit(tx, entry);
+        changed = true;
+      }
+      if (placing && !changed) changed = yield* recoverUnplaceableRows(tx, id, base!, target);
+    });
+    if (placing && !changed) return this.block(id, state, plan, "dependencies", context);
+    if (changed) state.dependencies = 0;
+    state.hardUntil = this.mono() + Math.min(MINUTE, 5_000 * 2 ** (Math.max(1, state.dependencies) - 1));
+    state.due = state.hardUntil;
+    await context.refresh?.().catch(() => undefined);
+    return "done";
+  }
+
+  /**
+   * `document_dependencies_missing` for a page created on this iPad. With an editing session's repair, the first two
+   * refusals fetch a snapshot and journal what the session holds beyond it ahead of the rows, which are sent again at
+   * once; without one they wait. The third blocks as `dependencies`.
+   */
+  private async draftDependencies(id: string, state: PageState, plan: Plan, context: SendContext): Promise<Outcome> {
     const repair = this.repairs.get(id);
     const repairable = !!repair && !!context.wire.snapshot && state.dependencies + 1 < DEPENDENCY_ATTEMPTS;
     if (repairable && !this.snapshotAllowed(state)) return "done";
@@ -1177,6 +1251,7 @@ export class DocumentSender {
     return "done";
   }
 }
+
 
 /**
  * Gives a row a new ID. A row that was ever dispatched keeps its ID until acknowledged, except after a refusal of that

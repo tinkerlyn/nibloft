@@ -1,4 +1,5 @@
-import { applyUpdate, Doc, encodeStateAsUpdate } from "yjs";
+import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, snapshot, snapshotContainsUpdate } from "yjs";
+import { readableDocument } from "../../downloads/store";
 import { acknowledgeDocumentUpdate, type ReadTransaction, type Task, type UnsentWorkRegistration, type WriteTransaction } from "../../storage";
 import { storageTransaction } from "../../storage/transaction";
 import { documentDraftMigration, documentDraftTypedMigration } from "../migration";
@@ -207,8 +208,9 @@ export function salvagedDraftTexts(
 
 /** Every unacknowledged local row of a page in sequence order; `edit` is 0 for a draft row. */
 function* pendingRows(tx: ReadTransaction, pageId: string) {
-  const rows = yield* tx.all<Omit<EditorRow, "server"> & { edit: number }>(
-    `SELECT u.sequence, u.operation_id, u.bytes, e.operation_id IS NOT NULL AS edit, e.session, e.generation, coalesce(e.typed, '') AS typed
+  const rows = yield* tx.all<Omit<EditorRow, "server"> & { edit: number; dispatched: number }>(
+    `SELECT u.sequence, u.operation_id, u.bytes, e.operation_id IS NOT NULL AS edit, e.session, e.generation, coalesce(e.typed, '') AS typed,
+       coalesce(e.dispatched, 0) AS dispatched
      FROM document_updates u LEFT JOIN document_edits e ON e.operation_id = u.operation_id AND e.page_id = u.page_id
      WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`,
     [pageId],
@@ -642,6 +644,48 @@ export function* knownServerState(tx: ReadTransaction, pageId: string, body: Uin
   }
 }
 
+/**
+ * What the server state this iPad stored of a page holds beyond `server`, as one update, or undefined when it adds
+ * nothing: the readable downloaded body, when there is one, and the remote and acknowledged rows, with `kept` (bodies
+ * that only an editing session still holds, its `replaced`). Only what integrates on `server` goes, and a part that
+ * cannot be read adds nothing. Read from the replica, never from an editing document, so it carries no
+ * unsent local item. The editing session's repair and, with the editor closed, the sender's refusal round both take
+ * this, so an open editor changes nothing but `kept`.
+ */
+export function* storedBeyond(tx: ReadTransaction, pageId: string, server: Uint8Array, kept: readonly Uint8Array[] = []): Task<Uint8Array | undefined> {
+  const [body] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [pageId]);
+  const rows = yield* tx.all<{ bytes: Uint8Array }>("SELECT bytes FROM document_updates WHERE page_id = ? AND acknowledged = 1 ORDER BY sequence", [pageId]);
+  const doc = new Doc();
+  const serverDoc = new Doc();
+  try {
+    // A part that cannot be read is left out, not the whole copy: the rest can still hold what the server lacks.
+    for (const update of [...kept, ...(body ? [body.body] : []), ...rows.map(({ bytes }) => bytes)]) {
+      try {
+        applyUpdate(doc, update);
+      } catch {
+        // Not decodable: it adds nothing.
+      }
+    }
+    applyUpdate(serverDoc, server);
+    const known = snapshot(serverDoc);
+    const vector = encodeStateVector(serverDoc);
+    const missing = encodeStateAsUpdate(doc, vector);
+    if (snapshotContainsUpdate(known, missing)) return undefined;
+    // Only what integrates on `server`: a part that builds on what neither the server nor the stored copy holds would
+    // be refused in every round and journaled again in the next.
+    applyUpdate(serverDoc, missing);
+    serverDoc.store.pendingStructs = null;
+    serverDoc.store.pendingDs = null;
+    const placeable = encodeStateAsUpdate(serverDoc, vector);
+    return snapshotContainsUpdate(known, placeable) ? undefined : placeable;
+  } catch {
+    return undefined;
+  } finally {
+    doc.destroy();
+    serverDoc.destroy();
+  }
+}
+
 type Target = { session: string; generation: string };
 
 /**
@@ -897,6 +941,148 @@ export function* reconcileDocumentRows(
     contained: contained.length,
     recovered: retire ? recovered.length + renumbered.filter(({ edit }) => !edit).length : recovered.length,
   };
+}
+
+/**
+ * Whether the page has a draft that has not retired. Its rows keep the drafts' path for `document_dependencies_missing`
+ * (`plan.draft` in send.ts), also when they are editor rows: typing in the editor on a page created on this iPad
+ * journals editor rows, and once the draft's own rows are acknowledged they can be the only rows the page has.
+ */
+function* unretiredDraft(tx: ReadTransaction, pageId: string): Task<boolean> {
+  return (yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [pageId])).length > 0;
+}
+
+/**
+ * After `document_dependencies_missing` for an editor page, in the sender's write, before any row is placed
+ * (`recoverUnplaceableRows`). `base` is the server's fresh snapshot with the repair the same write journals ahead of
+ * the rows, if there is one.
+ *
+ * - The page's server-state rows of `target` (what the server lost, an earlier repair) that were never dispatched, and
+ *   that `base` with the dispatched ones holds, are deleted: sending one too would have the server accept the same
+ *   server state again under another ID. A dispatched one keeps its ID and is sent again, as every dispatched row is
+ *   until the server acknowledges it; the sender computes its repair without what such a row carries.
+ * - The other server-state rows move ahead of the person's rows, keeping their IDs, bytes and order: they hold only
+ *   server state, which never depends on a row the server has not acknowledged, while a row typed into text the server
+ *   lost depends on the row that brings that text back.
+ *
+ * Without `base` (no snapshot route) only the move happens. With a draft row on the page, or a draft that has not
+ * retired, nothing changes. Returns whether a row was deleted or moved.
+ */
+export function* serverStateFirst(tx: WriteTransaction, pageId: string, target: Target, base?: Uint8Array): Task<boolean> {
+  if (yield* unretiredDraft(tx, pageId)) return false;
+  const rows = yield* pendingRows(tx, pageId);
+  const state = (row: (typeof rows)[number]) => !!row.edit && row.server && row.session === target.session && row.generation === target.generation;
+  const held = new Set<string>();
+  if (base) {
+    const doc = new Doc();
+    try {
+      applyUpdate(doc, base);
+      for (const row of rows) {
+        if (!state(row) || !row.dispatched) continue;
+        try {
+          applyUpdate(doc, row.bytes);
+        } catch {
+          // Not decodable: it holds nothing the other rows can count on.
+        }
+      }
+      const known = snapshot(doc);
+      for (const row of rows) if (state(row) && !row.dispatched && snapshotContainsUpdate(known, row.bytes)) held.add(row.operation_id);
+    } finally {
+      doc.destroy();
+    }
+  }
+  const kept = rows.filter(({ operation_id }) => !held.has(operation_id));
+  const order = kept.every(({ edit }) => edit) ? [...kept.filter(state), ...kept.filter((row) => !state(row))] : kept;
+  const moved = order.findIndex((row, i) => row !== kept[i]);
+  yield* deleteRows(tx, pageId, [...held]);
+  if (moved >= 0) {
+    // Inserted again in the new order from the first row that moved, as a prepended row is: sequences only grow.
+    const writer = storageTransaction(tx);
+    const change = { table: "document_updates", key: pageId };
+    for (const { operation_id, bytes } of order.slice(moved)) {
+      yield* writer.runInternal(change, "DELETE FROM document_updates WHERE page_id = ? AND operation_id = ? AND origin = 'local' AND acknowledged = 0", [
+        pageId,
+        operation_id,
+      ]);
+      yield* writer.runInternal(change, "INSERT INTO document_updates(page_id, operation_id, bytes, origin, acknowledged) VALUES (?, ?, ?, 'local', 0)", [
+        pageId,
+        operation_id,
+        bytes,
+      ]);
+    }
+  }
+  return held.size > 0 || moved >= 0;
+}
+
+/**
+ * After the third `document_dependencies_missing` in a row for an editor page, in a round of the sender in which
+ * nothing else changed (no row moved or deleted, no repair journaled), in the sender's write. Each row is tried in
+ * sequence order on `base`, the server's fresh snapshot with what the iPad's stored copy holds beyond it, and on the
+ * rows placed before it:
+ *
+ * - a row that integrates and leaves nothing pending is placed: it stays, and is sent again with its ID;
+ * - a typed row that does not was typed into something neither the server nor this iPad holds any more: it becomes
+ *   recovery text (`recoverEditorRows`). That happens when the only copy of what it was typed into is gone from the
+ *   iPad's stored copy too: a trash hold purged the body and remote rows, or a newer body replaced the body and the
+ *   build that kept the replaced one ended, before the server lost that text. While an editing build keeps it, its
+ *   repair carries that text, and the round that journals it places nothing;
+ * - a server-state row that does not is deleted: what it was built on is gone, and the iPad's stored copy still holds
+ *   what it carries if it ever held it (the row is a copy of the stored body and rows, or of a body that only the
+ *   editing session kept in memory). The person typed none of it.
+ *
+ * A row that depends on a row that was not placed cannot be placed either: what it depends on is not in the document.
+ * Rows after one that cannot be placed are placed on their own merits (rows of two editing builds are never merged,
+ * `mergeUndispatched`), unlike restore reconciliation (`placeRows`),
+ * where every typed row after the first that cannot be placed becomes recovery text. Unplaced, such rows would never be
+ * sent, and nothing would show them. When a row was recovered or deleted, the head is deleted, so the session opens
+ * again on what is left. Returns false, changing nothing, when every row places (the refusal stays unexplained and the
+ * page blocks as `dependencies`), when the page holds a draft row, a draft that has not retired or a row of another
+ * session or generation, or when `base` is incomplete.
+ */
+export function* recoverUnplaceableRows(tx: WriteTransaction, pageId: string, base: Uint8Array, target: Target): Task<boolean> {
+  if (yield* unretiredDraft(tx, pageId)) return false;
+  const rows = yield* pendingRows(tx, pageId);
+  if (!rows.length || rows.some((row) => !row.edit || row.session !== target.session || row.generation !== target.generation)) return false;
+  const recovered: typeof rows = [];
+  const dropped: string[] = [];
+  const placed: Uint8Array[] = [];
+  const build = () => {
+    const doc = new Doc();
+    applyUpdate(doc, base);
+    for (const bytes of placed) applyUpdate(doc, bytes);
+    return doc;
+  };
+  let doc: Doc | undefined;
+  try {
+    doc = build();
+    if (doc.store.pendingStructs || doc.store.pendingDs) return false;
+    for (const row of rows) {
+      let integrated = true;
+      try {
+        applyUpdate(doc, row.bytes);
+      } catch {
+        integrated = false;
+      }
+      if (integrated && !doc.store.pendingStructs && !doc.store.pendingDs) {
+        placed.push(row.bytes);
+        continue;
+      }
+      if (row.server) dropped.push(row.operation_id);
+      else recovered.push(row);
+      // What the row left behind is not part of the document the next row is tried on.
+      doc.destroy();
+      doc = build();
+    }
+  } catch {
+    return false;
+  } finally {
+    doc?.destroy();
+  }
+  if (!recovered.length && !dropped.length) return false;
+  yield* deleteRows(tx, pageId, dropped);
+  yield* recoverEditorRows(tx, pageId, recovered);
+  yield* tx.run({ table: "document_heads", key: pageId }, "DELETE FROM document_heads WHERE page_id = ?", [pageId]);
+  return true;
 }
 
 /**

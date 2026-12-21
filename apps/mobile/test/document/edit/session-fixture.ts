@@ -161,7 +161,7 @@ export function freshFlattening(doc: Y.Doc) {
 export type Fault = {
   snapshot?: (pageId: string) => Error | "lose" | undefined;
   changes?: () => Error | undefined;
-  send?: (pageId: string) => Error | "lose" | undefined;
+  send?: (pageId: string, updates: readonly { id: string; update: string }[]) => Error | "lose" | undefined;
 };
 
 /**
@@ -219,7 +219,7 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
           const guard = await beforeSend();
           const start = async () => {
             log.push({ kind: "send", pageId, at: time.now() });
-            const failure = fault.send?.(pageId);
+            const failure = fault.send?.(pageId, updates);
             if (failure instanceof Error) throw failure;
             // The device session this iPad signed in with: the server binds its receipts to it.
             server.session = catalog.session;
