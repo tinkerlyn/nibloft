@@ -4,7 +4,7 @@ import { applyUpdate, Doc, encodeStateAsUpdate, mergeUpdates, XmlElement, XmlTex
 import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
 import { apiError, ConnectionError } from "../../../src/connection/errors";
 import { DocumentDrafts } from "../../../src/document/drafts";
-import { readRecoveredText } from "../../../src/document/edit/access";
+import { draftTexts, readRecoveredText } from "../../../src/document/edit/access";
 import { discardDocumentEdits, setHeadBlock } from "../../../src/document/edit/journal";
 import type { DocumentSnapshot, SendContext } from "../../../src/document/edit/send";
 import { SidebarEdits } from "../../../src/sidebar/edits";
@@ -753,6 +753,8 @@ async function run(seed: number, steps: number) {
        WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`,
       [pageId],
     );
+    // What the recovery text gives a draft row without a record: the text it inferred for it (`draftTexts`).
+    const inferred = await device.replica.readSnapshot((tx) => draftTexts(tx, pageId));
     const from = out.get(pageId);
     out.set(pageId, how);
     savedAccess.delete(pageId);
@@ -783,11 +785,12 @@ async function run(seed: number, steps: number) {
     // in the recovery text without a separator, so a token that ends its record can be followed there by a digit the
     // next record starts with, as when a save that moved text recorded "0 d160-21" right after the line "d1060-20". The
     // scan in noteRecovery then reads a longer token; this accepts the glued token only where its record ends and the
-    // next record that typed something starts with that digit. A next row without a record (an earlier build's) gives
-    // no such allowance.
+    // next row that gives text starts with that digit. A row without a record (an earlier build's) gives the text the
+    // recovery inferred for it, as when the line "4" that row split off followed "d7112-84".
+    const texts = pending.map((row) => row.typed ?? inferred.get(row.id) ?? "");
     for (const [index, { id, typed }] of pending.entries()) {
       endedIds.add(id);
-      const next = pending.slice(index + 1).find((row) => row.typed !== "")?.typed?.[0];
+      const next = texts.slice(index + 1).find((text) => text !== "")?.[0];
       for (const name of typed?.match(TOKEN) ?? []) {
         const glued = typed!.endsWith(name) && next !== undefined && /\d/.test(next) ? next : undefined;
         if (holds(text, name, glued)) recovered.add(name);

@@ -416,6 +416,23 @@ describe("a page created on this iPad, when access to it ends", () => {
     expect(await d.recovered(id)).toBe("Second line\nThird line");
   });
 
+  it("from a recorded row and a later row an earlier build wrote, keeps both texts in order with nothing between them", async () => {
+    // Seed 7112 of send.random: the text the first save recorded ends with a word, and the text inferred for the next
+    // row, which has no record, starts with a digit typed onto that word. The recovery text joins them as typed, so
+    // the word reads as a longer one there; the random test's check has to allow for that.
+    const { d, id } = await draftPage("First line");
+    await d.drafts.save(id, "First line\nd1-8", (await d.drafts.read(id))!.base);
+    const [recorded] = await recordedText(d, id);
+    await d.drafts.save(id, "First line\nd1-84 and on", (await d.drafts.read(id))!.base);
+    // As build 11 and earlier wrote the second row.
+    await d.replica.write((tx) =>
+      tx.run({ table: "document_draft_edits" }, "DELETE FROM document_draft_edits WHERE operation_id <> ?", [recorded!.operation_id]),
+    );
+    expect(await recordedText(d, id)).toEqual([{ operation_id: recorded!.operation_id, typed: "\nd1-8" }]);
+    await d.publish([]);
+    expect(await d.recovered(id)).toBe("d1-84 and on");
+  });
+
   it("gives no text for a set-aside row of a page with no draft row, which could have been a plain-text buffer", async () => {
     const d = await device([]);
     const id = randomUUID();
