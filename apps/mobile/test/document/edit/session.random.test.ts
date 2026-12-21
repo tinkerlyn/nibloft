@@ -728,7 +728,16 @@ async function run(seed: number, steps: number) {
     const kind = rng.pick(["send", "send", "send", "snapshot", "changes"] as const);
     if (kind === "send") {
       const choice = rng.chance(0.4) ? "lose" : rng.pick(refusals);
-      fault.send = () => {
+      fault.send = (pageId, updates) => {
+        // The server refuses an ID as reused only when a receipt binds it to other bytes, and checks the clock only for
+        // IDs it holds no receipt for. A request whose every row it already took under that ID, as after a lost reply,
+        // is a replay it can answer neither way: it goes through, and the refusal waits for the next request. A request
+        // with one fresh row can get either answer, for that row.
+        if (
+          (choice === "409 document_update_id_reused" || choice === "409 document_clock_skew") &&
+          updates.every(({ id }) => server.receipt(pageId, id) !== undefined)
+        )
+          return undefined;
         fault.send = undefined;
         count(`send ${choice}`);
         if (choice === "lose") return "lose";

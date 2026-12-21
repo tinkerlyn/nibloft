@@ -1367,7 +1367,11 @@ The next slice mounts the session in a screen. What the screen has to handle:
   `NIBLOFT_SESSION_SEED_FROM` and `NIBLOFT_SESSION_SEEDS` run a range (the sender's test takes `NIBLOFT_SEND_SEED_FROM`
   and `NIBLOFT_SEND_SEEDS`), `NIBLOFT_SESSION_EVENTS=1` prints the counts, and a failing seed names the command that
   runs it alone. Like the server, the fake server checks each update of a batch for missing dependencies in order, so
-  a row that needs one later in the batch is refused. It cannot generate a live room on the server (the fake server applies browser saves directly), Scribble, dictation or
+  a row that needs one later in the batch is refused. An injected `document_update_id_reused` or `document_clock_skew`
+  waits while every row of the request is one the server took under its ID, as on the server, which refuses a reused
+  ID only for other bytes and checks the clock only for IDs it holds no receipt for; a request with one fresh row can
+  get either. It cannot generate a live room on the server (the fake server applies browser saves directly),
+  Scribble, dictation or
   marked text (Swift), or a damaged replica. Seeds 1–160 (`--silent=false`): 4,878 tokens typed, 2,741 on the server at
   the end (56.2 %), 3,456 delivered (70.8 %: on the server, or until a restore took them off), 470 deleted by a writer,
   2 hidden by a rewrite, 4 web marks carried away. Seeds 7001–7040: 1,349 typed, 707 on the server (52.4 %), 978
