@@ -40,7 +40,9 @@ After changing `apps/server/src/db/schema.ts`, create the migration with
 The iPad's Document editor has an acceptance harness that edits the same page from a real browser and from the iPad's
 code, outside `pnpm test`: install its browser once with
 `pnpm --filter @nibloft/mobile exec playwright-core install --only-shell chromium`, then run
-`pnpm --filter @nibloft/mobile test:mixed` (see apps/mobile/src/document/edit/README.md, "Acceptance harness").
+`pnpm --filter @nibloft/mobile test:mixed` (see apps/mobile/src/document/edit/README.md, "Acceptance harness"). No
+CI job runs it: run it yourself after changing the iPad's editor session, journal, sender or purge, or
+`packages/document-model`.
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together.
 

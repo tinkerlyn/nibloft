@@ -31,7 +31,7 @@ const callout = { type: "callout", attrs: { emoji: "💡" }, content: [paragraph
 const image = { type: "image", attrs: { src: "/api/files/missing.png", alt: "pictured" } };
 const plugin = { type: "plugin_map__map", attrs: { data: JSON.stringify({ place: "harbour" }) } };
 
-it("keeps a table, a callout, an image and a plugin block the web added byte for byte while the iPad edits around them", async () => {
+it("keeps a table, a callout, an image and a plugin block the web added item for item while the iPad edits around them", async () => {
   const w = await mixedWorld();
   const ipad = await w.device();
   const pageId = await w.page([paragraph("Lead words"), paragraph("Middle phrase"), paragraph("Tail ending")], ipad);
@@ -76,7 +76,7 @@ it("keeps a table, a callout, an image and a plugin block the web added byte for
 
   // Backspace at the start of the paragraph after the table, a deletion from before the callout to after the image,
   // and deleting the table card: none may change a card.
-  pane.joinBackward("Middle");
+  expect(pane.joinBackward("Middle")).toEqual([expect.objectContaining({ status: "refused", reason: "protected" })]);
   const middle = pane.find("Middle");
   const tail = pane.find("Tail");
   const across = pane.batch([{ type: "delete", range: { from: { block: middle.block.ref, offset: 2 }, to: { block: tail.block.ref, offset: 2 } } }]);
@@ -86,7 +86,7 @@ it("keeps a table, a callout, an image and a plugin block the web added byte for
   expect(removal).toEqual([expect.objectContaining({ status: "refused", reason: "protected" })]);
 
   await w.converge(pageId, ipad, tab);
-  // Every card is still there, item for item and byte for byte, on the server.
+  // Every card is still there, item for item (`fingerprint`), on the server.
   expect(prints()).toEqual(before);
   expect(shown(pane)).toEqual([
     "paragraph: Lead words ileadword",
@@ -155,5 +155,99 @@ it("keeps a passage comment anchored while the iPad types before, inside and aft
     });
   const texts = await w.observe(pageId, ipad, pane, tab);
   expectOnceInOrder(texts, [["ibeforeword", "iinsideword", "iafterword"]]);
+  expect(w.web.errors).toEqual([]);
+});
+
+it("keeps the cards item for item when the browser and the iPad type and press Enter beside them at the same moment", async () => {
+  const w = await mixedWorld();
+  const ipad = await w.device();
+  const pageId = await w.page([paragraph("Lead words"), paragraph("Middle phrase"), paragraph("Tail ending")], ipad);
+  const pane = ipad.open(pageId);
+  await ipad.settle();
+  const tab = await w.web.open(pageId);
+  await tab.insertAfter("Lead", [table]);
+  await tab.insertAfter("Middle", [callout, image]);
+  await tab.ready();
+  await w.waitStored(pageId, ["cellone", "calloutwords"]);
+  await ipad.poll();
+  const names = ["table", "callout", "image"];
+  const prints = () => Object.fromEntries(names.map((name) => [name, elementsNamed(w.serverDoc(pageId), name).map(fingerprint)]));
+  const before = prints();
+
+  // Neither side has the other's edits: the iPad's wait unsent while the browser types.
+  w.network.holdUpdates = true;
+  expect(applied(pane.typeAt("Lead words", " ileadnow"))).toBe(true);
+  expect(applied(pane.typeAt("Middle", "imidnow ", { before: true }))).toBe(true);
+  expect(applied(pane.splitAt("phrase"))).toBe(true);
+  expect(
+    applied(
+      pane.typeEnd(
+        pane.blocks().findIndex((block) => blockText(block) === ""),
+        "iundercallout",
+      ),
+    ),
+  ).toBe(true);
+  await ipad.drafts.journal.settled();
+  await tab.typeAt("words", " wleadnow");
+  await tab.typeAt("Middle", "wmidnow ", { before: true });
+  await tab.typeAt("phrase", " wphrasenow");
+  await w.waitStored(pageId, ["wleadnow", "wmidnow", "wphrasenow"]);
+  w.network.holdUpdates = false;
+  await ipad.sendHeld();
+  await w.converge(pageId, ipad, tab);
+
+  expect(prints()).toEqual(before);
+  const texts = await w.observe(pageId, ipad, pane, tab);
+  expectOnceInOrder(texts, [["ileadnow"], ["wleadnow"], ["imidnow"], ["wmidnow"], ["wphrasenow"], ["iundercallout"]]);
+  // The cards stay where they were, between the same paragraphs.
+  // Which of two concurrent insertions at one place comes first depends on the clients' IDs: both are left out here.
+  const unordered = (line) =>
+    ["ileadnow ", "wleadnow ", " ileadnow", " wleadnow", "imidnow ", "wmidnow "].reduce((text, token) => text.replace(token, ""), line);
+  expect(shown(pane).map(unordered)).toEqual([
+    "paragraph: Lead words",
+    "[Table]",
+    "paragraph: Middle phrase wphrasenow",
+    "paragraph: iundercallout",
+    "[Highlighted block]",
+    "[Image]",
+    "paragraph: Tail ending",
+  ]);
+  expect((await tab.blocks()).map(([name]) => name)).toEqual(["paragraph", "table", "paragraph", "paragraph", "callout", "image", "paragraph"]);
+  expect(await tab.xml()).toBe(w.serverDoc(pageId).getXmlFragment("default").toString());
+  expect(w.web.errors).toEqual([]);
+});
+
+it("keeps a comment anchored when the browser and the iPad type inside and beside the passage at the same moment", async () => {
+  const w = await mixedWorld();
+  const ipad = await w.device();
+  const pageId = await w.page([paragraph("Before quick brown fox jumps over")], ipad);
+  const pane = ipad.open(pageId);
+  await ipad.settle();
+  const tab = await w.web.open(pageId);
+  await tab.comment("quick", "fox", "This passage");
+  const [thread] = JSON.parse((await w.owner.get(`/api/pages/${pageId}/comments`)).body).threads;
+  expect(thread.quote).toBe("quick brown fox");
+
+  w.network.holdUpdates = true;
+  expect(applied(pane.typeAt("quick", "ibeforeword ", { before: true }))).toBe(true);
+  expect(applied(pane.typeAt("quick", " iinsideword"))).toBe(true);
+  await ipad.drafts.journal.settled();
+  await tab.typeAt("brown", " winsideword");
+  await tab.typeAt("fox", " wafterword");
+  await w.waitStored(pageId, ["winsideword", "wafterword"]);
+  w.network.holdUpdates = false;
+  await ipad.sendHeld();
+  await w.converge(pageId, ipad, tab);
+
+  expect(pane.text()).toEqual(["Before ibeforeword quick iinsideword brown winsideword fox wafterword jumps over"]);
+  expect(anchoredText(w.serverDoc(pageId), thread.anchor)).toBe("quick iinsideword brown winsideword fox");
+  await tab.page.reload();
+  await tab.ready();
+  await expect.poll(() => tab.highlights(), { timeout: 10_000 }).toEqual({ [thread.id]: "quick iinsideword brown winsideword fox" });
+  const texts = await w.observe(pageId, ipad, pane, tab);
+  expectOnceInOrder(texts, [
+    ["ibeforeword", "iinsideword"],
+    ["winsideword", "wafterword"],
+  ]);
   expect(w.web.errors).toEqual([]);
 });

@@ -1399,15 +1399,22 @@ inspector's preview keeps the read view.
 
 ## Acceptance harness
 
-The harness proves that a real web client and the iPad's model can edit the same Document at the same time without
+The harness checks that a real web client and the iPad's code can edit the same Document at the same time without
 losing a confirmed edit, duplicating anything, keeping data after access ends or dropping content the iPad does not
-know.
+know. Where today's code cannot, the scenario stays, pinned to the fault (see Known faults below).
+
+**It is a gate only if someone runs it.** It is not part of the default `pnpm test`, and no CI job runs it (GitHub
+Actions is off for this repository). A change to the editor session, the journal, the sender, the purge or
+`packages/document-model` is checked by it only if its author runs `test:mixed`.
 
 - **Running it.** `pnpm --filter @nibloft/mobile test:mixed`, a Vitest project of its own
   (`apps/mobile/vitest.mixed.config.mts`, files `test/document/mixed/*.mixed.mjs`), outside the default `pnpm test`.
   Chromium comes from Playwright's cache, not the repository: install it once with
   `pnpm --filter @nibloft/mobile exec playwright-core install --only-shell chromium`. Each file and each scenario runs
-  alone (`test:mixed <file> -t <name>`); the whole run takes about a minute.
+  alone (`test:mixed <file> -t <name>`). On an Apple M3 Pro, three files at a time, a whole run took 72–78 seconds
+  warm (Chromium installed; every run builds the web app again) and 85 seconds with the processors otherwise busy. A
+  cold run was not timed separately: it also reads everything from disk, and the first one on a machine needs the
+  Chromium install (about 200 MB).
 - **Server.** A throwaway local server per scenario from `startConnectionServers({ webDir, collab: true })`
   (`test/connection/real-server.mjs`), which forwards WebSocket upgrades to the collaboration route. `global-setup.mts`
   builds the web app once per run into a temporary directory.
@@ -1416,39 +1423,77 @@ know.
   page before it loads (`window.__mixed`) read the editor's document, selection and Yjs state; they write only to set
   up a fixture (`setContent`) or to run a web command for a parity check. Each browser's process ID is appended to the
   file `NIBLOFT_MIXED_PID_LOG` names, and the browser is stopped by that ID.
-- **The iPad's model.** The app's own TypeScript under Node: replica storage with the Node SQLite driver, the
-  connection client over the fixture transport with fault injection (offline, held updates, dropped replies, a kill
-  without closing the replica), catalog sync, the download wire, signing in again through the real authorization
-  flow, and the editor session and controller driven by scripted `edits` batches as Swift sends them. No React,
-  simulator or native build is involved.
+- **The iPad's code.** The app's own TypeScript under Node: replica storage with the Node SQLite driver, the
+  connection client over HTTPS to the local server, catalog sync, the download wire, signing in again through the real
+  authorization flow, and the editor session and controller driven by scripted `edits` batches as Swift sends them.
+  Faults are injected in the transport: offline, update requests held, an update request lost before it reaches the
+  server, a reply lost after the server applied the request, a hook that runs while a request is in flight, and a kill
+  that abandons the replica without closing it. No React, simulator or native build is involved.
 - **Time.** The iPad runs on a manual clock in whole milliseconds; nothing sleeps to synchronise. The harness waits for
   observable states (a token stored on the server, drawn in the browser, a room closed) with a bounded poll, and steps
   over the catalog's two-second evaluation window explicitly.
-- **Assertions** compare the server's Yjs state, the browser's document, and the iPad's model, display and replica,
-  and read the replica's tables directly. Every typed run carries a unique token, so "exactly once" is a count. The
-  online scenario interleaves the two clients at random from a seed shown in its name and printed on failure;
-  `NIBLOFT_MIXED_SEED` replays it.
+- **Assertions** compare the Yjs state of the stored body, the collaboration room, the browser and the iPad (state
+  vector and delete set, so a deletion counts), the text each side shows, and the replica's tables, read directly.
+  Every typed run carries a unique token, so "exactly once" is a count. Tokens are counted in text decoded from the Yjs
+  data (bodies, rows, snapshots, recovery updates); where data must be gone, the raw bytes of the replica's database
+  file and its write-ahead log are searched as well, and each token is first shown to be findable. Blocks the iPad
+  must not touch are compared by fingerprint: every Yjs item below the block, with its ID, origins, deletion and
+  content, not the encoded bytes. The online scenario interleaves the two clients at random from a seed; a failure
+  prints the seed, and `NIBLOFT_MIXED_SEED=<seed>` replays it.
+- **Not typechecked.** The harness files (`*.mjs`, `*.mts`) are plain JavaScript that `pnpm typecheck` does not cover.
+  A JSDoc `checkJs` configuration for the folder was tried; besides the harness's own untyped code it reports errors
+  in the server sources the harness imports, which compile under the server's settings, not the iPad app's.
 
-| Scenario | Assertion | File |
+**What the harness replaces, and what that can hide.**
+
+| In the product | In the harness | What it can hide |
 | --- | --- | --- |
-| Both clients type in the same and in neighbouring paragraphs, online, in a seeded random order | All states converge; each token appears exactly once and in its typed order. | `online` |
-| The web adds a table, a callout, an image and a plugin block; the iPad types, splits and joins around them, makes a paragraph after one, and tries to delete one and across one | The blocks' encoded bytes are unchanged, the browser still draws them, the iPad shows cards, both deletes are refused. | `protected` |
-| The web comments on a passage; the iPad types before, inside and after it and splits the paragraph after it | The comment's anchor resolves to the expected passage on the server and in the browser; an untouched passage still matches its quote. | `protected` |
-| The iPad edits offline while the web edits; the iPad reconnects | Convergence; each token appears once; one receipt per sent row. | `delivery` |
-| Kill and relaunch: the iPad edits offline, its replica is abandoned without closing and reopened from the same files, then reconnects. Also killed after dispatch and before the reply. | Every committed edit is visible after relaunch and reaches the server once; the replay returns the saved outcome and leaves body, receipts, history and edit stamp unchanged. | `delivery` |
-| Lost reply: the transport drops the reply to an applied request | The retry uses the same IDs and bytes; the body, receipts, history and edit stamp are unchanged by the replay. | `delivery` |
-| Revoked grant: the owner removes the iPad user's access while the iPad holds unsent edits and an open session | The replica holds no body, rows, head or search entry for the page; no server-authored token appears in any table; the recovery text holds only the iPad's unsent tokens; the session ends and asks nothing more. | `access` |
-| History restore in the browser while the iPad edits offline | Convergence; the iPad's edit at a surviving parent appears once; its edit inside the replaced paragraph and the browser's later text appear nowhere. | `access` |
-| Restore generation rotated while the iPad holds unsent edits | Integrating rows are sent once under the new generation with new IDs; the others are recovery text; no old ID is sent; a browser opening the page afresh writes nothing. | `access` |
-| Locked page, page moved to the trash and restored | The editor turns read-only and refuses typing; in the trash the session ends and the trash hold keeps the rows; after unlocking and restoring the same IDs and bytes are sent. | `access` |
-| The server loses text the iPad showed; the iPad signs in again with the editor closed | The iPad's copy keeps the text; it reaches the server once when the page next opens. | `faults` |
+| The Swift editor and its controller | Scripted `edits` batches, the intents Swift sends | The controller's batching and timing, marked text, selection mapping, keys and menus. The simulator check below covers part of it. |
+| iOS networking (URLSession) and reachability | Node's HTTPS client; faults on update requests only, and offline for every `/api/mobile` request | Slow or partial responses, a read (snapshot, download, changes) failing on its own, the app's reachability callbacks. |
+| SQLite through the app's native driver | Node's built-in SQLite on the same schema and migrations | Driver differences: locking, busy handling, checkpoints, iOS file protection. |
+| The app's lifecycle | `kill()` between writes; a relaunch opens the same files | A process killed inside a write, suspension, background time running out. |
+| The app's scheduler, timers and pushes | A manual clock; probes and sends run when the scenario asks | Work the app would start on its own at another moment, interleavings the scenario does not build, wall-clock jumps. |
+| The Keychain | An in-memory vault | Keychain failures, a locked device. |
+| Other people's browsers | Headless Chromium, a fresh profile per person | WebKit and Firefox differences in the web editor. |
+| The production server behind its proxy | The server's code started per scenario on a temporary database | Proxy and WebSocket timeouts, several server processes. |
+| Several iPads on one page | One iPad per scenario | The two-iPad sequences in [Not yet supported](#not-yet-supported) are checked against the model only. |
+
+**Scenarios.** Pass: the scenario passes today. Pinned: an expected failure, see Known faults.
+
+| Scenario | Assertion | File | Today |
+| --- | --- | --- | --- |
+| Both clients type in the same and in neighbouring paragraphs, online, in a seeded random order | All states converge; each token appears exactly once and in its typed order. | `online` | Pass |
+| The browser types in another paragraph, then the iPad undoes its own typing | Only the iPad's typing goes, on every side; the browser's stays. | `online` | Pass |
+| The browser types in the same paragraph, then the iPad asks to undo | Refused as `undo-unavailable` (a remote change to the block clears the stacks); nothing changes. | `online` | Pass |
+| The web adds a table, a callout, an image and a plugin block; the iPad types, splits and joins around them, makes a paragraph after one, and tries to delete one, across one and join into one | The blocks keep their fingerprint, the browser still draws them, the iPad shows cards; the deletes and the join are refused as `protected`. | `protected` | Pass |
+| The browser and the iPad type and press Enter beside the cards at the same moment | The cards keep their fingerprint; every token once. | `protected` | Pass |
+| The web comments on a passage; the iPad types before, inside and after it and splits the paragraph after it | The anchor resolves to the expected passage on the server and in the browser; an untouched passage still matches its quote. | `protected` | Pass |
+| The browser and the iPad type inside and beside a commented passage at the same moment | The anchor resolves to the passage with both insertions. | `protected` | Pass |
+| The iPad edits offline while the web edits; the iPad reconnects | Convergence; each token once; each acknowledged row of the replica has exactly one receipt on the server, with its bytes. | `delivery` | Pass |
+| Kill and relaunch: offline edits, the replica abandoned without closing and reopened; also killed after dispatch and before the reply | Every committed edit shows after relaunch and reaches the server once; the replay returns the saved outcome and leaves body, receipts, history and edit stamp unchanged. | `delivery` | Pass |
+| A reply lost after the server applied the request | The retry has the same IDs and bytes; the replay changes nothing on the server. | `delivery` | Pass |
+| The iPad types while a send is in flight | The reply acknowledges only what was sent; the new typing stays unsent until it goes out, once. | `delivery` | Pass |
+| The iPad types during the back-off after a lost reply | The dispatched row is retried first, unchanged; the new typing goes under its own ID. | `delivery` | Pass |
+| Killed after dispatch; after the relaunch the iPad types before the replay | The dispatched row is replayed unchanged with its saved outcome; the new typing goes under its own ID. | `delivery` | Pass |
+| An update request lost before it reaches the server | Every retry has the same ID and bytes; the server applies it once. | `delivery` | Pass |
+| The owner revokes access during an open session with unsent edits; also with an unsent Enter in the middle of another person's line | The session ends with the read-only refusal; no body, row, snapshot, head, edit or search entry is left; no other person's token in any table, decoded or raw; the iPad's own tokens only in the recovery update, which decodes to its typed text alone; no request afterwards. | `access` | Pass |
+| After a revoke, the replica's files | Neither the database file nor its write-ahead log holds another person's token, decoded or raw. | `access` | Pass |
+| Access to three pages ends at once, one of them with a snapshot row | Nothing of any of them is left, decoded or raw. | `access` | Pass |
+| Access ends while a request is in flight, before the server takes it and after it applied it | Only what never reached the server becomes recovery text. | `access` | Pass |
+| History restore in the browser while the iPad edits offline; and while the iPad is online with the page open | Convergence; the iPad's edit at a surviving parent once; its edit inside the replaced paragraph and the browser's later text nowhere. | `access` | Pass |
+| Restore generation rotated while the iPad holds unsent edits | Integrating rows are sent once under the new generation with new IDs; the others are recovery text; no old ID is sent; a browser opening the page afresh writes nothing. | `access` | Pass |
+| Locked page, page moved to the trash and restored | The editor turns read-only and refuses typing; in the trash the session ends and the trash hold keeps the rows; after unlocking and restoring the same IDs and bytes are sent. | `access` | Pass |
+| The server loses text the iPad showed; the iPad signs in again with the editor closed | The iPad's copy keeps the text; it reaches the server once when the page next opens. | `faults` | Pass |
+| Two text nodes, Enter on the iPad at the end of the paragraph while the browser types at the end | Every piece of text once, on every side; one block more. | `faults` | Pass |
+| The faults in the table below | The correct behaviour, as stated there. | `faults`, `families.web`, `parity` | Pinned |
 
 **Fixtures per block family.** Web-authored fixtures are the model's own (`test/document/fixtures/editor-families.json`,
 written by the web's real extensions): the browser writes each through its editor, and the iPad's display must equal
 the family's golden (`test/document/edit/golden/`). Each scenario then runs an iPad edit script with the expected
 result of every edit, checks the iPad's display and the web document line by line, and opens the result in a fresh
-browser profile, which must write nothing. iPad-authored fixtures start from a page the iPad writes itself and are
-checked the same way. Atoms, cards and protected content have no iPad-authored fixture: the model cannot create them.
+browser profile, which must write and delete nothing. iPad-authored fixtures start from a page the iPad writes itself
+and are checked the same way. Atoms, cards and protected content have no iPad-authored fixture: the model cannot
+create them. All pass.
 
 | Family | Web-authored, edited on the iPad | Written on the iPad |
 | --- | --- | --- |
@@ -1458,32 +1503,59 @@ checked the same way. Atoms, cards and protected content have no iPad-authored f
 | Quotes | Enter, Backspace lift, a new quote, typing in a quoted list | A new quote, Enter inside it, a list in it |
 | Dividers | Insertion, deletion, Enter on a divider | Insertion, Enter on one |
 | Hard breaks and marks | Toggles, overlapping marks, links, colour, a hard break, typing in a mark | Overlapping marks and a hard break |
-| Inline atoms | Mentions, dates, page links, link chips and inline maths: deleted as a unit, text typed beside them, the others kept | — |
-| Cards | Every block the iPad shows as a card: kept byte for byte, Enter after one, deletes refused | — |
-| Content of a newer web version | Unknown marks, attributes, inline nodes and blocks, stored through the server: kept byte for byte, edits on them refused | — |
+| Inline atoms | Mentions, dates, page links, link chips and inline maths: deleted as a unit, text typed beside them, the others kept; Enter between atoms and before a page link splits each paragraph once | — |
+| Cards | Every block the iPad shows as a card: kept item for item (fingerprint), Enter after one, deletes refused | — |
+| Content of a newer web version | Unknown marks, attributes, inline nodes and blocks, stored through the server: kept item for item, edits on them refused | — |
 
 **Parity with the web.** `parity` makes the same edit on two copies of a fixture, on the iPad as an `edits` intent and
 in the browser with keys or the web's command, and compares the two documents: Enter at the start and end of a
 heading, Enter at the end of a list item and in a quote, Backspace at the start of a paragraph, of a later list item
-and of a quote inside an item, Tab and Shift-Tab.
+and of a quote inside an item, Tab and Shift-Tab. All pass but the list join below.
 
 **Known faults.** Each is reduced to its smallest sequence in the scenario's comment and kept asserting the correct
-behaviour as `it.fails`, so the run stays green while the fault exists and turns red once it is fixed. A failure in a
-scenario's setup fails the test instead of counting as the expected failure.
+behaviour as `it.fails`, through `pinnedFault` (`test/document/mixed/expect.mjs`): the scenario ends by passing one
+observation to `check`, and counts as the expected failure only when that observation equals what the fault produces
+today. Any other error, an observation that is neither the fault's nor the correct one, a scenario that ends without
+its observation or has not reached it before the test's timeout, and the correct observation itself all fail the
+test; the reason is printed. Each runs alone by its name, for the fix that will use it.
 
-| Scenario | Fault | Where |
+| Scenario | Fault today | Correct, after a fix | Where |
+| --- | --- | --- | --- |
+| Two text nodes: the iPad types at the end of a paragraph whose second text node the browser has just merged away | The typing is acknowledged and then shows nowhere. | The typing shows once on every side. | `replace` in `packages/document-model/src/edits.ts` writes into the last text node; see Paragraphs with two text nodes under [Not yet supported](#not-yet-supported). |
+| Two text nodes ("wqy", then the iPad's "iqxk"): the iPad presses Enter between the nodes while the browser types at the end | The iPad's whole node shows twice. | Every piece of text once, on every side, and one block more. Where the browser's text lands, in the first part or the second, is not asserted. | `split` and `truncate` in `edits.ts` delete the iPad's text after the caret and write a copy, while the browser's typing has copied the iPad's node into its own. |
+| The same with Enter inside the iPad's node | Everything after the caret shows twice. | The same. Enter at the end of the paragraph copies nothing and passes. | The same. |
+| Backspace-join on the iPad while the browser types at the end of the second paragraph, online within one probe; and after three hours offline | The browser's saved typing shows nowhere. | Assumed: the typing ends up in the joined paragraph, once, where it was typed, on every side. | `joinBackward` in `edits.ts` deletes the second paragraph and writes a copy of its text into the first. Yjs has no move. |
+| The same between two browsers (control) | The same: the web's own join loses it. | The same. | The web editor (y-tiptap's diff of the two paragraphs). |
+| Enter on the iPad before a commented passage; and in the browser (control) | The comment's anchor resolves to nothing, and the browser highlights nothing. | The anchor still resolves to the passage, in the second paragraph. | `split` in `edits.ts` (and y-tiptap on the web) deletes the text after the caret and writes a copy; the anchor's relative positions point into the deleted items. |
+| After signing in again with the editor closed, the text the server lost is sent without waiting for the editor | It is sent only when the page next opens. | It reaches the server without the editor. | `reconcile` in `send.ts` with `knownServerState`; see [Known differences from the web](#known-differences-from-the-web). |
+| The server loses text that the iPad then typed into while its sends failed; sends resume | The lost text is accepted twice, under two IDs: three receipts, two of identical bytes. The text shows once. | No bytes accepted twice. | `repair` in `session.ts`, used by `dependencies` in `send.ts`: it builds the difference from the body and acknowledged rows only, so it misses the row the probe journaled with the same bytes. |
+| Today's web opens a body holding content of a newer web version | The web writes: it deletes the unknown inline node and block and the text under the unknown mark, and in some runs rewrites the paragraph with an unknown attribute. | The web writes nothing. | The web editor (y-tiptap), not the iPad. |
+| A paragraph after a bulleted list made a bullet | The iPad makes a new list; the web joins the list above. | The iPad joins it too. | `convertToList` in `edits.ts`. |
+
+**Shown to fail.** Each change below was made to product code for one run of the whole suite and reverted afterwards;
+every one turned at least one scenario red. A pinned fault whose observation changes counts as red too.
+
+| Change to product code | File | Red scenarios |
 | --- | --- | --- |
-| The iPad types at the end of a paragraph whose second text node the browser has just merged away | The typing is acknowledged and then shows nowhere. | `replace` in `packages/document-model/src/edits.ts` writes into the last text node; see Paragraphs with two text nodes under [Not yet supported](#not-yet-supported). |
-| The browser types at the end of a two-node paragraph while the iPad splits it | The iPad's text appears twice. | `split` and `truncate` in `edits.ts` delete the whole second node and write a copy. |
-| After signing in again with the editor closed, the text the server lost is sent without waiting for the editor | It is sent only when the page next opens. | `reconcile` in `send.ts` with `knownServerState`; see [Known differences from the web](#known-differences-from-the-web). |
-| Today's web opens a body holding content of a newer web version | The web deletes the unknown content and writes edit attributes. | The web editor (y-tiptap), not the iPad. |
-| A paragraph after a bulleted list made a bullet | The iPad makes a new list; the web joins the list above. | `convertToList` in `edits.ts`. |
-
-**Shown to fail.** Each part of the bar was checked with a temporary change to product code, reverted afterwards,
-that the matching scenario caught: rows merged before sending keep only the first row's update (offline and kill
-scenarios, no convergence); Enter leaves the moved text in the first paragraph (paragraph families); ending access
-keeps the page's remote rows (revoked grant); an edit may cross unknown content (newer web version, refused edit
-applied and the unknown mark's text changed).
+| Merging unsent rows drops the third row's update | `journal.ts` | 20: offline, history restore, every family, protected blocks |
+| Merging unsent rows keeps only the first row's update | `journal.ts` | 24: as above, and the online scenario |
+| A journal write that several batches joined commits only the first | `journal.ts` | 21: families, protected blocks, revoke, history restore |
+| Dispatched rows merge with later rows under a new ID | `journal.ts` | 2: typing during the back-off, typing before the replay after a kill |
+| A reply also acknowledges rows written while the request was in flight | `send.ts` | 1: typing while a send is in flight |
+| A reply lost in transit counts as applied | `send.ts` | 4: lost reply, typing during the back-off, request lost before the server, and the pinned second-ID fault |
+| An acknowledged row is queued again under a new ID | `send.ts` | 13: delivery, revoke, lock and trash, history restore online |
+| Enter in a paragraph with inline atoms keeps the whole text in the right half | `packages/document-model/src/edits.ts` | 1: Enter between inline atoms |
+| A split leaves the moved text in the first half | `edits.ts` | 5: families, protected blocks, comment anchor, and the pinned comment fault |
+| An edit may cross unknown content | `edits.ts` | 1: newer web version, edited on the iPad |
+| Typing rewrites the character before the caret as a new item | `edits.ts` | 3: comment anchor, families |
+| Inserting a block after a card writes the card's attributes again | `edits.ts` | 1: protected blocks |
+| Enter rewrites the first half's text as new items | `edits.ts` | 1: comment anchor |
+| Ending access keeps the page's acknowledged local rows | `storage/base/purge.ts` | 5: every revoke form |
+| Ending access keeps the page's remote rows | `purge.ts` | 3: revoke forms |
+| Ending access keeps the page's snapshot row | `purge.ts` | 1: several pages at once with a snapshot row |
+| Retired search entries of pages revoked together are never deleted | `search/indexing.ts` | 1: several pages at once |
+| The search index is never optimised after a page is removed | `indexing.ts` | 6: every revoke form |
+| The recovery update also keeps the unsent rows' Yjs bytes | `document/edit/access.ts` | 2: revoke with an unsent Enter, the write-ahead log after a revoke |
 
 **What the simulator and an iPad add.** The Node harness does not run Swift. The simulator check
 (`scripts/ios-document-editor-check.mjs`, against a local fixture server) covers batching with the real controller (a

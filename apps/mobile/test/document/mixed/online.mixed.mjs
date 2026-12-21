@@ -5,8 +5,20 @@ import { expectOnceInOrder, runSeed } from "./expect.mjs";
 
 const SEED = runSeed();
 
-it(`both clients type in the same and in neighbouring paragraphs, online (seed ${SEED})`, async () => {
-  onTestFailed(() => console.log(`Reproduce with NIBLOFT_MIXED_SEED=${SEED}`));
+/** Runs `assertions`, adding the seed and how to rerun with it to the message of whatever fails. */
+async function withSeed(assertions) {
+  try {
+    await assertions();
+  } catch (error) {
+    if (error instanceof Error) error.message += `\nSeed ${SEED}: rerun with NIBLOFT_MIXED_SEED=${SEED}`;
+    throw error;
+  }
+}
+
+it("both clients type in the same and in neighbouring paragraphs, online, in a seeded random order", () => withSeed(interleave));
+
+async function interleave() {
+  onTestFailed(() => console.log(`Seed ${SEED}: rerun with NIBLOFT_MIXED_SEED=${SEED}`));
   const random = seeded(SEED);
   const w = await mixedWorld();
   const ipad = await w.device();
@@ -69,5 +81,57 @@ it(`both clients type in the same and in neighbouring paragraphs, online (seed $
   expect(ipad.documents.get(pageId)().getXmlFragment("default").toString()).toBe(w.serverDoc(pageId).getXmlFragment("default").toString());
   // Nothing typed was lost on the way.
   expect(count(texts.server, " ")).toBe(anchors.length * 1 + all.web.flat().length + all.ipad.flat().length);
+  expect(w.web.errors).toEqual([]);
+}
+
+/** The iPad types and sends a word; the browser then types where `browserAt` says; the iPad pulls it. */
+async function typedThenRemote(lines, browserAt) {
+  const w = await mixedWorld();
+  const ipad = await w.device();
+  const pageId = await w.page(lines.map(paragraph), ipad);
+  const pane = ipad.open(pageId);
+  await ipad.settle();
+  const tab = await w.web.open(pageId);
+  expect(pane.typeAt("base", " iundoword").every(({ status }) => status === "applied")).toBe(true);
+  await ipad.flush();
+  await tab.waitFor("iundoword");
+  await browserAt(tab);
+  await w.waitStored(pageId, ["wkeepword", "wotherword"]);
+  await ipad.poll();
+  return { w, ipad, pageId, pane, tab };
+}
+
+it("undoes only the iPad's own typing after the browser typed in another paragraph", async () => {
+  const { w, ipad, pageId, pane, tab } = await typedThenRemote(["Undo base line", "Other paragraph"], async (tab) => {
+    await tab.typeAt("Other", " wkeepword");
+    await tab.typeAt("paragraph", " wotherword");
+  });
+  expect(pane.text()).toEqual(["Undo base iundoword line", "Other wkeepword paragraph wotherword"]);
+  expect(pane.batch([{ type: "undo" }])).toEqual([expect.objectContaining({ status: "applied" })]);
+  expect(pane.text()).toEqual(["Undo base line", "Other wkeepword paragraph wotherword"]);
+  await w.converge(pageId, ipad, tab);
+  const texts = await w.observe(pageId, ipad, pane, tab);
+  for (const [side, text] of Object.entries(texts)) expect(count(text, "iundoword"), `iundoword in ${side}`).toBe(0);
+  expectOnceInOrder(texts, [["Undo base", "line", "Other", "wkeepword", "paragraph", "wotherword"]]);
+  expect(texts.browser).toBe(texts.server);
+  expect(texts.ipadModel).toBe(texts.server);
+  expect(w.web.errors).toEqual([]);
+});
+
+// Undo across a remote change to the same block is not supported yet (README, Undo: "Remote changes", and "Not yet
+// supported"): the browser's typing stamps the paragraph's edit attributes, which clears the iPad's undo stacks. What
+// must hold meanwhile: the undo is refused and nothing changes on any side.
+it("refuses to undo the iPad's typing after the browser typed in the same paragraph, and changes nothing", async () => {
+  const { w, ipad, pageId, pane, tab } = await typedThenRemote(["Undo base line"], async (tab) => {
+    await tab.typeAt("iundoword", " wkeepword");
+    await tab.typeAt("line", " wotherword");
+  });
+  expect(pane.text()).toEqual(["Undo base iundoword wkeepword line wotherword"]);
+  expect(pane.batch([{ type: "undo" }])).toEqual([expect.objectContaining({ status: "refused", reason: "undo-unavailable" })]);
+  await w.converge(pageId, ipad, tab);
+  const texts = await w.observe(pageId, ipad, pane, tab);
+  expectOnceInOrder(texts, [["Undo base", "iundoword", "wkeepword", "line", "wotherword"]]);
+  expect(texts.browser).toBe(texts.server);
+  expect(texts.ipadModel).toBe(texts.server);
   expect(w.web.errors).toEqual([]);
 });

@@ -6,6 +6,7 @@ import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-
 import { startMobileGeneration } from "../../../../server/src/mobile/changes/generation.ts";
 import { CATALOG_DIGEST_INTERVAL_MS } from "../../../../server/src/mobile/changes/writes.ts";
 import { encodeContent } from "../../../../server/src/collab.ts";
+import { canonicalPayloadHash } from "../../../../server/src/page-creation.ts";
 import { Client, inviteUser } from "../../../../server/test/helpers.ts";
 import { ConnectionClient } from "../../../src/connection/client";
 import { ConnectionError } from "../../../src/connection/errors";
@@ -20,13 +21,14 @@ import { DownloadQueue } from "../../../src/downloads/queue";
 import { downloadWire } from "../../../src/downloads/wire";
 import { ReplicaManager } from "../../../src/storage/manager";
 import { SyncEngine } from "../../../src/sync";
+import { base64url } from "../../../src/sync/catalog";
 import { pendingSyncWork, uuid7 } from "../../../src/sync/outbox";
 import { connectionTransport } from "../../../src/sync/wire";
 import { startConnectionServers } from "../../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { describeOptions } from "../edit/helpers";
 import { ViewModel } from "../edit/view";
-import { plainText, stateVector } from "./model.mjs";
+import { plainText, sameSeen, seen } from "./model.mjs";
 import { waitUntil } from "./wait.mjs";
 import { launchBrowser, webPerson } from "./web.mjs";
 
@@ -92,7 +94,11 @@ export async function mixedWorld() {
   const requests = [];
   const network = {
     online: true,
-    /** Called with each Document update request before it leaves; may return "drop" (the reply is lost) or a function run once the server answered. */
+    /**
+     * Called with each Document update request before it leaves, and awaited. It may return "lose" (the request never
+     * reaches the server and the iPad cannot tell), "drop" (the server applies it and the reply is lost) or a function
+     * run once the server answered, before the reply reaches the iPad.
+     */
     onUpdate: undefined,
     /** While true, Document update requests fail before they leave, as on a flaky link; reads still pass. */
     holdUpdates: false,
@@ -127,7 +133,11 @@ export async function mixedWorld() {
       const body = JSON.parse(request.body);
       const entry = { kind, pageId: body.id, incarnation: body.incarnation, updates: body.updates, status: "not sent" };
       requests.push(entry);
-      const fault = network.onUpdate?.(entry);
+      const fault = await network.onUpdate?.(entry);
+      if (fault === "lose") {
+        entry.status = "lost";
+        throw new ConnectionError("timeout", { delivery: "unknown" });
+      }
       const response = await local.transport(request);
       entry.status = response.status;
       entry.code = response.status === 200 ? undefined : JSON.parse(response.body).error;
@@ -344,6 +354,7 @@ export async function mixedWorld() {
     }
 
     return {
+      directory,
       replica,
       engine,
       drafts,
@@ -436,13 +447,12 @@ export async function mixedWorld() {
   }
 
   const roomDoc = (pageId) => collab.documentRoomState(pageId)?.room;
-  const sameVector = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 
   /**
    * Brings the iPad, the server and the browser to the same state, waiting on each: the iPad sends what it holds, the
    * browser has nothing unsent, the server stores the room (its debounce), and the iPad's next probe pulls what the
-   * browser added. Ends when the room, the stored body, the browser and the iPad's editing document have one state
-   * vector.
+   * browser added. Ends when the room, the stored body, the browser and the iPad's editing document have seen the
+   * same: one state vector and one set of deletions (`seen`).
    */
   async function converge(pageId, ipad, tab) {
     for (let round = 0; ; round++) {
@@ -453,7 +463,7 @@ export async function mixedWorld() {
         () => {
           const stored = storedDoc(pageId);
           try {
-            return !room || sameVector(stateVector(stored), stateVector(room));
+            return !room || sameSeen(seen(stored), seen(room));
           } finally {
             stored.destroy();
           }
@@ -462,9 +472,9 @@ export async function mixedWorld() {
       );
       await ipad.poll();
       await tab.ready();
-      const vectors = [stateVector(serverDoc(pageId)), await tab.stateVector(), stateVector(ipad.documents.get(pageId)())];
-      if (vectors.every((vector) => sameVector(vector, vectors[0]))) return;
-      if (round === 4) throw new Error(`No convergence: ${JSON.stringify(vectors)}`);
+      const sides = { server: seen(serverDoc(pageId)), browser: await tab.seen(), ipad: seen(ipad.documents.get(pageId)()) };
+      if (sameSeen(sides.browser, sides.server) && sameSeen(sides.ipad, sides.server)) return;
+      if (round === 4) throw new Error(`No convergence: ${JSON.stringify(sides)}`);
     }
   }
 
@@ -551,6 +561,8 @@ export async function mixedWorld() {
       sqlite
         .prepare("SELECT command_id AS id, payload_hash AS hash, outcome FROM mobile_command_receipts WHERE command_id LIKE 'document:%' ORDER BY command_id")
         .all(),
+    /** The receipt the server keeps for a row of the page it applied: the row's command ID and the hash of its bytes. */
+    receiptOf: (pageId, row) => ({ id: `document:${row.id}`, hash: canonicalPayloadHash(["documents", pageId, base64url(row.bytes)]) }),
     history: (pageId) => sqlite.prepare("SELECT id, authors, created_at AS at FROM page_snapshots WHERE page_id = ? ORDER BY created_at, id").all(pageId),
     /** The page's edit stamp: who saved it last, and when. */
     stamp: (pageId) => sqlite.prepare("SELECT updated_at AS at, updated_by AS by FROM pages WHERE id = ?").get(pageId),

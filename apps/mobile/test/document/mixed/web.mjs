@@ -80,6 +80,24 @@ function pageHelpers() {
           return [client, last.id.clock + last.length];
         }),
       ),
+    /** The state vector and the deleted ranges, as `seen` in model.mjs computes them. */
+    seen: () => {
+      const vector = {};
+      const deleted = {};
+      for (const [client, structs] of doc().store.clients) {
+        const last = structs[structs.length - 1];
+        vector[String(client)] = last.id.clock + last.length;
+        const ranges = [];
+        for (const struct of structs) {
+          if (!struct.deleted) continue;
+          const previous = ranges[ranges.length - 1];
+          if (previous && previous[0] + previous[1] === struct.id.clock) previous[1] += struct.length;
+          else ranges.push([struct.id.clock, struct.length]);
+        }
+        if (ranges.length) deleted[String(client)] = ranges;
+      }
+      return { vector, deleted };
+    },
     /** Whether this browser's own client wrote anything into the document. */
     wrote: () => doc().store.clients.has(doc().clientID),
     /** The ProseMirror position right after the first occurrence of `needle` in a text node, or before it. */
@@ -184,6 +202,7 @@ function webTab(page) {
     json: () => call("json"),
     editable: () => call("editable"),
     stateVector: () => call("stateVector"),
+    seen: () => call("seen"),
     wrote: () => call("wrote"),
     highlights: () => call("highlights"),
     /** Puts the caret right after `needle` (before it with `before`), then types `text` with key events. */

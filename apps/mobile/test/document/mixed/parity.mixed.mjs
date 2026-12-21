@@ -1,5 +1,5 @@
 import { it } from "vitest";
-import { knownFault } from "./expect.mjs";
+import { pinnedFault } from "./expect.mjs";
 import { at, fixtureJson, keys, parity } from "./families.mjs";
 
 const parityCases = [
@@ -52,15 +52,25 @@ const nextToList = (list) => ({
 // (packages/document-model/src/edits.ts) always makes a new list. Nothing is lost, but a numbered list made line by
 // line on the iPad numbers every line "1.", and its second line cannot be indented (it is the first item of its own
 // list), as the iPad-authored lists scenario showed before it was written with Enter instead.
+// Both editors also keep an empty paragraph after the list.
+const joinedByWeb = ["bulletList", "  listItem", "    paragraph: Alpha", "  listItem", "    paragraph: Beta", "paragraph"];
+const newListOnIpad = ["bulletList", "  listItem", "    paragraph: Alpha", "bulletList", "  listItem", "    paragraph: Beta", "paragraph"];
 it.fails(
   "parity with the web: a paragraph after a bulleted list made a bullet joins that list",
-  knownFault(() =>
-    parity({
-      content: nextToList("bulletList"),
-      needle: "Beta",
-      atStart: true,
-      edit: (p) => [{ type: "setBlockType", at: at(p, "Beta", 0), blockType: "bullet" }],
-      web: (tab) => tab.command("toggleBulletList"),
-    }),
+  pinnedFault(
+    {
+      what: "the iPad makes a new list next to a list of the same kind, where the web joins it",
+      correct: { ipad: joinedByWeb, web: joinedByWeb },
+      observed: { ipad: newListOnIpad, web: joinedByWeb },
+    },
+    (check) =>
+      parity({
+        content: nextToList("bulletList"),
+        needle: "Beta",
+        atStart: true,
+        edit: (p) => [{ type: "setBlockType", at: at(p, "Beta", 0), blockType: "bullet" }],
+        web: (tab) => tab.command("toggleBulletList"),
+        check,
+      }),
   ),
 );

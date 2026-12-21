@@ -1,7 +1,7 @@
 import { expect } from "vitest";
 import { count } from "./model.mjs";
 
-/** The run's seed: `NIBLOFT_MIXED_SEED`, or a fresh one that the test's name prints. */
+/** The run's seed: `NIBLOFT_MIXED_SEED`, or a fresh one, which the scenario prints on failure. */
 export function runSeed() {
   const fixed = process.env.NIBLOFT_MIXED_SEED;
   return fixed ? Number(fixed) : Math.floor(Math.random() * 2 ** 31);
@@ -24,29 +24,66 @@ export function expectOnceInOrder(texts, chains) {
   }
 }
 
-class SetupBroken extends Error {}
+class PinnedFault extends Error {}
+class NotTheFault extends Error {}
+
+const same = (actual, value) => {
+  try {
+    expect(actual).toStrictEqual(value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+const show = (value) => JSON.stringify(value);
 
 /**
- * The setup of a scenario that documents a known fault with `it.fails`. An error here is not that fault: `knownFault`
- * then lets the test body return normally, so Vitest reports the expected failure as missing instead of counting a
- * broken setup as the fault.
+ * The body of an `it.fails` scenario that keeps asserting the correct behaviour while a known fault exists. `body`
+ * runs the scenario and ends by passing the one observation where the fault shows to `check`. The test counts as the
+ * expected failure only when that observation equals `observed`, what the fault produces today. It fails when:
+ *
+ * - anything else throws, before the observation or instead of it: a broken setup is not the fault;
+ * - the observation equals `correct`: the fault is fixed, and the scenario becomes a plain test asserting `correct`;
+ * - the observation is anything else;
+ * - the body ends without the observation, or has not reached it 5 seconds before the test's timeout (half way, for a
+ *   timeout under 10 seconds): a hang is not the fault either. (`it.fails` alone would count a timeout as the failure.)
+ *
+ * Each of these makes the test return normally, which `it.fails` reports as a failure; the reason is printed.
  */
-export async function arrange(setup) {
-  try {
-    return await setup();
-  } catch (error) {
-    throw new SetupBroken(`The setup broke before the known fault could show: ${error?.stack ?? error}`);
-  }
-}
-
-/** Wraps the body of an `it.fails` scenario; see `arrange`. */
-export function knownFault(body) {
-  return async () => {
-    try {
-      await body();
-    } catch (error) {
-      if (!(error instanceof SetupBroken)) throw error;
-      console.error(error.message);
-    }
+export function pinnedFault({ what, correct, observed }, body) {
+  return async (context) => {
+    const pinned = new PinnedFault(`${what}: ${show(observed)}, where the correct behaviour is ${show(correct)}`);
+    const check = (actual) => {
+      if (same(actual, correct)) throw new NotTheFault(`the correct behaviour shows (${show(actual)}): the fault is fixed; make this a plain test`);
+      if (same(actual, observed)) throw pinned;
+      throw new NotTheFault(`neither the known fault (${show(observed)}) nor the correct behaviour (${show(correct)}): ${show(actual)}`);
+    };
+    // Well before the test's own timeout, which `it.fails` would count as the expected failure.
+    const timeout = context?.task?.timeout || 180_000;
+    const within = Math.max(timeout / 2, timeout - 5_000);
+    let timer;
+    const run = (async () => body(check))();
+    const outcome = await Promise.race([
+      run.then(
+        () => "ended",
+        (error) => error,
+      ),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve("hung"), within);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (outcome === pinned) throw pinned;
+    // The scenario may still be running after a hang; what it throws later must not surface as an unhandled error.
+    run.catch(() => undefined);
+    const reason =
+      outcome === "hung"
+        ? `the scenario did not reach its observation within ${within} ms`
+        : outcome === "ended"
+          ? "the scenario ended without its observation"
+          : outcome instanceof NotTheFault
+            ? outcome.message
+            : `another error came first: ${outcome?.stack ?? outcome}`;
+    console.error(`Not the known fault "${what}": ${reason}`);
   };
 }

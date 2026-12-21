@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import { expect } from "vitest";
 import { bytes, editorFamilies, goldenDescriber } from "../edit/helpers";
 import { mixedWorld } from "./harness.mjs";
-import { fingerprint, outline, shown, stateVector, toJson } from "./model.mjs";
+import { fingerprint, outline, seen, shown, toJson } from "./model.mjs";
 
 // Shared by the block-family fixtures (families.*.mixed.mjs) and the parity checks (parity.mixed.mjs).
 
@@ -62,14 +62,14 @@ export async function settled({ w, ipad, pageId, pane, tab }) {
   return lines;
 }
 
-/** A browser that never had the page opens the iPad's result: it shows it and writes nothing. */
+/** A browser that never had the page opens the iPad's result: it shows it and writes nothing, nor deletes anything. */
 export async function webOpens(w, pageId, lines) {
-  const before = stateVector(w.serverDoc(pageId));
+  const before = seen(w.serverDoc(pageId));
   const person = await w.freshWeb();
   const tab = await person.open(pageId);
   expect(await tab.wrote()).toBe(false);
   expect(outline(await tab.json())).toEqual(lines);
-  expect(stateVector(w.serverDoc(pageId))).toEqual(before);
+  expect(seen(w.serverDoc(pageId))).toEqual(before);
   expect(person.errors).toEqual([]);
   return tab;
 }
@@ -142,7 +142,11 @@ export async function webOpensFirst(world, lines) {
  * The iPad's structural intents leave the Document the web's own keys or commands leave: each case runs once on the
  * iPad and once in the browser, on two pages the browser wrote alike.
  */
-export async function parity({ content, needle, atStart, edit, web }) {
+/**
+ * The iPad's edit and the web's keys, each on its own page holding `content`, give the same outline. With `check`, the
+ * two outlines go to it as `{ ipad, web }` instead of being compared (for a pinned known difference).
+ */
+export async function parity({ content, needle, atStart, edit, web, check }) {
   const w = await mixedWorld();
   const ipad = await w.device(undefined, { describer: goldenDescriber });
   const onIpad = await w.page([], ipad, "On the iPad");
@@ -162,8 +166,10 @@ export async function parity({ content, needle, atStart, edit, web }) {
   await other.caret(needle, atStart);
   await web(other);
   await other.ready();
-  expect(ipadResult).toEqual(outline(await other.json()));
+  const webResult = outline(await other.json());
   expect(w.web.errors).toEqual([]);
+  if (check) check({ ipad: ipadResult, web: webResult });
+  else expect(ipadResult).toEqual(webResult);
 }
 export const keys =
   (...names) =>

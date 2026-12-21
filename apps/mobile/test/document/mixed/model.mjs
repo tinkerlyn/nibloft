@@ -49,6 +49,32 @@ export function seeded(seed) {
 /** The state vector of a document as a plain object, client ID to clock. */
 export const stateVector = (doc) => Object.fromEntries([...Y.decodeStateVector(Y.encodeStateVector(doc))].map(([client, clock]) => [String(client), clock]));
 
+/**
+ * What a document has seen, as two sides compare it: its state vector and its deleted ranges (client ID to
+ * `[clock, length]` pairs, merged). A deletion does not move a state vector, so the vector alone cannot tell whether a
+ * side has seen it. `web.mjs` computes the same from the browser's document.
+ */
+export function seen(doc) {
+  const deleted = {};
+  for (const [client, structs] of doc.store.clients) {
+    const ranges = [];
+    for (const struct of structs) {
+      if (!struct.deleted) continue;
+      const last = ranges.at(-1);
+      if (last && last[0] + last[1] === struct.id.clock) last[1] += struct.length;
+      else ranges.push([struct.id.clock, struct.length]);
+    }
+    if (ranges.length) deleted[String(client)] = ranges;
+  }
+  return { vector: stateVector(doc), deleted };
+}
+
+/** Whether two `seen` results are the same, whatever the order of their clients. */
+export const sameSeen = (a, b) => {
+  const canonical = ({ vector, deleted }) => JSON.stringify([Object.entries(vector).sort(), Object.entries(deleted).sort()]);
+  return canonical(a) === canonical(b);
+};
+
 const content = (item) => {
   const value = item.content;
   if (value instanceof Y.ContentString) return ["string", value.str];
@@ -67,8 +93,8 @@ const id = (value) => (value ? `${value.client}:${value.clock}` : null);
 /**
  * Every Yjs item of a block, its own and every item below it: children (deleted ones included), text, attributes and
  * their overwritten values, with each item's ID, origins, parent key, length, deletion and content. Two blocks with
- * the same fingerprint hold the same items with the same encoded content: a block no one touched keeps its
- * fingerprint byte for byte, whatever happened around it.
+ * the same fingerprint hold the same items with the same content: a block no one touched keeps its fingerprint,
+ * whatever happened around it. It compares items, not encoded bytes: Yjs may encode the same items differently.
  */
 export function fingerprint(type) {
   const items = [];

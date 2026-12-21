@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
-import { arrange, knownFault } from "./expect.mjs";
+import * as Y from "yjs";
+import { pinnedFault } from "./expect.mjs";
 import { at, atomsJson, fixtureJson, futureContent, script, settled, span, statuses, webAuthored, webOpens, whole } from "./families.mjs";
 import { mixedWorld } from "./harness.mjs";
-import { count, fingerprint, shown } from "./model.mjs";
+import { count, fingerprint, sameSeen, seen, shown } from "./model.mjs";
 
 // Block-family fixtures written on the web: the browser writes each family through its own editor, the iPad shows the
 // editor's golden display of it, runs its edit script, and the browser shows the expected document; then a browser
@@ -355,7 +356,35 @@ it("inline atoms written on the web: deleted as a unit, text typed beside them, 
   await webOpens(world.w, world.pageId, lines);
 });
 
-it("blocks the iPad shows as cards, written on the web: kept byte for byte, Enter after a card, deletes refused", async () => {
+it("inline atoms written on the web: Enter between atoms and before a page link on the iPad splits each paragraph once", async () => {
+  const w = await mixedWorld();
+  const world = await webAuthored("atoms", { json: await atomsJson(w), world: w });
+  const acks = script(world.pane, [
+    // After the maths atom, in the middle of a paragraph of atoms.
+    (p) => [{ type: "split", at: at(p, "c\uFFFC") }],
+    // After the first emoji of the last paragraph, right before its page link: the model keeps the right half.
+    (p) => [{ type: "split", at: { block: p.blocks().at(-1).ref, offset: 2 } }],
+  ]);
+  expect(acks).toEqual([["applied"], ["applied"]]);
+  const lines = await settled(world);
+  expect(shown(world.pane.blocks())).toEqual([
+    "paragraph: a<Chip>b<example.com/untitled>c<x^2>",
+    "paragraph: d<Page>e<Untitled>f<@date(2026-03-08)>g<date(2026-03-09)>h<@Reader>",
+    "paragraph: <@Reader>\u2028<y>",
+    "paragraph: 😀",
+    "paragraph: <Page>😀",
+  ]);
+  expect(lines).toEqual([
+    "paragraph: a<linkChip{href=https://example.com/page title=Chip}>b<linkChip{href=https://example.com/untitled}>c<mathInline{latex=x^2}>",
+    "paragraph: d<pageLink{title=Page}>e<pageLink>f<dateMention{date=2026-03-08}>g<dateMention{date=2026-03-09}>h<userMention{name=Reader}>",
+    "paragraph: <userMention{name=Reader}>\u2028<mathInline{latex=y}>",
+    "paragraph: 😀",
+    "paragraph: <pageLink{title=Page}>😀",
+  ]);
+  await webOpens(world.w, world.pageId, lines);
+});
+
+it("blocks the iPad shows as cards, written on the web: kept item for item, Enter after a card, deletes refused", async () => {
   const w = await mixedWorld();
   // The fixture's block of a newer web version is left out (today's web cannot write it; see the next scenarios), and
   // the embedded database points at a page of this server.
@@ -448,7 +477,7 @@ it("blocks the iPad shows as cards, written on the web: kept byte for byte, Ente
   await webOpens(w, pageId, lines);
 });
 
-it("content of a newer web version: the iPad types around it, its edits on it are refused, and the server keeps it byte for byte", async () => {
+it("content of a newer web version: the iPad types around it, its edits on it are refused, and the server keeps it item for item", async () => {
   const { w, ipad, pageId, pane, kept } = await futureContent();
   const before = kept();
   const acks = script(pane, [
@@ -480,22 +509,63 @@ it("content of a newer web version: the iPad types around it, its edits on it ar
 // Today's web, opening a body that holds content of a newer web version, rewrites it: y-tiptap deletes the nodes and
 // marked text its schema lacks (the unknown inline node, the text under the unknown mark, the unknown block) and the
 // web's attribution then writes edit attributes. This is the web editor (apps/web, y-tiptap's handling of content that
-// does not fit the schema), not the iPad: the iPad and the server kept it byte for byte in the scenario above.
+// does not fit the schema), not the iPad: the iPad and the server kept it item for item in the scenario above.
 it.fails(
   "content of a newer web version: today's web opens the iPad's result without changing it",
-  knownFault(async () => {
-    const { w, ipad, pageId, pane, kept } = await arrange(async () => {
-      const context = await futureContent();
-      expect(statuses(context.pane.batch([{ type: "insert", at: at(context.pane, "clean item"), text: " iclean" }]))).toEqual(["applied"]);
-      await context.ipad.flush();
-      return context;
-    });
-    const before = kept();
-    const person = await w.freshWeb();
-    const tab = await person.open(pageId);
-    expect(await tab.wrote()).toBe(false);
-    await w.converge(pageId, ipad, tab);
-    expect(pane.text()).toContain("clean item iclean");
-    expect(kept()).toEqual(before);
-  }),
+  pinnedFault(
+    {
+      what: "today's web rewrites content of a newer web version when it opens it",
+      // Whether the web wrote, and what became of the unknown inline node, the paragraph of unknown marks and the
+      // unknown block, each found by its Yjs ID in the stored body: "same" (every item below it unchanged), "changed"
+      // or "deleted". The paragraph with an unknown attribute is left out: today's web rewrites it in some runs and not
+      // in others (once in six), depending on how its first sync arrives; the list item with one it leaves alone.
+      correct: { wrote: false, kept: ["same", "same", "same"] },
+      observed: { wrote: true, kept: ["deleted", "changed", "deleted"] },
+    },
+    async (check) => {
+      const { w, ipad, pageId, pane, kept } = await futureContent();
+      expect(statuses(pane.batch([{ type: "insert", at: at(pane, "clean item"), text: " iclean" }]))).toEqual(["applied"]);
+      await ipad.flush();
+      const before = kept();
+      const ids = keptIds(w.storedDoc(pageId));
+      const person = await w.freshWeb();
+      const tab = await person.open(pageId);
+      const wrote = await tab.wrote();
+      // The web's edit attribution is written by a transaction of its own after the rewrite (`EditTracking` in
+      // apps/web/src/editor/blockAttrs.ts): observe once the body stops changing.
+      for (let quiet = 0, last; quiet < 2;) {
+        await w.converge(pageId, ipad, tab);
+        const now = seen(w.serverDoc(pageId));
+        quiet = last && sameSeen(last, now) ? quiet + 1 : 0;
+        last = now;
+        if (quiet < 2) await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      expect(pane.text()).toContain("clean item iclean");
+      const doc = w.storedDoc(pageId);
+      try {
+        check({
+          wrote,
+          kept: [0, 1, 4].map((index) => {
+            const id = ids[index];
+            const struct = Y.getItem(doc.store, id);
+            if (!(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentType)) return "deleted";
+            if (fingerprint(struct.content.type) === before[index]) return "same";
+            return struct.deleted ? "deleted" : "changed";
+          }),
+        });
+      } finally {
+        doc.destroy();
+      }
+    },
+  ),
 );
+
+/** The Yjs IDs of the five items `futureContent`'s `kept` fingerprints, in the same order. */
+function keptIds(doc) {
+  try {
+    const body = doc.getXmlFragment("default").toArray();
+    return [body[0].get(1), body[1], body[2], body[3].get(0), body[4]].map((type) => type._item.id);
+  } finally {
+    doc.destroy();
+  }
+}
