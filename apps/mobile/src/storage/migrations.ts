@@ -1,5 +1,11 @@
 import { documentDraftLifecycleMigration, documentDraftMigration, documentDraftTypedMigration } from "../document/migration";
-import { documentEditMigration, documentRowSourceMigration, documentServerStateMigration, documentTrashMigration } from "../document/edit/migration";
+import {
+  documentDraftBodyMigration,
+  documentEditMigration,
+  documentRowSourceMigration,
+  documentServerStateMigration,
+  documentTrashMigration,
+} from "../document/edit/migration";
 import { fileCreateMigration, fileRetryMigration } from "../file/migration";
 import { coverDraftMigration, preloadBudgetMigration } from "../page-actions/migration";
 import { discoveryMigration, libraryDeviceMigration } from "../library/migration";
@@ -110,6 +116,7 @@ export const replicaMigrations: readonly Migration[] = [
   documentServerStateMigration,
   documentRowSourceMigration,
   logScrubMigration,
+  documentDraftBodyMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

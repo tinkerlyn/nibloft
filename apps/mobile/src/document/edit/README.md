@@ -630,8 +630,9 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
 - **Trash.** A page that leaves the catalog while the sidebar's trash lists it, or lists a trashed page above it
   (found through the parents in the previous catalog), keeps its unacknowledged rows with their IDs and bytes. Editor
   rows block as `gone`, and `document_trash` records the trashed page that holds them. A page created on this iPad
-  also keeps its acknowledged rows, which its draft is edited on, and is held while its draft lasts, with or without
-  unsent rows, so an empty draft restored from the trash takes typing again. When a newer catalog lists the page
+  also keeps its acknowledged rows, and is held while its draft lasts, with or without unsent rows, so an empty draft
+  restored from the trash takes typing again. The purge removes its downloaded body, so once restored the draft waits
+  for the body before it offers its text again (Body gone, rows kept, below). When a newer catalog lists the page
   again, the hold is released and the `gone` block clears as above: the rows are sent with the same IDs, after
   reconciliation if the generation changed meanwhile. A page listed again as something other than a Document (a
   restore can bring back an older page type) has nothing to send its rows to: access ends for it in the write that
@@ -812,11 +813,14 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   After every cell the test checks four invariants: the typing is still sendable or offered once (or the server has
   it, or the person discarded it); nothing is sent twice; nothing of other people's text is readable for a row its
   database's projection does not list; and a row readable as a Document is not held, and shows:
-  - right after a release, before its body is downloaded again (the hold deleted it): the person's own lines, which
-    can be edited; what is typed then is kept, and sent once with the rest;
-  - once its body is back: its body, the server's text with the typing.
+  - right after a release, before its body is downloaded again (the hold deleted it): the draft waits for the body
+    with the reader's loading state, offering no text and refusing saves; the earlier typing stays in its unsent
+    rows, and is sent once;
+  - once its body is back: its body, the server's text with the typing, editable; what is typed then is kept, and
+    sent once with the rest.
 
-  Every released cell checks both moments, typing a line between them.
+  Every released cell checks both moments, typing a line in the second. A row draft that never had a body stays
+  editable on its rows (row-hold-ends.test.ts).
 
   **The price of the rule.** A row deleted for good on the web or by another device, a row whose database's space this
   account lost for good, and a row in a database the catalog never lists again stay held until the person discards
@@ -832,9 +836,11 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
     own edits wrote, which can include copies of other people's characters: the draft's editor writes line by line
     (`editDraft`), so splitting, joining or reordering lines or editing inside another person's line rewrites that
     line as the person's insertion, and Enter inside a line moves its end to a new paragraph. The unsent rows are what
-    the hold is for. The acknowledged rows are needed on release: a draft is edited on them until its body is
-    downloaded again, and without them a released draft would read as empty and editable before its body comes back
-    (`purgeBody` with `keepUnsent = 'local'`, as `holdTrashedDocument` decides);
+    the hold is for. The acknowledged rows are kept as a trashed page's are (`purgeBody` with `keepUnsent = 'local'`,
+    as `holdTrashedDocument` decides). A released draft that had its body does not show them on their own: the hold
+    purged that body, so the draft waits for it with the reader's loading state, keeping the earlier typing in its
+    unsent rows, sent once, and is editable with the whole text once the body is back (Body gone, rows kept). A row
+    draft that never had a body stays editable on its rows;
   - a draft's plain-text buffer, as it was (`document_drafts.recovery_text`, and its bytes kept for the account export
     in `sync_detached_updates`): the whole text the person saw, other people's lines included (A held row's buffer,
     below).
@@ -1197,7 +1203,9 @@ The next slice mounts the session in a screen. What the screen has to handle:
   again, a body kept before a restore), drafts, and one test for each guard a mutation run found unguarded. One test
   is an expected failure for a known fault: the repair after a refusal for a missing dependency sends what the server
   lost a second time when it was journaled behind a row typed into it (seed 7202 of `session.random`). The seeds of
-  `session.random` that show it are listed in `KNOWN_RESENT` and say so in the test's name instead of failing. The epoch
+  `session.random` that show it are listed in `KNOWN_RESENT` and say so in the test's name instead of failing, only
+  where the update accepted once too often was sent by one iPad under two IDs and holds text the server lost and none
+  of that iPad's typing: the iPad's own typing accepted twice fails any seed. The epoch
   checks in `refreshBody` and `apply` have none: each backs the other, and a body that reaches a later build adds
   nothing that build lacks, because the body is server state the build read itself, so no test can tell either check
   apart.
@@ -1302,17 +1310,41 @@ by character. So a draft keeps what each save typed, as editor rows do, and noth
   of an earlier restore generation, or one without unsent rows, joins the new session in the catalog's write; the
   former shows its text with Copy and Discard and is never sent. A draft of the previous session that the trash holds
   is in the recovery list while it is there, and is reconciled once the page is restored.
-- **Body gone, rows kept.** A draft's rows can build on a downloaded body the replica no longer holds: the catalog's
-  purge removes the body of a page in the trash and keeps its rows, and Remove downloads or eviction can remove it
-  once the rows are acknowledged, from a draft whose pane stays open. Yjs then holds back each row from its first
-  change to that body on, the person's own typing included. A save diffed from what remained deleted whole paragraphs
-  whose held-back text it never saw: the person's words, or another person's line a save moved (seeds 7101 and 7117
-  of `send.random`). So while the rows leave structs or deletions pending, the draft offers no text and no base
-  (`awaitingBody` in `drafts.ts`), a save whose base is incomplete, or without a base, is refused and writes nothing,
-  and `LocalDocument` shows the reader in place of the text field: the page loading, or why it cannot yet (offline).
-  The open reader asks the queue for the body, so it comes back without the person doing anything while online. The
-  rows stay and are sent meanwhile. Once the body is back, the rows apply on it and the draft is whole and editable
-  again. A save whose base was read while the body was there is still saved: that base is whole.
+- **Body gone, rows kept.** A draft shows and edits what the replica holds of its page: the downloaded body and its
+  rows. When the body goes while the draft lasts, the rows alone show the page as it was before: lines Bob added on the
+  web are missing, a line he deleted is back, words he typed into the person's line are gone. A save diffed from that
+  lost what it did not show: typing into a line Bob had deleted, Bob's words in a line the person deleted, and, where a
+  row changed a line of the body, part of the person's own typing that Yjs holds back without it (seeds 7101 and 7117
+  of `send.random`). So a draft is partial (`partial` in `drafts.ts`) when its rows leave Yjs structs or deletions
+  pending, or when its page's body was removed while it lasted and none is back: migration 607's trigger marks the
+  draft (`document_drafts.body_removed`) whenever a stored body of its page is deleted, whoever deletes it. A partial
+  draft offers no text and no base, a save without a base or with an incomplete base is refused and writes nothing,
+  and the rows stay and are sent meanwhile. What the person sees:
+  - **Waiting**, while the body is still to come: `LocalDocument` shows the reader's loading state, or why it cannot
+    load (offline), never the body read-only. The open reader asks the queue for the body, so online it comes back
+    without the person doing anything, and the draft is offered again, whole and editable.
+  - **Refused**, when the body is there and the rows still cannot apply on it (the server lost what they build on), or
+    the sender has blocked the draft: the refusal as for any draft, `documentReader.draft.dependencies` or the
+    sender's reason, with what the person typed (their recorded typing, never the partial text) to copy, and Copy and
+    Discard. A plain-text buffer shows as before.
+  - **Editable**, for a draft that never had a body (a page made offline, or one not downloaded yet): everything it
+    shows is the person's own, and the server's concurrent edits are those of any draft read from an older body.
+
+  The routes by which a body goes, and what each does now:
+
+  | Route | Draft |
+  | --- | --- |
+  | The catalog's purge of a page in the trash, then a restore | marked; waits once restored |
+  | Remove downloads or eviction | marked; waits. Only with no reader open on the page (an open reader protects its body, `protectedPages` in downloads/model.ts) and no unsent row (retention keeps those), so for a draft whose pane closed before its body held every acknowledged row |
+  | A restore generation | the draft is of an earlier generation: its text with Copy and Discard, never editable |
+  | Signing in again | the rows are reconciled on the server's copy first; a removed body is marked as above |
+  | The queue replacing a body (another generation or kind) | marked; editable again once the new body is stored in the same write |
+  | A body older than the rows need | not marked; partial while the rows leave changes pending, refused as above |
+  | Rows of build 11 and earlier | the same rule; migration 607 marks drafts left with no body and an acknowledged row |
+  | A held database row's body (migration 606's holds purge it) | marked; waits once released |
+  | The queue's placeholder row, never a body | not marked |
+
+  A save whose base was read while the body was there is still saved: that base is whole.
 - **Rows written before migration 604** (builds up to 11) have no typed text. Such a row gives the text it inserted
   only if it changed nobody else's text (`ownRowTexts` in `typed.ts`): it inserts items of one client only, and the
   only items it deletes are of clients that wrote such rows on this iPad and changed nobody else's text either. A

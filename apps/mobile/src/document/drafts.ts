@@ -40,6 +40,8 @@ type Draft = CommandContext & {
   // with `blocked = 0`: the sender keeps sending, the sidebar does not list it as unsaved work, and the reader shows
   // it only while the rows can still be sent.
   refusal: Refusal | Block | null; refused_catalog: string | null; recovery_text: string | null;
+  /** The page's downloaded body was removed while the draft lasted (migration 607; absent before it). */
+  body_removed?: number;
 };
 type DraftRead = {
   text: string; base?: Uint8Array;
@@ -47,8 +49,8 @@ type DraftRead = {
   /** Text recovered from editor rows, offered with Copy and Discard only: nothing is left to retry. */
   recovered?: true;
   /**
-   * The rows build on a body the replica no longer holds (`awaitingBody`): the reader shows the page loading, offers
-   * no text and takes no typing until the body is downloaded again.
+   * The page's body is to be downloaded again (`partial`): the reader shows the page loading, offers no text and takes
+   * no typing until it is back.
    */
   awaitingBody?: true;
 };
@@ -121,14 +123,26 @@ function* localDocument(tx: ReadTransaction, id: string) {
   return { doc, pending, covered, version: snapshot?.version };
 }
 
+/** Rows that build on text the document lacks: Yjs holds back each of them from its first change to that text on. */
+const incomplete = (doc: Doc) => !!(doc.store.pendingStructs || doc.store.pendingDs);
+
 /**
- * Whether the rows build on text the replica no longer holds: the catalog's purge removed the body of a page in the
- * trash, or eviction removed it after the rows were acknowledged. Yjs then holds back each row from its first change
- * to that text on, the person's own typing included, so what integrates is only part of the draft. A save diffed
- * from that part deletes whole paragraphs whose held-back text it never saw: the person's words, or another person's
- * line a save moved. Until the body is downloaded again, a draft in this state offers no text and refuses saves.
+ * Whether what the replica holds of the draft is less than the iPad knew of the page, so that a save diffed from it
+ * could delete what it does not show. Two ways:
+ *
+ * - The page's downloaded body was removed while the draft lasted (`body_removed`, migration 607) and none is back:
+ *   the catalog's purge of a page in the trash or of a held row body, Remove downloads or eviction once no reader holds
+ *   it, a body replaced across a restore generation. The rows alone then show lines the server may have changed or
+ *   deleted since (the iPad had downloaded that), and none of other people's: typing into a line someone deleted was
+ *   lost, deleting a line took words someone typed into it, unseen.
+ * - The rows leave structs or deletions pending (`incomplete`): they build on text neither the body nor the rows hold.
+ *   A save diffed from what integrates deletes whole paragraphs whose held-back text it never saw: the person's words,
+ *   or another person's line a save moved (seeds 7101 and 7117 of send.random).
+ *
+ * A draft that never had a body (a page made offline, or not downloaded yet) is not partial: everything it shows is
+ * the person's own, and it stays editable offline.
  */
-const awaitingBody = (doc: Doc) => !!(doc.store.pendingStructs || doc.store.pendingDs);
+const partial = (doc: Doc, draft: Draft, body: boolean) => incomplete(doc) || (!body && !!draft.body_removed);
 
 function* recoverText(tx: ReadTransaction, id: string, createId: string) {
   // Use locally written bytes only when the catalog no longer grants access. Rows an earlier build set aside when access
@@ -207,8 +221,17 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
   const { doc, pending, covered, version } = yield* localDocument(tx, id);
   try {
     if (mayRetire && access.confirmed && !pending && covered && version !== undefined && draft.recovery_text === null && !refusal) return { retire: true } as const;
-    // Before any refusal or buffer: those offer the text to copy, and this text is only part of the page.
-    if (awaitingBody(doc)) return { text: "", awaitingBody: true } satisfies DraftRead;
+    if (partial(doc, draft, version !== undefined)) {
+      // Never the rows' text as the page's: it is only part of it. A refusal or a buffer shows as before, with what
+      // the person typed to copy; otherwise the body is either still to come (the reader shows the page loading), or
+      // there and the rows still cannot apply on it: what they build on is no longer on the server, and the sender
+      // refuses them as `dependencies`.
+      const typed = buffer ?? (yield* endedDraftText(tx, id)) ?? "";
+      if (refusal) return { text: typed, issue: refusal } satisfies DraftRead;
+      if (buffer !== null) return { text: buffer, issue: "rich" } satisfies DraftRead;
+      if (version === undefined) return { text: "", awaitingBody: true } satisfies DraftRead;
+      return { text: typed, issue: "dependencies" } satisfies DraftRead;
+    }
     const paragraphs = draftParagraphs(doc);
     return {
       text: buffer ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
@@ -368,13 +391,13 @@ export class DocumentDrafts {
       allowed();
       const access = yield* draftAccess(tx, id);
       if (!access) throw new ConnectionError("forbidden");
-      const { doc } = yield* localDocument(tx, id);
+      const { doc, version } = yield* localDocument(tx, id);
       const editor = base ? new Doc() : doc;
       try {
         if (base) applyUpdate(editor, base);
-        // A save is diffed from its base, or from the replica without one: never from part of the draft. A base read
-        // while the body was there stays whole, so typing in flight when the body goes is still saved.
-        if (awaitingBody(editor)) throw new ConnectionError("cancelled");
+        // A save is diffed from its base, or from the replica without one: never from part of the draft (`partial`). A
+        // base read while the body was there stays whole, so typing in flight when the body goes is still saved.
+        if (base ? incomplete(editor) : partial(doc, access.draft, version !== undefined)) throw new ConnectionError("cancelled");
         const paragraphs = draftParagraphs(editor);
         if (!paragraphs || !draftParagraphs(doc)) {
           // A rich snapshot arrived during this edit. Preserve the typed buffer

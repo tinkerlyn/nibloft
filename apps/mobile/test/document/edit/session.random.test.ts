@@ -1153,9 +1153,10 @@ const STEPS = Number(process.env.NIBLOFT_SESSION_STEPS ?? 160);
  * under a new ID and the journaled row follows, so the server accepts them twice. On these seeds, and only there, an
  * update accepted once more than by the iPads that sent it, by one iPad under two IDs, is reported as that fault in the
  * test's name instead of failing; every other check still fails the seed, and a listed seed that no longer shows the
- * fault fails too, so the list is emptied once the fault is fixed. Found in seeds 1-40, 7201-7240 and 30001-30500.
+ * fault fails too, so the list is emptied once the fault is fixed. Found in seeds 1-40, 7201-7240, 30001-30500 and
+ * 50001-50300.
  */
-const KNOWN_RESENT = new Set([23, 7202, 30025, 30175, 30295, 30347, 30429]);
+const KNOWN_RESENT = new Set([23, 7202, 30025, 30175, 30295, 30347, 30429, 50023, 50116]);
 
 it.each(SEEDS.map((seed) => ({ seed, note: KNOWN_RESENT.has(seed) ? " (known session fault: the repair sends what the server lost a second time)" : "" })))(
   "seed $seed: sessions on three iPads and a browser converge, each journaled token reaches the server once$note",
@@ -1240,8 +1241,13 @@ async function sessionSeed(seed: number) {
     const update = key.slice(key.lastIndexOf(":") + 1);
     const sentBy = (ipad: (typeof ipads)[number]) => ipad.device.sent.filter((sent) => Buffer.from(sent.update).toString("base64url") === update);
     const senders = ipads.filter((ipad) => sentBy(ipad).length > 0);
-    const underTwoIds = ipads.some((ipad) => new Set(sentBy(ipad).map(({ id }) => id)).size > 1);
-    if (KNOWN_RESENT.has(seed) && count === senders.length + 1 && underTwoIds) {
+    const twice = ipads.filter((ipad) => new Set(sentBy(ipad).map(({ id }) => id)).size > 1);
+    // The fault's cause, in the bytes: text the server lost, which the iPad resends as server state, and nothing that
+    // iPad typed. The person's own typing accepted twice is another fault, and fails the seed.
+    const bytes = Buffer.from(update, "base64url");
+    const holds = (name: string) => bytes.includes(Buffer.from(name));
+    const resentState = twice.some((ipad) => [...lostByServer].some(holds) && ![...typed].some(([name, by]) => by === ipad && holds(name)));
+    if (KNOWN_RESENT.has(seed) && count === senders.length + 1 && twice.length === 1 && resentState) {
       knownResent++;
       continue;
     }
@@ -1263,9 +1269,16 @@ async function sessionSeed(seed: number) {
       "\n",
       log.join("\n"),
     );
-  // A seed with long revocations can send little: most of its typing becomes recovery text. Over all seeds most of
-  // the typing must arrive (see "generated every case").
-  expect(reached).toBeGreaterThan(0);
+  // A seed with long revocations can send little: most of its typing becomes recovery text, or is deleted before it is
+  // sent (seeds 50146 and 50204 deliver nothing, rightly). Typing that is neither must arrive: each such token is
+  // checked above, and here the seed as a whole, so a run in which nothing reaches the server when something should
+  // fails by name. Over all seeds most of the typing must arrive (see "generated every case").
+  const due = [...typed].filter(([name, ipad]) => ipad.journaled.has(name) && !ipad.recovered.has(name) && !deleted.has(name));
+  if (due.length)
+    expect(
+      due.some(([name]) => occurrences(text, name) > 0 || droppedByRestore.has(name) || rewritten(name)),
+      `seed ${seed}: ${due.length} journaled tokens neither recovered nor deleted, none delivered\n${detail}`,
+    ).toBe(true);
   delivery.typed += typed.size;
   delivery.onServer += onServer;
   delivery.reached += reached;

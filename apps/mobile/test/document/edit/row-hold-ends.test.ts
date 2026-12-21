@@ -163,8 +163,9 @@ describe("a held database row whose unsent work goes otherwise: released in that
     expect(await d.held()).toBe(true);
   });
 
-  // A draft is edited on its acknowledged rows until its body is downloaded again: the hold keeps them for that.
-  it("a draft's acknowledged row stays held with it: released before its body comes back, the draft reads as the person's text, never empty", async () => {
+  // The hold keeps a draft's acknowledged rows; released before its body is downloaded again, the draft waits for the
+  // body (the server holds text its read lacks), then reads as the whole text with the person's typing, never empty.
+  it("a draft's acknowledged row stays held with it: released before its body comes back, the draft waits for it, then reads as the whole text with the person's", async () => {
     const d = await unsentRow("draft");
     await d.replica.write((tx) => acknowledgeDocumentUpdate(tx, "r1", d.before[0]!));
     await d.remove("r1");
@@ -173,7 +174,20 @@ describe("a held database row whose unsent work goes otherwise: released in that
     await d.upsert("r1");
     await d.publish([database()]);
     expect(await d.held()).toBe(false);
-    expect(await d.drafts.read("r1")).toMatchObject({ text: TYPED });
+    expect(await d.drafts.read("r1")).toEqual({ text: "", awaitingBody: true });
+    await downloadAgain(d);
+    expect(await d.drafts.read("r1")).toMatchObject({ text: expect.stringContaining(TYPED), issue: undefined, base: expect.anything() });
+  });
+
+  it("a row draft never sent, whose body was never downloaded, stays editable on what the iPad holds", async () => {
+    const d = await unsentRow("draft");
+    // The state of a draft typed before the row's body was ever downloaded: no body, and no mark of one removed.
+    await d.replica.write((tx) => tx.run({ table: "download_pages", key: "r1" }, "DELETE FROM download_pages WHERE page_id = 'r1'"));
+    await d.replica.write((tx) => tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET body_removed = 0 WHERE page_id = 'r1'"));
+    const reader = await d.drafts.read("r1");
+    expect(reader).toMatchObject({ text: expect.stringContaining(TYPED), issue: undefined, base: expect.anything() });
+    await d.drafts.save("r1", `${reader!.text}\nmore`, reader!.base);
+    expect((await d.drafts.read("r1"))?.text).toBe(`${reader!.text}\nmore`);
   });
 });
 

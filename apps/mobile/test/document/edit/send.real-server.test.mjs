@@ -1336,3 +1336,73 @@ it("a draft restored from the trash before its body is downloaded again keeps Bo
   once(f, id, ["Aa km", "Cc and on", "Bob kq", "Bb"]);
   expect(await ipad.rows(id)).toEqual(expect.not.arrayContaining([expect.objectContaining({ acknowledged: 0 })]));
 }, 90_000);
+
+/**
+ * A draft "Cc / Aa / Bb" made on the iPad, sent; `web` edits it in the browser, and the iPad downloads that. The page
+ * goes to the trash, which removes its downloaded body on the iPad, and is restored. The draft's rows need nothing of
+ * the body, but they alone show the page as it was before the web edit: until a body is downloaded again, the draft
+ * offers no text and refuses saves.
+ */
+async function restoredAfterWebEdit(web, seen) {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await sentDraft(f, ipad, "Cc");
+  await ipad.drafts.save(id, "Cc\nAa\nBb", (await ipad.drafts.read(id)).base);
+  f.advance(61_000);
+  await ipad.flush();
+  const doc = new Doc();
+  applyUpdate(doc, f.state(id));
+  web(doc.getXmlFragment("default"));
+  f.rollback(id, Buffer.from(encodeStateAsUpdate(doc)));
+  doc.destroy();
+  await ipad.download(id);
+  expect((await ipad.drafts.read(id)).text).toBe(seen);
+  ok(await f.browser.delete(`/api/pages/${id}`));
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await ipad.replica.read("SELECT page_id FROM download_pages WHERE page_id = ?", [id])).toEqual([]);
+  ok(await f.browser.post(`/api/pages/${id}/restore`, {}));
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await ipad.replica.read("SELECT page_id FROM document_trash")).toEqual([]);
+  expect(await ipad.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+  const before = await ipad.rows(id);
+  await expect(ipad.drafts.save(id, "Cc\nAa typed now\nBb")).rejects.toMatchObject({ code: "cancelled" });
+  expect(await ipad.rows(id)).toEqual(before);
+  await ipad.download(id);
+  const read = await ipad.drafts.read(id);
+  expect(read).toMatchObject({ text: seen, issue: undefined });
+  expect(read.base).toBeDefined();
+  return { f, ipad, id, read };
+}
+
+const lines = (f, id) => f.serverText(id).replace(/<paragraph>/g, "").replace(/<\/paragraph>/g, "\n").trimEnd();
+const webLine = (text) => {
+  const line = new XmlElement("paragraph");
+  line.insert(0, [new XmlText(text)]);
+  return line;
+};
+
+it("a draft restored from the trash after a web edit shows Bob's line no row touched only with the whole page", async () => {
+  const { f, ipad, id, read } = await restoredAfterWebEdit((fragment) => fragment.insert(0, [webLine("Bob kq")]), "Bob kq\nCc\nAa\nBb");
+  await ipad.drafts.save(id, `${read.text}\nmore`, read.base);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(lines(f, id)).toBe("Bob kq\nCc\nAa\nBb\nmore");
+}, 90_000);
+
+it("a draft restored from the trash after a web edit never offers again a line Bob deleted", async () => {
+  const { f, ipad, id, read } = await restoredAfterWebEdit((fragment) => fragment.delete(1, 1), "Cc\nBb");
+  await ipad.drafts.save(id, "Cc typed now\nBb", read.base);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(lines(f, id)).toBe("Cc typed now\nBb");
+}, 90_000);
+
+it("a draft restored from the trash after a web edit shows the words Bob typed into the person's line", async () => {
+  const { f, ipad, id, read } = await restoredAfterWebEdit((fragment) => fragment.get(1).get(0).insert(2, " bobwords"), "Cc\nAa bobwords\nBb");
+  await ipad.drafts.save(id, "Cc\nAa bobwords\nBb and mine", read.base);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(lines(f, id)).toBe("Cc\nAa bobwords\nBb and mine");
+}, 90_000);

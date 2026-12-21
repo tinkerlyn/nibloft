@@ -7,7 +7,8 @@ import { colors, space } from "../design/tokens";
 import { flushDocumentDrafts, openDocumentDrafts, wakeAccountSync } from "../sync/native";
 import type { DocumentDrafts } from "./drafts";
 
-export function LocalDocument({ pageId, children }: { pageId: string; children: ReactNode }) {
+/** `waiting`: what shows while the draft waits for the page's body (the page loading, or why it cannot yet). */
+export function LocalDocument({ pageId, children, waiting }: { pageId: string; children: ReactNode; waiting?: ReactNode }) {
   const identity = useAccountPreferences().account?.identity;
   const [local, setLocal] = useState<{ store: DocumentDrafts; identity: typeof identity; pageId: string }>();
   useEffect(() => {
@@ -19,13 +20,13 @@ export function LocalDocument({ pageId, children }: { pageId: string; children: 
     return () => { live = false; };
   }, [identity, pageId]);
   if (!identity || local?.identity !== identity || local.pageId !== pageId) return children;
-  return <MountedDraft key={pageId} store={local.store} identity={identity} pageId={pageId}>{children}</MountedDraft>;
+  return <MountedDraft key={pageId} store={local.store} identity={identity} pageId={pageId} waiting={waiting}>{children}</MountedDraft>;
 }
 
 type Read = NonNullable<Awaited<ReturnType<DocumentDrafts["read"]>>>;
 
-function MountedDraft({ store, identity, pageId, children }: {
-  store: DocumentDrafts; identity: AccountIdentity; pageId: string; children: ReactNode;
+function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
+  store: DocumentDrafts; identity: AccountIdentity; pageId: string; children: ReactNode; waiting?: ReactNode;
 }) {
   const { t, scheme } = useAccountPresentation();
   const [draft, setDraft] = useState<Read>();
@@ -122,9 +123,9 @@ function MountedDraft({ store, identity, pageId, children }: {
     </>
   );
 
-  // The draft's rows build on a body the replica no longer holds: the reader below shows the page loading (or why it
-  // cannot yet), and the draft is offered again, whole and editable, once the body is back.
-  if (draft.awaitingBody) return <>{children}</>;
+  // The page's body is to be downloaded again: the page loading (or why it cannot yet), and the draft offered again,
+  // whole and editable, once the body is back.
+  if (draft.awaitingBody) return <>{forBody ?? children}</>;
 
   // A clock refusal is a wait: typing goes on, the edits are sent once the clocks agree, and Discard is not offered.
   const waiting = draft.issue === "clock";

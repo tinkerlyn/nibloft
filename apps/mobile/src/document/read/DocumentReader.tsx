@@ -80,20 +80,22 @@ export function DocumentReader({ pageId, pages, otherwise }: Props) {
         <DocumentBody key={document!.shown} blocks={document!.blocks} />
       </ReaderContext.Provider>
     );
-  } else if (state === "loading") {
-    content = (
-      <View style={styles.status} accessible accessibilityRole="progressbar" accessibilityLabel={t("common.loading")}>
-        <ActivityIndicator color={colors.labelSecondary[scheme]} />
-        <Text dynamicTypeRamp="subheadline" style={[typeStyle(typography.stateMessage), { color: colors.labelSecondary[scheme] }]}>
-          {readiness.status === "downloading" && readiness.total > 0
-            ? t("mobileDownloads.progress", { used: formatBytes(readiness.bytes), total: formatBytes(readiness.total) })
-            : t("common.loading")}
-        </Text>
-      </View>
-    );
   }
+  const loading = (
+    <View style={styles.status} accessible accessibilityRole="progressbar" accessibilityLabel={t("common.loading")}>
+      <ActivityIndicator color={colors.labelSecondary[scheme]} />
+      <Text dynamicTypeRamp="subheadline" style={[typeStyle(typography.stateMessage), { color: colors.labelSecondary[scheme] }]}>
+        {readiness.status === "downloading" && readiness.total > 0
+          ? t("mobileDownloads.progress", { used: formatBytes(readiness.bytes), total: formatBytes(readiness.total) })
+          : t("common.loading")}
+      </Text>
+    </View>
+  );
+  if (state === "loading") content = loading;
   else if (state === "load") content = <ReaderActions reader={access} />;
-  return <LocalDocument key={pageId} pageId={pageId}>{content}</LocalDocument>;
+  // A draft waiting for its body shows the page loading, or why it cannot yet; never the body itself, which it is
+  // offered again with, as text to edit, once its own read sees it.
+  return <LocalDocument key={pageId} pageId={pageId} waiting={state === "load" ? content : loading}>{content}</LocalDocument>;
 }
 
 function formatBytes(bytes: number) {

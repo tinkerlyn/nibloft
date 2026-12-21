@@ -161,11 +161,17 @@ it("shows the reader's loading state, and no text or input, while the draft wait
   const base = Uint8Array.of(1);
   h.store.read.mockResolvedValue({ text: "", awaitingBody: true });
   h.store.retain.mockReturnValue(async () => undefined);
-  await act(async () => root.render(<LocalDocument pageId="page"><Text>common.loading</Text></LocalDocument>));
+  await act(async () => root.render(<LocalDocument pageId="page" waiting={<Text>common.loading</Text>}><Text>common.loading</Text></LocalDocument>));
   expect(h.input).toBeUndefined();
   expect(h.labels.has("common.loading")).toBe(true);
   expect(h.buttons.size).toBe(0);
   expect(h.store.save).not.toHaveBeenCalled();
+  // The reader has the body before the draft's own read sees it: still the loading state, not the body read-only.
+  await act(async () =>
+    root.render(<LocalDocument pageId="page" waiting={<Text>common.loading</Text>}><Text>The body, read-only</Text></LocalDocument>),
+  );
+  expect(h.labels.has("The body, read-only")).toBe(false);
+  expect(h.labels.has("common.loading")).toBe(true);
   // The body arrives: the page's whole text, editable, in place of the loading state.
   h.store.read.mockResolvedValue({ text: "Bb\nCc km", base });
   await act(async () => change());
@@ -174,6 +180,19 @@ it("shows the reader's loading state, and no text or input, while the draft wait
   h.store.save.mockResolvedValue(base);
   await act(async () => h.input?.onChangeText("Bb\nCc km more"));
   expect(h.store.save).toHaveBeenLastCalledWith("page", "Bb\nCc km more", base);
+});
+
+it("shows rows that cannot apply on the body as refused: what the person typed, read-only, with Copy and Discard", async () => {
+  const { Text } = await import("react-native");
+  h.store.read.mockResolvedValue({ text: "new km", issue: "dependencies" });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(<LocalDocument pageId="page" waiting={<Text>common.loading</Text>}><Text>The page itself</Text></LocalDocument>));
+  expect(h.input).toMatchObject({ value: "new km", editable: false });
+  expect(h.labels.has("documentReader.draft.dependencies")).toBe(true);
+  expect(h.labels.has("common.loading")).toBe(false);
+  await act(async () => h.buttons.get("documentReader.copyDraft")?.());
+  expect(h.copy).toHaveBeenCalledWith("new km");
+  expect(h.buttons.has("documentReader.discardDraft")).toBe(true);
 });
 
 it("keeps typing while the clocks disagree, and offers Retry but neither Copy nor Discard", async () => {

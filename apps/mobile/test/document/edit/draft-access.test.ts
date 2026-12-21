@@ -4,7 +4,14 @@ import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement, X
 import { ConnectionError } from "../../../src/connection/errors";
 import { AccountRecovery, type RecoveryIntent } from "../../../src/account/recovery/flow";
 import { DocumentDrafts } from "../../../src/document/drafts";
-import { readRecoveredText, RECOVERED_TEXT, reconcileDocumentRows, recordDraftText, recoverEditorRows } from "../../../src/document/edit/access";
+import {
+  endedDraftText,
+  readRecoveredText,
+  RECOVERED_TEXT,
+  reconcileDocumentRows,
+  recordDraftText,
+  recoverEditorRows,
+} from "../../../src/document/edit/access";
 import { SidebarEdits } from "../../../src/sidebar/edits";
 import { removePages } from "../../../src/downloads/purge";
 import { appendDocumentUpdate, purgeReplicaDerivedData } from "../../../src/storage";
@@ -78,13 +85,13 @@ async function draftPage(text = "Typed in Note") {
   );
   const id = randomUUID();
   await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
-  d.drafts.retain(id);
+  const release = d.drafts.retain(id);
   await d.drafts.save(id, text);
   await d.publish([page(id)]);
   await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
   await d.flush();
-  expect(d.server.text(id)).toBe(`<paragraph>${text}</paragraph>`);
-  return { d, id };
+  expect(d.server.text(id)).toBe(`<paragraph>${text.split("\n").join("</paragraph><paragraph>")}</paragraph>`);
+  return { d, id, release };
 }
 
 /** As `draftPage("First line")`, then the person types a second line, which is not sent yet. */
@@ -610,9 +617,16 @@ describe("a page created on this iPad, restored from the trash before its body i
   it("keeps what was typed into the person's own line: no text or save while the body is gone, the whole text once it is back", async () => {
     const { d, id } = await moved("Bb\nBob kq\nCc km\nAa");
     expect(await d.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
-    // A save during the wait, from the replica or from a base of the part that integrates, changes nothing.
+    // A save during the wait, from the replica or from a base of the part that integrates, changes nothing. (The
+    // part's own state carries the rows Yjs holds back, so a base made from it is incomplete too.)
     const before = await onDisk(d, id);
     await expect(d.drafts.save(id, "Aa\nCc")).rejects.toMatchObject({ code: "cancelled" });
+    const part = new Doc();
+    for (const { bytes } of await d.replica.read<{ bytes: Uint8Array }>("SELECT bytes FROM document_updates WHERE page_id = ? ORDER BY sequence", [id]))
+      applyUpdate(part, bytes);
+    expect(part.store.pendingStructs).not.toBeNull();
+    await expect(d.drafts.save(id, "Aa\nCc", encodeStateAsUpdate(part))).rejects.toMatchObject({ code: "cancelled" });
+    part.destroy();
     expect(await onDisk(d, id)).toEqual(before);
     await download(d, id);
     const read = await d.drafts.read(id);
@@ -673,8 +687,8 @@ describe("a page created on this iPad, restored from the trash before its body i
   });
 
   it("waits for the body the same way when downloads were removed after the rows were acknowledged", async () => {
-    // Remove downloads and eviction keep a body while a row of the page is unacknowledged, not after: a draft whose
-    // pane stays open keeps its acknowledged rows, which build on that body.
+    // Remove downloads and eviction keep a body while a row of the page is unacknowledged or a reader is open on it,
+    // not after: here the body is removed directly, as once the pane closed with the draft not yet retired.
     const { d, id } = await moved("Bb\nBob kq\nCc km\nAa", async (d) => d.flush());
     expect(await pending(d, id)).toEqual([]);
     expect(await draftState(d, id)).toMatchObject({ retired: 0 });
@@ -763,6 +777,174 @@ describe("a page created on this iPad, restored from the trash before its body i
     expect(await d.drafts.read(id)).toMatchObject({ text: "Bb\nBob kq\nCc km\nAa", issue: undefined });
     const updates = acceptedFor(d, id).map(({ update }) => update);
     expect(new Set(updates).size).toBe(updates.length);
+  });
+});
+
+describe("a page created on this iPad whose body was removed while its draft lasted, with rows that need nothing of it", () => {
+  // The draft's rows apply in full without the body, so Yjs holds nothing back; but the iPad had downloaded what Bob
+  // did on the web, and the rows alone show the page as it was before. A save diffed from them lost typing into a line
+  // Bob had deleted, and deleting "their" line took Bob's words in it with it, unseen. So a draft whose body was removed
+  // (`body_removed`, set by migration 607's trigger) waits for a body as one whose rows are held back does.
+
+  /** The draft "Cc\nAa\nBb", sent; `web` on the web, downloaded; the page trashed and restored, its body purged. */
+  async function edited(web: (fragment: ReturnType<Doc["getXmlFragment"]>) => void, seen: string) {
+    const { d, id } = await draftPage("Cc\nAa\nBb");
+    await onTheWeb(d, id, web);
+    expect((await d.drafts.read(id))?.text).toBe(seen);
+    await d.publish([], { trash: [id] });
+    await d.publish([page(id)]);
+    expect(await d.replica.read("SELECT body_removed FROM document_drafts WHERE page_id = ?", [id])).toEqual([{ body_removed: 1 }]);
+    expect(await d.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+    await expect(d.drafts.save(id, "Cc\nAa typed now\nBb")).rejects.toMatchObject({ code: "cancelled" });
+    await download(d, id);
+    const read = await d.drafts.read(id);
+    expect(read).toMatchObject({ text: seen, issue: undefined, base: expect.anything() });
+    return { d, id, read: read! };
+  }
+
+  const paragraph = (text: string) => {
+    const line = new XmlElement("paragraph");
+    line.insert(0, [new XmlText(text)]);
+    return line;
+  };
+  const lines = (d: Device, id: string) =>
+    d.server
+      .text(id)
+      .replace(/<paragraph>/g, "")
+      .replace(/<\/paragraph>/g, "\n")
+      .trimEnd();
+
+  it("shows Bob's line no row touched only with the whole page, once the body is back", async () => {
+    const { d, id, read } = await edited((fragment) => fragment.insert(0, [paragraph("Bob kq")]), "Bob kq\nCc\nAa\nBb");
+    await d.drafts.save(id, `${read.text}\nmore`, read.base);
+    await d.flush();
+    expect(lines(d, id)).toBe("Bob kq\nCc\nAa\nBb\nmore");
+  });
+
+  it("never offers again a line Bob deleted, so nothing is typed into it and lost", async () => {
+    const { d, id, read } = await edited((fragment) => fragment.delete(1, 1), "Cc\nBb");
+    await d.drafts.save(id, "Cc typed now\nBb", read.base);
+    await d.flush();
+    expect(lines(d, id)).toBe("Cc typed now\nBb");
+  });
+
+  it("shows the words Bob typed into the person's line before the person can delete it", async () => {
+    const { d, id, read } = await edited((fragment) => ((fragment.get(1) as XmlElement).get(0) as XmlText).insert(2, " bobwords"), "Cc\nAa bobwords\nBb");
+    await d.drafts.save(id, "Cc\nAa bobwords\nBb and mine", read.base);
+    await d.flush();
+    expect(lines(d, id)).toBe("Cc\nAa bobwords\nBb and mine");
+  });
+
+  it("waits the same way after downloads were removed while no pane was open, and the rows were newer than the body", async () => {
+    const { d, id, release } = await draftPage("Cc\nAa\nBb");
+    await onTheWeb(d, id, (fragment) => fragment.insert(0, [paragraph("Bob kq")]));
+    const read = await d.drafts.read(id);
+    await d.drafts.save(id, `${read!.text}\nDd`, read!.base);
+    await d.flush();
+    // The pane closes. The body predates the row "Dd", so the draft is not retired; nothing is unsent, so Remove
+    // downloads or eviction may take the body (an open reader would keep it, `protectedPages` in downloads/model.ts).
+    expect(await pending(d, id)).toEqual([]);
+    await release();
+    expect(await draftState(d, id)).toMatchObject({ retired: 0 });
+    await d.replica.write((tx) => removePages(tx, [id]));
+    expect(await d.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+    await expect(d.drafts.save(id, "Dd")).rejects.toMatchObject({ code: "cancelled" });
+    // Once a body holding every row is back, nothing is left to send: the draft retires and the page reads from it.
+    await download(d, id);
+    expect(await d.drafts.read(id)).toBeUndefined();
+    expect(await draftState(d, id)).toMatchObject({ retired: 1 });
+    expect(lines(d, id)).toBe("Bob kq\nCc\nAa\nBb\nDd");
+  });
+});
+
+describe("a page created on this iPad that never had a body", () => {
+  it("stays editable when the download queue's placeholder for its body, never filled, is removed", async () => {
+    const { d, id } = await draftPage("Cc\nAa");
+    await d.replica.write((tx) =>
+      tx.run({ table: "download_pages", key: id }, "INSERT INTO download_pages(page_id, kind, generation) VALUES (?, 'document', ?)", [id, d.generation()]),
+    );
+    await d.replica.write((tx) => removePages(tx, [id]));
+    expect(await d.replica.read("SELECT body_removed FROM document_drafts WHERE page_id = ?", [id])).toEqual([{ body_removed: 0 }]);
+    const read = await d.drafts.read(id);
+    expect(read).toMatchObject({ text: "Cc\nAa", issue: undefined, base: expect.anything() });
+    await d.drafts.save(id, "Cc\nAa\nmore", read!.base);
+    await d.flush();
+    expect(d.server.text(id)).toBe("<paragraph>Cc</paragraph><paragraph>Aa</paragraph><paragraph>more</paragraph>");
+  });
+});
+
+describe("a page created on this iPad whose rows still cannot apply on the body it has", () => {
+  /** "Cc\nAa\nBb" sent; Bob's line on the web, downloaded; `save` unsent; then the server loses Bob's line and the iPad downloads that body. */
+  async function lost(save: string) {
+    const { d, id } = await draftPage("Cc");
+    await d.drafts.save(id, "Cc\nAa\nBb", (await d.drafts.read(id))!.base);
+    await d.flush();
+    const before = d.server.snapshot(id).update;
+    await onTheWeb(d, id, (fragment) => {
+      const line = new XmlElement("paragraph");
+      line.insert(0, [new XmlText("Bob kq")]);
+      fragment.insert(0, [line]);
+    });
+    const read = await d.drafts.read(id);
+    expect(read?.text).toBe("Bob kq\nCc\nAa\nBb");
+    await d.drafts.save(id, save, read!.base);
+    // A live room that stopped before it saved: the server's body no longer holds Bob's line.
+    d.server.restore(id, before);
+    await download(d, id);
+    return { d, id };
+  }
+
+  it("refuses the rows as depending on what the server is missing, offering what the person typed with Copy and Discard, before and after the sender blocks them", async () => {
+    // A line typed below Bob's: Yjs places it after Bob's paragraph, which the newer body does not hold.
+    const { d, id } = await lost("Bob kq\nnew km\nCc\nAa\nBb");
+    const typed = await d.replica.readSnapshot((tx) => endedDraftText(tx, id));
+    expect(typed?.trim()).toBe("new km");
+    const read = await d.drafts.read(id);
+    expect(read).toEqual({ text: typed, issue: "dependencies" });
+    await expect(d.drafts.save(id, "Aa km")).rejects.toMatchObject({ code: "cancelled" });
+    for (let i = 0; i < 3; i++) await d.flush();
+    expect(await d.replica.read("SELECT blocked, refusal FROM document_drafts WHERE page_id = ?", [id])).toEqual([{ blocked: 1, refusal: "dependencies" }]);
+    expect(await d.drafts.read(id)).toEqual({ text: typed, issue: "dependencies" });
+    expect(await d.sidebarRecovery()).toContain(id);
+    // Discard ends the draft: the page reads from its body.
+    await d.drafts.discard(id);
+    expect(await d.drafts.read(id)).toBeUndefined();
+    expect(await d.sidebarRecovery()).not.toContain(id);
+  });
+
+  it("refuses rows that only delete what the server lost the same way", async () => {
+    // The person deletes Bob's line: the unsent row deletes an item the newer body does not hold (Yjs keeps the
+    // deletion pending), and the body alone would show the page as if the row applied.
+    const { d, id } = await lost("Cc\nAa\nBb");
+    const read = await d.drafts.read(id);
+    expect(read).toMatchObject({ issue: "dependencies" });
+    expect(read?.base).toBeUndefined();
+    await expect(d.drafts.save(id, "Cc")).rejects.toMatchObject({ code: "cancelled" });
+  });
+});
+
+describe("a page created on this iPad, refused or with a plain-text buffer, whose body is gone", () => {
+  it("shows a refusal with what the person typed, and Copy and Discard, rather than waiting for the body", async () => {
+    const { d, id } = await draftPage("Cc\nAa\nBb");
+    await download(d, id);
+    await d.drafts.save(id, "Cc\nAa\nBb\nunsent km", (await d.drafts.read(id))!.base);
+    await d.replica.write((tx) =>
+      tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET blocked = 1, refusal = 'rejected' WHERE page_id = ?", [id]),
+    );
+    await d.replica.write((tx) => removePages(tx, [id]));
+    expect(await d.drafts.read(id)).toEqual({ text: "unsent km", issue: "rejected" });
+  });
+
+  it("shows the plain-text buffer a formatted body interrupted, as before, rather than waiting for the body", async () => {
+    const { d, id } = await draftPage("Cc\nAa");
+    await download(d, id);
+    await centreFirstLine(d, id);
+    await d.drafts.save(id, "Cc\nAa\nbuffered km", (await d.drafts.read(id))!.base);
+    const buffered = await d.drafts.read(id);
+    expect(buffered).toMatchObject({ issue: "rich" });
+    await d.publish([], { trash: [id] });
+    await d.publish([page(id)]);
+    expect(await d.drafts.read(id)).toEqual({ text: buffered!.text, issue: "rich" });
   });
 });
 
