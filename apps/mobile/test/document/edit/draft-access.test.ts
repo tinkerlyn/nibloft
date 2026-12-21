@@ -559,6 +559,60 @@ describe("a page created on this iPad, in the trash", () => {
   });
 });
 
+describe("a page created on this iPad, restored from the trash before its body is downloaded again", () => {
+  // Seeds 7101 and 7117 of send.random. The catalog's purge removes the downloaded body of a page in the trash and
+  // keeps its draft rows; once the page is restored, the draft is read from those rows alone. A row that changed a
+  // line of the body (here a save that moved Bob's line and typed into "Cc") cannot be placed in full without it, so
+  // the read leaves out part of what the row typed, yet offers the text to edit (`inspect` in drafts.ts gives a base
+  // whatever the rows leave pending). A save from that text deletes whatever it left out.
+  //
+  // Expected to fail until that is fixed: the read should offer no base, and the save be refused, while the rows leave
+  // structs or deletions pending on what the replica holds, and the body be downloaded again first.
+
+  /** The draft "Cc\nAa\nBb", sent; Bob's line on the web above it, downloaded; then `save` from what the iPad read. */
+  async function moved(save: string) {
+    const { d, id } = await draftPage("Cc");
+    await d.drafts.save(id, "Cc\nAa\nBb", (await d.drafts.read(id))!.base);
+    await d.flush();
+    await onTheWeb(d, id, (fragment) => {
+      const line = new XmlElement("paragraph");
+      line.insert(0, [new XmlText("Bob kq")]);
+      fragment.insert(0, [line]);
+    });
+    const read = await d.drafts.read(id);
+    expect(read?.text).toBe("Bob kq\nCc\nAa\nBb");
+    await d.drafts.save(id, save, read!.base);
+    await d.publish([], { trash: [id] });
+    await d.publish([page(id)]);
+    return { d, id };
+  }
+
+  it.fails("keeps what was typed into the person's own line", async () => {
+    const { d, id } = await moved("Bb\nBob kq\nCc km\nAa");
+    const read = await d.drafts.read(id);
+    if (read?.base) {
+      // What the read offers holds what was typed, or the person cannot save over it.
+      expect(read.text).toContain("km");
+      await d.drafts.save(id, "Aa\nCc", read.base);
+    }
+    await download(d, id);
+    await d.flush();
+    expect(d.server.text(id)).toContain("km");
+  });
+
+  it.fails("keeps Bob's line that a save moved", async () => {
+    const { d, id } = await moved("Aa km\nCc\nBob kq\nBb");
+    const read = await d.drafts.read(id);
+    if (read?.base) {
+      expect(read.text).toContain("Bob kq");
+      await d.drafts.save(id, "Cc\nBb\n", read.base);
+    }
+    await download(d, id);
+    await d.flush();
+    expect(d.server.text(id)).toContain("Bob kq");
+  });
+});
+
 /** An update that adds text inside a paragraph neither this iPad nor the server holds: no copy can place it. */
 function unplaceable(text: string) {
   const doc = new Doc();
