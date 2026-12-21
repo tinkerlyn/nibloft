@@ -1161,27 +1161,36 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   that held the lost part before the session's next pull: the session keeps a replaced body that the newer one does not
   cover in memory and counts it as stored for the rest of the build, since the server can get that part back from
   another replica and lose it again, and it makes the next probe fetch a snapshot to compare even though the newer body
-  moved its sequence. If access ends before it is sent, the row is deleted with the other editor rows and adds nothing
-  to the recovery text, which holds only what the person typed; the text the server lost is then gone from the iPad too.
-  Each rebuild compares again, so a reopened pane, or a launch after a kill between journaling the row and sending it,
-  finds the same loss; it journals nothing while the unsent local rows already hold the missing part (items by their ID
-  ranges, deletions by the server's delete set merged with the rows'), so the row is stored once however often the page
-  reopens while sends fail. A missing part over 128 KiB is not sent (see [Not yet supported](#not-yet-supported)). No
-  contract change was needed. Until the iPad learns of the loss, rows it sends can depend on the lost items, and
-  `document_dependencies_missing` with the sender's repair covers that; a row typed into the lost text before the loss
-  was found is journaled ahead of the row that restores it, and that refusal moves the restoring row ahead (see Missing
-  dependencies under [As built](#as-built)). The row, like the sender's repair, is marked as server state
-  (`document_edits.server`, migration 605) for as long as it exists: merging never joins it with the person's rows, and
-  renumbering, dispatching and a kill keep the mark. Within its restore generation it is sent once. Across a restore it
-  is deleted unsent (see Restore reconciliation under [As built](#as-built)): the server keeps what the restore gave it,
-  and the iPad never brings back text or deletions from before. After signing in again it is placed on the base like the
-  person's rows. That base is the iPad's own copy, which holds the remote row that brought the lost text, so the row is
-  found contained there and deleted, with no snapshot. With the page open in the editor, the reopened session's next
-  probe finds the loss again and journals it under the new session, which sends it once. With the editor closed, nothing
-  sends the lost text until the page is next opened in the editor, unless a row typed into it is refused for missing
-  dependencies, whose repair the sender then takes from the iPad's copy. Nothing is lost: it waits in the iPad's own
-  copy, whose remote row stays also when the page's downloads are removed, until the editor opens the page or access
-  ends (see [Known differences from the web](#known-differences-from-the-web)).
+  moved its sequence. When the server holds that part again (another replica sent it back), the pull stores it as a
+  remote row ahead of its own row, in the same write (`regained`, called from `fetch`): a pull asks only for what the
+  editing document lacks, and the editing document still shows the replaced body, so without that the replica's copy
+  would lack server state the iPad shows until a relaunch, and the next loss, repair or reconciliation would be measured
+  against the incomplete copy. It goes first because the pull's row can delete items of it, and a row that deletes items
+  the stored copy lacks waits at its place, so the reader, which layers the unsent rows on the stored copy in order,
+  would show text the browser deleted. One write keeps both rows or neither. It is stored once the server's snapshot
+  holds all that the replaced bodies add beyond the copy: while the server still lacks part of it, that part is the
+  lost-state row's, and once that row is acknowledged a later pull stores the rest. If access ends before it is sent,
+  the row is deleted with the other editor rows and adds nothing to the recovery text, which holds only what the person
+  typed; the text the server lost is then gone from the iPad too. Each rebuild compares again, so a reopened pane, or a
+  launch after a kill between journaling the row and sending it, finds the same loss; it journals nothing while the
+  unsent local rows already hold the missing part (items by their ID ranges, deletions by the server's delete set merged
+  with the rows'), so the row is stored once however often the page reopens while sends fail. A missing part over 128
+  KiB is not sent (see [Not yet supported](#not-yet-supported)). No contract change was needed. Until the iPad learns of
+  the loss, rows it sends can depend on the lost items, and `document_dependencies_missing` with the sender's repair
+  covers that; a row typed into the lost text before the loss was found is journaled ahead of the row that restores it,
+  and that refusal moves the restoring row ahead (see Missing dependencies under [As built](#as-built)). The row, like
+  the sender's repair, is marked as server state (`document_edits.server`, migration 605) for as long as it exists:
+  merging never joins it with the person's rows, and renumbering, dispatching and a kill keep the mark. Within its
+  restore generation it is sent once. Across a restore it is deleted unsent (see Restore reconciliation under
+  [As built](#as-built)): the server keeps what the restore gave it, and the iPad never brings back text or deletions
+  from before. After signing in again it is placed on the base like the person's rows. That base is the iPad's own copy,
+  which holds the remote row that brought the lost text, so the row is found contained there and deleted, with no
+  snapshot. With the page open in the editor, the reopened session's next probe finds the loss again and journals it
+  under the new session, which sends it once. With the editor closed, nothing sends the lost text until the page is next
+  opened in the editor, unless a row typed into it is refused for missing dependencies, whose repair the sender then
+  takes from the iPad's copy. Nothing is lost: it waits in the iPad's own copy, whose remote row stays also when the
+  page's downloads are removed, until the editor opens the page or access ends (see
+  [Known differences from the web](#known-differences-from-the-web)).
 - **Access and generation.** The session watches its page with `DocumentDrafts.watchAccess`. When access ends it
   closes and destroys its document at once and reloads: the purge has turned the rows into recovery text, so the
   state becomes `ended`. A new restore generation or catalog session closes the document the same way; the state is
@@ -1298,35 +1307,42 @@ The next slice mounts the session in a screen. What the screen has to handle:
   ending mid-write, refusals in both orders, late replies, restores, sender blocks, body refreshes, the reader after the
   last pane closes (with the real download queue), the request budget and its cost while typing, the size of rows stored
   from full snapshots, server loss (also of browser typing learned from a body that a later body without it replaced
-  before the next pull, and lost again after the server got it back), server state across a restore generation (a
-  lost-state row and a repair row dropped, the typing after them sent or, when it builds on them, recovered, a kill
-  between the restore's catalog write and the reconciling write, two restores in a row, signing in again, a body kept
-  before a restore), what the server lost journaled behind a row typed into it (sent once, also when the repair holds
-  the same text, as in seed 7202 of `session.random`, moved ahead of the typing when only a replaced body held it, with
-  the editor open or closed, at each of ten phases of the poll and when its row is journaled just before the third
-  refusal; a dispatched row of it sent again under its ID, an undispatched one the repair or a dispatched row holds
-  deleted), drafts (the drafts' path for missing dependencies with one write, also when a page created on this iPad
-  holds only editor rows, and its count kept across another refusal), and one test for each guard a mutation run found
-  unguarded. `session.random` accepts the same update once for each iPad that sent it and never more. Seed 61243 of
-  `session.random`, reduced, is a test too, and in the real-server tests: typing into browser text that the trash's hold
-  purged from the iPad and the server then lost becomes recovery text at the third refusal in a row, with the editor
-  open or closed, where it used to stay unsent behind a session read-only as `incomplete`. One scripted sequence run
-  twice, with the editor open and with it closed, sends and recovers the same rows: with the stored body kept, removed
-  or unreadable while the remote row stays, with a stored copy that cannot be integrated, and with typing into purged
-  text. The refusal tests cover the rest of the rule: rows of another build after a recovered row are sent and only that
-  row is recovered, later rows of the same build are recovered with it, a server-state row nothing places is deleted and
-  the typing behind it sent, every round waits and takes a snapshot inside the request budget, the count starts again
-  after another refusal, a moved row, a journaled repair or a recovery and stays across a timeout or a `5xx`, a round
+  before the next pull, and lost again after the server got it back; what the server got back of a replaced body stored
+  without a relaunch, also once the row of what it still lacked is acknowledged, as in seeds 70169 and 90299 of
+  `session.random`, stored once, kept out of the stored copy while the server still lacks it, stored ahead of the pull's
+  row in one write so that the reader leaves out what the browser deleted, and nothing stored when access ends while the
+  pull compares), server state across a restore generation (a lost-state row and a repair row dropped, the typing after
+  them sent or, when it builds on them, recovered, a kill between the restore's catalog write and the reconciling write,
+  two restores in a row, signing in again, a body kept before a restore), what the server lost journaled behind a row
+  typed into it (sent once, also when the repair holds the same text, as in seed 7202 of `session.random`, moved ahead
+  of the typing when only a replaced body held it, with the editor open or closed, at each of ten phases of the poll and
+  when its row is journaled just before the third refusal; a dispatched row of it sent again under its ID, an
+  undispatched one the repair or a dispatched row holds deleted), drafts (the drafts' path for missing dependencies with
+  one write, also when a page created on this iPad holds only editor rows, and its count kept across another refusal),
+  and one test for each guard a mutation run found unguarded. `session.random` accepts the same update once for each
+  iPad that sent it and never more. Seed 61243 of `session.random`, reduced, is a test too, and in the real-server
+  tests: typing into browser text that the trash's hold purged from the iPad and the server then lost becomes recovery
+  text at the third refusal in a row, with the editor open or closed, where it used to stay unsent behind a session
+  read-only as `incomplete`. One scripted sequence run twice, with the editor open and with it closed, sends and
+  recovers the same rows: with the stored body kept, removed or unreadable while the remote row stays, with a stored
+  copy that cannot be integrated, and with typing into purged text. The refusal tests cover the rest of the rule: rows
+  of another build after a recovered row are sent and only that row is recovered, later rows of the same build are
+  recovered with it, a server-state row nothing places is deleted and the typing behind it sent, every round waits and
+  takes a snapshot inside the request budget, the count starts again after another refusal (a `413` that halves the
+  request too), a moved row, a journaled repair or a recovery and stays across a timeout, a `5xx`, a `429`, no
+  connection, the end of the session, the checkpoint's `503`, clock skew or a `413` without the server's code, a round
   that moved a row or journaled a repair places nothing, a later build's typing or deletion journaled offline is sent
   while the earlier build's typing is recovered, the browser's text that only a replaced body holds is sent once ahead
   of the typing while the session's polls fail, also past the third refusal, typing a second iPad sends back only after
-  the third refusal is offered once, the stored copy's repair goes ahead of the typing with the editor closed, and a
-  third refusal nothing explains blocks as `dependencies`, keeps the rows, shows the block rather than `incomplete`
-  (also after a kill and relaunch) and places the rows on Retry. With no snapshot route server state only moves and the
-  third refusal blocks, and neither write touches a page holding a draft or a row of another session, and no row is
-  placed on an incomplete snapshot and repair. The epoch checks in `refreshBody` and `apply` have none: each backs the
-  other, and a body that reaches a later build adds nothing that build lacks, because the body is server state the build
-  read itself, so no test can tell either check apart.
+  the third refusal is offered once, the stored copy's repair goes ahead of the typing with the editor closed, also next
+  to a stored row that cannot be read, the rounds end at the third refusal when the stored copy builds on text that no
+  copy holds (closed, reopened, with the body unreadable, and in the real-server tests), a later build's deletion after
+  an earlier build's deletion is sent, and a third refusal nothing explains blocks as `dependencies`, keeps the rows,
+  shows the block rather than `incomplete` (also after a kill and relaunch) and places the rows on Retry. With no
+  snapshot route server state only moves and the third refusal blocks, and neither write touches a page holding a draft
+  or a row of another session, and no row is placed on an incomplete snapshot and repair. The epoch checks in
+  `refreshBody` and `apply` have none: each backs the other, and a body that reaches a later build adds nothing that
+  build lacks, because the body is server state the build read itself, so no test can tell either check apart.
 - **`shown.test.ts`**: the reader's body. For today's draft flow (before the first acknowledgement, retired, with an
   unsent row on a rich body, refused) and every other page a build without the editor can hold (no rows, a draft-shaped
   row, remote and acknowledged rows only, editor rows of an earlier session or generation only, a plugin block, a
@@ -1901,10 +1917,13 @@ The simulator check and the hardware run must keep the 100 ms p95 target while t
 - Server state the server lost that is larger than one row (128 KiB). The session notices it but does not send it;
   rows that depend on it reach the sender's repair for `document_dependencies_missing`, which can block the page as
   `dependencies`.
-- A bound on the bodies the session keeps after a server loss. Each time a newer body lacks part of the one it
-  replaces, the session keeps the whole replaced body in memory for the rest of the build, with no limit on their
-  count or size. That needs the server to lose state again and again while the page stays open. Measured in Node, ten
-  such losses on a 1 MiB body keep 10.4 MiB of bodies and grow the heap by 48 MiB; on a 3 MiB body, 31 MiB kept and
-  147 MiB of heap. A bound is a later improvement, and a plain cap on the count or size is unsafe: a dropped body can
-  be the iPad's only stored copy of what the server lost, so the session could no longer send it again. A safe bound
-  keeps what the kept bodies hold beyond the stored body, for example as one merged update of only that part.
+- A bound on the bodies the session keeps after a server loss. Each time a newer body lacks part of the one it replaces,
+  the session keeps the whole replaced body in memory for the rest of the build, with no limit on their count or size.
+  That needs the server to lose state again and again while the page stays open. Measured in Node, ten such losses on a
+  1 MiB body keep 10.4 MiB of bodies and grow the heap by 48 MiB; on a 3 MiB body, 31 MiB kept and 147 MiB of heap. A
+  bound is a later improvement, and a plain cap on the count or size is unsafe: a dropped body can be the iPad's only
+  stored copy of what the server lost, so the session could no longer send it again. A safe bound keeps what the kept
+  bodies hold beyond the stored body, for example as one merged update of only that part. While any are kept, every pull
+  also compares them with the stored copy (`regained`), which reads the stored copy and builds a document of every kept
+  body. No cheap test skips that safely: a state-vector test against the last comparison skips only a pull that brings
+  nothing new, which is rare, since the server's state grows with every change and a pull comes only after one.

@@ -952,11 +952,18 @@ export class DocumentSession {
     }
     const lost = !!server && !!this.known && !covers(server, this.known);
     const store = adds(target.doc, update);
+    // What the server holds again of the replaced bodies goes first, in the same write: the pull's row can delete
+    // items of it, and a row that deletes items the stored copy lacks would wait at its place, so the reader, which
+    // layers rows on the body in order, would show the deleted text. One write, so a kill keeps both rows or neither.
+    const regained = !lost && server && this.replaced.length ? await this.regained(server) : undefined;
+    if (!built()) return;
     const pageId = this.pageId;
     const operationId = newId();
+    const regainedId = newId();
     try {
       await replica.write(function* (tx) {
         if (!available() || !built() || !(yield* current(tx, pageId, edited))) throw new ConnectionError("cancelled");
+        if (regained) yield* appendDocumentUpdate(tx, { pageId, operationId: regainedId, bytes: regained, origin: "remote" });
         if (store) yield* appendDocumentUpdate(tx, { pageId, operationId, bytes: update, origin: "remote" });
         yield* advanceHead(tx, pageId, edited.generation, snapshot);
         guardCommit(tx, () => {
@@ -974,6 +981,40 @@ export class DocumentSession {
     // What the server lost becomes a local row that the sender owns from now on: it is not compared again.
     if (server && this.known) this.known = lost ? server : union(this.known, server);
     if (lost && server) await this.restoreLost(epoch, edited, server, snapshot.stateVector);
+  }
+
+  /**
+   * What the bodies the replica replaced (`replaced`) hold beyond the replica's copy, when the server holds all of it:
+   * another replica sent it back after the server lost it. A pull never stores it, because it asks for what the editing
+   * document lacks, and the editing document still shows it, and a remote row stored since can build on it, leaving
+   * the replica's copy incomplete. The pull stores it as a remote row ahead of its own (`fetch`), so that the replica
+   * holds the server state the iPad shows, as after any pull. Only when the server's snapshot holds all of it: what the
+   * server still lacks is `restoreLost`'s, and once that row is acknowledged, a later pull stores the rest.
+   */
+  private async regained(server: Y.Snapshot): Promise<Uint8Array | undefined> {
+    const pageId = this.pageId;
+    const replaced = this.replaced;
+    const stored = await this.registry.options.replica.readSnapshot(function* (tx) {
+      const [body] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [pageId]);
+      const rows = yield* tx.all<{ bytes: Uint8Array }>("SELECT bytes FROM document_updates WHERE page_id = ? AND acknowledged = 1 ORDER BY sequence", [
+        pageId,
+      ]);
+      return { body: body?.body, rows };
+    });
+    const doc = new Y.Doc();
+    const shown = new Y.Doc();
+    try {
+      if (stored.body) Y.applyUpdate(doc, stored.body);
+      for (const { bytes } of stored.rows) Y.applyUpdate(doc, bytes);
+      for (const update of replaced) Y.applyUpdate(shown, update);
+      const missing = Y.encodeStateAsUpdate(shown, Y.encodeStateVector(doc));
+      return adds(doc, missing) && Y.snapshotContainsUpdate(server, missing) ? missing : undefined;
+    } catch {
+      return undefined;
+    } finally {
+      doc.destroy();
+      shown.destroy();
+    }
   }
 
   /**

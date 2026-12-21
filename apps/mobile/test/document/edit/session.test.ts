@@ -7,6 +7,7 @@ import { appendDocumentEdit, setHeadBlock, UPDATE_LIMIT as ROW_LIMIT } from "../
 import { normalizeBlock } from "../../../src/document/edit/adapter";
 import { UPDATE_REFUSALS } from "../../../src/document/edit/send";
 import { held, rowsOf, SESSION_REMOTE_ORIGIN, type SessionState } from "../../../src/document/edit/session";
+import { readShownDocument } from "../../../src/document/edit/shown";
 import { PROBE_INTERVAL, RequestsFull, SESSION_REQUESTS_PER_MINUTE, SessionRequests } from "../../../src/document/edit/remote";
 import { blockText, type Acknowledgment } from "../../../src/document/input/protocol";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
@@ -1262,7 +1263,8 @@ describe("server state the server lost", () => {
     await w.time.advance(PROBE_INTERVAL);
     await d.settle();
     expect(await d.rows()).toEqual([]);
-    // The server loses it again: only the replaced body still holds it on this iPad, besides the editing document.
+    // The server loses it again: the iPad sends it back from what it stored when the server had it again, or from the
+    // replaced body.
     w.server.restore("p", lost);
     await w.time.advance(PROBE_INTERVAL);
     await d.settle();
@@ -1271,6 +1273,221 @@ describe("server state the server lost", () => {
     expect([...paragraphs(w.server.doc("p"))].sort()).toEqual(["alpha", "later", "unsaved"]);
     expect(a.text()).toEqual(paragraphs(w.server.doc("p")));
     await expectSound(d, a);
+  });
+
+  // Seeds 70169 and 90299 of session.random, reduced. The browser's paragraph reaches the iPad only in a body, a later
+  // body without it replaces that body, and the server then gets it back from elsewhere. Nothing was lost by the time of
+  // the next pull, and the pull asks only for what the editing document lacks, which still shows the paragraph: the
+  // replica's copy kept lacking it, until a relaunch at the earliest.
+  it("stores browser typing the server got back after a later body without it replaced the body that held it", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    const withText = w.server.snapshot("p").update;
+    await d.download();
+    await d.settle();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.server.restore("p", withText);
+    for (let i = 0; i < 4; i++) {
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    expect(await d.rows()).toEqual([]);
+    expect(a.text()).toEqual(["alpha", "unsaved"]);
+    const stored = await d.stored();
+    expect(paragraphs(stored)).toEqual(["alpha", "unsaved"]);
+    expect(Buffer.from(canonicalState(stored)).equals(Buffer.from(canonicalState(w.server.doc("p"))))).toBe(true);
+    stored.destroy();
+  });
+
+  // Seed 90299 of session.random, reduced: the server gets back only part of what the replaced body held, and the
+  // browser types into that part before the next pull. That pull's remote row builds on text the replica lacks, and the
+  // row of what the server still lacks is journaled. Once the server acknowledges that row, the next pull stores the
+  // rest: the replica's copy is complete and equal to the server's.
+  it("stores what the server got back of a replaced body once the row of what it still lacked is acknowledged", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    const web = browser(w);
+    web.append("one");
+    const one = w.server.snapshot("p").update;
+    web.append("two");
+    await d.download();
+    await d.settle();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.server.restore("p", one);
+    web.insert(1, 3, " more");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect((await d.rows()).map(({ typed, server }) => [typed, server])).toEqual([["", true]]);
+    await d.send();
+    for (let i = 0; i < 2; i++) {
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    expect(await d.rows()).toEqual([]);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "one more", "two"]);
+    expect(a.text()).toEqual(paragraphs(w.server.doc("p")));
+    const stored = await d.stored();
+    expect(paragraphs(stored)).toEqual(["alpha", "one more", "two"]);
+    expect(Buffer.from(canonicalState(stored)).equals(Buffer.from(canonicalState(w.server.doc("p"))))).toBe(true);
+    stored.destroy();
+  });
+
+  // Until the server holds it again, what only a replaced body held stays out of the stored copy: the row of it waits
+  // unsent, and a stored copy that held it would count it as the server's, so signing in again would drop that row.
+  it("keeps what the server still lacks of a replaced body out of the stored copy while the row of it waits", async () => {
+    const { w, d, a } = await typedIntoReplacedBody();
+    browser(w).append("later");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    // The order of the two paragraphs depends on the documents' client IDs.
+    expect([...a.text()].sort()).toEqual(["alpha", "later", "unsaved typed"]);
+    // The server state the replica stored: the body and the remote and acknowledged rows.
+    const [body] = await d.replica.read<{ body: Uint8Array }>("SELECT body FROM download_pages WHERE page_id = 'p'");
+    const rows = await d.replica.read<{ bytes: Uint8Array }>(
+      "SELECT bytes FROM document_updates WHERE page_id = 'p' AND (origin = 'remote' OR acknowledged = 1) ORDER BY sequence",
+    );
+    const stored = new Y.Doc();
+    cleanup.push(async () => stored.destroy());
+    stored.getXmlFragment(DOCUMENT_FIELD);
+    Y.applyUpdate(stored, body!.body);
+    for (const { bytes } of rows) Y.applyUpdate(stored, bytes);
+    expect(paragraphs(stored)).toEqual(["alpha", "later"]);
+    expect((await d.rows()).map(({ server }) => server)).toEqual([false, true]);
+  });
+
+  // Once stored, what the server got back is not stored again: a later pull stores only its own change.
+  it("stores what the server got back of a replaced body once, not again at later pulls", async () => {
+    const { w, d } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    const withText = w.server.snapshot("p").update;
+    await d.download();
+    await d.settle();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.server.restore("p", withText);
+    for (let i = 0; i < 2; i++) {
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    const remote = async () =>
+      (await d.replica.read<{ n: number }>("SELECT count(*) AS n FROM document_updates WHERE page_id = 'p' AND origin = 'remote'"))[0]!.n;
+    const after = await remote();
+    for (const text of ["later", "and later"]) {
+      browser(w).append(text);
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    expect(await remote()).toBe(after + 2);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved", "later", "and later"]);
+  });
+
+  /**
+   * Counts the pull's reads of the stored copy for the replaced bodies (`regained`: the body and the acknowledged rows,
+   * without the unsent rows `restoreLost` reads too), and runs `during` while the first waits.
+   */
+  function regainReads(d: Launch, during?: () => Promise<void>) {
+    const replica = d.replica as unknown as { readSnapshot: (fn: unknown) => Promise<unknown> };
+    const original = replica.readSnapshot.bind(replica);
+    const reads = { count: 0 };
+    replica.readSnapshot = async (fn: unknown) => {
+      const result = (await original(fn)) as Record<string, unknown> | undefined;
+      if (result && typeof result === "object" && "rows" in result && "body" in result && !("unsent" in result)) {
+        reads.count++;
+        if (reads.count === 1) await during?.();
+      }
+      return result;
+    };
+    cleanup.push(async () => void (replica.readSnapshot = original));
+    return reads;
+  }
+
+  async function replacedThenRegained() {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    const web = author();
+    cleanup.push(async () => web.destroy());
+    web.receive(w.server.snapshot("p").update);
+    w.server.web("p", web.append("unsaved"));
+    const withText = w.server.snapshot("p").update;
+    await d.download();
+    await d.settle();
+    expect(a.text()).toEqual(["alpha", "unsaved"]);
+    return { w, d, a, web, before, withText };
+  }
+
+  // The review's Q8. What the server got back used to be stored after the pull's row, in a write of its own. When the
+  // browser deleted that text before the pull, the pull's row held a deletion of items the stored copy lacked, which
+  // waited at its place, and the reader, which layers the unsent rows on the stored copy in order, showed the deleted
+  // text that neither the editor nor the server had. Stored first, in the pull's write, the deletion applies.
+  it("stores what the server got back ahead of the pull's row in one write, so the reader leaves out what the browser deleted", async () => {
+    const { w, d, a, web, before, withText } = await replacedThenRegained();
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 0).status).toBe("applied");
+    await d.settle();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.server.restore("p", withText);
+    let deletion: Uint8Array | undefined;
+    const take = (update: Uint8Array) => (deletion = update);
+    web.doc.on("update", take);
+    web.doc.getXmlFragment(DOCUMENT_FIELD).delete(1, 1);
+    web.doc.off("update", take);
+    w.server.web("p", deletion!);
+    const remote = async () =>
+      (await d.replica.read<{ n: number }>("SELECT count(*) AS n FROM document_updates WHERE page_id = 'p' AND origin = 'remote'"))[0]!.n;
+    const counts: number[] = [await remote()];
+    const replica = d.replica as unknown as { write: (fn: unknown) => Promise<unknown> };
+    const write = replica.write.bind(replica);
+    replica.write = async (fn: unknown) => {
+      const result = await write(fn);
+      counts.push(await remote());
+      return result;
+    };
+    cleanup.push(async () => void (replica.write = write));
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    replica.write = write;
+    // The pull wrote both rows in one write: a kill keeps both or neither.
+    const steps = counts.slice(1).map((count, index) => count - counts[index]!);
+    expect(steps.filter((step) => step > 0)).toEqual([2]);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha"]);
+    expect(a.text()).toEqual(["alpha typed"]);
+    const shown = await d.replica.readSnapshot((tx) => readShownDocument(tx, "p"));
+    const reader = new Y.Doc();
+    cleanup.push(async () => reader.destroy());
+    reader.getXmlFragment(DOCUMENT_FIELD);
+    Y.applyUpdate(reader, shown!.body);
+    expect(paragraphs(reader)).toEqual(["alpha typed"]);
+    const stored = await d.stored();
+    expect(paragraphs(stored)).toEqual(["alpha typed"]);
+    stored.destroy();
+  });
+
+  // The review's Q3a and Q3b: access ends while the pull reads the stored copy for the replaced bodies. The pull's
+  // write checks that the build is still current (`current`), so no row of the page is stored after access ended.
+  it.each(["removed", "trash"] as const)("stores nothing of what the server got back when access ends while the pull compares (%s)", async (ending) => {
+    const { w, d, before, withText } = await replacedThenRegained();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.server.restore("p", withText);
+    const reads = regainReads(d, async () => {
+      await d.publish({ frames: [], trash: ending === "trash" ? ["p"] : [] });
+    });
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect(reads.count).toBeGreaterThan(0);
+    const rows = await d.allRows();
+    if (ending === "removed") expect(rows).toEqual([]);
+    else expect(rows.filter(({ origin }) => origin === "remote")).toEqual([]);
   });
 
   it("keeps a replaced body after a loss it journaled from, for a later loss of what the server still held then", async () => {
