@@ -1256,3 +1256,83 @@ it("opens a replica the previous schema and the old sender wrote, and sends only
   expect(ids(f.sent.at(-1))).toEqual([rejected.id]);
   expect(await issues()).toMatchObject({ Rejected: null });
 }, 60_000);
+
+/**
+ * Seeds 7101 and 7117 of send.random, through the real server. A draft "Cc / Aa / Bb" made on the iPad, sent; Bob's
+ * line "Bob kq" saved above it in the browser, downloaded; then `save`, unsent, from what the iPad read. The page goes
+ * to the trash, which removes its downloaded body on the iPad, and is restored. The draft's row builds on that body:
+ * until it is downloaded again, the draft offers no text and refuses saves, and nothing is lost.
+ */
+async function restoredBeforeItsBody(save) {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await sentDraft(f, ipad, "Cc");
+  await ipad.drafts.save(id, "Cc\nAa\nBb", (await ipad.drafts.read(id)).base);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(f.serverText(id)).toBe("<paragraph>Cc</paragraph><paragraph>Aa</paragraph><paragraph>Bb</paragraph>");
+  const web = new Doc();
+  applyUpdate(web, f.state(id));
+  const line = new XmlElement("paragraph");
+  line.insert(0, [new XmlText("Bob kq")]);
+  web.getXmlFragment("default").insert(0, [line]);
+  f.rollback(id, Buffer.from(encodeStateAsUpdate(web)));
+  web.destroy();
+  await ipad.download(id);
+  const read = await ipad.drafts.read(id);
+  expect(read.text).toBe("Bob kq\nCc\nAa\nBb");
+  await ipad.drafts.save(id, save, read.base);
+  ok(await f.browser.delete(`/api/pages/${id}`));
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await ipad.replica.read("SELECT page_id FROM download_pages WHERE page_id = ?", [id])).toEqual([]);
+  ok(await f.browser.post(`/api/pages/${id}/restore`, {}));
+  // The catalog lists the page again on the first pull after its throttle.
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await ipad.replica.read("SELECT page_id FROM document_trash")).toEqual([]);
+  expect(await ipad.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+  const before = await ipad.rows(id);
+  await expect(ipad.drafts.save(id, "Aa\nCc")).rejects.toMatchObject({ code: "cancelled" });
+  expect(await ipad.rows(id)).toEqual(before);
+  return { f, ipad, id };
+}
+
+/** Each line is on the server once, and no update was accepted under two IDs. */
+function once(f, id, lines) {
+  const text = f.serverText(id);
+  for (const line of lines) expect(text.split(line).length - 1, `${line} in ${text}`).toBe(1);
+  const accepted = f.sent.filter(({ status, pageId }) => status === 200 && pageId === id).flatMap(({ updates }) => updates.map(({ update }) => update));
+  expect(new Set(accepted).size).toBe(accepted.length);
+}
+
+it("a draft restored from the trash before its body is downloaded again keeps what was typed into the person's own line", async () => {
+  const { f, ipad, id } = await restoredBeforeItsBody("Bb\nBob kq\nCc km\nAa");
+  f.advance(61_000);
+  await ipad.flush();
+  once(f, id, ["Bb", "Bob kq", "Cc km", "Aa"]);
+  expect(await ipad.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+  await ipad.download(id);
+  const read = await ipad.drafts.read(id);
+  expect(read).toMatchObject({ text: "Bb\nBob kq\nCc km\nAa", issue: undefined });
+  await ipad.drafts.save(id, `${read.text}\nmore`, read.base);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(f.serverText(id)).toBe(
+    "<paragraph>Bb</paragraph><paragraph>Bob kq</paragraph><paragraph>Cc km</paragraph><paragraph>Aa</paragraph><paragraph>more</paragraph>",
+  );
+  once(f, id, ["more"]);
+}, 90_000);
+
+it("a draft restored from the trash before its body is downloaded again keeps Bob's line that a save moved", async () => {
+  const { f, ipad, id } = await restoredBeforeItsBody("Aa km\nCc\nBob kq\nBb");
+  // Downloaded before the row is sent: the row then applies on the body, and the draft is whole again.
+  await ipad.download(id);
+  const read = await ipad.drafts.read(id);
+  expect(read).toMatchObject({ text: "Aa km\nCc\nBob kq\nBb", issue: undefined });
+  await ipad.drafts.save(id, "Aa km\nCc and on\nBob kq\nBb", read.base);
+  f.advance(61_000);
+  await ipad.flush();
+  once(f, id, ["Aa km", "Cc and on", "Bob kq", "Bb"]);
+  expect(await ipad.rows(id)).toEqual(expect.not.arrayContaining([expect.objectContaining({ acknowledged: 0 })]));
+}, 90_000);

@@ -46,6 +46,11 @@ type DraftRead = {
   issue?: Refusal | "rich" | "upgrade" | "ended";
   /** Text recovered from editor rows, offered with Copy and Discard only: nothing is left to retry. */
   recovered?: true;
+  /**
+   * The rows build on a body the replica no longer holds (`awaitingBody`): the reader shows the page loading, offers
+   * no text and takes no typing until the body is downloaded again.
+   */
+  awaitingBody?: true;
 };
 const authority = new Set(["document_drafts", "sync_catalog", "sync_outbox", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const watched = new Set([...authority, "document_updates", "sync_detached_updates", "download_pages"]);
@@ -115,6 +120,15 @@ function* localDocument(tx: ReadTransaction, id: string) {
   const covered = !updates.length || (!!merged && checkpoint!.length === merged.length && merged.every((byte, i) => byte === checkpoint![i]));
   return { doc, pending, covered, version: snapshot?.version };
 }
+
+/**
+ * Whether the rows build on text the replica no longer holds: the catalog's purge removed the body of a page in the
+ * trash, or eviction removed it after the rows were acknowledged. Yjs then holds back each row from its first change
+ * to that text on, the person's own typing included, so what integrates is only part of the draft. A save diffed
+ * from that part deletes whole paragraphs whose held-back text it never saw: the person's words, or another person's
+ * line a save moved. Until the body is downloaded again, a draft in this state offers no text and refuses saves.
+ */
+const awaitingBody = (doc: Doc) => !!(doc.store.pendingStructs || doc.store.pendingDs);
 
 function* recoverText(tx: ReadTransaction, id: string, createId: string) {
   // Use locally written bytes only when the catalog no longer grants access. Rows an earlier build set aside when access
@@ -193,6 +207,8 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
   const { doc, pending, covered, version } = yield* localDocument(tx, id);
   try {
     if (mayRetire && access.confirmed && !pending && covered && version !== undefined && draft.recovery_text === null && !refusal) return { retire: true } as const;
+    // Before any refusal or buffer: those offer the text to copy, and this text is only part of the page.
+    if (awaitingBody(doc)) return { text: "", awaitingBody: true } satisfies DraftRead;
     const paragraphs = draftParagraphs(doc);
     return {
       text: buffer ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
@@ -356,6 +372,9 @@ export class DocumentDrafts {
       const editor = base ? new Doc() : doc;
       try {
         if (base) applyUpdate(editor, base);
+        // A save is diffed from its base, or from the replica without one: never from part of the draft. A base read
+        // while the body was there stays whole, so typing in flight when the body goes is still saved.
+        if (awaitingBody(editor)) throw new ConnectionError("cancelled");
         const paragraphs = draftParagraphs(editor);
         if (!paragraphs || !draftParagraphs(doc)) {
           // A rich snapshot arrived during this edit. Preserve the typed buffer

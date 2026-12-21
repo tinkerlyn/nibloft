@@ -156,6 +156,26 @@ it.each([
   expect(h.labels.has("The page itself")).toBe(pageShown);
 });
 
+it("shows the reader's loading state, and no text or input, while the draft waits for its body; then the whole text, editable", async () => {
+  const { Text } = await import("react-native");
+  const base = Uint8Array.of(1);
+  h.store.read.mockResolvedValue({ text: "", awaitingBody: true });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(<LocalDocument pageId="page"><Text>common.loading</Text></LocalDocument>));
+  expect(h.input).toBeUndefined();
+  expect(h.labels.has("common.loading")).toBe(true);
+  expect(h.buttons.size).toBe(0);
+  expect(h.store.save).not.toHaveBeenCalled();
+  // The body arrives: the page's whole text, editable, in place of the loading state.
+  h.store.read.mockResolvedValue({ text: "Bb\nCc km", base });
+  await act(async () => change());
+  expect(h.input).toMatchObject({ value: "Bb\nCc km", editable: true });
+  expect(h.labels.has("common.loading")).toBe(false);
+  h.store.save.mockResolvedValue(base);
+  await act(async () => h.input?.onChangeText("Bb\nCc km more"));
+  expect(h.store.save).toHaveBeenLastCalledWith("page", "Bb\nCc km more", base);
+});
+
 it("keeps typing while the clocks disagree, and offers Retry but neither Copy nor Discard", async () => {
   const doc = new Doc();
   editDraft(doc, [], "Unsent");

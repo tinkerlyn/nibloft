@@ -122,6 +122,10 @@ function MountedDraft({ store, identity, pageId, children }: {
     </>
   );
 
+  // The draft's rows build on a body the replica no longer holds: the reader below shows the page loading (or why it
+  // cannot yet), and the draft is offered again, whole and editable, once the body is back.
+  if (draft.awaitingBody) return <>{children}</>;
+
   // A clock refusal is a wait: typing goes on, the edits are sent once the clocks agree, and Discard is not offered.
   const waiting = draft.issue === "clock";
   const editable = !!draft.base && (!draft.issue || draft.issue === "upgrade" || waiting);

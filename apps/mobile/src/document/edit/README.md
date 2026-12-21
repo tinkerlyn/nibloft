@@ -1301,6 +1301,17 @@ by character. So a draft keeps what each save typed, as editor rows do, and noth
   of an earlier restore generation, or one without unsent rows, joins the new session in the catalog's write; the
   former shows its text with Copy and Discard and is never sent. A draft of the previous session that the trash holds
   is in the recovery list while it is there, and is reconciled once the page is restored.
+- **Body gone, rows kept.** A draft's rows can build on a downloaded body the replica no longer holds: the catalog's
+  purge removes the body of a page in the trash and keeps its rows, and Remove downloads or eviction can remove it
+  once the rows are acknowledged, from a draft whose pane stays open. Yjs then holds back each row from its first
+  change to that body on, the person's own typing included. A save diffed from what remained deleted whole paragraphs
+  whose held-back text it never saw: the person's words, or another person's line a save moved (seeds 7101 and 7117
+  of `send.random`). So while the rows leave structs or deletions pending, the draft offers no text and no base
+  (`awaitingBody` in `drafts.ts`), a save whose base is incomplete, or without a base, is refused and writes nothing,
+  and `LocalDocument` shows the reader in place of the text field: the page loading, or why it cannot yet (offline).
+  The open reader asks the queue for the body, so it comes back without the person doing anything while online. The
+  rows stay and are sent meanwhile. Once the body is back, the rows apply on it and the draft is whole and editable
+  again. A save whose base was read while the body was there is still saved: that base is whole.
 - **Rows written before migration 604** (builds up to 11) have no typed text. Such a row gives the text it inserted
   only if it changed nobody else's text (`ownRowTexts` in `typed.ts`): it inserts items of one client only, and the
   only items it deletes are of clients that wrote such rows on this iPad and changed nobody else's text either. A
