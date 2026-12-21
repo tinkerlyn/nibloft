@@ -556,6 +556,12 @@ async function run(seed: number, steps: number) {
     );
     if (!base) {
       if (typed) lost.add(name);
+      // The draft waits for its body (its page came back from the trash, which removed it): the open reader asks the
+      // queue for it, so the next edit finds the whole text.
+      if (read?.awaitingBody && device.alive()) {
+        count("draft waits for its body");
+        await download(device.replica, current.id);
+      }
       return;
     }
     current.pane = { text, base };
@@ -1185,7 +1191,9 @@ async function run(seed: number, steps: number) {
   await device.drafts.sender.settled();
   await check(device);
   expect(await pendingOf(device, healthy), `healthy pages waited behind ${sick}\n${detail()}`).toBe(0);
-  expect(sickRequests).toBeGreaterThan(0);
+  // A sick page with nothing to send gets no request: the draft, waiting for its body after a restore from the trash,
+  // took no typing (seed 20346).
+  if (await pendingOf(device, [sick])) expect(sickRequests, detail()).toBeGreaterThan(0);
   sick = undefined;
   expect(await drain(10), detail()).toBeLessThanOrEqual(10);
   expect(violations, detail()).toEqual([]);
