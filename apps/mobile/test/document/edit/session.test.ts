@@ -1506,6 +1506,31 @@ describe("server state the server lost", () => {
     expect(paragraphs(w.server.doc("p"))).toEqual(["alpha typed", "unsaved"]);
   });
 
+  // Seed 7202 of session.random, and the real-server test of the same name. The row of what the server lost is
+  // journaled behind the person's unsent row that types into that text, so the server refuses the batch for a missing
+  // dependency; the sender's repair then sends the same bytes again ahead of the typed row (`repair` in session.ts
+  // does not look at unsent rows, which `restoreLost` does), and the journaled row follows. The server holds the text
+  // once, but accepts the same update under two IDs. Expected to fail until the repair also deletes the unsent row of
+  // server state it covers, in the same write, or `restoreLost` journals that row ahead of the unsent ones.
+  it.fails("sends what the server lost once, also when the person's unsent row types into it", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const before = w.server.snapshot("p").update;
+    browser(w).append("unsaved");
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 1).status).toBe("applied");
+    await d.settle();
+    w.server.restore("p", before);
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect((await d.rows()).map(({ typed }) => typed)).toEqual([" typed", ""]);
+    await sendRest(w, d);
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha", "unsaved typed"]);
+    const updates = w.server.accepted.map(({ update }) => update);
+    expect(new Set(updates).size).toBe(updates.length);
+  });
+
   it("journals nothing when what the server lost is larger than a row, and stays editable", async () => {
     const { w, d, a } = await opened([p("alpha")]);
     const before = w.server.snapshot("p").update;

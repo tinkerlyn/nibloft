@@ -1194,7 +1194,9 @@ The next slice mounts the session in a screen. What the screen has to handle:
   replaced before the next pull, and lost again after the server got it back), server state across a restore
   generation (a lost-state row and a repair row dropped, the typing after them sent or, when it builds on them,
   recovered, a kill between the restore's catalog write and the reconciling write, two restores in a row, signing in
-  again, a body kept before a restore), drafts, and one test for each guard a mutation run found unguarded. The epoch
+  again, a body kept before a restore), drafts, and one test for each guard a mutation run found unguarded. One test
+  is an expected failure for a known fault: the repair after a refusal for a missing dependency sends what the server
+  lost a second time when it was journaled behind a row typed into it (seed 7202 of `session.random`). The epoch
   checks in `refreshBody` and `apply` have none: each backs the other, and a body that reaches a later build adds
   nothing that build lacks, because the body is server state the build read itself, so no test can tell either check
   apart.
@@ -1221,8 +1223,8 @@ The next slice mounts the session in a screen. What the screen has to handle:
   same browser typing each send it again when the server loses it before either has. Six seeds run in the suite;
   `NIBLOFT_SESSION_SEED_FROM` and `NIBLOFT_SESSION_SEEDS` run a range (the sender's test takes `NIBLOFT_SEND_SEED_FROM`
   and `NIBLOFT_SEND_SEEDS`), `NIBLOFT_SESSION_EVENTS=1` prints the counts, and a failing seed names the command that
-  runs it alone. It
-  cannot generate a live room on the server (the fake server applies browser saves directly), Scribble, dictation or
+  runs it alone. Like the server, the fake server checks each update of a batch for missing dependencies in order, so
+  a row that needs one later in the batch is refused. It cannot generate a live room on the server (the fake server applies browser saves directly), Scribble, dictation or
   marked text (Swift), or a damaged replica. Seeds 1–160 (`--silent=false`): 4,878 tokens typed, 2,741 on the server at
   the end (56.2 %), 3,456 delivered (70.8 %: on the server, or until a restore took them off), 470 deleted by a writer,
   2 hidden by a rewrite, 4 web marks carried away. Seeds 7001–7040: 1,349 typed, 707 on the server (52.4 %), 978

@@ -72,8 +72,12 @@ export class FakeServer {
     const doc = new Doc();
     try {
       applyUpdate(doc, encodeStateAsUpdate(this.doc(pageId)));
-      for (const { update } of fresh) applyUpdate(doc, Buffer.from(update, "base64url"));
-      if (doc.store.pendingStructs || doc.store.pendingDs) throw refuse(409, "document_dependencies_missing");
+      // In input order, each update checked once applied, as the server does (`applyDocumentUpdates` in store.ts): an
+      // update that needs one later in the batch is refused.
+      for (const { update } of fresh) {
+        applyUpdate(doc, Buffer.from(update, "base64url"));
+        if (doc.store.pendingStructs || doc.store.pendingDs) throw refuse(409, "document_dependencies_missing");
+      }
     } catch (error) {
       doc.destroy();
       throw error;
