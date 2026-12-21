@@ -37,6 +37,11 @@ apps/server/plugins  Plugins that ship with the app (see docs/PLUGINS.md)
 After changing `apps/server/src/db/schema.ts`, create the migration with
 `pnpm --filter @nibloft/server db:generate`. Migrations are applied at startup.
 
+The iPad's Document editor has an acceptance harness that edits the same page from a real browser and from the iPad's
+code, outside `pnpm test`: install its browser once with
+`pnpm --filter @nibloft/mobile exec playwright-core install --only-shell chromium`, then run
+`pnpm --filter @nibloft/mobile test:mixed` (see apps/mobile/src/document/edit/README.md, "Acceptance harness").
+
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together.
 
 ## Branches and releases

@@ -6,6 +6,7 @@
   "main": "index.ts",
   "scripts": {
     "test": "node scripts/notices.mjs --check && vitest run",
+    "test:mixed": "vitest run --config vitest.mixed.config.mts",
     "release:check": "node scripts/check-release.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "ios:prebuild": "expo prebuild --platform ios --no-install && pod install --project-directory=ios",
@@ -49,6 +50,7 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/react": "~19.3.0",
+    "playwright-core": "1.65.2",
     "typescript": "~6.0.3",
     "vitest": "^5.1.2"
   },

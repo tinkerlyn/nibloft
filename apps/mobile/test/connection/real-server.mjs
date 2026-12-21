@@ -53,6 +53,8 @@ export async function startConnectionServers({
   allowCustomScheme = browserConsent || securityCheck,
   webDir,
   fresh = false,
+  // Forward WebSocket upgrades to the app, so that browsers can join collaboration rooms.
+  collab = false,
 } = {}) {
   const directory = makeTestTempDir("nibloft-connection-");
   const cleanups = [];
@@ -96,6 +98,7 @@ export async function startConnectionServers({
       });
       app = await buildApp({ db, config });
       await app.ready();
+      if (collab) server.on("upgrade", (req, socket, head) => app.server.emit("upgrade", req, socket, head));
       const expireAccess = () => db.$client.prepare("UPDATE mobile_device_sessions SET access_expires_at = 0").run();
       let approve;
       let upgradeRequired = false;

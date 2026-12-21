@@ -1403,46 +1403,87 @@ The harness proves that a real web client and the iPad's model can edit the same
 losing a confirmed edit, duplicating anything, keeping data after access ends or dropping content the iPad does not
 know.
 
-- **Where.** `apps/mobile/test/document/mixed/`, in a Vitest project of its own run with
-  `pnpm --filter @nibloft/mobile test:mixed`, outside the default `pnpm test`.
-- **Server.** A throwaway local server from `startConnectionServers({ webDir })`, serving the web app built once per
-  run, with WebSocket upgrades forwarded to the collaboration route.
-- **Web client.** Headless Chromium through Playwright, signed in with a session cookie, typing into the real TipTap
-  editor and reading it from the page.
+- **Running it.** `pnpm --filter @nibloft/mobile test:mixed`, a Vitest project of its own
+  (`apps/mobile/vitest.mixed.config.mts`, files `test/document/mixed/*.mixed.mjs`), outside the default `pnpm test`.
+  Chromium comes from Playwright's cache, not the repository: install it once with
+  `pnpm --filter @nibloft/mobile exec playwright-core install --only-shell chromium`. Each file and each scenario runs
+  alone (`test:mixed <file> -t <name>`); the whole run takes about a minute.
+- **Server.** A throwaway local server per scenario from `startConnectionServers({ webDir, collab: true })`
+  (`test/connection/real-server.mjs`), which forwards WebSocket upgrades to the collaboration route. `global-setup.mts`
+  builds the web app once per run into a temporary directory.
+- **Web client.** `playwright-core`, pinned, drives headless Chromium: a browser per scenario and a fresh profile per
+  person, signed in with a session cookie, typing into the real TipTap editor with key events. Helpers added to the
+  page before it loads (`window.__mixed`) read the editor's document, selection and Yjs state; they write only to set
+  up a fixture (`setContent`) or to run a web command for a parity check. Each browser's process ID is appended to the
+  file `NIBLOFT_MIXED_PID_LOG` names, and the browser is stopped by that ID.
 - **The iPad's model.** The app's own TypeScript under Node: replica storage with the Node SQLite driver, the
-  connection client with the fixture transport and its fault injection (offline, dropped replies), catalog sync, the
-  download wire, and the editor session and controller driven by scripted `edits` batches as Swift sends them. No
-  React is involved.
-- **Assertions** compare the server's Yjs state, the browser's document and the iPad's projection, and read the
-  replica's tables directly. Every typed run carries a unique token, so "exactly once" is a count.
+  connection client over the fixture transport with fault injection (offline, held updates, dropped replies, a kill
+  without closing the replica), catalog sync, the download wire, signing in again through the real authorization
+  flow, and the editor session and controller driven by scripted `edits` batches as Swift sends them. No React,
+  simulator or native build is involved.
+- **Time.** The iPad runs on a manual clock in whole milliseconds; nothing sleeps to synchronise. The harness waits for
+  observable states (a token stored on the server, drawn in the browser, a room closed) with a bounded poll, and steps
+  over the catalog's two-second evaluation window explicitly.
+- **Assertions** compare the server's Yjs state, the browser's document, and the iPad's model, display and replica,
+  and read the replica's tables directly. Every typed run carries a unique token, so "exactly once" is a count. The
+  online scenario interleaves the two clients at random from a seed shown in its name and printed on failure;
+  `NIBLOFT_MIXED_SEED` replays it.
 
-| Scenario | Assertion |
-| --- | --- |
-| Both clients type in the same and in neighbouring paragraphs, online | All three states converge; each token appears exactly once and in its typed order. |
-| The web adds a table, a callout, an image and a plugin block; the iPad types, splits and joins around them and tries to delete across one | The blocks' Yjs item IDs and encoded bytes are unchanged, the browser still draws them, the iPad shows cards, the delete is refused. |
-| The web comments on a passage; the iPad types before, inside and after it and splits the paragraph after it | The comment's anchor resolves to the expected passage on the server and in the browser; an untouched passage still matches its quote. |
-| The iPad edits offline while the web edits; the iPad reconnects | Convergence; each iPad token appears once; one receipt per sent row. |
-| Kill and relaunch: the iPad edits offline, its replica is abandoned without closing and reopened from the same files, then reconnects. Also killed after dispatch and before the reply. | Every committed edit is visible after relaunch and reaches the server once; a replayed row returns its saved outcome and adds no history credit. |
-| Lost reply: the transport drops the reply to an applied request | The retry uses the same IDs and bytes; the body and receipts are unchanged by the replay. |
-| Revoked grant: the owner removes the iPad user's access while the iPad holds unsent edits and an open session | The replica holds no body, remote or acknowledged rows, head or search entry for the page; no server-authored token appears in any table; the recovery update holds only the iPad's typed tokens; the session is closed. |
-| History restore in the browser while the iPad edits offline | Convergence; iPad edits at surviving parents are visible; nothing is duplicated. |
-| Restore generation rotated while the iPad holds unsent edits | Integrating rows are sent once under the new generation with new IDs; the others are in recovery; no old ID is reused. |
-| Locked page, page moved to the trash and restored | The editor turns read-only and resumes with the same IDs. |
+| Scenario | Assertion | File |
+| --- | --- | --- |
+| Both clients type in the same and in neighbouring paragraphs, online, in a seeded random order | All states converge; each token appears exactly once and in its typed order. | `online` |
+| The web adds a table, a callout, an image and a plugin block; the iPad types, splits and joins around them, makes a paragraph after one, and tries to delete one and across one | The blocks' encoded bytes are unchanged, the browser still draws them, the iPad shows cards, both deletes are refused. | `protected` |
+| The web comments on a passage; the iPad types before, inside and after it and splits the paragraph after it | The comment's anchor resolves to the expected passage on the server and in the browser; an untouched passage still matches its quote. | `protected` |
+| The iPad edits offline while the web edits; the iPad reconnects | Convergence; each token appears once; one receipt per sent row. | `delivery` |
+| Kill and relaunch: the iPad edits offline, its replica is abandoned without closing and reopened from the same files, then reconnects. Also killed after dispatch and before the reply. | Every committed edit is visible after relaunch and reaches the server once; the replay returns the saved outcome and leaves body, receipts, history and edit stamp unchanged. | `delivery` |
+| Lost reply: the transport drops the reply to an applied request | The retry uses the same IDs and bytes; the body, receipts, history and edit stamp are unchanged by the replay. | `delivery` |
+| Revoked grant: the owner removes the iPad user's access while the iPad holds unsent edits and an open session | The replica holds no body, rows, head or search entry for the page; no server-authored token appears in any table; the recovery text holds only the iPad's unsent tokens; the session ends and asks nothing more. | `access` |
+| History restore in the browser while the iPad edits offline | Convergence; the iPad's edit at a surviving parent appears once; its edit inside the replaced paragraph and the browser's later text appear nowhere. | `access` |
+| Restore generation rotated while the iPad holds unsent edits | Integrating rows are sent once under the new generation with new IDs; the others are recovery text; no old ID is sent; a browser opening the page afresh writes nothing. | `access` |
+| Locked page, page moved to the trash and restored | The editor turns read-only and refuses typing; in the trash the session ends and the trash hold keeps the rows; after unlocking and restoring the same IDs and bytes are sent. | `access` |
+| The server loses text the iPad showed; the iPad signs in again with the editor closed | The iPad's copy keeps the text; it reaches the server once when the page next opens. | `faults` |
 
-**Fixtures per block family.** Each family has a web-authored fixture, generated with the web's real extensions like
-the model's fixtures, and an iPad-authored one. Each checks the iPad's display snapshot, the iPad's edit script, the
-resulting web document, and that the web opens the iPad's result without writing anything.
+**Fixtures per block family.** Web-authored fixtures are the model's own (`test/document/fixtures/editor-families.json`,
+written by the web's real extensions): the browser writes each through its editor, and the iPad's display must equal
+the family's golden (`test/document/edit/golden/`). Each scenario then runs an iPad edit script with the expected
+result of every edit, checks the iPad's display and the web document line by line, and opens the result in a fresh
+browser profile, which must write nothing. iPad-authored fixtures start from a page the iPad writes itself and are
+checked the same way. Atoms, cards and protected content have no iPad-authored fixture: the model cannot create them.
 
-| Family | Covered |
-| --- | --- |
-| Paragraphs | Typing, replace, split, join, alignment and colour kept |
-| Headings 1–3 | Type changes both ways, Enter at start and end |
-| Bulleted, numbered, to-do lists | Nesting, continuation paragraphs, `start` and numbering type, check, indent, outdent, Enter on an empty item, Backspace at the start |
-| Quotes | Nested list inside, nested quote, Enter, Backspace lift, insertion |
-| Dividers | Insertion, deletion, Enter on a divider |
-| Hard breaks and marks | Bold, italic, underline, strikethrough, code, link, text colour, highlight, overlapping marks |
-| Inline atoms | Mentions, dates, page links, link chips and inline maths kept, deleted as a unit, text typed beside them |
-| Protected content | Unknown marks and attributes, opaque inline content and every opaque block family above: kept and refused |
+| Family | Web-authored, edited on the iPad | Written on the iPad |
+| --- | --- | --- |
+| Paragraphs | Typing, replace, split, join, alignment and colour kept | Paste, replace, split, join |
+| Headings 1–3 | Type changes both ways, Enter at start and end | The same |
+| Bulleted, numbered, to-do lists | Check, indent, outdent, Enter on an empty item, Backspace at the start | Items made with Enter, indent, check, Enter on an empty item |
+| Quotes | Enter, Backspace lift, a new quote, typing in a quoted list | A new quote, Enter inside it, a list in it |
+| Dividers | Insertion, deletion, Enter on a divider | Insertion, Enter on one |
+| Hard breaks and marks | Toggles, overlapping marks, links, colour, a hard break, typing in a mark | Overlapping marks and a hard break |
+| Inline atoms | Mentions, dates, page links, link chips and inline maths: deleted as a unit, text typed beside them, the others kept | — |
+| Cards | Every block the iPad shows as a card: kept byte for byte, Enter after one, deletes refused | — |
+| Content of a newer web version | Unknown marks, attributes, inline nodes and blocks, stored through the server: kept byte for byte, edits on them refused | — |
+
+**Parity with the web.** `parity` makes the same edit on two copies of a fixture, on the iPad as an `edits` intent and
+in the browser with keys or the web's command, and compares the two documents: Enter at the start and end of a
+heading, Enter at the end of a list item and in a quote, Backspace at the start of a paragraph, of a later list item
+and of a quote inside an item, Tab and Shift-Tab.
+
+**Known faults.** Each is reduced to its smallest sequence in the scenario's comment and kept asserting the correct
+behaviour as `it.fails`, so the run stays green while the fault exists and turns red once it is fixed. A failure in a
+scenario's setup fails the test instead of counting as the expected failure.
+
+| Scenario | Fault | Where |
+| --- | --- | --- |
+| The iPad types at the end of a paragraph whose second text node the browser has just merged away | The typing is acknowledged and then shows nowhere. | `replace` in `packages/document-model/src/edits.ts` writes into the last text node; see Paragraphs with two text nodes under [Not yet supported](#not-yet-supported). |
+| The browser types at the end of a two-node paragraph while the iPad splits it | The iPad's text appears twice. | `split` and `truncate` in `edits.ts` delete the whole second node and write a copy. |
+| After signing in again with the editor closed, the text the server lost is sent without waiting for the editor | It is sent only when the page next opens. | `reconcile` in `send.ts` with `knownServerState`; see [Known differences from the web](#known-differences-from-the-web). |
+| Today's web opens a body holding content of a newer web version | The web deletes the unknown content and writes edit attributes. | The web editor (y-tiptap), not the iPad. |
+| A paragraph after a bulleted list made a bullet | The iPad makes a new list; the web joins the list above. | `convertToList` in `edits.ts`. |
+
+**Shown to fail.** Each part of the bar was checked with a temporary change to product code, reverted afterwards,
+that the matching scenario caught: rows merged before sending keep only the first row's update (offline and kill
+scenarios, no convergence); Enter leaves the moved text in the first paragraph (paragraph families); ending access
+keeps the page's remote rows (revoked grant); an edit may cross unknown content (newer web version, refused edit
+applied and the unknown mark's text changed).
 
 **What the simulator and an iPad add.** The Node harness does not run Swift. The simulator check
 (`scripts/ios-document-editor-check.mjs`, against a local fixture server) covers batching with the real controller (a
