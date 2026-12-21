@@ -31,7 +31,7 @@ import {
 } from "./model";
 import { PdfChanged } from "./pdf";
 import { attachmentGrantKey, downloadOwner, removeAsset, removePage, removePages } from "./purge";
-import { refreshCoverManifests } from "./covers";
+import { coversDue, refreshCoverManifests } from "./covers";
 import { settingsSource } from "./settingsSource";
 import { ReaderScopes, type ReadFailure } from "./readers";
 import { dirtyPages, retentionTables } from "./retention";
@@ -1620,11 +1620,18 @@ export class DownloadQueue {
   /** A saved cover changed. Fetch its picture with the page's other images if the offline copy lacks it. */
   private async coverChanged(pageIds: string[]) {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) return;
+    // Nearly every batch finds nothing due: read first, and take a writer turn only for a page that is. The read is a
+    // hint; the write decides again from the rows as they are then.
     const due = await this.replica
-      .write(function* (tx) {
-        yield* fence(tx);
-        return yield* refreshCoverManifests(tx, pageIds);
-      })
+      .readSnapshot((tx) => coversDue(tx, pageIds))
+      .then((hint) =>
+        hint.length
+          ? this.replica.write(function* (tx) {
+              yield* fence(tx);
+              return yield* refreshCoverManifests(tx, pageIds);
+            })
+          : [],
+      )
       .catch(() => []);
     if (!due.length) return;
     this.invalid = this.pending = true;
