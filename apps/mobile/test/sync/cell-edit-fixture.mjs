@@ -32,6 +32,8 @@ export async function fixture(cleanup, { legacy = false, migrations: replicaMigr
   const calls = [];
   /** Every request the device sent, with its path and the status it got. */
   const requests = [];
+  /** Every refusal the device got (status 400 and up): its path, status and the server's error code. */
+  const answers = [];
   let beforeSend,
     intercept,
     onReply,
@@ -103,6 +105,13 @@ export async function fixture(cleanup, { legacy = false, migrations: replicaMigr
         const unsupported = commands && !exactBases && JSON.parse(request.body).commands.some((command) => command.payload.exactBases);
         const response = unsupported ? { status: 400, headers: {}, body: '{"error":"invalid_input"}' } : await local.transport(request);
         requests.push({ method: request.method ?? "GET", path: new URL(request.url).pathname, status: response.status });
+        if (response.status >= 400) {
+          let error;
+          try {
+            error = JSON.parse(response.body).error;
+          } catch {}
+          answers.push({ path: new URL(request.url).pathname, query: new URL(request.url).search, status: response.status, error });
+        }
         if ((legacy || !exactBases || !revisionsBatch) && response.status === 200 && discovery) {
           const body = JSON.parse(response.body);
           if (legacy) delete body.operations.commands.exactCellDependencies;
@@ -162,6 +171,7 @@ export async function fixture(cleanup, { legacy = false, migrations: replicaMigr
     open,
     calls,
     requests,
+    answers,
     advertiseExactBases: (enabled) => {
       exactBases = enabled;
     },

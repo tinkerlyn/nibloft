@@ -27,6 +27,7 @@ import {
   releaseTrashHold,
   settleDrafts,
 } from "../document/edit/access";
+import { endDeletedRowBodies, endRowBodies, endRowBodyGeneration, endUnlistedRowBodies, settleHeldRow } from "../document/edit/rows";
 import { purgePageDownloads } from "../downloads/purge";
 import type { CatalogCursor, CatalogState, CompleteChanges, PageFrame, SyncServices } from "./types";
 
@@ -163,17 +164,22 @@ function* endDocumentPage(tx: WriteTransaction, pageId: string, now: number): Ta
  * the trashed page that holds them no longer shows in the trash (deleted for good, or out of view). A page listed
  * again as something other than a Document (a restore can bring back an older page type) has no Document to send its
  * rows to: access ends for it as the hold is released. The type check of the catalog's own pages misses it, because
- * the previous catalog did not list it.
+ * the previous catalog did not list it. A database row's body the catalog does not list, whose hold records its
+ * database, is released once its database's projection lets it be read (`settleHeldRow`), and never purged as a
+ * catalog page: that purge would clear the database's projections. A row body its hold no longer holds ends once
+ * the catalog does not list its database (`endUnlistedRowBodies`).
  */
 function* settleTrash(tx: WriteTransaction, trash: ReadonlySet<string>, now: number): Task<void> {
   const holds = yield* readTrashHolds(tx);
-  for (const { page_id, root } of holds) {
+  for (const { page_id, root, database_id } of holds) {
     const [listed] = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = ?", ["page:" + page_id]);
     if (listed) {
       yield* releaseTrashHold(tx, page_id);
       if (!hasDocumentBody(JSON.parse(listed.frame) as PageFrame)) yield* endDocumentPage(tx, page_id, now);
-    } else if (!trash.has(root)) yield* purgePage(tx, page_id, true, now, holds.length > 1);
+    } else if (database_id !== null) yield* settleHeldRow(tx, page_id);
+    else if (!trash.has(root)) yield* purgePage(tx, page_id, true, now, holds.length > 1);
   }
+  yield* endUnlistedRowBodies(tx, now);
 }
 
 function* purgePage(
@@ -240,6 +246,8 @@ export function* purgeConfirmedPermanentDelete(tx: WriteTransaction, id: string,
     yield* purgePage(tx, page.id, true, now, pages.length > 1);
     yield* purgeSourceInk(tx, page.id);
   }
+  const deleted = pages.map((page) => page.id);
+  yield* endDeletedRowBodies(tx, now, deleted);
 }
 
 export async function finishFilePurges(replica: Replica) {
@@ -294,6 +302,7 @@ export async function removeConfirmedSpace(replica: Replica, id: string, generat
         }
       }
     }
+    if (kind === "delete") yield* endDeletedRowBodies(tx, now, [...pages]);
     yield* removeSavedSearchAuthority(tx, "workspaceId", id);
     yield* pruneSpaceMembership(tx, state.session, generation);
     yield* refreshLinkedDocuments(tx, [...pages]);
@@ -358,11 +367,16 @@ export async function replaceCatalog(
       const removed = !kept.has(frameKey(frame));
       yield* purgePage(tx, frame.id, removed, now, purge.length > 1, source, removed ? trashHold(frame, previousPages, trash, watermark) : undefined);
     }
+    if (changedGeneration || replica.restoredFromBackup) yield* endRowBodyGeneration(tx, now, new Set(before.map(({ id }) => id)));
     yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
     yield* tx.run({ table: "space_departed_pages" }, "DELETE FROM space_departed_pages");
     for (const frame of frames) yield* putFrame(tx, frame, read);
     // A row can receive its own grant in the same snapshot that drops its database.
-    for (const frame of lost) if (frame.kind === "database") yield* purgeSourceInk(tx, frame.id);
+    for (const frame of lost) {
+      if (frame.kind !== "database") continue;
+      yield* purgeSourceInk(tx, frame.id);
+      yield* endRowBodies(tx, now, { database: frame.id }, watermark);
+    }
     const lostSpaces = previousFrames.flatMap((frame) => (frame.type === "space" && !kept.has(frameKey(frame)) ? [frame.id] : []));
     for (const id of lostSpaces) yield* removeSavedSearchAuthority(tx, "workspaceId", id);
     if (lost.length || lostSpaces.length) yield* fenceLibraryScope(tx);
@@ -513,8 +527,11 @@ export async function applyChanges(
       }
       yield* putFrame(tx, frame, read);
     }
-    for (const [key, frame] of removed)
-      if (frame.type === "page" && frame.kind === "database" && !upserts.has(key)) yield* purgeSourceInk(tx, frame.id);
+    for (const [key, frame] of removed) {
+      if (frame.type !== "page" || frame.kind !== "database" || upserts.has(key)) continue;
+      yield* purgeSourceInk(tx, frame.id);
+      yield* endRowBodies(tx, now, { database: frame.id }, batch.watermark);
+    }
     yield* pruneSpaceMembership(tx, session, batch.watermark.incarnation);
     yield* refreshLinkedDocuments(tx, accessChanged);
     yield* settleTrash(tx, trash, now);

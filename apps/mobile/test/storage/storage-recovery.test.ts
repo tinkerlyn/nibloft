@@ -668,3 +668,63 @@ describe("namespace recovery and feature hooks", () => {
     await manager.delete(identity, { discardUnsent: true });
   });
 });
+
+describe("recovery text is unsent work whatever was registered", () => {
+  // A page's recovery text: what was typed and not sent when access to it ended, as an update holding only that text.
+  const recoveryText = (store: Awaited<ReturnType<ReplicaManager["open"]>>) =>
+    store.write((tx) =>
+      tx.run(
+        { table: "sync_detached_updates", key: "p" },
+        "INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES ('p', 'recovered-text', ?)",
+        [Uint8Array.of(1, 2, 3)],
+      ),
+    );
+
+  test("refuses to delete a replica that holds recovery text, open or closed, with no feature registered, and salvages it", async () => {
+    const { root, files } = await fixture();
+    const manager = new ReplicaManager(nodeSql, files);
+    const store = await manager.open(identity);
+    await recoveryText(store);
+    await expect(manager.delete(identity)).rejects.toMatchObject({ code: "pending-work" });
+    await store.close();
+    await expect(manager.delete(identity)).rejects.toMatchObject({ code: "pending-work" });
+    const db = await nodeSql.open(join(root, "accounts", keyOf(identity)));
+    await db.run("UPDATE replica_migrations SET checksum = 'edited' WHERE id = ?", [replicaMigrations[0]!.id]);
+    await db.close();
+    await expect(manager.open(identity)).rejects.toMatchObject({ code: "migration" });
+    const salvaged = await manager.salvageQuarantined(identity);
+    expect(salvaged.detachedUpdates).toEqual([{ page_id: "p", operation_id: "recovered-text", bytes: Uint8Array.of(1, 2, 3) }]);
+    expect(salvaged.counts.detachedUpdates).toEqual({ recovered: 1, unreadable: 0, exact: true });
+    expect(salvaged.unreadable).toEqual([]);
+    expect(salvaged.featureWork).toEqual({});
+  });
+
+  test("a replica opened without the sync feature has no recovery text: nothing keeps it, and salvage finds none missing", async () => {
+    const { root, files } = await fixture();
+    // The storage layer's own migrations, before any feature's.
+    const base = replicaMigrations.slice(0, 2);
+    const manager = new ReplicaManager(nodeSql, files, base);
+    const store = await manager.open(identity);
+    expect(await store.read("SELECT 1 FROM sqlite_schema WHERE name = 'sync_detached_updates'")).toEqual([]);
+    await store.close();
+    const db = await nodeSql.open(join(root, "accounts", keyOf(identity)));
+    await db.run("UPDATE replica_migrations SET checksum = 'edited' WHERE id = ?", [base[0]!.id]);
+    await db.close();
+    await expect(manager.open(identity)).rejects.toMatchObject({ code: "migration" });
+    const salvaged = await manager.salvageQuarantined(identity);
+    expect(salvaged.detachedUpdates).toEqual([]);
+    expect(salvaged.counts.detachedUpdates).toEqual({ recovered: 0, unreadable: 0, exact: true });
+    expect(salvaged.unreadable).toEqual([]);
+    const fresh = await new ReplicaManager(nodeSql, (await fixture()).files, base).open(identity);
+    await fresh.close();
+  });
+
+  test("deletes a replica without the sync feature's tables when nothing else is unsent", async () => {
+    const { files } = await fixture();
+    const manager = new ReplicaManager(nodeSql, files, replicaMigrations.slice(0, 2));
+    const store = await manager.open(identity);
+    await store.close();
+    await manager.delete(identity);
+    expect(await code(manager.salvageQuarantined(identity))).toBe("identity-mismatch");
+  });
+});

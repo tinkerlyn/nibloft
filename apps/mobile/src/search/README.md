@@ -56,7 +56,7 @@ The page index doesn't use secure-delete. Without it, FTS5 removes a row from th
 - **Signing out and account recovery** empty the index in their own transaction with FTS5 `delete-all` (`purgeReplicaDerivedData`). Nothing is left for a later scrub.
 - **Older versions of pages the account can still read** stay: a renamed page's earlier title and a body's earlier text remain in old segments, unreachable by search, until FTS5 merges them. This is the accepted trade-off.
 
-SQLite's own `secure_delete` pragma is on for the replica, so pages freed by a scrub are overwritten in the file.
+SQLite's own `secure_delete` pragma is on for the replica, so pages freed by a scrub are overwritten in the file. The `optimize` write owes a log scrub, and so does each write of the worker that deleted retired entries (a database row's body has entries but no `search_pages` row, so for it these deletions are the whole removal); the removal worker calls `scrubLog()` once, at its end: a truncating checkpoint that cuts the write-ahead log, which still holds the index's earlier segments and the deleted entries, to zero bytes. A reader holding a snapshot leaves it owed for the next scrub, opening or closing (see [the storage README](../storage/README.md)).
 
 ### Other removal rules
 

@@ -118,7 +118,7 @@ export const pendingSyncWork = {
   salvage: [
     { table: "sync_outbox", columns: ["command", "effect", "reason"], where: unsent },
     { table: "page_cover_drafts", columns: ["command_id", "hash", "size", "filename", "content_type"], where: "hash IS NOT NULL" },
-    { table: "sync_detached_updates", columns: ["page_id", "operation_id", "bytes"] },
+    // sync_detached_updates is salvaged by the storage layer itself (QuarantineSalvage.detachedUpdates).
   ],
 };
 

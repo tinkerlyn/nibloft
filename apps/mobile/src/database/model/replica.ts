@@ -25,6 +25,7 @@ import { isGenerationReset, readCatalogState } from "../../sync/catalog";
 import type { CommandContext, PageFrame } from "../../sync/types";
 import { recoveryLocked } from "../../sync/outbox";
 import { fenceReferencedInk, purgeSourceInk } from "../../ink/sync/cache";
+import { endRowBodies } from "../../document/edit/rows";
 import { forgetDirectories } from "../../people/store";
 import { forgetMemberships, heldRows, pruneMemberships } from "./membershipStore";
 import { clearDatabaseProjections, clearSelection, framesTable, purgeDatabasePage, receiptTable, revokeDatabaseGrants, suspendSourceAssets, unavailableSelectionKey } from "./purge";
@@ -745,10 +746,12 @@ function* invalidateProjection(
     yield* suspendPageAssets(tx, selection.rowId);
     yield* purgeDatabasePage(tx, selection.rowId);
     if (currentSource) yield* purgeSourceInk(tx, selection.databaseId, undefined, selection.rowId);
+    if (currentSource) yield* endRowBodies(tx, Date.now(), { database: selection.databaseId, row: selection.rowId });
   } else if (denied || reason === "cursor_ahead") {
     yield* suspendSourceAssets(tx, selection);
     yield* clearSelection(tx, key);
     if (denied && currentSource) yield* purgeSourceInk(tx, selection.databaseId);
+    if (denied && currentSource) yield* endRowBodies(tx, Date.now(), { database: selection.databaseId });
     if (denied && old) yield* discardUnusedApplied(tx, selection);
   } else if (reason === "projection_unavailable" && old?.cursor && !selection.rowId && !selection.owner) {
     // An expired checkpoint no longer selects sibling downloads. Editors
@@ -844,6 +847,7 @@ function* publishProjection(
     yield* fenceReferencedInk(tx, selection.databaseId, undefined, key);
     yield* purgeSourceInk(tx, selection.databaseId, key);
   }
+  if (!selection.owner && !selection.rowId) yield* endRowBodies(tx, Date.now(), { database: selection.databaseId, selection: key });
   if (!selection.owner && (batch.replace || previous?.watermark.seq !== watermark.seq) && (yield* retireMissingRows(tx, selection))) {
     return false;
   }

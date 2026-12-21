@@ -113,3 +113,14 @@ export const abandonedUploadsMigration: Migration = {
     ) STRICT`,
   ],
 };
+
+/**
+ * A truncating checkpoint is owed (`oweLogScrub`, `Replica.scrubLog`): a write deleted text of a page whose access
+ * ended or whose download was removed, and the write-ahead log keeps earlier versions of the database pages that held
+ * it until the log is folded into the database and truncated. One row while owed.
+ */
+export const logScrubMigration: Migration = {
+  owner: "R01",
+  id: 4,
+  statements: ["CREATE TABLE replica_log_scrub (owed INTEGER PRIMARY KEY CHECK (owed = 1)) STRICT"],
+};

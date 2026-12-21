@@ -18,7 +18,8 @@ import {
 } from "../../../src/document/edit/journal";
 import { DocumentJournal } from "../../../src/document/edit/journal";
 import { readRecoveredText, serverColumn } from "../../../src/document/edit/access";
-import { documentServerStateMigration } from "../../../src/document/edit/migration";
+import { documentRowSourceMigration, documentServerStateMigration } from "../../../src/document/edit/migration";
+import { logScrubMigration } from "../../../src/storage/base/migrations";
 import { DocumentSender, SESSION_REQUESTS, UPDATE_REFUSALS, type DraftPolicy, type DraftState, type SendContext } from "../../../src/document/edit/send";
 import { appendDocumentUpdate, replaceLocalDocumentUpdates, type Replica, type Task } from "../../../src/storage";
 import { ReplicaManager } from "../../../src/storage/manager";
@@ -325,7 +326,8 @@ describe("journal rows", () => {
 
   it("journals and reads rows on a replica opened before the mark's migration, and they stay unmarked after it", async () => {
     const before = replicaMigrations.slice(0, replicaMigrations.indexOf(documentServerStateMigration));
-    expect(replicaMigrations.at(-1)).toBe(documentServerStateMigration);
+    // The upgrade runs the mark's migration and the two after it, which touch no editor row.
+    expect(replicaMigrations.slice(before.length)).toEqual([documentServerStateMigration, documentRowSourceMigration, logScrubMigration]);
     const device = await legacyDevice(before);
     const e = editor();
     const [lost, typed, repair] = [newId(), newId(), newId()];

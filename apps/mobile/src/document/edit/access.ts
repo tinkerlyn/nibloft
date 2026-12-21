@@ -482,12 +482,13 @@ export function* accessEndedEarlier(tx: ReadTransaction, pageId: string): Task<b
 
 /**
  * The plain-text buffer as the reader shows it. A buffer holds the whole text the person saw, other people's included,
- * so for a draft out of reach (`outOfReach`), whatever its create command's state, it is shown only as the text an end
- * of access would keep (`endedDraftText`). Nothing stored changes: the buffer stays until the draft ends or is
- * discarded.
+ * so for a draft out of reach (`outOfReach`), whatever its create command's state, and for a database row's draft
+ * the trash holds while the row is not readable (`heldRow`, `heldRowBody` in rows.ts), it is shown only as the text an
+ * end of access would keep (`endedDraftText`). Nothing stored changes here: either keeps its buffer until the draft
+ * ends or is discarded, and a row released from its hold shows its buffer whole again.
  */
-export function* shownBuffer(tx: ReadTransaction, pageId: string, buffer: string | null): Task<string | null> {
-  if (buffer === null || (yield* outOfReach(tx, pageId)) === undefined) return buffer;
+export function* shownBuffer(tx: ReadTransaction, pageId: string, buffer: string | null, heldRow = false): Task<string | null> {
+  if (buffer === null || (!heldRow && (yield* outOfReach(tx, pageId)) === undefined)) return buffer;
   return (yield* endedDraftText(tx, pageId)) ?? "";
 }
 
@@ -557,20 +558,29 @@ export function* settleDrafts(tx: WriteTransaction, session: string, generation:
 
 /**
  * The page moved to the trash, by itself or with the trashed page `root`. Its unacknowledged rows stay with their IDs,
- * an editor page is blocked as `gone` until a newer catalog lists it again, and the hold records `root`. A page created
- * on this iPad keeps its draft, with or without rows, and its acknowledged rows, which the draft is edited on:
- * `"local"`. Returns false when there is nothing to keep.
+ * an editor page is blocked as `gone` until a newer catalog lists it again, and the hold records `root`, and for a
+ * database row's body its database (`database`, migration 606). A page created on this iPad keeps its draft, with or
+ * without rows, and its acknowledged rows, which the draft is edited on: `"local"`. Returns false when there is
+ * nothing to keep.
  */
 export function* holdTrashedDocument(
   tx: WriteTransaction,
   pageId: string,
-  hold: { root: string; generation: string; stamp: string },
+  hold: { root: string; generation: string; stamp: string; database?: string },
 ): Task<false | "unsent" | "local"> {
   if (!(yield* editorTables(tx))) return false;
   const rows = yield* pendingRows(tx, pageId);
   const draft = (yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [pageId])).length > 0;
   if (!rows.length && !draft) return false;
-  yield* tx.run({ table: "document_trash", key: pageId }, "INSERT OR REPLACE INTO document_trash(page_id, root) VALUES (?, ?)", [pageId, hold.root]);
+  if (hold.database === undefined) {
+    yield* tx.run({ table: "document_trash", key: pageId }, "INSERT OR REPLACE INTO document_trash(page_id, root) VALUES (?, ?)", [pageId, hold.root]);
+  } else {
+    yield* tx.run({ table: "document_trash", key: pageId }, "INSERT OR REPLACE INTO document_trash(page_id, root, database_id) VALUES (?, ?, ?)", [
+      pageId,
+      hold.root,
+      hold.database,
+    ]);
+  }
   if (rows.some(({ edit }) => edit)) {
     yield* tx.run(
       { table: "document_heads", key: pageId },
@@ -582,10 +592,15 @@ export function* holdTrashedDocument(
   return draft ? "local" : "unsent";
 }
 
-/** Pages whose rows the trash holds, with the trashed page that holds them. */
-export function* readTrashHolds(tx: ReadTransaction): Task<{ page_id: string; root: string }[]> {
+/**
+ * Pages whose rows the trash holds, with the trashed page that holds them, and for a database row's body its database
+ * (migration 606; null for a catalog page, and on replicas before it).
+ */
+export function* readTrashHolds(tx: ReadTransaction): Task<{ page_id: string; root: string; database_id: string | null }[]> {
   if (!(yield* editorTables(tx))) return [];
-  return yield* tx.all<{ page_id: string; root: string }>("SELECT page_id, root FROM document_trash ORDER BY page_id");
+  // Every column: replicas older than migration 606 have no database_id.
+  const holds = yield* tx.all<{ page_id: string; root: string; database_id?: string | null }>("SELECT * FROM document_trash ORDER BY page_id");
+  return holds.map(({ page_id, root, database_id }) => ({ page_id, root, database_id: database_id ?? null }));
 }
 
 /** The page is back from the trash; its `gone` block clears once the sender sees it writable in the newer catalog. */
@@ -604,10 +619,9 @@ export type Reconciled = { renumbered: string[]; contained: number; recovered: n
  * remote and acknowledged rows are added: a body downloaded before a row was acknowledged lacks that row, and an editor
  * row typed on top of it can only integrate on top of it. This takes those rows to be of this generation. For a
  * catalog page they are: a restore generation change deletes them from the replica (the catalog's purge, or a trash
- * hold, which keeps an edited page's unacknowledged rows only). A database row's Document body has no such purge yet:
- * its remote and acknowledged rows of an earlier generation stay, and would be added here (the editor README, "Not yet
- * supported"). When a row is of an earlier generation, the body alone: what the server took in the old generation is
- * not known to be in the body it was restored to.
+ * hold, which keeps an edited page's unacknowledged rows only); for a database row's Document body, the same write
+ * deletes them (`endRowBodyGeneration`). When a row is of an earlier generation, the body alone: what the server took
+ * in the old generation is not known to be in the body it was restored to.
  */
 export function* knownServerState(tx: ReadTransaction, pageId: string, body: Uint8Array, target: { generation: string }): Task<Uint8Array | undefined> {
   const rows = yield* pendingRows(tx, pageId);
@@ -629,6 +643,52 @@ export function* knownServerState(tx: ReadTransaction, pageId: string, body: Uin
 }
 
 type Target = { session: string; generation: string };
+
+/**
+ * The sequences of the page's remote and acknowledged rows that its downloaded body of `generation` holds: applying one
+ * to the body changes nothing and leaves nothing pending. A row of an earlier generation is never among the page's
+ * rows: the catalog's write that saw the new generation deleted them, for a catalog page in its purge and for a
+ * database row's body in `endRowBodyGeneration`, and the sender acknowledges a row only in its own session and
+ * generation. So a row the body lacks is one the server took in this generation, stored after the body was
+ * downloaded, and stays.
+ */
+function* coveredRows(tx: ReadTransaction, pageId: string, generation: string): Task<number[]> {
+  const [stored] = yield* tx.all<{ body: Uint8Array }>(
+    `SELECT body FROM download_pages WHERE page_id = ? AND kind = 'document' AND generation = ? AND body IS NOT NULL
+       AND reason IS NOT 'body_unavailable'`,
+    [pageId, generation],
+  );
+  if (!stored) return [];
+  const rows = yield* tx.all<{ sequence: number; bytes: Uint8Array }>(
+    "SELECT sequence, bytes FROM document_updates WHERE page_id = ? AND acknowledged = 1 ORDER BY sequence",
+    [pageId],
+  );
+  if (!rows.length) return [];
+  const doc = new Doc();
+  try {
+    applyUpdate(doc, stored.body);
+    let changed = false;
+    doc.on("update", () => {
+      changed = true;
+    });
+    const covered: number[] = [];
+    for (const row of rows) {
+      if (doc.store.pendingStructs || doc.store.pendingDs) break;
+      changed = false;
+      try {
+        applyUpdate(doc, row.bytes);
+      } catch {
+        break;
+      }
+      if (!changed && !doc.store.pendingStructs && !doc.store.pendingDs) covered.push(row.sequence);
+    }
+    return covered;
+  } catch {
+    return [];
+  } finally {
+    doc.destroy();
+  }
+}
 
 /**
  * The page's unacknowledged draft of an earlier catalog session in the target's restore generation, after signing in
@@ -760,9 +820,10 @@ export function* reconcilingRecovers(tx: ReadTransaction, pageId: string, base: 
  *
  * Rows of the target before that point keep their IDs. Remote and acknowledged rows stay when every row is of the
  * target's generation, as the server's copy they are, until a body covers them; when a row is of an earlier
- * generation they are deleted. The head is deleted. Returns undefined, changing nothing, when the page has no row of
- * another session or generation, or has draft rows of a draft of the current session, which keep the drafts'
- * lifecycle. Throws when the base itself is incomplete.
+ * generation, those the page's downloaded body of the target's generation holds are deleted (`coveredRows`), and the
+ * others, which the server took in the target's generation, stay. The head is deleted. Returns undefined, changing
+ * nothing, when the page has no row of another session or generation, or has draft rows of a draft of the current
+ * session, which keep the drafts' lifecycle. Throws when the base itself is incomplete.
  *
  * A draft of an earlier catalog session in the target's generation (signing in again with unsent draft rows) is
  * reconciled the same way, its rows taking the draft's session, and joins the target's session in the same write.
@@ -787,7 +848,14 @@ export function* reconcileDocumentRows(
   const drafted = new Set(rows.flatMap(({ edit, operation_id }) => (edit ? [] : [operation_id])));
   const writer = storageTransaction(tx);
   if (rows.some(({ generation }) => generation !== target.generation)) {
-    yield* writer.runInternal({ table: "document_updates", key: pageId }, "DELETE FROM document_updates WHERE page_id = ? AND acknowledged = 1", [pageId]);
+    const covered = yield* coveredRows(tx, pageId, target.generation);
+    if (covered.length) {
+      yield* writer.runInternal(
+        { table: "document_updates", key: pageId },
+        "DELETE FROM document_updates WHERE page_id = ? AND acknowledged = 1 AND sequence IN (SELECT value FROM json_each(?))",
+        [pageId, JSON.stringify(covered)],
+      );
+    }
   }
   yield* deleteRows(tx, pageId, [...contained.filter((id) => !drafted.has(id)), ...dropped]);
   for (const id of contained) {
