@@ -1204,8 +1204,10 @@ The next slice mounts the session in a screen. What the screen has to handle:
   is an expected failure for a known fault: the repair after a refusal for a missing dependency sends what the server
   lost a second time when it was journaled behind a row typed into it (seed 7202 of `session.random`). The seeds of
   `session.random` that show it are listed in `KNOWN_RESENT` and say so in the test's name instead of failing, only
-  where the update accepted once too often was sent by one iPad under two IDs and holds text the server lost and none
-  of that iPad's typing: the iPad's own typing accepted twice fails any seed. The epoch
+  where the update accepted once too often was sent by one iPad under two IDs and its decoded text holds text the
+  server lost and none of that iPad's typing: the iPad's own typing accepted twice fails any seed. Seed 61243 shows
+  another, unknown fault of the session (an iPad's session ends read-only with a journaled token neither sent nor
+  recovered), not reduced yet: it is listed in `KNOWN_UNEXPLAINED`, must fail, and says so in its name. The epoch
   checks in `refreshBody` and `apply` have none: each backs the other, and a body that reaches a later build adds
   nothing that build lacks, because the body is server state the build read itself, so no test can tell either check
   apart.
@@ -1315,36 +1317,48 @@ by character. So a draft keeps what each save typed, as editor rows do, and noth
   web are missing, a line he deleted is back, words he typed into the person's line are gone. A save diffed from that
   lost what it did not show: typing into a line Bob had deleted, Bob's words in a line the person deleted, and, where a
   row changed a line of the body, part of the person's own typing that Yjs holds back without it (seeds 7101 and 7117
-  of `send.random`). So a draft is partial (`partial` in `drafts.ts`) when its rows leave Yjs structs or deletions
-  pending, or when its page's body was removed while it lasted and none is back: migration 607's trigger marks the
-  draft (`document_drafts.body_removed`) whenever a stored body of its page is deleted, whoever deletes it. A partial
-  draft offers no text and no base, a save without a base or with an incomplete base is refused and writes nothing,
-  and the rows stay and are sent meanwhile. What the person sees:
+  of `send.random`). The rule: never show an older state than was shown. A draft is partial (`partial` in
+  `drafts.ts`) when its rows leave Yjs structs or deletions pending, or when the read has no body it may use
+  (`readableDocument`) though the iPad held one: one is stored and the read may not use it, whatever says no (the
+  comparison is of "stored" against "readable", not of reasons, so a reason added later is covered too), or one was
+  deleted while the draft lasted, which migration 607's trigger marks (`document_drafts.body_removed`). A partial draft
+  offers no text and no base, a save without a base or with an incomplete base is refused and writes nothing, and the
+  rows stay and are sent meanwhile. What the person sees:
   - **Waiting**, while the body is still to come: `LocalDocument` shows the reader's loading state, or why it cannot
     load (offline), never the body read-only. The open reader asks the queue for the body, so online it comes back
-    without the person doing anything, and the draft is offered again, whole and editable.
+    without the person doing anything, and the draft is offered again, whole and editable. A pane open and editable
+    when its body becomes unusable saves what is in the field on the base it read, which is whole, then turns to the
+    loading state.
   - **Refused**, when the body is there and the rows still cannot apply on it (the server lost what they build on), or
     the sender has blocked the draft: the refusal as for any draft, `documentReader.draft.dependencies` or the
-    sender's reason, with what the person typed (their recorded typing, never the partial text) to copy, and Copy and
-    Discard. A plain-text buffer shows as before.
+    sender's reason, with what the person typed (their recorded typing, never the partial text), Copy and Discard. A
+    save that only moved lines records no typing: then the field is empty and there is no Copy, only Retry and Discard.
+    A plain-text buffer shows as before. Offline, the reader shows `dependencies` before the sender has refused the
+    rows, while the sidebar's recovery list, which reads the replica's tables and cannot see what Yjs holds back,
+    lists the draft only once the sender has blocked it.
   - **Editable**, for a draft that never had a body (a page made offline, or one not downloaded yet): everything it
-    shows is the person's own, and the server's concurrent edits are those of any draft read from an older body.
+    shows is the person's own, and other people's edits since merge as two clients' concurrent edits would.
 
-  The routes by which a body goes, and what each does now:
+  Every way a body the iPad held stops being usable, and what catches it:
 
-  | Route | Draft |
-  | --- | --- |
-  | The catalog's purge of a page in the trash, then a restore | marked; waits once restored |
-  | Remove downloads or eviction | marked; waits. Only with no reader open on the page (an open reader protects its body, `protectedPages` in downloads/model.ts) and no unsent row (retention keeps those), so for a draft whose pane closed before its body held every acknowledged row |
-  | A restore generation | the draft is of an earlier generation: its text with Copy and Discard, never editable |
-  | Signing in again | the rows are reconciled on the server's copy first; a removed body is marked as above |
-  | The queue replacing a body (another generation or kind) | marked; editable again once the new body is stored in the same write |
-  | A body older than the rows need | not marked; partial while the rows leave changes pending, refused as above |
-  | Rows of build 11 and earlier | the same rule; migration 607 marks drafts left with no body and an acknowledged row |
-  | A held database row's body (migration 606's holds purge it) | marked; waits once released |
-  | The queue's placeholder row, never a body | not marked |
+  | Route | Caught by | Draft |
+  | --- | --- | --- |
+  | The catalog's purge of a page in the trash, then a restore | deleted: the trigger | waits once restored |
+  | Remove downloads or eviction | deleted: the trigger | waits. Only with no reader open on the page (an open reader protects its body, `protectedPages` in downloads/model.ts) and no unsent row (retention keeps those), so for a draft whose pane closed before its body held every acknowledged row |
+  | A held database row's body (migration 606's holds purge it) | deleted: the trigger | waits once released |
+  | The queue's refresh or a failed download writes `body_unavailable` onto the stored body (the page trashed or unavailable on the server before the next catalog) | stored, not readable | waits; the body comes back with the page |
+  | A stored body of another generation or kind | stored, not readable | waits |
+  | The catalog lists the page as another type | stored, not readable | waits (no screen opens the draft then) |
+  | The queue replacing a body (another generation or kind) | deleted: the trigger; the new body is stored in the same write | editable |
+  | A restore generation, a catalog reset, the account recovery | the draft is out of reach first | its text with Copy and Discard, or not offered, as before |
+  | Signing in again | the rows are reconciled on the server's copy first; then as above | as above |
+  | A body older than the rows need | rows pending | refused as above |
+  | Rows of build 11 and earlier | the same rule; migration 607 marks drafts left with no body and an acknowledged row | waits until online and the body is downloaded. An earlier build cannot tell a draft that never had a body from one that lost it, so a sent draft never downloaded is marked too: editable before the upgrade, it waits after it; its unsent rows are still sent once |
+  | The queue's placeholder row, never a body | nothing to catch | editable |
 
-  A save whose base was read while the body was there is still saved: that base is whole.
+  A writer must remove a stored body with a DELETE: `INSERT OR REPLACE` would replace it without firing the trigger,
+  and a body set to NULL in place is no longer stored (a test fails on either in `src`). A save whose base was read
+  while the body was readable is still saved: that base is whole.
 - **Rows written before migration 604** (builds up to 11) have no typed text. Such a row gives the text it inserted
   only if it changed nobody else's text (`ownRowTexts` in `typed.ts`): it inserts items of one client only, and the
   only items it deletes are of clients that wrote such rows on this iPad and changed nobody else's text either. A

@@ -195,6 +195,38 @@ it("shows rows that cannot apply on the body as refused: what the person typed, 
   expect(h.buttons.has("documentReader.discardDraft")).toBe(true);
 });
 
+it("offers no Copy for a refusal with nothing typed to copy, only Retry and Discard", async () => {
+  h.store.read.mockResolvedValue({ text: "", issue: "dependencies" });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  expect(h.labels.has("documentReader.draft.dependencies")).toBe(true);
+  expect(h.buttons.has("documentReader.copyDraft")).toBe(false);
+  expect(h.buttons.has("documentReader.discardDraft")).toBe(true);
+  expect(h.buttons.has("mobileDiscussion.retry")).toBe(true);
+});
+
+it("turns an open, editable pane to the loading state when its body becomes unusable, after saving what is in the field", async () => {
+  const { Text } = await import("react-native");
+  const base = Uint8Array.of(1);
+  const saved = Uint8Array.of(2);
+  h.store.read.mockResolvedValue({ text: "Cc\nBb", base });
+  h.store.retain.mockReturnValue(async () => undefined);
+  let finish: (value: Uint8Array) => void = () => undefined;
+  h.store.save.mockImplementation(() => new Promise<Uint8Array>((resolve) => (finish = resolve)));
+  await act(async () => root.render(<LocalDocument pageId="page" waiting={<Text>common.loading</Text>}><Text>The body</Text></LocalDocument>));
+  expect(h.input).toMatchObject({ value: "Cc\nBb", editable: true });
+  // The person types; while the save is in flight, the queue marks the body unavailable and the draft's read waits.
+  await act(async () => h.input?.onChangeText("Cc typed\nBb"));
+  h.store.read.mockResolvedValue({ text: "", awaitingBody: true });
+  await act(async () => change());
+  expect(h.store.save).toHaveBeenLastCalledWith("page", "Cc typed\nBb", base);
+  // The save of what was in the field completes on its whole base; then the pane shows the loading state.
+  await act(async () => finish(saved));
+  expect(h.input).toBeUndefined();
+  expect(h.labels.has("common.loading")).toBe(true);
+  expect(h.labels.has("The body")).toBe(false);
+});
+
 it("keeps typing while the clocks disagree, and offers Retry but neither Copy nor Discard", async () => {
   const doc = new Doc();
   editDraft(doc, [], "Unsent");

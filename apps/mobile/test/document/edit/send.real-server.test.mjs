@@ -263,6 +263,7 @@ async function fixture() {
 
   return {
     browser,
+    client,
     sqlite,
     instance,
     identity,
@@ -1406,3 +1407,58 @@ it("a draft restored from the trash after a web edit shows the words Bob typed i
   await ipad.flush();
   expect(lines(f, id)).toBe("Cc\nAa bobwords\nBb and mine");
 }, 90_000);
+
+it("a draft whose page the open reader's refresh finds unavailable before the catalog does waits, and typing into a line Bob deleted is not lost", async () => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await sentDraft(f, ipad, "Cc");
+  await ipad.drafts.save(id, "Cc\nAa\nBb", (await ipad.drafts.read(id)).base);
+  f.advance(61_000);
+  await ipad.flush();
+  const doc = new Doc();
+  applyUpdate(doc, f.state(id));
+  doc.getXmlFragment("default").delete(1, 1);
+  f.rollback(id, Buffer.from(encodeStateAsUpdate(doc)));
+  doc.destroy();
+  await ipad.download(id);
+  expect((await ipad.drafts.read(id)).text).toBe("Cc\nBb");
+  // Bob moves the page to the trash on the web; the iPad's open reader refreshes before its next catalog sync, and the
+  // queue writes `body_unavailable` onto the stored body in place.
+  ok(await f.browser.delete(`/api/pages/${id}`));
+  f.advance(6 * 60_000);
+  const queue = new DownloadQueue(ipad.replica, {
+    wire: downloadWire(f.client, f.identity),
+    now: () => Date.now(),
+    freeBytes: async () => 8 * 1024 ** 3,
+    network: () => "online",
+    account: () => true,
+    randomId: () => randomUUID(),
+    digest: async () => new Uint8Array(32),
+  });
+  const close = queue.viewPage(id);
+  queue.wake();
+  await queue.settled();
+  close();
+  queue.stop();
+  await queue.settled();
+  expect(await ipad.replica.read("SELECT reason, body IS NOT NULL AS body FROM download_pages WHERE page_id = ?", [id])).toEqual([
+    { reason: "body_unavailable", body: 1 },
+  ]);
+  expect(await ipad.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+  const before = await ipad.rows(id);
+  await expect(ipad.drafts.save(id, "Cc\nAa typed now\nBb")).rejects.toMatchObject({ code: "cancelled" });
+  expect(await ipad.rows(id)).toEqual(before);
+  ok(await f.browser.post(`/api/pages/${id}/restore`, {}));
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  // The queue tries the body again after the refresh's backoff.
+  f.advance(5 * 60_000);
+  await ipad.download(id);
+  const read = await ipad.drafts.read(id);
+  expect(read).toMatchObject({ text: "Cc\nBb", issue: undefined });
+  await ipad.drafts.save(id, "Cc typed now\nBb", read.base);
+  f.advance(61_000);
+  await ipad.flush();
+  expect(lines(f, id)).toBe("Cc typed now\nBb");
+}, 120_000);

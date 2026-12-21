@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { readdir, readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement, XmlText } from "yjs";
 import { ConnectionError } from "../../../src/connection/errors";
@@ -858,11 +859,12 @@ describe("a page created on this iPad whose body was removed while its draft las
 });
 
 describe("a page created on this iPad that never had a body", () => {
-  it("stays editable when the download queue's placeholder for its body, never filled, is removed", async () => {
+  it("stays editable while the download queue's placeholder for its body, never filled, is there and once it is removed", async () => {
     const { d, id } = await draftPage("Cc\nAa");
     await d.replica.write((tx) =>
       tx.run({ table: "download_pages", key: id }, "INSERT INTO download_pages(page_id, kind, generation) VALUES (?, 'document', ?)", [id, d.generation()]),
     );
+    expect(await d.drafts.read(id)).toMatchObject({ text: "Cc\nAa", issue: undefined, base: expect.anything() });
     await d.replica.write((tx) => removePages(tx, [id]));
     expect(await d.replica.read("SELECT body_removed FROM document_drafts WHERE page_id = ?", [id])).toEqual([{ body_removed: 0 }]);
     const read = await d.drafts.read(id);
@@ -870,6 +872,107 @@ describe("a page created on this iPad that never had a body", () => {
     await d.drafts.save(id, "Cc\nAa\nmore", read!.base);
     await d.flush();
     expect(d.server.text(id)).toBe("<paragraph>Cc</paragraph><paragraph>Aa</paragraph><paragraph>more</paragraph>");
+  });
+});
+
+describe("a page created on this iPad whose stored body the read may no longer use", () => {
+  // The body stays on disk but `readableDocument` says no: the download queue writes `body_unavailable` onto it when
+  // the page is reported unavailable (trashed on the web before the next catalog), or it is of another generation or
+  // kind, or the page is listed as another type. The draft read compares "stored" with "readable", not reasons, so any
+  // way of saying no, now or added later, makes the draft wait as for a deleted body.
+
+  /** The draft "Cc\nAa\nBb", sent; Bob deletes "Aa" on the web; the iPad downloads and shows "Cc\nBb". */
+  async function bobDeletedAa() {
+    const { d, id } = await draftPage("Cc\nAa\nBb");
+    await onTheWeb(d, id, (fragment) => fragment.delete(1, 1));
+    const read = await d.drafts.read(id);
+    expect(read).toMatchObject({ text: "Cc\nBb", issue: undefined });
+    return { d, id, base: read!.base! };
+  }
+  /** As the queue's refresh writes it when the changes route lists the page as unavailable. */
+  const unavailable = (d: Device, id: string) =>
+    d.replica.write((tx) =>
+      tx.run({ table: "download_pages", key: id }, "UPDATE download_pages SET reason = 'body_unavailable', retry_at = 1 WHERE page_id = ?", [id]),
+    );
+  /** The queue downloads the page again: the body is readable, its reason cleared. */
+  const readableAgain = (d: Device, id: string) =>
+    d.replica.write((tx) =>
+      tx.run(
+        { table: "download_pages", key: id },
+        "UPDATE download_pages SET body = ?, version = ?, reason = NULL, generation = ?, kind = 'document' WHERE page_id = ?",
+        [d.server.snapshot(id).update, randomUUID(), d.generation(), id],
+      ),
+    );
+
+  it("never offers the rows alone when the queue marks the body unavailable in place, so typing into a line Bob deleted is not lost", async () => {
+    const { d, id } = await bobDeletedAa();
+    await unavailable(d, id);
+    expect(await d.replica.read("SELECT body_removed FROM document_drafts WHERE page_id = ?", [id])).toEqual([{ body_removed: 0 }]);
+    expect(await d.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+    await expect(d.drafts.save(id, "Cc\nAa typed now\nBb")).rejects.toMatchObject({ code: "cancelled" });
+    await readableAgain(d, id);
+    const read = await d.drafts.read(id);
+    expect(read).toMatchObject({ text: "Cc\nBb", issue: undefined, base: expect.anything() });
+    await d.drafts.save(id, "Cc typed now\nBb", read!.base);
+    await d.flush();
+    expect(d.server.text(id)).toBe("<paragraph>Cc typed now</paragraph><paragraph>Bb</paragraph>");
+  });
+
+  it.each([
+    ["body_unavailable written in place", "UPDATE download_pages SET reason = 'body_unavailable' WHERE page_id = ?"],
+    ["another restore generation", "UPDATE download_pages SET generation = 'an-earlier-generation' WHERE page_id = ?"],
+    ["another kind", "UPDATE download_pages SET kind = 'file' WHERE page_id = ?"],
+  ])("waits, and refuses saves, for a stored body the read may not use: %s", async (_name, sql) => {
+    const { d, id } = await bobDeletedAa();
+    await d.replica.write((tx) => tx.run({ table: "download_pages", key: id }, sql, [id]));
+    expect(await d.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+    await expect(d.drafts.save(id, "Cc\nAa\nBb\nmore")).rejects.toMatchObject({ code: "cancelled" });
+  });
+
+  it("waits the same way while the catalog lists the page as another type", async () => {
+    const { d, id } = await bobDeletedAa();
+    await d.publish([{ ...page(id), pageType: "whiteboard" } as never]);
+    expect(await d.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+    await d.publish([page(id)]);
+    expect(await d.drafts.read(id)).toMatchObject({ text: "Cc\nBb", issue: undefined });
+  });
+
+  it("still saves typing in flight whose base was read while the body was readable, and offers it whole once the body is back", async () => {
+    const { d, id, base } = await bobDeletedAa();
+    await unavailable(d, id);
+    await d.drafts.save(id, "Cc\nBb in flight", base);
+    expect(await d.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+    await d.flush();
+    expect(d.server.text(id)).toBe("<paragraph>Cc</paragraph><paragraph>Bb in flight</paragraph>");
+    await readableAgain(d, id);
+    expect(await d.drafts.read(id)).toMatchObject({ text: "Cc\nBb in flight", issue: undefined });
+  });
+
+  it("keeps waiting across a kill while the body is unavailable, then offers the whole text", async () => {
+    const { d, id } = await bobDeletedAa();
+    await unavailable(d, id);
+    await d.replica.close();
+    const reopened = await d.manager.open(identity);
+    const drafts = new DocumentDrafts(reopened, () => true, d.newId);
+    drafts.retain(id);
+    expect(await drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+    await reopened.write((tx) => tx.run({ table: "download_pages", key: id }, "UPDATE download_pages SET reason = NULL WHERE page_id = ?", [id]));
+    expect(await drafts.read(id)).toMatchObject({ text: "Cc\nBb", issue: undefined, base: expect.anything() });
+    await reopened.close();
+  });
+
+  it("has no writer that removes a stored body without a DELETE, which migration 607's trigger would miss", async () => {
+    // INSERT OR REPLACE deletes the old row without firing DELETE triggers, and a body set to NULL in place is no longer
+    // stored: either would let a draft read its rows alone again. Write such a change as a DELETE, or mark the draft.
+    const sources = await readdir(new URL("../../../src", import.meta.url), { recursive: true });
+    expect(sources.filter((name) => name.endsWith("purge.ts"))).not.toEqual([]);
+    const offending: string[] = [];
+    for (const file of sources.filter((name) => /\.(ts|tsx)$/.test(name))) {
+      const text = await readFile(new URL(`../../../src/${file}`, import.meta.url), "utf8");
+      if (/(INSERT\s+OR\s+REPLACE|REPLACE)\s+INTO\s+download_pages\b/i.test(text) || /UPDATE\s+download_pages\s+SET[^`"]*\bbody\s*=\s*NULL/i.test(text))
+        offending.push(file);
+    }
+    expect(offending).toEqual([]);
   });
 });
 
@@ -933,6 +1036,20 @@ describe("a page created on this iPad, refused or with a plain-text buffer, whos
     );
     await d.replica.write((tx) => removePages(tx, [id]));
     expect(await d.drafts.read(id)).toEqual({ text: "unsent km", issue: "rejected" });
+  });
+
+  it("shows a refusal of a draft with a plain-text buffer as the refusal, with the buffer, rather than as the buffer", async () => {
+    const { d, id } = await draftPage("Cc\nAa");
+    await download(d, id);
+    await centreFirstLine(d, id);
+    await d.drafts.save(id, "Cc\nAa\nbuffered km", (await d.drafts.read(id))!.base);
+    const buffered = await d.drafts.read(id);
+    expect(buffered).toMatchObject({ issue: "rich" });
+    await d.replica.write((tx) =>
+      tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET blocked = 1, refusal = 'rejected' WHERE page_id = ?", [id]),
+    );
+    await d.replica.write((tx) => removePages(tx, [id]));
+    expect(await d.drafts.read(id)).toEqual({ text: buffered!.text, issue: "rejected" });
   });
 
   it("shows the plain-text buffer a formatted body interrupted, as before, rather than waiting for the body", async () => {

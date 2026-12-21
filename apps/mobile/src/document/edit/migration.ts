@@ -105,13 +105,15 @@ export const documentRowSourceMigration: Migration = {
 };
 
 /**
- * Marks a draft made on this iPad whose page's downloaded body was removed while the draft lasted (`body_removed`):
+ * Marks a draft made on this iPad whose page's downloaded body was deleted while the draft lasted (`body_removed`):
  * the catalog's purge of a page in the trash or of a held row body, Remove downloads, eviction, a body replaced across
  * a restore generation. Its rows can then build on, or show lines that, the iPad no longer holds as the server has
  * them, so until a body is downloaded again the reader offers no text and saves are refused (`inspect` in drafts.ts).
  * A draft that never had a body, such as a page made offline, is never marked, and neither is one whose page only had
- * the queue's placeholder row (no body yet) removed. The last statement marks the drafts an earlier build may have left
- * that way: no body, and a row the server acknowledged.
+ * the queue's placeholder row (no body yet) removed. A body stored but not readable needs no mark: the draft read
+ * compares the two. The last statement marks the drafts an earlier build may have left that way: no body, and a row
+ * the server acknowledged. It cannot tell a draft that never had a body from one that lost it, so a sent draft never
+ * downloaded is marked too, and waits for its body after the upgrade; its unsent rows are still sent once.
  */
 export const documentDraftBodyMigration: Migration = {
   owner: "Document",

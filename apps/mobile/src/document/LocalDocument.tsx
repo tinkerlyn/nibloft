@@ -163,7 +163,8 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
           if (queued.current !== undefined) submit();
           else void refresh.current?.();
         }).catch(() => setError(true)))}
-        {!waiting && action(t("documentReader.copyDraft"), () => void copyShellText(queued.current ?? draft.text).catch(() => setError(true)))}
+        {/* Nothing to copy (a save that only moved lines records no typing): no Copy. */}
+        {!waiting && !!(queued.current ?? draft.text) && action(t("documentReader.copyDraft"), () => void copyShellText(queued.current ?? draft.text).catch(() => setError(true)))}
         {!waiting && action(t("documentReader.discardDraft"), () => Alert.alert(t("documentReader.discardDraft"), t("documentReader.confirmDiscard"), [
           { text: t("common.cancel"), style: "cancel" },
           { text: t("documentReader.discardDraft"), style: "destructive", onPress: () => {

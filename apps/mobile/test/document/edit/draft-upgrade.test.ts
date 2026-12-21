@@ -568,6 +568,25 @@ describe("a page created on this iPad, upgraded to migration 607 with its body",
     expect(await d.drafts.read(id)).toMatchObject({ text: `Mine\n${BOB}`, issue: undefined, base: expect.anything() });
   });
 
+  it("sent and never downloaded, with only the queue's placeholder row: marked, as an earlier build cannot tell it from a lost body; waits, its row sent once", async () => {
+    const { d, id } = await sentFirstLine("Mine");
+    await d.drafts.save(id, "Mine\nUnsent", (await d.drafts.read(id))!.base);
+    const before = await unsent(d, id);
+    await d.replica.write((tx) =>
+      tx.run({ table: "download_pages", key: id }, "INSERT INTO download_pages(page_id, kind, generation) VALUES (?, 'document', ?)", [id, d.generation()]),
+    );
+    await d.upgrade();
+    d.drafts.retain(id);
+    await d.publish([page(id)]);
+    expect(await marked(d, id)).toBe(1);
+    expect(await d.drafts.read(id)).toEqual({ text: "", awaitingBody: true });
+    await d.flush();
+    await d.flush();
+    expect(sent(d)).toEqual(before.map(({ operation_id, bytes }) => ({ id: operation_id, bytes: Buffer.from(bytes) })));
+    await d.download(id);
+    expect(await d.drafts.read(id)).toMatchObject({ text: "Mine\nUnsent", issue: undefined, base: expect.anything() });
+  });
+
   it("still there, or never downloaded and nothing acknowledged: stays editable as before", async () => {
     const { d, id } = await sentFirstLine("Mine");
     await d.download(id);
