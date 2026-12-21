@@ -1798,6 +1798,90 @@ Document, deriving them took 0.02 ms a keystroke.
 
 The simulator check and the hardware run must keep the 100 ms p95 target while typing in that Document.
 
+## Edits that move text
+
+Yjs has no move. An edit that changes a paragraph's shape (Enter, Backspace at a block's start, a heading or list
+conversion, indenting) deletes Yjs items and inserts copies of their content elsewhere. Another device that has not
+seen the edit yet keeps writing into the originals. An insert whose parent node is deleted is deleted on arrival on
+every replica, and the server collects it at once (`gc`), so once the server has applied the deletion the text is gone
+for good: no snapshot carries it again. This section is the design that removes or narrows the faults this caused,
+written before the code.
+
+### Why each fault happened
+
+| Fault | In Yjs items |
+| --- | --- |
+| Typing into a text node the browser merged away | A paragraph holds two text nodes, A then B, B created by the browser. When the browser draws A, y-tiptap's `mergeNextYText` appends B's text to A as new items and deletes B. The iPad, before its next probe, types `z` at the end of the paragraph: the model's `replace` picks the last text node, B. The server integrates `z` into the deleted B, deletes it on arrival and collects it. |
+| Enter in a paragraph with two text nodes duplicates text | The iPad presses Enter in B (or between A and B): `truncate` deletes the characters (or the whole node B) after the caret and `split` inserts a copy in a new paragraph. The browser, typing at the end meanwhile, rewrites the paragraph through `updateYText`: it copies B's text into A and deletes B. Both copies are new items; both survive. |
+| Backspace-join loses the other person's saved typing | `join` deletes the second paragraph (its element, text node and characters) and appends a copy of its text to the first. The browser's typing is a new item whose parent is the deleted text node: deleted on arrival. Offline the window is the whole time offline; online it is one probe. |
+| Enter before a commented passage orphans the comment | A comment anchor is a pair of relative positions on characters. `split` keeps the left half in place and copies the right half, so the anchor's characters are deleted copies' originals. |
+| A paragraph next to a bulleted list made a bullet | `convertToList` always wraps the paragraph in a new list; TipTap's `toggleList` joins it to an adjacent list of the same kind. |
+
+### Options considered
+
+- **Model only: treat adjacent text nodes as one run and delete characters, never a text node.** Removes the text node
+  deletions the iPad's own edits make, but a join must still delete a paragraph, and the browser's merge and rewrite
+  delete nodes whatever the iPad does. It narrows the first two faults and leaves the join.
+- **A single repairer for two-node paragraphs**, as this README planned under Not yet supported. The browser merges its
+  own second node at its next render, so an iPad that merges too races with it and both copies survive.
+- **Recording each move with its journal row** (a column or table). Exact, but it changes the replica's schema, the
+  record must follow rows through merging, renumbering and reconciling, and it must outlive the acknowledgment. It
+  also cannot describe the other side's moves, which the first fault needs.
+- **A change on the web or the server** (the binding, or the server transforming updates). Outside this change's
+  reach; not needed for the iPad's own edits.
+- **Chosen: infer moves from the Yjs transactions, and repair when server state arrives.** No new table or column: the
+  same inference runs on a local edit, on an unsent row replayed when the session builds, and on server state as it is
+  applied, and what it writes is stored like any edit (What is stored, under As built). What the server is known to
+  hold (its state vector and delete set at a read, and the rows it acknowledged) decides every repair, so two iPads
+  decide alike.
+
+### The design
+
+1. **Moves.** For one transaction, the content units (UTF-16 code units of text, inline embeds, child nodes) it
+   deleted that existed before it, and the units it inserted, are grouped into runs (consecutive in their parent).
+   A deleted run is matched to an inserted run when one equals a stretch of the other, or they share a stretch of at
+   least four units. Another device's deletion of a node together with an equal copy written in the same read is a
+   move whatever its length: that is what a cut and paste or a drag looks like, and the iPad cannot tell it from
+   deleting the text and typing it again within one read (decided in review). Each matched unit is a move from its
+   source to its copy. Own moves come from the iPad's edits, undo and redo steps and its replayed unsent rows (the
+   row's own delete set says what it deleted); other moves from server state.
+2. **Deleted items keep their content.** The editing document and the sender's scratch documents do not collect
+   garbage (`gc: false`), so an insert into a node the iPad deleted arrives with its text and its neighbours.
+3. **Repairs**, each a transaction in `DOCUMENT_REPAIR_ORIGIN` that the session journals as a row with no typed text:
+   - *Rescue*: content another device added inside a node the iPad moved, that the server holds and has not deleted,
+     is copied after the copy of the nearest moved unit before it (or before the copy of the nearest after it).
+   - *Settle*: when the server has deleted a unit the iPad moved and that move has not reached the server, the iPad
+     deletes its copy. The server applies moves one at a time: of two devices that moved the same text, the first to
+     reach the server keeps its copy, the other sees the source deleted and drops its own. Unless the other device's
+     copy may be in a node the iPad removed (a move of text the iPad deleted already, so not inferred: any character
+     the copy shares with such text, the copy decided whole) and no rescue shows it: then the iPad's copy stays, as
+     without the tracker.
+   - *Follow*: the iPad's own typing, not yet acknowledged, that ended inside a node another device moved, where a copy
+     of that node's content is found, is copied after that device's copy of the unit before it.
+   A rescued or followed item is also listed in the repair's delete set (it is deleted already, so this changes
+   nothing anywhere), which makes the repair a move of that item: after a relaunch, the replayed row shows it was done.
+4. **When.** After every snapshot or newer body the open session applies, and after each build. And before sending:
+   when the page has a move that has not reached the server, or unsent typing in a text node that follows another text
+   node or in a paragraph holding nothing the server holds, the sender first asks the open session to pull. With no
+   session open, when an unsent row makes a node or both inserts and deletes (typing alone goes without a read, as on
+   `main`), it builds the page from the replica, fetches a snapshot, and stores the part it lacks as a remote row
+   together with the repair in one write.
+5. **Model edits.** Enter keeps the longer half in place (a comment on that half keeps its anchor). `truncate` deletes
+   characters and keeps text nodes. `convertToList` joins the list above, or else the list below, when it is of the
+   same kind.
+
+### What remains
+
+- Typing another device adds inside a node the iPad moved is rescued if the iPad reads it before the server applies the
+  move: always for a move made offline, and online unless it reaches the server in the one round trip between the
+  sender's snapshot and its update. That window is the web's own for its joins.
+- A rescue places text by the nearest moved character; formatting is what the server shows on the original. A peer's
+  concurrent mark or attribute on moved text stays on the deleted original, as on the web.
+- Two iPads that both read before either move reaches the server both keep their copies: text shows twice, never
+  disappears.
+- When the server deleted a moved unit, the iPad's copy goes: an Enter whose moved half the browser rewrote at the same
+  moment leaves that half in the first paragraph.
+
 ## Known differences from the web
 
 - Deleting a selection removes exactly the selected characters. The web writes the change through a text diff, which
