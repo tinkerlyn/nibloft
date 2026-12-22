@@ -3,7 +3,7 @@ import { type EditorState } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import { describe, expect, test, vi } from "vitest";
 import { MoveTracker } from "../../../packages/document-model/src/index";
-import { apply, bindDocument, clone, schema, serialized, webPeer, type FakeView } from "./documentModelHarness";
+import { apply, bindDocument, clone, enter, schema, serialized, webPeer, type FakeView } from "./documentModelHarness";
 
 vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } }));
 
@@ -181,5 +181,46 @@ describe("typing on the iPad into a text node the browser merges away", () => {
       expect(agree(view, server, ipad)).toEqual([readFirst ? "iqxwqyizafter" : "iqxwqy"]);
       view.destroy();
     });
+  }
+});
+
+describe("Enter in the browser before the iPad's unsent typing", () => {
+  // y-tiptap's Enter keeps the paragraph and its text node, deletes the characters after the caret from it and writes
+  // them into a new paragraph. The iPad's typing follows the text it was typed after while the server does not hold it.
+  const cases = [
+    {
+      label: "typing at the end",
+      at: 18,
+      typed: " ilateenter",
+      caret: 5,
+      read: ["Gamma", " first second ilateenter"],
+      sent: ["Gamma ilateenter", " first second"],
+    },
+    { label: "typing inside the half that moves", at: 11, typed: " XX", caret: 5, read: ["Gamma", " first XX second"], sent: ["Gamma XX", " first second"] },
+    { label: "typing before the caret", at: 5, typed: "Q", caret: 5, read: ["GammaQ", " first second"], sent: ["GammaQ", " first second"] },
+  ];
+  for (const { label, at, typed, caret, read: afterRead, sent } of cases) {
+    for (const readFirst of [true, false]) {
+      const expected = readFirst ? afterRead : sent;
+      test(`${label}, ${readFirst ? "read before the send" : "sent before the read (held where the server put it, as between two browsers)"}: ${JSON.stringify(expected)}`, () => {
+        const base = serialized(docOf(p("Gamma first second")), 1);
+        const server = clone(base, 2);
+        const webDoc = clone(base, 3);
+        const view = webPeer(webDoc);
+        const ipad = ipadOf(base);
+        const [block] = ipad.model.project().blocks;
+        const where = { block: block!.ref, offset: at };
+        expect(apply(ipad.model, { type: "replaceText", range: { from: where, to: where }, text: typed })).toMatchObject({ ok: true });
+        view.dispatch(enter(view.state, 1 + caret)!);
+        send(webDoc, server);
+        if (readFirst) read(ipad, server);
+        send(ipad.doc, server);
+        read(ipad, server);
+        send(ipad.doc, server);
+        send(server, webDoc);
+        expect(agree(view, server, ipad)).toEqual(expected);
+        view.destroy();
+      });
+    }
   }
 });

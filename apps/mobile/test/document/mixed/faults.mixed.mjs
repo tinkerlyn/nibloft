@@ -240,7 +240,7 @@ it.fails(
 // README, "Strict updates"): the server refuses an update that would hide text it does not name, and the iPad reads,
 // lets the tracker follow its typing into the paragraph the browser joined it into, and turns what nothing can place
 // into recovery text. The join and both deletions pass so, in either order. The Enter cases hide nothing, so strict
-// updates leave them as they are.
+// updates leave them as they are: the tracker follows the Enter at a read.
 async function browserMovesUnsent({ content, typeAfter, token, webEdit }, { readFirst }) {
   const w = await mixedWorld();
   const ipad = await w.device(undefined, { strict: true });
@@ -328,15 +328,18 @@ const unsentEdits = {
 const unsentCases = [
   { edit: "join", readFirst: true, correct: kept(["Alpha lineBeta line ilatejoin"]), today: null },
   { edit: "join", readFirst: false, correct: kept(["Alpha lineBeta line ilatejoin"]), today: null },
-  // Found by this harness, not yet decided (README, "Not yet supported"): the typing stays in the first paragraph,
-  // after "Gamma", away from the word it was typed after, in either order.
-  ...[false, true].map((readFirst) => ({
+  // Read first, the tracker sees the browser's Enter move the end of the paragraph, and the typing follows the word it
+  // was typed after. Sent first, the server takes the typing before the iPad reads the Enter and puts it after the
+  // characters the Enter deleted, in the first paragraph; acknowledged, it is held there. Two browsers do the same to
+  // each other (README, "Known differences from the web"): shared behaviour, kept pinned.
+  { edit: "enter", readFirst: true, correct: kept(["Gamma", " first second ilateenter"]), today: null },
+  {
     edit: "enter",
-    readFirst,
+    readFirst: false,
     correct: kept(["Gamma", " first second ilateenter"]),
     today: kept(["Gamma ilateenter", " first second"]),
-    fault: "the typing stays in the first paragraph, away from the word it was typed after",
-  })),
+    fault: "shared with two browsers, the server took the typing before the iPad read the Enter, so it stays where the server put it",
+  },
   ...[false, true].flatMap((readFirst) => [
     {
       edit: "paragraph",

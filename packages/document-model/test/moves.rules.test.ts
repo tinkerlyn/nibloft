@@ -1,6 +1,6 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
-import { bindDocument, DOCUMENT_EDIT_ORIGIN, DOCUMENT_REPAIR_ORIGIN, type DocumentBinding } from "../src/index";
+import { bindDocument, DOCUMENT_EDIT_ORIGIN, DOCUMENT_REPAIR_ORIGIN, MoveTracker, type DocumentBinding } from "../src/index";
 import { agree, apply, base, blocks, count, endOf, field, ipad, pull, ref, replica, send, textOf, typeAt } from "./moves-fixture";
 
 /**
@@ -1047,4 +1047,312 @@ describe("a paragraph another replica deletes holding text the iPad deleted: it 
       expect(agree(server, web, device.doc)).toEqual(known ? ["Zero", "Typed"] : ["Zero"]);
     });
   }
+});
+
+/**
+ * The browser's Enter as y-prosemirror writes it: the paragraph keeps its text node, the characters after the caret
+ * are deleted from it, and a new paragraph holds a copy of them, in one transaction. With `to`, the selection from
+ * `offset` to `to` is deleted first.
+ */
+function webEnter(web: Y.Doc, block: number, offset: number, to = offset) {
+  web.transact(() => {
+    const fragment = web.getXmlFragment(field);
+    const text = (fragment.get(block) as Y.XmlElement).get(0) as Y.XmlText;
+    const tail = text.toString().slice(to);
+    text.delete(offset, text.length - offset);
+    fragment.insert(block + 1, [paragraph(tail)]);
+  });
+}
+
+describe("the browser's Enter moves the end of a paragraph: the iPad's unsent typing follows the text it was typed after", () => {
+  const start = (value: string) => {
+    const origin = base(value);
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    const finish = () => {
+      send(device.doc, server);
+      send(server, web);
+      return agree(server, web, device.doc);
+    };
+    return { origin, server, web, device, finish };
+  };
+
+  test("typing at the end of the paragraph follows the half that moved (the harness's case)", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    expect(insertAt(device.model, 0, 18, " ilateenter")).toMatchObject({ ok: true });
+    webEnter(web, 0, 5);
+    send(web, server);
+    expect(pull(device, server)).toBe(true);
+    expect(blocks(device.doc)).toEqual(["Gamma", " first second ilateenter"]);
+    expect(finish()).toEqual(["Gamma", " first second ilateenter"]);
+  });
+
+  test("main, without a tracker: the typing stays in the half that did not move (the fault)", () => {
+    const origin = base("Gamma first second");
+    const server = replica(origin);
+    const web = replica(origin);
+    const doc = replica(origin);
+    const model = bindDocument(doc.getXmlFragment(field));
+    expect(insertAt(model, 0, 18, " ilateenter")).toMatchObject({ ok: true });
+    webEnter(web, 0, 5);
+    send(web, server);
+    send(server, doc);
+    send(doc, server);
+    send(server, web);
+    expect(agree(server, web, doc)).toEqual(["Gamma ilateenter", " first second"]);
+  });
+
+  test("typing inside the half that moved follows to its place in it", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    expect(insertAt(device.model, 0, 11, " XX")).toMatchObject({ ok: true });
+    webEnter(web, 0, 5);
+    send(web, server);
+    expect(pull(device, server)).toBe(true);
+    expect(finish()).toEqual(["Gamma", " first XX second"]);
+  });
+
+  test("two pieces typed one after the other follow in their order", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    expect(insertAt(device.model, 0, 18, " ab")).toMatchObject({ ok: true });
+    expect(insertAt(device.model, 0, 21, "cd")).toMatchObject({ ok: true });
+    expect(insertAt(device.model, 0, 11, " XX")).toMatchObject({ ok: true });
+    webEnter(web, 0, 5);
+    send(web, server);
+    expect(pull(device, server)).toBe(true);
+    expect(finish()).toEqual(["Gamma", " first XX second abcd"]);
+  });
+
+  test("the repair deletes the typing it moves and lists it in its own delete set, so a strict send names it", () => {
+    const { server, web, device } = start("Gamma first second");
+    expect(insertAt(device.model, 0, 18, " late")).toMatchObject({ ok: true });
+    const typed = Y.decodeUpdate(device.written[device.written.length - 1]!).structs.filter((struct) => struct instanceof Y.Item);
+    webEnter(web, 0, 5);
+    send(web, server);
+    const repairs: Uint8Array[] = [];
+    device.doc.on("update", (bytes: Uint8Array, origin: unknown) => {
+      if (origin === DOCUMENT_REPAIR_ORIGIN) repairs.push(bytes);
+    });
+    expect(pull(device, server)).toBe(true);
+    const { ds } = Y.decodeUpdate(Y.mergeUpdates(repairs));
+    const deletedHere = Y.createDeleteSetFromStructStore(device.doc.store);
+    for (const struct of typed) {
+      for (let offset = 0; offset < struct.length; offset++) {
+        const id = Y.createID(struct.id.client, struct.id.clock + offset);
+        expect(Y.isDeleted(ds, id)).toBe(true);
+        expect(Y.isDeleted(deletedHere, id)).toBe(true);
+      }
+    }
+  });
+
+  test("a later read writes nothing more", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    insertAt(device.model, 0, 18, " late");
+    webEnter(web, 0, 5);
+    send(web, server);
+    expect(pull(device, server)).toBe(true);
+    expect(pull(device, server)).toBe(false);
+    send(device.doc, server);
+    expect(pull(device, server)).toBe(false);
+    expect(finish()).toEqual(["Gamma", " first second late"]);
+  });
+
+  test("typing after a character that stays, the last before the caret, stays", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    insertAt(device.model, 0, 5, "Q");
+    webEnter(web, 0, 5);
+    send(web, server);
+    expect(pull(device, server)).toBe(false);
+    expect(finish()).toEqual(["GammaQ", " first second"]);
+  });
+
+  test("typing at the start of the paragraph stays", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    insertAt(device.model, 0, 0, "Q");
+    webEnter(web, 0, 5);
+    send(web, server);
+    expect(pull(device, server)).toBe(false);
+    expect(finish()).toEqual(["QGamma", " first second"]);
+  });
+
+  test("typing the server took before it learnt of the Enter is held where the server put it, as between two browsers", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    insertAt(device.model, 0, 18, " late");
+    webEnter(web, 0, 5);
+    send(web, server);
+    // The iPad's typing reaches the server after the Enter, which put it after the deleted characters.
+    send(device.doc, server);
+    expect(blocks(server)).toEqual(["Gamma late", " first second"]);
+    expect(pull(device, server)).toBe(false);
+    expect(finish()).toEqual(["Gamma late", " first second"]);
+  });
+
+  test("typing after the iPad read the Enter, at the end of what stayed, stays: Yjs puts it after the deleted characters, but it came after the move", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    webEnter(web, 0, 5);
+    send(web, server);
+    expect(pull(device, server)).toBe(false);
+    expect(insertAt(device.model, 0, 5, " after")).toMatchObject({ ok: true });
+    expect(pull(device, server)).toBe(false);
+    webEnter(web, 1, 6);
+    send(web, server);
+    expect(pull(device, server)).toBe(false);
+    expect(finish()).toEqual(["Gamma after", " first", " second"]);
+  });
+
+  test("a build that replays that typing behind the stored read: it stays there too, as the move's record says it came later", () => {
+    const { origin, server, web, device } = start("Gamma first second");
+    webEnter(web, 0, 5);
+    send(web, server);
+    const read = Y.encodeStateAsUpdate(server, Y.encodeStateVector(device.doc));
+    expect(pull(device, server)).toBe(false);
+    expect(insertAt(device.model, 0, 5, " after")).toMatchObject({ ok: true });
+    // The app is killed before the typing is sent. The build applies the body and the stored read, then the unsent row.
+    const rebuilt = ipad(origin, [device.doc.clientID]);
+    Y.applyUpdate(rebuilt.doc, read);
+    for (const row of device.written) rebuilt.tracker.replay(row, () => Y.applyUpdate(rebuilt.doc, row));
+    expect(rebuilt.tracker.repair(Y.snapshot(server))).toBe(false);
+    expect(blocks(rebuilt.doc)).toEqual(["Gamma after", " first second"]);
+    send(rebuilt.doc, server);
+    send(server, web);
+    expect(agree(server, web, rebuilt.doc)).toEqual(["Gamma after", " first second"]);
+  });
+
+  test("a tail of one character is no move, and the typing after it stays; a tail of two is", () => {
+    for (const [at, expected] of [
+      [17, ["Gamma first secon late", "d"]],
+      [16, ["Gamma first seco", "nd late"]],
+    ] as const) {
+      const { server, web, device, finish } = start("Gamma first second");
+      insertAt(device.model, 0, 18, " late");
+      webEnter(web, 0, at);
+      send(web, server);
+      pull(device, server);
+      expect(finish()).toEqual(expected);
+    }
+  });
+
+  test("Enter over a selection deletes text it does not move: typing after the deleted text stays", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    insertAt(device.model, 0, 11, "X");
+    webEnter(web, 0, 5, 11);
+    send(web, server);
+    expect(pull(device, server)).toBe(false);
+    expect(finish()).toEqual(["GammaX", " second"]);
+  });
+
+  test("the browser cleared the half that moved before the iPad read: no copy to follow, and the typing stays", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    insertAt(device.model, 0, 18, " late");
+    webEnter(web, 0, 5);
+    ((web.getXmlFragment(field).get(1) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 13);
+    send(web, server);
+    expect(pull(device, server)).toBe(false);
+    expect(finish()).toEqual(["Gamma late", ""]);
+  });
+});
+
+describe("the check for characters moved within a paragraph runs only for a change that also makes a node", () => {
+  test("another device's Backspaces and typing are compared with nothing; its Enter is, once", () => {
+    const origin = base("Gamma first second");
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    insertAt(device.model, 0, 18, " late");
+    const infer = vi.spyOn(MoveTracker.prototype as unknown as { inferMoves: () => void }, "inferMoves");
+    try {
+      const text = () => (web.getXmlFragment(field).get(0) as Y.XmlElement).get(0) as Y.XmlText;
+      for (let k = 0; k < 20; k++) {
+        text().delete(text().length - 1, 1);
+        send(web, server);
+        pull(device, server);
+        text().insert(text().length, "x");
+        send(web, server);
+        pull(device, server);
+      }
+      expect(infer).toHaveBeenCalledTimes(0);
+      webEnter(web, 0, 5);
+      send(web, server);
+      pull(device, server);
+      expect(infer).toHaveBeenCalledTimes(1);
+    } finally {
+      infer.mockRestore();
+    }
+  });
+});
+
+// To fix before the Document editor is switched on (the editor README, "Not yet supported"): a settle takes the server's
+// deletion of the source for the other device's move, though its copy may be where nothing shows it.
+describe("a settle needs to see where the other device's copy of the text went", () => {
+  test.fails("FAULT: the iPad's removal of a paragraph reached the server before the browser joined text into it: the browser's copy arrives collected, and the iPad's settle leaves the text nowhere", () => {
+    const origin = base("Alpha", "ab", "XYZ");
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    expect(apply(device.model, { type: "deleteBlock", block: ref(device, 1) })).toMatchObject({ ok: true });
+    send(device.doc, server);
+    pull(device, server);
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) })).toMatchObject({ ok: true });
+    expect(blocks(device.doc)).toEqual(["AlphaXYZ"]);
+    webJoin(web, 2);
+    send(web, server);
+    // The server collected the browser's copy with the paragraph the iPad removed: it shows XYZ nowhere.
+    expect(blocks(server)).toEqual(["Alpha"]);
+    pull(device, server);
+    expect(blocks(device.doc)).toEqual(["AlphaXYZ"]);
+    send(device.doc, server);
+    send(server, web);
+    expect(agree(server, web, device.doc)).toEqual(["AlphaXYZ"]);
+  });
+
+  test("the browser's copy of the joined text is shown, and the same read brings collected text from elsewhere: the iPad's copy settles", () => {
+    const origin = base("Alpha", "ab", "XYZ", "Z9");
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 1), next: ref(device, 2) })).toMatchObject({ ok: true });
+    expect(blocks(device.doc)).toEqual(["Alpha", "abXYZ", "Z9"]);
+    webJoin(web, 2);
+    // Typed into a paragraph and the paragraph removed before the iPad reads: the server collects that text.
+    typeAt(web, 2, 2, "tmp");
+    web.getXmlFragment(field).delete(2, 1);
+    send(web, server);
+    expect(blocks(server)).toEqual(["Alpha", "abXYZ"]);
+    expect(pull(device, server)).toBe(true);
+    send(device.doc, server);
+    send(server, web);
+    expect(agree(server, web, device.doc)).toEqual(["Alpha", "abXYZ"]);
+  });
+});
+
+describe("another device's text moved into a paragraph an own move removed", () => {
+  test("the browser joins text into an empty paragraph the iPad's Backspace removed: the paragraph is made again with it", () => {
+    const origin = base("Alpha", "", "Gamma");
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) })).toMatchObject({ ok: true });
+    expect(blocks(device.doc)).toEqual(["Alpha", "Gamma"]);
+    webJoin(web, 2);
+    send(web, server);
+    expect(blocks(server)).toEqual(["Alpha", "Gamma"]);
+    expect(pull(device, server)).toBe(true);
+    send(device.doc, server);
+    send(server, web);
+    expect(agree(server, web, device.doc)).toEqual(["Alpha", "Gamma"]);
+  });
+
+  test("the browser typed that text into the empty paragraph: typing only, it stays deleted with it", () => {
+    const origin = base("Alpha", "", "Gamma");
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) })).toMatchObject({ ok: true });
+    typeAt(web, 1, 0, "Typed");
+    send(web, server);
+    pull(device, server);
+    send(device.doc, server);
+    send(server, web);
+    expect(agree(server, web, device.doc)).toEqual(["Alpha", "Gamma"]);
+  });
 });

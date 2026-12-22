@@ -1842,6 +1842,7 @@ test.each([
   [1107, true, "undoing a join moves its copy back: a browser join into the paragraph the undo brought back keeps its text"],
   [7390, true, "what an own redo wrote again of a settled copy is settled with it"],
   [5338, false, "pieces with one anchor are one rescue, in their order: the copy is known as a copy and settles later"],
+  [1250, false, "a change that deletes a node compares characters out of a text node still shown one by one, as before the Enter rule"],
 ] as const)("structural seed %i (extended: %s): %s", (seed, extended, _rule) => {
   try {
     moveRun(seed, MOVE_STEPS, true, extended);

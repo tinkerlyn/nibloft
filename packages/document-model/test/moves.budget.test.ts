@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
 import { bindDocument, MoveTracker } from "../src/index";
+import { RangeBudget } from "../src/moves";
 import { apply, blocks, field, replica } from "./moves-fixture";
 
 /**
@@ -116,6 +117,31 @@ describe("a change from the browser, read by the iPad", () => {
     });
     check("browser deletes 5,000 paragraphs", timed(start, Y.encodeStateAsUpdate(web, before)));
   }, 120_000);
+
+  test("Enter in the middle of a paragraph of 100,000 characters: the characters it moves are compared within the bounds", () => {
+    const start = origin((fragment) => {
+      const paragraph = new Y.XmlElement("paragraph");
+      const text = new Y.XmlText();
+      text.insert(0, "abcdefghij".repeat(10_000));
+      paragraph.insert(0, [text]);
+      fragment.insert(0, [paragraph]);
+    });
+    const web = replica(start);
+    const before = Y.encodeStateVector(web);
+    // As y-tiptap's Enter writes it: the paragraph and its text node stay, the text after the caret moves.
+    web.transact(() => {
+      const fragment = web.getXmlFragment(field);
+      const text = (fragment.get(0) as Y.XmlElement).get(0) as Y.XmlText;
+      const tail = text.toString().slice(50_000);
+      text.delete(50_000, text.length - 50_000);
+      const paragraph = new Y.XmlElement("paragraph");
+      const moved = new Y.XmlText();
+      moved.insert(0, tail);
+      paragraph.insert(0, [moved]);
+      fragment.insert(1, [paragraph]);
+    });
+    check("browser presses Enter in a paragraph of 100,000 characters", timed(start, Y.encodeStateAsUpdate(web, before)));
+  }, 120_000);
 });
 
 describe("a change made on the iPad", () => {
@@ -220,4 +246,88 @@ describe("a read that settles the iPad's copy of text the browser moved into a p
       check(`iPad settles against ${n} hidden characters`, times);
     }, 120_000);
   }
+});
+
+describe("what the tracker keeps on a long session", () => {
+  /** Three paragraphs of 40,000 characters, each joined into the short one before it: three moves of 40,000 pairs. */
+  function threeJoins() {
+    const long = (character: string) => character.repeat(40_000);
+    const start = origin((fragment) => {
+      fragment.insert(
+        0,
+        ["A", long("b"), "C", long("d"), "E", long("f")].map((value) => {
+          const paragraph = new Y.XmlElement("paragraph");
+          const text = new Y.XmlText();
+          text.insert(0, value);
+          paragraph.insert(0, [text]);
+          return paragraph;
+        }),
+      );
+    });
+    const server = replica(start);
+    const web = replica(start);
+    const doc = replica(start, false);
+    const tracker = new MoveTracker(doc);
+    tracker.serverHolds(Y.snapshot(server).sv);
+    const model = bindDocument(doc.getXmlFragment(field));
+    const copies: Y.ID[] = [];
+    for (const block of [0, 1, 2]) {
+      const blocksNow = model.project().blocks;
+      const before = Y.getState(doc.store, doc.clientID);
+      expect(apply(model, { type: "joinBlocks", block: blocksNow[block]!.ref, next: blocksNow[block + 1]!.ref })).toMatchObject({ ok: true });
+      copies.push(Y.createID(doc.clientID, before));
+    }
+    return { server, web, doc, tracker, copies };
+  }
+
+  test("own moves past 100,000 pairs: the oldest is forgotten whole, the newest kept", () => {
+    const { tracker, copies } = threeJoins();
+    // Each copy's first unit came from the first unit of its paragraph; the first move's is no longer known.
+    expect(tracker.copiedFrom(copies[0]!)).toBeUndefined();
+    expect(tracker.copiedFrom(copies[1]!)).toBeDefined();
+    expect(tracker.copiedFrom(copies[2]!)).toBeDefined();
+    tracker.destroy();
+  }, 120_000);
+
+  test("a forgotten move settles nothing: the browser deletes its source and the iPad's copy stays, as on main; a kept one settles", () => {
+    const { server, web, doc, tracker } = threeJoins();
+    web.transact(() => {
+      const fragment = web.getXmlFragment(field);
+      fragment.delete(5, 1);
+      fragment.delete(1, 1);
+    });
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(web, Y.encodeStateVector(server)));
+    tracker.serverHolds(Y.snapshot(server).sv);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(server, Y.encodeStateVector(doc)));
+    expect(tracker.repair(Y.snapshot(server))).toBe(true);
+    const shown = blocks(doc).map((text) => `${text.slice(0, 3)}…${text.length}`);
+    expect(shown).toEqual(["Abb…40001", "Cdd…40001", "E…1"]);
+    tracker.destroy();
+  }, 120_000);
+});
+
+describe("RangeBudget, the set of another replica's copies", () => {
+  test("past its limit the oldest ranges are forgotten first", () => {
+    const set = new RangeBudget(3);
+    for (let k = 0; k < 5; k++) set.add(7, k * 10, 2);
+    expect(set.size).toBe(3);
+    expect([0, 10, 20, 30, 40].map((clock) => set.has(Y.createID(7, clock)))).toEqual([false, false, true, true, true]);
+    expect(set.has(Y.createID(7, 41))).toBe(true);
+    expect(set.has(Y.createID(7, 42))).toBe(false);
+  });
+
+  test("a range right after the last one extends it", () => {
+    const set = new RangeBudget(2);
+    for (let k = 0; k < 1_000; k++) set.add(7, k, 1);
+    expect(set.size).toBe(1);
+    expect(set.has(Y.createID(7, 0))).toBe(true);
+    expect(set.has(Y.createID(7, 999))).toBe(true);
+  });
+
+  test("lookups stay right across clients, out of order and after the forgotten ones are let go", () => {
+    const set = new RangeBudget(100);
+    for (let k = 0; k < 10_000; k++) set.add(k % 3, 100_000 - k * 5, 1);
+    expect(set.size).toBe(100);
+    for (let k = 0; k < 10_000; k++) expect(set.has(Y.createID(k % 3, 100_000 - k * 5))).toBe(k >= 9_900);
+  });
 });
