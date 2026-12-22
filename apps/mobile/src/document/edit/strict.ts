@@ -214,6 +214,40 @@ function itemAt(doc: Y.Doc, id: Y.ID): Y.Item | undefined {
   return struct instanceof Y.Item ? struct : undefined;
 }
 
+/**
+ * Hidden typing side by side in one text node, typed by one row, in document order: each unit with the unit that was
+ * typed (`root`: itself, or what it is a copy of) and its character. `joined` continues the recovery text's line.
+ */
+type TypedRun = { row: number; units: { id: Y.ID; root: Y.ID; text: string }[]; joined: boolean };
+const textOf = (run: TypedRun) => run.units.map(({ text }) => text).join("");
+const tally = (counts: Map<string, number>, character: string) => counts.set(character, (counts.get(character) ?? 0) + 1);
+
+/**
+ * A row's typed text without `units`, or undefined when it does not hold them in the order they were typed. Typed text
+ * lists the characters in that order, and so do the units' clocks (a row is one Yjs client's), wherever on the page each
+ * went. Units with consecutive clocks were typed together: each such stretch is looked up whole, before the stretch
+ * typed after it. Searched from the end, that finds the stretches whenever typed text holds them in that order at all.
+ */
+function withoutTyped(typed: string, units: TypedRun["units"]): string | undefined {
+  const order = [...units].sort((a, b) => a.root.clock - b.root.clock);
+  const kept: string[] = [];
+  let end = typed.length;
+  for (let last = order.length; last > 0;) {
+    let first = last - 1;
+    while (first > 0 && order[first - 1]!.root.clock + 1 === order[first]!.root.clock) first--;
+    const stretch = order
+      .slice(first, last)
+      .map(({ text }) => text)
+      .join("");
+    const at = stretch.length > end ? -1 : typed.lastIndexOf(stretch, end - stretch.length);
+    if (at < 0) return undefined;
+    kept.push(typed.slice(at + stretch.length, end));
+    end = at;
+    last = first;
+  }
+  return typed.slice(0, end) + kept.reverse().join("");
+}
+
 /** One row of a batch as the naming plan reads it. */
 export type BatchRow = {
   operationId: string;
@@ -255,7 +289,7 @@ export type NamingPlan = {
  *   that unit before the batch, or still shows it after the batch; not when the batch deletes it, which would leave
  *   the text nowhere;
  * - own typing, or a copy of own typing the server never had, is named once its text is found in the typed text of the
- *   row that typed it: that text moves to the recovery text;
+ *   row that typed it, as the page showed it or in the order it was typed: that text moves to the recovery text;
  * - an own node is named once every content unit inside it is named, by the batch or here.
  *
  * `doc` is the page as the iPad built it from its body and every stored row in sequence order (`openInOrder`), which
@@ -265,8 +299,11 @@ export type NamingPlan = {
  */
 export function planNames(input: { server: Uint8Array; rows: readonly BatchRow[]; doc: Y.Doc; copiedFrom: (id: Y.ID) => Y.ID | undefined }): NamingPlan {
   const { server, rows, doc, copiedFrom } = input;
+  const structs = rows.map(({ bytes }) => Y.decodeUpdate(bytes).structs);
   const own = new Set<number>();
-  for (const row of rows) if (row.own) for (const struct of Y.decodeUpdate(row.bytes).structs) own.add(struct.id.client);
+  rows.forEach((row, index) => {
+    if (row.own) for (const struct of structs[index]!) own.add(struct.id.client);
+  });
   const check = hiddenContent(
     server,
     rows.map(({ bytes }) => bytes),
@@ -279,11 +316,11 @@ export function planNames(input: { server: Uint8Array; rows: readonly BatchRow[]
 
   // Which row inserted each unit: own units are looked up in the rows' own structs.
   const inserted = new Map<number, { clock: number; end: number; row: number }[]>();
-  rows.forEach((row, index) => {
-    for (const struct of Y.decodeUpdate(row.bytes).structs) {
+  structs.forEach((items, row) => {
+    for (const struct of items) {
       if (!(struct instanceof Y.Item)) continue;
       const list = inserted.get(struct.id.client) ?? [];
-      list.push({ clock: struct.id.clock, end: struct.id.clock + struct.length, row: index });
+      list.push({ clock: struct.id.clock, end: struct.id.clock + struct.length, row });
       inserted.set(struct.id.client, list);
     }
   });
@@ -306,9 +343,21 @@ export function planNames(input: { server: Uint8Array; rows: readonly BatchRow[]
     return { ...empty, unaccounted: compact(unaccounted), taken: false };
   }
 
+  /** Follows own copies back to the unit first written on this iPad, or to the server's unit it copied (`source`). */
+  const rootOf = (id: Y.ID): { root: Y.ID; source?: Y.ID } => {
+    let root = id;
+    for (let step = 0; step < MAX_CHAIN; step++) {
+      const source = copiedFrom(root);
+      if (!source) break;
+      if (inServer(source)) return { root, source };
+      root = source;
+    }
+    return { root };
+  };
+
   const accounted = new Set<string>();
-  /** Own typing to find in typed text, with the row that typed it. */
-  const typing = new Map<string, { id: Y.ID; item: Y.Item; offset: number; row: number }>();
+  /** Own typing to find in typed text: the unit that was typed (`root`: itself, or what it is a copy of) and its row. */
+  const typing = new Map<string, { id: Y.ID; root: Y.ID; item: Y.Item; row: number }>();
   const nodes: { id: Y.ID; item: Y.Item }[] = [];
   for (const { id, reason } of hidden.values()) {
     if (reason === "deletes_unnamed") {
@@ -333,73 +382,44 @@ export function planNames(input: { server: Uint8Array; rows: readonly BatchRow[]
       nodes.push({ id, item });
       continue;
     }
-    // Follow own copies back to the first unit the server had, or to own typing it never had.
-    let root = id;
-    let decided: boolean | undefined;
-    for (let step = 0; step < MAX_CHAIN; step++) {
-      const source = copiedFrom(root);
-      if (!source) break;
-      if (inServer(source)) {
-        decided = Y.isDeleted(serverDs, source) || !check.deletedAfter(source);
-        break;
-      }
-      root = source;
-    }
-    if (decided === true) accounted.add(key(id));
-    else if (decided === false) fail(id, "copy-of-live");
-    else if (!(item.content instanceof Y.ContentString)) fail(id, "embed");
+    const { root, source } = rootOf(id);
+    if (source) {
+      if (Y.isDeleted(serverDs, source) || !check.deletedAfter(source)) accounted.add(key(id));
+      else fail(id, "copy-of-live");
+    } else if (!(item.content instanceof Y.ContentString)) fail(id, "embed");
     else {
       const typedBy = rowOf(root);
       if (typedBy === undefined || !rows[typedBy]!.own) fail(id, "not-typed");
-      else typing.set(key(id), { id, item, offset: id.clock - item.id.clock, row: typedBy });
+      else typing.set(key(id), { id, root, item, row: typedBy });
     }
   }
 
   // Typing: runs of hidden units side by side in one text node, typed by one row, found in that row's typed text.
   const typed = new Map<number, string>();
-  const pieces: { text: string; joined: boolean }[] = [];
+  const runs: TypedRun[] = [];
   if (typing.size) {
     const parents = new Set<Y.AbstractType<any>>();
     for (const { item } of typing.values()) parents.add(item.parent as Y.AbstractType<any>);
     const visitText = (text: Y.XmlText) => {
-      let run: { ids: Y.ID[]; text: string; row: number; joined: boolean } | undefined;
+      let run: TypedRun | undefined;
       // Text the batch deleted between two hidden runs (a correction, a cut) leaves them one piece.
       let across = false;
-      const close = () => {
-        if (!run) return;
-        const current = typed.get(run.row) ?? rows[run.row]!.typed;
-        const at = current.lastIndexOf(run.text);
-        if (at < 0) for (const id of run.ids) fail(id, "not-typed");
-        else {
-          typed.set(run.row, current.slice(0, at) + current.slice(at + run.text.length));
-          pieces.push({ text: run.text, joined: run.joined });
-          for (const id of run.ids) accounted.add(key(id));
-        }
-        run = undefined;
-      };
       for (let item = text._start; item; item = item.right) {
         if (!item.countable) continue;
         for (let offset = 0; offset < item.length; offset++) {
           const id = Y.createID(item.id.client, item.id.clock + offset);
           const unit = typing.get(key(id));
           if (!unit) {
-            const between: boolean = item.deleted && namedByBatch(id) && (run !== undefined || across);
-            close();
-            across = between;
+            across = item.deleted && namedByBatch(id) && (run !== undefined || across);
+            run = undefined;
             continue;
           }
           // Text typed by two rows side by side stays one piece of recovery text.
-          if (run && run.row !== unit.row) {
-            close();
-            run = { ids: [], text: "", row: unit.row, joined: true };
-          }
-          run ??= { ids: [], text: "", row: unit.row, joined: across };
+          if (run?.row !== unit.row) runs.push((run = { row: unit.row, units: [], joined: across || run !== undefined }));
           across = false;
-          run.ids.push(unit.id);
-          run.text += (item.content as Y.ContentString).str[offset];
+          run!.units.push({ id: unit.id, root: unit.root, text: (item.content as Y.ContentString).str[offset]! });
         }
       }
-      close();
     };
     // Document order: every node, deleted ones included, depth first.
     const visit = (type: Y.AbstractType<any>) => {
@@ -412,6 +432,60 @@ export function planNames(input: { server: Uint8Array; rows: readonly BatchRow[]
       }
     };
     for (const type of doc.share.values()) visit(type);
+  }
+  const found = new Set<TypedRun>();
+  if (runs.length) {
+    // How often each row's own text shows each character, hidden typing included: not what the batch deleted itself, nor
+    // copies of the server's text. A copy counts for the row that typed what it copies.
+    const shows = rows.map(() => new Map<string, number>());
+    structs.forEach((items, index) => {
+      for (const struct of items) {
+        if (!(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentString)) continue;
+        for (let offset = 0; offset < struct.length; offset++) {
+          const id = Y.createID(struct.id.client, struct.id.clock + offset);
+          if (check.deletedAfter(id) && !hidden.has(key(id))) continue;
+          const { root, source } = rootOf(id);
+          const by = root === id ? index : rowOf(root);
+          if (!source && by !== undefined) tally(shows[by]!, struct.content.str[offset]!);
+        }
+      }
+    });
+    const byRow = new Map<number, TypedRun[]>();
+    for (const run of runs) byRow.set(run.row, [...(byRow.get(run.row) ?? []), run]);
+    for (const [row, list] of byRow) {
+      const entered = rows[row]!.typed;
+      const times = new Map<string, number>();
+      for (let at = 0; at < entered.length; at++) tally(times, entered[at]!);
+      // A row that shows a character more often than the person typed it wrote some of them again itself (an undo's
+      // rewrite, a copy the tracker missed), and nothing tells which: typed text then proves nothing about them.
+      const provable = (units: TypedRun["units"]) => units.every(({ text }) => (shows[row]!.get(text) ?? 0) <= (times.get(text) ?? 0));
+      // All of the row's hidden typing at once: a run on its own could take the characters of another.
+      const all = list.flatMap(({ units }) => units);
+      const rest = provable(all) ? withoutTyped(entered, all) : undefined;
+      if (rest !== undefined) {
+        typed.set(row, rest);
+        for (const run of list) found.add(run);
+        continue;
+      }
+      // Something in the row is not its typing: each run on its own, as the page showed it or in the order it was typed.
+      for (const run of list) {
+        const current = typed.get(row) ?? entered;
+        const text = textOf(run);
+        const at = current.lastIndexOf(text);
+        const left = at >= 0 ? current.slice(0, at) + current.slice(at + text.length) : provable(run.units) ? withoutTyped(current, run.units) : undefined;
+        if (left === undefined) continue;
+        typed.set(row, left);
+        found.add(run);
+      }
+    }
+  }
+  const pieces: { text: string; joined: boolean }[] = [];
+  for (const run of runs) {
+    if (found.has(run)) pieces.push({ text: textOf(run), joined: run.joined });
+    for (const { id } of run.units) {
+      if (found.has(run)) accounted.add(key(id));
+      else fail(id, "not-typed");
+    }
   }
 
   // Nodes, deepest first: named once every content unit inside is named by the batch or here.

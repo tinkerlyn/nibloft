@@ -544,10 +544,39 @@ limits are stated here only; `send.ts` names them as constants and points here.
 | Own text an own move copied, whose source the server had deleted before the batch | Named: another device moved the source, so its copy shows the text, or deleted it knowingly. Delete wins, as for a settle. |
 | Own text an own move copied from a source the server still has, which the batch deletes | Unaccounted: the text would be nowhere. |
 | A copy of a copy | Decided by the first unit in its chain the server had (`MoveTracker.copiedFrom`, at most 32 steps). |
-| Own typing, found in its row's typed text | Moved into the recovery text, then named. Each hidden run is found once, from the end of its row's typed text as the plan has left it: a word typed into a live and a dead place in one row leaves once and stays once, and a word split over two rows is found in each. |
-| Own typing not found in its row's typed text (an undo's rewrite, or typing out of order at one place: [Not yet supported](#not-yet-supported)) | Unaccounted. |
+| Own typing, found in its row's typed text, in the order it was typed or as the page showed it (below) | Moved into the recovery text as the page showed it, then named. Each character is found once: a word typed into a live and a dead place in one row leaves once and stays once, and a word split over two rows is found in each. |
+| Own typing not found in its row's typed text (an undo's rewrite, or typing out of order that the same row moved: [Not yet supported](#not-yet-supported)) | Unaccounted. |
 | An own node (paragraph, list item, text node, hard break) | Named when everything inside it is named, accounted for, or not hidden. A hard break in a paragraph someone joined away is named and lost (decided; see [Not yet supported](#not-yet-supported)). |
 | More than 50,000 units to decide | Unaccounted. |
+
+**Finding typing in typed text.** A hidden unit in an own row is not always typing: an undo or redo writes text again,
+and Enter, a join or an indent writes copies, of other people's text too. The tracker names the source of most of it,
+not of all: it sees no move inside one row, for one. Only the row's typed text records what the person typed, so a unit
+is taken for typing when typed text accounts for it, and text of other people in an own row stays out of the recovery
+text.
+
+Typed text lists the characters in the order they were typed, and the page shows them in the order they stand: " one",
+then " two" before it, shows " two one" and is " one two" in typed text. The clocks of a row's units give the first
+order, as a row is one Yjs client's, so the plan (`planNames`, `withoutTyped`) looks each row's hidden typing up this
+way:
+
+1. **All of the row's hidden typing at once, in the order of its clocks.** A copy the tracker knows counts as the unit
+   it copied. Units with consecutive clocks were typed together, so each such stretch must stand in typed text whole,
+   after the stretch typed before it; between two stretches typed text may hold anything (a letter corrected since,
+   typing elsewhere). At once, because runs found one after the other can take each other's characters: "b" in one paragraph,
+   then "a" and "cb" before it in another.
+2. **Only while the row shows none of those characters more often than the person typed it.** Shown is every unit of the
+   row's own text that is live after the batch or hidden by it; a copy counts for the row that typed what it copies, and
+   copies of the server's text do not count. A character shown more often than typed was written again by something
+   else, and nothing tells which one, so typed text proves nothing about it. Without this rule, "ba" that an undo wrote
+   again would be found in an "ab" typed into a paragraph that stays.
+3. **Otherwise each run on its own**, as something in the row is not its typing: first its text as the page showed it,
+   anywhere in what is left of typed text, from the end (the one rule before this, which needs no count), then by rules
+   1 and 2. What is not found is unaccounted and the batch falls back, but what is found is recovery text all the same.
+
+The recovery text holds each run as the page showed it, once, and never more of a character than the person typed. One
+limit stays, as before: letters typed and then deleted are still in typed text, so text written again with just those
+letters, in the order they were typed, is taken for them.
 
 **What strict mode guarantees on the iPad.** A batch the server takes strict hides nothing this iPad did not account
 for. Every unit it hides is named by the batch itself (a deletion the person made, a rescue or settle of the tracker)
@@ -564,7 +593,7 @@ sends always. The server then hides what a plain send hides:
   between two browsers (the iPad deleting a paragraph the browser typed into meanwhile, with no move, is pinned as
   "decided:");
 - this iPad's own typing in a node someone removed, when the plan did not find it in its row's typed text (typing out
-  of order at one place, for one: [Not yet supported](#not-yet-supported));
+  of order that the same row moved, for one: [Not yet supported](#not-yet-supported));
 - an own copy whose source the server still had, which the batch deletes;
 - after a fallback for `refusals`, `units`, `read`, `size`, `invalid` or `guard`, whatever the batch hides, the plan
   not having run or not being trusted.
@@ -590,19 +619,44 @@ the open editor did not take (above): their third refusal sends plain with no re
 
 **Tests.** `strict.test.ts` (the iPad's check gives the server's verdicts on the shared fixtures, collected and not;
 each rule of the table; repeated strings, a string over two rows, characters outside the basic plane and composed ones;
+typing out of order at one place, 400 random ones included, and what typed text does not prove;
 the guard; what the server reports unnamed and what the plan recovers when the batch itself deleted part of the typing;
 a copy of a live source, an embed, a text kept as an attribute, a batch with something pending, `mayMove`),
 `send.strict.test.ts` and `send.strict.guard.test.ts` (what goes strict, the round with the editor open and closed,
 kills before the read, after the write and after the resend, a lost reply, access ending during the round and after
 the write, a restore during the round, the refusal cap, the unit and size limits, the guard on a live unit, another
 client's unit and an own unit no batch row inserted, the read rule after a lost reply and on each plain route, a typo
-fixed in a paragraph the browser deleted, a cut and paste, typing during the round's read, a round the open editor did
-not take, discovery that still advertises strict, the request body without `strict` byte for byte), `journal.test.ts`
-(rows a round planned for are not merged; moved text kept exact; at most 14 rows per strict request), `access.test.ts`
-(a draft is never strict), `strict.real-server.test.mjs` (the iPad's prediction against the real server on the
-fixtures and on 300 generated batches per seed, both ways, with attributes, map entries whose value is a Yjs type, hard
+fixed in a paragraph the browser deleted, a cut and paste, typing out of order with the editor open and closed, across a
+relaunch, a lost reply and a kill, and while the round reads, typing during the round's read, a round the open editor
+did not take, discovery that still advertises strict, the request body without `strict` byte for byte),
+`journal.test.ts` (rows a round planned for are not merged; moved text kept exact; at most 14 rows per strict request),
+`access.test.ts` (a draft is never strict), `strict.real-server.test.mjs` (the iPad's prediction against the real server
+on the fixtures and on 300 generated batches per seed, both ways, with attributes, map entries whose value is a Yjs type, hard
 breaks, embeds and rows that list a client twice; an embed in live text is refused by the projection after the check,
 as the server's README says), `strict.mixed.mjs` in the harness, and the model's `moves.accessors.test.ts`.
+
+**Mutations of the lookup in typed text.** Each taken out or changed on its own, on the finished code, with Vitest's
+module cache off, run on `strict.test.ts`:
+
+| Mutation | Tests that fail |
+| --- | --- |
+| Units in the page's order, not in the order typed | 15, "a word before an earlier one" first |
+| A copy ordered by its own clock, not by the unit it copied | 1, "moved by a later row ..." |
+| Each unit looked up alone, not each stretch whole | 2, "text written in one go whose letters were typed apart", "in order, with typing in a paragraph that stays between" |
+| Stretches found in any order | 2, "beside a letter the same row moved into a new paragraph ..." and the random rounds |
+| A stretch may overlap the one after it | 1, "pieces that would take one typed letter twice" |
+| All of a row's typing at once, without the count | 2, "letters someone else wrote and an undo wrote again ...", "the same after a later row moved the typed letters ..." |
+| A run in the order typed, without the count | 3, those two and "beside a rewrite that shares a letter with it ..." |
+| No lookup of a row's typing at once | 2, "in two places of one row that share a letter ..." and the random rounds |
+| No lookup of a run in the order typed | 1, "beside something typed text does not explain ..." |
+| No lookup of a run as the page showed it | 2, "typing in order is found as before beside a rewrite with the same letters", "beside a rewrite that shares a letter with it ..." |
+| Each run looked up in all of typed text, not in what is left | 1, "beside something typed text does not explain ..." |
+| Text the batch deleted counts as shown | 2, "beside a letter the same row moved into a new paragraph ...", "moved by a later row ..." |
+| Hidden text does not count as shown | 3, as for a run without the count |
+| A copy of the server's text counts as shown | 1, "in a row that moves the server's text with the same letters ..." |
+| A copy counts for the row that made it | 1, "the same after a later row moved the typed letters ..." |
+| Text of two rows side by side is two pieces | 2, "text typed by two rows side by side ...", "spread over two rows ..." |
+| A correction splits a piece | 3, "a letter corrected between the pieces" among them |
 
 #### As built
 
@@ -2467,10 +2521,11 @@ the browser removing the new paragraph, the first or both, or joining the new on
 lands, with lost replies and relaunches; the browser never reads the iPad's typing. It asserts the bar only: each token
 the iPad typed ends once, on the page or in the recovery text, unless the browser's own removal or join took it from the
 server, which held it then (delete wins, as for [held text](#as-built)); where it ends is not checked. In seeds 1-200,
-the browser deletes held typing that way in 12, each time typing sent before the iPad read the Enter, and 3 (31, 111
-and 137) lose unsent typing to a fallback ([Not yet supported](#not-yet-supported), typing out of order at one place),
-which the walk pins; the same with `main`'s tracker. `NIBLOFT_UNSENT_SEED`, `NIBLOFT_UNSENT_SEED_FROM` and
-`NIBLOFT_UNSENT_SEEDS` choose the seeds (40 from 1 by default), and `NIBLOFT_UNSENT_SHOW=1` prints each.
+the browser deletes held typing that way in 12, each time typing sent before the iPad read the Enter, and no seed fails;
+nor does one in 1001-1400. Before the plan looked typing up in the order it was typed ([Finding typing in typed
+text](#strict-updates)), 3 of the first range (31, 111 and 137) and 7 of the second (1004, 1006, 1009, 1068, 1119, 1278
+and 1395) lost typing. `NIBLOFT_UNSENT_SEED`, `NIBLOFT_UNSENT_SEED_FROM` and `NIBLOFT_UNSENT_SEEDS` choose the seeds
+(40 from 1 by default, with those three of the first range), and `NIBLOFT_UNSENT_SHOW=1` prints each.
 
 **The walk.** Seeds that fail with a fresh browser, 80 steps each; `main` is the same walk run on `main` in review,
 without `extended`. A failure is a token lost at the end (the iPad's typing, the browser's, or the page's original
@@ -2857,13 +2912,21 @@ search, for one, now fails 10 of the model's tests.
     with text twice (the browser's copy split over two paragraphs, or read before), and on real prose such a check
     passes on common letters. Pinned as a failing test in `moves.rules.test.ts`, "FAULT: the iPad's removal of a
     paragraph reached the server before the browser joined text into it ...", with its setup as a passing test.
-- Own typing typed out of order into one place, in a paragraph another device removed before the iPad's send (found
-  by the walk in `unsent.random.test.ts`, seeds 31, 111 and 137 of 1-200, and not decided). The naming plan looks for
-  each hidden run of own typing in its row's typed text, which holds the characters in the order they were typed. A
-  word typed before or inside one typed earlier at the same place in the same row (" one", then " two" before it)
-  shows as " two one", which " one two" does not contain: the plan leaves it unaccounted, the batch falls back to a
-  plain send, and the server hides both words with the paragraph, with no recovery text. Typing in order, and a letter
-  typed and corrected, are found. `main` does the same; no Enter is needed. Pinned in the walk as expected failures.
+- Own typing the naming plan does not find in typed text, in a place another device removed before the iPad's send. The
+  batch falls back to a plain send, and the server hides that typing with no recovery text, as before the plan looked
+  typing up in the order it was typed ([Finding typing in typed text](#strict-updates)). Typing and corrections alone
+  leave nothing behind (`strict.test.ts`, the random rounds); a one-off random run of the plan with Enter and undo added
+  left these:
+  - typing out of order that the iPad itself moved before it was sent: " one", " two" before it, then Enter in front of
+    both, an indent or a Backspace join, and another device deletes the place it went to (the list both items are in,
+    for one). The sender merges those edits into one row, and the tracker sees no move inside a row: the copy is one
+    insertion, " two one", that nobody typed in that order. Typing in order, moved the same way, is found; so is typing
+    out of order moved after it was dispatched, as the move is then in another row. Pinned in `strict.test.ts`, "FAULT:
+    moved by the same row before it was sent ...". The cure would be to look inside the row for the text the copy was
+    made from;
+  - typing out of order in a row that also shows one of its letters written again by an undo or a copy the tracker did
+    not infer: nothing tells which of the two was typed;
+  - typing right beside such text, with nothing between: the two are one run, and typed text does not hold it.
 - The browser's Backspace join and its deletion of the paragraph or list before the iPad's typing that is committed and
   not sent (the acceptance harness's `faults`): with strict updates they pass; against a server without strict updates,
   or after a fallback, the join sent before the iPad's next read and both deletions still hide the typing on every
