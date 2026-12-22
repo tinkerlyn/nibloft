@@ -1592,8 +1592,9 @@ release. Editor check builds are Debug builds and builds made with `NIBLOFT_IOS_
 real server before the release switch. When `editable` is false, `DocumentReader` draws the page as before; the body
 it reads differs only for a page with editor rows of the current catalog (see [Body refresh](#the-session-as-built)),
 which only a build that can edit writes.
-Unit tests inject the gate; the Node harness drives the session directly and never consults it. `DocumentReader`
-makes the choice, so the shell mounts it unchanged. Full rows pass their properties as the editor's header; the row
+Unit tests inject the gate. The Node harness opens sessions through `DocumentEditing` with the account slot's gates
+(below) but never consults `gate.ts`; `editor-screen.real.test.tsx` mounts `DocumentReader` with an editor check
+build's gate over a real session. `DocumentReader` makes the choice, so the shell mounts it unchanged. Full rows pass their properties as the editor's header; the row
 inspector's preview keeps the read view.
 
 The gate needs the page's catalog frame (role and lock), so a row the catalog does not list (one reached only through
@@ -1696,7 +1697,12 @@ Actions is off for this repository). A change to the editor session, the journal
   Chromium install (about 200 MB).
 - **Server.** A throwaway local server per scenario from `startConnectionServers({ webDir, collab: true })`
   (`test/connection/real-server.mjs`), which forwards WebSocket upgrades to the collaboration route. `global-setup.mts`
-  builds the web app once per run into a temporary directory.
+  builds the web app once per run into a temporary directory. It first removes what interrupted runs of the harness
+  left in the temp directory: a run's temporary root or web build that holds the harness's marker file
+  (`.nibloft-mixed-harness`) and whose run's process is gone. Folders without the marker, such as other suites' run
+  roots, and folders of a run still going are kept (`leftovers.mixed.mjs`).
+- **Record.** A run ends with one line (`record.mts`): the commit, whether the tree had changes, the counts, and the
+  expected failures by name, so that a pass can be tied to a commit.
 - **Web client.** `playwright-core`, pinned, drives headless Chromium: a browser per scenario and a fresh profile per
   person, signed in with a session cookie, typing into the real TipTap editor with key events. Helpers added to the
   page before it loads (`window.__mixed`) read the editor's document, selection and Yjs state; they write only to set
@@ -1704,10 +1710,16 @@ Actions is off for this repository). A change to the editor session, the journal
   file `NIBLOFT_MIXED_PID_LOG` names, and the browser is stopped by that ID.
 - **The iPad's code.** The app's own TypeScript under Node: replica storage with the Node SQLite driver, the
   connection client over HTTPS to the local server, catalog sync, the download wire, signing in again through the real
-  authorization flow, and the editor session and controller driven by scripted `edits` batches as Swift sends them.
-  Faults are injected in the transport: offline, update requests held, an update request lost before it reaches the
-  server, a reply lost after the server applied the request, a hook that runs while a request is in flight, and a kill
-  that abandons the replica without closing it. No React, simulator or native build is involved.
+  authorization flow, and the editor screen's `DocumentEditing` opened as `sync/native.ts` opens an account's slot:
+  drafts that read only while the slot can read and the replica is not a device backup's copy, a sender that sends
+  only while the server's discovery document advertises Document updates and sends in the background while the app
+  moves there, and the account's recovery as the slot runs it (`beginRecovery`, then `updateAccount`'s finish). The
+  controller is driven by scripted `edits` batches as Swift sends them. Faults are injected in the transport: offline,
+  update requests held, an update request lost before it reaches the server, a reply lost after the server applied the
+  request, a read (`snapshot`, `changes`) lost or answered with its reply lost, discovery without Document updates, a
+  hook that runs while a request is in flight, and a kill that abandons the replica without closing it. No React,
+  simulator or native build is involved; `editor-screen.real.test.tsx`, in the default suite, mounts the screen over a
+  real session.
 - **Time.** The iPad runs on a manual clock in whole milliseconds; nothing sleeps to synchronise. The harness waits for
   observable states (a token stored on the server, drawn in the browser, a room closed) with a bounded poll, and steps
   over the catalog's two-second evaluation window explicitly.
@@ -1728,9 +1740,11 @@ Actions is off for this repository). A change to the editor session, the journal
 | In the product | In the harness | What it can hide |
 | --- | --- | --- |
 | The Swift editor and its controller | Scripted `edits` batches, the intents Swift sends | The controller's batching and timing, marked text, selection mapping, keys and menus. The simulator check below covers part of it. |
-| iOS networking (URLSession) and reachability | Node's HTTPS client; faults on update requests only, and offline for every `/api/mobile` request | Slow or partial responses, a read (snapshot, download, changes) failing on its own, the app's reachability callbacks. |
+| iOS networking (URLSession) and reachability | Node's HTTPS client; faults on update requests and on Document reads (`snapshot`, `changes`), and offline for every `/api/mobile` request | Slow or partial responses, a body download failing on its own, the app's reachability callbacks. |
 | SQLite through the app's native driver | Node's built-in SQLite on the same schema and migrations | Driver differences: locking, busy handling, checkpoints, iOS file protection. |
-| The app's lifecycle | `kill()` between writes; a relaunch opens the same files | A process killed inside a write, suspension, background time running out. |
+| The app's lifecycle | `kill()` between writes; a relaunch opens the same files; `background()` and `foreground()` as the slot handles them | A process killed inside a write, suspension, background time running out. |
+| The account's slot (`sync/native.ts`): drafts, sender, `DocumentEditing`, recovery | The same classes, with the slot's gates and recovery steps written out in `harness.mjs` | Drift: a change to the slot's wiring is not followed until the harness is changed with it. The slot's queue of account work, `closeDocumentEditing`, imports and notifications are not run; the recovery journal is in memory. |
+| The editor screen (`EditablePage`, `DocumentEditor`) | A display fed with the pane's deliveries and cleared on every state away from `open`, as the screen unmounts its view; the banner's inputs read directly (`editorBlock`, `editorTyped`); Retry and Discard called as the screen calls them; a batch the view computed earlier sent by the test, and its rebased batch typed by the test, as Swift would queue it | Rendering and the banner itself: `editor-screen.test.tsx` checks the banner for every state with a stand-in session, and `editor-screen.real.test.tsx` the input, card sheet and read view over a real session when access ends. Swift's own queueing of a refused batch. |
 | The app's scheduler, timers and pushes | A manual clock; probes and sends run when the scenario asks | Work the app would start on its own at another moment, interleavings the scenario does not build, wall-clock jumps. |
 | The Keychain | An in-memory vault | Keychain failures, a locked device. |
 | Other people's browsers | Headless Chromium, a fresh profile per person | WebKit and Firefox differences in the web editor. |
@@ -1763,6 +1777,20 @@ Actions is off for this repository). A change to the editor session, the journal
 | History restore in the browser while the iPad edits offline; and while the iPad is online with the page open | Convergence; the iPad's edit at a surviving parent once. Offline, its edit inside the replaced paragraph once, in the restored paragraph (see [Edits that move text](#edits-that-move-text)); online, its edit the server held before the restore and the browser's later text nowhere. | `access` | Pass |
 | Restore generation rotated while the iPad holds unsent edits | Integrating rows are sent once under the new generation with new IDs; the others are recovery text; no old ID is sent; a browser opening the page afresh writes nothing. | `access` | Pass |
 | Locked page, page moved to the trash and restored | The editor turns read-only and refuses typing; in the trash the session ends and the trash hold keeps the rows; after unlocking and restoring the same IDs and bytes are sent. | `access` | Pass |
+| Access ends with the page open and unsent typing: the device session revoked in the browser (`401`), sign-out on the iPad, the account deleted in the browser, the account deleted on the iPad | The pane shows nothing, has no view to type into, and nothing delivered after the end holds the page's text; no server text (the owner's, a card's, the browser's, the iPad's sent edit) in any table, file or write-ahead log, decoded or raw, each first shown findable; the iPad's typing only as recovery text, and none at all after a deletion on the iPad, whose replica is gone; no request afterwards; the editing reads no card from memory. | `endings` | Pass |
+| The same with the space deleted | As above. | `endings` | Pinned (the card) |
+| The iPad's member made a viewer, then an editor again | The page stays readable, read-only, its card too; typing is refused; nothing is sent while a viewer, and the typing stays unsent, not recovery text; as an editor it is sent once and shows once on every side. | `endings` | Pass |
+| A replica restored from a device backup, the browser typing meanwhile; sync acknowledges the restore | Read-only (`restored`) and nothing sent however long it waits; once acknowledged the session reopens, the row is sent once, and both pieces of typing show once on every side. | `editing` | Pass |
+| The app moves to the background with unsent typing; the browser types; back to the foreground | Sent once on the way to the background; no request while there; the foreground probe pulls the browser's typing; every token once. | `editing` | Pass |
+| Discovery stops advertising Document updates, then advertises them again | Nothing sent while it does not; the typing once afterwards. | `editing` | Pass |
+| A batch computed against an older revision while the browser types before its target | Refused as `stale`, nothing of it applied or journaled; the batch typed again against the new revision lands right after the word it was typed after. | `editing` | Pass |
+| The server refuses the send as too large (`413 document_too_large`, a page someone else grew to the limit) | The sender's block and the session read-only (`too-large`); Copy offers the typing; a Retry the server refuses again applies nothing and keeps it; after the page shrinks a Retry sends it once. | `editing` | Pass |
+| The same, then Discard as the screen runs it | The typing is gone from the rows, the document and the recovery list; nothing more is sent; the server never has it. | `editing` | Pass |
+| An unsent Backspace join on the iPad, the browser's typing in the paragraph it removes, and one of the next probe's reads lost or answered with its reply lost (the read for moves, the `changes` check, the snapshot it pulls) | The fault is injected where named; the browser's typing in the joined paragraph once, on every side; no recovery text. | `editing` | Pass |
+| Six update requests in a row lost, then one gets through | The row stays, sent with the same ID and bytes each time, applied once. | `delivery` | Pass |
+| A fresh browser opens the iPad's result | It shows it and writes nothing, also for three seconds of its own time after it synced. | `families.ipad` | Pass |
+| The browser's Backspace join, Enter, deletion of the paragraph and deletion of a list, each against typing the iPad committed and has not sent, with the iPad's send before its next read and with a read first | The typing once, where it was typed, or as recovery text when that place is gone. The join with a read first passes; the others are pinned below. | `faults` | Pass, Pinned |
+| Interrupted runs' folders in the temp directory | Only the harness's marked folders of runs that ended are removed. | `leftovers` | Pass |
 | The server loses text the iPad showed; the iPad signs in again with the editor closed | The iPad's copy keeps the text; it reaches the server once when the page next opens. | `faults` | Pass |
 | The server loses text that the iPad then typed into while its sends failed; sends resume | No bytes accepted twice; each token once. | `faults` | Pass |
 | Two text nodes, Enter on the iPad at the end of the paragraph while the browser types at the end | Every piece of text once, on every side; one block more. | `faults` | Pass |
@@ -1775,7 +1803,7 @@ Actions is off for this repository). A change to the editor session, the journal
 | Killed between the join and its repair | The relaunched iPad's sender reads and repairs before it sends; every text once. | `moves` | Pass |
 | The repair runs after two reads and meets undo | Every text once, on every side. | `moves` | Pass |
 | An Enter every three seconds for two minutes, the page open | A read before each send of a move; no request refused; at most 25 requests in any minute; every word once on the server. | `moves` | Pass |
-| The faults in the table below | The correct behaviour, as stated there. | `faults`, `families.web`, `parity` | Pinned |
+| The faults in the table below | The correct behaviour, as stated there. | `faults`, `families.web`, `parity`, `endings` | Pinned |
 
 **Fixtures per block family.** Web-authored fixtures are the model's own (`test/document/fixtures/editor-families.json`,
 written by the web's real extensions): the browser writes each through its editor, and the iPad's display must equal
@@ -1816,9 +1844,15 @@ test; the reason is printed. Each runs alone by its name, for the fix that will 
 | After signing in again with the editor closed, the text the server lost is sent without waiting for the editor | It is sent only when the page next opens. | It reaches the server without the editor. | `reconcile` in `send.ts` with `knownServerState`; see [Known differences from the web](#known-differences-from-the-web). |
 | Today's web opens a body holding content of a newer web version | The web writes: it deletes the unknown inline node and block and the text under the unknown mark, and in some runs rewrites the paragraph with an unknown attribute. | The web writes nothing. | The web editor (y-tiptap), not the iPad. |
 | A paragraph between two bulleted lists made a bullet | The iPad joins the list above only; the web joins both. | The iPad joins both too. | `convertToList` in `edits.ts`: joining the list below as well recreates its items, a move this change leaves out. |
+| The browser joins (Backspace) the paragraph holding the iPad's committed, unsent typing; the iPad sends before its next read | The typing shows nowhere, on any side, and is not recovery text. | The typing in the joined paragraph, once; after strict updates (pull request 70, in review) recovery text is the expected result. | The iPad's insert names the paragraph's text the browser's join deleted (y-tiptap writes a copy); the server applies it and it is hidden. With a read first, the repair moves it into the copy. |
+| The browser presses Enter in the paragraph before the iPad's committed, unsent typing; both orders | The typing stays in the first paragraph, after the text before the Enter, away from the word it was typed after. | The typing after that word, in the second paragraph. Found by this harness, not decided (see Not yet supported). | y-tiptap moves the text after the caret by deleting it and writing a copy; the iPad's typing is anchored to the deleted items' left neighbour. |
+| The browser deletes the paragraph, or the whole list, holding the iPad's committed, unsent typing; both orders | The typing shows nowhere, on any side, and is not recovery text. | The typing offered as recovery text; strict updates are expected to give that. | The iPad's insert lands in deleted content; nothing tells the iPad. |
+| The space is deleted while the iPad has the page open (access ends, the slot stays) | `DocumentEditing.card` still returns a card's block, with its text, from the destroyed editing document. The screen cannot reach it: the input that asks for it is gone and the card sheet closes. | No card is read once the session left `open`. | `card` checks that a session exists, not that it is open, and the ended session keeps existing while its pane is open; `documents` keeps the destroyed document's getter until the pane closes. |
 
-**Shown to fail.** Each change below was made to product code for one run of the whole suite and reverted afterwards;
-every one turned at least one scenario red. A pinned fault whose observation changes counts as red too.
+**Shown to fail.** Each change below was made to product code for one run of the whole suite (from `endings` on: of
+the files named) and reverted afterwards; every one turned at least one scenario red. A pinned fault whose observation
+changes counts as red too. Where the count is 1, that clause rests on one test alone, marked "one test": a change that
+breaks or deletes it leaves the clause unguarded.
 
 | Change to product code | File | Red scenarios |
 | --- | --- | --- |
@@ -1841,6 +1875,26 @@ every one turned at least one scenario red. A pinned fault whose observation cha
 | Retired search entries of pages revoked together are never deleted | `search/indexing.ts` | 1: several pages at once |
 | The search index is never optimised after a page is removed | `indexing.ts` | 6: every revoke form |
 | The recovery update also keeps the unsent rows' Yjs bytes | `document/edit/access.ts` | 2: revoke with an unsent Enter, the write-ahead log after a revoke |
+| The account recovery's scrub keeps downloaded bodies, search entries and acknowledged rows | `account/recovery/flow.ts` | 3 of `endings`: revoke (`401`), sign-out, account deleted in the browser |
+| The editing keeps destroyed documents and reads cards from them | `document/edit/editing.ts` | 4 of `endings`: revoke, sign-out, both account deletions |
+| A viewer's session opens editable | `document/edit/session.ts` | 1 of `endings`, one test: made a viewer |
+| The sender sends nothing when the app moves to the background | `send.ts` | 1 of `editing`, one test: background |
+| The sender ignores discovery's Document updates | `send.ts` | 1 of `editing`, one test: discovery without updates |
+| A batch naming an older revision is applied | `document/edit/controller.ts` | 1 of `editing`, one test: the stale batch |
+| Retry leaves the sender's block in place | `send.ts` | 1 of `editing`, one test: Retry after the page shrinks |
+| Discard keeps the rows | `document/drafts.ts` | 1 of `editing`, one test: Discard |
+| The session does not repair this iPad's typing a browser moved away, after a read | `session.ts` | 1 of `faults`, one test: the browser's join with a read first |
+| The sender counts the rows as applied at the fourth lost reply in a row (the re-check's X7) | `send.ts` | 1 of `delivery`, one test: six lost requests; 7 tests of `journal.test.ts` |
+| The browser writes an attribute 1.5 seconds after a page's text shows (the re-check's W1) | `apps/web/src/editor/blockAttrs.ts` | 6 of `families.ipad`: every family opened by a fresh browser |
+| The screen keeps the native input after the session leaves `open` | `DocumentEditor.tsx` | 1 of `editor-screen.real.test.tsx`, one test: the catalog ends access |
+| The read view serves its cached blocks once the replica has no readable copy | `document/read/load.ts` | 2 of `editor-screen.real.test.tsx` |
+
+Not shown to fail: three changes passed every test they were run against. DocumentEditing no longer reopens a restored
+session when sync acknowledges the restore: the catalog write that comes with the acknowledgement reloads the session
+anyway, so the backstop is not isolated. A failed read stops the probes, and a lost pull marks the page too large for
+good: in the read-fault scenarios the read that fails is the sender's read before a send, made while update requests
+are held, and the session's pull right after it still brings the browser's typing; those scenarios guard the outcome,
+but no change was found that they catch.
 
 **What the simulator and an iPad add.** The Node harness does not run Swift. The simulator check
 (`scripts/ios-document-editor-check.mjs`, against a local fixture server) covers batching with the real controller (a
@@ -2464,6 +2518,16 @@ search, for one, now fails 10 of the model's tests.
     hold, and an acknowledgment drops none of them. 2,000 cycles of Enter and Backspace on 400-character paragraphs
     took the heap from 24 to 97 MB (26 MB on `main`), and a join that keeps copying a growing paragraph reached 12.45
     million pairs and 2.6 GB. It needs a budget on pairs that forgets the oldest first.
+- The browser's structural edits against the iPad's typing that is committed and not sent (the acceptance harness's
+  `faults`, pinned): a Backspace join of its paragraph when the iPad sends before its next read, and a deletion of its
+  paragraph or list in either order, hide the typing on every side with no recovery text; the browser's Enter before
+  it leaves it in the first paragraph, away from the word it was typed after, in either order. The losses are what
+  strict Document updates (pull request 70, in review) are expected to turn into recovery text. The Enter case was
+  found by the harness and is not decided: the typing is kept once and nothing is lost, but not where it was typed.
+- Forgetting an ended session's editing document. While the pane of a session that ended stays open (the space
+  deleted, the page removed by the catalog), `DocumentEditing` keeps the destroyed document, and `card` still reads a
+  card's text from it. Nothing on screen asks for it (the input is gone and the card sheet closes), but the text stays
+  reachable in memory until the pane closes (pinned in `endings`).
 - Merging a paragraph's two text nodes. Two devices that type into an empty paragraph at once leave it with two; the
   web merges them at its next render (y-tiptap's `mergeNextYText`, on the device that made the second), the iPad's
   model never does. Its edits no longer delete a text node (Enter empties one), and typing that lands in a node the

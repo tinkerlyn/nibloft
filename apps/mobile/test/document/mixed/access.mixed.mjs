@@ -91,19 +91,21 @@ async function revokeWithUnsent({ enter }) {
     expect(rows.some(({ bytes }) => updateTexts(bytes).some((text) => text.includes("Owner") && text.includes("iackedtoken")))).toBe(true);
   }
 
+  // Where a view that has not drawn the end yet would still send keys.
+  const target = pane.target("Owner", { before: true });
   okJson(await tab.api("DELETE", `/workspaces/${w.workspaceId}/members/${w.writerId}`));
   expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
   await ipad.settle();
-  return { w, ipad, pageId, pane };
+  return { w, ipad, pageId, pane, target };
 }
 
 /**
  * After the revoke: the session ended, the page's rows are gone, and the recovery text holds only the iPad's typing,
  * `typed`: what each unsent row typed, in order (README, "Access ends"), an Enter as a line break.
  */
-async function expectOnlyOwnTyping({ w, ipad, pageId, pane }, typed) {
+async function expectOnlyOwnTyping({ w, ipad, pageId, pane, target }, typed) {
   expect(ipad.state(pageId)).toEqual({ status: "ended" });
-  expect(pane.typeAt("Owner", "x", { before: true })).toEqual([expect.objectContaining({ status: "refused", reason: "read-only" })]);
+  expect(pane.typeInto(target, "x")).toEqual([expect.objectContaining({ status: "refused", reason: "read-only" })]);
   expect(await held(ipad, pageId)).toEqual(none);
   // No server-authored text in any table, raw or decoded: not the owner's, not the browser's, not the iPad's sent edit.
   const tablesNow = await replicaTokens(ipad.replica, [...FOREIGN, ...OWN]);
@@ -478,6 +480,7 @@ it("turns read-only when the page is locked or moved to the trash, and resumes w
   await ipad.drafts.journal.settled();
   const waiting = await unsent(ipad, pageId);
   expect(waiting).toHaveLength(1);
+  const target = pane.target("Lock", { before: true });
   okJson(await tab.api("DELETE", `/pages/${pageId}`));
   expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
   mark = w.requests.length;
@@ -489,7 +492,7 @@ it("turns read-only when the page is locked or moved to the trash, and resumes w
   expect(await ipad.replica.read("SELECT page_id, root FROM document_trash")).toEqual([{ page_id: pageId, root: pageId }]);
   expect(await ipad.replica.read("SELECT blocked FROM document_heads WHERE page_id = ?", [pageId])).toEqual([{ blocked: "gone" }]);
   expect(await ipad.recovered(pageId)).toBeFalsy();
-  expect(pane.typeAt("Lock", "x", { before: true })).toEqual([expect.objectContaining({ status: "refused", reason: "read-only" })]);
+  expect(pane.typeInto(target, "x")).toEqual([expect.objectContaining({ status: "refused", reason: "read-only" })]);
   expect((await unsent(ipad, pageId)).map(({ id, bytes }) => [id, Buffer.from(bytes).toString("hex")])).toEqual(
     waiting.map(({ id, bytes }) => [id, Buffer.from(bytes).toString("hex")]),
   );

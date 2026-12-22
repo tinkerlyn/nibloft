@@ -12,6 +12,8 @@ export default defineConfig({
     globalSetup: ["../../scripts/vitest-temp.mts", "./test/document/mixed/global-setup.mts"],
     setupFiles: "./test/setup.ts",
     include: ["test/document/mixed/**/*.mixed.mjs"],
+    // The run's record, its last line: commit, a clean tree or not, the counts and the expected failures by name.
+    reporters: ["default", "./test/document/mixed/record.mts"],
     // Every scenario starts a server and a browser of its own; three files run at a time.
     maxWorkers: 3,
     testTimeout: 180_000,
