@@ -1918,7 +1918,7 @@ Actions is off for this repository). A change to the editor session, the journal
 | An unsent Backspace join on the iPad, the browser's typing in the paragraph it removes, and one of the next probe's reads lost or answered with its reply lost (the read for moves, the `changes` check, the snapshot it pulls) | The fault is injected where named; the browser's typing in the joined paragraph once, on every side; no recovery text. | `editing` | Pass |
 | Six update requests in a row lost, then one gets through | The row stays, sent with the same ID and bytes each time, applied once. | `delivery` | Pass |
 | A fresh browser opens the iPad's result | It shows it and writes nothing, also for three seconds of its own time after it synced. | `families.ipad` | Pass |
-| The browser's Backspace join, Enter, deletion of the paragraph and deletion of a list, each against typing the iPad committed and has not sent, with the iPad's send before its next read and with a read first | The typing once, where it was typed, or as recovery text when that place is gone. The join with a read first passes; the others are pinned below. | `faults` | Pass, Pinned |
+| The browser's Backspace join, Enter, deletion of the paragraph and deletion of a list, each against typing the iPad committed and has not sent, with the iPad's send before its next read and with a read first | The typing once, where it was typed, or as recovery text when that place is gone. The iPad sends strict updates here: both joins and both deletions pass in either order (the join's typing follows into the joined paragraph, the deleted paragraph's or list's typing is recovery text); both Enter cases are pinned below. | `faults` | Pass, Pinned |
 | Interrupted runs' folders in the temp directory | Only the harness's marked folders of runs that ended are removed. | `leftovers` | Pass |
 | The server loses text the iPad showed; the iPad signs in again with the editor closed | The iPad's copy keeps the text; it reaches the server once when the page next opens. | `faults` | Pass |
 | The server loses text that the iPad then typed into while its sends failed; sends resume | No bytes accepted twice; each token once. | `faults` | Pass |
@@ -1978,9 +1978,7 @@ test; the reason is printed. Each runs alone by its name, for the fix that will 
 | After signing in again with the editor closed, the text the server lost is sent without waiting for the editor | It is sent only when the page next opens. | It reaches the server without the editor. | `reconcile` in `send.ts` with `knownServerState`; see [Known differences from the web](#known-differences-from-the-web). |
 | Today's web opens a body holding content of a newer web version | The web writes: it deletes the unknown inline node and block and the text under the unknown mark, and in some runs rewrites the paragraph with an unknown attribute. | The web writes nothing. | The web editor (y-tiptap), not the iPad. |
 | A paragraph between two bulleted lists made a bullet | The iPad joins the list above only; the web joins both. | The iPad joins both too. | `convertToList` in `edits.ts`: joining the list below as well recreates its items, a move this change leaves out. |
-| The browser joins (Backspace) the paragraph holding the iPad's committed, unsent typing; the iPad sends before its next read | The typing shows nowhere, on any side, and is not recovery text. | The typing in the joined paragraph, once; after strict updates (pull request 70, in review) recovery text is the expected result. | The iPad's insert names the paragraph's text the browser's join deleted (y-tiptap writes a copy); the server applies it and it is hidden. With a read first, the repair moves it into the copy. |
-| The browser presses Enter in the paragraph before the iPad's committed, unsent typing; both orders | The typing stays in the first paragraph, after the text before the Enter, away from the word it was typed after. | The typing after that word, in the second paragraph. Found by this harness, not decided (see Not yet supported). | y-tiptap moves the text after the caret by deleting it and writing a copy; the iPad's typing is anchored to the deleted items' left neighbour. |
-| The browser deletes the paragraph, or the whole list, holding the iPad's committed, unsent typing; both orders | The typing shows nowhere, on any side, and is not recovery text. | The typing offered as recovery text; strict updates are expected to give that. | The iPad's insert lands in deleted content; nothing tells the iPad. |
+| The browser presses Enter in the paragraph before the iPad's committed, unsent typing; both orders, with strict updates | The typing stays in the first paragraph, after the text before the Enter, away from the word it was typed after. | The typing after that word, in the second paragraph. Found by this harness, not decided (see Not yet supported). Strict updates change nothing here: nothing is hidden. | y-tiptap moves the text after the caret by deleting it and writing a copy; the iPad's typing is anchored to the deleted items' left neighbour. |
 | The space is deleted while the iPad has the page open (access ends, the slot stays) | `DocumentEditing.card` still returns a card's block, with its text, from the destroyed editing document. The screen cannot reach it: the input that asks for it is gone and the card sheet closes. | No card is read once the session left `open`. | `card` checks that a session exists, not that it is open, and the ended session keeps existing while its pane is open; `documents` keeps the destroyed document's getter until the pane closes. |
 
 **Shown to fail.** Each change below was made to product code for one run of the whole suite (from `endings` on: of
@@ -2681,12 +2679,13 @@ search, for one, now fails 10 of the model's tests.
     hold, and an acknowledgment drops none of them. 2,000 cycles of Enter and Backspace on 400-character paragraphs
     took the heap from 24 to 97 MB (26 MB on `main`), and a join that keeps copying a growing paragraph reached 12.45
     million pairs and 2.6 GB. It needs a budget on pairs that forgets the oldest first.
-- The browser's structural edits against the iPad's typing that is committed and not sent (the acceptance harness's
-  `faults`, pinned): a Backspace join of its paragraph when the iPad sends before its next read, and a deletion of its
-  paragraph or list in either order, hide the typing on every side with no recovery text; the browser's Enter before
-  it leaves it in the first paragraph, away from the word it was typed after, in either order. The losses are what
-  strict Document updates (pull request 70, in review) are expected to turn into recovery text. The Enter case was
-  found by the harness and is not decided: the typing is kept once and nothing is lost, but not where it was typed.
+- The browser's Enter before the iPad's typing that is committed and not sent (the acceptance harness's `faults`,
+  pinned): the typing stays in the first paragraph, away from the word it was typed after, in either order. Found by
+  the harness and not decided: the typing is kept once and nothing is lost, but not where it was typed. Strict updates
+  change nothing here, since nothing is hidden. With strict updates the browser's Backspace join and its deletion of
+  the paragraph or list pass in the same harness; against a server without strict updates, or after a fallback, the
+  join sent before the iPad's next read and both deletions still hide the typing on every side with no recovery text,
+  as on `main` ([What a fallback can lose](#strict-updates)).
 - Forgetting an ended session's editing document. While the pane of a session that ended stays open (the space
   deleted, the page removed by the catalog), `DocumentEditing` keeps the destroyed document, and `card` still reads a
   card's text from it. Nothing on screen asks for it (the input is gone and the card sheet closes), but the text stays

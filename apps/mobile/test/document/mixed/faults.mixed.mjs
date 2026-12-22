@@ -236,15 +236,14 @@ it.fails(
 // where it was typed when that place still exists, otherwise offered as recovery text. `today` is what the product
 // does now; null makes the case a plain test.
 //
-// Pull request 70 (strict Document updates, in review) makes the server refuse an update that would hide text it does
-// not name, and the iPad turn what it cannot place into recovery text. `afterStrict` is the result expected after it:
-// the typing kept as recovery text. Flipping a case then is one line, `today: null`: the plain test asserts
-// `afterStrict` where the case names one, otherwise `correct`. (Should a fix place the joined paragraph's typing where
-// it was typed, `pinnedFault` reports the correct behaviour, and the join's `afterStrict` line goes too.) The Enter
-// cases hide nothing, so strict updates leave them as they are.
+// The iPad sends strict Document updates, as `sync/native.ts` wires it against a server that advertises them (the
+// README, "Strict updates"): the server refuses an update that would hide text it does not name, and the iPad reads,
+// lets the tracker follow its typing into the paragraph the browser joined it into, and turns what nothing can place
+// into recovery text. The join and both deletions pass so, in either order. The Enter cases hide nothing, so strict
+// updates leave them as they are.
 async function browserMovesUnsent({ content, typeAfter, token, webEdit }, { readFirst }) {
   const w = await mixedWorld();
-  const ipad = await w.device();
+  const ipad = await w.device(undefined, { strict: true });
   const pageId = await w.page(content, ipad);
   const pane = ipad.open(pageId);
   await ipad.settle();
@@ -328,14 +327,7 @@ const unsentEdits = {
 };
 const unsentCases = [
   { edit: "join", readFirst: true, correct: kept(["Alpha lineBeta line ilatejoin"]), today: null },
-  {
-    edit: "join",
-    readFirst: false,
-    correct: kept(["Alpha lineBeta line ilatejoin"]),
-    today: { agree: true, counts: onEverySide(0), blocks: ["Alpha lineBeta line"], recovered: null },
-    fault: "the typing goes with the paragraph the browser joined away, on every side, with no recovery text",
-    afterStrict: kept(["Alpha lineBeta line"], " ilatejoin"),
-  },
+  { edit: "join", readFirst: false, correct: kept(["Alpha lineBeta line ilatejoin"]), today: null },
   // Found by this harness, not yet decided (README, "Not yet supported"): the typing stays in the first paragraph,
   // after "Gamma", away from the word it was typed after, in either order.
   ...[false, true].map((readFirst) => ({
@@ -350,26 +342,22 @@ const unsentCases = [
       edit: "paragraph",
       readFirst,
       correct: kept(["Keep line", "After line"], " ilatedelete"),
-      today: { agree: true, counts: onEverySide(0), blocks: ["Keep line", "After line"], recovered: null },
-      fault: "the typing goes with the deleted paragraph, on every side, with no recovery text",
-      afterStrict: kept(["Keep line", "After line"], " ilatedelete"),
+      today: null,
     },
     {
       edit: "list",
       readFirst,
       correct: kept(["Intro line", "Outro line"], " ilatelist"),
-      today: { agree: true, counts: onEverySide(0), blocks: ["Intro line", "Outro line"], recovered: null },
-      fault: "the typing goes with the deleted list, on every side, with no recovery text",
-      afterStrict: kept(["Intro line", "Outro line"], " ilatelist"),
+      today: null,
     },
   ]),
 ];
-for (const { edit, readFirst, correct, today, fault, afterStrict } of unsentCases) {
+for (const { edit, readFirst, correct, today, fault } of unsentCases) {
   const spec = unsentEdits[edit];
   const title = `${spec.what} keeps the iPad's committed, unsent typing (${readFirst ? "the iPad reads first" : "the iPad sends before its next read"})`;
   if (!today) {
     it(title, async () => {
-      expect(await browserMovesUnsent(spec, { readFirst })).toEqual(afterStrict ?? correct);
+      expect(await browserMovesUnsent(spec, { readFirst })).toEqual(correct);
     });
   } else {
     it.fails(
