@@ -3474,6 +3474,12 @@ the sender's read before a send, and the body write (below), each stored with it
 the tracker made through the editor's session, sender, access, rebuild and body tests and the session walk with joins
 (seeds 401-410, plain and strict): all came at reads, none at a build.
 
+What the tracker is told the server held (`serverHolds`), which is where a repair compares from: at a build, the body
+and then the stored rows the server acknowledged, each with its delete set, before this iPad's unsent rows are
+replayed; at a read (the session's, the sender's) and at the body write, only the reply's state vector before it is
+applied, never its delete set, so the repair compares against the state before the read. Told a read's state with its
+delete set before applying it, a build or a read would see nothing that arrived since, collected units included.
+
 #### A body stored under unsent rows
 
 The server collects what is deleted, so a paragraph another device joined away reaches the iPad in a newer body as a
