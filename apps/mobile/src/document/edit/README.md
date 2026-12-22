@@ -3504,8 +3504,10 @@ session holds, or whose session has not read it yet:
    (`followBody` in `bodies.ts`), a page with unsent editor rows of the catalog's session and generation and no
    draft that has not retired is built from the body before and every stored row (`openTracked`), the newer body is
    applied to it as another device's change, and the tracker's repair is journaled as a row with no typed text. Typing
-   the browser joined away follows its copy, and a settle the newer body calls for is made, as in an open session. A
-   broken or incomplete build, a repair over a row (128 KiB) or nothing to repair writes no row.
+   the browser joined away follows its copy, and a settle the newer body calls for is made, as in an open session. The
+   repair counts as the server's what the stored reads and acknowledged rows show as well as the body, so a read newer
+   than the body, stored without its repair (a kill between the two before this change), is followed too. A broken or
+   incomplete build, a repair over a row (128 KiB) or nothing to repair writes no row.
 2. **Typing whose place is gone becomes recovery text.** Then, in the same write (`recoverPlaceless`): units of text
    the page's unsent editor rows inserted that a build from the newer body and the rows holds only as collected
    placeholders, that no stored row deletes and that the server never held. A unit the server holds (sent, its reply
@@ -3541,11 +3543,14 @@ session holds, or whose session has not read it yet:
    body (`test/downloads/body-writes.test.ts`, against statements recorded from `main`).
 5. **The page opened as the body is stored.** The queue asks each hold on the page (`holdForEditing`) in its write
    whether its session applies a newer body itself; a session says so from the write that reads the page for its
-   build until the build goes (a rebuild, the page closed). A body stored after the pane opened but before the session
-   read the page is followed here, and the build reads it with its repair; one stored after the read the session
-   applies (`refreshBody`). Before this, the hold alone skipped the rebuild, and the build then opened from the newer
-   body without the settle: moved text showed twice, or typing in a deleted paragraph was lost (`session.moves.test.ts`,
-   "the page opened as the newer body is stored").
+   build until the build goes (a rebuild, the page closed, or that write failing). A body stored after the pane opened
+   but before the session read the page is followed here, and the build reads it with its repair; one stored after the
+   read the session applies (`refreshBody`), or, stored before the build shows, reaches with the next read. Before
+   this, the hold alone skipped the rebuild, and the build then opened from the newer body without the settle: moved
+   text showed twice, or typing in a deleted paragraph was lost (`session.moves.test.ts`, "the page opened as the newer
+   body is stored", each order forced: the body before the read, between the read and the build, before a rebuild reads
+   again, and after a read whose write failed). A deletion in a body the session applies still loses typing, as on
+   `main` ([What remains](#what-remains), "A deletion that reaches an editing session in a body").
 
 Measured on the 6,015-block Document (`session.measure.test.ts`, "stores a newer body under unsent editor rows", on a
 Mac busy with other test runs): with no rows the body write takes 112 ms, then 85 ms (median of six later writes), as
@@ -3722,6 +3727,17 @@ replica's only writer for seconds, typing on any page waiting behind it. Not mea
   346 the join reached an editing session that was read-only (the page in the trash), which applies and stores reads
   but repairs nothing. Both iPads then send the typing into the collected paragraph: with strict updates the round
   recovers it.
+- **A deletion that reaches an editing session in a body** (must be fixed before the switch). A body stored after the
+  session read the page, applied by `refreshBody` once the page shows or with the next read when it came before the
+  build showed, replaces the read row that brought another device's deletion (`dropCovered`), and the rows then read
+  as typed after it: typing in a paragraph the browser deleted is lost, with strict updates too, where after a read
+  alone the strict round recovers it (a plain send loses it either way, as above). As on `main`, in both orders (a probe of the three orders beside `main`; the branch
+  differs only before the read, where it now recovers the typing). Pinned as two `FAULT:` tests in
+  `session.moves.test.ts`. A fix needs the session's own body path to do what the body write does for a session that
+  has not read the page: recover the own typing the newer body leaves without a place (`recoverPlaceless`, against the
+  body before) in the write that applies the body, before the read row goes. The queue's write leaves those rows alone
+  because the session's build holds them: following them there anyway recovers this typing, but shows typing the
+  browser joined away twice, in both modes (a mutant that does so fails "the rows are left to the session").
 - **A body an open session applies** is stored by the queue's write, and the session's repair follows in a write of
   its own (`refreshBody`), as on `main`: a kill between the two leaves the newer body without the settle it called
   for, and the relaunch's build never settles, so moved text can show twice. A body stored between the session's read
