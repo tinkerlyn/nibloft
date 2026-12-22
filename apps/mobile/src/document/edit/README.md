@@ -544,39 +544,65 @@ limits are stated here only; `send.ts` names them as constants and points here.
 | Own text an own move copied, whose source the server had deleted before the batch | Named: another device moved the source, so its copy shows the text, or deleted it knowingly. Delete wins, as for a settle. |
 | Own text an own move copied from a source the server still has, which the batch deletes | Unaccounted: the text would be nowhere. |
 | A copy of a copy | Decided by the first unit in its chain the server had (`MoveTracker.copiedFrom`, at most 32 steps). |
-| Own typing, found in its row's typed text, in the order it was typed or as the page showed it (below) | Moved into the recovery text as the page showed it, then named. Each character is found once: a word typed into a live and a dead place in one row leaves once and stays once, and a word split over two rows is found in each. |
-| Own typing not found in its row's typed text (an undo's rewrite, or typing out of order that the same row moved: [Not yet supported](#not-yet-supported)) | Unaccounted. |
+| Own typing, found in its row's typed text, as the page showed it or in the order it was typed (below) | Moved into the recovery text as the page showed it, then named. Each character is found once: a word typed into a live and a dead place in one row leaves once and stays once, and a word split over two rows is found in each. |
+| Own typing not found in its row's typed text (an undo's rewrite, or typing out of order beside one or moved by the same row: [Not yet supported](#not-yet-supported)) | Unaccounted. |
 | An own node (paragraph, list item, text node, hard break) | Named when everything inside it is named, accounted for, or not hidden. A hard break in a paragraph someone joined away is named and lost (decided; see [Not yet supported](#not-yet-supported)). |
 | More than 50,000 units to decide | Unaccounted. |
 
 **Finding typing in typed text.** A hidden unit in an own row is not always typing: an undo or redo writes text again,
 and Enter, a join or an indent writes copies, of other people's text too. The tracker names the source of most of it,
-not of all: it sees no move inside one row, for one. Only the row's typed text records what the person typed, so a unit
-is taken for typing when typed text accounts for it, and text of other people in an own row stays out of the recovery
-text.
+not of all: it sees no move inside one row, for one. Only the row's typed text records what the person typed, and only
+as characters, so the plan (`planNames`, `withoutTyped`) takes a unit for typing when typed text accounts for it.
 
 Typed text lists the characters in the order they were typed, and the page shows them in the order they stand: " one",
 then " two" before it, shows " two one" and is " one two" in typed text. The clocks of a row's units give the first
-order, as a row is one Yjs client's, so the plan (`planNames`, `withoutTyped`) looks each row's hidden typing up this
-way:
+order, as a row is one Yjs client's. Each row's hidden runs are looked up in three steps, and each step takes what it
+finds out of the typed text the next one sees:
 
-1. **All of the row's hidden typing at once, in the order of its clocks.** A copy the tracker knows counts as the unit
-   it copied. Units with consecutive clocks were typed together, so each such stretch must stand in typed text whole,
-   after the stretch typed before it; between two stretches typed text may hold anything (a letter corrected since,
-   typing elsewhere). At once, because runs found one after the other can take each other's characters: "b" in one
-   paragraph, then "a" and "cb" before it in another.
-2. **Only while the row shows none of those characters more often than the person typed it.** Shown is every unit of the
-   row's own text that is live after the batch or hidden by it; a copy counts for the row that typed what it copies, and
-   copies of the server's text do not count. A character shown more often than typed was written again by something
-   else, and nothing tells which one, so typed text proves nothing about it. Without this rule, "ba" that an undo wrote
-   again would be found in an "ab" typed into a paragraph that stays.
-3. **Otherwise each run on its own**, as something in the row is not its typing: first its text as the page showed it,
-   anywhere in what is left of typed text, from the end (the one rule before this, which needs no count), then by rules
-   1 and 2. What is not found is unaccounted and the batch falls back, but what is found is recovery text all the same.
+1. **Each run as the page showed it**, in one piece, from the end of typed text. This is the one rule there was before,
+   and it needs no count. It comes first so that what it finds keeps its letters: typing out of order in one paragraph
+   would otherwise take them out of a longer text typed in order in another.
+2. **If a run is missing, all of the row's hidden typing at once, in the order of its clocks**, in all of its typed
+   text. Units with consecutive clocks, or with only attributes written between them (the editor notes in a paragraph
+   who edited it, after the first key there), were typed together: each such stretch must stand in typed text whole,
+   after the stretch typed before it. Between two stretches typed text may hold anything (a letter corrected since,
+   typing elsewhere). A copy the tracker knows counts as the unit it copied. At once, because runs found one after the
+   other can take each other's characters: "b" in one paragraph, then "a" and "cb" before it in another.
+3. **Otherwise each run still missing on its own, in the order of its clocks**, as something in the row is not its
+   typing. What is not found is unaccounted and the batch falls back, but what is found is recovery text all the same.
 
-The recovery text holds each run as the page showed it, once, and never more of a character than the person typed. One
-limit stays, as before: letters typed and then deleted are still in typed text, so text written again with just those
-letters, in the order they were typed, is taken for them.
+Steps 2 and 3 can gather a word out of letters that were typed apart, so they hold only for characters that two counts
+allow:
+
+- **The row shows the character no more often than the person typed it.** Shown is every unit of the row's own text that
+  is live after the batch or hidden by it; a copy counts for the row that typed what it copies, and copies of the
+  server's text do not count. A character shown more often was written again by something else, and nothing tells which
+  one that is. Without this rule, "ba" that an undo wrote again would be found in an "ab" typed into a paragraph that
+  stays.
+- **Where an undo may have written someone else's text again, the row also wrote the character no more often than the
+  person typed it**, what the batch deleted since included. Otherwise " noon" typed and deleted again would stand in for
+  someone else's "noon", which the person deleted, brought back and typed "about " before. `writtenAgain` finds such
+  text by where Yjs puts it: right before the text it replaces, or in a new node right before the node it replaces. Text
+  replaced and since collected (the deletion was sent and the page downloaded again) cannot be compared and counts as
+  equal; text written again, deleted and written once more is followed through the first rewrite; the person's own
+  typing written again is not held to this. Typing right before an equal letter of someone else's looks the same and is
+  held to it too, which costs it only when the row also wrote that letter again.
+
+The recovery text holds each run as the page showed it, once, and never more of a character than the person typed in
+that row. Since typed text says which characters the person typed and not which units they are, someone else's text can
+still get into it in place of the same characters typed in that row, in two ways:
+
+- **a word, or any run of text, alone in its place** (nothing typed beside it), which an undo wrote again or a copy the
+  tracker did not infer holds, when the person typed the same characters in one piece elsewhere in the row, deleted
+  since or not. Step 1 finds it, as it did before. It then also leaves the typed text of the words that stay. Pinned in
+  `send.strict.typing.test.ts`, "FAULT: alone in its place ...". Holding step 1 to the counts too would close most of
+  it, but lose typing in order beside a rewrite, which step 1 finds (99 of 10,000 random plans with typing of letters,
+  75 with words);
+- **a letter equal to one the person typed, after a Backspace join**: the join writes the line again, and with equal
+  letters on both sides the tracker can take someone else's for the typed one. Mostly the two only change places in the
+  recovery text ("onand " for "and on": `send.strict.typing.test.ts`, "FAULT: joined to the line before ..."); when the
+  typed one was deleted since, someone else's stands in for it (`strict.test.ts`, "FAULT: someone else's letter, joined
+  to the line before ..."). Steps 1 to 3 all find it; of these, step 1 did before.
 
 **What strict mode guarantees on the iPad.** A batch the server takes strict hides nothing this iPad did not account
 for. Every unit it hides is named by the batch itself (a deletion the person made, a rescue or settle of the tracker)
@@ -619,9 +645,12 @@ the open editor did not take (above): their third refusal sends plain with no re
 
 **Tests.** `strict.test.ts` (the iPad's check gives the server's verdicts on the shared fixtures, collected and not;
 each rule of the table; repeated strings, a string over two rows, characters outside the basic plane and composed ones;
-typing out of order at one place, 400 random ones included, and what typed text does not prove; the guard; what the
-server reports unnamed and what the plan recovers when the batch itself deleted part of the typing; a copy of a live
-source, an embed, a text kept as an attribute, a batch with something pending, `mayMove`), `send.strict.test.ts` and
+typing out of order at one place, 400 random ones included, half of them a key at a time with the editor's attributes
+after the first, and what typed text does not prove; the guard; what the server reports unnamed and what the plan
+recovers when the batch itself deleted part of the typing; a copy of a live source, an embed, a text kept as an
+attribute, a batch with something pending, `mayMove`), `send.strict.typing.test.ts` (through the session, mostly a key
+at a time: typing in one paragraph takes no letters from typing in another, typing in one paragraph, another and the
+first again, someone else's word deleted and brought back), `typing.random.test.ts` (below), `send.strict.test.ts` and
 `send.strict.guard.test.ts` (what goes strict, the round with the editor open and closed, kills before the read, after
 the write and after the resend, a lost reply, access ending during the round and after the write, a restore during the
 round, the refusal cap, the unit and size limits, the guard on a live unit, another client's unit and an own unit no
@@ -635,28 +664,54 @@ batches per seed, both ways, with attributes, map entries whose value is a Yjs t
 list a client twice; an embed in live text is refused by the projection after the check, as the server's README says),
 `strict.mixed.mjs` in the harness, and the model's `moves.accessors.test.ts`.
 
+**The typing walk** (`typing.random.test.ts`) types in random order gathered at one place, mixed with undo, redo, paste,
+replacement, deletion, Enter and Backspace joins, in one unsent row or several, some of it sent before; the browser then
+removes or joins away paragraphs before the send, as it lands and before the resend, with lost replies, kills and
+relaunches. Every character typed is unique, and so is every one someone else wrote. It asserts that typing ends on the
+page or in the recovery text, unless the browser took it from the server, never on both, and that the recovery text
+holds only what the person typed or pasted. In seeds 1-90, 1001-1165 and 2001-2100, 8 lose typing (35, 48, 1017, 1043,
+1161, 2019, 2046, 2055), all recorded under [Not yet supported](#not-yet-supported) and pinned; before the plan looked
+typing up in the order it was typed, 90 did. In 3001-3200, 4001-4100 and 6001-6200, 15 do (3047, 3076, 3081, 3082, 3130,
+3133, 3197, 4013, 4032, 6014, 6043, 6090, 6110, 6174, 6189), for the reasons recorded there, and 141 did; all 15 are
+among those 141. No seed breaks anything else. Unique characters cannot show one letter taken for an equal one: the
+other two test files do. `NIBLOFT_TYPING_SEED`, `NIBLOFT_TYPING_SEED_FROM` and `NIBLOFT_TYPING_SEEDS` choose the seeds
+(20 from 1 by default, with the 8 pinned ones), and `NIBLOFT_TYPING_SHOW=1` prints each.
+
 **Mutations of the lookup in typed text.** Each taken out or changed on its own, on the finished code, with Vitest's
 module cache off, run on `strict.test.ts`:
 
 | Mutation | Tests that fail |
 | --- | --- |
-| Units in the page's order, not in the order typed | 15, "a word before an earlier one" first |
+| Units in the page's order, not in the order typed | 19, "a word before an earlier one" first |
 | A copy ordered by its own clock, not by the unit it copied | 1, "moved by a later row ..." |
-| Each unit looked up alone, not each stretch whole | 2, "text written in one go whose letters were typed apart", "in order, with typing in a paragraph that stays between" |
-| Stretches found in any order | 2, "beside a letter the same row moved into a new paragraph ..." and the random rounds |
-| A stretch may overlap the one after it | 1, "pieces that would take one typed letter twice" |
-| All of a row's typing at once, without the count | 2, "letters someone else wrote and an undo wrote again ...", "the same after a later row moved the typed letters ..." |
-| A run in the order typed, without the count | 3, those two and "beside a rewrite that shares a letter with it ..." |
+| Each unit looked up alone, not each stretch whole | 3, "text written in one go whose letters were typed apart" among them |
+| Attributes between two keys end a stretch | 1, "typing in order with typing in another paragraph in between, whose first key stands apart ..." |
+| Anything between two keys joins a stretch | 8, "a letter corrected between the pieces" first |
+| A stretch may stand anywhere in typed text, not only before the one after it | 2, "beside a letter the same row moved into a new paragraph ..." and the random rounds |
+| Runs in the order typed first, as the page showed them last | 1, "a longer text typed in order is not taken apart ..." |
+| No lookup of a run as the page showed it | 4, that one, "beside a rewrite that shares a letter with it ...", "typing in order is found as before beside a rewrite ..." and a FAULT that no longer fails |
+| Each run as shown looked up in all of typed text, not in what is left | 2, the random rounds and "the server reports a stored unit's whole range ..." |
+| A run as shown looked up from the start of typed text | 1, "the same word typed first into the live place ..." |
 | No lookup of a row's typing at once | 2, "in two places of one row that share a letter ..." and the random rounds |
-| No lookup of a run in the order typed | 1, "beside something typed text does not explain ..." |
-| No lookup of a run as the page showed it | 2, "typing in order is found as before beside a rewrite with the same letters", "beside a rewrite that shares a letter with it ..." |
-| Each run looked up in all of typed text, not in what is left | 1, "beside something typed text does not explain ..." |
-| Text the batch deleted counts as shown | 2, "beside a letter the same row moved into a new paragraph ...", "moved by a later row ..." |
-| Hidden text does not count as shown | 3, as for a run without the count |
+| No lookup of a run on its own in the order typed | 2, "beside something typed text does not explain ...", "a longer text typed in order ..." |
+| Each run in the order typed looked up in all of typed text | 2, the same two |
+| A row's typing at once, or a run in the order typed, without the counts | 8 each: 2 on what the row shows, 6 on what it wrote |
+| What the row shows not counted | 2, "letters someone else wrote and an undo wrote again ...", "the same after a later row moved the typed letters ..." |
+| Text the batch deleted counts as shown | 4, "beside a letter the same row moved into a new paragraph ..." among them |
+| Hidden text does not count as shown | 2, as for what the row shows |
 | A copy of the server's text counts as shown | 1, "in a row that moves the server's text with the same letters ..." |
 | A copy counts for the row that made it | 1, "the same after a later row moved the typed letters ..." |
+| No second count for text an undo may have written again | 6, all under "a word someone else wrote that an undo wrote again ..." |
+| Such text never found, whatever the count | 1, "a letter typed before the same letter of someone else ..." |
+| The person's own typing written again held to the second count | 2, "the person's own typing written again is still found ...", "the same in a paragraph the person made ..." |
+| Text written again a second time not followed | 2, "written again a second time ...", "in a node the undo made again a second time" |
+| Collected text counts as different | 1, "the deletion sent and the page downloaded again ..." |
+| Text right before any text of someone else's counts, equal or not | 1, "the person's own typing written again is still found ..." |
+| Text right before the text it replaces not looked at | 3, "deleted in an earlier row, or in the same one" among them |
+| Text in a node made again not looked at, or only its own text node | 3 each, "in a node the undo made again" and its two variants |
+| A node before the person's own node counts as made again | 1, "the same in a paragraph the person made ..." |
 | Text of two rows side by side is two pieces | 2, "text typed by two rows side by side ...", "spread over two rows ..." |
-| A correction splits a piece | 3, "a letter corrected between the pieces" among them |
+| A correction splits a piece | 5, "a letter corrected between the pieces" among them |
 
 #### As built
 
@@ -2522,10 +2577,10 @@ lands, with lost replies and relaunches; the browser never reads the iPad's typi
 the iPad typed ends once, on the page or in the recovery text, unless the browser's own removal or join took it from the
 server, which held it then (delete wins, as for [held text](#as-built)); where it ends is not checked. In seeds 1-200,
 the browser deletes held typing that way in 12, each time typing sent before the iPad read the Enter, and no seed fails;
-nor does one in 1001-1400. Before the plan looked typing up in the order it was typed ([Finding typing in typed
-text](#strict-updates)), 3 of the first range (31, 111 and 137) and 7 of the second (1004, 1006, 1009, 1068, 1119, 1278
-and 1395) lost typing. `NIBLOFT_UNSENT_SEED`, `NIBLOFT_UNSENT_SEED_FROM` and `NIBLOFT_UNSENT_SEEDS` choose the seeds
-(40 from 1 by default, with those three of the first range), and `NIBLOFT_UNSENT_SHOW=1` prints each.
+nor does one in 1001-1400, 5001-5180 or 6001-6200. Before the plan looked typing up in the order it was typed ([Finding
+typing in typed text](#strict-updates)), 3 of the first range (31, 111 and 137) and 7 of the second (1004, 1006, 1009,
+1068, 1119, 1278 and 1395) lost typing. `NIBLOFT_UNSENT_SEED`, `NIBLOFT_UNSENT_SEED_FROM` and `NIBLOFT_UNSENT_SEEDS`
+choose the seeds (40 from 1 by default, with those three of the first range), and `NIBLOFT_UNSENT_SHOW=1` prints each.
 
 **The walk.** Seeds that fail with a fresh browser, 80 steps each; `main` is the same walk run on `main` in review,
 without `extended`. A failure is a token lost at the end (the iPad's typing, the browser's, or the page's original
@@ -2915,18 +2970,26 @@ search, for one, now fails 10 of the model's tests.
 - Own typing the naming plan does not find in typed text, in a place another device removed before the iPad's send. The
   batch falls back to a plain send, and the server hides that typing with no recovery text, as before the plan looked
   typing up in the order it was typed ([Finding typing in typed text](#strict-updates)). Typing and corrections alone
-  leave nothing behind (`strict.test.ts`, the random rounds); a one-off random run of the plan with Enter and undo added
-  left these:
+  leave nothing behind (`strict.test.ts`, the random rounds); undo, Enter and joins in the same row leave these:
   - typing out of order that the iPad itself moved before it was sent: " one", " two" before it, then Enter in front of
     both, an indent or a Backspace join, and another device deletes the place it went to (the list both items are in,
     for one). The sender merges those edits into one row, and the tracker sees no move inside a row: the copy is one
     insertion, " two one", that nobody typed in that order. Typing in order, moved the same way, is found; so is typing
     out of order moved after it was dispatched, as the move is then in another row. Pinned in `strict.test.ts`, "FAULT:
-    moved by the same row before it was sent ...". The cure would be to look inside the row for the text the copy was
-    made from;
-  - typing out of order in a row that also shows one of its letters written again by an undo or a copy the tracker did
-    not infer: nothing tells which of the two was typed;
-  - typing right beside such text, with nothing between: the two are one run, and typed text does not hold it.
+    moved by the same row before it was sent ...", and in the typing walk (seeds 35, 48, 1017, 1161, 2019 and 2046). The
+    cure would be to look inside the row for the text the copy was made from;
+  - typing in more than one go, in order or not, in a row that also shows one of its letters written again by an undo or
+    a copy the tracker did not infer: nothing tells which of the two was typed. " one" in one paragraph, " two" in
+    another, " three" in the first again, beside someone else's "here" deleted and brought back, is lost for its "e".
+    Pinned in `send.strict.typing.test.ts`, "FAULT: beside a word of someone else's that an undo wrote again ...";
+  - typing right beside such text, with nothing between: the two are one run, and typed text does not hold it. Pinned in
+    the typing walk (seeds 1043 and 2055);
+  - the person's own word deleted and brought back, then Enter and more typing out of order: the undo writes the word
+    with new clocks, so the word and what was typed after the undo look like one stretch, which typed text does not hold
+    in one piece (seed 4013 of the typing walk);
+  - any of the batch's typing, when something else in the batch is unaccounted (someone else's rewritten word is enough)
+    and a browser removes its place between the plan and the plain resend (seed 3133 of the typing walk): the whole
+    batch is sent plain.
 - The browser's Backspace join and its deletion of the paragraph or list before the iPad's typing that is committed and
   not sent (the acceptance harness's `faults`): with strict updates they pass; against a server without strict updates,
   or after a fallback, the join sent before the iPad's next read and both deletions still hide the typing on every

@@ -350,6 +350,15 @@ describe("typing moved to the recovery text holds each character once", () => {
     expect(after(stateOf(browser.doc), [typing, result.names!])).toEqual(["Alphacat"]);
   });
 
+  it("the same word typed first into the live place, with more after it: the later one moves", () => {
+    const { seed, ipad, browser } = scene("Alpha", "Beta");
+    browser.edit((f) => f.delete(1, 1));
+    const updates = [ipad.edit((f) => textAt(f, 0).insert(5, " one more")), ipad.edit((f) => textAt(f, 1).insert(4, " one"))];
+    const result = plan(seed, [{ bytes: Y.mergeUpdates(updates), typed: " one more one" }], stateOf(browser.doc));
+    expect(result).toMatchObject({ recovered: " one", unaccounted: [], taken: true });
+    expect(result.typed.get("row-0")).toBe(" one more");
+  });
+
   it("text typed by two rows side by side is one piece, each row giving its part", () => {
     const { seed, ipad, browser } = scene("Alpha", "Beta");
     browser.edit((f) => f.delete(1, 1));
@@ -510,6 +519,51 @@ describe("typing out of order at one place, in a paragraph someone deleted: once
     expect(result.unaccounted).toEqual([{ range: { client: IPAD, clock: 9, len: 3 }, why: "not-typed" }]);
   });
 
+  it("typing in order, whose first key stands apart: the words of a paragraph that stays keep their letters in typed text", () => {
+    // The editor notes who edited a paragraph after the first edit in it, so " " and "at" have no consecutive clocks. " at"
+    // is in typed text as shown; looked up in two stretches, "at" would come out of "matter".
+    const { seed, ipad, browser } = scene("Alpha", "Beta", "Gamma");
+    browser.edit((f) => f.delete(1, 1));
+    const updates = [
+      ipad.edit((f) => textAt(f, 1).insert(4, " ")),
+      ipad.edit((f) => paragraph(f, 1).setAttribute("editedBy", "ipad")),
+      ipad.edit((f) => textAt(f, 1).insert(5, "at")),
+      ipad.edit((f) => textAt(f, 2).insert(5, " see that matter")),
+    ];
+    const result = plan(seed, [{ bytes: Y.mergeUpdates(updates), typed: " at see that matter" }], stateOf(browser.doc));
+    expect(result).toMatchObject({ recovered: " at", unaccounted: [], taken: true });
+    expect(result.typed.get("row-0")).toBe(" see that matter");
+  });
+
+  it("typing in order with typing in another paragraph in between, whose first key stands apart: the same", () => {
+    // " at" and " on" in "Beta", " see that matter" typed between them. Not in typed text as shown; looked up without the
+    // attributes between " " and "at", "at" would come out of "matter".
+    const { seed, ipad, browser } = scene("Alpha", "Beta", "Gamma");
+    browser.edit((f) => f.delete(1, 1));
+    const updates = [
+      ipad.edit((f) => textAt(f, 1).insert(4, " ")),
+      ipad.edit((f) => paragraph(f, 1).setAttribute("editedBy", "ipad")),
+      ipad.edit((f) => textAt(f, 1).insert(5, "at")),
+      ipad.edit((f) => textAt(f, 2).insert(5, " see that matter")),
+      ipad.edit((f) => textAt(f, 1).insert(7, " on")),
+    ];
+    const result = plan(seed, [{ bytes: Y.mergeUpdates(updates), typed: " at see that matter on" }], stateOf(browser.doc));
+    expect(result).toMatchObject({ recovered: " at on", unaccounted: [], taken: true });
+    expect(result.typed.get("row-0")).toBe(" see that matter");
+  });
+
+  it("a longer text typed in order is not taken apart for the letters of an earlier paragraph's typing out of order", () => {
+    // " to one" in "Beta" is not in typed text as shown, " see one go to it" in "Gamma" is. "fly", which an undo wrote
+    // again there, keeps the row's typing from being found at once.
+    const { seed, ipad, browser } = scene("Alpha", "Beta", "Gamma");
+    browser.edit((f) => f.delete(1, 2));
+    const { bytes } = rowOf(ipad, [[2, 0, "fly"], [1, 4, " one"], [0, 5, "!"], [1, 4, " to"], [2, 8, " see one go to it"]]);
+    const result = plan(seed, [{ bytes, typed: " one! to see one go to it" }], stateOf(browser.doc));
+    expect(result).toMatchObject({ recovered: " to one\n see one go to it", taken: false });
+    expect(result.typed.get("row-0")).toBe("!");
+    expect(result.unaccounted).toEqual([{ range: { client: IPAD, clock: 0, len: 3 }, why: "not-typed" }]);
+  });
+
   it("beside a rewrite that shares a letter with it, it is left: nothing tells which of the two was typed", () => {
     const { seed, ipad, browser } = scene("Alpha", "Beta", "Gamma");
     browser.edit((f) => f.delete(1, 2));
@@ -536,9 +590,25 @@ describe("typing out of order at one place, in a paragraph someone deleted: once
     const typedIn = (text: string) => text.replace(/[A-Z]/g, "");
     const letters = (text: string) => [...text.replace(/\n/g, "")].sort().join("");
     let apart = 0;
+    let gaps = 0;
     for (let round = 0; round < 400; round++) {
       const { seed, ipad, browser } = scene("ALPHA", "BETA", "GAMMA");
       const line = (index: number) => textAt(ipad.doc.getXmlFragment(DOCUMENT_FIELD), index).toString();
+      // In half the rounds the iPad types as the editor writes: a key at a time, and after the first one in a paragraph it
+      // notes there who edited it, so that key has no consecutive clock with the next.
+      const keyed = round % 2 === 1;
+      const noted = new Set<number>();
+      const typeAt = (index: number, at: number, text: string) => {
+        if (!keyed) return rowOf(ipad, [[index, at, text]]);
+        const updates = [...text].flatMap((key, k) => {
+          const typing = rowOf(ipad, [[index, at + k, key]]).bytes;
+          if (noted.has(index)) return [typing];
+          noted.add(index);
+          if (k + 1 < text.length) gaps++;
+          return [typing, ipad.edit((f) => ["editedBy", "editedAt"].forEach((name) => paragraph(f, index).setAttribute(name, "x")))];
+        });
+        return { bytes: Y.mergeUpdates(updates), typed: text };
+      };
       const rows = Array.from({ length: 1 + r(3) }, () => {
         const steps = Array.from({ length: 1 + r(5) }, () => {
           const index = r(3);
@@ -546,7 +616,7 @@ describe("typing out of order at one place, in a paragraph someone deleted: once
           const at = r(text.length + 1);
           const letter = text[at];
           if (letter && typedIn(letter) && r(2)) return rowOf(ipad, [[index, at, 1]]);
-          return rowOf(ipad, [[index, at, Array.from({ length: 1 + r(3) }, () => "abc"[r(3)]).join("")]]);
+          return typeAt(index, at, Array.from({ length: 1 + r(3) }, () => "abc"[r(3)]).join(""));
         });
         return { bytes: Y.mergeUpdates(steps.map(({ bytes }) => bytes)), typed: steps.map(({ typed }) => typed).join("") };
       });
@@ -563,6 +633,7 @@ describe("typing out of order at one place, in a paragraph someone deleted: once
       if (hidden && !rows.some(({ typed }) => typed.includes(hidden))) apart++;
     }
     expect(apart).toBeGreaterThan(150);
+    expect(gaps).toBeGreaterThan(100);
   });
 
   it.fails("FAULT: moved by the same row before it was sent, it is found and recovered", () => {
@@ -600,6 +671,166 @@ describe("what typed text does not prove", () => {
       const { bytes } = rowOf(ipad, [[0, 5, "ab"], [1, 4, "a"], [1, 4, "b"]]);
       return [{ bytes, typed: "ab" }, { bytes: enter(ipad, 0, "ab"), typed: "\n" }];
     });
+  });
+
+  describe("a word someone else wrote that an undo wrote again, beside typing, though the person typed and deleted that word", () => {
+    // "Beta" deleted and brought back, " Beta" typed and deleted in "Alpha", so that its letters are free in typed text,
+    // then "about " typed before the word: "about Beta" is not the person's.
+    const history = (ipad: ReturnType<typeof scene>["ipad"]) => {
+      const manager = new Y.UndoManager(ipad.doc.getXmlFragment(DOCUMENT_FIELD), { trackedOrigins: new Set([null]), captureTimeout: 0 });
+      const recorded = (change: () => void) => {
+        const updates: Uint8Array[] = [];
+        const listener = (update: Uint8Array) => updates.push(update);
+        ipad.doc.on("update", listener);
+        change();
+        ipad.doc.off("update", listener);
+        return Y.mergeUpdates(updates);
+      };
+      return { manager, undo: () => recorded(() => void manager.undo()) };
+    };
+    const typing = (ipad: ReturnType<typeof scene>["ipad"], index = 1) => {
+      const { bytes } = rowOf(ipad, [[0, 5, " Beta"], [0, 5, 5], [0, 5, "!"]]);
+      const about = ipad.edit((f) => textAt(f, index).insert(0, "about "));
+      expect(textAt(ipad.doc.getXmlFragment(DOCUMENT_FIELD), index).toString()).toBe("about Beta");
+      return { bytes: Y.mergeUpdates([bytes, about]), typed: " Beta!about " };
+    };
+
+    it("deleted in an earlier row, or in the same one", () => {
+      for (const same of [false, true]) {
+        left((ipad) => {
+          const { undo } = history(ipad);
+          const removed = ipad.edit((f) => textAt(f, 1).delete(0, 4));
+          const undone = undo();
+          const row = typing(ipad);
+          if (same) return [{ ...row, bytes: Y.mergeUpdates([removed, undone, row.bytes]) }];
+          return [{ bytes: removed }, { ...row, bytes: Y.mergeUpdates([undone, row.bytes]) }];
+        });
+      }
+    });
+
+    it("written again a second time: what the second undo replaces is the first one's text", () => {
+      left((ipad) => {
+        const { undo } = history(ipad);
+        const removed = ipad.edit((f) => textAt(f, 1).delete(0, 4));
+        const updates = [undo(), ipad.edit((f) => textAt(f, 1).delete(0, 4)), undo()];
+        const row = typing(ipad);
+        return [{ bytes: removed }, { ...row, bytes: Y.mergeUpdates([...updates, row.bytes]) }];
+      });
+    });
+
+    it("the deletion sent and the page downloaded again: the body no longer holds the word to compare", () => {
+      const { seed, ipad, browser } = scene("Alpha", "Beta");
+      const { undo } = history(ipad);
+      const removed = ipad.edit((f) => textAt(f, 1).delete(0, 4));
+      Y.applyUpdate(browser.doc, removed);
+      const body = stateOf(browser.doc);
+      expect(body.length).toBeLessThan(Y.mergeUpdates([seed, removed]).length);
+      const undone = undo();
+      const row = typing(ipad);
+      browser.edit((f) => f.delete(1, 1));
+      const result = plan(body, [{ ...row, bytes: Y.mergeUpdates([undone, row.bytes]) }], stateOf(browser.doc));
+      expect(result).toMatchObject({ named: [], recovered: "", taken: false });
+    });
+
+    for (const [name, collected, twice] of [["", false, false], [", the node it replaces collected", true, false], [" a second time", false, true]] as const) {
+      it(`in a node the undo made again${name}`, () => {
+        // "Beta" is the first paragraph of a quote, which the browser deletes; the iPad deleted its text and joined it away.
+        const { seed: base, ipad, browser } = scene("Alpha");
+        const quote = browser.edit((f) => {
+          const node = new Y.XmlElement("blockquote");
+          node.insert(0, ["Beta", "Gamma"].map((text) => {
+            const child = new Y.XmlElement("paragraph");
+            child.insert(0, [new Y.XmlText(text)]);
+            return child;
+          }));
+          f.insert(1, [node]);
+        });
+        Y.applyUpdate(ipad.doc, quote);
+        const inner = (f: Y.XmlFragment, index: number) => paragraph(f, 1).get(index) as Y.XmlElement;
+        const { manager, undo } = history(ipad);
+        manager.captureTimeout = Number.POSITIVE_INFINITY;
+        const remove = () => {
+          manager.stopCapturing();
+          return Y.mergeUpdates([ipad.edit((f) => (inner(f, 0).get(0) as Y.XmlText).delete(0, 4)), ipad.edit((f) => paragraph(f, 1).delete(0, 1))]);
+        };
+        const removed = remove();
+        const undone = twice ? Y.mergeUpdates([undo(), remove(), undo()]) : undo();
+        const free = rowOf(ipad, [[0, 5, " Beta"], [0, 5, 5], [0, 5, "!"]]).bytes;
+        const about = ipad.edit((f) => (inner(f, 0).get(0) as Y.XmlText).insert(0, "about "));
+        expect((inner(ipad.doc.getXmlFragment(DOCUMENT_FIELD), 0).get(0) as Y.XmlText).toString()).toBe("about Beta");
+        const row = { bytes: Y.mergeUpdates([undone, free, about]), typed: " Beta!about " };
+        Y.applyUpdate(browser.doc, removed);
+        const body = collected ? stateOf(browser.doc) : Y.mergeUpdates([base, quote, removed]);
+        browser.edit((f) => f.delete(1, 1));
+        const result = plan(body, [row], stateOf(browser.doc));
+        expect(result).toMatchObject({ recovered: "", taken: false });
+        expect(result.unaccounted).toContainEqual(expect.objectContaining({ why: "not-typed" }));
+      });
+    }
+
+    it("the person's own typing written again is still found beside typing out of order", () => {
+      // " two" and " one" before it; " one" deleted and brought back, then "x" typed before it. " one" was written twice, but
+      // no one else's text stood where the undo wrote it: at the end of "Beta", and inside it, where other letters stand.
+      for (const at of [4, 2]) {
+        const { seed, ipad, browser } = scene("Alpha", "Beta");
+        browser.edit((f) => f.delete(1, 1));
+        const { undo } = history(ipad);
+        const row = rowOf(ipad, [[1, at, " two"], [1, at, " one"], [1, at, 4]]);
+        const updates = [row.bytes, undo(), ipad.edit((f) => textAt(f, 1).insert(at, "x"))];
+        const result = plan(seed, [{ bytes: Y.mergeUpdates(updates), typed: " two onex" }], stateOf(browser.doc));
+        expect(result).toMatchObject({ recovered: "x one two", unaccounted: [], taken: true });
+        expect(result.typed.get("row-0")).toBe("");
+      }
+    });
+
+    it("the same in a paragraph the person made before another of their own", () => {
+      // Two paragraphs added to a quote the browser deletes, the second one made before the first: it replaces nothing.
+      const { seed: base, ipad, browser } = scene("Alpha");
+      const added = () => {
+        const node = new Y.XmlElement("paragraph");
+        node.insert(0, [new Y.XmlText()]);
+        return node;
+      };
+      const quote = browser.edit((f) => {
+        const node = new Y.XmlElement("blockquote");
+        const child = new Y.XmlElement("paragraph");
+        child.insert(0, [new Y.XmlText("Beta")]);
+        node.insert(0, [child]);
+        f.insert(1, [node]);
+      });
+      Y.applyUpdate(ipad.doc, quote);
+      browser.edit((f) => f.delete(1, 1));
+      const inside = (f: Y.XmlFragment) => paragraph(f, 1).get(1) as Y.XmlElement;
+      const made = [ipad.edit((f) => paragraph(f, 1).insert(1, [added()])), ipad.edit((f) => paragraph(f, 1).insert(1, [added()]))];
+      const { undo } = history(ipad);
+      const type = (change: (text: Y.XmlText) => void) => ipad.edit((f) => change(inside(f).get(0) as Y.XmlText));
+      const updates = [...made, type((t) => t.insert(0, " two")), type((t) => t.insert(0, " one")), type((t) => t.delete(0, 4)), undo(), type((t) => t.insert(0, "x"))];
+      const result = plan(Y.mergeUpdates([base, quote]), [{ bytes: Y.mergeUpdates(updates), typed: "\n\n two onex" }], stateOf(browser.doc));
+      expect(result).toMatchObject({ recovered: "x one two", unaccounted: [], taken: true });
+    });
+
+    it("a letter typed before the same letter of someone else, deleted since, is still found: it was written once", () => {
+      // "B" before "Beta", "x" before that, "Beta" deleted: "B" stands where an undo would have written it, but "B" was typed
+      // as often as it was written.
+      const { seed, ipad, browser } = scene("Alpha", "Beta");
+      browser.edit((f) => f.delete(1, 1));
+      const result = plan(seed, [rowOf(ipad, [[1, 0, "B"], [1, 0, "x"], [1, 2, 4]])], stateOf(browser.doc));
+      expect(result).toMatchObject({ recovered: "xB", unaccounted: [], taken: true });
+    });
+  });
+
+  it.fails("FAULT: someone else's letter, joined to the line before, when the person typed and deleted the same letter beside it", () => {
+    // The README, "Finding typing in typed text": "B" typed before the line "B" and sent without an answer, then deleted, and
+    // the line joined. The tracker takes the "B" that moved for the typed one, which is still in typed text.
+    const { seed, ipad, browser } = scene("Alpha", "Plan ", "B");
+    const row = rowOf(ipad, [[2, 0, "B"]]);
+    const join = ipad.edit((f) => {
+      textAt(f, 2).delete(0, 1);
+      textAt(f, 1).insert(5, textAt(f, 2).toString());
+      f.delete(2, 1);
+    });
+    browser.edit((f) => f.delete(1, 2));
+    expect(plan(seed, [row, { bytes: join }], stateOf(browser.doc)).recovered).toBe("");
   });
 
   it("text written in one go whose letters were typed apart", () => {
