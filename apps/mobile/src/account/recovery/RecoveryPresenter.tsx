@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Alert, Button, Modal, Text, View, useColorScheme } from "react-native";
+import { AccessibilityInfo, Alert, Button, Modal, Text, View, useColorScheme } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { colors, space, typography } from "../../design/tokens";
 import { ExpiredAccountSignIn } from "../../auth/mobileAuth";
@@ -34,6 +34,10 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [failedAccount, setFailedAccount] = useState<string>();
   const failed = !!notice && failedAccount === accountKey(notice.identity);
+  const [incompleteAccount, setIncompleteAccount] = useState<string>();
+  const incomplete = notice?.phase === "choice" && incompleteAccount === accountKey(notice.identity);
+  // The answer was about this recovery, not about a later one of the same account.
+  if (incompleteAccount && !notices.some(({ identity }) => accountKey(identity) === incompleteAccount)) setIncompleteAccount(undefined);
   const copy = recoveryMessages[currentLocale()];
   const scheme = useColorScheme() === "dark" ? "dark" : "light";
   const { accounts, profiles } = useSyncExternalStore(connection.subscribe, connection.getSnapshot);
@@ -42,9 +46,10 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
     if (!notice || busy) return;
     setBusy(true);
     setFailedAccount(undefined);
+    setIncompleteAccount(undefined);
     void recoveryAction(notice.identity, action)
-      .then((deleted) => {
-        if (deleted) presentRecoveredDeletion();
+      .then((removed) => {
+        if (removed) presentRecoveredDeletion(removed);
       })
       .catch(() => setFailedAccount(accountKey(notice.identity)))
       .finally(() => setBusy(false));
@@ -53,7 +58,15 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
   const importNotice = notice?.unfinishedImports ? t("mobileImport.discardOnAccountEnd", { count: notice.unfinishedImports }) : undefined;
   const exportWork = () =>
     run(async (flow) => {
-      const shared = await flow.export(shareWork, (count) => copy.summary + " (" + count + ")" + (importNotice ? "\n" + importNotice : ""));
+      const shared = await flow.export(
+        shareWork,
+        (count) => copy.summary + " (" + count + ")" + (importNotice ? "\n" + importNotice : ""),
+        (result) => {
+          if (result !== "incomplete" || !notice) return;
+          setIncompleteAccount(accountKey(notice.identity));
+          AccessibilityInfo.announceForAccessibility(copy.exportIncomplete);
+        },
+      );
       if (!shared && !notice?.locked) await checkLocked(flow);
     });
   // The connection's record of the deletion decides, and one that a later sign-in disproved offers no erase.
@@ -124,6 +137,7 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
           scheme={scheme}
           busy={busy}
           failed={failed && !unchecked}
+          incomplete={incomplete}
           run={run}
           onExport={notice.nothingToExport || unchecked ? undefined : exportWork}
         />
@@ -153,6 +167,11 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
               <Text style={{ color: colors.labelSecondary[scheme] }}>{recoveryAccountLabel(notice.identity, accounts, profiles)}</Text>
               {locked && notice.nothingToExport && <Text style={{ color: colors.labelSecondary[scheme] }}>{copy.nothingToExport}</Text>}
               {!!importNotice && <Text style={{ color: colors.labelSecondary[scheme] }}>{importNotice}</Text>}
+              {incomplete && (
+                <Text accessibilityRole="alert" style={{ color: colors.labelPrimary[scheme] }}>
+                  {copy.exportIncomplete}
+                </Text>
+              )}
               {(failed || unchecked) && (
                 <Text accessibilityRole="alert" style={{ color: colors.labelPrimary[scheme] }}>
                   {copy.failed}

@@ -11,6 +11,7 @@ import { CryptoDigestAlgorithm, digest, getRandomValues, randomUUID } from "expo
 import { AppState } from "react-native";
 import { AccountRecovery, type RecoveryIntent } from "../account/recovery/flow";
 import { fileJournal } from "../account/recovery/native";
+import { followRemoval, type RemovalOutcome } from "../account/deletion/outcome";
 import { DatabaseModel } from "../database/model";
 import { databaseTransport } from "../database/model/wire";
 import type { AccountRecoveryReason } from "../connection/client";
@@ -331,29 +332,39 @@ async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryR
 
 connection.configureAccountRecovery(beginRecovery, async (identity) => (await slotFor(identity).recovery).settledAtLockedChoice());
 
-export async function recoveryAction(identity: AccountIdentity, action: (recovery: AccountRecovery) => Promise<unknown>) {
+/** Resolves with what to tell the person when the action removed the account from this iPad. */
+export async function recoveryAction(identity: AccountIdentity, action: (recovery: AccountRecovery) => Promise<unknown>): Promise<RemovalOutcome | undefined> {
   const slot = slotFor(identity);
   return slot.queue.add(async () => {
-    const recovery = await slot.recovery;
-    const previous = await recovery.getIntent();
-    await action(recovery);
-    if (!(await recovery.getIntent())) endSlotRecovery(slot);
-    await publishNotice(identity, recovery);
-    const intent = await recovery.getIntent();
-    const entry = connection.getSnapshot().accounts.find((candidate) => accountKey(candidate.identity) === accountKey(identity));
-    return (
-      !intent &&
-      !!previous &&
-      (previous.reason === "account_deleted_recovered" ||
-        // An erase or a discard that recovery finished has already removed the deleted account.
-        !entry ||
-        // Nothing is left of a deletion requested here, even one the server no longer confirms. Until its entry goes, the
-        // account can't sign in again.
-        (entry.deletionIntent === "confirmed" && entry.state === "signed_out") ||
-        (await connection.confirmsAccountDeletion(identity))) &&
-      connection.finishAccountDeletion(identity)
-    );
+    const removal = followRemoval(connection, identity);
+    try {
+      return (await removesAccount(identity, slot, action)) ? removal.outcome() : undefined;
+    } finally {
+      removal.stop();
+    }
   });
+}
+
+async function removesAccount(identity: AccountIdentity, slot: Slot, action: (recovery: AccountRecovery) => Promise<unknown>) {
+  const recovery = await slot.recovery;
+  const previous = await recovery.getIntent();
+  await action(recovery);
+  if (!(await recovery.getIntent())) endSlotRecovery(slot);
+  await publishNotice(identity, recovery);
+  const intent = await recovery.getIntent();
+  const entry = connection.getSnapshot().accounts.find((candidate) => accountKey(candidate.identity) === accountKey(identity));
+  return (
+    !intent &&
+    !!previous &&
+    (previous.reason === "account_deleted_recovered" ||
+      // An erase or a discard that recovery finished has already removed the deleted account.
+      !entry ||
+      // Nothing is left of a deletion requested here, even one the server no longer confirms. Until its entry goes, the
+      // account can't sign in again.
+      (entry.deletionIntent === "confirmed" && entry.state === "signed_out") ||
+      (await connection.confirmsAccountDeletion(identity))) &&
+    connection.finishAccountDeletion(identity)
+  );
 }
 
 export async function deletionWorkCounts(identity: AccountIdentity) {

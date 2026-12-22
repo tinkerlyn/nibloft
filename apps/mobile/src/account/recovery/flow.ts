@@ -71,6 +71,9 @@ export interface RecoveryJournal {
 type CoverExportRow = { command_id: string; hash: string; filename: string; size: number; content_type: string };
 export type RecoveryFile = { name: string; path: string };
 
+/** What an export came to. `incomplete`: the shared file lacks unsent work that is locked or can't be read. */
+export type ExportResult = "exported" | "incomplete" | "empty";
+
 type ShareRecovery = (content: string, files?: readonly RecoveryFile[], stillAuthorized?: () => Promise<boolean>) => Promise<boolean>;
 
 function coverAttachmentExport(rows: readonly CoverExportRow[], paths: ReadonlyMap<string, string>) {
@@ -490,11 +493,13 @@ export class AccountRecovery {
     return offered;
   }
 
-  async export(share: ShareRecovery, summary: (count: number) => string) {
+  /** `onResult` is never called for a share sheet the person closed. */
+  async export(share: ShareRecovery, summary: (count: number) => string, onResult?: (result: ExportResult) => void) {
     const intent = await this.journal.load();
     if (intent?.phase !== "choice") return false;
     if (!scrubbed(intent)) await this.prepareChoice(intent);
-    const { shared, canPurge } = await this.sharePendingWork(share, summary, false, intent.reason);
+    const { shared, canPurge, result } = await this.sharePendingWork(share, summary, false, intent.reason);
+    if (result) onResult?.(result);
     if (shared && canPurge) {
       await this.journal.save({ ...intent, phase: "discard" });
       await this.finish();
@@ -503,12 +508,12 @@ export class AccountRecovery {
   }
 
   /**
-   * Export before an account deletion is sent, without removing anything. With `onEmpty`, an export with no work in it
+   * Export before an account deletion is sent, without removing anything. With `onResult`, an export with no work in it
    * is reported there and not shared. It is never called for a share sheet the person closed.
    */
-  async exportBeforeDeletion(share: ShareRecovery, summary: (count: number) => string, onEmpty?: () => void) {
-    const { shared, empty } = await this.sharePendingWork(share, summary, true, undefined, !!onEmpty);
-    if (empty) onEmpty?.();
+  async exportBeforeDeletion(share: ShareRecovery, summary: (count: number) => string, onResult?: (result: ExportResult) => void) {
+    const { shared, result } = await this.sharePendingWork(share, summary, true, undefined, !!onResult);
+    if (result) onResult?.(result);
     return shared;
   }
 
@@ -563,7 +568,7 @@ export class AccountRecovery {
     reason?: AccountRecoveryReason,
     /** Damaged work that can't be read isn't "empty": the shared file names it. */
     skipEmpty = false,
-  ): Promise<{ shared: boolean; canPurge: boolean; empty?: true }> {
+  ): Promise<{ shared: boolean; canPurge: boolean; result?: ExportResult }> {
     let data;
     let coverExport: ReturnType<typeof coverAttachmentExport>;
     let pdfExport: ReturnType<typeof pdfAttachmentExport>;
@@ -628,9 +633,10 @@ export class AccountRecovery {
         ),
         paths,
       );
-      const suppressEmpty = editLock || filePages.locked || quarantinedDocumentsLocked(recovered) || (skipEmpty && !unreadable.length);
+      const locked = editLock || filePages.locked || quarantinedDocumentsLocked(recovered);
+      const suppressEmpty = locked || (skipEmpty && !unreadable.length);
       if (suppressEmpty && !commands.length && !captures.length && !ink.count &&
-          !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length) return { shared: false, canPurge: false, empty: true };
+          !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length) return { shared: false, canPurge: false, result: "empty" };
       const shared = await share(
         formatExport(
           summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count),
@@ -647,7 +653,7 @@ export class AccountRecovery {
         ),
         [...covers.files, ...pdfs.files, ...cells.files],
       );
-      return { shared: shared && !unreadable.length, canPurge: false };
+      return { shared: shared && !unreadable.length, canPurge: false, ...(shared && { result: locked || unreadable.length ? "incomplete" : "exported" }) };
     }
     const commands = data.entries.map(({ command, effect, state, reason }) => ({ command, effect, state, reason }));
     const documentUpdates = data.updates.map(({ page_id, operation_id, bytes }) => ({
@@ -662,7 +668,7 @@ export class AccountRecovery {
     const quarantined = await this.manager.hasQuarantine(this.identity);
     // A quarantined copy can't be read while this one is open, so `heldWork` counts it as locked. Do the same here.
     if (!offered && (quarantined || data.editsLocked || filePages?.locked || (skipEmpty && !ink.unreadable.length)))
-      return { shared: false, canPurge: false, empty: true };
+      return { shared: false, canPurge: false, result: "empty" };
     const unreadable = [...ink.unreadable];
     if (quarantined) unreadable.push("quarantine");
     const stillAuthorized = offered
@@ -721,7 +727,8 @@ export class AccountRecovery {
       !data.pendingUploads &&
       !(await replica.hasAuthoredStaging()) &&
       !(await this.manager.hasOtherUnsentWork(replica, "R02", "R05"));
-    return { shared: complete, canPurge };
+    const lacksWork = unreadable.length || data.editsLocked || filePages?.locked;
+    return { shared: complete, canPurge, ...(shared && { result: lacksWork ? "incomplete" : "exported" }) };
   }
 }
 

@@ -27,6 +27,9 @@ const native = vi.hoisted(() => ({
   action: Promise.resolve() as Promise<unknown>,
   share: vi.fn(async (..._args: unknown[]) => true),
   acted: vi.fn(),
+  announced: vi.fn(),
+  /** What the action left to say about the account. */
+  removal: undefined as undefined | "deleted" | "removed",
   deletedMessage: vi.fn(),
 }));
 vi.mock("react", async (importOriginal) => ({
@@ -44,6 +47,7 @@ vi.mock("react", async (importOriginal) => ({
   },
 }));
 vi.mock("react-native", () => ({
+  AccessibilityInfo: { announceForAccessibility: native.announced },
   Alert: { alert: vi.fn() },
   Button: "Button",
   Modal: "Modal",
@@ -62,7 +66,7 @@ vi.mock("../../src/sync/native", () => ({
   startAccountSync: () => {},
   recoveryAction: (identity: unknown, action: (flow: unknown) => Promise<unknown>) => {
     native.acted(identity);
-    const result = action(native.real ?? native.flow).then(() => false);
+    const result = action(native.real ?? native.flow).then(() => native.removal);
     native.action = result.catch(() => undefined);
     return result;
   },
@@ -122,6 +126,8 @@ beforeEach(() => {
   native.share.mockClear();
   native.acted.mockClear();
   native.deletedMessage.mockClear();
+  native.announced.mockClear();
+  native.removal = undefined;
 });
 
 it("keeps the work locked by default and erases it only after a separate confirmation", async () => {
@@ -343,6 +349,67 @@ it("shows a failure only for the account it happened to", async () => {
   expect(screen().texts).not.toContain(copy.failed);
   await screen().press(copy.keepLocked);
   expect(native.acted.mock.calls).toEqual([[account], [neighbour]]);
+});
+
+it.each(["deleted", "removed", undefined] as const)("passes on what is known once the account is gone (%s)", async (removal) => {
+  native.removal = removal;
+  await screen().press(copy.keepLocked);
+  expect(native.deletedMessage.mock.calls).toEqual(removal ? [[removal]] : []);
+});
+
+const exportsWith = (result: "exported" | "incomplete" | "empty") =>
+  native.flow.export.mockImplementationOnce(async (...args: unknown[]) => {
+    (args[2] as (result: string) => void)(result);
+    return result === "exported";
+  });
+
+it.each(LOCALES)("says in %s that an export lacks some work, beside every choice that offers one", async (code) => {
+  setLocaleResolver(() => code);
+  const texts = recoveryMessages[code];
+  if (code !== "en") expect(texts.exportIncomplete).not.toBe(copy.exportIncomplete);
+  const choices: [AccountConnection, RecoveryNotice, string][] = [
+    [deleted, locked, texts.exportOther],
+    [{ ...deleted, deletionDisproved: true }, locked, texts.exportOther],
+    [{ identity: account, state: "signed_out" }, { identity: account, phase: "choice" }, texts.export],
+  ];
+  for (const [entry, notice, button] of choices) {
+    native.states.clear();
+    native.announced.mockClear();
+    native.accounts = [entry];
+    native.notices = [notice];
+    expect(screen().texts).not.toContain(texts.exportIncomplete);
+    exportsWith("incomplete");
+    await screen().press(button);
+    expect(screen().texts).toContain(texts.exportIncomplete);
+    expect(native.announced.mock.calls).toEqual([[texts.exportIncomplete]]);
+    // The next try takes it away: closing the share sheet, or a complete export, says nothing.
+    await screen().press(button);
+    expect(screen().texts).not.toContain(texts.exportIncomplete);
+    exportsWith("exported");
+    await screen().press(button);
+    expect(screen().texts).not.toContain(texts.exportIncomplete);
+    expect(native.announced).toHaveBeenCalledTimes(1);
+  }
+});
+
+it("keeps that answer to the account, the choice and the recovery it was about", async () => {
+  native.accounts = [deleted, { ...deleted, identity: neighbour }];
+  exportsWith("incomplete");
+  await screen().press(copy.exportOther);
+  native.notices = [{ ...locked, identity: neighbour }, locked];
+  expect(screen().texts).not.toContain(copy.exportIncomplete);
+  native.notices = [locked];
+  expect(screen().texts).toContain(copy.exportIncomplete);
+  await screen().press(copy.erase);
+  expect(screen().texts).not.toContain(copy.exportIncomplete);
+
+  native.states.clear();
+  exportsWith("incomplete");
+  await screen().press(copy.exportOther);
+  native.notices = [];
+  screen();
+  native.notices = [locked];
+  expect(screen().texts).not.toContain(copy.exportIncomplete);
 });
 
 it("keeps every deferred account reachable and says which work is locked", async () => {

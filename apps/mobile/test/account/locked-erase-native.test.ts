@@ -16,6 +16,7 @@ const mock = vi.hoisted(() => ({
   reconcile: vi.fn(async (): Promise<unknown> => null),
   credentialToRetire: vi.fn(async (_state: unknown) => false),
   accounts: [] as unknown[],
+  listeners: new Set<() => void>(),
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => "unused" }));
 vi.mock("../../modules/nibloft-core", () => ({ nibloftCore: {} }));
@@ -43,7 +44,10 @@ vi.mock("../../src/connection/runtime", () => ({
     signOut: mock.signOut,
     initialize: async () => {},
     getSnapshot: () => ({ accounts: mock.accounts, profiles: [] }),
-    subscribe: () => () => {},
+    subscribe: (listener: () => void) => {
+      mock.listeners.add(listener);
+      return () => mock.listeners.delete(listener);
+    },
     subscribeAuthorization: () => () => {},
     subscribeBearerRenewal: () => () => {},
   },
@@ -62,11 +66,18 @@ const locked: RecoveryIntent = { reason: "account_deleted", phase: "choice", loc
 const finish = async () => {
   mock.intent = null;
 };
+const publish = (accounts: unknown[]) => {
+  mock.accounts = accounts;
+  for (const listener of mock.listeners) listener();
+};
 
 beforeEach(() => {
   mock.intent = locked;
   mock.confirmed.mockClear();
-  mock.finishDeletion.mockClear();
+  mock.finishDeletion.mockReset().mockImplementation(async () => {
+    publish([]);
+    return true;
+  });
   mock.confirmed.mockResolvedValue(false);
   mock.settleDeletion.mockReset().mockResolvedValue(undefined);
   mock.credentialToRetire.mockClear();
@@ -78,7 +89,7 @@ beforeEach(() => {
 });
 
 it("asks the connection about exactly this account and shows the locked choice", async () => {
-  expect(await recoveryAction(identity, async () => {})).toBe(false);
+  expect(await recoveryAction(identity, async () => {})).toBeUndefined();
   expect(getRecoverySnapshot()).toEqual([{ identity, phase: "choice", unfinishedImports: undefined, locked: true }]);
   mock.confirmed.mockResolvedValue(true);
   expect(await mock.deletionConfirmed!()).toBe(true);
@@ -155,7 +166,7 @@ it("removes the notice when nothing was left to decide", async () => {
   await recoveryAction(identity, async () => {});
   expect(getRecoverySnapshot()).toHaveLength(1);
   mock.reconcile.mockImplementation(async () => (mock.intent = null));
-  expect(await recoveryAction(identity, async () => {})).toBe(false);
+  expect(await recoveryAction(identity, async () => {})).toBeUndefined();
   expect(getRecoverySnapshot()).toEqual([]);
 });
 
@@ -165,12 +176,40 @@ it("tells the person that the account is gone when recovery had already removed 
       mock.intent = null;
       mock.accounts = [];
     }),
-  ).toBe(true);
+  ).toBe("deleted");
+});
+
+it("claims only the removal here when a sign-in found the account again while it was removed", async () => {
+  const entry = { identity, state: "signed_out", deletionIntent: "confirmed" };
+  mock.accounts = [entry];
+  expect(
+    await recoveryAction(identity, async () => {
+      mock.intent = null;
+      publish([{ ...entry, deletionDisproved: true }]);
+      publish([]);
+    }),
+  ).toBe("removed");
+  expect(mock.listeners.size).toBe(0);
+});
+
+it("claims only the removal here when nothing says any more whether the account was deleted", async () => {
+  mock.accounts = [];
+  expect(await recoveryAction(identity, finish)).toBe("removed");
+});
+
+it("says nothing about a deletion when the account is signed in again as its removal ends", async () => {
+  mock.accounts = [{ identity, state: "signed_out", deletionIntent: "confirmed" }];
+  mock.finishDeletion.mockImplementationOnce(async () => {
+    publish([]);
+    publish([{ identity, state: "online" }]);
+    return true;
+  });
+  expect(await recoveryAction(identity, finish)).toBeUndefined();
 });
 
 it("removes the entry of a deletion requested here once nothing is left, also when it no longer counts", async () => {
   mock.accounts = [{ identity, state: "signed_out", deletionIntent: "confirmed", deletionDisproved: true }];
-  expect(await recoveryAction(identity, finish)).toBe(true);
+  expect(await recoveryAction(identity, finish)).toBe("removed");
   expect(mock.finishDeletion.mock.calls).toEqual([[identity]]);
 });
 
@@ -178,7 +217,7 @@ it("does not say that the account is gone when it signed in again before its rec
   mock.intent = { reason: "account_deleted_recovered", phase: "choice", locked: true };
   mock.accounts = [{ identity, state: "online" }];
   mock.finishDeletion.mockResolvedValueOnce(false);
-  expect(await recoveryAction(identity, finish)).toBe(false);
+  expect(await recoveryAction(identity, finish)).toBeUndefined();
   expect(getRecoverySnapshot()).toEqual([]);
 });
 
@@ -200,14 +239,14 @@ it("settles an open question about the deletion again later, and leaves its cred
 
 it("removes the deleted account's entry once its locked work is erased", async () => {
   mock.confirmed.mockResolvedValue(true);
-  expect(await recoveryAction(identity, finish)).toBe(true);
+  expect(await recoveryAction(identity, finish)).toBe("deleted");
   expect(mock.finishDeletion.mock.calls).toEqual([[identity]]);
   expect(getRecoverySnapshot()).toEqual([]);
 });
 
 it.each(["sign_out", "session_revoked", "account_deleted"] as const)("keeps the account's entry after %s without a confirmed deletion", async (reason) => {
   mock.intent = { reason, phase: "choice" };
-  expect(await recoveryAction(identity, finish)).toBe(false);
+  expect(await recoveryAction(identity, finish)).toBeUndefined();
   expect(mock.finishDeletion).not.toHaveBeenCalled();
 });
 

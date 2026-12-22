@@ -226,7 +226,8 @@ describe("the cleanup of a disproved deletion", () => {
       await expect(next.deletion.resume(account)).rejects.toThrow("Injected storage failure");
       device.broken.catalog = false;
     }
-    expect(await next.deletion.resume(account)).toBe("deleted");
+    // The server has the account again, so only the removal here can be claimed.
+    expect(await next.deletion.resume(account)).toBe("removed");
     await expectErased(device, next);
     expect(device.entry(account)).toBeUndefined();
     expect(device.keychain.has(key)).toBe(false);
@@ -245,7 +246,8 @@ describe("the cleanup of a disproved deletion", () => {
     await expect(signIn(failing)).rejects.toMatchObject({ code: "locked" });
     await failing.quit();
     const next = device.launch();
-    expect(await next.deletion.resume(account)).toBe("deleted");
+    // The server has the account again, so only the removal here can be claimed.
+    expect(await next.deletion.resume(account)).toBe("removed");
     await expectErased(device, next);
     expect(await signIn(next)).toMatchObject({ kind: "signedIn" });
   });

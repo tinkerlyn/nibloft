@@ -1,11 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { act, useLayoutEffect, type ReactNode } from "react";
+import { act, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AccountDeletionRow } from "../../src/account/deletion/AccountDeletionRow";
 import { recoveryMessages } from "../../src/account/recovery/messages";
 import { pendingSurfaceInk } from "../../src/ink/sync/migration";
+import type { AccountConnection } from "../../src/connection/types";
 import { LOCALES, setLocaleResolver, t } from "../../src/reuse/i18n";
 import { account, email, ipad, lockTeamEdit, lockedWork, stillLocked, type App } from "./deleted-account-fixture";
 
@@ -25,6 +26,10 @@ const native = vi.hoisted(() => ({
   /** What the person does with the share sheet: true shares the file, false closes the sheet. */
   share: vi.fn(async (..._args: unknown[]) => true),
   submit: vi.fn(),
+  resume: vi.fn(),
+  alert: vi.fn(),
+  /** Set for an account whose deletion is under way. */
+  deleting: undefined as unknown,
 }));
 vi.mock("react", async () => {
   const { createRequire } = await import("node:module");
@@ -34,10 +39,10 @@ vi.mock("react-native", () => {
   const Container = ({ children }: { children: ReactNode }) => children;
   return {
     AccessibilityInfo: { announceForAccessibility: native.announced },
-    Alert: { alert: vi.fn() },
+    Alert: { alert: native.alert },
     findNodeHandle: () => 1,
     KeyboardAvoidingView: Container,
-    Modal: ({ visible, children }: { visible: boolean; children: ReactNode }) => (visible ? children : null),
+    Modal: (props: { visible: boolean; onDismiss: () => void; children: ReactNode }) => modal(props),
     ScrollView: Container,
     StyleSheet: { create: (rules: unknown) => rules },
     View: Container,
@@ -47,7 +52,7 @@ vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: ({ children }: 
 vi.mock("@react-navigation/native", () => ({ useLinkTo: () => () => {} }));
 vi.mock("../../src/design/SettingsList", () => ({
   SettingsRow: (props: Control) => control(props),
-  SettingsSection: ({ children }: { children: ReactNode }) => children,
+  SettingsSection: ({ footer, children }: { footer?: string; children: ReactNode }) => [footer && text(footer), children],
 }));
 vi.mock("../../src/account/preferences/SettingsUI", () => ({
   SettingsButton: (props: Control) => control(props),
@@ -63,17 +68,24 @@ vi.mock("../../src/account/preferences/AccountProvider", async () => {
     account: { identity: fixture.account, state: "online" },
     profile: { profile: { descriptor: { operations: { accountAdmin: { deletion: true } } } } },
   };
-  return { useAccountPreferences: () => preferences, useAccountPresentation: () => ({ t, scheme: "light" }) };
+  const current = () => (native.deleting ? { ...preferences, account: native.deleting } : preferences);
+  return { useAccountPreferences: current, useAccountPresentation: () => ({ t, scheme: "light" }) };
 });
 vi.mock("../../src/connection/runtime", () => {
-  const snapshot = { accounts: [] };
-  return { connection: { subscribe: () => () => {}, getSnapshot: () => snapshot } };
+  const none = { accounts: [] };
+  let deleting = { accounts: [] as unknown[] };
+  const getSnapshot = () => {
+    if (!native.deleting) return none;
+    if (deleting.accounts[0] !== native.deleting) deleting = { accounts: [native.deleting] };
+    return deleting;
+  };
+  return { connection: { subscribe: () => () => {}, getSnapshot } };
 });
 vi.mock("../../src/account/deletion/authentication", () => ({ deletionAuthentication: vi.fn() }));
 vi.mock("../../src/account/deletion/native", async () => {
   const fixture = await import("./deleted-account-fixture");
   return {
-    accountDeletion: { open: async () => ({ email: fixture.email, submit: native.submit }) },
+    accountDeletion: { open: async () => ({ email: fixture.email, submit: native.submit }), resume: native.resume },
     canDeleteOnline: () => true,
     getDeletionNetwork: () => true,
     hasRemainingAccount: () => true,
@@ -98,6 +110,12 @@ vi.mock("../../src/sync/native", () => {
   };
 });
 
+function modal({ visible, onDismiss, children }: { visible: boolean; onDismiss: () => void; children: ReactNode }) {
+  useEffect(() => {
+    if (!visible) onDismiss();
+  }, [visible]);
+  return visible ? children : null;
+}
 function control(props: Control) {
   useLayoutEffect(() => {
     native.controls.set(props.label, props);
@@ -122,6 +140,9 @@ beforeEach(() => {
   native.share.mockReset().mockResolvedValue(true);
   native.announced.mockClear();
   native.submit.mockClear();
+  native.resume.mockReset();
+  native.alert.mockClear();
+  native.deleting = undefined;
   const document = { nodeType: 9, addEventListener() {} };
   vi.stubGlobal("document", document);
   vi.stubGlobal("window", { document, HTMLIFrameElement: class {} });
@@ -193,6 +214,7 @@ async function besideSetAside() {
 }
 
 const nothing = recoveryMessages.en.nothingToExport;
+const incomplete = recoveryMessages.en.exportIncomplete;
 const exported = t("mobileDeletion.exported");
 const confirmFiles = t("mobileDeletion.confirmFiles");
 const deleteButton = t("account.deleteAccountButton");
@@ -263,6 +285,27 @@ it("exports real work, and claims nothing when the person closes the share sheet
   expect(await (await app.open(account)).read("SELECT page_id FROM surface_ink_ops")).toEqual([{ page_id: "own-board" }]);
 });
 
+it.each(LOCALES)("says in %s that locked work is missing from the export, and keeps it locked", async (locale) => {
+  setLocaleResolver(() => locale);
+  const { app } = await launch();
+  await lockTeamEdit(app, account);
+  await draw(app);
+  await openSheet(app);
+  const message = recoveryMessages[locale].exportIncomplete;
+  native.share.mockResolvedValueOnce(false);
+  await tapExport();
+  expect(native.texts).not.toContain(message);
+  expect(native.announced).not.toHaveBeenCalled();
+  await tapExport();
+  const content = native.share.mock.calls[1]![0] as string;
+  expect(content).toContain("own-board");
+  expect(content).not.toContain("team-page");
+  expect(native.texts).toContain(message);
+  expect(native.texts).not.toContain(t("mobileDeletion.exported"));
+  expect(native.announced.mock.calls).toEqual([[message]]);
+  expect(await lockedWork(app, account)).toEqual(stillLocked);
+});
+
 it("never calls an export complete that lacks the set-aside copy", async () => {
   const { app, expectKept } = await besideSetAside();
   await draw(app);
@@ -273,8 +316,28 @@ it("never calls an export complete that lacks the set-aside copy", async () => {
   expect(JSON.parse(content.slice(content.indexOf("{")))).toMatchObject({ surfaceInkOps: [{ page_id: "own-board" }], unreadable: ["quarantine"] });
   expect(native.texts).not.toContain(exported);
   expect(native.texts).not.toContain(nothing);
+  expect(native.texts).toContain(incomplete);
+  expect(native.announced.mock.calls).toEqual([[incomplete]]);
   expect(native.texts).toContain(t("mobileDeletion.otherWork"));
   expect(find(confirmFiles).value).toBe(false);
   await expectKept();
   expect(await (await app.open(account)).read("SELECT page_id FROM surface_ink_ops")).toEqual([{ page_id: "own-board" }]);
+});
+
+it.each([
+  ["the server confirmed the deletion", undefined, "deleted", t("mobileDeletion.removing"), t("mobileDeletion.deleted")],
+  ["a sign-in found the account again", true, "removed", recoveryMessages.en.removing, recoveryMessages.en.removed],
+] as const)("says while and after the data goes only what is known when %s", async (_name, deletionDisproved, result, removing, removed) => {
+  const { app } = await launch();
+  native.app = app;
+  native.deleting = { identity: account, state: "signed_out", deletionIntent: "confirmed", deletionDisproved } satisfies AccountConnection;
+  native.resume.mockResolvedValue(result);
+  await act(async () => root.render(<AccountDeletionRow />));
+  expect([...native.texts]).toEqual([removing]);
+  await act(async () => find(t("mobileDeletion.title")).onPress!());
+  await until(() => native.announced.mock.calls.length > 0);
+  expect(native.announced.mock.calls).toEqual([[removing]]);
+  await act(async () => find(t("mobileAuth.tryAgain")).onPress!());
+  await until(() => native.alert.mock.calls.length > 0);
+  expect(native.alert.mock.calls).toEqual([[removed]]);
 });
