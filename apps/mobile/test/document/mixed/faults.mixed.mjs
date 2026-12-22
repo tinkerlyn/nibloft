@@ -328,14 +328,16 @@ const unsentEdits = {
 const unsentCases = [
   { edit: "join", readFirst: true, correct: kept(["Alpha lineBeta line ilatejoin"]), today: null },
   { edit: "join", readFirst: false, correct: kept(["Alpha lineBeta line ilatejoin"]), today: null },
-  // Found by this harness, not yet decided (README, "Not yet supported"): the typing stays in the first paragraph,
-  // after "Gamma", away from the word it was typed after, in either order.
+  // Shared behaviour with the web (README, "Known differences from the web"): the typing stays in the first paragraph,
+  // after "Gamma", where Yjs puts it, as two browsers do to each other, in either order. A follow of the moved half was
+  // built and taken out: with it, a browser that removed or joined away the new paragraph before it saw the follow hid
+  // typing that this keeps. Kept pinned so the place shows if that changes.
   ...[false, true].map((readFirst) => ({
     edit: "enter",
     readFirst,
     correct: kept(["Gamma", " first second ilateenter"]),
     today: kept(["Gamma ilateenter", " first second"]),
-    fault: "the typing stays in the first paragraph, away from the word it was typed after",
+    fault: "shared with two browsers: the typing stays where Yjs puts it, after the characters the Enter deleted",
   })),
   ...[false, true].flatMap((readFirst) => [
     {

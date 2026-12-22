@@ -1048,3 +1048,89 @@ describe("a paragraph another replica deletes holding text the iPad deleted: it 
     });
   }
 });
+
+// To fix before the Document editor is switched on (the editor README, "Not yet supported"): a settle takes the server's
+// deletion of the source for the other device's move, though its copy may be where nothing shows it.
+describe("a settle needs to see where the other device's copy of the text went", () => {
+  /** The iPad removes "ab" and sends it, then joins "XYZ" into "Alpha"; the browser, not knowing, joins "XYZ" into "ab". */
+  function collectedCopy() {
+    const origin = base("Alpha", "ab", "XYZ");
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    expect(apply(device.model, { type: "deleteBlock", block: ref(device, 1) })).toMatchObject({ ok: true });
+    send(device.doc, server);
+    pull(device, server);
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) })).toMatchObject({ ok: true });
+    expect(blocks(device.doc)).toEqual(["AlphaXYZ"]);
+    webJoin(web, 2);
+    send(web, server);
+    return { server, web, device };
+  }
+
+  test("the fault's setup: the server collected the browser's copy with the paragraph the iPad removed, and shows XYZ nowhere", () => {
+    const { server, device } = collectedCopy();
+    expect(blocks(server)).toEqual(["Alpha"]);
+    expect(blocks(device.doc)).toEqual(["AlphaXYZ"]);
+  });
+
+  test.fails("FAULT: the iPad's removal of a paragraph reached the server before the browser joined text into it: the browser's copy arrives collected, and the iPad's settle leaves the text nowhere", () => {
+    const { server, web, device } = collectedCopy();
+    pull(device, server);
+    expect(blocks(device.doc)).toEqual(["AlphaXYZ"]);
+    send(device.doc, server);
+    send(server, web);
+    expect(agree(server, web, device.doc)).toEqual(["AlphaXYZ"]);
+  });
+
+  test("the browser's copy of the joined text is shown, and the same read brings collected text from elsewhere: the iPad's copy settles", () => {
+    const origin = base("Alpha", "ab", "XYZ", "Z9");
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 1), next: ref(device, 2) })).toMatchObject({ ok: true });
+    expect(blocks(device.doc)).toEqual(["Alpha", "abXYZ", "Z9"]);
+    webJoin(web, 2);
+    // Typed into a paragraph and the paragraph removed before the iPad reads: the server collects that text.
+    typeAt(web, 2, 2, "tmp");
+    web.getXmlFragment(field).delete(2, 1);
+    send(web, server);
+    expect(blocks(server)).toEqual(["Alpha", "abXYZ"]);
+    expect(pull(device, server)).toBe(true);
+    send(device.doc, server);
+    send(server, web);
+    expect(agree(server, web, device.doc)).toEqual(["Alpha", "abXYZ"]);
+  });
+});
+
+describe("another device's text moved into a paragraph an own move removed", () => {
+  test("the browser joins text into an empty paragraph the iPad's Backspace removed: the paragraph is made again with it", () => {
+    const origin = base("Alpha", "", "Gamma");
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) })).toMatchObject({ ok: true });
+    expect(blocks(device.doc)).toEqual(["Alpha", "Gamma"]);
+    webJoin(web, 2);
+    send(web, server);
+    expect(blocks(server)).toEqual(["Alpha", "Gamma"]);
+    expect(pull(device, server)).toBe(true);
+    send(device.doc, server);
+    send(server, web);
+    expect(agree(server, web, device.doc)).toEqual(["Alpha", "Gamma"]);
+  });
+
+  test("the browser typed that text into the empty paragraph: typing only, it stays deleted with it", () => {
+    const origin = base("Alpha", "", "Gamma");
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) })).toMatchObject({ ok: true });
+    typeAt(web, 1, 0, "Typed");
+    send(web, server);
+    pull(device, server);
+    send(device.doc, server);
+    send(server, web);
+    expect(agree(server, web, device.doc)).toEqual(["Alpha", "Gamma"]);
+  });
+});

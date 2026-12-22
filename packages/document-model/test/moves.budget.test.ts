@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
 import { bindDocument, MoveTracker } from "../src/index";
+import { RangeBudget } from "../src/moves";
 import { apply, blocks, field, replica } from "./moves-fixture";
 
 /**
@@ -220,4 +221,98 @@ describe("a read that settles the iPad's copy of text the browser moved into a p
       check(`iPad settles against ${n} hidden characters`, times);
     }, 120_000);
   }
+});
+
+describe("what the tracker keeps on a long session", () => {
+  /** Paragraphs of `lengths` characters, each joined into the short one before it: one move of that many pairs each. */
+  function joins(lengths: readonly number[]) {
+    const values = lengths.flatMap((length, k) => [String.fromCharCode(65 + 2 * k), String.fromCharCode(98 + 2 * k).repeat(length)]);
+    const start = origin((fragment) => {
+      fragment.insert(
+        0,
+        values.map((value) => {
+          const paragraph = new Y.XmlElement("paragraph");
+          const text = new Y.XmlText();
+          text.insert(0, value);
+          paragraph.insert(0, [text]);
+          return paragraph;
+        }),
+      );
+    });
+    const server = replica(start);
+    const web = replica(start);
+    const doc = replica(start, false);
+    const tracker = new MoveTracker(doc);
+    tracker.serverHolds(Y.snapshot(server).sv);
+    const model = bindDocument(doc.getXmlFragment(field));
+    const copies: Y.ID[] = [];
+    for (const block of lengths.keys()) {
+      const blocksNow = model.project().blocks;
+      const before = Y.getState(doc.store, doc.clientID);
+      expect(apply(model, { type: "joinBlocks", block: blocksNow[block]!.ref, next: blocksNow[block + 1]!.ref })).toMatchObject({ ok: true });
+      copies.push(Y.createID(doc.clientID, before));
+    }
+    return { server, web, doc, tracker, copies };
+  }
+
+  /** Three paragraphs of 40,000 characters: three moves of 40,000 pairs. */
+  const threeJoins = () => joins([40_000, 40_000, 40_000]);
+
+  test("own moves of 100,000 pairs exactly are all kept", () => {
+    const { tracker, copies } = joins([50_000, 50_000]);
+    expect(tracker.copiedFrom(copies[0]!)).toBeDefined();
+    expect(tracker.copiedFrom(copies[1]!)).toBeDefined();
+    tracker.destroy();
+  }, 120_000);
+
+  test("own moves past 100,000 pairs: the oldest is forgotten whole, the newest kept", () => {
+    const { tracker, copies } = threeJoins();
+    // Each copy's first unit came from the first unit of its paragraph; the first move's is no longer known.
+    expect(tracker.copiedFrom(copies[0]!)).toBeUndefined();
+    expect(tracker.copiedFrom(copies[1]!)).toBeDefined();
+    expect(tracker.copiedFrom(copies[2]!)).toBeDefined();
+    tracker.destroy();
+  }, 120_000);
+
+  test("a forgotten move settles nothing: the browser deletes its source and the iPad's copy stays, as on main; a kept one settles", () => {
+    const { server, web, doc, tracker } = threeJoins();
+    web.transact(() => {
+      const fragment = web.getXmlFragment(field);
+      fragment.delete(5, 1);
+      fragment.delete(1, 1);
+    });
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(web, Y.encodeStateVector(server)));
+    tracker.serverHolds(Y.snapshot(server).sv);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(server, Y.encodeStateVector(doc)));
+    expect(tracker.repair(Y.snapshot(server))).toBe(true);
+    const shown = blocks(doc).map((text) => `${text.slice(0, 3)}…${text.length}`);
+    expect(shown).toEqual(["Abb…40001", "Cdd…40001", "E…1"]);
+    tracker.destroy();
+  }, 120_000);
+});
+
+describe("RangeBudget, the set of another replica's copies", () => {
+  test("past its limit the oldest ranges are forgotten first", () => {
+    const set = new RangeBudget(3);
+    for (let k = 0; k < 5; k++) set.add(7, k * 10, 2);
+    expect(set.size).toBe(3);
+    expect([0, 10, 20, 30, 40].map((clock) => set.has(Y.createID(7, clock)))).toEqual([false, false, true, true, true]);
+    expect(set.has(Y.createID(7, 41))).toBe(true);
+    expect(set.has(Y.createID(7, 42))).toBe(false);
+  });
+
+  test("a range right after the last one extends it", () => {
+    const set = new RangeBudget(2);
+    for (let k = 0; k < 1_000; k++) set.add(7, k, 1);
+    expect(set.size).toBe(1);
+    expect(set.has(Y.createID(7, 0))).toBe(true);
+    expect(set.has(Y.createID(7, 999))).toBe(true);
+  });
+
+  test("lookups stay right across clients, out of order and after the forgotten ones are let go", () => {
+    const set = new RangeBudget(100);
+    for (let k = 0; k < 10_000; k++) set.add(k % 3, 100_000 - k * 5, 1);
+    expect(set.size).toBe(100);
+    for (let k = 0; k < 10_000; k++) expect(set.has(Y.createID(k % 3, 100_000 - k * 5))).toBe(k >= 9_900);
+  });
 });

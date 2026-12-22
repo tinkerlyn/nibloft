@@ -545,7 +545,7 @@ limits are stated here only; `send.ts` names them as constants and points here.
 | Own text an own move copied from a source the server still has, which the batch deletes | Unaccounted: the text would be nowhere. |
 | A copy of a copy | Decided by the first unit in its chain the server had (`MoveTracker.copiedFrom`, at most 32 steps). |
 | Own typing, found in its row's typed text | Moved into the recovery text, then named. Each hidden run is found once, from the end of its row's typed text as the plan has left it: a word typed into a live and a dead place in one row leaves once and stays once, and a word split over two rows is found in each. |
-| Own typing not found in its row's typed text (an undo's rewrite) | Unaccounted. |
+| Own typing not found in its row's typed text (an undo's rewrite, or typing out of order at one place: [Not yet supported](#not-yet-supported)) | Unaccounted. |
 | An own node (paragraph, list item, text node, hard break) | Named when everything inside it is named, accounted for, or not hidden. A hard break in a paragraph someone joined away is named and lost (decided; see [Not yet supported](#not-yet-supported)). |
 | More than 50,000 units to decide | Unaccounted. |
 
@@ -563,7 +563,8 @@ sends always. The server then hides what a plain send hides:
 - another person's text inside a node this iPad deleted, joined or moved, when no rescue kept it: delete wins, as
   between two browsers (the iPad deleting a paragraph the browser typed into meanwhile, with no move, is pinned as
   "decided:");
-- this iPad's own typing in a node someone removed, when the plan did not find it in its row's typed text;
+- this iPad's own typing in a node someone removed, when the plan did not find it in its row's typed text (typing out
+  of order at one place, for one: [Not yet supported](#not-yet-supported));
 - an own copy whose source the server still had, which the batch deletes;
 - after a fallback for `refusals`, `units`, `read`, `size`, `invalid` or `guard`, whatever the batch hides, the plan
   not having run or not being trusted.
@@ -2073,7 +2074,7 @@ test; the reason is printed. Each runs alone by its name, for the fix that will 
 | After signing in again with the editor closed, the text the server lost is sent without waiting for the editor | It is sent only when the page next opens. | It reaches the server without the editor. | `reconcile` in `send.ts` with `knownServerState`; see [Known differences from the web](#known-differences-from-the-web). |
 | Today's web opens a body holding content of a newer web version | The web writes: it deletes the unknown inline node and block and the text under the unknown mark, and in some runs rewrites the paragraph with an unknown attribute. | The web writes nothing. | The web editor (y-tiptap), not the iPad. |
 | A paragraph between two bulleted lists made a bullet | The iPad joins the list above only; the web joins both. | The iPad joins both too. | `convertToList` in `edits.ts`: joining the list below as well recreates its items, a move this change leaves out. |
-| The browser presses Enter in the paragraph before the iPad's committed, unsent typing; both orders, with strict updates | The typing stays in the first paragraph, after the text before the Enter, away from the word it was typed after. | The typing after that word, in the second paragraph. Found by this harness, not decided (see Not yet supported). Strict updates change nothing here: nothing is hidden. | y-tiptap moves the text after the caret by deleting it and writing a copy; the iPad's typing is anchored to the deleted items' left neighbour. |
+| The browser presses Enter in the paragraph before the iPad's committed, unsent typing; both orders, with strict updates | The typing stays in the first paragraph, after the text before the Enter, away from the word it was typed after. | The typing after that word, in the second paragraph. Decided: shared behaviour with the web, kept pinned (see [Known differences from the web](#known-differences-from-the-web)). Strict updates change nothing here: nothing is hidden. | y-tiptap moves the text after the caret by deleting it and writing a copy; the iPad's typing is anchored to the deleted items' left neighbour. |
 | The space is deleted while the iPad has the page open (access ends, the slot stays) | `DocumentEditing.card` still returns a card's block, with its text, from the destroyed editing document. The screen cannot reach it: the input that asks for it is gone and the card sheet closes. | No card is read once the session left `open`. | `card` checks that a session exists, not that it is open, and the ended session keeps existing while its pane is open; `documents` keeps the destroyed document's getter until the pane closes. |
 
 **Shown to fail.** Each change below was made to product code for one run of the whole suite (from `endings` on: of
@@ -2284,10 +2285,39 @@ a guess about what another device saw.
     copy matches only what was there before.
   - *Bounds.* A transaction of more than 200,000 units, deleted and inserted (`MAX_UNITS`), infers no move: delete
     wins, as on `main`. Matching one transaction compares at most 4,000,000 units (`MAX_WORK`) and keeps what it found
-    by then. Chains of copies are followed for 32 steps (`MAX_CHAIN`); at most 2,000 own moves (`MAX_MOVES`, a bound on
-    moves, not on the pairs they hold: [Not yet supported](#not-yet-supported)) and
-    20,000 deleted nodes (`MAX_DELETED_NODES`) are kept; one repair writes at most four rounds (`REPAIR_ROUNDS`), as a
-    rescue can anchor at a copy the round before wrote.
+    by then. Chains of copies are followed for 32 steps (`MAX_CHAIN`); 20,000 deleted nodes (`MAX_DELETED_NODES`) are
+    kept; one repair writes at most four rounds (`REPAIR_ROUNDS`), as a rescue can anchor at a copy the round before
+    wrote.
+  - *What a long session keeps.* The records below are bounded, and the oldest goes first, since the newest are the
+    ones a read is still to settle. What it forgot works as without the tracker:
+    - Own moves: at most 2,000 (`MAX_MOVES`), holding at most 100,000 pairs of a unit and its copy between them
+      (`MAX_PAIRS`, about 160 bytes a pair). The oldest moves are forgotten whole, never the newest however many pairs
+      it holds. A forgotten move settles nothing, calls for no read, and its copies count as the iPad's typing: under
+      [strict updates](#strict-updates) a refused batch that hides one of them falls back, as its text is in no row's
+      typed text. Pinned in `moves.budget.test.ts`: two joins of 50,000-character paragraphs are both kept, and three
+      of 40,000 keep the last two, the first, forgotten, settling nothing when the browser moves its text too, which
+      then shows twice, as on `main`.
+    - Another device's copies: at most 100,000 ranges of consecutive units (`MAX_OTHER_COPY_RANGES`, a `RangeBudget`).
+      A piece whose copy is forgotten counts as that device's typing: a paragraph an own move removed is not made
+      again for it ("another device's text moved into a paragraph an own move removed", in `moves.rules.test.ts`), and
+      the piece goes with the paragraph, as on `main`.
+
+    Not bounded: the indexes from a copied unit to its copy, the iPad's own (`ownIndex`) and another device's
+    (`otherIndex`), and from what an own undo or redo wrote again to what it replaced (`rewrittenFrom`). Each keeps an
+    entry per range of consecutive units copied to consecutive units, so at most one per unit copied, and drops entries
+    only when a rebuilt document is attached (`forgetMissing`). They grow with the session, as the editing document
+    does, which keeps deleted content.
+
+    Measured as the heap after a collection (Node, `--expose-gc`, one run each, an editing document that keeps deleted
+    content, Vitest's module cache off), against the same document with no tracker:
+
+    | A session of | No tracker | Tracker before the budgets | Now | Kept now |
+    | --- | --- | --- | --- | --- |
+    | 2,000 Enters and Backspaces on 400-character paragraphs | 23 → 29 MB | 23 → 85 MB (400,000 pairs) | 23 → 48 MB | 100,000 pairs in 500 moves, 4,000 `ownIndex` entries |
+    | A join that keeps copying a growing paragraph, 500 times | 15 → 29 MB | 15 → 2,154 MB (12.5 million pairs) | 15 → 45 MB | 99,905 pairs in 5 moves, 1,500 entries |
+    | The 2,000 cycles on paragraphs typed backwards one character at a time, whose units make no range | 100 → 108 MB | | 100 → 133 MB | 100,000 pairs, 202,000 entries |
+    | The browser's 2,000 Enters and Backspaces, each read and repaired on its own | 31 → 41 MB | | 31 → 42 MB | 2,000 `otherIndex` entries and ranges of its copies |
+    | 2,000 rounds of typing, undo and redo | 15 → 20 MB | | 14 → 19 MB | 2,000 `rewrittenFrom` entries |
 - **Held text.** Own text is held from the moment the server acknowledges its row (`acknowledged`: in the live session,
   and when a build replays acknowledged rows) or a read shows it (`serverHolds`, called before a read's or a newer
   body's state is applied). A build holds what every row of server state deletes as well, since the server had it: own
@@ -2433,8 +2463,9 @@ rule reads for. Enter in the middle of a paragraph the server holds reads before
 a kill between the move and the read, and between the stored read and a rescue, undo, two iPads, the ten-second read,
 the request count; a kill between the stored read and a settle is not covered, see [Not yet
 supported](#not-yet-supported)); the
-harness's `moves.mixed.mjs`, `access.mixed.mjs` and the formerly pinned scenarios of `faults` and `parity`; and the
-structural walk in `random.test.ts`.
+harness's `moves.mixed.mjs`, `access.mixed.mjs` and the formerly pinned scenarios of `faults` and `parity`; the
+structural walk in `random.test.ts`; and the walk of the browser's Enter, join and removal against the iPad's unsent
+typing in `unsent.random.test.ts`.
 
 The walk runs an iPad's editing context, pane and tracker, a browser written as y-prosemirror writes, and a server that
 collects garbage. The browser types (rewriting a paragraph's text into its first text node), presses Backspace and
@@ -2448,6 +2479,17 @@ copy so that two editors move text at once, only convergence is asserted. The wa
 before a send, as `main` does, and `EDITOR_MOVES_TRACKER=reads` with the reads but no repair. Seeds that broke a rule
 are kept as named tests, each failing when its rule is taken out. The session walk (`session.random.test.ts`) takes the
 browser's Backspace with `NIBLOFT_SESSION_JOINS=1`.
+
+`unsent.random.test.ts` walks the browser's Enter in a paragraph the iPad is typing in, through the session, the sender
+and the fake server with strict updates: typing before and after the Enter, sent before the iPad reads it or not, then
+the browser removing the new paragraph, the first or both, or joining the new one back, before the iPad's send or as it
+lands, with lost replies and relaunches; the browser never reads the iPad's typing. It asserts the bar only: each token
+the iPad typed ends once, on the page or in the recovery text, unless the browser's own removal or join took it from the
+server, which held it then (delete wins, as for [held text](#as-built)); where it ends is not checked. In seeds 1-200,
+the browser deletes held typing that way in 12, each time typing sent before the iPad read the Enter, and 3 (31, 111
+and 137) lose unsent typing to a fallback ([Not yet supported](#not-yet-supported), typing out of order at one place),
+which the walk pins; the same with `main`'s tracker. `NIBLOFT_UNSENT_SEED`, `NIBLOFT_UNSENT_SEED_FROM` and
+`NIBLOFT_UNSENT_SEEDS` choose the seeds (40 from 1 by default), and `NIBLOFT_UNSENT_SHOW=1` prints each.
 
 **The walk.** Seeds that fail with a fresh browser, 80 steps each; `main` is the same walk run on `main` in review,
 without `extended`. A failure is a token lost at the end (the iPad's typing, the browser's, or the page's original
@@ -2569,6 +2611,22 @@ Four mutations survive, and two of the rules are gone:
 - *Hidden text the server deleted counts*: text the server deleted reaches the iPad without its characters, and a
   rescue candidate left without an anchor at one read is dropped there, so no later read finds it; the check keeps
   the rule as stated.
+
+**The budgets on what a session keeps.** Each taken out on the final code, run on the model's tests (224) with
+Vitest's module cache off:
+
+| Mutation | Caught by |
+| --- | --- |
+| No budget on pairs (`MAX_PAIRS`) | model 2 |
+| The budget on pairs reached at 100,000 pairs, not past it | model 1 |
+| A range added right after the last one does not extend it (`RangeBudget`) | model 1 |
+| The newest move forgotten too when it alone is past the budget on pairs | survives |
+| Another device's copies never forgotten (`MAX_OTHER_COPY_RANGES`) | survives |
+
+- *The newest move forgotten too*: one transaction holds at most 200,000 units (`MAX_UNITS`), so one move pairs at most
+  100,000 and is never past the budget alone.
+- *Another device's copies never forgotten*: no test makes 100,000 ranges of copies; `moves.budget.test.ts` tests the
+  forgetting itself (`RangeBudget`) at a small limit.
 
 **The second review's mutations.** Its 24 mutants, run again on the final code with its scripts, and two more for the
 corrected settle check: thresholds and coverage, the bounds, the settle check, the read before sending, the
@@ -2694,6 +2752,16 @@ search, for one, now fails 10 of the model's tests.
 - After signing in again, text the server lost while this iPad showed it is sent again only when the page is next
   opened in the editor, not at sign-in: the lost-state row is found contained in the iPad's own copy and deleted. The
   text waits in that copy, so nothing is lost, but the server lacks it until then.
+- The browser's Enter before the iPad's typing that is committed and not sent, in either order: the iPad reads the
+  Enter first, or its send reaches the server first (decided: shared behaviour, not a fault). The typing was written
+  after a character the Enter moved, and Yjs puts it after that character's deleted original, at the end of the half
+  that stayed: "Gamma" and " first second" with the typing after "Gamma". Two browsers end the same way; nothing is
+  lost and nothing shows twice. A follow of the moved half was built and taken out in review: a browser that had not
+  seen the follow and removed the new paragraph, or joined it away, hid the typing the follow had moved there, which
+  the place Yjs gives keeps. The review's walk of the browser's Enter, join and removal against unsent typing lost
+  typing in 74 of 200 seeds with it and in 15 without it, as on `main`; 12 of the 15 are held typing the browser
+  deleted, which `unsent.random.test.ts` counts as deleted knowingly. The acceptance harness's `faults` keeps both
+  orders pinned with this reason.
 
 ## Not yet supported
 
@@ -2781,7 +2849,8 @@ search, for one, now fails 10 of the model's tests.
     the catalog already lists it as a page, the batch records the database again (`document_row_source_kept`), and a
     trash hold before the next catalog write is taken for a row's, as for the draft above.
 - Three things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on,
-  found in the second review and not built:
+  the first two found in the second review, the third in the design of the change that bounded the tracker's memory,
+  none built:
   - **A kill between a read and the settle it leads to.** When the app is killed after a read is stored and before
     the repair's row is written, the next launch makes the rescues again but not the settles: the paragraph the
     browser deleted comes back, or text the browser and the iPad both moved shows twice, as on `main`. The rebuild
@@ -2795,17 +2864,30 @@ search, for one, now fails 10 of the model's tests.
     same run makes 60 sends three seconds apart, with no read before them; Enter in the middle of text the server holds
     still reads before each send. A server without strict updates keeps the slower rate; fewer reads there would bring
     the losses back.
-  - **Memory on a long editing session.** `MAX_MOVES` bounds the number of moves kept, not the character pairs they
-    hold, and an acknowledgment drops none of them. 2,000 cycles of Enter and Backspace on 400-character paragraphs
-    took the heap from 24 to 97 MB (26 MB on `main`), and a join that keeps copying a growing paragraph reached 12.45
-    million pairs and 2.6 GB. It needs a budget on pairs that forgets the oldest first.
-- The browser's Enter before the iPad's typing that is committed and not sent (the acceptance harness's `faults`,
-  pinned): the typing stays in the first paragraph, away from the word it was typed after, in either order. Found by
-  the harness and not decided: the typing is kept once and nothing is lost, but not where it was typed. Strict updates
-  change nothing here, since nothing is hidden. With strict updates the browser's Backspace join and its deletion of
-  the paragraph or list pass in the same harness; against a server without strict updates, or after a fallback, the
-  join sent before the iPad's next read and both deletions still hide the typing on every side with no recovery text,
-  as on `main` ([What a fallback can lose](#strict-updates)).
+  - **A settle when the other device's copy went where nothing shows it.** The iPad removes a paragraph and the
+    server takes it; the browser, which has not read that yet, joins the next paragraph into it, and the server
+    collects the browser's copy at once, inside the removed paragraph. When the iPad had joined that text elsewhere and
+    not sent it, the next read shows the server deleted the source, and the settle deletes the iPad's copy: the text is
+    nowhere, on every device. Without the tracker the iPad's copy stays and the text shows once. The read says that
+    content was collected (Yjs sends it as a bare length), not what or where it was. Two cures were tried and taken
+    out: settling only against a copy the tracker saw arrive cannot work, as the iPad deleted the source itself, so
+    another device's move of it is never inferred and no copy would ever settle; settling only where the read's new
+    text shows the copy's text closed this case, but made 52 more seeds of the measured walk ranges fail, nearly all
+    with text twice (the browser's copy split over two paragraphs, or read before), and on real prose such a check
+    passes on common letters. Pinned as a failing test in `moves.rules.test.ts`, "FAULT: the iPad's removal of a
+    paragraph reached the server before the browser joined text into it ...", with its setup as a passing test.
+- Own typing typed out of order into one place, in a paragraph another device removed before the iPad's send (found
+  by the walk in `unsent.random.test.ts`, seeds 31, 111 and 137 of 1-200, and not decided). The naming plan looks for
+  each hidden run of own typing in its row's typed text, which holds the characters in the order they were typed. A
+  word typed before or inside one typed earlier at the same place in the same row (" one", then " two" before it)
+  shows as " two one", which " one two" does not contain: the plan leaves it unaccounted, the batch falls back to a
+  plain send, and the server hides both words with the paragraph, with no recovery text. Typing in order, and a letter
+  typed and corrected, are found. `main` does the same; no Enter is needed. Pinned in the walk as expected failures.
+- The browser's Backspace join and its deletion of the paragraph or list before the iPad's typing that is committed and
+  not sent (the acceptance harness's `faults`): with strict updates they pass; against a server without strict updates,
+  or after a fallback, the join sent before the iPad's next read and both deletions still hide the typing on every
+  side with no recovery text, as on `main` ([What a fallback can lose](#strict-updates)). The browser's Enter in the
+  same place is under [Known differences from the web](#known-differences-from-the-web).
 - Forgetting an ended session's editing document. While the pane of a session that ended stays open (the space
   deleted, the page removed by the catalog), `DocumentEditing` keeps the destroyed document, and `card` still reads a
   card's text from it. Nothing on screen asks for it (the input is gone and the card sheet closes), but the text stays
