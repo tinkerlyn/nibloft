@@ -1,9 +1,8 @@
-import { t } from "@nibloft/shared";
 import { sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { DbLike } from "./db/index.js";
 import { guestWorkspaceAllowedSql } from "./guest-policy-sql.js";
-import { HttpError } from "./http.js";
+import { HttpError, notFound } from "./http.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
 import { policyMessage } from "./policy-messages.js";
 import { getInstanceSettings } from "./settings.js";
@@ -46,14 +45,6 @@ export function featureAllowed(db: DbLike, workspaceId: string, feature: Sharing
 export const publicLinksOff = () => new HttpError(403, "public_links_off", policyMessage("public_links_off"));
 export const publicFormsOff = () => new HttpError(403, "public_forms_off", policyMessage("public_forms_off"));
 
-/**
- * What a visitor without an account reaches of a page or form whose owner has turned that off: the same "not found"
- * as for a link that was removed, so the answer says nothing more than that. Never kept by a browser or its offline
- * copy, and neither is anything else this visitor was given before (see `noStoreWhileManaged`).
- */
-export const publicLinkUnavailable = () => new HttpError(404, "public_links_off", t("public.unavailableHelp"));
-export const publicFormUnavailable = () => new HttpError(404, "public_forms_off", t("publicForm.notFound"));
-
 /** Throws when the space's owner has turned the feature off. */
 export function requireFeature(db: DbLike, workspaceId: string, feature: SharingFeature, off: () => HttpError): void {
   if (!featureAllowed(db, workspaceId, feature)) throw off();
@@ -62,8 +53,9 @@ export function requireFeature(db: DbLike, workspaceId: string, feature: Sharing
 const NO_STORE = "private, no-store";
 
 /**
- * Registers, for a Fastify plugin, the rule above: a response to a request marked with the returned function leaves
- * with `cache-control: private, no-store`, whatever the handler set (a downloaded file says "private, max-age=3600").
+ * Registers, for a Fastify plugin, what keeps public answers out of browsers and their offline copies once a policy
+ * speaks of the feature: a response to a request marked with the returned function leaves with `cache-control: private,
+ * no-store`, whatever the handler set (a downloaded file says "private, max-age=3600").
  */
 export function noStoreWhileManaged(app: FastifyInstance) {
   const marked = new WeakSet<FastifyRequest>();
@@ -72,6 +64,15 @@ export function noStoreWhileManaged(app: FastifyInstance) {
     return payload;
   });
   return (req: FastifyRequest) => void marked.add(req);
+}
+
+/**
+ * What a visitor without an account gets for a public link or form that is missing, revoked, in the trash or turned
+ * off by policy: one and the same "not found", never kept by a browser, so the answer doesn't tell which it is.
+ */
+export function publicUnavailable(req: FastifyRequest, noStore: (req: FastifyRequest) => void): HttpError {
+  noStore(req);
+  return notFound();
 }
 
 /**

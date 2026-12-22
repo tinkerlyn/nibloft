@@ -89,6 +89,46 @@ Signing out follows the same origin rule. Typing that began in one of the accoun
 workspace included, becomes recovery text the person can export, if the page is still there and that ownership is
 confirmed in the current session when they sign out. All other pending edits stay locked.
 
+## Workspace list
+
+`GET /api/workspaces` with the browser session returns `200` and every workspace where the signed-in account holds a
+role, directly or through a group. There is no pagination.
+
+```json
+{
+  "workspaces": [
+    { "id": "7d0c1c52-5a0e-4b7e-9d0a-2f1f3f0f8a11", "name": "Personal space", "kind": "shared", "role": "owner", "icon": null }
+  ]
+}
+```
+
+- `id` identifies the workspace on this instance and stays the same when it is renamed. Use it as `:workspaceId` in
+  the policy route. Names can repeat and change, so never use one as a key.
+- `role` is the caller's effective role: `owner`, `editor`, `commenter` or `viewer`. The highest applies when a direct
+  role and group roles differ.
+- `icon` is an emoji, `custom:<id>` for an uploaded image, or null.
+- The order is the account's own sidebar order. Workspaces it has not placed follow, oldest first.
+
+The list leaves out workspaces where the caller only has a page share, and the hidden workspace that holds Home. A
+guest receives `200` with an empty list. A missing or expired session returns `401 unauthorized`. The list can also be
+empty for a member, for instance after they delete their only workspace. A personal API token gets a narrower list,
+described in [Spaces and pages](API.md#spaces-and-pages).
+
+**No field marks a personal workspace.** Each member starts with one they own, named "Personal space" in their
+language and placed first. After that it is an ordinary workspace, listed as `kind: "shared"` like all the others. Its
+owner can rename, reorder, share or delete it. Its name, its position and `role: "owner"` therefore don't identify it:
+a team workspace or one shared with other people can carry the same values.
+
+Let the person choose a workspace, and remember the chosen `id` for that instance and account. Drop the choice when a
+fresh list no longer contains it. To separate team workspaces, remove the `workspaceIds` returned by
+[team discovery](API.md#team-workspaces). What remains is not owned by a team, but it can still belong to someone
+else or be shared.
+
+Web, phone PWA and direct desktop use this route. A device session is refused with `403 mobile_route_not_allowed`, so
+iPad and future native phones use the [device catalog](API.md#ipad-catalog) for the visible workspaces. They can confirm
+the account's own workspace with `ownedByCurrentAccount`, described above. The browser responses have no equivalent
+field.
+
 ## Team context and workspace policy
 
 Use [team workspace discovery](API.md#team-workspaces) to populate the team switcher. Web, phone PWA and direct
@@ -287,6 +327,17 @@ policy refusals. Unavailable anonymous resources return the ordinary unavailable
 | `too_many_requests`, `daily_limit` (429) | Honor `Retry-After` or `retryAfterSeconds` when provided. Policy AI day limits reset at UTC midnight. A plugin's per-person daily limit can use the server's local day and report `member: true`. |
 | 401 | Resolve the credential through the existing session recovery flow. An expired bearer may be refreshed online. Lock affected content if the session has ended or the last confirmed deadline has elapsed. |
 | Confirmed loss of workspace access | Drop the relevant snapshot, lock affected content and keep pending edits locked under the recovery rule above. |
+
+`public_links_off` and `public_forms_off` always come with status `403`. They answer a signed-in person who creates or
+changes a public link or form while the effective `publicLinks` or `publicForms` is `false`. Nothing is written. Keep
+showing an existing link and its removal to people who can manage it, since both still work.
+
+A visitor who opens an existing link or form during that time gets `404 not_found`, with the same body and
+`Cache-Control: private, no-store` as for one that is missing or was revoked. The answer doesn't tell these cases
+apart. Show the ordinary unavailable page, and don't treat it as a permanent removal, since the same URL can work
+again if the policy allows it later.
+
+See [Public links](PAGE_TYPES.md#public-links) for the scope, expiry and revocation rules.
 
 Removing a team member revokes their access to the team's private pages and workspace policy, downloads and
 sync. The server returns the same unavailable response as for a missing resource. Personal and other team

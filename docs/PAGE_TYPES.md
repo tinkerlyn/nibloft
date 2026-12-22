@@ -288,12 +288,32 @@ the `nibloft_unlock` cookie from the `200 {"ok":true}` response. The cookie appl
 change invalidates it. A link without a password also returns success from unlock, without setting a cookie.
 The submitted password must be a string of 1–200 Unicode code points.
 
+The `publicLinks` [policy](CLIENT-POLICY.md) of the workspace's owner, under the instance ceiling, decides whether links
+work. The person who published the page does not matter. While the effective value is `false`:
+
+- `PUT` returns `403 public_links_off`, for a new link and for any change to an existing one, and writes nothing.
+  A caller without full access to the page still gets `404 not_found`.
+- `GET` and `DELETE` on `/api/pages/:id/public-link` keep working, so a link can still be seen and revoked.
+- Every `/api/public/:token` route returns `404 not_found` for an existing link, including its pages, files, databases,
+  surfaces and unlock. Status, body and `Cache-Control: private, no-store` are the same as for a missing or revoked
+  link, so a visitor can't tell that a policy is the reason. This is checked before expiry and password.
+- Signed-in access through page permissions is unchanged. Public forms have their own switch, `publicForms`, which
+  answers visitors of `/api/forms/:token` in the same way.
+
+Turning links off keeps the stored link. Once the effective value is no longer `false`, the same URL works again with
+the same subpage setting, password and expiry. Expiry keeps running in the meantime, so a link whose date has passed
+then returns `410 link_expired` until the date is extended or cleared. A link revoked with `DELETE` never comes back,
+and publishing the page again creates a new token. A page moved to another workspace follows that workspace's policy.
+While an effective value is set, `true` or `false`, public responses carry `Cache-Control: private, no-store`.
+
+Public readers can receive these errors:
+
 | Status and error | Condition |
 | --- | --- |
 | `400 invalid_input` | Malformed unlock body. |
 | `401 password_required` | A read needs a valid unlock cookie. |
 | `403 bad_password` | The password did not match. |
-| `404 not_found` | The link or target is missing, trashed, a template or outside the link's reach. |
+| `404 not_found` | The link or target is missing, revoked, trashed, a template or outside the link's reach, or policy currently turns public links off. |
 | `410 link_expired` | The link has reached its expiry. |
 | `429 too_many_attempts` | Ten unlock attempts per link in the preceding minute. Unlock also has a route limit of 30 per minute per IP. |
 

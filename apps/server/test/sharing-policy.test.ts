@@ -42,6 +42,21 @@ function setFeatures(owner: string | PolicyScope, features: Record<string, boole
 }
 
 const NOW = "2026-11-02T08:30";
+const MISSING = "no-such-token";
+
+/** All a visitor can tell from an answer: status, body and headers, without the clock and the rate limit's countdown. */
+async function seen(method: string, url: string, body?: unknown, locale = "fr") {
+  const res = await anon.request(method, url, body, { "accept-language": locale });
+  const headers = Object.fromEntries(Object.entries(res.headers).filter(([name]) => name !== "date" && !name.startsWith("x-ratelimit-")));
+  return { status: res.statusCode, body: res.body, headers };
+}
+
+/** The ordinary "not found" in this language, never kept by a browser. */
+const unavailable = (locale: "fr" | "en" | "de") => ({
+  status: 404,
+  body: JSON.stringify({ error: "not_found", message: tIn(locale, "error.notFound") }),
+  headers: expect.objectContaining({ "cache-control": "private, no-store" }),
+});
 
 async function attached(pageId: string, userId: string, filename = "photo.gif") {
   const id = randomUUID();
@@ -90,7 +105,7 @@ describe("public links", () => {
     for (const url of [...reads(p), `/api/public/${p.link.token}/pages/${p.page}/surface`]) {
       const res = await anon.get(url);
       expect(res.statusCode, url).toBe(404);
-      expect(res.json().error, url).toBe("public_links_off");
+      expect(res.json(), url).toEqual({ error: "not_found", message: tIn("en", "error.notFound") });
       expect(res.headers["cache-control"], url).toBe("private, no-store");
       expect(res.body).not.toContain("Recette");
     }
@@ -103,6 +118,83 @@ describe("public links", () => {
     // The same link works again, as it was, when the owner turns them back on.
     setFeatures(borisSpace, { publicLinks: null });
     for (const url of reads(p)) expect((await anon.get(url)).statusCode, url).toBe(200);
+  });
+
+  it("answer visitors like a missing link while they are off, and like a revoked one, on every address", async () => {
+    const p = await published();
+    const database = (await boris.post("/api/databases", { workspaceId: borisSpace, parentId: p.page, title: "Idées" })).json().database.id as string;
+    const requests: [string, string, unknown?][] = [
+      ["GET", ""],
+      ["HEAD", ""],
+      ["GET", `/pages/${p.page}`],
+      ["GET", `/pages/${p.sub}`],
+      ["GET", `/pages/${p.page}/file`],
+      ["GET", `/pages/${p.page}/surface`],
+      ["GET", `/pages/${p.page}/surface/scopes/any/items`],
+      ["GET", `/databases/${database}`],
+      ["GET", `/attachments/${p.file}`],
+      ["GET", `/attachments/${p.file}?w=64`],
+      ["POST", "/unlock", { password: "x" }],
+      ["POST", "/unlock", {}],
+    ];
+    const all = async (token: string) => {
+      const answers = [];
+      for (const [method, path, body] of requests) answers.push(await seen(method, `/api/public/${token}${path}`, body));
+      return answers;
+    };
+    expect((await anon.get(`/api/public/${p.link.token}/databases/${database}`)).statusCode).toBe(200);
+    const missing = await all(MISSING);
+
+    setFeatures(borisSpace, { publicLinks: false });
+    expect(await all(p.link.token)).toEqual(missing);
+    for (const locale of ["fr", "en", "de"] as const) {
+      const off = await seen("GET", `/api/public/${p.link.token}`, undefined, locale);
+      expect(off, locale).toEqual(unavailable(locale));
+      expect(off, locale).toEqual(await seen("GET", `/api/public/${MISSING}`, undefined, locale));
+    }
+
+    // Taken back while off: nothing changes for the visitor, then or once links are allowed again.
+    expect((await boris.delete(`/api/pages/${p.page}/public-link`)).statusCode).toBe(200);
+    expect(await all(p.link.token)).toEqual(missing);
+    setFeatures(borisSpace, { publicLinks: null });
+    expect(await all(p.link.token)).toEqual(missing);
+
+    // Published again: another address, and the old one stays gone.
+    const again = (await boris.put(`/api/pages/${p.page}/public-link`, {})).json().link;
+    expect(again.token).not.toBe(p.link.token);
+    expect((await anon.get(`/api/public/${again.token}`)).statusCode).toBe(200);
+    expect(await all(p.link.token)).toEqual(missing);
+  });
+
+  it("keep their password and end date while off, and the end date goes on running", async () => {
+    const p = await published();
+    const address = `/api/public/${p.link.token}`;
+    const later = new Date(Date.now() + 86_400_000).toISOString();
+    expect((await boris.put(`/api/pages/${p.page}/public-link`, { password: "sésame-1234", expiresAt: later })).statusCode).toBe(200);
+    expect((await anon.get(address)).json().error).toBe("password_required");
+
+    setFeatures(borisSpace, { publicLinks: false });
+    expect(await seen("GET", address)).toEqual(unavailable("fr"));
+    expect(await seen("POST", `${address}/unlock`, { password: "sésame-1234" })).toEqual(unavailable("fr"));
+    setFeatures(borisSpace, { publicLinks: null });
+    expect((await anon.get(address)).json().error).toBe("password_required");
+
+    // The date passes while links are off: still the ordinary answer, and "expired" only once they are back.
+    setFeatures(borisSpace, { publicLinks: false });
+    app.db
+      .update(publicLinks)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where(eq(publicLinks.token, p.link.token))
+      .run();
+    expect(await seen("GET", address)).toEqual(unavailable("fr"));
+    expect((await boris.get(`/api/pages/${p.page}/public-link`)).json().link).toMatchObject({ token: p.link.token, expired: true, hasPassword: true });
+    setFeatures(borisSpace, { publicLinks: null });
+    const expired = await anon.get(address);
+    expect(expired.statusCode).toBe(410);
+    expect(expired.json().error).toBe("link_expired");
+    const extended = await boris.put(`/api/pages/${p.page}/public-link`, { password: null, expiresAt: null });
+    expect(extended.json().link.token).toBe(p.link.token);
+    expect((await anon.get(address)).statusCode).toBe(200);
   });
 
   it("refuse to be made or changed, but can be looked at and taken back", async () => {
@@ -209,12 +301,12 @@ describe("public forms", () => {
     setFeatures(borisSpace, { publicForms: false });
     const gone = await anon.request("GET", `/api/forms/${link.token}`, undefined, { "accept-language": "fr" });
     expect(gone.statusCode).toBe(404);
-    expect(gone.json()).toMatchObject({ error: "public_forms_off", message: tIn("fr", "publicForm.notFound") });
+    expect(gone.json()).toEqual({ error: "not_found", message: tIn("fr", "error.notFound") });
     expect(gone.headers["cache-control"]).toBe("private, no-store");
     // The page opened before is still on screen: its answer is refused, and nothing is written.
     const sent = await anon.post(`/api/forms/${link.token}`, { now: NOW, revision, form: { f1: "Trop tard" } });
     expect(sent.statusCode).toBe(404);
-    expect(sent.json().error).toBe("public_forms_off");
+    expect(sent.json().error).toBe("not_found");
     expect((await anon.post(`/api/forms/${link.token}/unlock`, { password: "x" })).statusCode).toBe(404);
     expect(await rows()).toEqual([]);
 
@@ -235,6 +327,64 @@ describe("public forms", () => {
     expect((await boris.request("DELETE", "/api/buttons/public-link", { pageId: page, blockId: "btn-1" })).statusCode).toBe(200);
     expect(app.db.select().from(publicForms).all()).toEqual([]);
     expect((await rows()).map((r) => r.title).sort()).toEqual(["De nouveau", "Moi"]);
+  });
+
+  it("answer visitors like a missing form while they are off, and like a revoked one", async () => {
+    const { page, link, config } = await form();
+    const all = async (token: string) => [
+      await seen("GET", `/api/forms/${token}`),
+      await seen("HEAD", `/api/forms/${token}`),
+      await seen("POST", `/api/forms/${token}`, { now: NOW, form: { f1: "Non" } }),
+      await seen("POST", `/api/forms/${token}`, {}),
+      await seen("POST", `/api/forms/${token}/unlock`, { password: "x" }),
+      await seen("POST", `/api/forms/${token}/unlock`, {}),
+    ];
+    const missing = await all(MISSING);
+
+    setFeatures(borisSpace, { publicForms: false });
+    expect(await all(link.token)).toEqual(missing);
+    for (const locale of ["fr", "en", "de"] as const) {
+      const off = await seen("GET", `/api/forms/${link.token}`, undefined, locale);
+      expect(off, locale).toEqual(unavailable(locale));
+      expect(off, locale).toEqual(await seen("GET", `/api/forms/${MISSING}`, undefined, locale));
+    }
+
+    // Taken back while off, then allowed again: still the same answer, and publishing makes another address.
+    expect((await boris.request("DELETE", "/api/buttons/public-link", { pageId: page, blockId: "btn-1" })).statusCode).toBe(200);
+    setFeatures(borisSpace, { publicForms: null });
+    const again = (await boris.put("/api/buttons/public-link", { pageId: page, blockId: "btn-1", publish: config })).json().link;
+    expect(again.token).not.toBe(link.token);
+    expect((await anon.get(`/api/forms/${again.token}`)).statusCode).toBe(200);
+    expect(await seen("GET", `/api/forms/${link.token}`)).toEqual(missing[0]);
+    expect(await rows()).toEqual([]);
+  });
+
+  it("keep their password and end date while off, and the end date goes on running", async () => {
+    const { page, link } = await form();
+    const address = `/api/forms/${link.token}`;
+    const protect = (protection: object) => boris.put("/api/buttons/public-link", { pageId: page, blockId: "btn-1", ...protection });
+    const later = new Date(Date.now() + 86_400_000).toISOString();
+    expect((await protect({ password: "club-1234", expiresAt: later })).statusCode).toBe(200);
+
+    setFeatures(borisSpace, { publicForms: false });
+    expect(await seen("GET", address)).toEqual(unavailable("fr"));
+    expect(await seen("POST", `${address}/unlock`, { password: "club-1234" })).toEqual(unavailable("fr"));
+    setFeatures(borisSpace, { publicForms: null });
+    expect((await anon.get(address)).json().error).toBe("password_required");
+
+    setFeatures(borisSpace, { publicForms: false });
+    app.db
+      .update(publicForms)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where(eq(publicForms.token, link.token))
+      .run();
+    expect(await seen("GET", address)).toEqual(unavailable("fr"));
+    setFeatures(borisSpace, { publicForms: null });
+    const expired = await anon.get(address);
+    expect(expired.statusCode).toBe(410);
+    expect(expired.json().error).toBe("link_expired");
+    expect((await protect({ password: null, expiresAt: null })).json().link.token).toBe(link.token);
+    expect((await anon.get(address)).statusCode).toBe(200);
   });
 
   it("are not turned off by the switch for public pages", async () => {

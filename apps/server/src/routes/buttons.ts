@@ -14,7 +14,7 @@ import { sharingAudit, sharingReceipt, sharingWrite } from "../mobile/parity/sha
 import { verifyPassword } from "../auth/password.js";
 import { isExpired, protectionInfo, protectionUpdate, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
 import { secretKey } from "../secrets.js";
-import { featureSetting, noStoreWhileManaged, publicFormsOff, publicFormUnavailable, requireFeature } from "../sharing-policy.js";
+import { featureSetting, noStoreWhileManaged, publicFormsOff, publicUnavailable, requireFeature } from "../sharing-policy.js";
 
 const blockInput = z.object({ pageId: z.string().min(1), blockId: z.string().min(1) });
 const publishInput = blockInput.extend(publicLinkProtectionInput.shape).extend({ publish: buttonConfigSchema.optional() });
@@ -181,7 +181,7 @@ export const publicFormRoutes: FastifyPluginAsync = async (app) => {
   const find = (req: FastifyRequest, reply: FastifyReply, token: string) => {
     const link = db.select().from(publicForms).where(eq(publicForms.token, token)).get();
     const chain = link ? getChain(db, link.pageId) : [];
-    if (!link || !chain.length || isTrashed(chain)) throw notFound();
+    if (!link || !chain.length || isTrashed(chain)) throw publicUnavailable(req, markManaged);
     // Turned off by the owner of the form's space (also for forms made before): the same answer as for a form taken down.
     // Once a policy speaks of forms at all, what was shown before is not kept by browsers.
     const workspaceId = chain[0]!.workspaceId;
@@ -190,7 +190,7 @@ export const publicFormRoutes: FastifyPluginAsync = async (app) => {
       reply.header("cache-control", "private, no-store");
       markManaged(req);
     }
-    if (setting === false) throw publicFormUnavailable();
+    if (setting === false) throw publicUnavailable(req, markManaged);
     return link;
   };
 
