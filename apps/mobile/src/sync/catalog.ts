@@ -26,8 +26,22 @@ import {
   readTrashHolds,
   releaseTrashHold,
   settleDrafts,
+  unsentWork,
 } from "../document/edit/access";
-import { endDeletedRowBodies, endRowBodies, endRowBodyGeneration, endUnlistedRowBodies, settleHeldRow } from "../document/edit/rows";
+import {
+  endDeletedRowBodies,
+  endRowBodies,
+  endRowBodyGeneration,
+  endUnlistedRowBodies,
+  forgetListedPageSources,
+  knownRowDatabase,
+  listedRowsOf,
+  recordRowSource,
+  rowDatabase,
+  settleDroppedRows,
+  settleHeldRow,
+  type DroppedRow,
+} from "../document/edit/rows";
 import { purgePageDownloads } from "../downloads/purge";
 import type { CatalogCursor, CatalogState, CompleteChanges, PageFrame, SyncServices } from "./types";
 
@@ -168,16 +182,29 @@ function* endDocumentPage(tx: WriteTransaction, pageId: string, now: number): Ta
  * database, is released once its database's projection lets it be read (`settleHeldRow`), and never purged as a
  * catalog page: that purge would clear the database's projections. A row body its hold no longer holds ends once
  * the catalog does not list its database (`endUnlistedRowBodies`).
+ *
+ * An earlier build held a row the catalog listed itself as a catalog page when the trash showed it, recording no
+ * database. Such a hold becomes a row hold here when the replica knows the row's database (`knownRowDatabase`: a frame
+ * a projection dropped, or its draft), and keeps the catalog page's rule when it does not. A page the catalog lists as
+ * no row has no recorded database (`forgetListedPageSources`), so its hold keeps the catalog page's rule.
  */
 function* settleTrash(tx: WriteTransaction, trash: ReadonlySet<string>, now: number): Task<void> {
+  yield* forgetListedPageSources(tx);
   const holds = yield* readTrashHolds(tx);
   for (const { page_id, root, database_id } of holds) {
     const [listed] = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = ?", ["page:" + page_id]);
     if (listed) {
       yield* releaseTrashHold(tx, page_id);
       if (!hasDocumentBody(JSON.parse(listed.frame) as PageFrame)) yield* endDocumentPage(tx, page_id, now);
-    } else if (database_id !== null) yield* settleHeldRow(tx, page_id);
-    else if (!trash.has(root)) yield* purgePage(tx, page_id, true, now, holds.length > 1);
+      continue;
+    }
+    const database = database_id ?? (yield* knownRowDatabase(tx, page_id));
+    if (database !== undefined) {
+      if (database_id === null) {
+        yield* tx.run({ table: "document_trash", key: page_id }, "UPDATE document_trash SET database_id = ? WHERE page_id = ?", [database, page_id]);
+      }
+      yield* settleHeldRow(tx, page_id);
+    } else if (!trash.has(root)) yield* purgePage(tx, page_id, true, now, holds.length > 1);
   }
   yield* endUnlistedRowBodies(tx, now);
 }
@@ -199,34 +226,70 @@ function* purgePage(
     yield* endDocumentAccess(tx, pageId);
     yield* endDraftAccess(tx, pageId);
   }
-  if (removed) {
-    yield* removeLibraryPage(tx, pageId);
-    yield* removeSavedSearchAuthority(tx, "databaseId", pageId);
-    yield* purgeDatabasePage(tx, pageId, undefined, rowSource);
-    yield* tx.run({ table: "sidebar_revisions", key: pageId }, "DELETE FROM sidebar_revisions WHERE page_id IN (?, ?)", [pageId, lifecycleKey(pageId)]);
-    yield* removePersonalPage(tx, pageId);
-    yield* tx.run(
-      { table: "sync_outbox", key: pageId },
-      `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, base_values = '{}', review_values = '{}' WHERE
-         json_extract(receipt, '$.target.id') = ? OR json_extract(receipt, '$.current.id') = ? OR
-         json_extract(command, '$.payload.id') = ? OR json_extract(command, '$.payload.databaseId') = ?`,
-      [pageId, pageId, pageId, pageId],
-    );
-    yield* tx.run({ table: "sync_command_proofs", key: pageId }, "DELETE FROM sync_command_proofs WHERE target_id = ? OR scope_id = ?", [pageId, pageId]);
-    yield* tx.run(
-      { table: "sync_outbox", key: pageId },
-      `DELETE FROM sync_outbox WHERE state = 'applied' AND (
-        json_extract(command, '$.payload.id') = ? OR json_extract(command, '$.payload.databaseId') = ?
-      )`,
-      [pageId, pageId],
-    );
-  }
+  if (removed) yield* forgetCatalogPage(tx, pageId, rowSource);
   const keepUnsent = !removed || (held === "local" ? held : !!held);
   for (const hash of yield* purgePageData(tx, pageId, !removed, now, deferSearch, rowSource, keepUnsent)) yield* schedulePurge(tx, "blob", hash);
   const stages = yield* tx.all<{ stage_id: string }>("SELECT stage_id FROM sync_page_staging WHERE page_id = ?", [pageId]);
   for (const { stage_id } of stages) yield* schedulePurge(tx, "stage", stage_id);
   yield* tx.run({ table: "sync_page_staging", key: pageId }, "DELETE FROM sync_page_staging WHERE page_id = ?", [pageId]);
   yield* schedulePurge(tx, "cache", "");
+}
+
+/**
+ * What the catalog kept of a page it no longer lists: its library entry, saved-search authority, sidebar revisions,
+ * personal page, outbox receipts and proofs, and the database projections that show it (`purgeDatabasePage`), but the
+ * source selections of `keepSource`.
+ */
+function* forgetCatalogPage(tx: WriteTransaction, pageId: string, rowSource?: string, keepSource?: string): Task<void> {
+  yield* removeLibraryPage(tx, pageId);
+  yield* removeSavedSearchAuthority(tx, "databaseId", pageId);
+  yield* purgeDatabasePage(tx, pageId, undefined, rowSource, keepSource);
+  yield* tx.run({ table: "sidebar_revisions", key: pageId }, "DELETE FROM sidebar_revisions WHERE page_id IN (?, ?)", [pageId, lifecycleKey(pageId)]);
+  yield* removePersonalPage(tx, pageId);
+  yield* tx.run(
+    { table: "sync_outbox", key: pageId },
+    `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, base_values = '{}', review_values = '{}' WHERE
+       json_extract(receipt, '$.target.id') = ? OR json_extract(receipt, '$.current.id') = ? OR
+       json_extract(command, '$.payload.id') = ? OR json_extract(command, '$.payload.databaseId') = ?`,
+    [pageId, pageId, pageId, pageId],
+  );
+  yield* tx.run({ table: "sync_command_proofs", key: pageId }, "DELETE FROM sync_command_proofs WHERE target_id = ? OR scope_id = ?", [pageId, pageId]);
+  yield* tx.run(
+    { table: "sync_outbox", key: pageId },
+    `DELETE FROM sync_outbox WHERE state = 'applied' AND (
+      json_extract(command, '$.payload.id') = ? OR json_extract(command, '$.payload.databaseId') = ?
+    )`,
+    [pageId, pageId],
+  );
+}
+
+/**
+ * A page the catalog stopped listing in this write that is a database row with unsent work (`unsentWork`): a row it
+ * listed itself, as a favourite, one of the recents, shared directly, the home page or the capture target. Its access
+ * is its database's to decide from now on (`dropRowPage`, then `settleDroppedRows`), as for any row with unsent work:
+ * being dropped from those lists ends nothing. Its database is its parent in the catalog that listed it, or, with no
+ * parent there (shared directly, its database not listed), as the replica recorded it (`rowDatabase`). A row without
+ * unsent work, and a page that is no row or no Document, keeps the catalog's rule (`purgePage`).
+ */
+function* droppedRow(tx: ReadTransaction, frame: PageFrame, previous: ReadonlyMap<string, PageFrame>): Task<DroppedRow | undefined> {
+  if (frame.kind !== "row" || !hasDocumentBody(frame) || !(yield* unsentWork(tx, frame.id))) return;
+  const parent = frame.parentId ? previous.get(frame.parentId) : undefined;
+  return { page: frame.id, database: parent?.kind === "database" ? parent.id : yield* rowDatabase(tx, frame.id) };
+}
+
+/**
+ * The catalog's part of dropping row page `row.page` (`droppedRow`), in its purge: what it kept of the page goes
+ * (`forgetCatalogPage`), and so do the page's ink, as for any page it drops, and its title entry in the search index,
+ * which takes its row out of the page index (`search_pages`). What decides the row's access stays: its database's
+ * source projection, its body and its rows. The row's database is recorded (`document_row_sources`), so that its
+ * database's batches and catalog writes find it, and the write decides once its state is saved (`settleDroppedRows`):
+ * readable through its database's projection, nothing more happens; otherwise it is held, and the hold purges its body.
+ */
+function* dropRowPage(tx: WriteTransaction, row: DroppedRow): Task<void> {
+  yield* forgetCatalogPage(tx, row.page, undefined, row.database);
+  yield* purgeInk(tx, row.page);
+  yield* removeEntries(tx, { pageId: row.page, kind: "catalog" });
+  yield* recordRowSource(tx, row.page, row.database);
 }
 
 export function* purgeConfirmedPermanentDelete(tx: WriteTransaction, id: string, now: number): Task<void> {
@@ -236,6 +299,9 @@ export function* purgeConfirmedPermanentDelete(tx: WriteTransaction, id: string,
     ) SELECT id FROM descendants`,
     [id],
   );
+  // Before the purge clears the deleted databases' projections: the rows they list that the catalog lists alone.
+  const ids = pages.map((page) => page.id);
+  const listed = yield* listedRowsOf(tx, ids);
   for (const page of pages) {
     yield* tx.run(
       { table: "page_cover_drafts", key: page.id },
@@ -246,8 +312,7 @@ export function* purgeConfirmedPermanentDelete(tx: WriteTransaction, id: string,
     yield* purgePage(tx, page.id, true, now, pages.length > 1);
     yield* purgeSourceInk(tx, page.id);
   }
-  const deleted = pages.map((page) => page.id);
-  yield* endDeletedRowBodies(tx, now, deleted);
+  yield* endDeletedRowBodies(tx, now, ids, listed);
 }
 
 export async function finishFilePurges(replica: Replica) {
@@ -362,12 +427,23 @@ export async function replaceCatalog(
     const lost = before.filter((frame) => !kept.has(frameKey(frame)));
     const purge = changedGeneration || replica.restoredFromBackup ? before : lost;
     const trash = trashedPages(frames);
+    const dropped: DroppedRow[] = [];
     for (const frame of purge) {
       const source = changedGeneration || replica.restoredFromBackup ? undefined : omittedRowSource(frame, kept);
       const removed = !kept.has(frameKey(frame));
+      const row = removed ? yield* droppedRow(tx, frame, previousPages) : undefined;
+      if (row) {
+        yield* dropRowPage(tx, row);
+        dropped.push(row);
+        continue;
+      }
       yield* purgePage(tx, frame.id, removed, now, purge.length > 1, source, removed ? trashHold(frame, previousPages, trash, watermark) : undefined);
     }
-    if (changedGeneration || replica.restoredFromBackup) yield* endRowBodyGeneration(tx, now, new Set(before.map(({ id }) => id)));
+    if (changedGeneration || replica.restoredFromBackup) {
+      // A row page dropped with unsent work is a row body from now on: its old generation goes as any row body's.
+      const rows = new Set(dropped.map(({ page }) => page));
+      yield* endRowBodyGeneration(tx, now, new Set(before.flatMap(({ id }) => (rows.has(id) ? [] : [id]))));
+    }
     yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
     yield* tx.run({ table: "space_departed_pages" }, "DELETE FROM space_departed_pages");
     for (const frame of frames) yield* putFrame(tx, frame, read);
@@ -388,6 +464,7 @@ export async function replaceCatalog(
     yield* settleTrash(tx, trash, now);
     yield* settleDrafts(tx, session, watermark.incarnation);
     yield* saveCatalogState(tx, session, watermark, null, now);
+    yield* settleDroppedRows(tx, now, dropped, watermark);
     yield* clearVisibleReceipts(tx);
     if (reauthenticated) {
       yield* tx.run({ table: "sync_recovery" }, "DELETE FROM sync_recovery WHERE reason IN ('session_expired', 'needs_sign_in')");
@@ -501,6 +578,7 @@ export async function applyChanges(
       yield* fencePersonal(tx);
     }
     const accessChanged: string[] = [];
+    const dropped: DroppedRow[] = [];
     const trash = trashedPages(kept.values());
     const previousPages = new Map(frames.flatMap((frame) => (frame.type === "page" ? [[frame.id, frame] as const] : [])));
     for (const [key, frame] of removed) {
@@ -511,7 +589,13 @@ export async function applyChanges(
       }
       yield* tx.run({ table: "sync_frames", key }, "DELETE FROM sync_frames WHERE key = ?", [key]);
       if (frame.type === "page") {
-        yield* purgePage(tx, frame.id, true, now, toPurge > 1, omittedRowSource(frame, kept), trashHold(frame, previousPages, trash, batch.watermark));
+        const row = yield* droppedRow(tx, frame, previousPages);
+        if (row) {
+          yield* dropRowPage(tx, row);
+          dropped.push(row);
+        } else {
+          yield* purgePage(tx, frame.id, true, now, toPurge > 1, omittedRowSource(frame, kept), trashHold(frame, previousPages, trash, batch.watermark));
+        }
         accessChanged.push(frame.id);
       }
       if (frame.type === "space") yield* removeSavedSearchAuthority(tx, "workspaceId", frame.id);
@@ -537,6 +621,7 @@ export async function applyChanges(
     yield* settleTrash(tx, trash, now);
     yield* settleDrafts(tx, session, batch.watermark.incarnation);
     yield* saveCatalogState(tx, session, batch.watermark, batch.cursor, now);
+    yield* settleDroppedRows(tx, now, dropped, batch.watermark);
     yield* saveDeltaRevisions(tx, batch, session);
     if (upserts.has("sidebar")) yield* pruneTrashRevisions(tx);
     yield* clearVisibleReceipts(tx);

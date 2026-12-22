@@ -571,6 +571,17 @@ export function* settleDrafts(tx: WriteTransaction, session: string, generation:
   );
 }
 
+/** Whether the page has unsent work, what a hold keeps (`holdTrashedDocument`): unsent local rows, or an unretired draft. */
+export function* unsentWork(tx: ReadTransaction, pageId: string): Task<boolean> {
+  if (!(yield* editorTables(tx))) return false;
+  const rows = yield* tx.all(
+    `SELECT 1 WHERE EXISTS (SELECT 1 FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0)
+       OR EXISTS (SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0)`,
+    [pageId, pageId],
+  );
+  return rows.length > 0;
+}
+
 /**
  * The page moved to the trash, by itself or with the trashed page `root`. Its unacknowledged rows stay with their IDs,
  * an editor page is blocked as `gone` until a newer catalog lists it again, and the hold records `root`, and for a

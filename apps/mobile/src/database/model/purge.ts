@@ -77,15 +77,21 @@ export function* revokeDatabaseGrants(tx: WriteTransaction, scope?: DatabaseSele
   );
 }
 
-export function* purgeDatabasePage(tx: WriteTransaction, pageId: string, exceptKey?: string, rowSource?: string): Task<void> {
+/**
+ * `keepSource`: a database whose source selections stay, those that decide whether a row of it can be read (a row page
+ * the catalog no longer lists, whose database decides from now on: `dropRowPage` in sync/catalog.ts).
+ */
+export function* purgeDatabasePage(tx: WriteTransaction, pageId: string, exceptKey?: string, rowSource?: string, keepSource?: string): Task<void> {
   yield* tx.run({ table: "database_row_properties", key: pageId }, "DELETE FROM database_row_properties WHERE database_id = ?", [pageId]);
   // Fence a pre-omission pull even if its row has not yet been published.
   const matches = yield* tx.all<{ key: string }>(
-    `SELECT key FROM database_selections WHERE database_id = ? OR owner_page = ? OR row_scope = ?
-       OR (database_id = ? AND owner_page IS NULL AND row_scope IS NULL)
+    `SELECT key FROM (
+       SELECT key FROM database_selections WHERE database_id = ? OR owner_page = ? OR row_scope = ?
+         OR (database_id = ? AND owner_page IS NULL AND row_scope IS NULL)
        UNION SELECT selection AS key FROM database_frames
-       WHERE (source = ? AND kind IN ('relatedRow', 'relatedSchema')) OR (subject = ? AND kind IN ('row', 'relatedRow'))`,
-    [pageId, pageId, pageId, rowSource ?? null, pageId, pageId],
+       WHERE (source = ? AND kind IN ('relatedRow', 'relatedSchema')) OR (subject = ? AND kind IN ('row', 'relatedRow'))
+     ) WHERE key NOT IN (SELECT key FROM database_selections WHERE database_id = ? AND owner_page IS NULL AND row_scope IS NULL)`,
+    [pageId, pageId, pageId, rowSource ?? null, pageId, pageId, keepSource ?? null],
   );
   for (const { key } of matches) if (key !== exceptKey) yield* clearSelection(tx, key);
   const affectsView = `(${viewCommandSql} AND (${DB} = ? OR json_extract(command, '$.payload.owner.pageId') = ?))`;
