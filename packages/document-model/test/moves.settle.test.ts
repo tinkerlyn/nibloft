@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
+import { DOCUMENT_EDIT_ORIGIN } from "../src/index";
 import { agree, apply, base, blocks, field, ipad, pull, ref, replica, send, typeAt } from "./moves-fixture";
 
 /**
@@ -88,6 +89,14 @@ function scene({ source, removed, body, browser, earlier }: Scene) {
   browser(web);
   send(web, server);
   return { server, web, device };
+}
+
+/** How many characters of the iPad's document the tracker reports it left. */
+function leftUnits({ doc, tracker }: ReturnType<typeof ipad>) {
+  let left = 0;
+  for (const [client, structs] of doc.store.clients)
+    for (const struct of structs) for (let k = 0; k < struct.length; k++) if (tracker.leftUnseen(Y.createID(client, struct.id.clock + k))) left++;
+  return left;
 }
 
 /** The iPad reads, sends and reads; everyone then holds the same. */
@@ -183,6 +192,119 @@ describe("a copy whose text the server may show nowhere stays", () => {
     expect(finish(scenario)).toEqual(["Alpha", `ab${sentence}`]);
   });
 
+  test("the same in the paragraph the text was cut from, right after it: what is gone again stands for nothing", () => {
+    const head = "Zero, a line longer than the other ";
+    const origin = base("Alpha", head + sentence, "Omega", "last");
+    const [server, web] = [replica(origin), replica(origin)];
+    web.clientID = 20;
+    const device = ipad(origin);
+    pull(device, server);
+    expect(apply(device.model, { type: "splitBlock", block: ref(device, 1), offset: head.length })).toMatchObject({ ok: true });
+    textAt(web, 1).delete(head.length, sentence.length);
+    typeAt(web, 1, head.length, sentence);
+    send(web, server);
+    send(server, device.doc);
+    textAt(web, 1).delete(head.length, sentence.length);
+    typeAt(web, 3, 4, " tmp");
+    remove(web, 3);
+    send(web, server);
+    expect(finish({ server, web, device })).toEqual(["Alpha", head, sentence, "Omega"]);
+  });
+
+  const [anna, ben] = ["Call the dentist about Anna", "Call the dentist about Ben"];
+  test.each<[string, string, string, (web: Y.Doc) => void, string[]]>([
+    ["joined a similar paragraph into one that shows", anna, ben, (web) => join(web, 3, 4), [`Omega${ben}`]],
+    ["joined an equal paragraph into one that shows", "Milk", "Milk", (web) => join(web, 3, 4), ["OmegaMilk"]],
+    [
+      "joined a similar paragraph into one that shows, and typed in it",
+      anna,
+      ben,
+      (web) => {
+        join(web, 3, 4);
+        typeAt(web, 3, 5 + "Call the dentist".length, " again");
+      },
+      ["OmegaCall the dentist again about Ben"],
+    ],
+    ...([5, 14, 20] as const).map((at): [string, string, string, (web: Y.Doc) => void, string[]] => [
+      `joined a similar paragraph into one that shows, and typed a letter after ${at} characters of it`,
+      anna,
+      ben,
+      (web) => {
+        join(web, 3, 4);
+        typeAt(web, 3, 5 + at, "x");
+      },
+      [`Omega${ben.slice(0, at)}x${ben.slice(at)}`],
+    ]),
+    [
+      "joined a shorter paragraph the text begins with, and typed in it",
+      "Call the dentist",
+      ben,
+      (web) => {
+        join(web, 3, 4);
+        typeAt(web, 3, 5 + "Call the dentist ab".length, "x");
+      },
+      ["OmegaCall the dentist abxout Ben"],
+    ],
+    ["pressed Enter in a similar paragraph", anna, `Ben says: ${ben}`, (web) => split(web, 4, 10), ["Omega", "Ben says: ", ben]],
+  ])("the browser also %s: that text stands for its own source, not for the hidden one", (_, source, other, also, rest) => {
+    const scenario = scene({
+      source,
+      removed: "the iPad",
+      body: (doc) => doc.getXmlFragment(field).insert(4, [paragraph(other)]),
+      browser: (web) => {
+        also(web);
+        join(web, 1, 2);
+      },
+    });
+    expect(finish(scenario)).toEqual([`Alpha${source}`, ...rest]);
+  });
+
+  test("the iPad gave back to the server what it had lost of the browser's, so the browser's client counts as own: its collected units count", () => {
+    const origin = base("Alpha", "ab", sentence, "Omega");
+    const [server, web] = [replica(origin), replica(origin)];
+    web.clientID = 20;
+    const device = ipad(origin);
+    pull(device, server);
+    typeAt(web, 3, 5, " typed");
+    const lost = Y.encodeStateAsUpdate(web, Y.encodeStateVector(server));
+    // As `openTracked` replays a row that carries server state, once the server acknowledged it.
+    device.tracker.replay(lost, () => Y.applyUpdate(device.doc, lost));
+    Y.applyUpdate(server, lost);
+    expect(apply(device.model, { type: "deleteBlock", block: ref(device, 1) })).toMatchObject({ ok: true });
+    send(device.doc, server);
+    pull(device, server);
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) })).toMatchObject({ ok: true });
+    join(web, 1, 2);
+    send(web, server);
+    expect(finish({ server, web, device })).toEqual([`Alpha${sentence}`, "Omega typed"]);
+  });
+
+  test("the browser typed on where it had written the same text before: only what arrives with the deletion counts, though Yjs holds both as one item", () => {
+    const scenario = scene({
+      source: sentence,
+      removed: "the iPad",
+      earlier: (web) => typeAt(web, 3, 5, ` ${sentence}`),
+      browser: (web) => {
+        typeAt(web, 3, 6 + sentence.length, " and more");
+        join(web, 1, 2);
+      },
+    });
+    expect(finish(scenario)).toEqual([`Alpha${sentence}`, `Omega ${sentence} and more`]);
+  });
+
+  test("the page already held the same text when the iPad opened it, and this read is its first: only what arrives counts", () => {
+    const origin = base("Alpha", "ab", sentence, `Omega ${sentence}`);
+    const [server, web] = [replica(origin), replica(origin)];
+    web.clientID = 20;
+    const device = ipad(origin);
+    expect(apply(device.model, { type: "deleteBlock", block: ref(device, 1) })).toMatchObject({ ok: true });
+    send(device.doc, server);
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) })).toMatchObject({ ok: true });
+    join(web, 1, 2);
+    send(web, server);
+    expect(finish({ server, web, device })).toEqual([`Alpha${sentence}`, `Omega ${sentence}`]);
+  });
+
   test("the browser typed something else with the same letters: they are not the text", () => {
     const scenario = scene({
       source: "Beta",
@@ -194,6 +316,24 @@ describe("a copy whose text the server may show nowhere stays", () => {
     });
     expect(finish(scenario)).toEqual(["AlphaBeta", "Omega and then a tea"]);
   });
+
+  for (const [source, written, left] of [
+    ["Buy milk and bread", "Buy eggs and butter", "Buy milk and bread"],
+    ["Milk 2x", "Milk", "Milk 2x"],
+    // A stretch of 8 or more counts, with what the two share beside it, and the rest stays.
+    ["Call Anna on Monday", "Call Bob on Monday", "Anna"],
+  ] as const)
+    test(`the browser also wrote a new paragraph, "${written}": ${left === source ? "a similar one is not" : "only its longer stretch is"} the hidden "${source}"`, () => {
+      const scenario = scene({
+        source,
+        removed: "the iPad",
+        browser: (web) => {
+          web.getXmlFragment(field).insert(4, [paragraph(written)]);
+          join(web, 1, 2);
+        },
+      });
+      expect(finish(scenario)).toEqual([`Alpha${left}`, "Omega", written]);
+    });
 
   test("the browser typed a word of the text elsewhere: a shared word is not the text", () => {
     const scenario = scene({
@@ -268,6 +408,52 @@ describe("a copy whose text the server may show nowhere stays", () => {
     expect(copy().every(([, left]) => left)).toBe(true);
   });
 
+  test("a copy a settle deleted is not one it left, though a later read before the send brings collected text", () => {
+    const { server, web, device } = scene({ source: sentence, browser: (doc) => remove(doc, 2) });
+    pull(device, server);
+    expect(blocks(device.doc)).toEqual(["Alpha", "ab", "Omega"]);
+    typeAt(web, 2, 5, " tmp");
+    remove(web, 2);
+    send(web, server);
+    pull(device, server);
+    expect(leftUnits(device)).toBe(0);
+  });
+
+  test("a left copy that an Enter moved is still reported, as its text is still there", () => {
+    const scenario = scene({ source: sentence, removed: "the iPad", browser: (web) => join(web, 1, 2) });
+    const { server, device } = scenario;
+    pull(device, server);
+    expect(leftUnits(device)).toBe(sentence.length);
+    expect(apply(device.model, { type: "splitBlock", block: ref(device, 0), offset: 20 })).toMatchObject({ ok: true });
+    expect(blocks(device.doc)).toEqual([`Alpha${sentence.slice(0, 15)}`, sentence.slice(15), "Omega"]);
+    expect(leftUnits(device)).toBe(sentence.length);
+    expect(finish(scenario)).toEqual([`Alpha${sentence.slice(0, 15)}`, sentence.slice(15), "Omega"]);
+  });
+
+  test("the iPad undid the join before the read, and redoes it after: the copy written again stays too", () => {
+    const origin = base("Alpha", "ab", sentence, "Omega");
+    const [server, web] = [replica(origin), replica(origin)];
+    web.clientID = 20;
+    const device = ipad(origin);
+    pull(device, server);
+    expect(apply(device.model, { type: "deleteBlock", block: ref(device, 1) })).toMatchObject({ ok: true });
+    send(device.doc, server);
+    pull(device, server);
+    const manager = new Y.UndoManager(device.doc.getXmlFragment(field), { trackedOrigins: new Set([DOCUMENT_EDIT_ORIGIN]), captureTimeout: 0 });
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) })).toMatchObject({ ok: true });
+    manager.undo();
+    join(web, 1, 2);
+    send(web, server);
+    pull(device, server);
+    expect([blocks(device.doc), leftUnits(device)]).toEqual([["Alpha", sentence, "Omega"], sentence.length]);
+    manager.redo();
+    expect(blocks(device.doc)).toEqual([`Alpha${sentence}`, "Omega"]);
+    send(server, web);
+    typeAt(web, blocks(web).indexOf("Omega"), 5, sentence);
+    send(web, server);
+    expect(finish({ server, web, device })).toEqual([`Alpha${sentence}`, `Omega${sentence}`]);
+  });
+
   test("half of an emoji is never left behind: a pair of code units is decided as one", () => {
     // The two emoji share their second code unit, and the text shown is eight code units long with it.
     const [party, other] = ["\u{1F389}", "\u{1F789}"];
@@ -316,6 +502,122 @@ describe("a copy whose text the server shows, or that nothing can be hiding, set
     expect(finish(scene({ source: sentence, earlier: collectSomething, browser: (web) => remove(web, 2) }))).toEqual(["Alpha", "ab"]);
   });
 
+  test("a short text the browser joined into a paragraph along with another: the two arrive as one insertion, and both are seen", () => {
+    const scenario = scene({
+      source: "Milk",
+      body: (doc) => doc.getXmlFragment(field).insert(3, [paragraph("Eggs")]),
+      browser: (web) => {
+        typeAt(web, 4, 5, " tmp");
+        remove(web, 4);
+        join(web, 1, 2);
+        join(web, 1, 2);
+      },
+    });
+    expect(finish(scenario)).toEqual(["Alpha", "abMilkEggs"]);
+  });
+
+  test("a short text the browser moved into a paragraph of its own, out of one both devices split: it is seen", () => {
+    const origin = base("Alpha", "Bread Milk", "Omega", "last");
+    const [server, web] = [replica(origin), replica(origin)];
+    web.clientID = 20;
+    const device = ipad(origin);
+    pull(device, server);
+    expect(apply(device.model, { type: "splitBlock", block: ref(device, 1), offset: 6 })).toMatchObject({ ok: true });
+    split(web, 1, 6);
+    typeAt(web, 4, 4, " tmp");
+    remove(web, 4);
+    send(web, server);
+    // Both new paragraphs stay, as a settle takes text only.
+    expect(finish({ server, web, device })).toEqual(["Alpha", "Bread ", "Milk", "", "Omega"]);
+  });
+
+  test("text deleted beside it, or an equal paragraph deleted elsewhere, in an earlier read: neither is what the browser moved now", () => {
+    for (const [source, extra, before] of [
+      ["Oat Milk", undefined, (web: Y.Doc) => textAt(web, 2).delete(0, 4)],
+      ["Milk", "Milk", (web: Y.Doc) => remove(web, 4)],
+    ] as const) {
+      const scenario = scene({
+        source,
+        body: (doc) => (extra ? doc.getXmlFragment(field).insert(4, [paragraph(extra)]) : undefined),
+        earlier: before,
+        browser: (web) => {
+          collectSomething(web);
+          join(web, 1, 2);
+        },
+      });
+      expect(finish(scenario)).toEqual(["Alpha", "abMilk"]);
+    }
+  });
+
+  for (const [end, source, other, shown, left] of [
+    [
+      "end",
+      " lines goes on and then it ends",
+      "At first the first of the lines goes on",
+      "At first the first of the lines goes on and then it ends",
+      " lines goes on",
+    ],
+    [
+      "start",
+      "At first the first of the",
+      " first of the lines goes on and then it ends",
+      "At first the first of the lines goes on and then it ends",
+      " first of the",
+    ],
+  ] as const)
+    test(`text of which the ${end === "end" ? "start" : "end"} is shown once for two paragraphs: the longer one takes that, and the ${end} left over is seen all the same`, () => {
+      const scenario = scene({
+        source,
+        body: (doc) => doc.getXmlFragment(field).insert(4, [paragraph(other)]),
+        browser: (web) => {
+          web.getXmlFragment(field).insert(5, [paragraph(shown)]);
+          remove(web, 4);
+          collectSomething(web);
+          remove(web, 2);
+        },
+      });
+      expect(finish(scenario)).toEqual(["Alpha", `ab${left}`, shown]);
+    });
+
+  test("an equal paragraph moved as well, so that the text shows twice: each stands for one, and both are seen", () => {
+    const scenario = scene({
+      source: sentence,
+      body: (doc) => doc.getXmlFragment(field).insert(4, [paragraph(sentence), paragraph("last")]),
+      browser: (web) => {
+        typeAt(web, 5, 4, " tmp");
+        remove(web, 5);
+        join(web, 3, 4);
+        join(web, 1, 2);
+      },
+    });
+    expect(finish(scenario)).toEqual(["Alpha", `ab${sentence}`, `Omega${sentence}`]);
+  });
+
+  test("the browser typed between its first letters: what it wrote there is found by the order it was written in, beside the longer stretch", () => {
+    const scenario = scene({
+      source: sentence,
+      browser: (web) => {
+        collectSomething(web);
+        join(web, 1, 2);
+        for (const at of [2, 1]) typeAt(web, 1, 2 + at, "-");
+      },
+    });
+    expect(finish(scenario)).toEqual(["Alpha", `ab${sentence[0]}-${sentence[1]}-${sentence.slice(2)}`]);
+  });
+
+  test("past the bound on what is compared nothing is: the copy stays beside the browser's", () => {
+    const scenario = scene({
+      source: sentence,
+      body: (doc) => doc.getXmlFragment(field).insert(4, [paragraph("x".repeat(200_001))]),
+      browser: (web) => {
+        remove(web, 4);
+        collectSomething(web);
+        join(web, 1, 2);
+      },
+    });
+    expect(finish(scenario)).toEqual(["Alpha", `ab${sentence}${sentence}`]);
+  });
+
   for (const [source, left] of [
     ["Tomatoes", ""],
     ["Tomatos", "Tomatos"],
@@ -338,7 +640,9 @@ describe("a copy whose text the server shows, or that nothing can be hiding, set
 // finds there (the editor README, "As built"). A build that replays them in the order they were stored sees the move and
 // the deletion of its source before any repair: whatever settles then, or at the next read, goes by the same rule.
 describe("a build that replays the iPad's join and then the stored read, which it repairs against", () => {
-  function rebuilt(hidden: boolean) {
+  /** `went` is where the browser put the text: into a paragraph gone by then, nowhere, or where it shows, other text collected. */
+  function rebuilt(went: "hidden" | "nowhere" | "shown", onEmpty = false) {
+    const hidden = went === "hidden";
     const seed = replica(base("Alpha", "ab", sentence, "Omega", "written and removed before"));
     remove(seed, 4);
     const body = Y.encodeStateAsUpdate(seed);
@@ -350,11 +654,16 @@ describe("a build that replays the iPad's join and then the stored read, which i
     const live = ipad(stored);
     expect(apply(live.model, { type: "joinBlocks", block: ref(live, 0), next: ref(live, 1) })).toMatchObject({ ok: true });
     if (hidden) join(web, 1, 2);
-    else remove(web, 1);
+    else if (went === "nowhere") remove(web, 1);
+    else {
+      collectSomething(web);
+      join(web, 0, 1);
+    }
     send(web, server);
     const read = Y.encodeStateAsUpdate(server, Y.encodeStateVector(replica(stored)));
 
-    const device = ipad(stored);
+    const device = ipad(onEmpty ? Y.encodeStateAsUpdate(new Y.Doc()) : stored);
+    if (onEmpty) Y.applyUpdate(device.doc, stored);
     const opened = Y.snapshot(replica(stored));
     device.tracker.serverHolds(opened.sv, opened.ds);
     for (const row of live.written) device.tracker.replay(row, () => Y.applyUpdate(device.doc, row));
@@ -365,13 +674,21 @@ describe("a build that replays the iPad's join and then the stored read, which i
     return finish({ server, web, device });
   }
 
-  test("the browser's copy arrived collected: the iPad's stays", () => {
-    expect(rebuilt(true)).toEqual([`Alpha${sentence}`, "Omega"]);
-  });
+  // The app makes its tracker on an empty document and applies the body after; a session's follows one that has it.
+  for (const onEmpty of [false, true]) {
+    const made = onEmpty ? "made before the body" : "made on the body";
+    test(`the browser's copy arrived collected: the iPad's stays (a tracker ${made})`, () => {
+      expect(rebuilt("hidden", onEmpty)).toEqual([`Alpha${sentence}`, "Omega"]);
+    });
 
-  test("the browser deleted the paragraph the iPad joined, and nothing arrived collected but what the body held: delete wins", () => {
-    expect(rebuilt(false)).toEqual(["Alpha", sentence, "Omega"]);
-  });
+    test(`the browser deleted the paragraph the iPad joined, and nothing arrived collected but what the body held: delete wins (a tracker ${made})`, () => {
+      expect(rebuilt("nowhere", onEmpty)).toEqual(["Alpha", sentence, "Omega"]);
+    });
+
+    test(`the browser's copy is shown and other text of it arrived collected: the iPad's goes (a tracker ${made})`, () => {
+      expect(rebuilt("shown", onEmpty)).toEqual(["Alphaab", sentence]);
+    });
+  }
 });
 
 describe("what is not a character (a hard break, a mention) in the text both devices moved", () => {
@@ -418,7 +735,7 @@ describe("what is not a character (a hard break, a mention) in the text both dev
   });
 });
 
-/** What the rule gives up, each with how it ends today (the editor README, "Limits"). None of them loses text but the first. */
+/** What the rule gives up, each with how it ends today (the editor README, "Limits"). The first four lose text, whole or in part. */
 describe("LIMITS of the rule", () => {
   test("LIMIT: the browser cut the text in one save and pasted it later into a paragraph gone by then: the cut read as a deletion, and the copy settled, before anything was collected", () => {
     const scenario = scene({
@@ -429,6 +746,64 @@ describe("LIMITS of the rule", () => {
     });
     // Wanted: [`Alpha${sentence}`, "", "Omega"], which no read tells from a deletion.
     expect(finish(scenario).join("\n")).not.toContain(sentence);
+  });
+
+  test("LIMIT: the browser pasted the text into a paragraph gone by then in one save and deleted the original in a later one: what was collected came before the read that deletes the source", () => {
+    const scenario = scene({
+      source: sentence,
+      removed: "the iPad",
+      earlier: (web) => typeAt(web, 1, 2, sentence),
+      browser: (web) => remove(web, 2),
+    });
+    // Wanted: [`Alpha${sentence}`, "Omega"].
+    expect(finish(scenario).join("\n")).not.toContain(sentence);
+  });
+
+  test("LIMIT: the browser cut a similar text in one save and pasted it in the one that hides this: it stands for this one, which goes", () => {
+    const scenario = scene({
+      source: "Call the dentist about Anna",
+      removed: "the iPad",
+      body: (doc) => doc.getXmlFragment(field).insert(4, [paragraph("Call the dentist about Ben")]),
+      earlier: (web) => remove(web, 4),
+      browser: (web) => {
+        typeAt(web, 3, 5, "Call the dentist about Ben");
+        join(web, 1, 2);
+      },
+    });
+    // Wanted: "AlphaCall the dentist about Anna".
+    expect(finish(scenario)).toEqual(["AlphaAnna", "OmegaCall the dentist about Ben"]);
+  });
+
+  test("LIMIT: a new paragraph holds the whole of a short hidden one, which is more than half of it: the hidden one goes", () => {
+    const scenario = scene({
+      source: "Milk",
+      removed: "the iPad",
+      browser: (web) => {
+        web.getXmlFragment(field).insert(4, [paragraph("Milk 2x")]);
+        join(web, 1, 2);
+      },
+    });
+    // Wanted: ["AlphaMilk", "Omega", "Milk 2x"].
+    expect(finish(scenario)).toEqual(["Alpha", "Omega", "Milk 2x"]);
+  });
+
+  test("LIMIT: the iPad joined two similar lines, the browser hid the one and typed in the other: they are paired crosswise, which tears the hidden one, though no character is lost", () => {
+    const [anna, ben] = ["Call the dentist about Anna", "Call the dentist about Ben"];
+    const origin = base("Alpha", "ab", anna, "Omega", ben);
+    const [server, web] = [replica(origin), replica(origin)];
+    web.clientID = 20;
+    const device = ipad(origin);
+    pull(device, server);
+    expect(apply(device.model, { type: "deleteBlock", block: ref(device, 1) })).toMatchObject({ ok: true });
+    send(device.doc, server);
+    pull(device, server);
+    for (const at of [0, 1]) expect(apply(device.model, { type: "joinBlocks", block: ref(device, at), next: ref(device, at + 1) })).toMatchObject({ ok: true });
+    join(web, 3, 4);
+    typeAt(web, 3, 5 + "Call the dentist".length, " again");
+    join(web, 1, 2);
+    send(web, server);
+    // Wanted: [`Alpha${anna}`, "OmegaCall the dentist again about Ben"].
+    expect(finish({ server, web, device })).toEqual(["Alphabout Anna", "OmegaCall the dentist again about BenCall the dentist"]);
   });
 
   test("LIMIT: a short text shown inside new typing while other text arrives collected: it shows twice", () => {

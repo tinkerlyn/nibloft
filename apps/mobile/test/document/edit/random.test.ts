@@ -1408,8 +1408,12 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false, 
       }
     }
   };
-  /** Records the copies the tracker reports it left, by what they show: `fillers` as the text other than tokens. */
+  /**
+   * Records the copies the tracker reports it left, by what they show: `fillers` as the text other than tokens.
+   * Returns those not reported before.
+   */
   const noteLeftUnseen = () => {
+    const added: Y.ID[] = [];
     for (const [client, structs] of device().store.clients)
       for (const item of structs) {
         if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString)) continue;
@@ -1417,10 +1421,47 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false, 
           const id = Y.createID(client, item.id.clock + offset);
           if (!tracker.leftUnseen(id)) return;
           if (!leftUnseen.has(char)) leftUnseen.set(char, new Set());
-          leftUnseen.get(char)!.add(`${id.client}:${id.clock}`);
+          const copies = leftUnseen.get(char)!;
+          if (!copies.has(`${id.client}:${id.clock}`)) added.push(id);
+          copies.add(`${id.client}:${id.clock}`);
         });
       }
+    return added;
   };
+  /** What a unit was copied from, and that from, as the tracker knows it. */
+  const sourcesOf = (id: Y.ID) => {
+    const sources: Y.ID[] = [];
+    for (let source = tracker.copiedFrom(id); source && sources.length < 64; source = tracker.copiedFrom(source)) sources.push(source);
+    return sources;
+  };
+  /** The live copies of a token on the iPad that the tracker left, or that own moves made of one it left. */
+  const leftOrOfLeft = (char: string) => {
+    let found = 0;
+    for (const [client, structs] of device().store.clients)
+      for (const item of structs) {
+        if (!(item instanceof Y.Item) || item.deleted || !(item.content instanceof Y.ContentString)) continue;
+        for (let offset = item.content.str.indexOf(char); offset >= 0; offset = item.content.str.indexOf(char, offset + 1)) {
+          const id = Y.createID(client, item.id.clock + offset);
+          if ([id, ...sourcesOf(id)].some((copy) => tracker.leftUnseen(copy))) found++;
+        }
+      }
+    return found;
+  };
+  const everTwice = new Set<string>();
+  /** The first time a token shows more than once, copies the tracker left account for each time but one. */
+  const noteTwice = (char: string, count: number, where: string) => {
+    if (count < 2 || everTwice.has(char)) return;
+    everTwice.add(char);
+    if (fresh && !copiedAtRestore.has(char))
+      expect(count, `${char} (${writers.get(char)}) shown more than once ${where} with no copy left that accounts for it`).toBeLessThanOrEqual(
+        1 + leftOrOfLeft(char),
+      );
+  };
+  /** Whether a read since `vector` brought a unit that arrived collected. */
+  const broughtCollected = (vector: Map<number, number>) =>
+    [...device().store.clients].some(([client, structs]) =>
+      structs.some((struct) => struct instanceof Y.GC && struct.id.clock + struct.length > (vector.get(client) ?? 0)),
+    );
   /** Each paragraph's text on the server, as a version the history keeps. */
   const versionOf = (doc: Y.Doc) =>
     doc
@@ -1438,6 +1479,8 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false, 
   const ipadRead = () => {
     totals.reads++;
     const shownBeforeRead = textOf(device());
+    const knownBefore = known;
+    const heldBeforeRead = Y.decodeStateVector(Y.encodeStateVector(device()));
     const paragraphBefore = new Map([...writers.keys()].map((char) => [char, paragraphOf(device(), char)]));
     noteShown(paragraphBefore);
     const removedHeld = [...removed].filter((char) => !removedUnsent.has(char) && !unsentOnIpad(char));
@@ -1462,7 +1505,13 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false, 
           `${char} (${writers.get(char)}), which the browser moved where the server shows nothing, after a repair`,
         ).toBeGreaterThan(0);
     }
-    noteLeftUnseen();
+    const newlyLeft = noteLeftUnseen();
+    // Where nothing arrived collected, no text the read says moved is hidden, and no copy of it is left.
+    if (!broughtCollected(heldBeforeRead)) {
+      const left = newlyLeft.filter((id) => !sourcesOf(id).some((source) => Y.isDeleted(knownBefore.ds, source)));
+      expect(left.length, "copies left at a read that brought nothing collected").toBe(0);
+    }
+    for (const char of writers.keys()) noteTwice(char, occurrences(shownAfter, char), "after a repair");
     // A repair never shows a token twice that the read showed once or not at all, but beside a copy the tracker left.
     for (const char of writers.keys()) {
       if (occurrences(shownAfter, char) < 2 || occurrences(shownAfter, char) <= occurrences(shownBefore, char)) continue;
@@ -1776,6 +1825,7 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false, 
       else if (!fresh) browserSave();
       if (fresh) {
         const text = textOf(server);
+        for (const char of writers.keys()) noteTwice(char, occurrences(text, char), "on the server");
         for (const char of writers.keys())
           if (!copiedAtRestore.has(char)) expect(occurrences(text, char), `${char} (${writers.get(char)}) on the server`).toBeLessThanOrEqual(mayShow(char));
       }
@@ -1939,6 +1989,8 @@ test.each([
     // A browser that reads before each edit never writes into a paragraph the server has not; the others do.
     if (fresh) expect(totals.hiddenCopies).toBe(0);
     if (removing && MOVE_FIRST === 1 && MOVE_SEEDS >= 40) expect(totals.hiddenCopies).toBeGreaterThan(0);
+    // Copies left though their text shows, on these seeds: 13 tokens twice, and 59 if all were left once anything arrives collected.
+    if (fresh && !extended && MOVE_FIRST === 1 && MOVE_SEEDS === 40) expect(totals.keptTwice).toBeLessThan(30);
   },
   600_000,
 );
@@ -1965,4 +2017,40 @@ test.each([
   } finally {
     for (const release of cleanup.splice(0)) release();
   }
+});
+
+type Copies = readonly { copy: Y.ID }[];
+/**
+ * The walk's limit on keeping: a tracker that leaves the iPad's copies beside the browser's fails it, whether it says
+ * nothing of them or reports each one as left.
+ */
+test.each([
+  ["settles no copy", "planSettles", () => [], /with no copy left that accounts for it/],
+  [
+    "leaves every copy and says so",
+    "keepUnseen",
+    function (this: { unseenCopies: { add(client: number, clock: number, len: number): void } }, copies: Copies) {
+      for (const { copy } of copies) this.unseenCopies.add(copy.client, copy.clock, 1);
+    },
+    /copies left at a read that brought nothing collected/,
+  ],
+] as const)("the structural walk fails with a tracker that %s", (_, method, instead, message) => {
+  // Private methods of the tracker.
+  const steps = MoveTracker.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+  const spy = vi.spyOn(steps, method).mockImplementation(instead as (...args: unknown[]) => unknown);
+  const errors: string[] = [];
+  try {
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8])
+      try {
+        moveRun(seed, MOVE_STEPS, true);
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      } finally {
+        for (const release of cleanup.splice(0)) release();
+      }
+    expect(spy).toHaveBeenCalled();
+  } finally {
+    spy.mockRestore();
+  }
+  expect(errors.some((error) => message.test(error))).toBe(true);
 });

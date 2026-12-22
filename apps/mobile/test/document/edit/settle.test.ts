@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { openTracked, type StoredRow } from "../../../src/document/edit/moves";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
@@ -159,6 +160,56 @@ describe("the browser joined the text into a paragraph the iPad had removed, bef
     expect(b.text()).toEqual(["AlphaXYZ", "Omega typed later"]);
     expect(s.shown()).toEqual(["AlphaXYZ", "Omega typed later"]);
   });
+});
+
+// The server lost the browser's typing, and the iPad gave it back in a row that carries server state (`restoreLost`). Once
+// that is acknowledged, a build replays the row as one of the iPad's own, so the browser's client counts as own there.
+describe("a page opened again after a row of the iPad's gave the browser's lost typing back to the server", () => {
+  const p = (value: string) => content.paragraph(null, value);
+  const textIn = (doc: Y.Doc, index: number) => (doc.getXmlFragment(DOCUMENT_FIELD).get(index) as Y.XmlElement).get(0) as Y.XmlText;
+  const join = (doc: Y.Doc, into: number, from: number) =>
+    doc.transact(() => {
+      textIn(doc, into).insert(textIn(doc, into).length, textIn(doc, from).toString());
+      doc.getXmlFragment(DOCUMENT_FIELD).delete(from, 1);
+    });
+
+  for (const givenBack of [false, true])
+    it(`${givenBack ? "what the browser wrote where the server collected it still counts" : "the same where the typing came by a read"}: the iPad's copy stays`, () => {
+      const [server, web] = [new Y.Doc(), new Y.Doc()];
+      cleanup.push(async () => [server, web].forEach((doc) => doc.destroy()));
+      writeContent(server.getXmlFragment(DOCUMENT_FIELD), [p("Alpha"), p("ab"), p("Beta line, a whole sentence"), p("Omega")]);
+      const body = Y.encodeStateAsUpdate(server);
+      Y.applyUpdate(web, body);
+      textIn(web, 3).insert(5, " typed");
+      const lost = Y.encodeStateAsUpdate(web, Y.encodeStateVector(server));
+      Y.applyUpdate(server, lost);
+      const rows: StoredRow[] = [{ bytes: lost, origin: givenBack ? "local" : "remote", server: givenBack, acknowledged: 1, sequence: 1 }];
+      const write = (edit: (doc: Y.Doc) => void, acknowledged: number) => {
+        const { doc } = openTracked(body, rows);
+        const updates: Uint8Array[] = [];
+        doc.on("update", (bytes: Uint8Array) => updates.push(bytes));
+        edit(doc);
+        rows.push({ bytes: Y.mergeUpdates(updates), origin: "local", server: false, acknowledged, sequence: rows.length + 1 });
+        doc.destroy();
+      };
+      // "ab" removed and acknowledged, then the sentence joined into "Alpha", unsent.
+      write((doc) => doc.getXmlFragment(DOCUMENT_FIELD).delete(1, 1), 1);
+      Y.applyUpdate(server, rows[1]!.bytes);
+      write((doc) => join(doc, 0, 1), 0);
+
+      const { doc, tracker, known, broken } = openTracked(body, rows);
+      cleanup.push(async () => doc.destroy());
+      expect(broken).toBe(false);
+      tracker.repair(known!);
+      // The browser, which has not read the removal, joins the sentence into the paragraph the iPad removed.
+      join(web, 1, 2);
+      Y.applyUpdate(server, Y.encodeStateAsUpdate(web, Y.encodeStateVector(server)));
+      tracker.serverHolds(Y.snapshot(server).sv);
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(server, Y.encodeStateVector(doc)));
+      tracker.repair(Y.snapshot(server));
+      expect(paragraphs(doc)).toEqual(["AlphaBeta line, a whole sentence", "Omega typed"]);
+      expect(paragraphs(server)).toEqual(["Alpha", "Omega typed"]);
+    });
 });
 
 describe("the browser deleted the paragraph the iPad joined, on a page that held collected text already: delete wins", () => {
