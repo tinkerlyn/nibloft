@@ -260,15 +260,15 @@ The worst case for a device refused every time, in one minute:
 
 A resend is refused again only if another client adds content to what the batch deletes, or deletes what it types
 into, between the device's read and the server staging the resend. Measured against a real room with a connected
-browser (**liveness against a browser typing into the paragraph the device joins (real room)**; four runs each):
+browser (**liveness against a browser typing into the paragraph the device joins (real room)**; five runs each):
 
 | Browser | Between the device's read and its send | Refused rounds | Requests, first read included | Until taken |
 | --- | --- | --- | --- | --- |
 | types one character after each of the device's first four reads | none | 4, then taken | 10 | — |
-| types every 40 ms for 400 ms | none | 1 | 4 | 60–61 ms |
+| types every 40 ms for 400 ms | none | 1 | 4 | 59–61 ms |
 | types every 40 ms for 400 ms | 30 ms | 2–3 | 6–8 | 123–165 ms |
 | types every 100 ms for 1 s | 60 ms | 1–2 | 4–6 | 172–289 ms |
-| types every 4 ms for 120 ms (a burst no person types) | none | 12, then the test device fell back | 26 | 104–124 ms |
+| types every 4 ms for 120 ms (a burst no person types) | none | 10–12; in four runs the test device fell back after 12 | 22–26 | 93–124 ms |
 
 The first row is exact and pinned. In the others, everything the device read and repaired is shown; the fallback runs
 lost one character each, typing still on its way to the room when the plain send was taken. A device should stop after
