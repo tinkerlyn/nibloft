@@ -783,8 +783,11 @@ function* adoptDraft(tx: WriteTransaction, pageId: string, session: string): Tas
   yield* tx.run({ table: "document_drafts", key: pageId }, "UPDATE document_drafts SET session = ? WHERE page_id = ? AND retired = 0", [session, pageId]);
 }
 
-/** Applies the rows in sequence order to a scratch document built from `base`, as `reconcileDocumentRows` describes. */
-function placeRows<T extends EditorRow>(rows: readonly T[], base: Uint8Array, target: Target) {
+/**
+ * Applies the rows in sequence order to a scratch document built from `base`, as `reconcileDocumentRows` describes.
+ * `own`: the base is what the iPad stored, not the server's own copy.
+ */
+function placeRows<T extends EditorRow>(rows: readonly T[], base: Uint8Array, target: Target, own = false) {
   const current = (row: EditorRow) => row.session === target.session && row.generation === target.generation;
   const contained: string[] = [];
   const renumbered: T[] = [];
@@ -841,7 +844,7 @@ function placeRows<T extends EditorRow>(rows: readonly T[], base: Uint8Array, ta
       }
       placed.push(row.bytes);
       if (current(row)) continue;
-      else if (changed) renumbered.push(row);
+      else if (changed || (own && row.server)) renumbered.push(row);
       else contained.push(row.operation_id);
     }
   } finally {
@@ -881,7 +884,10 @@ export function* reconcilingRecovers(tx: ReadTransaction, pageId: string, base: 
  *   which the restore went back from, and sending it into this one would bring that state back: text the server lost
  *   before the backup, deletions the backup undid. The rows after it are placed without it, on their merits;
  * - of this generation (only the catalog session changed, after signing in again), it is placed like the person's rows:
- *   deleted when the base holds it, otherwise renumbered and sent, as the server state of this generation it is;
+ *   deleted when the base holds it, otherwise renumbered and sent, as the server state of this generation it is. Only
+ *   the server's own copy can show that it holds the row: `own` says that the base is what the iPad stored, and such a
+ *   row is a copy of that, journaled because the server lost it. It is renumbered and sent whatever that base holds; a
+ *   server that has the text again takes it once and changes nothing;
  * - it never becomes recovery text and never makes the rows after it recovery text: one that cannot be placed, or
  *   that comes after a row that cannot, is deleted. Before one of this generation is deleted for not being placed on
  *   what the iPad stored, the sender places it on the server's copy (`reconcilingRecovers`).
@@ -905,6 +911,7 @@ export function* reconcileDocumentRows(
   base: Uint8Array,
   target: Target,
   newId: () => string,
+  own = false,
 ): Task<Reconciled | undefined> {
   const draft = yield* earlierDraft(tx, pageId, target);
   const rows = yield* staleRows(tx, pageId, target, draft);
@@ -912,7 +919,7 @@ export function* reconcileDocumentRows(
     if (draft) yield* adoptDraft(tx, pageId, target.session);
     return draft && { renumbered: [], contained: 0, recovered: 0 };
   }
-  const { contained, renumbered, recovered, dropped } = placeRows(rows, base, target);
+  const { contained, renumbered, recovered, dropped } = placeRows(rows, base, target, own);
   const drafted = new Set(rows.flatMap(({ edit, operation_id }) => (edit ? [] : [operation_id])));
   const writer = storageTransaction(tx);
   if (rows.some(({ generation }) => generation !== target.generation)) {
@@ -976,10 +983,27 @@ function* unretiredDraft(tx: ReadTransaction, pageId: string): Task<boolean> {
   return (yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [pageId])).length > 0;
 }
 
+/** The rows that integrate on `server` one after another, each without what a row before it left pending. */
+function placedOn(server: Uint8Array, rows: readonly EditorRow[]): Set<string> {
+  const placed: EditorRow[] = [];
+  for (const row of rows) {
+    const doc = new Doc();
+    try {
+      for (const update of [server, ...placed.map(({ bytes }) => bytes), row.bytes]) applyUpdate(doc, update);
+      if (!doc.store.pendingStructs && !doc.store.pendingDs) placed.push(row);
+    } catch {
+      // Not decodable: not placed.
+    } finally {
+      doc.destroy();
+    }
+  }
+  return new Set(placed.map(({ operation_id }) => operation_id));
+}
+
 /**
  * After `document_dependencies_missing` for an editor page, in the sender's write, before any row is placed
- * (`recoverUnplaceableRows`). `base` is the server's fresh snapshot with the repair the same write journals ahead of
- * the rows, if there is one.
+ * (`recoverUnplaceableRows`). `base` is the server's fresh snapshot with the repair of this round, if there is one:
+ * `repair` names its row, which the same write journaled ahead of the others, and the snapshot alone (`server`).
  *
  * - The page's server-state rows of `target` (what the server lost, an earlier repair) that were never dispatched, and
  *   that `base` with the dispatched ones holds, are deleted: sending one too would have the server accept the same
@@ -988,15 +1012,29 @@ function* unretiredDraft(tx: ReadTransaction, pageId: string): Task<boolean> {
  * - The other server-state rows move ahead of the person's rows, keeping their IDs, bytes and order: they hold only
  *   server state, which never depends on a row the server has not acknowledged, while a row typed into text the server
  *   lost depends on the row that brings that text back.
+ * - Among them, the dispatched ones that the snapshot can place, one after another, go ahead of the repair, which was
+ *   worked out without what they carry and can build on it. Every other one follows it: the repair holds what a
+ *   dispatched one that the snapshot cannot place builds on.
+ *
+ * So the order after the write is: dispatched server-state rows the snapshot places, the repair, the other server-state
+ * rows, the person's rows in the order they were journaled. The server applies a request's rows in this order and
+ * refuses all of them when one needs a later one.
  *
  * Without `base` (no snapshot route) only the move happens. With a draft row on the page, or a draft that has not
  * retired, nothing changes. Returns whether a row was deleted or moved.
  */
-export function* serverStateFirst(tx: WriteTransaction, pageId: string, target: Target, base?: Uint8Array): Task<boolean> {
+export function* serverStateFirst(
+  tx: WriteTransaction,
+  pageId: string,
+  target: Target,
+  base?: Uint8Array,
+  repair?: { operationId: string; server: Uint8Array },
+): Task<boolean> {
   if (yield* unretiredDraft(tx, pageId)) return false;
   const rows = yield* pendingRows(tx, pageId);
   const state = (row: (typeof rows)[number]) => !!row.edit && row.server && row.session === target.session && row.generation === target.generation;
   const held = new Set<string>();
+  const ahead = repair ? placedOn(repair.server, rows.filter((row) => state(row) && row.dispatched)) : new Set<string>();
   if (base) {
     const doc = new Doc();
     try {
@@ -1010,13 +1048,17 @@ export function* serverStateFirst(tx: WriteTransaction, pageId: string, target: 
         }
       }
       const known = snapshot(doc);
-      for (const row of rows) if (state(row) && !row.dispatched && snapshotContainsUpdate(known, row.bytes)) held.add(row.operation_id);
+      for (const row of rows) {
+        if (state(row) && !row.dispatched && row.operation_id !== repair?.operationId && snapshotContainsUpdate(known, row.bytes)) held.add(row.operation_id);
+      }
     } finally {
       doc.destroy();
     }
   }
   const kept = rows.filter(({ operation_id }) => !held.has(operation_id));
-  const order = kept.every(({ edit }) => edit) ? [...kept.filter(state), ...kept.filter((row) => !state(row))] : kept;
+  // 0: ahead of the repair; 1: the repair; 2: other server state; 3: the person's.
+  const rank = (row: (typeof rows)[number]) => (!state(row) ? 3 : ahead.has(row.operation_id) ? 0 : row.operation_id === repair?.operationId ? 1 : 2);
+  const order = kept.every(({ edit }) => edit) ? [...kept].sort((a, b) => rank(a) - rank(b)) : kept;
   const moved = order.findIndex((row, i) => row !== kept[i]);
   yield* deleteRows(tx, pageId, [...held]);
   if (moved >= 0) {

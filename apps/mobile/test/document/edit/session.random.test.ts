@@ -263,7 +263,7 @@ async function run(seed: number, steps: number) {
   /** The Yjs item of each token found in a journal row, and the item of the text node it was typed into. */
   const items = new Map<string, Y.ID>();
   const parents = new Map<string, Y.ID>();
-  /** Tokens a writer deleted on purpose: an iPad's delete, undo or redo, or the browser's delete. */
+  /** Tokens a writer deleted on purpose, an iPad's delete, undo or redo or the browser's delete, and none brought back. */
   const deleted = new Set<string>();
   /** Tokens an iPad deleted on purpose, and the last step at which the browser deleted each token it deleted. */
   const ipadDeleted = new Set<string>();
@@ -606,7 +606,10 @@ async function run(seed: number, steps: number) {
 
   /** Tokens in the iPad's model now. */
   const modelTokens = (ipad: IPad) => (editable(ipad) ? tokensOf(live(ipad).getXmlFragment(DOCUMENT_FIELD).toString()) : new Set<string>());
-  /** Runs an edit that may remove tokens on purpose, and records those it removed from the model. */
+  /**
+   * Runs an edit that may remove tokens on purpose, and records those it removed from the model. A token it brought back
+   * (undo and redo write deleted text again, as new items) is deleted no longer: from here on it can be lost.
+   */
   function removing(ipad: IPad, run: () => boolean, event: string) {
     const before = modelTokens(ipad);
     if (!run()) return;
@@ -616,7 +619,27 @@ async function run(seed: number, steps: number) {
       deleted.add(name);
       ipadDeleted.add(name);
     }
+    for (const name of after) {
+      if (before.has(name) || !deleted.has(name)) continue;
+      deleted.delete(name);
+      ipadDeleted.delete(name);
+      const copy = shownItem(live(ipad), name);
+      if (copy) items.set(name, copy.id);
+      if (copy?.parent) parents.set(name, copy.parent);
+      else parents.delete(name);
+      count("brought back");
+    }
     count(event);
+  }
+  /** The item that shows a token in a document, and the item it sits in. */
+  function shownItem(doc: Y.Doc, name: string): { id: Y.ID; parent?: Y.ID } | undefined {
+    for (const structs of doc.store.clients.values()) {
+      for (const struct of structs) {
+        if (!(struct instanceof Y.Item) || struct.deleted || !(struct.content instanceof Y.ContentString) || !struct.content.str.includes(name)) continue;
+        return { id: struct.id, parent: (struct.parent as Y.AbstractType<unknown>)._item?.id };
+      }
+    }
+    return undefined;
   }
   function undoOrRedo(ipad: IPad) {
     if (!ipad.panes.length) return;
@@ -1410,6 +1433,7 @@ it.runIf(SEEDS.length >= 6)("generated every case the session must handle, and m
     "changes 429",
     "undo",
     "redo",
+    "brought back",
     "delete",
     "web delete",
     "batch refused midway",

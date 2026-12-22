@@ -771,6 +771,28 @@ describe("typing whose place is gone, recovered as typed", () => {
       if (strict) expect(recovered).toBe("hello");
     });
   }
+
+  // Known fault (the README, "Not yet supported"): the naming plan looks for a hidden run of own typing in one piece in its
+  // row's typed text, and typing in another paragraph splits it there.
+  it.fails("FAULT: typing in order with typing in another paragraph in between, in a paragraph the browser deletes, becomes recovery text", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    seed(w, [p("Alpha"), p("keep")]);
+    const { d, a } = await opened(w);
+    d.setOnline(() => false);
+    a.type(" one", 0);
+    a.type(" two", 1);
+    a.type(" three", 0);
+    await d.settle();
+    expect(a.text()).toEqual(["Alpha one three", "keep two"]);
+    browser(w).remove(0);
+    d.setOnline(() => true);
+    await d.send();
+    await d.settle();
+    expect(text(w)).toEqual(["keep two"]);
+    expect(await d.rows()).toEqual([]);
+    expect(d.strictCounts()).toMatchObject({ refusals: 1 });
+    expect(await d.recovered()).toBe(" one three");
+  });
 });
 
 describe("typing out of order at one place, in a paragraph the browser deletes: once, as the page showed it", () => {

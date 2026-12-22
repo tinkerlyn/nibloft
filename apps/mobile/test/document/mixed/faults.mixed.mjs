@@ -456,7 +456,7 @@ async function lostThenSignedInAgain() {
   return { w, ipad, pageId, other, second };
 }
 
-it("after signing in again with the editor closed, keeps the text the server lost and sends it once when the page opens", async () => {
+it("after signing in again with the editor closed, keeps the text the server lost and sends it once; the page shows it once when it opens", async () => {
   const { w, ipad, pageId, other, second } = await lostThenSignedInAgain();
   // Nothing lost: the iPad's own copy (body and rows) holds the text while the editor is closed. (A byte search of the
   // replica is no proof either way: the browser's keystrokes can reach the iPad as separate Yjs items.)
@@ -478,19 +478,13 @@ it("after signing in again with the editor closed, keeps the text the server los
   expect(other.errors).toEqual([]);
 });
 
-// Known fault (b), README "Known differences from the web": nothing is lost, but the server lacks the text until the
-// page is next opened in the editor. Smallest sequence: the server loses browser typing the iPad showed; the open
-// session journals a row that restores it (server state, no typed text) and cannot send it yet; the pane closes; the
-// iPad signs in again. Restore reconciliation (`reconcile` in apps/mobile/src/document/edit/send.ts, with
-// `knownServerState` in access.ts) finds the row contained in the iPad's own copy, which holds the remote row that
-// brought the text, and deletes it; with no editing session nothing journals it again.
-it.fails(
-  "after signing in again with the editor closed, sends the text the server lost without waiting for the editor",
-  pinnedFault({ what: "the server lacks the lost text until the editor opens", correct: 1, observed: 0 }, async (check) => {
-    const { w, pageId } = await lostThenSignedInAgain();
-    check(count(w.storedText(pageId), "wlostword"));
-  }),
-);
+// The open session journaled a row that restores the text (server state, no typed text) before the pane closed. The
+// iPad's own copy holds the remote row that brought the text, so that copy cannot show that the server has it again:
+// restore reconciliation (`reconcile` in apps/mobile/src/document/edit/send.ts) signs the row in again and sends it.
+it("after signing in again with the editor closed, sends the text the server lost without waiting for the editor", async () => {
+  const { w, pageId } = await lostThenSignedInAgain();
+  expect(count(w.storedText(pageId), "wlostword")).toBe(1);
+});
 
 // The server loses text the iPad typed into while its sends failed:
 //   1. The browser types " wlostword"; the server stores it and the iPad pulls it.

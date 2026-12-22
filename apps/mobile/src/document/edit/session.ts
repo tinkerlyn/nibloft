@@ -12,7 +12,7 @@ import { storedBeyond } from "./access";
 import { createEditingContext, type EditingContext } from "./context";
 import { DocumentController, type ControllerOptions } from "./controller";
 import { setHeadBlock, UPDATE_LIMIT as ROW_LIMIT, type Block, type JournalAdmit } from "./journal";
-import { adds, openTracked, readStoredRows, serverSnapshot, type StoredRow } from "./moves";
+import { adds, dropWaiting, openTracked, readStoredRows, serverSnapshot, type StoredRow } from "./moves";
 import { DocumentPoller, SessionRequests, SNAPSHOT_LIMIT, VECTOR_LIMIT, type PolledPage, type RemoteSnapshot, type RemoteWire } from "./remote";
 import type { DependencyRepair, DocumentSnapshot, MoveRepair } from "./send";
 
@@ -145,6 +145,14 @@ function union(a: Y.Snapshot, b: Y.Snapshot): Y.Snapshot {
 /** Every item and deletion of a whole-state update. */
 function stateOf(update: Uint8Array): Y.Snapshot {
   return serverSnapshot(update, Y.encodeStateVectorFromUpdate(update));
+}
+
+/** Every item and deletion of an update that a document holds whole, whatever clock its items start at. */
+function contentOf(update: Uint8Array): Y.Snapshot {
+  const { structs, ds } = Y.decodeUpdate(update);
+  const sv = new Map<number, number>();
+  for (const { id, length } of structs) sv.set(id.client, id.clock + length);
+  return Y.createSnapshot(ds, sv);
 }
 
 /** Whether whole-state update `next` holds every item and deletion of `previous`; not decodable counts as not. */
@@ -464,6 +472,10 @@ export class DocumentSession {
   private writable = false;
   private blocked: Block | null = null;
   private incomplete = false;
+  /** Stored rows the build left out, as they build on text no copy holds (`setAside`). They stay in the replica. */
+  private aside: StoredRow[] = [];
+  /** The build set rows aside and has not applied a read of the server's state since: the page is incomplete until then. */
+  private unread = false;
   private tooLarge = false;
   private failed = false;
   /**
@@ -671,21 +683,23 @@ export class DocumentSession {
   private build(found: Extract<Found, { kind: "ready" }>, epoch: number) {
     const { tracking, drafts } = this.registry.options;
     // What the server holds (the body and the acknowledged rows) first, then the rows it has not acknowledged.
-    const { doc, tracker, body, known, broken } = openTracked(found.body?.body, found.updates);
+    const { doc, tracker, body, known, broken, aside } = openTracked(found.body?.body, found.updates);
     const fragment = doc.getXmlFragment(DOCUMENT_FIELD);
     this.edited = found.target;
     this.draft = found.draft;
     this.writable = found.writable;
     this.blocked = found.blocked;
-    this.incomplete = broken || pending(doc);
+    this.aside = aside;
+    this.unread = aside.length > 0;
+    this.incomplete = broken || pending(doc) || this.unread;
     this.tooLarge = !!found.body && found.body.body.length > SNAPSHOT_LIMIT;
     this.bodyVersion = found.body?.version;
     this.sequence = found.sequence;
     this.chain = { broken: false, refused: false };
-    this.known = this.incomplete ? undefined : known;
+    this.known = this.incomplete && !this.unread ? undefined : known;
     this.body = found.body?.body;
     this.replaced = [];
-    this.verify = !!known && !!body && !this.incomplete && !Y.equalSnapshots(body, known);
+    this.verify = this.unread || (!!known && !!body && !this.incomplete && !Y.equalSnapshots(body, known));
     this.acknowledged = this.pulledAcknowledged = found.acknowledged;
     const context = createEditingContext(fragment, { tracking, trailingParagraph: true });
     this.context = context;
@@ -731,6 +745,7 @@ export class DocumentSession {
     this.known = undefined;
     this.body = undefined;
     this.replaced = [];
+    this.aside = [];
     this.verify = false;
   }
 
@@ -945,8 +960,12 @@ export class DocumentSession {
       }
       return;
     }
+    const aside = this.aside.length;
     await this.storeServerState(epoch, edited, snapshot, whole, () => {
-      this.verify = false;
+      // A row set aside that this read gave its place back is compared with the server's state by the next one.
+      this.verify = this.aside.length < aside;
+      this.unread = false;
+      this.updateIncomplete();
       this.pulledAcknowledged = Math.max(this.pulledAcknowledged, acknowledged);
     });
   }
@@ -1113,6 +1132,8 @@ export class DocumentSession {
       for (const update of this.replaced) Y.applyUpdate(doc, update);
       if (stored.body) Y.applyUpdate(doc, stored.body);
       for (const { bytes } of stored.rows) Y.applyUpdate(doc, bytes);
+      // Rows set aside wait here too, and take nothing from what the server lost besides them.
+      if (this.aside.length) dropWaiting(doc);
       if (!pending(doc)) missing = Y.encodeStateAsUpdate(doc, stateVector);
       if (missing && held(server, stored.unsent, missing)) missing = undefined;
     } catch {
@@ -1137,11 +1158,38 @@ export class DocumentSession {
       // Stored already: the next build reads it again.
     }
     this.sequence = laterSequence(this.sequence, sequence);
-    const incomplete = pending(context.doc);
-    if (incomplete !== this.incomplete) {
-      this.incomplete = incomplete;
-      this.publish();
+    this.placeAside(context.doc);
+    this.updateIncomplete();
+  }
+
+  /**
+   * Tries the rows set aside again once server state was applied: one that now has everything it builds on shows, counts
+   * as server state the iPad holds, and is compared with the server's by the next read, which finds whether the server
+   * lacks it (`restoreLost`).
+   */
+  private placeAside(doc: Y.Doc) {
+    if (!this.aside.length || pending(doc)) return;
+    const waiting: StoredRow[] = [];
+    for (const row of this.aside) {
+      try {
+        Y.applyUpdate(doc, row.bytes, SESSION_REMOTE_ORIGIN);
+      } catch {
+        // Not decodable: the next build says so.
+      }
+      if (pending(doc)) {
+        dropWaiting(doc);
+        waiting.push(row);
+      } else if (this.known) this.known = union(this.known, contentOf(row.bytes));
     }
+    if (waiting.length < this.aside.length) this.verify = true;
+    this.aside = waiting;
+  }
+
+  private updateIncomplete() {
+    const incomplete = this.unread || (!!this.context && pending(this.context.doc));
+    if (incomplete === this.incomplete) return;
+    this.incomplete = incomplete;
+    this.publish();
   }
 
   /** The queue published a newer body: apply what the editing document lacks, then drop the rows it covers. */
@@ -1192,8 +1240,9 @@ export class DocumentSession {
 
   /**
    * Deletes the page's remote rows and acknowledged local rows that the downloaded body covers: applied in sequence
-   * order to a document built from the body, each changes nothing and leaves nothing pending. Rows are kept from the
-   * first that leaves something pending. A page created on this iPad keeps its rows: the drafts' lifecycle uses them.
+   * order to a document built from the body, each changes nothing and leaves nothing pending. A row that leaves something
+   * pending builds on text the body lacks (`setAside`): it stays, and the rows after it are tried without it. A page
+   * created on this iPad keeps its rows: the drafts' lifecycle uses them.
    */
   private async dropCovered(edited: Target): Promise<boolean> {
     if (this.draft) return false;
@@ -1227,7 +1276,10 @@ export class DocumentSession {
           } catch {
             break;
           }
-          if (pending(doc)) break;
+          if (pending(doc)) {
+            dropWaiting(doc);
+            continue;
+          }
           if (!changed) covered.push(row.sequence);
         }
       } finally {

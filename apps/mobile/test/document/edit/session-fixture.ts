@@ -477,6 +477,7 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
     }
 
     return {
+      manager,
       replica,
       drafts,
       sessions,
