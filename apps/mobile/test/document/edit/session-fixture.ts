@@ -213,9 +213,10 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
   /**
    * `realQueue`: the session holds the page through a real `DownloadQueue`, which downloads a missing body itself
    * (a held page is selected like an open reader) and serves `readDocument`; otherwise a stand-in hold, and bodies come
-   * only from `download`.
+   * only from `download`. `staleDiscovery`: reading discovery again leaves it as it was, as a server whose discovery
+   * still advertises strict updates while its update route refuses the field does.
    */
-  async function launch(options: { online?: () => boolean; realQueue?: boolean; strict?: boolean } = {}) {
+  async function launch(options: { online?: () => boolean; realQueue?: boolean; strict?: boolean; staleDiscovery?: boolean } = {}) {
     const files = nodeFiles(root);
     const manager = new ReplicaManager(nodeSql, files);
     manager.registerUnsentWork(pendingSyncWork);
@@ -264,7 +265,7 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
       strict: () => strict,
       refreshDiscovery: async () => {
         discoveryReads++;
-        strict = server.strictUpdates;
+        if (!options.staleDiscovery) strict = server.strictUpdates;
       },
     };
     const detachSender = drafts.sender.attach(sendContext, time.timers);

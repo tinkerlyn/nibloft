@@ -259,18 +259,14 @@ export type NamingPlan = {
  * - an own node is named once every content unit inside it is named, by the batch or here.
  *
  * `doc` is the page as the iPad built it from its body and every stored row in sequence order (`openInOrder`), which
- * keeps deleted content; `own` the Yjs clients of this iPad's rows. The guard runs before anything is returned: every
- * range the naming row lists belongs to `own`, and every unit it names is deleted in the server's state with the batch
- * applied, or the plan names nothing.
+ * keeps deleted content. This iPad's Yjs clients are those of the batch's own rows: a unit the plan may name was
+ * inserted by one of them, since what the batch deletes is never named and what arrives deleted is the batch's own. The
+ * guard runs before anything is returned (`namingGuard`), or the plan names nothing.
  */
-export function planNames(input: {
-  server: Uint8Array;
-  rows: readonly BatchRow[];
-  doc: Y.Doc;
-  copiedFrom: (id: Y.ID) => Y.ID | undefined;
-  own: ReadonlySet<number>;
-}): NamingPlan {
-  const { server, rows, doc, copiedFrom, own } = input;
+export function planNames(input: { server: Uint8Array; rows: readonly BatchRow[]; doc: Y.Doc; copiedFrom: (id: Y.ID) => Y.ID | undefined }): NamingPlan {
+  const { server, rows, doc, copiedFrom } = input;
+  const own = new Set<number>();
+  for (const row of rows) if (row.own) for (const struct of Y.decodeUpdate(row.bytes).structs) own.add(struct.id.client);
   const check = hiddenContent(
     server,
     rows.map(({ bytes }) => bytes),
@@ -295,10 +291,13 @@ export function planNames(input: {
 
   const unaccounted: NamingPlan["unaccounted"] = [];
   const hidden = new Map<string, { id: Y.ID; reason: HiddenReason }>();
+  // The server reports a stored struct's whole range when any unit of it is unnamed: a unit the batch names itself (a
+  // deletion the person made, a move's source, a repair's name) is not hidden, and is never recovered again.
+  const namedByBatch = (id: Y.ID) => names(check.named, { client: id.client, clock: id.clock, len: 1 });
   for (const { range, reason } of check.unnamed) {
     for (let clock = range.clock; clock < range.clock + range.len; clock++) {
       const id = Y.createID(range.client, clock);
-      if (!hidden.has(key(id))) hidden.set(key(id), { id, reason });
+      if (!hidden.has(key(id)) && !namedByBatch(id)) hidden.set(key(id), { id, reason });
     }
   }
   const fail = (id: Y.ID, why: Unaccounted) => unaccounted.push({ range: { client: id.client, clock: id.clock, len: 1 }, why });
@@ -364,6 +363,8 @@ export function planNames(input: {
     for (const { item } of typing.values()) parents.add(item.parent as Y.AbstractType<any>);
     const visitText = (text: Y.XmlText) => {
       let run: { ids: Y.ID[]; text: string; row: number; joined: boolean } | undefined;
+      // Text the batch deleted between two hidden runs (a correction, a cut) leaves them one piece.
+      let across = false;
       const close = () => {
         if (!run) return;
         const current = typed.get(run.row) ?? rows[run.row]!.typed;
@@ -379,9 +380,12 @@ export function planNames(input: {
       for (let item = text._start; item; item = item.right) {
         if (!item.countable) continue;
         for (let offset = 0; offset < item.length; offset++) {
-          const unit = typing.get(key(Y.createID(item.id.client, item.id.clock + offset)));
+          const id = Y.createID(item.id.client, item.id.clock + offset);
+          const unit = typing.get(key(id));
           if (!unit) {
+            const between: boolean = item.deleted && namedByBatch(id) && (run !== undefined || across);
             close();
+            across = between;
             continue;
           }
           // Text typed by two rows side by side stays one piece of recovery text.
@@ -389,7 +393,8 @@ export function planNames(input: {
             close();
             run = { ids: [], text: "", row: unit.row, joined: true };
           }
-          run ??= { ids: [], text: "", row: unit.row, joined: false };
+          run ??= { ids: [], text: "", row: unit.row, joined: across };
+          across = false;
           run.ids.push(unit.id);
           run.text += (item.content as Y.ContentString).str[offset];
         }
@@ -433,7 +438,7 @@ export function planNames(input: {
   const ids = [...hidden.values()].filter(({ id }) => accounted.has(key(id))).map(({ id }) => id);
   const named = rangesOf(ids);
   const row = named.length ? namingUpdate(named) : undefined;
-  const guard = namingGuard({ server, rows, named, own });
+  const guard = namingGuard({ server, rows, named });
   if (guard) return { ...empty, unaccounted: compact(unaccounted), taken: false, guard };
   let recovered = "";
   for (const { text, joined } of pieces) recovered += recovered && !joined ? `\n${text}` : text;
@@ -447,15 +452,39 @@ export function planNames(input: {
 }
 
 /**
- * The guard on a naming row, run on the rows as they will be sent: every range it lists belongs to one of this iPad's
- * own Yjs clients (`own`), and every unit it names is deleted in the server's state as read (`server`) with the batch
- * applied. A naming row that named a live unit, or another person's, would itself delete text: the sender writes none
+ * The guard on a naming row, run on the rows as they will be sent: every unit it names was inserted by one of the
+ * batch's own rows (`BatchRow.own`: an editor row that carries no server state, as the journal marks it while the row is
+ * unacknowledged), so it is this iPad's own text and no other person's, nor text the server lost that this iPad sends
+ * back (`client`); and every unit it names is deleted in the server's state as read (`server`) with the batch applied
+ * (`live`). A naming row that named a live unit, or another person's, would itself delete text: the sender writes none
  * and falls back instead.
  */
-export function namingGuard(input: { server: Uint8Array; rows: readonly Pick<BatchRow, "bytes">[]; named: readonly StrictRange[]; own: ReadonlySet<number> }): "client" | "live" | undefined {
-  const { server, rows, named, own } = input;
+export function namingGuard(input: { server: Uint8Array; rows: readonly Pick<BatchRow, "bytes" | "own">[]; named: readonly StrictRange[] }): "client" | "live" | undefined {
+  const { server, rows, named } = input;
   if (!named.length) return undefined;
-  if (named.some(({ client }) => !own.has(client))) return "client";
+  // What the batch's own rows inserted, per client, as sorted and merged clock ranges.
+  const inserted = new Map<number, { clock: number; end: number }[]>();
+  for (const row of rows) {
+    if (!row.own) continue;
+    for (const struct of Y.decodeUpdate(row.bytes).structs) {
+      if (!(struct instanceof Y.Item)) continue;
+      const list = inserted.get(struct.id.client) ?? [];
+      list.push({ clock: struct.id.clock, end: struct.id.clock + struct.length });
+      inserted.set(struct.id.client, list);
+    }
+  }
+  for (const list of inserted.values()) {
+    list.sort((a, b) => a.clock - b.clock);
+    let write = 0;
+    for (const range of list) {
+      const last = list[write - 1];
+      if (last && range.clock <= last.end) last.end = Math.max(last.end, range.end);
+      else list[write++] = { ...range };
+    }
+    list.length = write;
+  }
+  const insertedByOwn = ({ client, clock, len }: StrictRange) => (inserted.get(client) ?? []).some((range) => range.clock <= clock && clock + len <= range.end);
+  if (!named.every(insertedByOwn)) return "client";
   const check = hiddenContent(
     server,
     rows.map(({ bytes }) => bytes),

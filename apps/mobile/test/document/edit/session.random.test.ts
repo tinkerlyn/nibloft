@@ -1245,6 +1245,10 @@ const FIRST_SEED = Number(process.env.NIBLOFT_SESSION_SEED_FROM ?? Number(proces
 const SEEDS = process.env.NIBLOFT_SESSION_SEED
   ? [Number(process.env.NIBLOFT_SESSION_SEED)]
   : Array.from({ length: Number(process.env.NIBLOFT_SESSION_SEEDS ?? 6) }, (_, i) => FIRST_SEED + i);
+// "Generated every case" asserts the list of cases over the default seeds, 1 to 6, taken together: another range can
+// miss a rare case by chance, which is no fault, so it prints what it missed instead. The share of typing that reached
+// the server is asserted on every range of six seeds or more: it measures the sender, not the generator.
+const DEFAULT_SEEDS = SEEDS.length === 6 && SEEDS.every((seed, i) => seed === i + 1);
 const STEPS = Number(process.env.NIBLOFT_SESSION_STEPS ?? 160);
 // NIBLOFT_SESSION_JOINS=1 adds the browser's Backspace at the start of a paragraph (see `web`).
 const JOINS = process.env.NIBLOFT_SESSION_JOINS === "1";
@@ -1427,9 +1431,8 @@ it.runIf(SEEDS.length >= 6)("generated every case the session must handle, and m
     `Session random run: ${SEEDS.length} seeds × ${STEPS} steps; typed ${delivery.typed}, on the server at the end ${delivery.onServer} (${((100 * delivery.onServer) / delivery.typed).toFixed(1)} %), delivered ${delivery.reached} (${((100 * delivery.reached) / delivery.typed).toFixed(1)} %), deleted ${delivery.deleted}, hidden by a rewrite ${delivery.hiddenByRewrite}, marks carried away ${delivery.marksCarriedAway}`,
   );
   if (process.env.NIBLOFT_SESSION_EVENTS) console.log(JSON.stringify({ ...events, delivery }, null, 1));
-  expect(
-    required.filter((event) => !events[event]),
-    JSON.stringify(events),
-  ).toEqual([]);
+  const missed = required.filter((event) => !events[event]);
+  if (DEFAULT_SEEDS) expect(missed, JSON.stringify(events)).toEqual([]);
+  else if (missed.length) console.log(`seeds ${SEEDS.join(", ")} did not reach: ${missed.join(", ")}`);
   expect(delivery.reached / delivery.typed, JSON.stringify(delivery)).toBeGreaterThan(0.6);
 });

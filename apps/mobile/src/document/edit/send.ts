@@ -1,4 +1,4 @@
-import { applyUpdate, decodeUpdate, diffUpdate, Doc, encodeStateVector, mergeUpdates } from "yjs";
+import { applyUpdate, diffUpdate, Doc, encodeStateVector, mergeUpdates } from "yjs";
 import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../connection/client";
 import { ConnectionError, isTerminal } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
@@ -65,10 +65,9 @@ const OLDEST_DELAY = 10_000;
 const CHECKPOINT_DELAY = 5_000;
 const DEPENDENCY_ATTEMPTS = 3;
 /**
- * Strict sends (the README, "Sending and refusals"): the third refusal for hidden content in a row falls back to a plain
- * send, and so does a round whose resend would take the page's refused strict requests past 12 write units, half the
- * sender's 24. A strict request carries at most 14 rows, so that the round's repair row and naming row fit beside them
- * in the resend, which may carry the server's 16.
+ * The limits of strict sends, which the README states under "Strict updates" ("What goes strict" and "Fallbacks"):
+ * the refusal in a row that falls back, the write units the rounds' strict requests may take (half the sender's 24),
+ * and the rows of a strict request (room for the round's repair row and naming row within the server's 16).
  */
 const STRICT_REFUSALS = 3;
 const STRICT_UNITS = 12;
@@ -261,6 +260,11 @@ type PageState = {
   through?: string;
   /** Rows through this one go without `strict`: a fallback, or the plain retry after `invalid_document_update`. */
   plainThrough?: string;
+  /**
+   * A strict request went plain without a round's read (`invalid_input`, `invalid_document_update`, or a fallback for
+   * `units`): the plain read rule runs before the rows go, as it would have before a plain request.
+   */
+  plainRead?: boolean;
 };
 
 class ContextChanged extends Error {
@@ -828,6 +832,12 @@ export class DocumentSender {
         const outcome = await this.strictRound(id, state, context);
         if (outcome !== "again") return outcome;
       }
+      if (state.plainRead) {
+        // The rows were planned for a strict request, whose read rule is narrower: read as before a plain one.
+        state.plainRead = false;
+        const moved = await this.repairMoves(id, state, context);
+        if (moved) return moved;
+      }
       const edits = state.edits;
       const prepared = await this.prepare(id, state, context);
       if (!prepared) {
@@ -986,8 +996,11 @@ export class DocumentSender {
       }
       return snapshot(id, generation, stateVector);
     };
-    // Before a strict request the read is only for own moves of text the server holds (`MoveRepairOptions`).
-    const strict = !!context.strict?.() && !this.strictOff && !state.plainThrough;
+    // Before a strict request the read is only for own moves of text the server holds (`MoveRepairOptions`). A row sent
+    // before and never acknowledged (a lost reply, a failed request) may be on the server without the tracker knowing:
+    // the plain rule reads for it.
+    const unconfirmed = async () => (await this.replica.readSnapshot((tx) => readPendingRows(tx, id))).some((row) => row.edit && row.dispatched);
+    const strict = !!context.strict?.() && !this.strictOff && !state.plainThrough && !(await unconfirmed());
     try {
       const repair = this.moveRepairs.get(id);
       await (repair ? repair(id, read, { strict }) : this.repairStored(id, read, { strict }));
@@ -1144,7 +1157,9 @@ export class DocumentSender {
       guardCommit(tx, () => {
         if (!available()) throw new ConnectionError("cancelled");
       });
-      if (!state.isolate && (yield* mergeUndispatched(tx, id, newId, Math.min(UPDATE_LIMIT, state.slowBytes)))) plan = (yield* readPlan(tx, id, policy))!;
+      // The rows a round or a fallback ends at keep their IDs (`through`, `plainThrough`).
+      const keep = new Set([state.through, state.plainThrough].filter((operationId): operationId is string => !!operationId));
+      if (!state.isolate && (yield* mergeUndispatched(tx, id, newId, Math.min(UPDATE_LIMIT, state.slowBytes), keep))) plan = (yield* readPlan(tx, id, policy))!;
       const { rows, units, strict } = choose(plan);
       yield* markDispatched(
         tx,
@@ -1269,6 +1284,7 @@ export class DocumentSender {
       // A server that advertised strict updates and does not take the field: plain requests until the sender is
       // attached again (a relaunch or an account switch), and discovery is read again. The same rows go at once.
       this.strictOff = true;
+      state.plainRead = true;
       this.counts.discovery++;
       await context.refreshDiscovery?.().catch(() => undefined);
       return "again";
@@ -1278,6 +1294,7 @@ export class DocumentSender {
       // `strict`. Bytes that are broken are refused again and take the usual path, without `strict` too.
       this.counts.fallbacks.invalid++;
       state.plainThrough = rows[rows.length - 1]!.operationId;
+      state.plainRead = true;
       return "again";
     }
     // An editor page counts refusals for missing dependencies in a row (`dependencies`): another refusal starts the
@@ -1386,8 +1403,8 @@ export class DocumentSender {
 
   /**
    * `409 document_update_hides_content`: the batch would hide content its delete sets do not name. Nothing was
-   * committed. The third refusal in a row, or a round whose resend would take the refused strict requests past
-   * `STRICT_UNITS` write units, falls back (`fallBack`); otherwise a round reads, repairs and names (`strictRound`).
+   * committed. At `STRICT_REFUSALS`, or past `STRICT_UNITS`, the rows fall back (`fallBack`; the README, "Fallbacks");
+   * otherwise a round reads, repairs and names (`strictRound`).
    */
   private async hides(id: string, state: PageState, rows: readonly PendingRow[], units: number, context: SendContext): Promise<Outcome> {
     this.counts.refusals++;
@@ -1395,7 +1412,11 @@ export class DocumentSender {
     state.hiddenUnits += units;
     state.refused = rows.map(({ operationId }) => operationId);
     if (state.hidden >= STRICT_REFUSALS) return this.fallBack(id, state, "refusals");
-    if (state.hiddenUnits + units > STRICT_UNITS) return this.fallBack(id, state, "units");
+    if (state.hiddenUnits + units > STRICT_UNITS) {
+      // No round has read for these rows when the first refusal already falls back.
+      if (state.hidden === 1) state.plainRead = true;
+      return this.fallBack(id, state, "units");
+    }
     if (!context.wire.snapshot) return this.fallBack(id, state, "read");
     return this.strictRound(id, state, context);
   }
@@ -1414,7 +1435,7 @@ export class DocumentSender {
   }
 
   /**
-   * A round after a strict refusal (the README, "Sending and refusals"). The server's full state is read once; the open
+   * A round after a strict refusal (the README, "Strict updates"). The server's full state is read once; the open
    * session stores and applies it and journals the tracker's repair (`MoveRepair` with `full`), or `repairStored` does
    * both on the replica. Then the naming plan (strict.ts, `planNames`) runs on every row the page now has to send, in a
    * document built from the replica in sequence order (`openInOrder`), and one write (`amend`, which ends the round if
@@ -1441,12 +1462,22 @@ export class DocumentSender {
     }
     let snapshot: DocumentSnapshot | undefined;
     const read = async (generation: string) => (snapshot ??= await route(id, generation));
+    const session = this.moveRepairs.get(id);
+    let applied: DocumentSnapshot | void = undefined;
     try {
-      const session = this.moveRepairs.get(id);
-      await (session ? session(id, read, { full: true }) : this.repairStored(id, read, { full: true }));
+      applied = await (session ? session(id, read, { full: true }) : this.repairStored(id, read, { full: true }));
     } catch (error) {
       // A failed read ends the pass with the round still due; a repair that failed only leaves less to name.
       if (error instanceof ConnectionError || error instanceof ContextChanged) throw error;
+    }
+    if (session && !applied && this.moveRepairs.get(id) === session) {
+      // The open editor did not take the read (it could not store it, or it was not open for edits): it still shows the
+      // typing this round would move into the recovery text, which would then show twice until the next pull. The round
+      // writes nothing and the rows go strict again; the server's next refusal starts another round, and this one counts
+      // toward the limit (the README, "Fallbacks").
+      state.roundDue = false;
+      state.refused = undefined;
+      return "again";
     }
     const server = snapshot ?? (await read(start.generation));
     state.roundDue = false;
@@ -1461,17 +1492,13 @@ export class DocumentSender {
       return "done";
     }
     const { plan } = found;
+    // A row is this iPad's own while the journal marks it an editor row that carries no server state. The mark lasts as
+    // long as the row is unacknowledged, which every row of the batch is.
     const batch: BatchRow[] = plan.sendable.map(({ operationId, bytes, typed, edit, server: carries }) => ({ operationId, bytes, typed, own: edit && !carries }));
-    // This iPad's Yjs clients: those of its own rows, never of rows that carry server state.
-    const own = new Set<number>();
-    for (const row of found.stored) {
-      if (row.origin !== "local" || row.server) continue;
-      for (const struct of decodeUpdate(row.bytes).structs) own.add(struct.id.client);
-    }
     let naming: NamingPlan | undefined;
     const { doc, tracker, broken } = openInOrder(found.body, found.stored);
     try {
-      if (!broken) naming = planNames({ server: server.update, rows: batch, doc, copiedFrom: (unit) => tracker.copiedFrom(unit), own });
+      if (!broken) naming = planNames({ server: server.update, rows: batch, doc, copiedFrom: (unit) => tracker.copiedFrom(unit) });
     } catch {
       naming = undefined;
     } finally {
@@ -1479,9 +1506,9 @@ export class DocumentSender {
       doc.destroy();
     }
     if (!naming) return this.fallBack(id, state, "unaccounted");
-    // The guard, again on the rows as they go: a naming row may name only this iPad's units the server's state with the
-    // batch shows deleted. Otherwise nothing is written.
-    if (naming.guard || namingGuard({ server: server.update, rows: batch, named: naming.named, own })) return this.fallBack(id, state, "guard");
+    // The guard, again on the rows as they go: a naming row may name only units the batch's own rows inserted that the
+    // server's state with the batch shows deleted. Otherwise nothing is written.
+    if (naming.guard || namingGuard({ server: server.update, rows: batch, named: naming.named })) return this.fallBack(id, state, "guard");
     const plannedNames = naming;
     const nameId = naming.names ? newId() : undefined;
     if (nameId || naming.recovered || naming.typed.size) {

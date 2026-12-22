@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { apiError } from "../../../src/connection/errors";
+import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
+import { documentUpdateWire } from "../../../src/document/edit/send";
 import type { Edit } from "../../../src/document/input/protocol";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
@@ -30,6 +32,18 @@ function seed(w: World, body: readonly ContentNode[], pageId = "p") {
   peer.destroy();
 }
 
+/**
+ * The same, with `bulk` characters in a root the editor does not show, so that each request of the page takes more
+ * write units (one per started 512 KiB of the page's body and rows) without a larger page to edit.
+ */
+function seedBulk(w: World, body: readonly ContentNode[], bulk: number) {
+  const peer = new Y.Doc();
+  writeContent(peer.getXmlFragment(DOCUMENT_FIELD), body);
+  peer.getText("bulk").insert(0, "x".repeat(bulk));
+  w.server.web("p", Y.encodeStateAsUpdate(peer));
+  peer.destroy();
+}
+
 /** A browser on the page: it starts from the server's copy and saves each change through the server. */
 function browser(w: World, pageId = "p") {
   const web = author(2);
@@ -56,7 +70,7 @@ function browser(w: World, pageId = "p") {
   };
 }
 
-async function opened(w: World, options: { strict?: boolean } = {}) {
+async function opened(w: World, options: { strict?: boolean; staleDiscovery?: boolean } = {}) {
   const d = await w.launch(options);
   await d.download();
   const a = d.open();
@@ -554,5 +568,403 @@ describe("repair rows across a restore that brings the source back", () => {
     expect(await d.rows()).toEqual([]);
     // The backup has "Beta line" as its own paragraph again, without the browser's copy: the typing belongs there.
     expect(text(w)).toEqual(["Alpha line", "Beta line ipad"]);
+  });
+});
+
+describe("strict mode off after invalid_input", () => {
+  it("stays off until the sender is attached again, though discovery read again still advertises strict updates", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    w.server.strictUpdates = false;
+    seed(w, [p("Alpha")]);
+    const { d, a } = await opened(w, { staleDiscovery: true });
+    a.type(" one");
+    await d.send();
+    a.type(" two");
+    await d.send();
+    a.type(" three");
+    await d.send();
+    expect(text(w)).toEqual(["Alpha one two three"]);
+    // One strict request, refused; discovery read once; every later request plain at once.
+    expect(d.strictCounts()).toMatchObject({ strict: 1, discovery: 1 });
+    expect(sends(w)).toBe(4);
+    a.close();
+    d.kill();
+    w.server.strictUpdates = true;
+    const again = await w.launch({ strict: true, staleDiscovery: true });
+    await again.download();
+    const b = again.open();
+    await again.settle();
+    b.type(" four");
+    await again.send();
+    expect(text(w)).toEqual(["Alpha one two three four"]);
+    expect(again.strictCounts()).toMatchObject({ strict: 1, discovery: 0 });
+  });
+});
+
+describe("limits of a strict request", () => {
+  it("a page whose refused strict requests would pass 12 write units falls back (units): a 2.3 MB page at its second refusal", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    // Five write units a request: the first refusal leaves room for a round (5 + 5), the second does not (10 + 5).
+    seedBulk(w, [p("Alpha")], 2_300_000);
+    const { d, a } = await opened(w);
+    w.fault.send = (_pageId, updates, strict) => (strict ? hides(updates) : undefined);
+    a.type(" one");
+    await d.send();
+    await d.settle();
+    expect(text(w)).toEqual(["Alpha one"]);
+    expect(d.strictCounts()).toMatchObject({ strict: 2, refusals: 2, rounds: 1, fallbacks: { units: 1, refusals: 0 } });
+    expect(await d.rows()).toEqual([]);
+  });
+
+  it("a round whose rows no longer fit one request goes without strict (size): after 413 halved the rows a request carries", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    seed(w, [p("Alpha")]);
+    const { d, a } = await opened(w);
+    let n = 0;
+    w.fault.send = (_pageId, updates, strict) => {
+      n++;
+      // The first row leaves in a request that fails, so the row typed next is not merged with it.
+      if (n === 1) return refuse(500, "internal");
+      // Both rows together are too large: one row a request from now on.
+      if (n === 2) return refuse(413, "payload_too_large");
+      // The first row alone is refused: the round plans for both rows, which no longer fit one request.
+      if (n === 3 && strict) return hides(updates);
+      return undefined;
+    };
+    a.type(" one");
+    await d.send();
+    a.type(" two", 0);
+    await d.settle();
+    await w.time.advance(60_000);
+    await d.send();
+    await d.settle();
+    expect(text(w)).toEqual(["Alpha one two"]);
+    expect(d.strictCounts()).toMatchObject({ refusals: 1, rounds: 1, fallbacks: { size: 1, refusals: 0 } });
+    expect(await d.rows()).toEqual([]);
+  });
+
+  it("refusals count in a row: a refused batch that was then taken starts the count again", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    seed(w, [p("Alpha")]);
+    const { d, a } = await opened(w);
+    // Every other strict request is refused: each batch is refused once, then taken after its round.
+    let n = 0;
+    w.fault.send = (_pageId, updates, strict) => (strict && ++n % 2 === 1 ? hides(updates) : undefined);
+    for (const word of [" one", " two", " three"]) {
+      a.type(word);
+      await d.send();
+      await d.settle();
+    }
+    expect(text(w)).toEqual(["Alpha one two three"]);
+    expect(d.strictCounts()).toMatchObject({ strict: 6, refusals: 3, rounds: 3, fallbacks: { refusals: 0 } });
+  });
+
+  it("a plain request carries no strict field at all, byte for byte as before strict updates; a strict one carries it", async () => {
+    const bodies: unknown[] = [];
+    const incarnation = "c".repeat(32);
+    const connection = {
+      pinAccount: async () => ({
+        request: async (_path: string, init: { body: { updates: { id: string }[] } }) => {
+          bodies.push(init.body);
+          return { notModified: false, data: { incarnation, outcomes: init.body.updates.map(({ id }) => ({ id, revision: "a".repeat(64), outcome: "applied" })) } };
+        },
+      }),
+    };
+    const wire = documentUpdateWire(connection as never, {} as never);
+    const updates = [{ id: "0190a0a0-0000-7000-8000-000000000001", update: "AAA" }];
+    await wire.send("p", incarnation, updates, async () => undefined);
+    await wire.send("p", incarnation, updates, async () => undefined, false);
+    await wire.send("p", incarnation, updates, async () => undefined, true);
+    expect(bodies.map((body) => JSON.stringify(body))).toEqual([
+      JSON.stringify({ id: "p", incarnation, updates }),
+      JSON.stringify({ id: "p", incarnation, updates }),
+      JSON.stringify({ id: "p", incarnation, strict: true, updates }),
+    ]);
+  });
+});
+
+describe("a strict request that goes plain without a round reads first, as a plain request does", () => {
+  /** Typing, then Enter inside it, while offline; the browser joins that paragraph into the one before. */
+  async function enterInJoined(w: World) {
+    const { d, a } = await opened(w);
+    d.setOnline(() => false);
+    expect(a.type(" ipad words", 1).status).toBe("applied");
+    expect(a.edit({ type: "split", at: { block: a.view!.blocks[1]!.ref, offset: 14 } }).status).toBe("applied");
+    await d.settle();
+    browser(w).join(1);
+    d.setOnline(() => true);
+    return d;
+  }
+
+  for (const route of ["without strict", "invalid_document_update", "invalid_input", "units, at the first refusal"] as const) {
+    it(`${route}: the typing the Enter moved follows the browser's copy`, async () => {
+      const w = await world(cleanup, undefined, { strict: route !== "without strict" });
+      // Eight write units a request: the first refusal already falls back as units.
+      if (route === "units, at the first refusal") seedBulk(w, [p("Alpha line"), p("Beta line")], 3_700_000);
+      else seed(w, [p("Alpha line"), p("Beta line")]);
+      const d = await enterInJoined(w);
+      if (route === "invalid_document_update") w.server.strictFails = true;
+      if (route === "invalid_input") w.server.strictUpdates = false;
+      await d.send();
+      await d.settle();
+      expect(text(w)).toEqual(["Alpha lineBeta line ipad", " words"]);
+      expect(await d.rows()).toEqual([]);
+      const counts = d.strictCounts();
+      // The repair row the plain read journals goes strict after them, and the server refuses it the same way.
+      if (route === "invalid_document_update") expect(counts).toMatchObject({ rounds: 0, fallbacks: { invalid: 2 } });
+      if (route === "invalid_input") expect(counts).toMatchObject({ rounds: 0, discovery: 1 });
+      if (route === "units, at the first refusal") expect(counts).toMatchObject({ refusals: 1, rounds: 0, fallbacks: { units: 1 } });
+    });
+  }
+});
+
+describe("typing whose place is gone, recovered as typed", () => {
+  for (const typo of [false, true]) {
+    it(`${typo ? '"thrx", Backspace, "ee"' : '"three"'} in a list the browser deletes: "three" becomes recovery text, once`, async () => {
+      const w = await world(cleanup, undefined, { strict: true });
+      seed(w, [p("Intro"), ul(li("one"), li("two"))]);
+      const { d, a } = await opened(w);
+      d.setOnline(() => false);
+      a.enter();
+      if (typo) {
+        a.type("thrx");
+        const last = a.text().length - 1;
+        expect(a.remove(last, 3, 4).status).toBe("applied");
+        a.type("ee");
+      } else a.type("three");
+      await d.settle();
+      expect(a.text().at(-1)).toBe("three");
+      browser(w).remove(1);
+      d.setOnline(() => true);
+      await d.send();
+      await d.settle();
+      expect(blocks(w.server.doc("p"))).toEqual(["Intro"]);
+      expect(await d.recovered()).toBe("three");
+      expect(d.strictCounts()).toMatchObject({ refusals: 1, rounds: 1, named: 1, recovered: 1 });
+      expect(await d.rows()).toEqual([]);
+    });
+  }
+
+  for (const strict of [false, true]) {
+    it(`own typing cut out of an item the browser deletes and pasted into a paragraph that stays: the text once${strict ? ", strict" : ""}`, async () => {
+      const w = await world(cleanup, undefined, { strict });
+      seed(w, [p("Intro"), ul(li("one"), li("two"))]);
+      const { d, a } = await opened(w);
+      d.setOnline(() => false);
+      a.enter();
+      a.type("hello world");
+      const last = a.text().length - 1;
+      expect(a.remove(last, 5, 11).status).toBe("applied");
+      const at = { block: a.view!.blocks[0]!.ref, offset: 5 };
+      expect(a.edit({ type: "paste", range: { from: at, to: at }, text: " world" }).status).toBe("applied");
+      await d.settle();
+      expect(a.text()).toEqual(["Intro world", "one", "two", "hello"]);
+      browser(w).remove(1);
+      d.setOnline(() => true);
+      await d.send();
+      await d.settle();
+      expect(blocks(w.server.doc("p"))).toEqual(["Intro world"]);
+      const recovered = (await d.recovered()) ?? "";
+      const all = `${blocks(w.server.doc("p")).join("\n")}\n${recovered}`;
+      expect(all.split("world").length - 1).toBe(1);
+      expect(all.split("hello").length - 1).toBe(strict ? 1 : 0);
+      if (strict) expect(recovered).toBe("hello");
+    });
+  }
+});
+
+describe("the read before a send, after a lost reply", () => {
+  for (const strict of [false, true]) {
+    it(`Enter inside own text whose reply was lost, the browser joins the paragraph: the text once${strict ? ", strict" : ""}`, async () => {
+      const w = await world(cleanup, undefined, { strict });
+      seed(w, [p("Before line"), p("Alpha line words")]);
+      const { d, a } = await opened(w);
+      expect(a.type(" qzxsent", 1).status).toBe("applied");
+      await d.settle();
+      // The server takes the typing, and the reply is lost; the retries fail.
+      let lost = false;
+      w.fault.send = () => {
+        if (lost) return refuse(500, "internal");
+        lost = true;
+        return "lose";
+      };
+      await d.send();
+      await d.settle();
+      expect(text(w)[1]).toBe("Alpha line words qzxsent");
+      expect(a.edit({ type: "split", at: { block: a.view!.blocks[1]!.ref, offset: 20 } }).status).toBe("applied");
+      await d.settle();
+      expect(a.text()).toEqual(["Before line", "Alpha line words qzx", "sent"]);
+      browser(w).join(1);
+      w.fault.send = undefined;
+      await w.time.advance(60_000);
+      await d.send();
+      await d.settle();
+      const all = text(w).join("\n");
+      expect(all.split("sent").length - 1).toBe(1);
+      expect(all.split("qzx").length - 1).toBe(1);
+      expect(await d.rows()).toEqual([]);
+      // The row sent before and never acknowledged calls for the read a plain request makes.
+      expect(w.reads.filter(({ kind }) => kind === "moves").length).toBeGreaterThan(0);
+    });
+  }
+});
+
+describe("the read before a send, with the editor closed", () => {
+  for (const strict of [false, true]) {
+    it(`Enter inside own typing the server does not hold yet: ${strict ? "no read when strict" : "a read without strict"}`, async () => {
+      const w = await world(cleanup, undefined, { strict });
+      seed(w, [p("Alpha")]);
+      const { d, a } = await opened(w);
+      d.setOnline(() => false);
+      a.type(" typed tail");
+      expect(a.edit({ type: "split", at: { block: a.view!.blocks[0]!.ref, offset: 11 } }).status).toBe("applied");
+      await d.settle();
+      a.close();
+      await d.settle();
+      d.setOnline(() => true);
+      await d.send();
+      expect(text(w)).toEqual(["Alpha typed", " tail"]);
+      expect(w.reads.filter(({ kind }) => kind === "moves").length).toBe(strict ? 0 : 1);
+    });
+  }
+});
+
+describe("rows of server state in a strict batch", () => {
+  it("are never named: a list item the server lost, sent back into a list the browser deleted, falls back (unaccounted)", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    seed(w, [p("Intro"), ul(li("one"), li("two"))]);
+    const { d, a } = await opened(w);
+    const before = w.server.snapshot("p").update;
+    // An empty item after "two", which the server takes and then loses: the iPad sends it back as server state.
+    a.enter();
+    await d.send();
+    expect(blocks(w.server.doc("p"))).toEqual(["Intro", "one", "two", ""]);
+    // The editor reads it back from the server, so it knows the server held it.
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    w.server.restore("p", before);
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect(await d.rows()).toHaveLength(1);
+    d.setOnline(() => false);
+    browser(w).remove(1);
+    d.setOnline(() => true);
+    await d.send();
+    await d.settle();
+    expect(blocks(w.server.doc("p"))).toEqual(["Intro"]);
+    expect(d.strictCounts()).toMatchObject({ refusals: 1, rounds: 1, named: 0, fallbacks: { unaccounted: 1 } });
+    expect(await d.rows()).toEqual([]);
+  });
+});
+
+describe("the rows a round or a fallback ends at", () => {
+  it("typing journaled while the round reads goes once, after the fallback's rows", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    seed(w, [p("Alpha"), p("Beta"), p("Gamma")]);
+    const { d, a } = await opened(w);
+    d.setOnline(() => false);
+    // The decided case: the iPad deletes a paragraph the browser types into, which no round can account for.
+    expect(a.remove(1, 0, 4).status).toBe("applied");
+    expect(a.edit(join(a)).status).toBe("applied");
+    await d.settle();
+    browser(w).extend(1, " web");
+    // Two rows typed while the round reads. The round's read is stored as a remote row between them and the rows it
+    // planned for, so they merge with each other only.
+    w.fault.senderSnapshot = () => {
+      w.fault.senderSnapshot = undefined;
+      a.type(" t1", 1);
+      a.type(" t2", 1);
+      return undefined;
+    };
+    d.setOnline(() => true);
+    await d.send();
+    await d.settle();
+    expect(text(w)).toEqual(["Alpha", "Gamma t1 t2"]);
+    expect(d.strictCounts()).toMatchObject({ refusals: 1, rounds: 1, fallbacks: { unaccounted: 1 } });
+    expect(await d.rows()).toEqual([]);
+  });
+
+  it("keep their IDs when typing after the round's write would merge with them: the naming row reaches the server as written", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    seed(w, [p("Alpha line"), p("Beta line"), ul(li("one"), li("two"))]);
+    const { d, a } = await opened(w);
+    d.setOnline(() => false);
+    // Typing in a paragraph the browser joins away (the round's repair follows it) and an item in a list the browser
+    // deletes (the naming row names it): the round writes a repair row, then the naming row, after its read.
+    a.type(" ipad", 1);
+    a.enter();
+    a.type("three");
+    await d.settle();
+    browser(w).join(1);
+    browser(w).remove(1);
+    // The link drops while the round reads: the round writes, and the pass stops before the resend.
+    w.fault.senderSnapshot = () => {
+      w.fault.senderSnapshot = undefined;
+      d.setOnline(() => false);
+      return undefined;
+    };
+    d.setOnline(() => true);
+    await d.send();
+    await d.settle();
+    expect(d.strictCounts()).toMatchObject({ refusals: 1, rounds: 1, named: 1, recovered: 1 });
+    const written = await d.rows();
+    const naming = written.at(-1)!;
+    expect(naming).toMatchObject({ typed: "", dispatched: false });
+    // Typing after it, of the build the repair row is of: merged with both under a new ID, the round's last row would
+    // be gone, and the page would keep its larger strict request size for good.
+    a.type(" t2", 0);
+    await d.settle();
+    d.setOnline(() => true);
+    await d.send();
+    await d.settle();
+    expect(text(w)).toEqual(["Alpha lineBeta line ipad t2"]);
+    expect(await d.recovered()).toBe("three");
+    const [, taken] = w.server.strictChecks;
+    expect(taken!.refused).toBeUndefined();
+    expect(taken!.ids).toContain(naming.operationId);
+    expect(d.strictCounts()).toMatchObject({ refusals: 1, rounds: 1, named: 1 });
+    expect(Object.values(d.strictCounts().fallbacks).every((count) => count === 0)).toBe(true);
+    expect(await d.rows()).toEqual([]);
+  });
+});
+
+describe("a round whose read the open editor did not take", () => {
+  /** Makes the open editor's next `failures` stores of server state fail, as a replica write that fails does. */
+  function failStores(d: Launch, failures: number) {
+    const session = d.sessions.session("p") as unknown as { storeServerState: (...args: unknown[]) => Promise<boolean> };
+    const store = session.storeServerState.bind(session);
+    let left = failures;
+    session.storeServerState = async (...args: unknown[]) => (left-- > 0 ? false : store(...args));
+  }
+
+  it("writes nothing: the rows go strict again, and the next round, which the editor takes, recovers the typing once", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d, a } = await listDeleted(w);
+    failStores(d, 1);
+    let recoveredAtSecondRefusal: string | undefined = "unread";
+    let n = 0;
+    w.fault.send = () => {
+      if (++n === 2) void d.recovered().then((value) => (recoveredAtSecondRefusal = value));
+      return undefined;
+    };
+    await d.send();
+    await d.settle();
+    expect(recoveredAtSecondRefusal).toBeUndefined();
+    expect(d.strictCounts()).toMatchObject({ refusals: 2, rounds: 2, named: 1, recovered: 1 });
+    expect(Object.values(d.strictCounts().fallbacks).every((count) => count === 0)).toBe(true);
+    expect(a.text()).toEqual(["Intro"]);
+    await listSettled(w, d);
+  });
+
+  it("when the editor never takes it, the third refusal falls back (refusals) and no recovery text is written", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d } = await listDeleted(w);
+    failStores(d, Infinity);
+    await d.send();
+    await d.settle();
+    expect(d.strictCounts()).toMatchObject({ refusals: 3, rounds: 2, named: 0, recovered: 0, fallbacks: { refusals: 1 } });
+    expect(await d.recovered()).toBeUndefined();
+    expect(blocks(w.server.doc("p"))).toEqual(["Intro"]);
+    expect(await d.rows()).toEqual([]);
   });
 });

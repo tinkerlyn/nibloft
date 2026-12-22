@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import fixtures from "../../../../../packages/document-model/test/fixtures/strict-updates.json";
-import { openInOrder, type StoredRow } from "../../../src/document/edit/moves";
+import { mayMove, openInOrder, type StoredRow } from "../../../src/document/edit/moves";
 import { hiddenContent, namingGuard, namingUpdate, planNames, type BatchRow, type HiddenReason, type StrictRange } from "../../../src/document/edit/strict";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 
@@ -103,8 +103,11 @@ describe("hiddenContent gives the server's verdicts on the shared fixtures", () 
 
 type Step = { bytes: Uint8Array; typed?: string; own?: boolean; remote?: boolean };
 
-/** The page as the sender's round builds it (`openInOrder`): seed as the body, the iPad's rows, then the read as a remote row. */
-function plan(seed: Uint8Array, steps: Step[], server: Uint8Array, batch?: number[]) {
+/**
+ * The page as the sender's round builds it (`openInOrder`): seed as the body, the iPad's rows, then the read as a remote
+ * row. `copiedFrom` stands in for the tracker's, for copies no edit here makes.
+ */
+function plan(seed: Uint8Array, steps: Step[], server: Uint8Array, batch?: number[], copiedFrom?: (id: Y.ID) => Y.ID | undefined) {
   const stored: StoredRow[] = [];
   steps.forEach((step, sequence) => stored.push({ bytes: step.bytes, acknowledged: step.remote ? 1 : 0, sequence, origin: step.remote ? "remote" : "local", server: step.own === false }));
   stored.push({ bytes: server, acknowledged: 1, sequence: stored.length, origin: "remote", server: false });
@@ -114,10 +117,8 @@ function plan(seed: Uint8Array, steps: Step[], server: Uint8Array, batch?: numbe
     .map((step, index) => ({ step, index }))
     .filter(({ step, index }) => !step.remote && (!batch || batch.includes(index)))
     .map(({ step, index }) => ({ operationId: `row-${index}`, bytes: step.bytes, typed: step.typed ?? "", own: step.own !== false }));
-  const own = new Set<number>();
-  for (const row of rows) if (row.own) for (const struct of Y.decodeUpdate(row.bytes).structs) own.add(struct.id.client);
   try {
-    return planNames({ server, rows, doc, copiedFrom: (id) => tracker.copiedFrom(id), own });
+    return planNames({ server, rows, doc, copiedFrom: copiedFrom ?? ((id) => tracker.copiedFrom(id)) });
   } finally {
     tracker.destroy();
     doc.destroy();
@@ -383,6 +384,102 @@ describe("typing moved to the recovery text holds each character once", () => {
   });
 });
 
+describe("the naming table: what the server reports and what the plan reaches", () => {
+  it("the server reports a stored unit's whole range when the batch named part of it; the plan recovers only what it did not name", () => {
+    // "thrx", Backspace, "ee" typed at the end of "Beta", merged into one row as the journal merges unsent rows; the
+    // browser deletes "Beta". The "x" the row deleted itself is named by the row and is not recovered.
+    const { seed, ipad, browser } = scene("Alpha", "Beta");
+    browser.edit((f) => f.delete(1, 1));
+    const rows = [
+      ipad.edit((f) => textAt(f, 1).insert(4, "thrx")),
+      ipad.edit((f) => textAt(f, 1).delete(7, 1)),
+      ipad.edit((f) => textAt(f, 1).insert(7, "ee")),
+    ];
+    const merged = Y.mergeUpdates(rows);
+    const units = (check: ReturnType<typeof hiddenContent>) => unitsOf(check.unnamed.map(({ range }) => range));
+    // Row by row or merged, the server reports the same units: those of "thrx" and "ee", the named "x" included.
+    expect(units(hiddenContent(stateOf(browser.doc), [merged]))).toEqual(units(hiddenContent(stateOf(browser.doc), rows)));
+    expect(units(hiddenContent(stateOf(browser.doc), [merged]))).toEqual(unitsOf([{ client: IPAD, clock: 0, len: 6 }]));
+    const result = plan(seed, [{ bytes: merged, typed: "thrxee" }], stateOf(browser.doc));
+    expect(result).toMatchObject({ recovered: "three", unaccounted: [], taken: true });
+    expect(result.typed.get("row-0")).toBe("x");
+    expect(after(stateOf(browser.doc), [merged, result.names!])).toEqual(["Alpha"]);
+  });
+
+  it("an own copy of text the server still shows after the batch is named: the text shows there", () => {
+    // Typing in "Beta", which the browser deleted, stood in for as a copy of "Alpha", which nothing deletes.
+    const { seed, ipad, browser } = scene("Alpha", "Beta");
+    browser.edit((f) => f.delete(1, 1));
+    const typing = ipad.edit((f) => textAt(f, 1).insert(4, "Alph"));
+    const copiedFrom = (id: Y.ID) => (id.client === IPAD ? Y.createID(1, id.clock) : undefined);
+    const result = plan(seed, [{ bytes: typing, typed: "" }], stateOf(browser.doc), undefined, copiedFrom);
+    expect(result).toMatchObject({ recovered: "", unaccounted: [], taken: true });
+    expect(result.named).toEqual([{ client: IPAD, clock: 0, len: 4 }]);
+  });
+
+  it("an own embed in a paragraph someone deleted is not named: unaccounted, it has no text to recover", () => {
+    const { seed, ipad, browser } = scene("Alpha", "Beta");
+    browser.edit((f) => f.delete(1, 1));
+    const embed = ipad.edit((f) => textAt(f, 1).insertEmbed(4, { image: "x" }));
+    const result = plan(seed, [{ bytes: embed, typed: "" }], stateOf(browser.doc));
+    expect(result).toMatchObject({ recovered: "", taken: false });
+    expect(result.unaccounted.map(({ why }) => why)).toEqual(["embed"]);
+  });
+
+  it("typing the plan cannot reach, in a text kept as an attribute, leaves the batch refused though no rule failed", () => {
+    // No editor writes such a text; the plan walks only the document's content, so it neither recovers nor names it.
+    const { seed, ipad, browser } = scene("Alpha", "Beta");
+    browser.edit((f) => f.delete(1, 1));
+    const note = new Y.XmlText();
+    const attribute = ipad.edit((f) => paragraph(f, 1).setAttribute("note", note as never));
+    const typing = ipad.edit(() => note.insert(0, "abc"));
+    const result = plan(seed, [{ bytes: attribute }, { bytes: typing, typed: "abc" }], stateOf(browser.doc));
+    expect(result).toMatchObject({ recovered: "", unaccounted: [], named: [], taken: false });
+  });
+
+  it("a batch that leaves something pending is not refused for hidden content, though it hides some: missing dependencies come first", () => {
+    const { ipad, browser } = scene("Alpha", "Beta");
+    browser.edit((f) => f.delete(1, 1));
+    const hides = ipad.edit((f) => textAt(f, 1).insert(4, " more"));
+    expect(hiddenContent(stateOf(browser.doc), [hides]).refusal).toEqual({ index: 0, reason: "arrives_deleted" });
+    // An update that builds on text of a client the server never saw.
+    const other = new Y.Doc();
+    other.clientID = 778;
+    other.getText("t").insert(0, "x");
+    const after778 = new Y.Doc();
+    after778.clientID = 777;
+    Y.applyUpdate(after778, Y.encodeStateAsUpdate(other));
+    const vector = Y.encodeStateVector(after778);
+    after778.getText("t").insert(1, "y");
+    const dependent = Y.encodeStateAsUpdate(after778, vector);
+    other.destroy();
+    after778.destroy();
+    const check = hiddenContent(stateOf(browser.doc), [hides, dependent]);
+    expect(check.pending).toBe(true);
+    expect(check.refusal).toBeUndefined();
+  });
+});
+
+describe("the read before a strict send, from the rows alone", () => {
+  it("a row that inserts a node without deleting calls for the read before a plain send only", () => {
+    const { ipad } = scene("Alpha");
+    const node = ipad.edit((f) => f.insert(1, [new Y.XmlElement("paragraph")]));
+    expect(mayMove(node)).toBe(true);
+    expect(mayMove(node, true)).toBe(false);
+  });
+
+  it("a row that deletes and inserts calls for it before both; one that only types, before neither", () => {
+    const { ipad } = scene("Alpha", "Beta");
+    const join = ipad.edit((f) => {
+      textAt(f, 0).insert(5, textAt(f, 1).toString());
+      f.delete(1, 1);
+    });
+    const typing = ipad.edit((f) => textAt(f, 0).insert(0, "x"));
+    expect([mayMove(join), mayMove(join, true)]).toEqual([true, true]);
+    expect([mayMove(typing), mayMove(typing, true)]).toEqual([false, false]);
+  });
+});
+
 describe("namingGuard", () => {
   const setup = () => {
     const { seed, ipad, browser } = scene("Alpha", "Beta");
@@ -392,22 +489,33 @@ describe("namingGuard", () => {
       textAt(f, 1).insert(4, "dead");
     });
     void seed;
-    return { server: stateOf(browser.doc), rows: [{ bytes: typing }] };
+    return { server: stateOf(browser.doc), rows: [{ bytes: typing, own: true }] };
   };
 
-  it("lets a naming row through that names only own units deleted after the batch", () => {
+  it("lets a naming row through that names only units the batch's own rows inserted, deleted after the batch", () => {
     const { server, rows } = setup();
-    expect(namingGuard({ server, rows, named: [{ client: IPAD, clock: 4, len: 4 }], own: new Set([IPAD]) })).toBeUndefined();
+    expect(namingGuard({ server, rows, named: [{ client: IPAD, clock: 4, len: 4 }] })).toBeUndefined();
   });
 
   it("refuses a naming row that names a unit the server's state shows live", () => {
     const { server, rows } = setup();
-    expect(namingGuard({ server, rows, named: [{ client: IPAD, clock: 0, len: 4 }], own: new Set([IPAD]) })).toBe("live");
+    expect(namingGuard({ server, rows, named: [{ client: IPAD, clock: 0, len: 4 }] })).toBe("live");
   });
 
   it("refuses a naming row that names another Yjs client's units, deleted or not", () => {
     const { server, rows } = setup();
     // Client 1's "Beta" is deleted on the server: still not this iPad's to name.
-    expect(namingGuard({ server, rows, named: [{ client: 1, clock: 8, len: 4 }], own: new Set([IPAD]) })).toBe("client");
+    expect(namingGuard({ server, rows, named: [{ client: 1, clock: 8, len: 4 }] })).toBe("client");
+  });
+
+  it("refuses a naming row that names a unit a row of server state inserted, though it is deleted and of this iPad's client", () => {
+    const { server, rows } = setup();
+    // The same typing, sent back as server state the server lost: not this iPad's to name.
+    expect(namingGuard({ server, rows: rows.map((row) => ({ ...row, own: false })), named: [{ client: IPAD, clock: 4, len: 4 }] })).toBe("client");
+  });
+
+  it("refuses a naming row that reaches past what the batch's own rows inserted", () => {
+    const { server, rows } = setup();
+    expect(namingGuard({ server, rows, named: [{ client: IPAD, clock: 4, len: 5 }] })).toBe("client");
   });
 });

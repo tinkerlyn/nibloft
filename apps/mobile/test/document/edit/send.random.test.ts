@@ -1283,6 +1283,10 @@ const REACHED_FLOOR = 5;
 const SEEDS = process.env.NIBLOFT_SEND_SEED
   ? [Number(process.env.NIBLOFT_SEND_SEED)]
   : Array.from({ length: Number(process.env.NIBLOFT_SEND_SEEDS ?? 16) }, (_, i) => i + Number(process.env.NIBLOFT_SEND_SEED_FROM ?? 1));
+// "Generated every case" asserts over the default seeds, 1 to 16, taken together: another range can miss a rare case by
+// chance, which is no fault (strict seeds 17 to 32 reach no missing dependencies and no repair), so it prints what it
+// missed instead.
+const DEFAULT_SEEDS = SEEDS.length === 16 && SEEDS.every((seed, i) => seed === i + 1);
 
 it.each(SEEDS)(
   "seed %i: every committed edit reaches the server once, with stable IDs, while a failing page never holds up the others",
@@ -1370,8 +1374,7 @@ it.runIf(SEEDS.length >= 8)("generated every case the sender must handle", () =>
   ];
   // NIBLOFT_SEND_EVENTS=1 prints how often each case occurred.
   if (process.env.NIBLOFT_SEND_EVENTS) console.log(JSON.stringify(events, null, 1));
-  expect(
-    required.filter((event) => !events[event]),
-    JSON.stringify(events),
-  ).toEqual([]);
+  const missed = required.filter((event) => !events[event]);
+  if (DEFAULT_SEEDS) expect(missed, JSON.stringify(events)).toEqual([]);
+  else if (missed.length) console.log(`seeds ${SEEDS.join(", ")} did not reach: ${missed.join(", ")}`);
 });

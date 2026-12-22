@@ -14,12 +14,14 @@ import { hiddenContent, namingUpdate } from "../../../src/document/edit/strict";
  * `"strict": true`; the prediction must match the answer in both directions: refused with the same row and reason, or
  * taken, and then the server's text is the predicted text. A disagreement fails the test with the seed, the case and
  * both answers. NIBLOFT_STRICT_AGREEMENT_SEED and NIBLOFT_STRICT_AGREEMENT_CASES change the run (default seed 1, 300
- * cases).
+ * cases). Whether the run reached both refusals, taken batches and named batches is asserted on the default run only:
+ * another seed may reach fewer of one kind by chance, which is no disagreement; it prints its tally instead.
  */
 
 const DOCS = "/api/mobile/v1/documents";
 const SEED = Number(process.env.NIBLOFT_STRICT_AGREEMENT_SEED ?? 1);
 const CASES = Number(process.env.NIBLOFT_STRICT_AGREEMENT_CASES ?? 300);
+const DEFAULT_RUN = SEED === 1 && CASES === 300;
 
 const disposers = [];
 afterEach(async () => {
@@ -93,7 +95,17 @@ async function server() {
   };
 }
 
-/** What the iPad predicts for `updates` on `base`: refused (row index and reason), taken (with the text), or invalid. */
+/** Whether every live text in the body holds only strings: the server's projection refuses an embed (its README, "Order of refusals"). */
+function projectable(doc) {
+  const visit = (node) =>
+    node.toArray().every((child) => (child instanceof Y.XmlText ? child.toDelta().every(({ insert }) => typeof insert === "string") : !(child instanceof Y.XmlElement) || visit(child)));
+  return visit(doc.getXmlFragment(CONTENT_FIELD));
+}
+
+/**
+ * What the iPad predicts for `updates` on `base`: refused (row index and reason), taken (with the text), or invalid.
+ * A batch the check takes can still be refused by the projection that follows it, as an embed in live text is.
+ */
 function predict(base, updates) {
   let check;
   try {
@@ -106,8 +118,9 @@ function predict(base, updates) {
   Y.applyUpdate(doc, base);
   for (const update of updates) Y.applyUpdate(doc, update);
   const text = blocks(doc);
+  const projects = projectable(doc);
   doc.destroy();
-  return { status: 200, text, check };
+  return projects ? { status: 200, text, check } : { status: 400, projection: true, check };
 }
 
 /** The server's answer compared with the prediction, both ways; returns a description of a disagreement, or undefined. */
@@ -161,7 +174,8 @@ describe("the iPad's prediction and the real server's answer", () => {
   it(`agree on ${CASES} generated batches from seed ${SEED}`, async () => {
     const s = await server();
     const r = random(SEED);
-    const tally = { taken: 0, arrives_deleted: 0, deletes_unnamed: 0, invalid: 0, named: 0 };
+    const tally = { taken: 0, arrives_deleted: 0, deletes_unnamed: 0, projection: 0, invalid: 0, named: 0 };
+    const kinds = { attribute: 0, typeAttribute: 0, hardBreak: 0, embed: 0, splice: 0 };
     for (let n = 0; n < CASES; n++) {
       let scene = generate(r, n);
       // A batch holds at least one row.
@@ -190,14 +204,17 @@ describe("the iPad's prediction and the real server's answer", () => {
             `base ${b64(scene.base)}\nupdates ${updates.map(b64).join(" ")}\n` +
             `NIBLOFT_STRICT_AGREEMENT_SEED=${SEED} pnpm --filter @nibloft/mobile exec vitest run test/document/edit/strict.real-server.test.mjs`,
         );
-      tally[predicted.status === 409 ? predicted.reason : predicted.status === 200 ? "taken" : "invalid"]++;
+      tally[predicted.status === 409 ? predicted.reason : predicted.status === 200 ? "taken" : predicted.projection ? "projection" : "invalid"]++;
+      for (const kind of Object.keys(kinds)) if (scene.steps.includes(`iPad ${kind}`)) kinds[kind]++;
     }
-    if (process.env.NIBLOFT_STRICT_AGREEMENT_REPORT) console.log(`seed ${SEED}: ${JSON.stringify(tally)}`);
-    // The run reached both refusals, batches the server took, and named batches.
+    if (process.env.NIBLOFT_STRICT_AGREEMENT_REPORT || !DEFAULT_RUN) console.log(`seed ${SEED}: ${JSON.stringify({ ...tally, kinds })}`);
+    if (!DEFAULT_RUN) return;
+    // The default run reached both refusals, batches the server took, named batches, and each kind of edit below.
     expect(tally.taken).toBeGreaterThan(CASES / 10);
     expect(tally.arrives_deleted).toBeGreaterThan(CASES / 30);
     expect(tally.deletes_unnamed).toBeGreaterThan(CASES / 30);
     expect(tally.named).toBeGreaterThan(CASES / 20);
+    for (const [kind, count] of Object.entries(kinds)) expect(count, kind).toBeGreaterThan(CASES / 30);
   }, 300_000);
 });
 
@@ -292,6 +309,24 @@ function change(doc, r, kinds) {
       const list = r.pick(lists);
       list.insert(r.below(list.length + 1), [item]);
       done = kind;
+    } else if (kind === "attribute" && all.length) {
+      const { node } = r.pick(all);
+      node.setAttribute("textAlign", r.pick(["center", "right", "left"]));
+      done = kind;
+    } else if (kind === "typeAttribute" && all.length) {
+      // A map entry whose value is a Yjs type, as no editor writes: the server's check reads it as a map entry, also
+      // where it lands as a collected struct under a paragraph the server deleted and collected.
+      const { node } = r.pick(all);
+      node.setAttribute("note", new Y.XmlElement("note"));
+      done = kind;
+    } else if (kind === "hardBreak" && all.length) {
+      const { node } = r.pick(all);
+      node.insert(node.length, [new Y.XmlElement("hardBreak"), new Y.XmlText(` ${r.pick(WORDS)}`)]);
+      done = kind;
+    } else if (kind === "embed" && all.length) {
+      const { text } = r.pick(all);
+      text.insertEmbed(r.below(text.length + 1), { image: r.pick(WORDS) });
+      done = kind;
     } else if (kind === "bold" && all.length) {
       const { text } = r.pick(all);
       if (text.length < 2) return;
@@ -319,6 +354,53 @@ function rows(doc, r, kinds, count) {
     }
   }
   return { updates, steps };
+}
+
+/** The update of one transaction on `doc`. */
+function capture(doc, change) {
+  const updates = [];
+  const listener = (update) => updates.push(update);
+  doc.on("update", listener);
+  try {
+    doc.transact(change);
+  } finally {
+    doc.off("update", listener);
+  }
+  return updates.length ? Y.mergeUpdates(updates) : undefined;
+}
+
+/**
+ * Typing and italics made from the same state of `ipad`, under its client ID, spliced into one update that lists the
+ * client twice, in a random order. Each part lists one client and no deletions (`[1, structs, 0]`), or there is no
+ * splice. `ipad` keeps the typing, so the splice is the batch's last row. Half the time the text is one the server
+ * deleted (`gone`): typing first, Yjs takes only the italics, whose marks arrive deleted but are no content; italics
+ * first, the typing arrives deleted.
+ */
+function splice(ipad, r, gone) {
+  const targets = places(ipad);
+  const deleted = targets.flatMap((place, index) => (gone(place.text) ? [index] : []));
+  if (!targets.length) return undefined;
+  const index = deleted.length && r.chance(0.5) ? r.pick(deleted) : r.below(targets.length);
+  const clone = new Y.Doc({ gc: false });
+  Y.applyUpdate(clone, Y.encodeStateAsUpdate(ipad));
+  // After the rows: a document that receives structs under its own client ID takes a new one.
+  clone.clientID = ipad.clientID;
+  try {
+    const cloneText = places(clone)[index].text;
+    if (!cloneText.length) return undefined;
+    const bold = capture(clone, () => cloneText.format(0, cloneText.length, { italic: true }));
+    const { text } = targets[index];
+    const typing = capture(ipad, () => text.insert(r.below(text.length + 1), ` ${r.pick(WORDS)}`));
+    const parts = r.chance(0.5) ? [typing, bold] : [bold, typing];
+    const alone = (part) => {
+      const { structs, ds } = Y.decodeUpdate(part);
+      return part[0] === 1 && part.at(-1) === 0 && !ds.clients.size && structs.every((struct) => struct.id.client === ipad.clientID);
+    };
+    if (!parts.every((part) => part && alone(part))) return undefined;
+    return Uint8Array.from([2, ...parts[0].subarray(1, -1), ...parts[1].subarray(1, -1), 0]);
+  } finally {
+    clone.destroy();
+  }
 }
 
 /**
@@ -353,7 +435,22 @@ function generate(r, n) {
   const ipad = new Y.Doc({ gc: false });
   ipad.clientID = 900 + n;
   Y.applyUpdate(ipad, seed);
-  const device = rows(ipad, r, ["type", "type", "type", "deleteText", "deleteNode", "deleteNode", "deleteItem", "join", "join", "split", "paragraph", "listItem", "bold"], 1 + r.below(4));
+  const device = rows(
+    ipad,
+    r,
+    ["type", "type", "type", "deleteText", "deleteNode", "deleteNode", "deleteItem", "join", "join", "split", "paragraph", "listItem", "bold", "attribute", "typeAttribute", "hardBreak", "embed"],
+    1 + r.below(4),
+  );
+  // Sometimes a last row that lists the iPad's client twice, as only a hand-made encoder writes: Yjs integrates the
+  // last group alone, and so does the server's check. One group types, the other formats, from the same state.
+  if (r.chance(0.3)) {
+    const stored = Y.createDeleteSetFromStructStore(serverDoc.store);
+    const spliced = splice(ipad, r, (type) => type._item !== null && Y.isDeleted(stored, type._item.id));
+    if (spliced) {
+      device.updates.push(spliced);
+      device.steps.push("splice");
+    }
+  }
   ipad.destroy();
   return {
     base: Y.encodeStateAsUpdate(serverDoc),

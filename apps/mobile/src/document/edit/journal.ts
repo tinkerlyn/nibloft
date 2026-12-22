@@ -225,10 +225,12 @@ function buildKeys(clients: readonly (string | null)[]): (string | null)[] {
  * and a row of one build can be placed without the rows of another (`recoverUnplaceableRows`), so merged with them it
  * would share their fate: a later build's typing or deletion would become recovery text with an earlier build's
  * typing that nothing can place. A row with only deletions has no items, so no client: between two rows of one client
- * it is merged with them, elsewhere with nothing (`buildKeys`).
+ * it is merged with them, elsewhere with nothing (`buildKeys`). The rows in `keep` are never merged and end a run too:
+ * the sender names them as the last row of a round or of a fallback (`PageState.through`, `plainThrough` in send.ts),
+ * and a new ID would leave it pointing at nothing.
  * Returns the number of merges.
  */
-export function* mergeUndispatched(tx: WriteTransaction, pageId: string, newId: () => string, limit = UPDATE_LIMIT): Task<number> {
+export function* mergeUndispatched(tx: WriteTransaction, pageId: string, newId: () => string, limit = UPDATE_LIMIT, keep: ReadonlySet<string> = new Set()): Task<number> {
   const server = yield* serverStateRows(tx, pageId);
   const records = (yield* tx.all<RowRecord>(`${rowsQuery} ORDER BY u.sequence`, [pageId])).map((record) => ({
     ...row(record),
@@ -240,7 +242,9 @@ export function* mergeUndispatched(tx: WriteTransaction, pageId: string, newId: 
     if (record.pending && record.edit && record.dispatched) start = index + 1;
   });
   const tail = records.slice(start);
-  const keys = buildKeys(tail.map((record) => (record.pending && record.edit && !record.dispatched && !record.server ? clientsOf(record.bytes) : null)));
+  const keys = buildKeys(
+    tail.map((record) => (record.pending && record.edit && !record.dispatched && !record.server && !keep.has(record.operationId) ? clientsOf(record.bytes) : null)),
+  );
   const runs: PendingRow[][] = [];
   let run: PendingRow[] = [];
   let runKey: string | null = null;

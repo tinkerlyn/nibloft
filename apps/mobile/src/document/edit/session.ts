@@ -1061,7 +1061,8 @@ export class DocumentSession {
    * with nothing new since), the server's state is read, stored, applied and repaired against, and the repair's row
    * commits before the sender plans its request. Before a strict request (`strict`), only an own move of text the server
    * holds calls for the read: strict mode refuses what the other reads were for (the README, "Edits that move text").
-   * After a strict refusal (`full`), the server's full state is read whatever the moves, and returned once stored.
+   * After a strict refusal (`full`), the server's full state is read whatever the moves, and returned once stored and
+   * applied to the editing document; when it is not, nothing is returned, and the sender's round writes nothing.
    */
   private moveRepair: MoveRepair = async (_pageId, read, options = {}) => {
     await this.loading?.catch(() => undefined);
@@ -1077,7 +1078,7 @@ export class DocumentSession {
     // Only what the server holds beyond the editing document: the reply is stored as what the document lacks of it.
     const vector = this.context && Y.encodeStateVector(this.context.doc);
     const snapshot = await read(edited.generation, !options.full && vector && vector.length <= VECTOR_LIMIT ? vector : undefined);
-    if (!(await this.storeServerState(epoch, edited, snapshot, true))) return options.full ? snapshot : undefined;
+    if (!(await this.storeServerState(epoch, edited, snapshot, true))) return undefined;
     this.movesRead = { version: tracker.version, at: sender.mono() };
     await this.registry.options.drafts.journal.settled();
     return snapshot;

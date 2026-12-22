@@ -435,7 +435,11 @@ ranges never collides; only the append position changes, and the release-order t
   would share their fate. A row of deletions only has no items and so no client: between two rows of one client it is
   that build's, since builds follow one another in sequence order. Elsewhere it could be either neighbour's, or a
   build's that journaled only deletions, so it merges with nothing, not even with another such row (`buildKeys` in
-  `journal.ts`). A row whose bytes cannot be read names no client and merges with nothing.
+  `journal.ts`). A row whose bytes cannot be read names no client and merges with nothing. Neither does the last row a
+  strict round planned for (the naming row, when there is one) or the last row of a fallback ([Strict
+  updates](#strict-updates)): the sender holds its ID (`through`, `plainThrough`), and a new ID would leave that
+  pointing at nothing. A naming row after the round's repair row would otherwise merge with it and with typing after
+  it, both of the editing build.
 - **Order and batches.** Rows are sent per page in sequence order, one request in flight per page, with 1 to 16 rows
   and at most 256 KiB per request. Acknowledgment marks the rows acknowledged and deletes their `document_edits` rows
   in one write, after rechecking the catalog session, generation and grant.
@@ -488,9 +492,10 @@ every send to make that unlikely.
 beside them in the resend, which may carry the server's 16. Never a
 page created on this iPad while its draft lasts. A strict request answered `400 invalid_input` comes from a server that
 does not know the field: discovery is read again (`refreshDiscovery`), strict sends stop until the sender is attached
-again (the next launch or account opening), and the same rows go at once without the field. A strict request answered
-`400 invalid_document_update` goes once more without `strict`; a plain refusal then follows the table above. The rows of
-a fallback (below) go without `strict` until they are acknowledged; the next batch is strict again.
+again (the next launch or account opening), and the same rows go without the field, after the read a plain request
+makes first (the read before a send, below). A strict request answered `400 invalid_document_update` goes once more
+without `strict`, after that read too; a plain refusal then follows the table above. The rows of a fallback (below) go
+without `strict` until they are acknowledged; the next batch is strict again.
 
 **The round after `409 document_update_hides_content`.** Nothing was committed. The sender (`strictRound` in
 `send.ts`):
@@ -502,9 +507,12 @@ a fallback (below) go without `strict` until they are acknowledged; the next bat
    (`planNames` in `strict.ts`) on every row it now has to send: the refused rows, unchanged, then the repair. The plan
    uses the iPad's own copy of the server's check (`hiddenContent`), on the server's state with those rows applied, and
    decides each unit still unnamed by the table below.
-3. Checks the naming row before writing it (`namingGuard`): every range it names must belong to one of this iPad's own
-   Yjs clients (those of its local rows that carry no server state), and every unit must be deleted in the server's
-   state as read with the batch applied. Otherwise nothing is written and the rows fall back (`guard`).
+3. Checks the naming row before writing it (`namingGuard`): every range it names must lie inside what the batch's own
+   rows inserted, and every unit must be deleted in the server's state as read with the batch applied. A batch row is
+   own while the journal marks it an editor row that carries no server state; the mark lasts until the row is
+   acknowledged, and no row of the batch is. A unit under this iPad's Yjs client that no own row of the batch inserted
+   (an acknowledged row's, a server-state row's) does not pass. Otherwise nothing is written and the rows fall back
+   (`guard`).
 4. Writes, in one transaction (`amend`, which writes nothing when the refused rows are no longer the head of the
    page's rows or its context changed): the typed characters the plan recovers move out of their rows' typed text into
    the page's recovery text, each character once, and the naming row, an editor row holding deletions only with no
@@ -512,11 +520,17 @@ a fallback (below) go without `strict` until they are acknowledged; the next bat
    subscription fires on the write.
 5. Sends at once, strict: the refused rows with the same IDs and bytes, the repair, then the naming row, in one request.
 
-When the plan leaves a unit unaccounted, or the iPad's check says the server would refuse the batch still, the rows
-through the naming row go without `strict` (`unaccounted`). The third refusal in a row (`refusals`), a resend that
-would take the strict requests of these rounds past 12 write units (`units`), a page without the snapshot route
-(`read`) and rows through the naming row that no longer fit one request (`size`) fall back too. Three refusals in a row
-take six requests: three strict sends, two reads and the plain send.
+With the editor open, a round whose read the session did not take (it could not store the read, or the pane was no
+longer open for edits) writes nothing, neither recovery text nor a naming row: the editor still shows the typing the
+round would move, which would then show twice until the next pull. The rows go strict again as they were; the server's
+next refusal starts another round, and the round counts toward the limit below.
+
+**Fallbacks.** When the plan leaves a unit unaccounted, or the iPad's check says the server would refuse the batch
+still, the rows through the naming row go without `strict` (`unaccounted`). The rows fall back too at the third refusal
+in a row (`refusals`), so a batch gets at most two rounds and six requests: three strict sends, two reads and the plain
+send. Also when a resend would take the strict requests of these rounds past 12 write units (`units`), on a page
+without the snapshot route (`read`), and when the rows through the naming row no longer fit one request (`size`). These
+limits are stated here only; `send.ts` names them as constants and points here.
 
 | Unit still unnamed after the repair | Decision |
 | --- | --- |
@@ -532,8 +546,8 @@ take six requests: three strict sends, two reads and the plain send.
 
 **What strict mode guarantees on the iPad.** A batch the server takes strict hides nothing this iPad did not account
 for. Every unit it hides is named by the batch itself (a deletion the person made, a rescue or settle of the tracker)
-or by the naming row. The naming row names only this iPad's own units, only units the server's state with the batch
-shows deleted, and only after the typed characters among them are in the recovery text, in the same write. Another
+or by the naming row. The naming row names only units the batch's own rows inserted, only units the server's state with
+the batch shows deleted, and only after the typed characters among them are in the recovery text, in the same write. Another
 person's text is never named away. The round is journaled before it is sent: a kill before its write leaves the round
 to the next launch; a kill after it sends the rows and the naming row at the next launch; a lost reply sends the same
 IDs and bytes again, and the server's receipts keep anything from applying twice.
@@ -561,16 +575,27 @@ rounds that recovered typing, the discovery reads after `invalid_input`, and the
 another device having deleted the source. With the editor closed the cheap check on the rows becomes "a row that both
 deletes and inserts". Everything else the read was for, the server now refuses. Plain sends keep the rule under
 [Edits that move text](#edits-that-move-text). So Enter at the end of a paragraph, or inside typing not yet sent,
-reads nothing; Enter in the middle of text the server holds (its own earlier typing included) reads first.
+reads nothing; Enter in the middle of text the server holds (its own earlier typing included) reads first. Two cases
+read by the plain rule before a strict request: while an editor row of the page was sent and not acknowledged (a lost
+reply, a failed request), since the server may hold it without the tracker knowing, so Enter inside text whose reply
+was lost reads first; and when strict rows go plain without a round's read (after `invalid_input` or
+`invalid_document_update`, and a `units` fallback at the first refusal; `plainRead` in `send.ts`).
 
 **Tests.** `strict.test.ts` (the iPad's check gives the server's verdicts on the shared fixtures, collected and not;
 each rule of the table; repeated strings, a string over two rows, characters outside the basic plane and composed ones;
-the guard), `send.strict.test.ts` and `send.strict.guard.test.ts` (what goes strict, the round with the editor open and
-closed, kills before the read, after the write and after the resend, a lost reply, access ending during the round and
-after the write, a restore during the round, the refusal cap, the guard, the read rule), `access.test.ts` (a draft is
-never strict), `strict.real-server.test.mjs` (the iPad's prediction against the real server on the fixtures and on 300
-generated batches per seed, both ways), `strict.mixed.mjs` in the harness, and the model's
-`moves.accessors.test.ts`.
+the guard; what the server reports unnamed and what the plan recovers when the batch itself deleted part of the typing;
+a copy of a live source, an embed, a text kept as an attribute, a batch with something pending, `mayMove`),
+`send.strict.test.ts` and `send.strict.guard.test.ts` (what goes strict, the round with the editor open and closed,
+kills before the read, after the write and after the resend, a lost reply, access ending during the round and after
+the write, a restore during the round, the refusal cap, the unit and size limits, the guard on a live unit, another
+client's unit and an own unit no batch row inserted, the read rule after a lost reply and on each plain route, a typo
+fixed in a paragraph the browser deleted, a cut and paste, typing during the round's read, a round the open editor did
+not take, discovery that still advertises strict, the request body without `strict` byte for byte), `journal.test.ts`
+(rows a round planned for are not merged; moved text kept exact; at most 14 rows per strict request), `access.test.ts`
+(a draft is never strict), `strict.real-server.test.mjs` (the iPad's prediction against the real server on the
+fixtures and on 300 generated batches per seed, both ways, with attributes, map entries whose value is a Yjs type, hard
+breaks, embeds and rows that list a client twice; an embed in live text is refused by the projection after the check,
+as the server's README says), `strict.mixed.mjs` in the harness, and the model's `moves.accessors.test.ts`.
 
 #### As built
 
@@ -1054,8 +1079,9 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   purge does for the catalog's own pages, and keeps unsent rows for reconciliation.
 - **Recovery text.** A page's recovery update is its row of `sync_detached_updates` with operation ID
   `recovered-text`: a fresh Yjs document whose plain paragraphs hold the recovered rows' typed text, joined in
-  sequence order as merging joins it. Text recovered later for the same page follows on a new line; the text never
-  starts with an empty line, though the line breaks between rows stay. Rows that typed nothing (formatting, deletions,
+  sequence order as merging joins it. Text recovered later for the same page follows on a new line; rows recovered
+  whole give text that never starts with an empty line, though the line breaks between rows stay. Typing a strict round
+  moves out of its rows is added as it was typed, a leading line break included, each character once. Rows that typed nothing (formatting, deletions,
   moves) leave no text. The sidebar's recovery list includes these pages, and the reader shows the text with Copy and
   Discard and no Retry: `documentReader.draft.gone` when the page left the catalog. When it is still there, the page
   shows below the text, which says `documentReader.draft.ended` when the draft of a page created on this iPad records
@@ -1466,7 +1492,10 @@ The next slice mounts the session in a screen. What the screen has to handle:
   same browser typing each send it again when the server loses it before either has. Six seeds run in the suite;
   `NIBLOFT_SESSION_SEED_FROM` and `NIBLOFT_SESSION_SEEDS` run a range (the sender's test takes `NIBLOFT_SEND_SEED_FROM`
   and `NIBLOFT_SEND_SEEDS`), `NIBLOFT_SESSION_EVENTS=1` prints the counts, and a failing seed names the command that
-  runs it alone. Like the server, the fake server checks each update of a batch for missing dependencies in order, so
+  runs it alone. Whether a walk reached every case on its list ("generated every case") is asserted on its default
+  seeds taken together (the session's 1 to 6, the sender's 1 to 16), and so is the strict agreement test's tally (seed
+  1, 300 cases): another range can miss a rare case by chance, which is no fault, so it prints what it missed instead.
+  The share of typing that reached the server is asserted on every range of six seeds or more. Like the server, the fake server checks each update of a batch for missing dependencies in order, so
   a row that needs one later in the batch is refused. An injected `document_update_id_reused` or `document_clock_skew`
   waits while every row of the request is one the server took under its ID, as on the server, which refuses a reused
   ID only for other bytes and checks the clock only for IDs it holds no receipt for; a request with one fresh row can
