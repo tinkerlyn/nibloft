@@ -41,6 +41,10 @@ also include `pluginAllowlist` as described below.
   `features.plugins: false` takes precedence. Continue to require each plugin to be enabled on the instance.
   Account responses and workspaces without a configured team list omit the field. Read and replace it with the
   rest of the workspace snapshot. The list carries no offline authorization.
+- A device workspace response may include `ownedByCurrentAccount: true`. It confirms that the signed-in account
+  resolves as the workspace's owner and holds a direct owner grant at the time of the read. This includes a starter
+  Personal space whose workspace kind is `shared`. Team ownership, including when a team owner holds the workspace
+  owner role, cannot establish this fact. Absence means ownership is unconfirmed, including on older servers.
 
 Web, phone PWA and direct desktop can use the workspace response to decide which team plugin controls to show.
 Existing clients can still encounter server refusals from controls they already display. iPad and future native
@@ -53,6 +57,14 @@ in-memory snapshot on every successful read. Usage, workspace ownership and the 
 change to the revision pair. The server checks each operation again. Keep each snapshot scoped to the current
 instance, account, session and requested workspace. On an older server without the endpoint, use operation
 responses for policy decisions and existing access checks to establish workspace access.
+
+On iPad and future native phones, scope `ownedByCurrentAccount` to the instance, account, device session and
+workspace that returned it. Replace it on every successful workspace read, even at identical policy revisions, and
+invalidate it when access is refused or the session or catalogue is invalidated. An offline catalogue, an earlier
+positive response and the offline deadline cannot establish continuous ownership. For recovery that depends on
+current ownership, require a fresh authorized read. A new positive response cannot reclassify older team drafts
+after a scope change. Existing clients can ignore the field. The web, phone PWA and direct desktop continue to use
+the browser policy response and its existing access checks.
 
 ## Team context and workspace policy
 

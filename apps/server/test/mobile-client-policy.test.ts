@@ -20,6 +20,7 @@ import {
   workspaces,
 } from "../src/db/schema.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
+import { createStarterSpace } from "../src/own-space.js";
 import { patchPolicy } from "../src/policy.js";
 import { saveInstanceSettings } from "../src/settings.js";
 import { Client, makeApp } from "./helpers.js";
@@ -180,8 +181,39 @@ it("returns the browser's account and workspace policy and refreshes the instanc
   const after = snapshot(await getWith(access_token, personal));
   expect(after).toEqual({ ...before, instanceRevision: 1, limits: { storageBytes: 75 }, features: { publicLinks: false, guests: false } });
   expect(after).toEqual(snapshot(await alice.get(browserPersonal)));
-  expect(snapshot(await getWith(access_token, workspace("own")))).toEqual(after);
+  expect(snapshot(await getWith(access_token, workspace("own")))).toEqual({ ...after, ownedByCurrentAccount: true });
   expect(snapshot(await alice.get(browserWorkspace("own")))).toEqual(after);
+});
+
+it("only attests current personal ownership, even when the owner changes at the same policy revision", async () => {
+  const { access_token } = await signInDevice(anon, alice);
+  const id = createStarterSpace(app.db, "alice", "en");
+  const getPolicy = async () => snapshot(await getWith(access_token, workspace(id)));
+  const initial = await getPolicy();
+  expect(initial).toMatchObject({ revision: 0, instanceRevision: 0, ownedByCurrentAccount: true });
+  expect(snapshot(await alice.get(browserWorkspace(id)))).not.toHaveProperty("ownedByCurrentAccount");
+
+  app.db.insert(teams).values({ id: team.id, name: "Team" }).run();
+  app.db.insert(teamMembers).values({ teamId: team.id, userId: "alice", role: "owner" }).run();
+  app.db.insert(workspaceOwnership).values({ workspaceId: id, teamId: team.id, teamGrantsOnly: true }).run();
+  const teamOwned = await getPolicy();
+  expect(teamOwned).toMatchObject({ revision: initial.revision, instanceRevision: initial.instanceRevision, storage: initial.storage });
+  expect(teamOwned).not.toHaveProperty("ownedByCurrentAccount");
+
+  const ownership = eq(workspaceOwnership.workspaceId, id);
+  app.db.update(workspaceOwnership).set({ teamId: null, teamGrantsOnly: false, accountId: "bob" }).where(ownership).run();
+  expect(await getPolicy()).not.toHaveProperty("ownedByCurrentAccount");
+  app.db.update(workspaceOwnership).set({ accountId: "alice" }).where(ownership).run();
+  expect(await getPolicy()).toEqual(initial);
+
+  const directGrant = and(eq(workspaceMembers.workspaceId, id), eq(workspaceMembers.userId, "alice"));
+  app.db.update(workspaceMembers).set({ role: "editor" }).where(directGrant).run();
+  expect(await getPolicy()).not.toHaveProperty("ownedByCurrentAccount");
+  app.db.insert(workspaceMembers).values({ workspaceId: id, userId: "bob", role: "owner" }).run();
+  app.db.delete(workspaceOwnership).where(ownership).run();
+  expect(await getPolicy()).not.toHaveProperty("ownedByCurrentAccount");
+  app.db.delete(workspaceMembers).where(directGrant).run();
+  denied(await getWith(access_token, workspace(id)), 404, "not_found");
 });
 
 it("uses the workspace owner's policy and discloses team storage only while the caller belongs to the team", async () => {

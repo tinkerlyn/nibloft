@@ -4,7 +4,7 @@ import { browserApprovalBounds } from "./auth/browser-approval.js";
 import { browserSessionCredential, SESSION_COOKIE } from "./auth/sessions.js";
 import { hashToken } from "./auth/tokens.js";
 import type { DbLike } from "./db/index.js";
-import { teamMembers } from "./db/schema.js";
+import { teamMembers, workspaceMembers } from "./db/schema.js";
 import { guestsAllowed, isGuest } from "./guests.js";
 import { notFound, requireUser, unauthorized } from "./http.js";
 import { recheckMobileAccessExpiry, type MobileRouteScope } from "./mobile/access.js";
@@ -31,12 +31,15 @@ function readClientPolicy(db: DbLike, userId: string, workspaceId?: string) {
   const scope: PolicyScope = workspaceId === undefined ? { kind: "account", id: userId } : workspaceScope(db, workspaceId);
   const { revision, limits, features, pluginAllowlist } = effectivePolicy(db, scope);
   return {
-    revision,
-    instanceRevision: scope.kind === "instance" ? revision : readPolicy(db, instance).revision,
-    limits,
-    features: guestsAllowed(db) ? features : { ...features, guests: false },
-    ...(pluginAllowlist !== undefined && { pluginAllowlist }),
-    storage: canSeeStorageUsage(db, userId, scope) ? storageUsage(db, scope) : null,
+    scope,
+    policy: {
+      revision,
+      instanceRevision: scope.kind === "instance" ? revision : readPolicy(db, instance).revision,
+      limits,
+      features: guestsAllowed(db) ? features : { ...features, guests: false },
+      ...(pluginAllowlist !== undefined && { pluginAllowlist }),
+      storage: canSeeStorageUsage(db, userId, scope) ? storageUsage(db, scope) : null,
+    },
   };
 }
 
@@ -53,7 +56,7 @@ function readBrowserClientPolicy(req: FastifyRequest, workspaceId?: string) {
     if (isGuest(user)) throw notFound();
 
     if (workspaceId !== undefined && !getWorkspaceRole(db, user.id, workspaceId)) throw notFound();
-    const policy = readClientPolicy(db, user.id, workspaceId);
+    const { policy } = readClientPolicy(db, user.id, workspaceId);
     if (!req.server.config.browserOfflineAuthorization) return { policy, serverTime: Date.now(), offlineUntil: undefined };
     const cookieExpiresAt = expiresAt.getTime();
     const proof = browserApprovalBounds(req, session, { localExpiresAt: cookieExpiresAt, ssoHours: (sso) => sso.sessionHours });
@@ -66,14 +69,24 @@ function readDeviceClientPolicy(req: FastifyRequest, workspaceId?: string) {
   return req.server.db.transaction((db) => {
     // Recheck the live device credential and its declared resource scope in the policy read's snapshot.
     const offlineUntil = recheckMobileAccessExpiry(db, req);
-    const policy = readClientPolicy(db, requireUser(req).id, workspaceId);
-    return { policy, serverTime: Date.now(), offlineUntil };
+    const { id: userId } = requireUser(req);
+    const { policy, scope } = readClientPolicy(db, userId, workspaceId);
+    const directOwner =
+      workspaceId !== undefined &&
+      scope.kind === "account" &&
+      scope.id === userId &&
+      db
+        .select({ userId: workspaceMembers.userId })
+        .from(workspaceMembers)
+        .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId), eq(workspaceMembers.role, "owner")))
+        .get();
+    return { policy: directOwner ? { ...policy, ownedByCurrentAccount: true as const } : policy, serverTime: Date.now(), offlineUntil };
   });
 }
 
-function sendClientPolicy(
+function sendClientPolicy<Policy>(
   reply: FastifyReply,
-  { policy, serverTime, offlineUntil }: ReturnType<typeof readBrowserClientPolicy>,
+  { policy, serverTime, offlineUntil }: { policy: Policy; serverTime: number; offlineUntil?: number },
   browserMode?: "enabled" | "disabled",
 ) {
   if (reply.request.method === "GET") {
