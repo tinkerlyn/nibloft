@@ -3513,14 +3513,15 @@ puts it there. An open session applies a newer body itself and repairs (`refresh
 4. **Every other page.** The write reads one row of `document_edits` and stores the body as before, byte for byte
    (`bodies.test.ts`).
 
-Measured on the 6,015-block Document (`session.measure.test.ts`, "stores a newer body under unsent editor rows", one
-run on a Mac busy with other test runs, load average about 28): the body write takes 125 ms (median of six later
-writes) with no rows, as on `main`; with unsent typing at the end of a list item the browser joins into the one before,
-457 ms for the write that follows the join and 402 ms (median of six) for later bodies that only add a paragraph. Timed
-alone in the same conditions, `followBody` is 123 ms (median of seven, 71 to 198): the build from the body before and
-the rows 25 ms, the newer body applied to it 12 ms, the build that looks for typing whose place is gone 30 ms, the rest
-reading the rows and the newer body's state. The write holds the replica that long only for a page with unsent editor
-rows, while no session holds it.
+Measured on the 6,015-block Document (`session.measure.test.ts`, "stores a newer body under unsent editor rows", on a
+Mac busy with other test runs): with no rows the body write takes 112 ms, then 85 ms (median of six later writes), as
+on `main`; with unsent typing at the end of a list item the browser joins into the one before, 209 ms for the write
+that follows the join and 193 ms (median of six) for later bodies that only add a paragraph, at a load average of
+about 17. So the rebuild adds about 110 ms to such a write. An earlier run at a load average of about 28 measured 125
+and 402 ms. Timed alone then, `followBody` took 123 ms (median of seven, 71 to 198): the build from the body before
+and the rows 25 ms, the newer body applied to it 12 ms, the build that looks for typing whose place is gone 30 ms, the
+rest reading the rows and the newer body's state. The write holds the replica that long only for a page with unsent
+editor rows, while no session holds it.
 
 ### What remains
 
