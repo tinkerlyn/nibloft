@@ -3,6 +3,8 @@ import { useContext, useEffect, useMemo, useState, type ReactNode } from "react"
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { useAccountPreferences, useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
+import { EditablePage } from "../edit/EditablePage";
+import { useEditorGate, type EditorGateInput } from "../edit/gate";
 import { ReaderActions, usePageReader } from "../../downloads/ReaderActions";
 import { reasons } from "../../downloads/messages";
 import { usePluginCatalog } from "../../plugins/usePluginCatalog";
@@ -18,10 +20,61 @@ import { readerState } from "./state";
 export const FIRST_BATCH = 40;
 export const NEXT_BATCH = 80;
 
-type Props = { pageId: string; pages: Reader["pages"]; otherwise: ReactNode };
+/** The account catalog's pages: titles for the read view, and the frame fields the editor's gate reads. */
+export type CatalogPages = ReadonlyMap<string, { title: string } & Partial<GateFrame>>;
+type GateFrame = Pick<NonNullable<EditorGateInput["page"]>, "kind" | "pageType" | "role" | "locked">;
 
-export function DocumentReader({ pageId, pages, otherwise }: Props) {
-  const access = usePageReader(pageId);
+type Props = {
+  pageId: string;
+  pages: CatalogPages | undefined;
+  otherwise: ReactNode;
+  /**
+   * The editor fills its parent (a full database row's page, under its properties) instead of the rest of the pane
+   * below the page's cover and title.
+   */
+  fill?: boolean;
+};
+
+/**
+ * A page's body: the native editor where the gate allows it (`edit/gate.ts`), otherwise the read view as before. A page
+ * created on this iPad whose draft has not retired keeps `LocalDocument`, so one page never has two editors.
+ */
+export function DocumentReader(props: Props) {
+  return useDocumentEditable(props.pageId, props.pages) ? <EditableRoute {...props} /> : <ReadPage {...props} />;
+}
+
+/**
+ * Whether the page opens in the native editor. Once it has, a change of the page's role or lock is the session's to
+ * show, read-only with its banner, rather than a reason to swap the editor for the read view under the person.
+ */
+export function useDocumentEditable(pageId: string, pages: CatalogPages | undefined) {
+  const gate = useEditorGate();
+  const { account, profile } = useAccountPreferences();
+  const documents = profile?.profile.descriptor.operations.documents;
+  const issuer = account?.identity.issuer;
+  const frame = pages?.get(pageId);
+  const page = frame?.kind && frame.role ? { kind: frame.kind, pageType: frame.pageType ?? null, role: frame.role, locked: frame.locked } : undefined;
+  const open = gate({ documents, page, issuer });
+  const key = `${issuer ?? ""} ${pageId}`;
+  const [opened, setOpened] = useState<string>();
+  useEffect(() => {
+    if (open) setOpened(key);
+  }, [open, key]);
+  return open || (opened === key && !!page && gate({ documents, issuer, page: { ...page, role: "editor", locked: false } }));
+}
+
+function ReadPage(props: Props) {
+  return <ReadBody {...props} access={usePageReader(props.pageId)} />;
+}
+
+function EditableRoute(props: Props) {
+  const access = usePageReader(props.pageId);
+  return (
+    <EditablePage pageId={props.pageId} pages={props.pages} fill={props.fill} queue={access.queue} read={(local) => <ReadBody {...props} access={access} local={local} />} />
+  );
+}
+
+function ReadBody({ pageId, pages, otherwise, access, local = true }: Props & { access: ReturnType<typeof usePageReader>; local?: boolean }) {
   const { queue, readiness } = access;
   const presentation = useAccountPresentation();
   const plugins = usePluginCatalog();
@@ -93,6 +146,8 @@ export function DocumentReader({ pageId, pages, otherwise }: Props) {
   );
   if (state === "loading") content = loading;
   else if (state === "load") content = <ReaderActions reader={access} />;
+  // Under the editor the read view draws the page alone: the editor offers recovered text itself.
+  if (!local) return content;
   // A draft waiting for its body shows the page loading, or why it cannot yet; never the body itself, which it is
   // offered again with, as text to edit, once its own read sees it.
   return <LocalDocument key={pageId} pageId={pageId} waiting={state === "load" ? content : loading}>{content}</LocalDocument>;

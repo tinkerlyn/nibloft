@@ -23,12 +23,15 @@ type Node = {
   prop?: { id: string };
   value?: unknown;
   onEdit?: () => void;
+  fill?: boolean;
+  scroll?: unknown;
 };
 const ui = vi.hoisted(() => ({
   queue: undefined as DownloadQueue | undefined,
   open: vi.fn(),
   request: vi.fn(),
   nodes: new Map<string, Node>(),
+  editable: vi.fn((_pageId: string, _pages: unknown) => false),
 }));
 function record(props: Node) {
   const id = useId();
@@ -43,6 +46,10 @@ function record(props: Node) {
 function container({ children }: Node) {
   return children;
 }
+function scroller({ children, style }: Node & { style?: unknown }) {
+  record({ scroll: style });
+  return children;
+}
 
 vi.mock("react", async () => {
   const { createRequire } = await import("node:module");
@@ -53,7 +60,7 @@ vi.mock("react-native", () => ({
   Pressable: record,
   Text: record,
   View: container,
-  ScrollView: container,
+  ScrollView: scroller,
   StyleSheet: { create: (rules: unknown) => rules, hairlineWidth: 0.5 },
   AppState: { addEventListener: () => ({ remove() {} }) },
   Platform: { select: () => "Menlo" },
@@ -78,7 +85,10 @@ vi.mock("../../src/tasks/TasksView", () => ({}));
 vi.mock("../../src/document/read/blocks", () => ({}));
 vi.mock("../../src/document/read/usePageImages", () => ({ usePageImages: vi.fn(), useCardPreviews: vi.fn() }));
 vi.mock("../../src/document/read/Prose", async () => ({ ReaderContext: (await import("react")).createContext(null) }));
-vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: () => record({ children: "reader" }) }));
+vi.mock("../../src/document/read/DocumentReader", () => ({
+  DocumentReader: ({ fill }: { fill?: boolean }) => record({ children: "reader", fill }),
+  useDocumentEditable: ui.editable,
+}));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => undefined }));
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({}));
 vi.mock("../../src/database/cells", () => ({ Cell: record, CellEditor: record }));
@@ -533,4 +543,22 @@ it("keeps a pinned database subscribed to the account loop without a second fore
   await show(() => has("grid"));
   expect(f.pages.mock.calls.map(([scope]) => scope)).toEqual([selection]);
   expect(f.queue.getSnapshot().pins).toMatchObject([{ kind: "space", id: "w" }]);
+});
+
+it("opens a full row's body in the editor below its properties, and never in the inspector's preview", async () => {
+  const f = await mount();
+  // The gate, as for a row the catalog lists: editable wherever the screen hands it the catalog's pages.
+  ui.editable.mockImplementation((_pageId, pages) => pages !== undefined);
+  onTestFinished(() => void ui.editable.mockImplementation(() => false));
+  await f.render(<DatabaseRowPage {...f.full} online offline={false} />);
+  await show(() => cell("date")?.onEdit);
+  expect(ui.editable).toHaveBeenLastCalledWith("one", f.full.pages);
+  // The editor fills the rest of the pane; the properties scroll on their own above it, at most 40 % of it.
+  expect(nodes().filter((node) => node.children === "reader")).toEqual([expect.objectContaining({ fill: true })]);
+  expect(nodes().some((node) => (node.scroll as { maxHeight?: string } | undefined)?.maxHeight === "40%")).toBe(true);
+  // The inspector's preview reads the body as before: the gate is never asked with the catalog there.
+  await f.render(<DatabaseRowPage {...f.full} online openFull={vi.fn()} />);
+  await show(() => cell("date")?.onEdit);
+  expect(ui.editable).toHaveBeenLastCalledWith("one", undefined);
+  expect(nodes().some((node) => (node.scroll as { maxHeight?: string } | undefined)?.maxHeight === "40%")).toBe(false);
 });

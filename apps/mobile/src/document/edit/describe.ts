@@ -162,18 +162,31 @@ const icons: Record<string, string> = {
   unknown: "questionmark.square.dashed",
 };
 
-function describeCard(doc: Y.Doc, block: ModelBlock, t: (key: MessageKey) => string, pluginName?: (name: string) => string | undefined): CardDescription {
-  const value = valueForRef(doc, block.ref);
-  let content = value instanceof Y.XmlElement ? nodeJSON(value) : [];
-  // A list item the model protects is read inside a list of its own kind, as the read view shows it.
-  const parent = value instanceof Y.XmlElement ? value.parent : null;
-  if ((block.name === "listItem" || block.name === "taskItem") && parent instanceof Y.XmlElement) {
+/**
+ * The read view's reading of the block a card stands for, located by its ref in the editing document: what the card
+ * summarizes and what its sheet draws. A list item the model protects is read inside a list of its own kind.
+ */
+export function readCard(doc: Y.Doc, ref: string, issuer?: string): ReadBlock | undefined {
+  const value = valueForRef(doc, ref);
+  if (!(value instanceof Y.XmlElement)) return;
+  let content = nodeJSON(value);
+  const parent = value.parent;
+  if ((value.nodeName === "listItem" || value.nodeName === "taskItem") && parent instanceof Y.XmlElement) {
     content = [{ type: parent.nodeName, attrs: parent.getAttributes(), content }];
   }
-  const read = content.length ? readBlocks({ type: "doc", content })[0] : undefined;
+  return readBlocks({ type: "doc", content }, issuer)[0];
+}
+
+function describeCard(doc: Y.Doc, block: ModelBlock, t: (key: MessageKey) => string, pluginName?: (name: string) => string | undefined): CardDescription {
+  const read = readCard(doc, block.ref);
   if (!read) return { label: t("mobileDocumentInput.unsupportedBlock"), icon: icons.unknown };
   const preview = lines(read).slice(0, previewLines).join("\n");
-  const card = (label: string, icon: string): CardDescription => ({ label, icon, ...(preview ? { preview } : {}) });
+  return { ...cardName(read, t, pluginName), ...(preview ? { preview } : {}) };
+}
+
+/** The read view's name for a block a card stands for, and its SF Symbol: what the card and its sheet are titled. */
+export function cardName(read: ReadBlock, t: (key: MessageKey) => string, pluginName?: (name: string) => string | undefined): { label: string; icon: string } {
+  const card = (label: string, icon: string) => ({ label, icon });
   switch (read.kind) {
     case "paragraph":
       return card(t("mobileDocumentInput.paragraph"), icons.paragraph);

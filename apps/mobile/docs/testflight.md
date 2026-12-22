@@ -48,6 +48,17 @@ NODE_ENV=production xcodebuild -workspace Nibloft.xcworkspace -scheme Nibloft -c
 A derived-data path of its own keeps the build's intermediate files (several gigabytes) in one folder you can delete
 afterwards. Check `CFBundleVersion` in the archived app's `Info.plist` before going on.
 
+Then run the release check on the archived app, from `apps/mobile` with the settings above exported:
+
+```sh
+pnpm release:check --app "$SCRATCH/Nibloft.xcarchive/Products/Applications/Nibloft.app"
+```
+
+Among other things it fails when the app embeds a check build's switches (`documentEditorCheck`,
+`documentInputPrototype` in `EXConstants.bundle/app.config`). Xcode writes that file from the environment of the build,
+so a shell that still has `NIBLOFT_IOS_DOCUMENT_EDITOR_CHECK` or `NIBLOFT_IOS_DOCUMENT_INPUT_PROTOTYPE` set would put
+them into an App Store build. Do not export an archive that fails it.
+
 The About screen links the source of the exact commit only when `NIBLOFT_APP_SOURCE_SHA` is set to its full SHA
 (`scripts/build-source.cjs`); otherwise it links the repository. Builds 2 to 9 were made without it.
 
