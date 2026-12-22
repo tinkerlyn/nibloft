@@ -598,11 +598,13 @@ still get into it in place of the same characters typed in that row, in two ways
   `send.strict.typing.test.ts`, "FAULT: alone in its place ...". Holding step 1 to the counts too would close most of
   it, but lose typing in order beside a rewrite, which step 1 finds (99 of 10,000 random plans with typing of letters,
   75 with words);
-- **a letter equal to one the person typed, after a Backspace join**: the join writes the line again, and with equal
-  letters on both sides the tracker can take someone else's for the typed one. Mostly the two only change places in the
-  recovery text ("onand " for "and on": `send.strict.typing.test.ts`, "FAULT: joined to the line before ..."); when the
-  typed one was deleted since, someone else's stands in for it (`strict.test.ts`, "FAULT: someone else's letter, joined
-  to the line before ..."). Steps 1 to 3 all find it; of these, step 1 did before.
+- **a letter equal to one the person typed, after a Backspace join, more rarely after Enter**: the edit writes the line
+  again, and with equal letters on both sides the tracker can take someone else's for the typed one. Mostly the two only
+  change places in the recovery text ("onand " for "and on": `send.strict.typing.test.ts`, "FAULT: joined to the line
+  before ..."); when the typed one was deleted since, someone else's stands in for it (`strict.test.ts`, "FAULT: someone
+  else's letter, joined to the line before ..."). Any of the three steps can find it, step 1 as before. In 59,926 random
+  plans with undo, joins and Enter, the recovery text held such a letter in 71 where the lookup before left it out; in
+  68 it stood in for an equal letter the person typed.
 
 **What strict mode guarantees on the iPad.** A batch the server takes strict hides nothing this iPad did not account
 for. Every unit it hides is named by the batch itself (a deletion the person made, a rescue or settle of the tracker)
