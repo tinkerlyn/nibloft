@@ -12,7 +12,7 @@ import { storedBeyond, withoutHeldDeletions } from "./access";
 import { holdsPlaceless, recoverPlaceless, storedServerState } from "./bodies";
 import { createEditingContext, type EditingContext } from "./context";
 import { DocumentController, type ControllerOptions } from "./controller";
-import { setHeadBlock, UPDATE_LIMIT as ROW_LIMIT, type Block, type JournalAdmit } from "./journal";
+import { setHeadBlock, UPDATE_LIMIT as ROW_LIMIT, type Block, type JournalAdmit, type JournalRead } from "./journal";
 import { adds, dropWaiting, openTracked, readStoredRows, serverSnapshot, type StoredRow } from "./moves";
 import { DocumentPoller, SessionRequests, SNAPSHOT_LIMIT, VECTOR_LIMIT, type PolledPage, type RemoteSnapshot, type RemoteWire } from "./remote";
 import type { DependencyRepair, DocumentSnapshot, MoveRepair } from "./send";
@@ -51,7 +51,7 @@ export type SessionOptions = {
   replica: Replica;
   drafts: Pick<DocumentDrafts, "journal" | "sender" | "requests" | "watchAccess" | "retain">;
   /** The download queue's hold (`DownloadQueue.holdForEditing`). */
-  downloads: { holdForEditing(pageId: string): () => void };
+  downloads: { holdForEditing(pageId: string, applies?: () => boolean): () => void };
   wire: RemoteWire;
   /** The account slot's check, as given to `DocumentDrafts`: false once the slot closes. */
   available: () => boolean;
@@ -498,6 +498,12 @@ export class DocumentSession {
   private stopWatch?: () => void;
   private releaseRetain?: () => Promise<void>;
   private readonly releaseHold: () => void;
+  /**
+   * The build has read the page and applies a newer body itself (`refreshBody`): set in the write or snapshot that reads
+   * it, cleared when the build goes. Until then a body the queue stores is stored with the rebuild (`followBody`), and
+   * the build reads it.
+   */
+  private applyingBodies = false;
   private readonly stopSubscription: () => void;
   private readonly polled: PolledPage;
   private closed = false;
@@ -507,7 +513,7 @@ export class DocumentSession {
     readonly pageId: string,
   ) {
     const { replica, downloads } = registry.options;
-    this.releaseHold = downloads.holdForEditing(pageId);
+    this.releaseHold = downloads.holdForEditing(pageId, () => this.applyingBodies);
     this.stopSubscription = replica.subscribe(({ changes }) => this.changed(changes));
     this.polled = {
       pageId,
@@ -660,13 +666,21 @@ export class DocumentSession {
     await drafts.journal.settled().catch(() => undefined);
     if (epoch !== this.epoch || this.closed) return;
     let found: Found;
+    const reads = (found: Found) => {
+      if (epoch === this.epoch && !this.closed) this.applyingBodies = found.kind === "ready";
+    };
     try {
       // A replica restored from a backup is only read. Otherwise the head is written with the read (see `headHeld`).
       const refused = drafts.sender.unsupportedIn(pageId);
       found = replica.restoredFromBackup
-        ? await replica.readSnapshot((tx) => readSession(tx, pageId, refused))
+        ? await replica.readSnapshot(function* (tx) {
+            const found = yield* readSession(tx, pageId, refused);
+            reads(found);
+            return found;
+          })
         : await replica.write(function* (tx) {
             const found = yield* readSession(tx, pageId, refused);
+            reads(found);
             if (found.kind !== "ready") return found;
             yield* holdHead(tx, pageId, found.target.generation);
             // A block for rows that are no longer there blocks nothing: rows the sender turned into recovery text, or
@@ -681,6 +695,7 @@ export class DocumentSession {
       found = { kind: "ended" };
     }
     if (epoch !== this.epoch || this.closed) return;
+    this.applyingBodies = found.kind === "ready";
     if (found.kind !== "ready") {
       this.set({ status: found.kind });
       // The sender reconciles rows of an earlier session or generation before it sends anything of the page.
@@ -745,6 +760,7 @@ export class DocumentSession {
 
   /** Closes and destroys the editing document; queued rows still commit or are refused by their own checks. */
   private teardown() {
+    this.applyingBodies = false;
     this.stopWatch?.();
     this.stopWatch = undefined;
     for (const pane of this.panes) {
@@ -1097,12 +1113,17 @@ export class DocumentSession {
 
   /**
    * Journals a read the editing document holds already (`storeServerState`) with the rows it released meanwhile, as one
-   * group: it commits only while `edited`'s session and generation are the catalog's and the build's head still exists
-   * (`current`). A group refused or failed breaks the chain as any row of it does, and the editing document holds a
-   * read the replica does not, so the session rebuilds from the replica. A failed write rejects every row queued
-   * behind it too: when typing was among them, the session is `failed` as for any failed write of typing (`stop`);
-   * otherwise only the read and its repair were lost, which the next read brings again, and the rebuilt session stays
-   * editable, as one whose read failed on `main` does. Resolves with whether it committed.
+   * group. The group is admitted as any row of typing is (`record`): while the page is a Document this account may read
+   * and the build's head exists. Refused, it breaks the chain as any row does, and the session rebuilds from the
+   * replica. The read itself is stored only while `edited`'s session and generation are still the catalog's (`current`),
+   * as on `main`. When the catalog moved on as the group was written (signed in again, or the server restored), the read
+   * is left out and the session rebuilds, as the editing document holds a read the replica does not; the typing queued
+   * behind it is kept for the reconciliation, as on `main`. Within the same restore generation the server still holds
+   * what the read brought, so its repair is kept too: the iPad's own clocks stay without a gap, and a settle stays with
+   * the move it settles. After a restore the server may not hold it, so the repair goes with the read. A failed write
+   * rejects every row queued behind it too: when typing was among them, the session is `failed` as for any failed write
+   * of typing (`stop`); otherwise only the read and its repair were lost, which the next read brings again, and the
+   * rebuilt session stays editable, as one whose read failed on `main` does. Resolves with whether the read was stored.
    */
   private recordRead(edited: Target, updates: readonly Uint8Array[], read: (tx: WriteTransaction) => Task<void>): Promise<boolean> {
     const chain = this.chain;
@@ -1114,14 +1135,26 @@ export class DocumentSession {
     const pageId = this.pageId;
     const admit: JournalAdmit = function* (tx) {
       if (chain.broken) return false;
-      if (yield* current(tx, pageId, edited)) return true;
+      if ((yield* pageOpen(tx, pageId)) && (yield* headHeld(tx, pageId))) return true;
       chain.broken = chain.refused = true;
       return false;
     };
+    let stored = false;
+    const store: JournalRead = function* (tx) {
+      stored = yield* current(tx, pageId, edited);
+      if (stored) {
+        yield* read(tx);
+        return true;
+      }
+      return (yield* readCatalogState(tx))?.watermark.incarnation === edited.generation;
+    };
     const entries = updates.map((update) => ({ pageId, session: edited.session, generation: edited.generation, update, typed: "" }));
     const { journal } = this.registry.options.drafts;
-    return journal.queueRead(pageId, read, entries, admit).then(
-      () => true,
+    return journal.queueRead(pageId, store, entries, admit).then(
+      () => {
+        if (!stored) this.rebuild(epoch);
+        return stored;
+      },
       () => {
         chain.broken = true;
         if (chain.refused) this.rebuild(epoch);

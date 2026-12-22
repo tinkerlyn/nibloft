@@ -272,6 +272,8 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
     };
     const detachSender = drafts.sender.attach(sendContext, time.timers);
     const holds = new Map<string, number>();
+    /** Per held page, whether each hold's session applies a newer body itself, as the queue asks (`holdForEditing`). */
+    const applying = new Map<string, Set<() => boolean>>();
     const released: string[] = [];
     let queue: DownloadQueue | undefined;
     if (options.realQueue) {
@@ -336,13 +338,17 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
       replica,
       drafts,
       downloads: {
-        holdForEditing(pageId) {
+        holdForEditing(pageId, applies = () => true) {
           holds.set(pageId, (holds.get(pageId) ?? 0) + 1);
-          const release = queue?.holdForEditing(pageId);
+          const set = applying.get(pageId) ?? new Set<() => boolean>();
+          set.add(applies);
+          applying.set(pageId, set);
+          const release = queue?.holdForEditing(pageId, applies);
           let held = true;
           return () => {
             if (!held) return;
             held = false;
+            set.delete(applies);
             holds.set(pageId, holds.get(pageId)! - 1);
             released.push(pageId);
             release?.();
@@ -500,15 +506,15 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
       },
       /**
        * Stores the server's current state of the page as its downloaded body, at the server's sequence, as the download
-       * queue's write does: under unsent editor rows of a page no session holds, with the rebuild (`followBody`).
+       * queue's write does: under unsent editor rows of a page whose session, if any, has not read it yet, with the
+       * rebuild (`followBody`).
        */
       async download(pageId = "p") {
         const { update } = server.snapshot(pageId);
         const version = server.sequence(pageId);
         reads.push({ kind: "body", pageId, order: Number(version) });
-        const held = (holds.get(pageId) ?? 0) > 0;
         await replica.write(function* (tx) {
-          if (!held) yield* followBody(tx, pageId, update, newId);
+          if (![...(applying.get(pageId) ?? [])].some((applies) => applies())) yield* followBody(tx, pageId, update, newId);
           yield* saveBody(tx, pageId, update, catalog.generation);
           yield* tx.run({ table: "download_pages", key: pageId }, "UPDATE download_pages SET version = ? WHERE page_id = ?", [version, pageId]);
         });

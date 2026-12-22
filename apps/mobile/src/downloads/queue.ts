@@ -206,6 +206,11 @@ export class DownloadQueue {
   private refreshDue = new Map<string, number>();
   /** Pages an editing session holds, with the number of holds: their routine refresh is the session's. */
   private editing = new Map<string, number>();
+  /**
+   * Per held page, whether each hold's session applies newer bodies itself (`holdForEditing`): a body stored while none
+   * does is stored with the rebuild (`followBody`).
+   */
+  private applying = new Map<string, Set<() => boolean>>();
   /** The layered reads of pages with editor rows (`readShownDocument`), dropped as their rows, body or access change. */
   private readonly shown = new ShownCache();
   private invalid = true;
@@ -1271,16 +1276,17 @@ export class DownloadQueue {
       ((state.version?.startsWith("pdf:") && state.requiredAssets[0] !== result.requiredAssets[0]) ||
         !matchesPdf({ kind, version: result.version, requiredAssets: result.requiredAssets }, state.assets));
     const entries = kind === "document" ? indexableDocument(result.bytes) : undefined;
-    const { editing } = this;
+    const { applying } = this;
     const { newId } = this.services;
     function* write(tx: WriteTransaction) {
       guard();
       if (stage) yield* stage.publish(tx);
       if (replacement)
         yield* tx.run({ table: "download_assets", key: input.pageId }, "UPDATE download_assets SET grant_pending = 1 WHERE page_id = ?", [input.pageId]);
-      // Unsent editor rows under the body: the rebuild an editing session would make. An open session applies the body
-      // and repairs itself (`refreshBody`).
-      if (kind === "document" && newId && !editing.has(input.pageId)) yield* followBody(tx, input.pageId, result.bytes, newId);
+      // Unsent editor rows under the body: the rebuild an editing session would make. A session that has read the page
+      // applies the body and repairs itself (`refreshBody`); one still opening reads what this write stores.
+      if (kind === "document" && newId && ![...(applying.get(input.pageId) ?? [])].some((applies) => applies()))
+        yield* followBody(tx, input.pageId, result.bytes, newId);
       yield* tx.run(
         { table: "download_pages", key: input.pageId },
         `UPDATE download_pages SET version = ?, wanted_version = NULL, body = coalesce(?, x''),
@@ -1663,15 +1669,21 @@ export class DownloadQueue {
    * While any hold lasts, the queue checks the page for nothing newer, whatever made it due (the routine refresh, the
    * session's journal writes, a reconnect): the session probes the page itself. Releasing the last hold asks for a
    * refresh at once, so that the body catches up with what the session merged; a page that no pin or reader keeps
-   * selected then is refreshed when a reader next opens it.
+   * selected then is refreshed when a reader next opens it. `applies`: whether the session has read the page and applies
+   * a newer body itself, checked in the write that stores one; until then, or without it, as the session says.
    */
-  holdForEditing(pageId: string) {
+  holdForEditing(pageId: string, applies: () => boolean = () => true) {
     this.editing.set(pageId, (this.editing.get(pageId) ?? 0) + 1);
+    const appliers = this.applying.get(pageId) ?? new Set<() => boolean>();
+    appliers.add(applies);
+    this.applying.set(pageId, appliers);
     const pane = this.readers.open(pageId, () => {}, true);
     let held = true;
     return () => {
       if (!held) return;
       held = false;
+      appliers.delete(applies);
+      if (!appliers.size && this.applying.get(pageId) === appliers) this.applying.delete(pageId);
       const remaining = this.editing.get(pageId)! - 1;
       if (remaining) this.editing.set(pageId, remaining);
       else {

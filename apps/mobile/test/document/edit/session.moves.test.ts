@@ -1660,4 +1660,408 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       expect(await d.rows()).toEqual([]);
     });
   }
+  const list = (...items: string[]) => node("bulletList", {}, ...items.map((item) => node("listItem", {}, p(item))));
+  const split = (a: TestPane, index: number, offset: number): Edit => ({ type: "split", at: { block: a.view!.blocks[index]!.ref, offset } });
+
+  for (const strict of [false, true]) {
+    it(`typing Enter moved into a list the browser removes whole: both pieces come back once, read from the row that typed them${strict ? " (strict)" : ""}`, async () => {
+      // " qone qtwo" typed in "Two item", then Enter between the words, in a row of its own: " qtwo" is the Enter's copy.
+      const typing = (a: TestPane) => {
+        expect(a.type(" qone qtwo", 2).status).toBe("applied");
+        expect(a.edit(split(a, 2, "Two item qone".length)).status).toBe("applied");
+      };
+      const { w, d, senderOnline } = await closedJoin({ strict, seeded: [p("Alpha line"), list("One item", "Two item")], typing, act: (web) => web.remove(1) });
+      await d.download();
+      const recovered = (await d.recovered()) ?? "";
+      expect(occurrences(recovered, "qone"), recovered).toBe(1);
+      expect(occurrences(recovered, "qtwo"), recovered).toBe(1);
+      d.sendContext.online = senderOnline;
+      await reopen(w, d);
+      expect(text(w)).toEqual(["Alpha line"]);
+      expect(await d.rows()).toEqual([]);
+      expect(await d.recovered()).toBe(recovered);
+    });
+
+    it(`someone else's word that the person also typed, copied by Enter in the same row into a list the browser removes: nobody's typing, nothing is offered${strict ? " (strict)" : ""}`, async () => {
+      // The person types "tea" after "Alpha line" and presses Enter before the browser's "tea", in one row.
+      const typing = (a: TestPane) => {
+        const acks = a.batch([
+          { type: "insert", at: { block: a.view!.blocks[0]!.ref, offset: "Alpha line".length }, text: "tea" },
+          split(a, 2, "milk ".length),
+        ]);
+        expect(acks.map(({ status }) => status)).toEqual(["applied", "applied"]);
+      };
+      const { w, d, senderOnline } = await closedJoin({ strict, seeded: [p("Alpha line"), list("One item", "milk tea")], typing, act: (web) => web.remove(1) });
+      await d.download();
+      expect(await d.recovered()).toBeUndefined();
+      // The row's typed text, its Enter as a line break: nothing was taken out of it.
+      expect((await d.edits()).map(({ typed }) => typed)).toEqual(["tea\n"]);
+      d.sendContext.online = senderOnline;
+      await reopen(w, d);
+      expect(text(w)).toEqual(["Alpha linetea"]);
+      expect(await d.rows()).toEqual([]);
+      expect(await d.recovered()).toBeUndefined();
+    });
+  }
+
+  it("a sentence with the browser's word, then Enter before that word in a list the browser removes, and access ends: the recovery text is the person's sentence, whole, and holds nothing of the browser's", async () => {
+    const sentence = " and some tea for the party";
+    const typing = (a: TestPane) => {
+      const acks = a.batch([
+        { type: "insert", at: { block: a.view!.blocks[0]!.ref, offset: "Alpha line".length }, text: sentence },
+        split(a, 2, "green ".length),
+      ]);
+      expect(acks.map(({ status }) => status)).toEqual(["applied", "applied"]);
+    };
+    const { d } = await closedJoin({ seeded: [p("Alpha line"), list("Milk", "green tea")], typing, act: (web) => web.remove(1) });
+    await d.download();
+    expect(await d.recovered()).toBeUndefined();
+    await d.publish({ frames: [] });
+    await d.settle();
+    // Access ended: the row's typed text, its Enter as a line break.
+    expect(await d.recovered()).toBe(`${sentence}\n`);
+  });
+
+  describe("the page opened as the newer body is stored: the body write rebuilds until the session has read the page", () => {
+    const cases = [
+      {
+        what: "the iPad's join, which the browser made too",
+        typing: (a: TestPane) => expect(a.edit(join(a)).status).toBe("applied"),
+        act: (web: ReturnType<typeof browser>) => web.join(1),
+        shown: ["Alpha lineBeta line"],
+        recovered: undefined,
+      },
+      {
+        what: "typing in a paragraph the browser joins away",
+        typing: (a: TestPane) => expect(a.type(" ipadtyped").status).toBe("applied"),
+        act: (web: ReturnType<typeof browser>) => web.join(1),
+        shown: ["Alpha lineBeta line ipadtyped"],
+        recovered: undefined,
+      },
+      {
+        what: "typing in a paragraph the browser deletes",
+        typing: (a: TestPane) => expect(a.type(" ipadtyped").status).toBe("applied"),
+        act: (web: ReturnType<typeof browser>) => web.remove(1),
+        shown: ["Alpha line"],
+        recovered: " ipadtyped",
+      },
+    ];
+    for (const { what, typing, act, shown, recovered } of cases)
+      for (const strict of [false, true]) {
+        it(`${what}: the session takes its hold, the body is stored, then the session reads it${strict ? " (strict)" : ""}`, async () => {
+          const { w, d, senderOnline } = await closedJoin({ strict, typing, act });
+          // The hold is taken as the pane opens; the session reads the replica in a later write, queued behind this one.
+          const b = d.open();
+          await d.download();
+          await d.settle();
+          expect(b.text()).toEqual(shown);
+          expect(await d.recovered()).toBe(recovered);
+          d.sendContext.online = senderOnline;
+          for (let i = 0; i < 3; i++) {
+            await d.send();
+            await w.time.advance(PROBE_INTERVAL);
+            await d.settle();
+          }
+          expect(b.text()).toEqual(shown);
+          expect(text(w)).toEqual(shown);
+          expect(await d.rows()).toEqual([]);
+          expect(await d.recovered()).toBe(recovered);
+        });
+      }
+
+    it("through the download queue: the page opens as the queue fetches the newer body, and the session reads the page only once the queue's write has committed", async () => {
+      const { w, d, senderOnline } = await closedJoin({ realQueue: true, typing: (a) => expect(a.edit(join(a)).status).toBe("applied") });
+      const server = w.server as unknown as { snapshot: (pageId: string) => { update: Uint8Array } };
+      const snapshot = server.snapshot.bind(server);
+      const journal = d.drafts.journal as unknown as { settled: () => Promise<void> };
+      const settled = journal.settled.bind(journal);
+      let stored!: () => void;
+      const bodyStored = new Promise<void>((resolve) => (stored = resolve));
+      const stop = d.replica.subscribe(({ changes }) => {
+        if (changes.some(({ table, key }) => table === "download_pages" && key === "p")) stored();
+      });
+      let b: TestPane | undefined;
+      server.snapshot = (pageId) => {
+        if (!b) {
+          // The session's build waits for the journal first: here, for the queue's write too.
+          journal.settled = async () => {
+            journal.settled = settled;
+            await settled();
+            await bodyStored;
+          };
+          b = d.open();
+        }
+        return snapshot(pageId);
+      };
+      cleanup.push(async () => {
+        server.snapshot = snapshot;
+        journal.settled = settled;
+        stop();
+      });
+      const close = d.queue!.viewPage("p");
+      await d.settle();
+      close();
+      expect(b).toBeDefined();
+      server.snapshot = snapshot;
+      expect(b!.text()).toEqual(["Alpha lineBeta line"]);
+      d.sendContext.online = senderOnline;
+      for (let i = 0; i < 3; i++) {
+        await d.send();
+        await w.time.advance(PROBE_INTERVAL);
+        await d.settle();
+      }
+      expect(b!.text()).toEqual(["Alpha lineBeta line"]);
+      expect(text(w)).toEqual(["Alpha lineBeta line"]);
+      expect(await d.rows()).toEqual([]);
+    });
+  });
+  for (const [what, act] of [
+    ["deletes", (web: ReturnType<typeof browser>) => web.remove(1)],
+    ["joins away", (web: ReturnType<typeof browser>) => web.join(1)],
+  ] as const) {
+    it(`a body write that commits while a strict round plans, the browser having ${what === "deletes" ? "deleted" : "joined away"} the paragraph: the round plans again, and the typing shows once`, async () => {
+      const { w, d, senderOnline } = await closedJoin({ strict: true, act });
+      // From the round's full read on, the first snapshot of the replica that reads the plan with its rows: the body
+      // write is queued as that read ends, ahead of the round's write.
+      let armed = false;
+      let body: Promise<void> | undefined;
+      const replica = d.replica as unknown as { readSnapshot: (...args: unknown[]) => Promise<unknown> };
+      const read = replica.readSnapshot.bind(replica);
+      replica.readSnapshot = async (...args: unknown[]) => {
+        const result = await read(...args);
+        if (armed && !body && result && typeof result === "object" && "stored" in result && "plan" in result) body = d.download();
+        return result;
+      };
+      const wire = d.sendContext.wire as unknown as { snapshot: (...args: unknown[]) => Promise<unknown> };
+      const snapshot = wire.snapshot;
+      wire.snapshot = async (...args: unknown[]) => {
+        armed = true;
+        return snapshot(...args);
+      };
+      cleanup.push(async () => {
+        replica.readSnapshot = read;
+        wire.snapshot = snapshot;
+      });
+      d.sendContext.online = senderOnline;
+      await d.send();
+      expect(body).toBeDefined();
+      await body;
+      replica.readSnapshot = read;
+      wire.snapshot = snapshot;
+      for (let i = 0; i < 3; i++) {
+        await d.send();
+        await w.time.advance(PROBE_INTERVAL);
+        await d.settle();
+      }
+      const recovered = (await d.recovered()) ?? "";
+      expect(occurrences(text(w).join("\n"), "ipadtyped") + occurrences(recovered, "ipadtyped"), JSON.stringify({ shown: text(w), recovered })).toBe(1);
+      expect(await d.rows()).toEqual([]);
+    });
+  }
+  describe("the conditions of the body write", () => {
+    it("typing that goes on in a later row from where the row before stopped is one piece of recovery text", async () => {
+      // The first typing in a paragraph writes items of the text's attributes after its letters: from the second on,
+      // each row's typing goes on from the clock where the one before stopped.
+      const typing = (a: TestPane) => {
+        expect(a.type(" qone", 1).status).toBe("applied");
+        expect(a.type(" qtwo", 1).status).toBe("applied");
+        expect(a.type(" qthree", 1).status).toBe("applied");
+      };
+      const { d } = await closedJoin({ typing, act: (web) => web.remove(1) });
+      // Each typing released and journaled on its own.
+      expect((await d.edits()).map(({ typed }) => typed)).toEqual([" qone", " qtwo", " qthree"]);
+      await d.download();
+      expect(await d.recovered()).toBe(" qone\n qtwo qthree");
+    });
+
+    it("a repair larger than a row is not journaled: the typing it would have followed becomes recovery text, once", async () => {
+      // Typing in seven rows, 20,000 letters each: the follow would write all of it again in one row, over 128 KiB.
+      const long = (n: number) => ` q${n}${"x".repeat(20_000)}`;
+      const pieces = [1, 2, 3, 4, 5, 6, 7];
+      const typing = (a: TestPane) => {
+        for (const n of pieces) expect(a.type(long(n)).status).toBe("applied");
+      };
+      const { d } = await closedJoin({ typing });
+      const before = (await d.allRows()).length;
+      await d.download();
+      const rows = await d.allRows();
+      for (const { bytes } of rows) expect(bytes.length).toBeLessThanOrEqual(ROW_LIMIT);
+      // The naming row only: no repair.
+      expect(rows.length).toBe(before + 1);
+      // Each row's piece on a line of its own where the clocks do not go on.
+      expect((await d.recovered())?.replaceAll("\n", "")).toBe(pieces.map(long).join(""));
+    }, 60_000);
+
+    it("own text the server acknowledged and later lost is held as the server's, not written again by the body write's repair", async () => {
+      const w = await world(cleanup);
+      seed(w, [p("Alpha line"), p("Beta line")]);
+      const d = await w.launch();
+      await d.download();
+      const backup = w.server.snapshot("p").update;
+      const web = browser(w);
+      const a = d.open();
+      await d.settle();
+      expect(a.type(" qacked").status).toBe("applied");
+      await d.settle();
+      await d.send();
+      await d.settle();
+      expect(text(w)).toEqual(["Alpha line", "Beta line qacked"]);
+      const senderOnline = d.sendContext.online;
+      d.sendContext.online = () => false;
+      expect(a.type(" qunsent").status).toBe("applied");
+      await d.settle();
+      a.close();
+      await d.settle();
+      // The server loses the acknowledged typing; the browser, which never saw it, joins its paragraph away.
+      w.server.restore("p", backup);
+      web.join(1);
+      await d.download();
+      d.sendContext.online = senderOnline;
+      const b = d.open();
+      await d.settle();
+      for (let i = 0; i < 3; i++) {
+        await d.send();
+        await w.time.advance(PROBE_INTERVAL);
+        await d.settle();
+      }
+      const recovered = (await d.recovered()) ?? "";
+      const shown = text(w).join("\n");
+      for (const word of ["qacked", "qunsent"])
+        expect(occurrences(shown, word) + occurrences(recovered, word), JSON.stringify({ word, shown, recovered })).toBeLessThanOrEqual(1);
+      expect(occurrences(shown, "qunsent") + occurrences(recovered, "qunsent")).toBe(1);
+      expect(b.text().join("\n")).toBe(shown);
+      expect(await d.rows()).toEqual([]);
+    });
+
+    it("rows that wait for something the replica lacks: the body write neither repairs nor recovers", async () => {
+      const { w, d } = await closedJoin();
+      // A remote row of another client whose second item builds on a first one the replica never stored.
+      const other = new Y.Doc();
+      other.clientID = 424242;
+      other.getText("aside").insert(0, "first");
+      const first = Y.encodeStateVector(other);
+      other.getText("aside").insert(5, " second");
+      const waiting = Y.encodeStateAsUpdate(other, first);
+      other.destroy();
+      await d.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "waiting-row", bytes: waiting, origin: "remote" }));
+      const before = (await d.allRows()).length;
+      await d.download();
+      expect((await d.allRows()).length).toBe(before);
+      expect(await d.recovered()).toBeUndefined();
+      expect((await d.edits()).map(({ typed }) => typed)).toEqual([" ipadtyped"]);
+      void w;
+    });
+
+    it("while account recovery holds the replica, the body write leaves the rows as they are", async () => {
+      const { d } = await closedJoin({ act: (web) => web.remove(1) });
+      await d.replica.write((tx) => tx.run({ table: "sync_recovery" }, "INSERT INTO sync_recovery VALUES (1, 'session_expired', 'purge')"));
+      const before = await d.allRows();
+      await d.download();
+      expect((await d.allRows()).map(({ operation_id }) => operation_id)).toEqual(before.map(({ operation_id }) => operation_id));
+      expect(await d.recovered()).toBeUndefined();
+    });
+  });
+});
+
+describe("a read whose group is written after the catalog moved on (signed in again, or the server restored)", { timeout: 30_000 }, () => {
+  /**
+   * Calls `before` as the session hands a read and its repair to the journal (`queueRead`), and `after` once it has:
+   * the catalog's change is written ahead of the group, and the typing behind it.
+   */
+  function aroundGroup(d: Launch, before: () => void, after: () => void) {
+    const journal = d.drafts.journal as unknown as { queueRead: (...args: unknown[]) => Promise<void> };
+    const queueRead = journal.queueRead.bind(journal);
+    journal.queueRead = (...args: unknown[]) => {
+      journal.queueRead = queueRead;
+      before();
+      const done = queueRead(...args);
+      after();
+      return done;
+    };
+    cleanup.push(async () => void (journal.queueRead = queueRead));
+  }
+
+  const cases = [
+    {
+      what: "the read brings the browser's typing, which needs no repair",
+      act: (a: TestPane, web: ReturnType<typeof browser>) => {
+        void a;
+        web.extend(0, " webtext");
+      },
+      own: [] as string[],
+    },
+    {
+      what: "the read's repair writes the iPad's typing again where the browser's join put its paragraph",
+      act: (a: TestPane, web: ReturnType<typeof browser>) => {
+        expect(a.type(" ipadtyped", 1).status).toBe("applied");
+        web.join(1);
+      },
+      own: ["ipadtyped"],
+    },
+    {
+      what: "the read's repair settles the iPad's join, which the browser made too",
+      act: (a: TestPane, web: ReturnType<typeof browser>) => {
+        expect(a.edit(join(a)).status).toBe("applied");
+        web.join(1);
+      },
+      own: ["Beta"],
+    },
+  ];
+
+  for (const { what, act, own } of cases) {
+    for (const change of ["signed in again", "restored to before the browser's change"] as const) {
+      it(`${what}; ${change}: the typing behind the group is kept, and the iPad's text shows once`, async () => {
+        const w = await world(cleanup);
+        seed(w, [p("Alpha line"), p("Beta line")]);
+        const { d, a } = await opened(undefined, w);
+        const backup = w.server.snapshot("p").update;
+        d.setOnline(() => false);
+        d.sendContext.online = () => false;
+        act(a, browser(w));
+        await d.settle();
+        let changing: Promise<void> | undefined;
+        let typed = "";
+        aroundGroup(
+          d,
+          () => {
+            if (change === "signed in again") changing = d.publish({ session: "session-2" });
+            else {
+              w.server.restoreGeneration(RESTORED, new Map([["p", backup]]));
+              changing = d.publish({ generation: RESTORED });
+            }
+          },
+          () => {
+            typed = a.type(" qlate", 0).status;
+          },
+        );
+        d.setOnline(() => true);
+        await w.time.advance(PROBE_INTERVAL);
+        await d.settle();
+        await changing;
+        await d.settle();
+        expect(typed).toBe("applied");
+        // No remote row of the read: it arrived for the catalog before.
+        expect((await d.allRows()).filter(({ origin }) => origin === "remote")).toEqual([]);
+        d.sendContext.online = () => true;
+        for (let i = 0; i < 4; i++) {
+          await d.send();
+          await w.time.advance(30_000);
+          await d.settle();
+        }
+        const shown = text(w).join("\n");
+        const recovered = (await d.recovered()) ?? "";
+        if (change === "signed in again") {
+          // As on `main`, where the read is not stored and the typing is reconciled: on the page.
+          expect(occurrences(shown, "qlate"), JSON.stringify({ shown, recovered })).toBe(1);
+          expect(occurrences(recovered, "qlate")).toBe(0);
+        } else {
+          // Typed after what the read brought, which the restored server lacks: recovery text, as typing after any
+          // read the iPad stored before the restore is.
+          expect(occurrences(shown, "qlate") + occurrences(recovered, "qlate"), JSON.stringify({ shown, recovered })).toBe(1);
+        }
+        for (const word of own) expect(occurrences(shown, word) + occurrences(recovered, word), JSON.stringify({ word, shown, recovered })).toBe(1);
+        expect(await d.rows()).toEqual([]);
+      });
+    }
+  }
 });

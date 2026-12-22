@@ -6,7 +6,7 @@ import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
 import { knownServerState, moveTypedToRecovery } from "./access";
 import { appendDocumentEdit, readPendingRows, UPDATE_LIMIT, type PendingRow } from "./journal";
-import { openTracked, pending, serverSnapshot, type StoredRow, readStoredRows } from "./moves";
+import { openInOrder, openTracked, pending, serverSnapshot, type StoredRow, readStoredRows } from "./moves";
 import { namingGuard, namingUpdate, type StrictRange } from "./strict";
 
 /**
@@ -95,10 +95,49 @@ export function* followBody(tx: WriteTransaction, pageId: string, body: Uint8Arr
     const repair = bodyRepair(previous.body, yield* readStoredRows(tx, pageId), body);
     if (repair) yield* appendDocumentEdit(tx, { pageId, ...target, update: repair, typed: "", operationId: newId() });
   }
-  yield* recoverPlaceless(tx, pageId, body, newId, target);
+  yield* recoverPlaceless(tx, pageId, body, newId, target, previous?.body);
 }
 
-/** One piece of typing whose place is gone: units of one row with consecutive clocks, and their text. */
+/**
+ * Which unsent row typed a unit, for the units those rows inserted: an own copy (a split, a join, an undo) is followed
+ * back to the typing it copied, as the strict plan follows it (`planNames`), on the page built from `before`, the body
+ * the rows were made on. Undefined when the text is not this iPad's typing: a copy of what the server held. When a row
+ * inserted more text than it typed, a copy was not inferred (its source may be collected): none of it is told
+ * from typing, and none is returned.
+ */
+function typists(before: Uint8Array | undefined, stored: readonly StoredRow[], rows: readonly PendingRow[]): (id: Y.ID) => PendingRow | undefined {
+  const own = rows.filter((row) => row.edit && !row.server);
+  const units = new Map<string, PendingRow>();
+  for (const row of own)
+    for (const struct of Y.decodeUpdate(row.bytes).structs)
+      if (struct instanceof Y.Item && struct.content instanceof Y.ContentString)
+        for (let offset = 0; offset < struct.length; offset++) units.set(`${struct.id.client}:${struct.id.clock + offset}`, row);
+  // A row that only deletes names recovered typing, already out of its row's typed text.
+  const named = Y.mergeDeleteSets(own.map(({ bytes }) => Y.decodeUpdate(bytes)).flatMap(({ structs, ds }) => (structs.length ? [] : [ds])));
+  const { doc, tracker } = openInOrder(before, stored);
+  try {
+    const roots = new Map<string, Y.ID>();
+    const written = new Map<PendingRow, number>();
+    for (const [unit, row] of units) {
+      const [client, clock] = unit.split(":").map(Number) as [number, number];
+      let root = Y.createID(client, clock);
+      for (let step = 0, source = tracker.copiedFrom(root); source && step < 32; step++, source = tracker.copiedFrom(root)) root = source;
+      roots.set(unit, root);
+      if (root.client === client && root.clock === clock && !Y.isDeleted(named, root)) written.set(row, (written.get(row) ?? 0) + 1);
+    }
+    const unsure = new Set(own.filter((row) => (written.get(row) ?? 0) > row.typed.replaceAll("\n", "").length));
+    return (id) => {
+      const root = roots.get(`${id.client}:${id.clock}`);
+      const row = root && units.get(`${root.client}:${root.clock}`);
+      return row && !unsure.has(row) ? row : undefined;
+    };
+  } finally {
+    tracker.destroy();
+    doc.destroy();
+  }
+}
+
+/** One piece of typing whose place is gone: units with consecutive clocks one row typed, and their text. */
 type Piece = { row: PendingRow; ids: Y.ID[]; text: string };
 
 /**
@@ -108,7 +147,7 @@ type Piece = { row: PendingRow; ids: Y.ID[]; text: string };
  * nowhere, on the iPad or on the server. A unit the server holds (sent, its reply lost) was there for whoever deleted or
  * moved it: delete wins, and that device's copy may show it. Pieces in sequence order, then clock order.
  */
-function placeless(body: Uint8Array, stored: readonly StoredRow[], rows: readonly PendingRow[]): Piece[] | undefined {
+function placeless(body: Uint8Array, stored: readonly StoredRow[], rows: readonly PendingRow[], before?: Uint8Array): Piece[] | undefined {
   const doc = new Y.Doc({ gc: false });
   try {
     const holds = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(body));
@@ -119,6 +158,7 @@ function placeless(body: Uint8Array, stored: readonly StoredRow[], rows: readonl
     if (pending(doc)) return;
     const deleted = Y.mergeDeleteSets(stored.map(({ bytes }) => Y.decodeUpdate(bytes).ds));
     const pieces: Piece[] = [];
+    let typist: ((id: Y.ID) => PendingRow | undefined) | undefined;
     for (const row of rows) {
       if (!row.edit || row.server) continue;
       let piece: Piece | undefined;
@@ -135,8 +175,15 @@ function placeless(body: Uint8Array, stored: readonly StoredRow[], rows: readonl
             piece = undefined;
             continue;
           }
+          typist ??= typists(before, stored, rows);
+          const typedBy = typist(id);
+          if (!typedBy) {
+            piece = undefined;
+            continue;
+          }
           const last = piece?.ids[piece.ids.length - 1];
-          if (!piece || !last || last.client !== id.client || last.clock + 1 !== id.clock) pieces.push((piece = { row, ids: [], text: "" }));
+          if (!piece || !last || piece.row !== typedBy || last.client !== id.client || last.clock + 1 !== id.clock)
+            pieces.push((piece = { row: typedBy, ids: [], text: "" }));
           piece.ids.push(id);
           piece.text += struct.content.str[offset];
         }
@@ -159,12 +206,19 @@ function placeless(body: Uint8Array, stored: readonly StoredRow[], rows: readonl
  * page's own unsent rows inserted, each deleted in `server` with the rows applied. Run again, it finds nothing more.
  * Returns whether it wrote.
  */
-export function* recoverPlaceless(tx: WriteTransaction, pageId: string, server: Uint8Array, newId: () => string, known?: Target): Task<boolean> {
+export function* recoverPlaceless(
+  tx: WriteTransaction,
+  pageId: string,
+  server: Uint8Array,
+  newId: () => string,
+  known?: Target,
+  before?: Uint8Array,
+): Task<boolean> {
   const rows = yield* readPendingRows(tx, pageId);
   if (!rows.some((row) => row.edit && !row.server)) return false;
   const target = known ?? (yield* editorTarget(tx, pageId, rows));
   if (!target) return false;
-  const pieces = placeless(server, yield* readStoredRows(tx, pageId), rows);
+  const pieces = placeless(server, yield* readStoredRows(tx, pageId), rows, before);
   if (!pieces?.length) return false;
   const typed = new Map<string, string>();
   const named: Y.ID[] = [];

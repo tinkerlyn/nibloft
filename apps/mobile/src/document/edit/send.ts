@@ -1241,7 +1241,10 @@ export class DocumentSender {
       });
   }
 
-  /** Changes the head rows of a refused request in one committed write, if they are still the head. */
+  /**
+   * Changes the head rows of a refused request in one committed write, if they are still the head with the typed text
+   * they had: a body write that took typing out of them meanwhile (`recoverPlaceless`) makes the caller plan again.
+   */
   private amend(id: string, plan: Plan, rows: readonly PendingRow[], work: (tx: WriteTransaction) => Task<void>) {
     const { policy, available } = this.options;
     return this.replica.write(function* (tx) {
@@ -1249,7 +1252,11 @@ export class DocumentSender {
       guardCommit(tx, () => {
         if (!available()) throw new ConnectionError("cancelled");
       });
-      if (!sameContext(current, plan) || !current.writable || rows.some((row, i) => current.sendable[i]?.operationId !== row.operationId)) {
+      if (
+        !sameContext(current, plan) ||
+        !current.writable ||
+        rows.some((row, i) => current.sendable[i]?.operationId !== row.operationId || current.sendable[i]?.typed !== row.typed)
+      ) {
         throw new ContextChanged();
       }
       yield* work(tx);
