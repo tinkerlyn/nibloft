@@ -29,7 +29,9 @@ const snapshotScope = {
 
 export const mobileArea: MobileArea = {
   describe: () => ({
-    operations: { documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: DEVICE_COLLAB_PATH } },
+    operations: {
+      documents: { snapshot: true, updates: true, strictUpdates: true, changes: true, liveRead: true, presence: true, livePath: DEVICE_COLLAB_PATH },
+    },
   }),
   routes: async (app) => {
     const { db, collab } = app;
@@ -83,8 +85,15 @@ export const mobileArea: MobileArea = {
             const { user, sessionId } = req.mobilePrincipal!;
             assertMobileGeneration(tx, input.incarnation);
             requireDocument(tx, user.id, id, true);
-            const result = applyDocumentUpdates(tx, collab, id, { userId: user.id, sessionId, incarnation: input.incarnation }, updates, Date.now(), (bytes) =>
-              charge(user.id, sessionId, bytes, reply),
+            const result = applyDocumentUpdates(
+              tx,
+              collab,
+              id,
+              { userId: user.id, sessionId, incarnation: input.incarnation },
+              updates,
+              Date.now(),
+              (bytes) => charge(user.id, sessionId, bytes, reply),
+              input.strict === true,
             );
             return { clock: clockOf(tx), result, author: user.id };
           },

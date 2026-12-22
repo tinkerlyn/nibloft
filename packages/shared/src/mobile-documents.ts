@@ -29,6 +29,8 @@ export const mobileDocumentSnapshotSchema = documentPosition.extend({
 export const mobileDocumentUpdatesSchema = z.strictObject({
   id: pageId,
   incarnation,
+  /** Strict updates (`operations.documents.strictUpdates`): refuse a batch that hides content it does not name. */
+  strict: z.boolean().optional(),
   updates: z
     .array(z.strictObject({ id: updateId, update: base64 }))
     .min(1)

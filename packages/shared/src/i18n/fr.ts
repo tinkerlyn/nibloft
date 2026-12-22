@@ -791,6 +791,7 @@ export const fr: Messages = {
   "error.documentUpdateExpired": "Le délai de renvoi de cette modification est dépassé.",
   "error.documentUpdateIdReused": "Cet identifiant est déjà utilisé pour une autre modification du document.",
   "error.documentClockSkew": "Corrigez l’heure de l’appareil avant de réessayer.",
+  "error.documentUpdateHidesContent": "Quelqu’un a modifié cette partie du document entre-temps. Votre modification sera renvoyée dès que le document sera à jour.",
   "lock.badge": "Verrouillée",
   "lock.databaseHint": "Verrouillée : les colonnes et les vues ne peuvent pas être modifiées, les lignes peuvent toujours être ajoutées et remplies.",
   "lock.keywords": "verrouiller déverrouiller verrou lecture seule figer lock",

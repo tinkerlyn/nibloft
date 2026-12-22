@@ -19,7 +19,7 @@ export const mobileOperationsSchema = z.object({
     galleryCreate: flag, galleryPlacement: flag, galleryBlueprintVersion: version.optional(),
   }).optional(),
   documents: z
-    .object({ snapshot: flag, updates: flag, changes: flag, liveRead: flag, presence: flag, livePath: z.string().startsWith("/").optional() })
+    .object({ snapshot: flag, updates: flag, strictUpdates: flag, changes: flag, liveRead: flag, presence: flag, livePath: z.string().startsWith("/").optional() })
     .optional(),
   assets: z
     .object({

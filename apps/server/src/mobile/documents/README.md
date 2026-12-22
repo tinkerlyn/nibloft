@@ -1,6 +1,6 @@
 # iPad Document snapshots and updates
 
-Use a device access token. Discovery advertises `documents.snapshot`, `documents.updates` and `documents.changes` on mobile contract 2. Every route uses the fixed `/api/mobile/v1/documents` prefix. Documents include ordinary pages and row bodies.
+Use a device access token. Discovery advertises `documents.snapshot`, `documents.updates` and `documents.changes` on mobile contract 2, and `documents.strictUpdates` where the update route takes strict batches ([Strict updates](#strict-updates)). Every route uses the fixed `/api/mobile/v1/documents` prefix. Documents include ordinary pages and row bodies.
 
 ## Read and catch up
 
@@ -31,6 +31,319 @@ Receipts reuse the S06 table, lineage, generation, retention cutoff and 30-day w
 
 The authoritative data is Yjs. The server projects JSON for existing features and encodes the snapshot directly from Yjs, preserving unfamiliar XML nodes, marks and attributes as Yjs items. Deletions and conflicts use the regular Yjs rules. A browser history restore deletes the existing body items and inserts the restored version into the same room. When an offline device returns, inserts at surviving parent items can merge alongside restored content. Edits inside a deleted block can be hidden by that deletion. The browser and the device converge on the same resulting body.
 
+## Strict updates
+
+Yjs has no move and no conflict: an update always applies. Two outcomes are acknowledged as `applied` although the
+device's intent is lost:
+
+- **Content that arrives deleted.** The device typed into a paragraph or text node that another client has since
+  deleted or moved (a move is a delete and a copy: the browser's Backspace join deletes the second paragraph, and
+  y-tiptap deletes a paragraph's second text node when it merges it into the first). The characters integrate as
+  deleted and show nowhere.
+- **Content deleted unseen.** The device deletes a node (its join deletes the second paragraph and copies its text into
+  the first) that another client has typed into since the device last read. The deletion takes the other client's
+  characters with it.
+
+A device that asks for strict updates has such a batch refused, with nothing committed, unless the batch's own delete
+sets name that content. Naming content says the device has seen it: it read the server's state and copied the content
+elsewhere (a repair) or decided to drop it. A refused device reads, repairs and sends again. A server without the
+request field, or a device that does not send it, works as before.
+
+Each rule below names the test that pins it. Tests are in `test/mobile-documents-strict.test.ts` unless another file
+is named.
+
+### Request and discovery
+
+Discovery advertises `operations.documents.strictUpdates: true` (**test/mobile-discovery.test.ts**). Only then send
+`"strict": true` in the update request, `{ id, incarnation, strict, updates }`; an older server refuses the unknown
+field with `400 invalid_input`. A value other than `true` or `false` is `400 invalid_input`, and the batch limits are
+unchanged (**validates the field and keeps the batch limits**); a batch at the size limits still fits the route's JSON
+cap with the field (**fits a batch at the size limits, with the field, in the route's JSON cap**). Without the field,
+or with `false`, the route is unchanged: the server attaches no check and decodes nothing more. A batch it takes gets
+the same reply and the same stored state with the field absent, `false` or `true` (**gives the same reply and stored
+body with the field absent, false or true for a batch it accepts**), and the existing tests in
+`test/mobile-documents.test.ts` run unchanged.
+
+### The rule
+
+While staging, the server collects for each fresh update:
+
+- **arrives deleted**: content units the update inserts that are deleted when its transaction ends;
+- **deletes**: content units that existed before the update's transaction and that the transaction deletes, whether the
+  update's delete set names them or they go with a node it deletes.
+
+A **content unit** is a sequence item (not a map entry) holding text (`ContentString`), an embed (`ContentEmbed`) or a
+node (`ContentType`): characters, inline embeds, paragraphs, text nodes, list items, hard breaks and other atoms.
+Formatting marks (`ContentFormat`) and deleted placeholders are not content, and neither is an attribute (a map entry),
+whatever its value. When the value is itself a Yjs type, which no editor writes, the characters, embeds and nodes in
+that type's own sequence are content like any others (**an attribute whose value is a Yjs type (no editor writes
+one)**, three tests: an empty type deleted with its node is taken, one holding text is refused as `deletes_unnamed`,
+and one set on a node the server collected is taken empty and refused as `arrives_deleted` holding text).
+
+The batch is refused when a collected unit is not in the union of the delete sets of the request's fresh updates. In
+one sentence: a strict batch is taken only if it names everything it deletes and everything of its own that is deleted
+on arrival.
+
+- **Each unit by its own ID.** Naming a node does not name what is in it, and naming characters does not name their
+  node or text node (**names nothing when the delete set names the node only: what is in it is content too**; the
+  fixture cases `hardBreakJoinedAway` and `listItemDeletedList`, where naming only the characters or only the nodes is
+  refused).
+- **Per batch.** A unit may be named by any fresh update of the request, before or after the one that deletes or
+  inserts it (**is found when the browser's join is in a …, and taken once the typing is named**; **counts a name in
+  any fresh update of the batch, an earlier one too**). Naming part of a unit's characters is not enough (the same
+  first test).
+- **Only fresh updates count.** An update taken earlier under its ID adds nothing, and counting it too would change no
+  answer, so no test can observe the difference: its delete set was applied when it was taken, so what it names was
+  deleted before this batch began and no update of the batch can delete it again, and it cannot name content the
+  batch brings in, which the server did not hold then.
+- **Names refer to what the server holds.** A delete set naming an item the server lacks leaves the update pending, as
+  without strict mode: `409 document_dependencies_missing`. An edit and the repair naming its content therefore travel
+  in one request, the edit first (**refuses a name for content the server lacks as missing dependencies, so the edit
+  comes before its names**).
+
+### Refusal
+
+| Response | Meaning or action |
+| --- | --- |
+| `409 document_update_hides_content` | The body is `{ error, message, id, reason }`: `id` is the first fresh update in input order with unnamed content, and `reason` is `arrives_deleted` (content it inserts arrives deleted) or `deletes_unnamed` (it deletes content the batch does not name); `deletes_unnamed` when one update does both. Read the difference from the state the updates were made on, repair, and send the same IDs and bytes again followed by the repair, in one request. |
+
+The reply follows input order, not the reason (**names the first update in input order with unnamed content, and
+deletes_unnamed when one update does both**). It lists no items and carries no server state: the device needs the
+snapshot difference to repair anyway, and the rule is deterministic over the state it reads, so a device can check its
+repair before sending it. The message is user-visible text in the user's language, in all five languages
+(`error.documentUpdateHidesContent`).
+
+**Order of refusals.** A strict request meets the route's checks in this order: the request limits, the envelope
+(`400 invalid_input`), access and generation, the update IDs (`409 document_update_expired`,
+`document_update_id_reused`, `document_clock_skew`), the write budget (`429 too_many_requests`) and the Document's size
+(`413 document_too_large`); then, update by update, decoding and applying (`400 invalid_document_update`) and missing
+dependencies (`409 document_dependencies_missing`); then the strict check (`409 document_update_hides_content`); and
+last the projection of the resulting body (`400 invalid_document_update` when it cannot be projected,
+`413 document_too_large` above 16 MiB). So a batch repaired after a strict refusal can still be refused by the
+projection.
+
+**A failure of the check itself** refuses the request with `400 invalid_document_update`, as an update Yjs cannot apply
+is, with nothing committed; it never becomes a server error (**a failure of the check itself**: a throw injected into
+each step, and a failure inside Yjs's transaction kept for the end). Strict mode never answers with a server error where
+plain mode takes an update or refuses it: over 3,000 mutated updates on two server states, it gave plain mode's answer
+or refused the update as `document_update_hides_content`, and the check itself never failed (**never answers with a
+server error where plain mode takes the update or refuses it, over mutated updates**).
+
+The check runs inside the immediate transaction after staging. Before it, only the receipt retention step has written:
+it advances the retention cutoff, deletes receipts past it in the four receipt tables, and expires the bootstrap reply,
+personal receipts and database creates past it. A refusal rolls all of that back with the transaction. Nothing is
+committed: the stored Yjs state and revision, the JSON projection, search text, edit stamp, history versions and their
+authors, receipts, changes journal and Document head, mentions, reminders, backlinks and other delivery intent, the live
+room's content and what its browser peers receive all stay as they were (**leaves the body, projection, search, history
+and its authors, receipts, journal, head, effects, room and peers as they were**, which compares each item by item
+before and after a refused batch that would have added a mention, a page link and a date reminder, then checks that the
+browser's next version is credited to the browser's user alone). The fixture cases also check the stored body after each
+refusal.
+
+A refused batch is charged like any batch with fresh IDs, since the server staged the Document (**charges a refused
+batch like any batch with fresh IDs, against the session's write budget**).
+
+### Examples
+
+These pass through the real web binding: `apps/web/test/strictDocumentUpdateFixtures.test.ts` writes what y-tiptap
+3.3.1's sync plugin over the web editor's schema and the iPad's document model (`MoveTracker` included) produce into
+`packages/document-model/test/fixtures/strict-updates.json`, and fails when the file no longer matches
+(`UPDATE_DOCUMENT_FIXTURES=1` rewrites it). **%s on a %s** sends each case to the route on a collected stored body, an
+uncollected stored body and a live room with a connected browser, and checks the stored body and what the browser
+shows.
+
+The base is `Alpha line` and `Beta line` unless the case says otherwise.
+
+| Case | The iPad | The browser | Strict outcome |
+| --- | --- | --- | --- |
+| `joinedAway` | types ` ipad` at the end of `Beta line` | Backspace joins `Beta line` into `Alpha line` | `arrives_deleted`; with the iPad's repair (a follow that copies ` ipad` and names the original) taken: `Alpha lineBeta line ipad` |
+| `joinOverTyping` | joins `Beta line` into `Alpha line` | types ` browser` at the end of `Beta line` | `deletes_unnamed`; with the repair (a rescue that copies ` browser` and names it) taken: `Alpha lineBeta line browser` |
+| `mergedTextNode` | types `Z` at the end of a paragraph's second text node (`web` and `ipad`) | types `W` at the end, and y-tiptap merges the second text node into the first | `arrives_deleted`; with the repair taken: `webipadZW` |
+| `joinedInto` | types ` ipad` after `Alpha` | joins `Beta line` into `Alpha line` | taken: `Alpha ipad lineBeta line` |
+| `enterMiddle` | types ` ipad` after `line` | Enter after `Alpha` | taken: `Alpha ipad`, ` line`, `Beta line` (typing left behind) |
+| `enterStart` | types ` ipad` after `Alpha` | Enter at the start | taken: an empty paragraph, `Alpha ipad line`, `Beta line` |
+| `wordRewritten` | types ` ipad` at the end of `the cat sat on the mat` | replaces `cat` with `dog` | taken: `the dog sat on the mat ipad` |
+| `paragraphReplaced` | the same | replaces the whole text with `something else` | taken: `something else ipad` |
+| `listEnter` | types ` ipad` at the end of the list item `one` | Enter after `o` | taken: `o ipad`, `ne`, `two` (typing left behind) |
+| `concurrentTyping` | types ` ipad` after `Alpha` | types ` web` at the end | taken: `Alpha ipad line web` |
+| `concurrentDeletes` | deletes `Alpha ` | deletes `ha li` | taken: `ne` |
+| `attributes` | sets the alignment and edit stamps on both paragraphs | sets them on the first and deletes the second | taken: `Alpha line` |
+| `blockType` | makes the first paragraph a level-2 heading | makes it a level-3 heading | taken: `Alpha line` twice (text shown twice) |
+| `boldInJoined` | joins `Beta line` into `Alpha line` | bolds `Beta` | taken: `Alpha lineBeta line`, without the bold |
+| `boldJoinedAway` | bolds `Beta` | joins `Beta line` into `Alpha line` | taken: `Alpha lineBeta line`, without the bold |
+| `hardBreakJoinedAway` | inserts a hard break after `Beta` | joins `Beta line` into `Alpha line` | `arrives_deleted`, also with the repair; see below |
+| `listItemDeletedList` | in `Intro` and a list of `one` and `two`: Enter at the end of `two`, then types `three` | deletes the list | `arrives_deleted`, also with the repair; see below |
+
+Two cases the iPad has to name itself, because its repairs follow neither:
+
+- **A hard break in a paragraph the browser joined away.** The iPad's hard break splits the text node: it inserts a
+  hard-break node, a new text node and a copy of ` line`, and deletes the original ` line`, which its own delete set
+  names. The browser's join deletes the paragraph, so all three arrive deleted. `MoveTracker` does not follow a hard
+  break, so the edit with its repair is refused again. A batch that also names the hard-break node, the new text node
+  and the copied characters is taken; naming only the characters, or only the nodes, is refused. The body reads
+  `Alpha lineBeta line`, with the browser's copy of the text and without the hard break.
+- **A list item made with Enter in a list the browser deleted.** The iPad's first update inserts a list item and its
+  paragraph; its second, a text node and `three`. All of it arrives deleted under the deleted list, and the repair
+  places nothing. Naming only the characters is refused at the first update, which names nothing of its own; naming
+  only the nodes is refused at the second, whose characters stay unnamed. Naming both is taken, and the body reads
+  `Intro`.
+
+### Where the line is drawn
+
+- **Attributes are not content.** Map entries lose last-writer-wins conflicts all the time: the web stamps `editedBy`,
+  `editedByName` and `editedAt` on every edited block, and both sides write block attributes. Yjs deletes the losing
+  value on arrival, and deletes a node's attributes with the node. Counting them would refuse ordinary concurrent
+  editing. y-tiptap 3.3.1 and the document model write attributes with `setAttribute` and plain values (`ContentAny`);
+  neither writes a Yjs type as an attribute value.
+- **Formatting marks are not content.** Yjs's own cleanup deletes redundant marks after remote edits, and a concurrent
+  mark on moved text stays on the deleted original on the web too. A mark lost with a joined paragraph loses
+  formatting, not text.
+- **Everything else in a body is text or a node**: the projection accepts only elements, text nodes and strings.
+
+Pinned by **does not count attributes or marks it deletes with a node** and the fixture cases `attributes`,
+`blockType`, `boldInJoined` and `boldJoinedAway`.
+
+### What the check relies on in Yjs 13.6.33
+
+- `cleanupTransactions` emits `beforeObserverCalls` after sorting and merging `transaction.deleteSet` and before its
+  `finally` collects garbage (`tryGcDeleteSet`). At that point the delete set lists every item the transaction deleted:
+  those the update's delete set names (`readAndApplyDeleteSet`, `Item.delete`), the live children and attributes of a
+  deleted node (`ContentType.delete`), items integrated under a parent deleted in the same transaction and map values
+  that lost (`Item.integrate`). Each still has its content, `parent` and `parentSub`, and `transaction.beforeState`
+  tells which existed before (**lists deleted items, still whole, in the transaction's delete set before collecting
+  them**).
+- Staging always starts collected. The staging document is `gc: true` and collects deleted content as it loads its
+  base, whether that is a stored body written collected or uncollected, or the room's state; Hocuspocus 4.9 rooms are
+  `gc: true` themselves (**collects deleted content when it loads a state, so an uncollected stored body is staged
+  collected**). Content a device typed into a node the server deleted before the batch therefore arrives under a
+  collected neighbour or parent: `Item.getMissing` leaves it without a parent, `Item.integrate` writes a `GC` struct,
+  and it enters no delete set. Only a node deleted in the update's own transaction leaves a deleted item
+  (**integrates typing under a collected paragraph as a GC struct that enters no delete set; under one deleted in the
+  same transaction, as a deleted item that does**). So "arrives deleted" is read from the update's own structs, decoded
+  once while its encoding is checked, against the staging store after the transaction: a range counts when the store
+  holds a deleted item or a `GC` there. Through the route: the fixture cases and **is found when the browser's join is
+  in a …** on all three server states, and **is found when the update's own delete set takes the node it types into,
+  in the same transaction**.
+- An item's info byte names its content in its low five bits and sets bit 6 for a map entry (`Item.write`), but Yjs
+  reads bit 6 only for an item without an origin: one with an origin takes its parent and key from its neighbour when it
+  integrates, and the decoder drops the key. So an item counts as a map entry when the item stored for it has a key;
+  where it landed as a `GC` struct, when it has no origin and bit 6 set, as Yjs reads it; an item with an origin that
+  landed as a `GC` struct counts as content (**reads a map entry from the stored item, not from bit 6 of an item with an
+  origin, which Yjs ignores**; **is not content when the device's attribute value loses to a concurrent one, a map entry
+  it reads from the stored item**). `assertUpdateEncoding`'s decoder records the info bytes as it checks the encoding;
+  there is no second decoder (**keeps the map-entry bit in an item's info byte when the update leaves the key out, and
+  these content types**, which fails if a Yjs upgrade changes the info byte's meaning).
+- Yjs integrates only the last group of structs an update lists for a client (`readClientsStructRefs`), while
+  `decodeUpdate` returns them all. The check reads only that last group, and only the clocks the store holds after the
+  update, so content Yjs never integrated is not judged (**judges an update that lists a client twice by the group Yjs
+  integrates, as plain mode takes it**; **judges only the group Yjs integrates when a dropped group lists clocks the
+  store holds**). Clocks the store held before the update are not counted as arriving either (**does not count what an
+  update repeats from the server's state as arriving, even after its paragraph was joined away**).
+- Only the update's own transaction counts (`Y.applyUpdate` marks it non-local). The formatting cleanup
+  (`cleanupYTextAfterTransaction`) runs in later local transactions and deletes only marks (**runs its formatting
+  cleanup in later local transactions that delete only marks**).
+
+### Replays
+
+A request whose updates were all taken earlier returns the saved receipts, strict or not, without staging. A request
+that mixes taken and fresh updates stages and checks the fresh ones; when they are refused, nothing is committed and no
+receipt is returned, the taken ones' included, and the next request still gets the taken ones' saved receipts
+(**answers taken updates with their saved receipts, strict or not, and keeps them through a refused mix**). Receipts
+bind the page and the bytes, not the mode: a batch refused in strict mode can be sent without it under the same IDs
+and is then taken as before, with the loss strict mode would have prevented (**takes a refused batch without strict
+mode, under the same IDs, as before: the text is lost**).
+
+### Cost
+
+The check reads only what the batch touches: the fresh updates' structs, and the staging store's items in the ranges
+each transaction deletes, with one binary search per range against the batch's merged delete set. It does not walk the
+Document. No migration and no new storage.
+
+Route measurements, `test/mobile-documents-strict-cost.test.ts`: the same accepted batch sent plain and strict, each to
+a fresh page holding the same stored body, in alternating order; medians of seven pairs on a development machine with
+other work running. Times are from one run of the file alone; the ratios span four such runs.
+
+| Stored body | Batch | Plain | Strict | Median paired ratio |
+| --- | --- | --- | --- | --- |
+| 421 KB, 3,000 paragraphs | 16 updates typing into 16 paragraphs | 22.2 ms | 21.7 ms | 0.96–1.00 |
+| 421 KB, 3,000 paragraphs | one update deleting 500 paragraphs | 19.2 ms | 18.3 ms | 0.99–1.04 |
+| 4.3 MB, 30,000 paragraphs | 16 updates typing into 16 paragraphs | 220.0 ms | 213.3 ms | 0.94–0.98 |
+| 4.3 MB, 30,000 paragraphs | one update deleting 500 paragraphs | 216.2 ms | 207.0 ms | 0.95–1.00 |
+| 4.3 MB, 30,000 paragraphs | one update deleting 7,500 scattered paragraphs | 559.8 ms | 555.7 ms | 0.99–1.08 |
+
+The difference is within noise; the full-Document work of every write dominates. Run beside other test files, the
+ratios stayed between 0.94 and 1.05 except once, 1.87 for the scattered delete, a batch whose plain time alone ranged
+from 296 to 578 ms between runs; so the test fails only above 3.
+
+### Budget and liveness
+
+A refused round costs the device two requests, the send and the snapshot difference, and the send is charged against
+the write budget like any batch with fresh IDs: one unit for each started 512 KiB of Document and batch, up to 32.
+The worst case for a device refused every time, in one minute:
+
+- **Documents under 512 KiB with their batch** cost one unit a batch: the session's 30 requests bind first, at 15
+  refused rounds and 15 units of the session's 32 (**lets a device refused every round on a small Document make 15
+  rounds of send and read a minute, then 429**).
+- **Larger Documents** cost more units a batch, and the session's 32 units bind from three units (over 1 MiB): a 2 MiB
+  Document costs five units, so six refused batches fit (**charges a refused batch like any batch with fresh IDs,
+  against the session's write budget**). A Document near 16 MiB costs 32 units: one batch a minute, refused or not, as
+  without strict mode.
+- Units also count against the account's 64 a minute, which all its sessions share.
+
+A resend is refused again only if another client adds content to what the batch deletes, or deletes what it types
+into, between the device's read and the server staging the resend. Measured against a real room with a connected
+browser (**liveness against a browser typing into the paragraph the device joins (real room)**; five runs each):
+
+| Browser | Between the device's read and its send | Refused rounds | Requests, first read included | Until taken |
+| --- | --- | --- | --- | --- |
+| types one character after each of the device's first four reads | none | 4, then taken | 10 | — |
+| types every 40 ms for 400 ms | none | 1 | 4 | 59–61 ms |
+| types every 40 ms for 400 ms | 30 ms | 2–3 | 6–8 | 123–165 ms |
+| types every 100 ms for 1 s | 60 ms | 1–2 | 4–6 | 172–289 ms |
+| types every 4 ms for 120 ms (a burst no person types) | none | 10–12; in four runs the test device fell back after 12 | 22–26 | 93–124 ms |
+
+The first row is exact and pinned. In the others, everything the device read and repaired is shown; the fallback runs
+lost one character each, typing still on its way to the room when the plain send was taken. A device should stop after
+a few refused rounds in a row and fall back before it reaches the session's 30 requests.
+
+### What strict mode does not catch
+
+- **Edits that do not pass through this route.** A browser that moves a paragraph before it has received the device's
+  typing deletes that typing afterwards, in its own update through the room. Browser typing still on its way when a
+  device's join is taken arrives deleted through the room (the fallback runs above). Strict mode protects what the
+  server holds when it stages the batch.
+- **Typing left behind.** When another client moves the text around the device's typing without deleting its node, the
+  typing stays where that text was. The browser's Enter after `Alpha` in `Alpha line`, with the device typing ` ipad`
+  after `line`, gives `Alpha ipad` and ` line` (fixture case `enterMiddle`).
+- **Text shown twice.** Two clients that move the same text both write a copy; nothing unnamed is deleted (**takes a
+  join the browser made too: both copies of the text show, since nothing unnamed is deleted**). A block type changed
+  on both sides is such a move in y-tiptap and the document model alike (fixture case `blockType`).
+- **Marks and attributes**, as above.
+- **What a name means.** The server cannot verify that a device looked before naming: a device that names everything
+  drops what it names (**counts a name in any fresh update of the batch, an earlier one too; the server cannot tell
+  whether the device looked**).
+- **Hand-made encodings.** Strict mode judges an update by what Yjs integrates from it, which an encoder other than
+  Yjs's can make differ from what the bytes list. A client listed twice in one update keeps only its last group, and
+  the dropped group is acknowledged as `applied` in both modes although nothing of it was applied. A Yjs type set as
+  an attribute value over an earlier value, on a node the server has collected, has an origin and lands as a `GC`
+  struct, so it counts as content arriving deleted and refuses the sender's own batch; no editor writes such a value.
+
+### What a device must guarantee
+
+- Send `strict` only where discovery advertises `strictUpdates`. On `400 invalid_input` for a strict send (an older
+  server, or one downgraded after the device read discovery), refresh discovery and send again without the field;
+  today's iPad treats that reply as a rejected page.
+- After a refusal, read, then resend the refused updates unchanged (same IDs and bytes) followed by the repair, in one
+  request.
+- Name every content unit a repair accounts for: the characters it copies, and the nodes and text nodes too. The iPad's
+  move repairs (`MoveTracker`) name the characters a rescue or follow copies, which passes for typing and joins. A hard
+  break, or a list item the iPad made, inside a node another client deleted is neither followed nor named, so it is
+  refused again until the device names it (Examples).
+- Name content no repair can place, for example once it is kept as recovery text; otherwise the batch is refused every
+  time.
+- Stop after a few refused rounds in a row and fall back before the session's 30 requests a minute: send without
+  `strict` (the behaviour without strict mode) or keep the edit as recovery text.
+
 ## Refusals and limits
 
 | Response | Meaning or action |
@@ -50,6 +363,8 @@ The authoritative data is Yjs. The server projects JSON for existing features an
 | `413 document_too_large` | Try a difference from a recent state vector. If the reply is still too large, use the browser to work with the Document. |
 | `429 too_many_requests` | Wait for the `Retry-After` delay. |
 | `503 catalog_checkpoint_unavailable` | Retry after five seconds. Reuse the same IDs and bytes. |
+
+A request with `"strict": true` can also be refused with `409 document_update_hides_content`, described in [Strict updates](#strict-updates); a device that does not send the field never gets it.
 
 The three routes share 30 requests per minute per device session, in addition to the general admission budget. Send one to 16 updates, up to 128 KiB per decoded update and 256 KiB combined. The update route caps JSON at 351,574 bytes. Change probes cap JSON at 16 KiB. Snapshot requests accept state vectors up to 4 KiB decoded. Replies allow up to 4 MiB of decoded update and state-vector bytes combined. The server processes full Yjs states up to 16 MiB and accepts updates to Documents nested at most 256 levels in the projection. Validation and access refusals leave the body, history and receipts unchanged.
 

@@ -783,6 +783,7 @@ export const en = {
   "error.documentUpdateExpired": "This Document update is outside the replay window.",
   "error.documentUpdateIdReused": "This update ID is already in use for a different Document update.",
   "error.documentClockSkew": "Correct the device clock before retrying.",
+  "error.documentUpdateHidesContent": "Someone changed this part of the Document in the meantime. Your edit will be sent again once the Document is up to date.",
   "lock.badge": "Locked",
   "lock.databaseHint": "Locked: columns and views can't be changed, rows can still be added and filled in.",
   "lock.keywords": "lock unlock read-only freeze",
