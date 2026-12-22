@@ -520,10 +520,15 @@ without `strict` until they are acknowledged; the next batch is strict again.
    subscription fires on the write.
 5. Sends at once, strict: the refused rows with the same IDs and bytes, the repair, then the naming row, in one request.
 
-With the editor open, a round whose read the session did not take (it could not store the read, or the pane was no
-longer open for edits) writes nothing, neither recovery text nor a naming row: the editor still shows the typing the
-round would move, which would then show twice until the next pull. The rows go strict again as they were; the server's
-next refusal starts another round, and the round counts toward the limit below.
+With the editor open, a round whose read the session did not take writes nothing, neither recovery text nor a naming
+row: the editor still shows the typing the round would move, which would then show twice until the next pull. That is
+when the session could not store the read, or returned before it because it is read-only (incomplete, too large, not
+writable, or another `readOnlyReason`) or not open: such a round takes this branch rather than planning on the
+replica. The rows go strict again as they were; the server's next refusal starts another round, and the round counts
+toward the limit below. When no round reached the editing document, the third refusal sends the rows plain with no
+read first (a fallback for `refusals` sets no `plainRead`): nothing is repaired, named or recovered, and the server
+hides what a plain send hides. That is what `main` loses in the same situation, where its read before the send cannot
+reach the editing document either.
 
 **Fallbacks.** When the plan leaves a unit unaccounted, or the iPad's check says the server would refuse the batch
 still, the rows through the naming row go without `strict` (`unaccounted`). The rows fall back too at the third refusal
@@ -579,7 +584,8 @@ reads nothing; Enter in the middle of text the server holds (its own earlier typ
 read by the plain rule before a strict request: while an editor row of the page was sent and not acknowledged (a lost
 reply, a failed request), since the server may hold it without the tracker knowing, so Enter inside text whose reply
 was lost reads first; and when strict rows go plain without a round's read (after `invalid_input` or
-`invalid_document_update`, and a `units` fallback at the first refusal; `plainRead` in `send.ts`).
+`invalid_document_update`, and a `units` fallback at the first refusal; `plainRead` in `send.ts`). Not after rounds
+the open editor did not take (above): their third refusal sends plain with no read.
 
 **Tests.** `strict.test.ts` (the iPad's check gives the server's verdicts on the shared fixtures, collected and not;
 each rule of the table; repeated strings, a string over two rows, characters outside the basic plane and composed ones;

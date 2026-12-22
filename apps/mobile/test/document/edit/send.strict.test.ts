@@ -926,6 +926,46 @@ describe("the rows a round or a fallback ends at", () => {
     expect(Object.values(d.strictCounts().fallbacks).every((count) => count === 0)).toBe(true);
     expect(await d.rows()).toEqual([]);
   });
+
+  it("keep their IDs when typing after a fallback's last row would merge with it: the fallback is not skipped", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    seed(w, [p("Alpha line"), p("Beta line"), p("Gamma"), p("Delta"), ul(li("one"), li("two"))]);
+    const { d, a } = await opened(w);
+    d.setOnline(() => false);
+    // Typing the browser's join moves (the round's repair follows it), a paragraph the iPad deletes that the browser
+    // types into (unaccounted: the rows fall back through the naming row), and an item typed into a list the browser
+    // deletes (named, recovered).
+    a.type(" ipad", 1);
+    expect(a.remove(2, 0, 5).status).toBe("applied");
+    expect(a.edit(join(a, 2)).status).toBe("applied");
+    a.enter();
+    a.type("three");
+    await d.settle();
+    browser(w).join(1);
+    browser(w).extend(1, " web");
+    browser(w).remove(3);
+    // The link drops while the round reads: the round writes and falls back, and the pass stops before the plain send.
+    w.fault.senderSnapshot = () => {
+      w.fault.senderSnapshot = undefined;
+      d.setOnline(() => false);
+      return undefined;
+    };
+    d.setOnline(() => true);
+    await d.send();
+    await d.settle();
+    expect(d.strictCounts()).toMatchObject({ refusals: 1, rounds: 1, named: 1, recovered: 1, fallbacks: { unaccounted: 1 } });
+    // Typing after the naming row, of the build the repair row is of: merged with both under a new ID, the fallback's
+    // last row would be gone, and the rows would go strict again, to a second refusal and a second round.
+    a.type(" t2", 0);
+    await d.settle();
+    d.setOnline(() => true);
+    await d.send();
+    await d.settle();
+    expect(paragraphs(w.server.doc("p"))).toEqual(["Alpha lineBeta line ipad t2", "Delta"]);
+    expect(await d.recovered()).toBe("three");
+    expect(d.strictCounts()).toMatchObject({ refusals: 1, rounds: 1, named: 1, recovered: 1, fallbacks: { unaccounted: 1 } });
+    expect(await d.rows()).toEqual([]);
+  });
 });
 
 describe("a round whose read the open editor did not take", () => {

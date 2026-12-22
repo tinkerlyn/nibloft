@@ -12,7 +12,8 @@ import { hiddenContent, namingUpdate } from "../../../src/document/edit/strict";
  * The iPad's copy of the server's strict check (strict.ts, `hiddenContent`) against the real server's device route:
  * the shared fixtures, then a seeded run of generated batches. Each batch is predicted first and then sent with
  * `"strict": true`; the prediction must match the answer in both directions: refused with the same row and reason, or
- * taken, and then the server's text is the predicted text. A disagreement fails the test with the seed, the case and
+ * taken, and then the server's text is the predicted text, or refused by the projection after the check (an embed in
+ * live text), then also without `strict`. A disagreement fails the test with the seed, the case and
  * both answers. NIBLOFT_STRICT_AGREEMENT_SEED and NIBLOFT_STRICT_AGREEMENT_CASES change the run (default seed 1, 300
  * cases). Whether the run reached both refusals, taken batches and named batches is asserted on the default run only:
  * another seed may reach fewer of one kind by chance, which is no disagreement; it prints its tally instead.
@@ -82,14 +83,16 @@ async function server() {
       doc.destroy();
       return text;
     },
-    async send(updates) {
+    /** `strict: false` sends the batch as a device without strict updates does. */
+    async send(updates, strict = true) {
       // The route takes 30 requests and 64 write units a minute: a new minute, and a new device session, every 20.
       if (++requests % 20 === 0) {
         offset += 61_000;
         access = bearer((await signInDevice(anon, owner)).access_token);
       }
       const rows = updates.map((update) => ({ id: uuidv7(), update: b64(update) }));
-      const response = await anon.post(`${DOCS}/updates`, { id: page, incarnation, strict: true, updates: rows }, access);
+      const body = strict ? { id: page, incarnation, strict: true, updates: rows } : { id: page, incarnation, updates: rows };
+      const response = await anon.post(`${DOCS}/updates`, body, access);
       return { rows, status: response.statusCode, body: response.json() };
     },
   };
@@ -123,9 +126,19 @@ function predict(base, updates) {
   return projects ? { status: 200, text, check } : { status: 400, projection: true, check };
 }
 
-/** The server's answer compared with the prediction, both ways; returns a description of a disagreement, or undefined. */
-function disagreement(predicted, answer, stored) {
+/**
+ * The server's answer compared with the prediction, both ways; returns a description of a disagreement, or undefined.
+ * A refusal by the projection must be `invalid_document_update`, and `plain`, the same batch sent again without
+ * `strict` on the same body, must get the same answer: the projection refuses it whatever the mode, so a failure of the
+ * strict check itself, answered the same way, cannot pass for it.
+ */
+function disagreement(predicted, answer, stored, plain) {
   if (predicted.status !== answer.status) return `predicted ${predicted.status}, the server answered ${answer.status} ${JSON.stringify(answer.body)}`;
+  if (predicted.projection) {
+    if (answer.body.error !== "invalid_document_update") return `predicted a refusal by the projection, the server answered ${JSON.stringify(answer.body)}`;
+    if (plain?.status !== answer.status || JSON.stringify(plain.body) !== JSON.stringify(answer.body))
+      return `predicted a refusal by the projection in either mode; strict, the server answered ${JSON.stringify(answer.body)}, without strict ${plain?.status} ${JSON.stringify(plain?.body)}`;
+  }
   if (predicted.status === 409) {
     const expected = { error: "document_update_hides_content", id: answer.rows[predicted.index].id, reason: predicted.reason };
     const { error, id, reason } = answer.body;
@@ -196,7 +209,14 @@ describe("the iPad's prediction and the real server's answer", () => {
       }
       s.seed(scene.server);
       const answer = await s.send(updates);
-      const wrong = disagreement(predicted, answer, s.stored());
+      const stored = s.stored();
+      // A batch the projection refuses goes again without `strict`, on the same body.
+      let plain;
+      if (predicted.projection) {
+        s.seed(scene.server);
+        plain = await s.send(updates, false);
+      }
+      const wrong = disagreement(predicted, answer, stored, plain);
       scene.server.destroy();
       if (wrong)
         expect.fail(
