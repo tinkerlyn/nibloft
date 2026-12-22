@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
-import { bindDocument, DOCUMENT_FIELD, type Block as ModelBlock, type DocumentBinding } from "../../../src/reuse/document";
+import { bindDocument, DOCUMENT_FIELD, MoveTracker, type Block as ModelBlock, type DocumentBinding } from "../../../src/reuse/document";
 import { normalizeBlock } from "../../../src/document/edit/adapter";
 import { createEditingContext, type EditingContext, type StepResult } from "../../../src/document/edit/context";
 import { DocumentController } from "../../../src/document/edit/controller";
@@ -965,3 +965,887 @@ test(`local edits with undo and redo keep the live document equal to what it rel
   if (REPORT) console.log(`Local undo run: ${UNDO_SEEDS} seeds × ${UNDO_STEPS} steps, ${steps} steps, ${diverged} undo steps refused as diverging`);
   if (UNDO_SEEDS >= 300) expect(diverged).toBeGreaterThan(0);
 }, 600_000);
+
+const MOVE_SEEDS = Number(process.env.EDITOR_MOVES_SEEDS ?? 40);
+const MOVE_STEPS = Number(process.env.EDITOR_MOVES_STEPS ?? 80);
+const MOVE_FIRST = Number(process.env.EDITOR_MOVES_FIRST_SEED ?? 1);
+const MOVE_REPORT = Boolean(process.env.EDITOR_MOVES_SEEDS);
+/**
+ * For comparison: `EDITOR_MOVES_TRACKER=0` runs the walk with no repair and no read before a send (what main loses),
+ * `EDITOR_MOVES_TRACKER=reads` with the reads before a send but no repair (what the repairs change on the same path).
+ */
+const MOVE_TRACKED = process.env.EDITOR_MOVES_TRACKER !== "0";
+const MOVE_REPAIRED = MOVE_TRACKED && process.env.EDITOR_MOVES_TRACKER !== "reads";
+const SERVER = Symbol("server");
+
+/**
+ * A browser's structural edits, written as y-prosemirror writes them: a paragraph's text in its first text node (typing
+ * into a paragraph with two writes the second into the first and deletes it), Backspace at a paragraph's start appends
+ * its text to the paragraph before and deletes it, Enter keeps one half in place and writes the other into a new
+ * paragraph, and drawing a paragraph with two text nodes merges them.
+ */
+function webWriter(doc: Y.Doc) {
+  const fragment = doc.getXmlFragment(DOCUMENT_FIELD);
+  const paragraphs = () => fragment.toArray().filter((node): node is Y.XmlElement => node instanceof Y.XmlElement && node.nodeName === "paragraph");
+  const textsOf = (element: Y.XmlElement) => element.toArray().filter((child): child is Y.XmlText => child instanceof Y.XmlText);
+  const plain = (element: Y.XmlElement) =>
+    textsOf(element)
+      .map((text) => text.toString())
+      .join("");
+  /** The paragraph's text in its first text node, as y-prosemirror's rewrite leaves it. */
+  const collapse = (element: Y.XmlElement): Y.XmlText => {
+    const [first, ...rest] = textsOf(element);
+    if (!first) {
+      const text = new Y.XmlText();
+      element.insert(element.length, [text]);
+      return text;
+    }
+    for (const other of rest) first.insert(first.length, other.toString());
+    for (const other of rest.reverse()) element.delete(element.toArray().indexOf(other), 1);
+    return first;
+  };
+  return {
+    paragraphs,
+    plain,
+    textsOf,
+    type(element: Y.XmlElement, offset: number, token: string) {
+      doc.transact(() => collapse(element).insert(offset, token));
+    },
+    join(index: number) {
+      const list = paragraphs();
+      const [before, after] = [list[index - 1], list[index]];
+      doc.transact(() => {
+        const text = collapse(before);
+        text.insert(text.length, plain(after));
+        fragment.delete(fragment.toArray().indexOf(after), 1);
+      });
+    },
+    split(element: Y.XmlElement, offset: number, keepLeft: boolean) {
+      doc.transact(() => {
+        const text = collapse(element);
+        const value = text.toString();
+        const moved = keepLeft ? value.slice(offset) : value.slice(0, offset);
+        if (keepLeft) text.delete(offset, value.length - offset);
+        else text.delete(0, offset);
+        const paragraph = new Y.XmlElement("paragraph");
+        const copy = new Y.XmlText();
+        paragraph.insert(0, [copy]);
+        fragment.insert(fragment.toArray().indexOf(element) + (keepLeft ? 1 : 0), [paragraph]);
+        copy.insert(0, moved);
+      });
+    },
+    /** Deletes a whole paragraph. */
+    remove(element: Y.XmlElement) {
+      fragment.delete(fragment.toArray().indexOf(element), 1);
+    },
+    /** Deletes a stretch of a paragraph's text. */
+    cut(element: Y.XmlElement, from: number, to: number) {
+      doc.transact(() => collapse(element).delete(from, to - from));
+    },
+    /** Merges every paragraph's text nodes; returns whether any had two. */
+    merge() {
+      const doubled = paragraphs().filter((element) => textsOf(element).length > 1);
+      if (doubled.length) doc.transact(() => doubled.forEach(collapse));
+      return doubled.length > 0;
+    },
+  };
+}
+
+type MoveTotals = Record<
+  | "ipadTyped"
+  | "ipadEnter"
+  | "ipadJoin"
+  | "ipadUndo"
+  | "ipadAttempts"
+  | "webTyped"
+  | "webJoin"
+  | "webSplit"
+  | "webMerge"
+  | "twoNodeTyping"
+  | "reads"
+  | "readsBeforeSend"
+  | "repairs"
+  | "rebuilds"
+  | "lost"
+  | "duplicated"
+  | "undoneOthers"
+  | "emptyJoinedUnread"
+  | "droppedOnArrival"
+  | "collectedUnread"
+  | "movedByBoth"
+  | "repairDoubled"
+  | "deleteWins"
+  | "inRemovedParagraph"
+  | "wentWithParagraph"
+  | "webDeletes"
+  | "restores"
+  | "removedKept"
+  | "restoredOverUnsent"
+  | "restoredAndCopied"
+  | "otherDoubled"
+  | "otherLost"
+  | "pageLost",
+  number
+>;
+const moveZero = (): MoveTotals => ({
+  ipadTyped: 0,
+  ipadEnter: 0,
+  ipadJoin: 0,
+  ipadUndo: 0,
+  ipadAttempts: 0,
+  webTyped: 0,
+  webJoin: 0,
+  webSplit: 0,
+  webMerge: 0,
+  twoNodeTyping: 0,
+  reads: 0,
+  readsBeforeSend: 0,
+  repairs: 0,
+  rebuilds: 0,
+  lost: 0,
+  duplicated: 0,
+  undoneOthers: 0,
+  emptyJoinedUnread: 0,
+  droppedOnArrival: 0,
+  collectedUnread: 0,
+  movedByBoth: 0,
+  repairDoubled: 0,
+  deleteWins: 0,
+  inRemovedParagraph: 0,
+  wentWithParagraph: 0,
+  webDeletes: 0,
+  restores: 0,
+  removedKept: 0,
+  restoredOverUnsent: 0,
+  restoredAndCopied: 0,
+  otherDoubled: 0,
+  otherLost: 0,
+  pageLost: 0,
+});
+
+/** Text typed after a token in extended walks: stretches tokens share, repeated characters and spaces. */
+const FILLERS = ["", "", " ", "  ", "abcd", "abcdabcd", "aaaa", " the ", "ab cd"];
+
+/**
+ * A history restore as the server writes it (`setProsemirrorJSON`): one transaction that deletes every top-level node
+ * and writes the version's paragraphs as new ones.
+ */
+function restoreVersion(doc: Y.Doc, version: readonly string[]) {
+  const fragment = doc.getXmlFragment(DOCUMENT_FIELD);
+  doc.transact(() => {
+    fragment.delete(0, fragment.length);
+    const texts = version.map(() => new Y.XmlText());
+    fragment.insert(
+      0,
+      texts.map((text) => {
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [text]);
+        return paragraph;
+      }),
+    );
+    texts.forEach((text, index) => version[index] && text.insert(0, version[index]));
+  });
+}
+
+/**
+ * One walk: an iPad edits through the real controller on an editing document that keeps deleted content, with its move
+ * tracker, and reads the server before a send that holds an unsettled move, as the sender does; a browser types, joins,
+ * splits and merges paragraphs; a server collects deleted content as the real one does and acknowledges each row it
+ * stores, which the tracker hears as the session tells it. Every character typed is a token of its own. With `fresh`,
+ * the browser reads the server before each edit and saves right after it, as a browser on a quick connection does: then
+ * each token is on the server exactly once after every step and at the end, but for the losses `main` has too, each
+ * counted under its name. Without it the browser edits on what it last read and saves later, so it edits concurrently
+ * with the iPad's sent moves too, and Yjs loses or doubles text between two editors that move it (the README, "What
+ * remains"): those runs check that every replica converges and count what was lost or doubled.
+ *
+ * With `extended`, the browser also deletes paragraphs and stretches of text, preferring those that hold the iPad's
+ * text, the server restores an earlier version as a history restore does, and each token is typed with text that
+ * tokens share (`FILLERS`): stretches of four characters and more, repeated characters and spaces. A token the browser
+ * deleted or a restore removed never comes back through a repair, but for the iPad's own text the server had not
+ * stored then.
+ *
+ * At the end, every token and all other text count. A token is lost (0) or doubled (2 or more); when no token is left
+ * on the server at all, the seed fails as the whole page gone, with how many tokens went. A send of the iPad's rows
+ * after which the server holds no token, having held some, is the whole page gone too: it is counted (`pageLost`) and
+ * named in the seed's failure, and fails nothing by itself, since what went with it is counted token by token. Text
+ * other than tokens (the fillers) has no identity, so it is checked against what its tokens allow: no character shows
+ * more often than the fillers of the tokens typed hold it, each counted as often as its token shows, or once if its
+ * token went (an Enter or a cut can leave a filler without its token). More is text doubled, which fails a fresh seed
+ * like a doubled token (`otherDoubled`). Less than the fillers of the tokens shown hold, after what the browser and
+ * restores deleted on purpose, is counted (`otherLost`) and fails nothing: an Enter can carry a filler away from its
+ * token into a paragraph that then goes in one of `main`'s losses, which the walk names per token only.
+ *
+ * `removedKept` counts tokens the browser deleted or a restore removed that are on the server at the end, a restore
+ * that brought them back aside. It fails no seed: the iPad's rows the server did not have when it deleted them (its own
+ * typing, or a copy an Enter or a join made, which a settle the tracker is unsure of leaves) write them again, as on
+ * `main`, where every such row does. That a repair never writes such a token again is checked after every read.
+ */
+function moveRun(seed: number, steps: number, fresh: boolean, extended = false): MoveTotals {
+  const rnd = random(seed);
+  const totals = moveZero();
+  let next = 0;
+  const writers = new Map<string, "ipad" | "web" | "base">();
+  const undone = new Set<string>();
+  // The losses `main` has too, which the README names under "What remains":
+  // - typing into a paragraph that was empty on the iPad, which the browser typed into and joined away before the iPad
+  //   read either;
+  const typedInto = new Map<string, string>();
+  const emptyOnIpad = new Set<string>();
+  const webTypedIntoEmpty = new Map<string, number>();
+  const joinedUnread = new Set<string>();
+  // - acknowledged typing dropped on arrival: the iPad's text the server dropped as it stored it, because it arrived
+  //   inside a node another device had moved away. The tracker holds what the server acknowledged and never follows it;
+  const droppedOnArrival = new Set<string>();
+  // - text the browser moved with text the iPad never read in its first place (browser typing, or a browser copy moved
+  //   again) before the iPad read: the server collected that text, so most of the browser's copy is text the iPad never
+  //   had and it takes it for new text. What the paragraph held on the iPad, its own unsent typing too, goes with it;
+  const webUnread = new Set<string>();
+  const webCopied = new Set<string>();
+  const movedUnread = new Set<string>();
+  const movedUnreadFrom = new Set<string>();
+  const collectedUnread = new Set<string>();
+  // - text both moved before either saw the other's move: the iPad's copy lands in a node the browser removed and the
+  //   browser's in one the iPad removed, or the browser moved it again. Nothing tells the iPad the browser's text is a
+  //   copy, so it is lost at the read as on `main`. A repair removing it is no such loss.
+  const ipadMovedUnsent = new Set<string>();
+  const movedByBoth = new Set<string>();
+  const lostToRepair = new Set<string>();
+  // And what is no window but the rule that delete wins: the browser's typing in a paragraph the iPad removed while it
+  // showed it empty (undoing Enter, for one).
+  const removedEmpty = new Set<string>();
+  // Tokens the browser deleted or a restore removed on the server, and those of them the iPad held in a row the server
+  // did not have then (its own text it had not sent, or a copy it made since): those may come back, the others never.
+  // The iPad's text in a paragraph the browser or a restore removed, gone at the read that brings the removal: delete
+  // wins, as on `main`.
+  const removedParagraphs = new Set<string>();
+  const inRemovedParagraph = new Set<string>();
+  // Browser typing the iPad never showed, in a paragraph whose every token the iPad showed is gone too: the iPad moved
+  // that text into a paragraph the browser removed, so nothing is left to carry the typing.
+  const shownOnIpad = new Set<string>();
+  const seenIn = new Map<string, Set<string>>();
+  const removed = new Set<string>();
+  const removedUnsent = new Set<string>();
+  const removedEver = new Set<string>();
+  const webRemovedUnsaved = new Set<string>();
+  // Around a restore: the iPad's text the server did not have then, which a restore takes away as `main` does, and the
+  // tokens it also held in a copy the server did not have, which come back twice as on `main`.
+  const unsentAtRestore = new Set<string>();
+  const copiedAtRestore = new Set<string>();
+  const versions: string[][] = [];
+  const token = (writer: "ipad" | "web" | "base") => {
+    const char = String.fromCodePoint(0x4e00 + next++);
+    writers.set(char, writer);
+    return char;
+  };
+  // The filler typed after each token, and the other text deleted on purpose (the browser's deletions and restores).
+  const fillers = new Map<string, string>();
+  const deletedOther = new Map<string, number>();
+  const typed = (char: string) => {
+    const filler = extended ? rnd.pick(FILLERS) : "";
+    fillers.set(char, filler);
+    return char + filler;
+  };
+  const otherIn = (text: string) => [...text].filter((char) => !writers.has(char));
+  const deletingOther = (text: string) => {
+    for (const char of otherIn(text)) deletedOther.set(char, (deletedOther.get(char) ?? 0) + 1);
+  };
+  const tokensIn = (text: string) => [...text].filter((char) => writers.has(char));
+
+  const server = new Y.Doc();
+  server.clientID = 3_000_000 + seed;
+  const serverFragment = server.getXmlFragment(DOCUMENT_FIELD);
+  server.transact(() => {
+    for (let index = 0; index < 3 + rnd.int(3); index++) {
+      const paragraph = new Y.XmlElement("paragraph");
+      const nodes = rnd.chance(0.25) ? 2 : 1;
+      for (let node = 0; node < nodes; node++) {
+        const text = new Y.XmlText();
+        paragraph.insert(node, [text]);
+        text.insert(0, Array.from({ length: 2 + rnd.int(4) }, () => typed(token("base"))).join(""));
+      }
+      serverFragment.insert(serverFragment.length, [paragraph]);
+    }
+  });
+
+  const initial = new Y.Doc({ gc: false });
+  initial.clientID = 1_000_000 + seed;
+  initial.getXmlFragment(DOCUMENT_FIELD);
+  Y.applyUpdate(initial, Y.encodeStateAsUpdate(server), SERVER);
+  const tracker = new MoveTracker(initial);
+  const context = createEditingContext(initial.getXmlFragment(DOCUMENT_FIELD), { trailingParagraph: true });
+  const device = () => context.doc;
+  const ipadPane = pane(context, zero());
+  const replaced: Y.Doc[] = [];
+  const stopReplace = context.onReplace((previous) => {
+    replaced.push(previous);
+    totals.rebuilds++;
+    tracker.attach(context.doc);
+  });
+  // What the context wrote as it opened (a trailing paragraph) leaves with the first send.
+  const unsent: Uint8Array[] = [Y.encodeStateAsUpdate(device(), Y.encodeStateVector(server))];
+  const stopReleased = context.onUpdate((update, origin) => {
+    if (origin !== SERVER) unsent.push(update);
+  });
+  let known = Y.snapshot(server);
+
+  const browser = new Y.Doc();
+  browser.clientID = 2_000_000 + seed;
+  browser.getXmlFragment(DOCUMENT_FIELD);
+  Y.applyUpdate(browser, Y.encodeStateAsUpdate(server), SERVER);
+  const browserUnsent: Uint8Array[] = [];
+  browser.on("update", (update: Uint8Array, origin: unknown) => {
+    if (origin !== SERVER) browserUnsent.push(update);
+  });
+  const web = webWriter(browser);
+
+  cleanup.push(
+    () => stopReleased(),
+    () => stopReplace(),
+    () => ipadPane.controller.destroy(),
+    () => tracker.destroy(),
+    () => {
+      const current = context.doc;
+      context.destroy();
+      current.destroy();
+      for (const doc of replaced) doc.destroy();
+      browser.destroy();
+      server.destroy();
+    },
+  );
+
+  const textOf = (doc: Y.Doc) => doc.getXmlFragment(DOCUMENT_FIELD).toJSON();
+  /** The paragraph that holds a character in a document, by its item's ID. */
+  const paragraphOf = (doc: Y.Doc, char: string) => {
+    for (const element of doc.getXmlFragment(DOCUMENT_FIELD).toArray()) {
+      if (element instanceof Y.XmlElement && element.toString().includes(char) && element._item) return `${element._item.id.client}:${element._item.id.clock}`;
+    }
+    return undefined;
+  };
+  const occurrences = (text: string, char: string) => text.split(char).length - 1;
+  /** Whether the iPad shows a token in a row the server does not have: its own unsent text, or a copy it made since. */
+  const unsentOnIpad = (char: string) => {
+    const sv = Y.encodeStateVector(server);
+    const stored = Y.decodeStateVector(sv);
+    for (const element of device().getXmlFragment(DOCUMENT_FIELD).toArray()) {
+      if (!(element instanceof Y.XmlElement)) continue;
+      for (const text of element.toArray()) {
+        if (!(text instanceof Y.XmlText)) continue;
+        for (let item = text._start; item; item = item.right) {
+          if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
+          const at = item.content.str.indexOf(char);
+          if (at >= 0 && item.id.clock + at >= (stored.get(item.id.client) ?? 0)) return true;
+        }
+      }
+    }
+    return false;
+  };
+  /** The ID of the live unit that shows each token in a document. */
+  const holders = (doc: Y.Doc) => {
+    const ids = new Map<string, string>();
+    for (const element of doc.getXmlFragment(DOCUMENT_FIELD).toArray()) {
+      if (!(element instanceof Y.XmlElement)) continue;
+      for (const text of element.toArray()) {
+        if (!(text instanceof Y.XmlText)) continue;
+        for (let item = text._start; item; item = item.right) {
+          if (item.deleted || !(item.content instanceof Y.ContentString)) continue;
+          const { client, clock } = item.id;
+          [...item.content.str].forEach((char, offset) => writers.has(char) && ids.set(char, `${client}:${clock + offset}`));
+        }
+      }
+    }
+    return ids;
+  };
+  /** Records the tokens an iPad edit copied elsewhere, and those the browser had moved too since the iPad's last read. */
+  const ipadMoves = (edit: () => void) => {
+    const before = holders(device());
+    try {
+      edit();
+    } finally {
+      for (const [char, id] of holders(device())) {
+        if (!before.has(char) || before.get(char) === id) continue;
+        ipadMovedUnsent.add(char);
+        if (webCopied.has(char)) movedByBoth.add(char);
+      }
+    }
+  };
+  /** Each paragraph's text on the server, as a version the history keeps. */
+  const versionOf = (doc: Y.Doc) =>
+    doc
+      .getXmlFragment(DOCUMENT_FIELD)
+      .toArray()
+      .flatMap((element) => (element instanceof Y.XmlElement && element.nodeName === "paragraph" ? [web.plain(element)] : []));
+  const verifyPane = () => {
+    const { controller, view } = ipadPane;
+    expect(view.revision).toBe(controller.revision);
+    expect(view.blocks.map(normalizeBlock)).toEqual(freshDisplay(device(), context.binding).map(normalizeBlock));
+    expect(controller.unplacedTextChanges).toBe(0);
+  };
+
+  /** The iPad reads the server, stores what it knows the server holds and repairs against it, as the session does. */
+  const ipadRead = () => {
+    totals.reads++;
+    const shownBeforeRead = textOf(device());
+    const paragraphBefore = new Map([...writers.keys()].map((char) => [char, paragraphOf(device(), char)]));
+    for (const [char, key] of paragraphBefore) {
+      if (!key) continue;
+      shownOnIpad.add(char);
+      if (!seenIn.has(key)) seenIn.set(key, new Set());
+      seenIn.get(key)!.add(char);
+    }
+    const removedHeld = [...removed].filter((char) => !removedUnsent.has(char) && !unsentOnIpad(char));
+    // What the server holds, as the session notes it before applying a read; the repair notes its deletions after.
+    tracker.serverHolds(Y.snapshot(server).sv);
+    Y.applyUpdate(device(), Y.encodeStateAsUpdate(server, Y.encodeStateVector(device())), SERVER);
+    known = Y.snapshot(server);
+    const shownBefore = textOf(device());
+    const before = unsent.length;
+    if (MOVE_REPAIRED) tracker.repair(known);
+    if (unsent.length > before) totals.repairs++;
+    const shownAfter = textOf(device());
+    for (const char of writers.keys()) if (occurrences(shownBefore, char) && !occurrences(shownAfter, char)) lostToRepair.add(char);
+    for (const char of writers.keys()) if (occurrences(shownAfter, char)) lostToRepair.delete(char);
+    // A repair never shows a token twice that the read showed once or not at all.
+    for (const char of writers.keys()) {
+      if (occurrences(shownAfter, char) < 2 || occurrences(shownAfter, char) <= occurrences(shownBefore, char)) continue;
+      totals.repairDoubled++;
+      if (fresh) expect(occurrences(shownAfter, char), `${char} (${writers.get(char)}) shown twice after a repair`).toBeLessThanOrEqual(occurrences(shownBefore, char));
+    }
+    // What another device deleted stays deleted: a repair writes none of it again.
+    for (const char of removedHeld)
+      expect(occurrences(shownAfter, char) > occurrences(shownBefore, char), `${char} (${writers.get(char)}), removed on the server, written again by a repair`).toBe(false);
+    for (const char of writers.keys()) {
+      if (!occurrences(shownBeforeRead, char) || occurrences(shownAfter, char) || lostToRepair.has(char)) continue;
+      if (movedUnread.has(char) || movedUnreadFrom.has(paragraphBefore.get(char) ?? "")) collectedUnread.add(char);
+      if (removedParagraphs.has(paragraphBefore.get(char) ?? "")) inRemovedParagraph.add(char);
+    }
+    webUnread.clear();
+    webCopied.clear();
+    movedUnread.clear();
+    movedUnreadFrom.clear();
+    removed.clear();
+    removedUnsent.clear();
+    verifyPane();
+  };
+  /** The sender: a read first when an own move is not known to be on the server, then every row. */
+  const ipadSend = () => {
+    if (MOVE_TRACKED && tracker.unsettled(known)) {
+      totals.readsBeforeSend++;
+      ipadRead();
+    }
+    const shown = textOf(device());
+    // The server acknowledges each row as it stores it, and the session tells the tracker (`readAcknowledged`).
+    for (const update of unsent.splice(0)) {
+      Y.applyUpdate(server, update);
+      tracker.acknowledged(update);
+    }
+    ipadMovedUnsent.clear();
+    const stored = textOf(server);
+    for (const char of writers.keys()) if (occurrences(shown, char) && !occurrences(stored, char)) droppedOnArrival.add(char);
+  };
+  /** Records tokens deleted on the server: a repair must not write them again, but for the iPad's unsent ones. */
+  const removedOnServer = (chars: Iterable<string>) => {
+    for (const char of chars) {
+      removed.add(char);
+      removedEver.add(char);
+      if (unsentOnIpad(char)) removedUnsent.add(char);
+    }
+  };
+  const browserSave = () => {
+    for (const update of browserUnsent.splice(0)) Y.applyUpdate(server, update);
+    const stored = textOf(server);
+    removedOnServer([...webRemovedUnsaved].filter((char) => !occurrences(stored, char)));
+    webRemovedUnsaved.clear();
+  };
+  /** Browser text moved before the iPad read it, or moved again: the server collects the first copy. */
+  const moving = (text: string, from: Y.XmlElement) => {
+    const chars = tokensIn(text);
+    if (chars.some((char) => webUnread.has(char) || webCopied.has(char))) {
+      for (const char of chars) movedUnread.add(char);
+      if (from._item) movedUnreadFrom.add(`${from._item.id.client}:${from._item.id.clock}`);
+    }
+    for (const char of chars) {
+      webCopied.add(char);
+      if (ipadMovedUnsent.has(char)) movedByBoth.add(char);
+    }
+  };
+  // A browser that reads before each edit saves what drawing merged at once, as one on a quick connection does.
+  const browserPull = (merge: boolean) => {
+    Y.applyUpdate(browser, Y.encodeStateAsUpdate(server, Y.encodeStateVector(browser)), SERVER);
+    if (merge) for (const element of web.paragraphs()) for (const text of web.textsOf(element).slice(1)) moving(text.toString(), element);
+    if (merge && web.merge()) totals.webMerge++;
+    if (fresh) browserSave();
+  };
+
+  let sequence = 0;
+  const send = (edits: readonly Edit[]) =>
+    ipadPane.controller.applyBatch({ revision: ipadPane.view.revision, edits: edits.map((edit) => ({ sequence: ++sequence, edit })) });
+  const ipadBlocks = () => ipadPane.view.blocks.filter((block) => !isAtom(block));
+
+  /** Live paragraphs of the iPad's document that hold no text, by item ID. */
+  const emptyParagraphs = () =>
+    new Set(
+      device()
+        .getXmlFragment(DOCUMENT_FIELD)
+        .toArray()
+        .flatMap((element) =>
+          element instanceof Y.XmlElement && element._item && !element.toString().replace(/<[^>]*>/g, "").length
+            ? [`${element._item.id.client}:${element._item.id.clock}`]
+            : [],
+        ),
+    );
+  const live = (key: string) => {
+    const [client, clock] = key.split(":").map(Number);
+    const structs = device().store.clients.get(client) ?? [];
+    const item = structs.find((struct) => struct.id.clock <= clock && clock < struct.id.clock + struct.length);
+    return item instanceof Y.Item && !item.deleted;
+  };
+  const ipadAction = () => {
+    const empty = emptyParagraphs();
+    try {
+      ipadMoves(ipadEdit);
+    } finally {
+      for (const key of empty) if (!live(key)) removedEmpty.add(key);
+    }
+  };
+  const ipadEdit = () => {
+    const blocks = ipadBlocks();
+    if (!blocks.length) return;
+    const roll = rnd.next();
+    if (roll < 0.5) {
+      const block = rnd.pick(blocks);
+      const char = token("ipad");
+      const [ack] = send([{ type: "insert", at: point(block.ref, rnd.int(blockText(block).length + 1)), text: typed(char) }]);
+      if (ack.status === "applied") totals.ipadTyped++;
+      const paragraph = paragraphOf(device(), char);
+      if (ack.status === "applied" && paragraph) {
+        typedInto.set(char, paragraph);
+        if (!blockText(block).length) emptyOnIpad.add(paragraph);
+      }
+    } else if (roll < 0.7) {
+      const block = rnd.pick(blocks);
+      const [ack] = send([{ type: "split", at: point(block.ref, rnd.int(blockText(block).length + 1)) }]);
+      if (ack.status === "applied") totals.ipadEnter++;
+    } else if (roll < 0.88) {
+      // Backspace at the start of a paragraph after another, both holding text: a join, not the deletion of an empty one.
+      const pairs = blocks.flatMap((block, index) => (index > 0 && blockText(block).length && blockText(blocks[index - 1]).length ? [block] : []));
+      if (!pairs.length) return;
+      const [ack] = send([{ type: "joinBackward", at: point(rnd.pick(pairs).ref, 0) }]);
+      if (ack.status === "applied") totals.ipadJoin++;
+    } else if (roll < 0.95) {
+      // Undo and redo take text away and bring it back on purpose: what they take away may be missing at the end.
+      const before = textOf(device());
+      const [ack] = send([{ type: rnd.chance(0.7) ? "undo" : "redo" }]);
+      if (ack.status === "applied") totals.ipadUndo++;
+      const after = textOf(device());
+      for (const [char, writer] of writers) {
+        const [was, is] = [occurrences(before, char) > 0, occurrences(after, char) > 0];
+        if (was && !is) {
+          undone.add(char);
+          if (writer !== "ipad") totals.undoneOthers++;
+        } else if (!was && is) undone.delete(char);
+      }
+    } else {
+      // An edit the controller refuses after the model applied it: the editing document is rebuilt without it.
+      const projection = context.binding.project();
+      const textLeaves = leaves(projection.blocks).filter((block) => block.kind === "text-block");
+      if (!textLeaves.length) return;
+      const leaf = rnd.pick(textLeaves);
+      if (leaf.kind !== "text-block") return;
+      const offset = rnd.int(leaf.length + 1);
+      totals.ipadAttempts++;
+      const { kept } = context.attempt(
+        () =>
+          context.history.group(() => {
+            context.binding.apply({ type: "replaceText", range: range(leaf.ref, offset), text: "\u00b6" }, projection.revision);
+            return context.binding.apply({ type: "splitBlock", block: leaf.ref, offset }, context.binding.project().revision);
+          }),
+        () => false,
+      );
+      expect(kept).toBe(false);
+    }
+    verifyPane();
+  };
+
+  /** Paragraphs that hold the iPad's text, or any when none does. */
+  const preferIpad = (paragraphs: Y.XmlElement[]) => {
+    const own = paragraphs.filter((element) => tokensIn(web.plain(element)).some((char) => writers.get(char) === "ipad"));
+    return own.length && rnd.chance(0.7) ? own : paragraphs;
+  };
+  const webExtended = (paragraphs: Y.XmlElement[]) => {
+    const roll = rnd.next();
+    if (roll < 0.4) {
+      const candidates = preferIpad(paragraphs.filter((element) => web.plain(element).length));
+      if (!candidates.length || paragraphs.length < 2) return;
+      const element = rnd.pick(candidates);
+      for (const char of tokensIn(web.plain(element))) webRemovedUnsaved.add(char);
+      if (element._item) removedParagraphs.add(`${element._item.id.client}:${element._item.id.clock}`);
+      deletingOther(web.plain(element));
+      web.remove(element);
+      totals.webDeletes++;
+    } else if (roll < 0.8) {
+      const candidates = preferIpad(paragraphs.filter((element) => web.plain(element).length > 1));
+      if (!candidates.length) return;
+      const element = rnd.pick(candidates);
+      const value = web.plain(element);
+      const from = rnd.int(value.length - 1);
+      const to = from + 1 + rnd.int(value.length - from);
+      for (const char of tokensIn(value.slice(from, to))) webRemovedUnsaved.add(char);
+      deletingOther(value.slice(from, to));
+      web.cut(element, from, to);
+      totals.webDeletes++;
+    } else {
+      // A history restore, written by the server: every top-level node goes, the version's paragraphs come back new.
+      if (versions.length < 2) return;
+      const version = versions[rnd.int(versions.length - 1)];
+      const restoredText = version.join("");
+      const before = textOf(server);
+      for (const char of writers.keys()) {
+        if (!unsentOnIpad(char)) continue;
+        unsentAtRestore.add(char);
+        if (occurrences(restoredText, char)) copiedAtRestore.add(char);
+      }
+      for (const element of server.getXmlFragment(DOCUMENT_FIELD).toArray())
+        if (element instanceof Y.XmlElement && element._item) removedParagraphs.add(`${element._item.id.client}:${element._item.id.clock}`);
+      deletingOther(versionOf(server).join(""));
+      restoreVersion(server, version);
+      const after = textOf(server);
+      removedOnServer([...writers.keys()].filter((char) => occurrences(before, char) && !occurrences(after, char)));
+      // What the restore brings back is the server's again: the iPad may show and keep it.
+      for (const char of writers.keys()) {
+        if (occurrences(before, char) || !occurrences(after, char)) continue;
+        removed.delete(char);
+        removedEver.delete(char);
+      }
+      totals.restores++;
+    }
+  };
+
+  const webAction = () => {
+    if (fresh) browserPull(rnd.chance(0.5));
+    const paragraphs = web.paragraphs();
+    if (extended && rnd.chance(0.25)) {
+      webExtended(paragraphs);
+      if (fresh) browserSave();
+      return;
+    }
+    const roll = rnd.next();
+    if (roll < 0.5 && paragraphs.length) {
+      const element = rnd.pick(paragraphs);
+      if (web.textsOf(element).length > 1) totals.twoNodeTyping++;
+      const key = element._item ? `${element._item.id.client}:${element._item.id.clock}` : "";
+      if (!web.plain(element).length) webTypedIntoEmpty.set(key, totals.reads);
+      const char = token("web");
+      typedInto.set(char, key);
+      web.type(element, rnd.int(web.plain(element).length + 1), typed(char));
+      webUnread.add(char);
+      totals.webTyped++;
+    } else if (roll < 0.75) {
+      const joinable = paragraphs.flatMap((element, index) =>
+        index > 0 && web.plain(element).length && web.plain(paragraphs[index - 1]).length ? [index] : [],
+      );
+      if (!joinable.length) return;
+      const index = rnd.pick(joinable);
+      const joined = paragraphs[index]._item;
+      const key = joined ? `${joined.id.client}:${joined.id.clock}` : "";
+      if (webTypedIntoEmpty.get(key) === totals.reads) joinedUnread.add(key);
+      moving(web.plain(paragraphs[index]), paragraphs[index]);
+      web.join(index);
+      totals.webJoin++;
+    } else {
+      const splittable = paragraphs.filter((element) => web.plain(element).length > 1);
+      if (!splittable.length) return;
+      const element = rnd.pick(splittable);
+      const [at, keepLeft] = [1 + rnd.int(web.plain(element).length - 1), rnd.chance(0.5)];
+      moving(keepLeft ? web.plain(element).slice(at) : web.plain(element).slice(0, at), element);
+      web.split(element, at, keepLeft);
+      totals.webSplit++;
+    }
+    if (fresh) browserSave();
+  };
+
+  // Sends of the iPad's rows after which the server held no token, having held some before: the whole page went. (The
+  // browser deleting the last of the text on purpose is no such loss.)
+  const pageGone: string[] = [];
+  const anyToken = (doc: Y.Doc) => {
+    const text = textOf(doc);
+    return [...writers.keys()].some((char) => occurrences(text, char) > 0);
+  };
+  for (let index = 0; index < steps; index++) {
+    tick(rnd);
+    const roll = rnd.next();
+    const action = roll < 0.35 ? "ipad" : roll < 0.6 ? "web" : roll < 0.75 ? "ipad send" : roll < 0.85 ? "ipad read" : roll < 0.93 ? "web pull" : "web save";
+    const heldTokens = action === "ipad send" && anyToken(server);
+    try {
+      if (action === "ipad") ipadAction();
+      else if (action === "web") webAction();
+      else if (action === "ipad send") ipadSend();
+      else if (action === "ipad read") ipadRead();
+      else if (action === "web pull") browserPull(rnd.chance(0.5));
+      else if (!fresh) browserSave();
+      if (fresh) {
+        const text = textOf(server);
+        for (const char of writers.keys())
+          if (!copiedAtRestore.has(char)) expect(occurrences(text, char), `${char} (${writers.get(char)}) on the server`).toBeLessThanOrEqual(1);
+      }
+      if (extended) versions.splice(0, Math.max(0, versions.length - 7), versionOf(server));
+      if (heldTokens && !anyToken(server)) {
+        pageGone.push(`step ${index} (${action})`);
+        totals.pageLost++;
+      }
+    } catch (error) {
+      throw new Error(`step ${index} (${action}): ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+  }
+
+  // Everything settles: the iPad sends with its reads, the browser draws and saves what it merged, until nothing moves.
+  for (let round = 0; round < 12; round++) {
+    ipadSend();
+    browserPull(true);
+    browserSave();
+    ipadRead();
+    ipadSend();
+    browserPull(true);
+    const settled = !unsent.length && !browserUnsent.length;
+    if (settled && Y.equalSnapshots(Y.snapshot(server), Y.snapshot(browser)) && textOf(device()) === textOf(server)) break;
+  }
+  verifyPane();
+  const serverText = textOf(server);
+  expect(textOf(device())).toBe(serverText);
+  expect(textOf(browser)).toBe(serverText);
+  // Every failure at the end, named together after the walk counted them all.
+  const failures: string[] = [];
+  let [tokensLost, tokensDoubled] = [0, 0];
+  for (const [char, writer] of writers) {
+    const count = occurrences(serverText, char);
+    if (count === 0 && undone.has(char)) continue;
+    if (count === 0 && removedEver.has(char)) continue;
+    if (count > 0 && removedEver.has(char)) totals.removedKept++;
+    if (count === 0 && unsentAtRestore.has(char)) {
+      totals.restoredOverUnsent++;
+      continue;
+    }
+    if (count > 1 && copiedAtRestore.has(char)) {
+      totals.restoredAndCopied++;
+      continue;
+    }
+    const paragraph = typedInto.get(char) ?? "";
+    if (count === 0 && emptyOnIpad.has(paragraph) && joinedUnread.has(paragraph)) {
+      totals.emptyJoinedUnread++;
+      continue;
+    }
+    if (count === 0 && writer === "web" && removedEmpty.has(paragraph)) {
+      totals.deleteWins++;
+      continue;
+    }
+    if (count === 0 && droppedOnArrival.has(char)) {
+      totals.droppedOnArrival++;
+      continue;
+    }
+    if (count === 0 && collectedUnread.has(char)) {
+      totals.collectedUnread++;
+      continue;
+    }
+    if (count === 0 && inRemovedParagraph.has(char)) {
+      totals.inRemovedParagraph++;
+      continue;
+    }
+    const seen = seenIn.get(typedInto.get(char) ?? "");
+    if (count === 0 && writer === "web" && !shownOnIpad.has(char) && seen?.size && [...seen].every((other) => !occurrences(serverText, other))) {
+      totals.wentWithParagraph++;
+      continue;
+    }
+    if (count === 0 && movedByBoth.has(char) && !lostToRepair.has(char)) {
+      totals.movedByBoth++;
+      continue;
+    }
+    if (count === 0) totals.lost++;
+    if (count > 1) totals.duplicated++;
+    if (count === 0) tokensLost++;
+    if (count > 1) tokensDoubled++;
+    if (count !== 1) failures.push(`${char} (${writer}) on the server at the end${lostToRepair.has(char) ? ", removed by a repair" : ""}: expected ${count} to be 1`);
+  }
+  // Text other than tokens, against what the tokens' fillers allow.
+  const plainText = versionOf(server).join("");
+  const tokensShown = new Map([...writers.keys()].map((char) => [char, occurrences(plainText, char)]));
+  const [allowed, expected, shownOther] = [new Map<string, number>(), new Map<string, number>(), new Map<string, number>()];
+  for (const [char, filler] of fillers) {
+    const times = tokensShown.get(char) ?? 0;
+    for (const other of filler) {
+      allowed.set(other, (allowed.get(other) ?? 0) + Math.max(1, times));
+      expected.set(other, (expected.get(other) ?? 0) + times);
+    }
+  }
+  for (const other of otherIn(plainText)) shownOther.set(other, (shownOther.get(other) ?? 0) + 1);
+  for (const [other, shown] of shownOther) {
+    if (shown <= (allowed.get(other) ?? 0)) continue;
+    totals.otherDoubled += shown - (allowed.get(other) ?? 0);
+    failures.push(`${JSON.stringify(other)} (other text) on the server at the end ${shown} times, more than the ${allowed.get(other) ?? 0} its tokens' fillers allow`);
+  }
+  for (const [other, times] of expected) totals.otherLost += Math.max(0, times - (deletedOther.get(other) ?? 0) - (shownOther.get(other) ?? 0));
+  const wholePage = writers.size > 0 && [...tokensShown.values()].every((times) => times === 0) && tokensLost > 0;
+  if (wholePage) totals.pageLost++;
+  if (fresh && failures.length) {
+    const summary = failures.length > 1 ? ` (${failures.length} failures: ${tokensLost} tokens lost, ${tokensDoubled} doubled)` : "";
+    const gone = pageGone.length ? ` (the whole page went at ${pageGone.join(", ")})` : "";
+    throw new Error(`${wholePage ? `the whole page went, ${tokensLost} tokens with it: ` : ""}${failures[0]}${summary}${gone}`);
+  }
+  return totals;
+}
+
+const moveSeeds = Array.from({ length: MOVE_SEEDS }, (_, index) => MOVE_FIRST + index);
+
+test.each([
+  ["a browser that reads before each edit", true, false],
+  ["a browser that edits on what it last read", false, false],
+  ["a browser that reads before each edit, deletes text, restores versions and types shared stretches", true, true],
+  ["a browser that edits on what it last read, deletes text, restores versions and types shared stretches", false, true],
+] as const)(
+  `structural edits from the iPad and %s: every replica converges and the iPad's repairs keep each token (${MOVE_SEEDS} seeds × ${MOVE_STEPS} steps)`,
+  (_, fresh, extended) => {
+    const totals = moveZero();
+    const failing: string[] = [];
+    for (const seed of moveSeeds) {
+      try {
+        const counts = moveRun(seed, MOVE_STEPS, fresh, extended);
+        for (const key of Object.keys(totals) as (keyof MoveTotals)[]) totals[key] += counts[key];
+      } catch (error) {
+        failing.push(`Seed ${seed}: ${error instanceof Error ? error.message : String(error)}`);
+        if (!MOVE_REPORT) break;
+      } finally {
+        for (const release of cleanup.splice(0)) release();
+      }
+    }
+    if (MOVE_REPORT) console.log(`Structural run (${fresh ? "fresh" : "stale"} browser${extended ? ", extended" : ""}): ${moveSeeds.length} seeds × ${MOVE_STEPS} steps`, totals, failing);
+    expect(failing).toEqual([]);
+    expect(totals.ipadJoin + totals.ipadEnter).toBeGreaterThan(0);
+    expect(totals.webJoin + totals.webSplit).toBeGreaterThan(0);
+    if (MOVE_TRACKED) expect(totals.readsBeforeSend).toBeGreaterThan(0);
+    if (extended) expect(totals.webDeletes * totals.restores).toBeGreaterThan(0);
+    if (fresh) expect(totals.lost + totals.duplicated + totals.otherDoubled).toBe(0);
+  },
+  600_000,
+);
+
+/**
+ * Walk seeds that broke a rule the repair rests on, with a browser that reads before each edit, each named for the rule
+ * that keeps it: each fails when its rule is taken out (the README, "Edits that move text").
+ */
+test.each([
+  [1008, false, "another replica's copy of text an own move took counts that text toward the copy (moved already)"],
+  [1081, false, "a copy found by clock order, with typing interleaved inside it, is a copy all the same"],
+  [1171, false, "a match extends over text deleted here before that the other replica still had"],
+  [1263, false, "another replica's copy in a paragraph an own Backspace removed has that paragraph made again"],
+  [4230, false, "a node a repair copies carries what it shows, which is not rescued a second time"],
+  [1039, false, "undoing an Enter moves its copy back: the text follows when the browser joins the paragraph it came back to"],
+  [1376, false, "undoing a move moves its copy back: what the server's change took of that copy is settled, not followed"],
+  [7351, false, "undoing a move moves its copy back: a repair does not write that text a second time"],
+  [1107, true, "undoing a join moves its copy back: a browser join into the paragraph the undo brought back keeps its text"],
+  [7390, true, "what an own redo wrote again of a settled copy is settled with it"],
+  [5338, false, "pieces with one anchor are one rescue, in their order: the copy is known as a copy and settles later"],
+] as const)("structural seed %i (extended: %s): %s", (seed, extended, _rule) => {
+  try {
+    moveRun(seed, MOVE_STEPS, true, extended);
+  } finally {
+    for (const release of cleanup.splice(0)) release();
+  }
+});

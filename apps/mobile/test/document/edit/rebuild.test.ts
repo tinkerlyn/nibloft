@@ -19,8 +19,14 @@ import { ViewModel } from "./view";
 const { paragraph, node, text } = content;
 const p = (value: string) => paragraph(null, value);
 const tracking = { user: { id: "ipad-user", name: "iPad" }, now: () => 5_000_000 };
-/** A paragraph of 20,000 units: thirty lines pasted into it copy it until the held updates pass the limit. */
-const tail = "t".repeat(20_000);
+/**
+ * 160 one-letter runs, every other one a link with a 4,000-character address: under the copy estimate, which counts a
+ * run and not its marks, but Enter in the middle copies 40 addresses (160 KB), so lines pasted there pass the update
+ * limit midway. Enter keeps the longer half in place, so plain text no longer can.
+ */
+const linkedRuns = () =>
+  Array.from({ length: 160 }, (_, i) => (i % 2 ? text("b") : text("a", { type: "link", attrs: { href: `https://example.test/${i}/${"x".repeat(4_000)}` } })));
+const linkedMiddle = 80;
 const lines = (count: number) => Array.from({ length: count }, () => "l").join("\n");
 
 const cleanup: (() => void)[] = [];
@@ -76,11 +82,11 @@ describe("a refused edit writes nothing, whichever origin wrote", () => {
   test("a paste refused midway keeps the block's edit-tracking attributes, in the document and in what was released", () => {
     // The model stamps the block in its own transactions (DOCUMENT_METADATA_ORIGIN), which the undo manager does not
     // track: before the fix, Yjs collected the overwritten attribute values and the rebuilt block had none.
-    const opened = open([node("paragraph", stamped, text("head " + tail)), node("paragraph", { blockId: "b2" }, text("after"))]);
+    const opened = open([node("paragraph", stamped, ...linkedRuns()), node("paragraph", { blockId: "b2" }, text("after"))]);
     const { session, fed } = opened;
     const before = canonicalState(session.doc);
     const updates = fed.updates;
-    const ack = session.edit({ type: "paste", range: range(session.ref(0), 5), text: lines(30) });
+    const ack = session.edit({ type: "paste", range: range(session.ref(0), linkedMiddle), text: lines(30) });
     expect(ack).toMatchObject({ status: "refused", reason: "too-large" });
     expectUnchanged(opened, before, updates);
     expect((session.doc.getXmlFragment(DOCUMENT_FIELD).get(0) as Y.XmlElement).getAttributes()).toEqual(stamped);
@@ -131,7 +137,7 @@ describe("a refused edit writes nothing, whichever origin wrote", () => {
 describe("updates still pending in the editing document", () => {
   // A peer makes two edits and the device receives the second first: Yjs holds it as pending until the first arrives.
   test.each(["a paste refused midway", "an undo step refused as diverging"] as const)("survive a rebuild after %s", (route) => {
-    const { session, fed } = open([p("head " + tail), p("after")], false);
+    const { session, fed } = open([paragraph(null, ...linkedRuns()), p("after")], false);
     const peer = new Y.Doc();
     peer.clientID = 42;
     peer.getXmlFragment(DOCUMENT_FIELD);
@@ -149,7 +155,10 @@ describe("updates still pending in the editing document", () => {
 
     const doc = session.doc;
     if (route === "a paste refused midway") {
-      expect(session.edit({ type: "paste", range: range(session.ref(0), 5), text: lines(30) })).toMatchObject({ status: "refused", reason: "too-large" });
+      expect(session.edit({ type: "paste", range: range(session.ref(0), linkedMiddle), text: lines(30) })).toMatchObject({
+        status: "refused",
+        reason: "too-large",
+      });
     } else {
       expect(session.edit({ type: "insert", at: point(session.ref(0), 0), text: "x" }).status).toBe("applied");
       divergeNextStep(session.context);
@@ -175,7 +184,7 @@ describe("a rebuild in the middle of a batch", () => {
   test.each(["a paste refused midway", "an undo step refused as diverging"] as const)(
     "sends its patch after the batch's acknowledgments, after %s",
     (route) => {
-      const doc = contentDocument([node("futureBlock", {}, p("inside")), p("head " + tail)]);
+      const doc = contentDocument([node("futureBlock", {}, p("inside")), paragraph(null, ...linkedRuns())]);
       const context = createEditingContext(doc.getXmlFragment(DOCUMENT_FIELD));
       const base = documentDescriber(() => context.doc, describeOptions);
       let previews = 0;
@@ -193,7 +202,10 @@ describe("a rebuild in the middle of a batch", () => {
         revision: view.revision,
         edits: [
           { sequence: 1, edit: { type: "insert", at: { block: ref, offset: 0 }, text: "a" } },
-          { sequence: 2, edit: route === "a paste refused midway" ? { type: "paste", range: range(ref, 6), text: lines(30) } : { type: "undo" } },
+          {
+            sequence: 2,
+            edit: route === "a paste refused midway" ? { type: "paste", range: range(ref, linkedMiddle + 1), text: lines(30) } : { type: "undo" },
+          },
         ],
       });
       expect(acks.map((ack) => ack.status)).toEqual(["applied", "refused"]);

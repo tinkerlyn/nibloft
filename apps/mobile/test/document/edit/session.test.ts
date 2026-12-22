@@ -41,11 +41,17 @@ afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
 });
 
-const { paragraph } = content;
+const { paragraph, text } = content;
 const p = (value: string) => paragraph(null, value);
 const MINUTE = 60_000;
-/** A paragraph of 20,000 units: thirty lines pasted into it copy it until the held updates pass the limit. */
-const tail = "t".repeat(20_000);
+/**
+ * 160 one-letter runs, every other one a link with a 4,000-character address: under the copy estimate, which counts a
+ * run and not its marks, but Enter in the middle copies 40 addresses (160 KB), so lines pasted there pass the update
+ * limit midway. Enter keeps the longer half in place, so plain text no longer can.
+ */
+const linkedRuns = () =>
+  Array.from({ length: 160 }, (_, i) => (i % 2 ? text("b") : text("a", { type: "link", attrs: { href: `https://example.test/${i}/${"x".repeat(4_000)}` } })));
+const linkedMiddle = 80;
 const lines = (count: number) => Array.from({ length: count }, () => "l").join("\n");
 type PageFrame = ReturnType<typeof page>;
 
@@ -236,12 +242,12 @@ describe("recording", () => {
     await w.time.advance(PROBE_INTERVAL);
     await d.settle();
     expect(a.text()).toEqual(["alpha beta"]);
-    // Offline, a paste at the start of the paragraph moves its tail, the browser's text included, below the new line.
+    // Offline, a paste in the browser's text moves the shorter rest of the paragraph, the browser's, below the new line.
     d.setOnline(() => false);
-    const at = { block: a.view!.blocks[0]!.ref, offset: 0 };
+    const at = { block: a.view!.blocks[0]!.ref, offset: "alpha b".length };
     expect(a.edit({ type: "paste", range: { from: at, to: at }, text: "one\ntwo " }).status).toBe("applied");
     await d.settle();
-    expect(a.text()).toEqual(["one", "two alpha beta"]);
+    expect(a.text()).toEqual(["alpha bone", "two eta"]);
     expect((await d.rows()).map(({ typed }) => typed)).toEqual(["one\ntwo "]);
     // The server is restored to before the browser's text: the paste's move cannot be placed on that body.
     w.server.restoreGeneration(RESTORED, new Map([["p", original]]));
@@ -261,13 +267,14 @@ describe("recording", () => {
   });
 
   it("never journals updates a refused paste held back, and goes on after the document is replaced with rows unsent", async () => {
-    const { w, d, a } = await opened([p("head " + tail), p("after")]);
+    const { w, d, a } = await opened([paragraph(null, ...linkedRuns()), p("after")]);
+    const [first] = paragraphs(w.server.doc("p"));
     expect(a.type(" one", 1).status).toBe("applied");
     await d.settle();
     const before = (await d.rows()).length;
     const doc = live(d);
     // The paste is refused as too large: the context replaces the editing document while rows are unsent.
-    const at = { block: a.view!.blocks[0]!.ref, offset: 5 };
+    const at = { block: a.view!.blocks[0]!.ref, offset: linkedMiddle };
     expect(a.edit({ type: "paste", range: { from: at, to: at }, text: lines(30) })).toMatchObject({ status: "refused", reason: "too-large" });
     expect(live(d)).not.toBe(doc);
     await d.settle();
@@ -275,7 +282,7 @@ describe("recording", () => {
     expect(a.type(" two", 1).status).toBe("applied");
     await expectSound(d, a);
     await d.send();
-    expect(paragraphs(w.server.doc("p"))).toEqual(["head " + tail, "after one two"]);
+    expect(paragraphs(w.server.doc("p"))).toEqual([first, "after one two"]);
     expect(await d.rows()).toEqual([]);
   });
 

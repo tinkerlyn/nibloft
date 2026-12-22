@@ -1,0 +1,98 @@
+import * as Y from "yjs";
+import { DOCUMENT_FIELD, MoveTracker } from "../../reuse/document";
+import type { ReadTransaction, Task } from "../../storage";
+import { serverStateRows } from "./access";
+
+/** A row of `document_updates` as a build applies it. `server` marks an editor row that carries server state. */
+export type StoredRow = { bytes: Uint8Array; acknowledged: number; sequence: number; origin: string; server: boolean };
+
+/** The page's stored rows in sequence order, each marked when it carries server state (`JournalEntry.server`). */
+export function* readStoredRows(tx: ReadTransaction, pageId: string): Task<StoredRow[]> {
+  const rows = yield* tx.all<Omit<StoredRow, "server"> & { operation_id: string }>(
+    "SELECT bytes, acknowledged, sequence, origin, operation_id FROM document_updates WHERE page_id = ? ORDER BY sequence",
+    [pageId],
+  );
+  const marked = yield* serverStateRows(tx, pageId);
+  return rows.map(({ operation_id, ...row }) => ({ ...row, server: marked.has(operation_id) }));
+}
+
+/** A page's document as a build opens it, with the tracker that saw its own rows applied. */
+export type TrackedDocument = {
+  doc: Y.Doc;
+  tracker: MoveTracker;
+  /** What the body alone holds. */
+  body?: Y.Snapshot;
+  /** What the server is known to hold: the body and the acknowledged rows. */
+  known?: Y.Snapshot;
+  /** A row failed to apply; the document holds what applied before it. */
+  broken: boolean;
+};
+
+/**
+ * Builds a page's document from its body and stored rows, as the editing session and the sender's repair before a
+ * send both do (the README, "Edits that move text"). The document keeps deleted content (`gc: false`): a move is a
+ * deletion and an insertion, and what another replica typed into the deleted part is copied from there. What the server
+ * holds comes first (the body, then the acknowledged rows in sequence order), then the rows it has not acknowledged.
+ * Every local row is applied as one of this iPad's own transactions, so the tracker infers the moves it made, except an
+ * unacknowledged row that carries server state: that one holds what other replicas wrote. A fresh random client ID for
+ * every build: a rebuilt document never reuses the clocks of an earlier one.
+ */
+export function openTracked(body: Uint8Array | undefined, rows: readonly StoredRow[]): TrackedDocument {
+  const doc = new Y.Doc({ gc: false });
+  // Create the typed fragment before loading, as the model requires.
+  doc.getXmlFragment(DOCUMENT_FIELD);
+  const tracker = new MoveTracker(doc);
+  const apply = ({ bytes, origin, acknowledged, server }: StoredRow) => {
+    if (origin === "local" && !(server && !acknowledged)) tracker.replay(bytes, () => Y.applyUpdate(doc, bytes));
+    else Y.applyUpdate(doc, bytes);
+  };
+  const opened: TrackedDocument = { doc, tracker, broken: false };
+  try {
+    if (body) Y.applyUpdate(doc, body);
+    opened.body = Y.snapshot(doc);
+    // What the server holds is held as it applies, as in a live session: an own acknowledged row from the moment of its
+    // acknowledgment, so that a remote row after it sees its text as text other replicas could have had. A remote row
+    // holds what it deletes too: own text the server took though its reply was lost, which a live read held by its
+    // state vector, stays held after a rebuild.
+    tracker.serverHolds(opened.body.sv, opened.body.ds);
+    for (const row of rows) {
+      if (!row.acknowledged) continue;
+      tracker.acknowledged(row.bytes);
+      apply(row);
+    }
+    opened.known = Y.snapshot(doc);
+    tracker.serverHolds(opened.known.sv, opened.known.ds);
+    for (const row of rows) if (!row.acknowledged) apply(row);
+  } catch {
+    opened.broken = true;
+  }
+  return opened;
+}
+
+/** What the server holds after a snapshot reply: its state vector, and the full delete set every reply carries. */
+export function serverSnapshot(update: Uint8Array, stateVector: Uint8Array): Y.Snapshot {
+  return Y.createSnapshot(Y.decodeUpdate(update).ds, Y.decodeStateVector(stateVector));
+}
+
+/**
+ * Whether an own row may hold a move or typing that needs a read before it leaves: it inserts a node (a split, a new
+ * paragraph or text node), or it both deletes and inserts (a join, a replacement). A row that only types or only
+ * deletes moves nothing.
+ */
+export function mayMove(update: Uint8Array): boolean {
+  try {
+    const { structs, ds } = Y.decodeUpdate(update);
+    if (structs.some((struct) => struct instanceof Y.Item && struct.content instanceof Y.ContentType)) return true;
+    return structs.some((struct) => struct instanceof Y.Item) && ds.clients.size > 0;
+  } catch {
+    return true;
+  }
+}
+
+/** Whether `update` holds an item or deletion that `doc` lacks. */
+export function adds(doc: Y.Doc, update: Uint8Array): boolean {
+  return !Y.snapshotContainsUpdate(Y.snapshot(doc), update);
+}
+
+/** Whether the document waits for an update it depends on: its items or deletions are not all applied. */
+export const pending = (doc: Y.Doc) => !!doc.store.pendingStructs || !!doc.store.pendingDs;

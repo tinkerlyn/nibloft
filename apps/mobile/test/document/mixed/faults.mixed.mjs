@@ -66,35 +66,32 @@ async function twoTextNodes(browserSecond, ipadText = "iqx") {
   return { w, ipad, pageId, pane, tab, ipadDoc };
 }
 
-// Known fault (a), README "Not yet supported", "Paragraphs with two text nodes": the iPad's typing is acknowledged by
-// the server and then shows nowhere. Smallest sequence:
+// Typing into a text node the browser merged away (once a known fault; the README, "Edits that move text"):
 //   1. An empty paragraph is on the server, in the browser and on the iPad.
 //   2. The iPad types x and the browser types y into it at the same time; the browser's client ID is the larger, so
 //      once both have synced the paragraph holds two text nodes, x then y, the second one the browser's.
 //   3. The iPad receives y, then sends x. The browser draws x and y-tiptap's `mergeNextYText` moves y into the
 //      iPad's node and deletes its own (it created the second node).
-//   4. Before its next probe, the iPad types z at the end of the paragraph. The model (`replace` in
-//      packages/document-model/src/edits.ts) puts it into the last text node, the browser's, now deleted on the
-//      server: z is inside a deleted node on every side, and it is not recovery text because the server
-//      acknowledged it. The model never joins adjacent text nodes, so the window lasts until the iPad's next probe.
-// Correct: z shows once on every side, after x and y.
-it.fails(
-  "two text nodes: keeps what the iPad types into a text node the browser has just merged away",
-  pinnedFault({ what: "the iPad's typing into the merged-away node shows nowhere", correct: onEverySide(1), observed: onEverySide(0) }, async (check) => {
-    const { w, ipad, pageId, pane, tab, ipadDoc } = await twoTextNodes(true);
-    await ipad.sendHeld();
-    // The browser receives the iPad's node, repairs the paragraph, and the server has the repair; the iPad does not.
-    await waitUntil(() => textNodes(w.serverDoc(pageId)) === 1 && w.serverText(pageId).includes("iqxwqy"), {
-      what: "the browser's repair of the two-node paragraph to reach the server",
-    });
-    expect(textNodes(ipadDoc())).toBe(2);
-    expect(applied(pane.typeEnd(1, "izafter"))).toBe(true);
-    await ipad.flush();
-    await w.converge(pageId, ipad, tab);
-    expect(w.web.errors).toEqual([]);
-    check(counts(await w.observe(pageId, ipad, pane, tab), "izafter"));
-  }),
-);
+//   4. Before its next probe, the iPad types z at the end of the paragraph, into the last text node: the browser's,
+//      deleted on the server. Before it sends typing into a text node that follows another, the iPad reads the server:
+//      it sees the merge, and its typing follows the browser's copy of the node.
+// z shows once on every side, after x and y.
+it("two text nodes: keeps what the iPad types into a text node the browser has just merged away, once, after x and y", async () => {
+  const { w, ipad, pageId, pane, tab, ipadDoc } = await twoTextNodes(true);
+  await ipad.sendHeld();
+  // The browser receives the iPad's node, repairs the paragraph, and the server has the repair; the iPad does not.
+  await waitUntil(() => textNodes(w.serverDoc(pageId)) === 1 && w.serverText(pageId).includes("iqxwqy"), {
+    what: "the browser's repair of the two-node paragraph to reach the server",
+  });
+  expect(textNodes(ipadDoc())).toBe(2);
+  expect(applied(pane.typeEnd(1, "izafter"))).toBe(true);
+  await ipad.flush();
+  await w.converge(pageId, ipad, tab);
+  expect(w.web.errors).toEqual([]);
+  const texts = await w.observe(pageId, ipad, pane, tab);
+  expect(counts(texts, "izafter")).toEqual(onEverySide(1));
+  expect(texts.server).toContain("iqxwqyizafter");
+});
 
 /**
  * Known fault (a), second form, with Enter on the iPad: the paragraph holds the browser's node "wqy" and then the
@@ -131,34 +128,23 @@ async function enterInTwoNodes(caretAfter) {
 // first part or the second, is not asserted: it was typed at the end of the paragraph while the iPad split it.
 const keptOnce = { agree: true, counts: { wqy: 1, iq: 1, xk: 1, wend: 1 }, blocks: 4 };
 
-// Known fault (a), duplicated text. The README's smallest sequence expects the browser's typing to be lost; with the
-// real browser the iPad's text is duplicated instead, and with Enter anywhere inside the iPad's node, not only between
-// the nodes:
-//   - The browser's typing rewrites the paragraph: it copies the iPad's "iqxk" into its own node and deletes the
-//     iPad's node.
-//   - The iPad's split (`split` and `truncate` in packages/document-model/src/edits.ts) deletes the part of the iPad's
-//     node after the caret and writes a copy of it into the new paragraph.
-//   - Both copies survive: between the nodes, "iqxk" shows twice; inside the iPad's node, what follows the caret
-//     ("xk") shows twice. Enter at the end of the paragraph copies nothing and is safe (the next scenario).
-for (const [where, caretAfter, observed] of [
-  ["between the two text nodes", "wqy", { iq: 2, xk: 2 }],
-  ["inside the iPad's text node", "wqyiq", { iq: 1, xk: 2 }],
+// Enter while the browser rewrites the paragraph (once a known fault that duplicated text; the README, "Edits that move
+// text"). The browser's typing copies the iPad's "iqxk" into its own node and deletes the iPad's node, while the
+// iPad's split moves part of the paragraph into a new one:
+//   - Between the nodes, the split moves the shorter half ("wqy") and leaves the iPad's node in place: the browser's
+//     rewrite lands in the second paragraph and nothing is copied twice.
+//   - Inside the iPad's node, the split moves "xk", which the browser copied too: the iPad's read before its send
+//     sees the rewrite, and its copy of text the server deleted is settled away.
+//   - At the end of the paragraph, the split copies nothing.
+for (const [where, caretAfter] of [
+  ["between the two text nodes", "wqy"],
+  ["inside the iPad's text node", "wqyiq"],
+  ["at the end of the paragraph", "wqyiqxk"],
 ]) {
-  it.fails(
-    `two text nodes: Enter on the iPad ${where} while the browser types at the end keeps each character once`,
-    pinnedFault(
-      {
-        what: `Enter ${where} duplicates the iPad's text after the caret`,
-        correct: keptOnce,
-        observed: { ...keptOnce, counts: { ...keptOnce.counts, ...observed } },
-      },
-      async (check) => check(await enterInTwoNodes(caretAfter)),
-    ),
-  );
+  it(`two text nodes: Enter on the iPad ${where} while the browser types at the end keeps each character once`, async () => {
+    expect(await enterInTwoNodes(caretAfter)).toEqual(keptOnce);
+  });
 }
-it("two text nodes: Enter on the iPad at the end of the paragraph while the browser types at the end keeps each character once", async () => {
-  expect(await enterInTwoNodes("wqyiqxk")).toEqual(keptOnce);
-});
 
 /** A page of two paragraphs, "Alpha line" and "Beta line", open on the iPad and in the browser. */
 async function twoLines(ipadToo = true) {
@@ -175,46 +161,41 @@ async function twoLines(ipadToo = true) {
 const joined = { agree: true, blocks: ["Alpha lineBeta line wjoinlost"] };
 const joinLost = { agree: true, blocks: ["Alpha lineBeta line"] };
 
-// Known fault: a join loses what another device typed into the joined paragraph meanwhile. Backspace at the start of
-// "Beta line" on the iPad (`joinBackward` in packages/document-model/src/edits.ts) deletes the second paragraph and
-// writes a copy of its text into the first; the browser's " wjoinlost", typed at the end of the second paragraph and
-// stored by the server, is inside the deleted paragraph and shows nowhere. Yjs has no move: the web's own join
-// (y-tiptap's diff of the two paragraphs) does the same, as the control between two browsers shows.
-it.fails(
-  "Backspace-join on the iPad, online within one probe, keeps what the browser typed at the end of the joined paragraph",
-  pinnedFault({ what: "the iPad's join loses the browser's saved typing", correct: joined, observed: joinLost }, async (check) => {
-    const { w, ipad, pageId, pane, tab } = await twoLines();
-    w.network.holdUpdates = true;
-    expect(applied(pane.joinBackward("Beta"))).toBe(true);
-    await ipad.drafts.journal.settled();
-    await tab.typeEnd(1, " wjoinlost");
-    await w.waitStored(pageId, ["wjoinlost"]);
-    w.network.holdUpdates = false;
-    await ipad.sendHeld();
-    await w.converge(pageId, ipad, tab);
-    expect(w.web.errors).toEqual([]);
-    check({ agree: agree(await w.observe(pageId, ipad, pane, tab), w, pageId), blocks: blockTexts(w.serverDoc(pageId)) });
-  }),
-);
-it.fails(
-  "Backspace-join on the iPad after three hours offline keeps what the browser typed at the end of the joined paragraph",
-  pinnedFault({ what: "the iPad's offline join loses the browser's saved typing", correct: joined, observed: joinLost }, async (check) => {
-    const { w, ipad, pageId, pane, tab } = await twoLines();
-    w.network.online = false;
-    expect(applied(pane.joinBackward("Beta"))).toBe(true);
-    await ipad.drafts.journal.settled();
-    await tab.typeEnd(1, " wjoinlost");
-    await w.waitStored(pageId, ["wjoinlost"]);
-    await w.advance(3 * 60 * 60_000);
-    await ipad.settle();
-    w.network.online = true;
-    await ipad.reconnected();
-    await ipad.poll();
-    await w.converge(pageId, ipad, tab);
-    expect(w.web.errors).toEqual([]);
-    check({ agree: agree(await w.observe(pageId, ipad, pane, tab), w, pageId), blocks: blockTexts(w.serverDoc(pageId)) });
-  }),
-);
+// A join while another device types into the joined paragraph (once a known fault; the README, "Edits that move
+// text"). Backspace at the start of "Beta line" on the iPad deletes the second paragraph and writes a copy of its text
+// into the first; Yjs has no move, so the browser's " wjoinlost", typed at the end of the second paragraph and stored
+// by the server, lands in the deleted paragraph. Before the iPad sends its join it reads the server, finds that typing
+// in the paragraph it moved, and copies it after its copy of "Beta line". The web's own join (y-tiptap's diff of the
+// two paragraphs) still loses it, as the control between two browsers shows.
+it("Backspace-join on the iPad, online within one probe, keeps what the browser typed at the end of the joined paragraph", async () => {
+  const { w, ipad, pageId, pane, tab } = await twoLines();
+  w.network.holdUpdates = true;
+  expect(applied(pane.joinBackward("Beta"))).toBe(true);
+  await ipad.drafts.journal.settled();
+  await tab.typeEnd(1, " wjoinlost");
+  await w.waitStored(pageId, ["wjoinlost"]);
+  w.network.holdUpdates = false;
+  await ipad.sendHeld();
+  await w.converge(pageId, ipad, tab);
+  expect(w.web.errors).toEqual([]);
+  expect({ agree: agree(await w.observe(pageId, ipad, pane, tab), w, pageId), blocks: blockTexts(w.serverDoc(pageId)) }).toEqual(joined);
+});
+it("Backspace-join on the iPad after three hours offline keeps what the browser typed at the end of the joined paragraph", async () => {
+  const { w, ipad, pageId, pane, tab } = await twoLines();
+  w.network.online = false;
+  expect(applied(pane.joinBackward("Beta"))).toBe(true);
+  await ipad.drafts.journal.settled();
+  await tab.typeEnd(1, " wjoinlost");
+  await w.waitStored(pageId, ["wjoinlost"]);
+  await w.advance(3 * 60 * 60_000);
+  await ipad.settle();
+  w.network.online = true;
+  await ipad.reconnected();
+  await ipad.poll();
+  await w.converge(pageId, ipad, tab);
+  expect(w.web.errors).toEqual([]);
+  expect({ agree: agree(await w.observe(pageId, ipad, pane, tab), w, pageId), blocks: blockTexts(w.serverDoc(pageId)) }).toEqual(joined);
+});
 /** Disconnects or connects the browser's collaboration provider, as a lost and returning network would. */
 const provider = (tab, method) =>
   tab.page.evaluate((name) => {
@@ -243,34 +224,31 @@ it.fails(
   }),
 );
 
-// Known fault: Enter before a commented passage orphans the comment. The comment's anchor is a pair of Yjs relative
-// positions inside the paragraph's text node. Enter on the iPad (`split` in packages/document-model/src/edits.ts)
-// deletes the text after the caret and writes a copy into a new paragraph, so the anchor resolves to deleted items:
-// the thread's passage is gone and the browser highlights nothing. The web's own Enter (y-tiptap) does the same, and
-// the web does not move the anchor either. Correct: the anchor still resolves to "quick brown fox", in the second
-// paragraph, and the browser highlights it.
+// Enter before a commented passage (once a known fault on the iPad; the README, "Edits that move text"). The comment's
+// anchor is a pair of Yjs relative positions inside the paragraph's text node. Enter moves the shorter half of the
+// paragraph into a new one and leaves the longer half, with the passage and the anchor, in place: the anchor still
+// resolves to "quick brown fox", in the second paragraph. The web's own Enter (y-tiptap) moves the text after the caret,
+// and the web does not move the anchor either, as the control shows. Enter after most of a paragraph still moves the
+// rest and orphans an anchor in it (the README, "What remains").
 const passage = "Before quick brown fox jumps over";
 const threadsOf = async (w, pageId) => JSON.parse((await w.owner.get(`/api/pages/${pageId}/comments`)).body).threads;
-it.fails(
-  "Enter on the iPad before a commented passage keeps the comment anchored",
-  pinnedFault({ what: "the iPad's Enter orphans the comment", correct: "quick brown fox", observed: null }, async (check) => {
-    const w = await mixedWorld();
-    const ipad = await w.device();
-    const pageId = await w.page([paragraph(passage)], ipad);
-    const pane = ipad.open(pageId);
-    await ipad.settle();
-    const tab = await w.web.open(pageId);
-    await tab.comment("quick", "fox", "iPad passage");
-    const [thread] = await threadsOf(w, pageId);
-    expect(anchoredText(w.serverDoc(pageId), thread.anchor)).toBe("quick brown fox");
-    expect(applied(pane.splitAt("Before"))).toBe(true);
-    await ipad.flush();
-    await w.converge(pageId, ipad, tab);
-    expect(pane.text()).toEqual(["Before", " quick brown fox jumps over"]);
-    const [after] = await threadsOf(w, pageId);
-    check(anchoredText(w.serverDoc(pageId), after.anchor));
-  }),
-);
+it("Enter on the iPad before a commented passage keeps the comment anchored", async () => {
+  const w = await mixedWorld();
+  const ipad = await w.device();
+  const pageId = await w.page([paragraph(passage)], ipad);
+  const pane = ipad.open(pageId);
+  await ipad.settle();
+  const tab = await w.web.open(pageId);
+  await tab.comment("quick", "fox", "iPad passage");
+  const [thread] = await threadsOf(w, pageId);
+  expect(anchoredText(w.serverDoc(pageId), thread.anchor)).toBe("quick brown fox");
+  expect(applied(pane.splitAt("Before"))).toBe(true);
+  await ipad.flush();
+  await w.converge(pageId, ipad, tab);
+  expect(pane.text()).toEqual(["Before", " quick brown fox jumps over"]);
+  const [after] = await threadsOf(w, pageId);
+  expect(anchoredText(w.serverDoc(pageId), after.anchor)).toBe("quick brown fox");
+});
 it.fails(
   "Enter in the browser before a commented passage keeps the comment anchored (the web alone, control)",
   pinnedFault({ what: "the web's Enter orphans the comment", correct: "quick brown fox", observed: null }, async (check) => {

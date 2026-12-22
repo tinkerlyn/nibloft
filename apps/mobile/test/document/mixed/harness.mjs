@@ -126,8 +126,11 @@ export async function mixedWorld() {
       const kind = ["updates", "snapshot", "changes"].find((name) => url.pathname.endsWith(`/documents/${name}`));
       if (!network.online && url.pathname.startsWith("/api/mobile")) throw new ConnectionError("offline", { delivery: "unsent" });
       if (kind !== "updates") {
-        if (kind) requests.push({ kind, pageId: url.searchParams.get("id") ?? undefined });
-        return local.transport(request);
+        const entry = kind && { kind, pageId: url.searchParams.get("id") ?? undefined, status: "not sent" };
+        if (entry) requests.push(entry);
+        const response = await local.transport(request);
+        if (entry) entry.status = response.status;
+        return response;
       }
       if (network.holdUpdates) throw new ConnectionError("offline", { delivery: "unsent" });
       const body = JSON.parse(request.body);

@@ -264,7 +264,8 @@ to retained XML nodes even when some of their original characters move.
 | `insertBlock` or `insertListItem` before an existing neighbor | Keeps all original items. | Same. |
 | `setBlockType` changing paragraph to heading | Recreates the paragraph and its original contents in the new heading. | Same. |
 | `convertToList` wrapping an isolated paragraph | Recreates the paragraph and its original contents under the new item. | Same. |
-| `splitBlock` in the middle of prose | Keeps the matching side when the web retains it. When an atom split retains the right paragraph, the binding reconciles its verified children against the suffix. This can reuse the leading XML text for the right side's text, preserving concurrent inserts into that item. The split-before-break fixture between mapped siblings keeps the left side. | Same original-node retention in the tested shapes. |
+| `convertToList` next to a list of the same kind | Recreates the paragraph and its contents as a new item at the end of the list before it, or else at the start of the list after it. Between two such lists it joins only the one before. | TipTap's `toggleList` joins the adjacent list; between two lists it joins both, recreating the second list's items. |
+| `splitBlock` in the middle of prose | Without inline atoms, keeps the longer half in place (the left one when both are as long) and recreates the other half's characters in a new paragraph. Text nodes on the moved side lose their characters and stay, so a peer's typing into them stays in the kept paragraph. With atoms, keeps the matching side when the web retains it. When an atom split retains the right paragraph, the binding reconciles its verified children against the suffix. This can reuse the leading XML text for the right side's text, preserving concurrent inserts into that item. The split-before-break fixture between mapped siblings keeps the left side. | With atoms, same original-node retention in the tested shapes. Without them the web keeps the left half, so a comment anchored in a longer right half loses its anchor there. |
 | `splitBlock` at the start of prose between mapped siblings | Keeps the original paragraph and all its text. | Keeps the paragraph item as the empty left block and recreates its characters in a new right block. |
 | `splitBlock` inside a list item | When the original item stays on the left, recreates the right text slice and trailing child subtrees. When it stays on the right, recreates the left text slice and applies the web's inline reconciliation to the surviving paragraph, including atom-free text. | Same in the mapped-sibling, trailing-child and right- and left-retention fixtures. |
 | `splitBlock` at the end of a heading later in a list item | Keeps the list, item, and heading and inserts an empty paragraph inside the item. | Same, including an ordered list with a non-default start. |
@@ -302,6 +303,45 @@ document in each case.
 The model matches the web in both update and client-ID orders in these
 fixtures. Both also lose a peer's newly added unknown attribute, mark or
 child when its original XML parent is recreated.
+
+A `MoveTracker` narrows these losses for the device that runs it (see Moves):
+it copies a peer's text out of the nodes its own edits recreated, if it reads
+that text before the server applies its edit. The fixtures above check the
+model and the web without it.
+
+### Moves
+
+`MoveTracker` repairs what Yjs's lack of a move costs a device that keeps
+deleted content (`new Y.Doc({ gc: false })`). It follows one document's
+transactions and infers each move as deleted units matched to inserted copies:
+its own edits, undo and redo steps, its replayed unsent rows
+(`replay(update, apply)`, which takes the row's own delete set), and another
+device's changes as they are applied. Its own transactions are matched
+loosely; another device's count as a move only where a copy covers most of a
+node on both sides, so a paragraph deleted and an unrelated one written is no
+move, and delete wins.
+
+`repair(server)` then writes, in `DOCUMENT_REPAIR_ORIGIN`, what the server's
+known state (`Y.snapshot` of it) calls for: another device's content added
+inside a node this device moved is copied after the moved text; own typing the
+server does not hold yet, deleted with a node another device moved, follows
+that device's copy; and an own copy of text the server deleted meanwhile goes.
+Own text the server holds never follows, since another device could see it.
+Each repair transaction stays within a journal row (96 KiB, estimated); text
+beyond that goes in the next transaction of the same repair.
+
+`unsettled(server)` tells whether an own move, or own typing into a text node
+that follows another or into a paragraph holding nothing the server holds, has
+not reached the server: a device that sends should read first then. Tell the
+tracker what the server holds: `serverHolds(stateVector, deleteSet)` once a
+build has applied it and before applying what a read returns, and
+`acknowledged(update)` for each row the server acknowledged or returned (its
+items and what it deletes are held: the server had them). Call `attach(doc)`
+when a rebuilt document replaces the tracked one, and `destroy()` at the end.
+Every pass has a bound on its work (units per transaction, units compared,
+chain steps, rounds). The web does not use the tracker; its tests use the
+model with it. The iPad's editor README, "Edits that move text", gives the
+rules, what they cost, what they cover and what remains.
 
 ## Coverage and extending the model
 
