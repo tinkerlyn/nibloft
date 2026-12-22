@@ -200,6 +200,10 @@ function* recovered(tx: ReadTransaction, id: string): Task<DraftRead | undefined
   return { text, issue: draft?.access_ended ? "ended" : "dependencies", recovered: true };
 }
 
+function* unretiredDraft(tx: ReadTransaction, id: string): Task<boolean> {
+  return (yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [id])).length > 0;
+}
+
 function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire: boolean) {
   const current = yield* context(tx, id);
   if (!current || current.draft.retired) return yield* recovered(tx, id);
@@ -495,34 +499,49 @@ export class DocumentDrafts {
    * For the editor screen: the block on an editor page's head and the catalog it was stored in (`null` for a second
    * `404` of the same row, which only Retry ends). A clock wait shows here only: the session stays editable.
    */
-  async editorBlock(id: string): Promise<{ blocked: Block | null; blockedCatalog: string | null } | undefined> {
+  async editorBlock(id: string): Promise<{ blocked: Block | null; blockedCatalog: string | null; draft: boolean } | undefined> {
     if (!this.available()) return;
-    const value = await this.replica.readSnapshot((tx) => readHeadBlock(tx, id));
+    const value = await this.replica.readSnapshot(function* (tx) {
+      const head = yield* readHeadBlock(tx, id);
+      return { ...head, draft: yield* unretiredDraft(tx, id) };
+    });
     return this.available() ? value : undefined;
   }
 
-  /** The characters typed into an editor page's unsent rows, in order, which Copy offers under a sender block. */
+  /**
+   * The characters typed into an editor page's unsent rows, one line per row in order, which Copy offers under a sender
+   * block. Rows that give back text the server lost are not the person's typing and are left out.
+   */
   async editorTyped(id: string): Promise<string | undefined> {
     if (!this.available()) return;
     const rows = await this.replica.readSnapshot((tx) => readPendingRows(tx, id));
-    return this.available() ? rows.filter(({ edit, server }) => edit && !server).map(({ typed }) => typed).join("") : undefined;
+    if (!this.available()) return;
+    return rows.filter(({ edit, server, typed }) => edit && !server && typed !== "").map(({ typed }) => typed).join("\n");
   }
 
-  /** Calls `read` when an editor page's head changes: its block, or the head itself. */
+  /** Whether an editor page's unsent rows include rows that give back text the server lost, which Discard removes too. */
+  async editorServerRows(id: string): Promise<boolean> {
+    if (!this.available()) return false;
+    const rows = await this.replica.readSnapshot((tx) => readPendingRows(tx, id));
+    return rows.some(({ server }) => server);
+  }
+
+  /** Calls `read` when an editor page's head changes (its block, or the head itself) or its draft does. */
   subscribeEditor = (id: string, read: () => void) => this.replica.subscribe(({ changes }) => {
-    if (changes.some(({ table, key }) => table === "document_heads" && (key === undefined || key === id))) read();
+    if (changes.some(({ table, key }) => (table === "document_heads" || table === "document_drafts") && (key === undefined || key === id))) read();
   });
 
   /**
    * Discard for an editor page under a sender block: deletes its unsent rows, server-state rows among them, and clears
    * the block; the head stays. The screen then reopens the session, which rebuilds the editing document without them.
+   * A page created on this iPad whose draft has not retired keeps the drafts' Discard: the screen offers none for it,
+   * and this throws rather than report a discard it did not make.
    */
   async discardEdits(id: string) {
     const { available } = this;
-    if (!available()) return;
+    if (!available()) throw new ConnectionError("cancelled");
     await this.replica.write(function* (tx) {
-      // A page created on this iPad keeps the drafts' Discard.
-      if ((yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [id])).length) return;
+      if (yield* unretiredDraft(tx, id)) throw new Error("A page created on this iPad is discarded through its draft.");
       guardCommit(tx, () => { if (!available()) throw new ConnectionError("cancelled"); });
       yield* discardDocumentEdits(tx, id);
       yield* setHeadBlock(tx, id, "", null, null);

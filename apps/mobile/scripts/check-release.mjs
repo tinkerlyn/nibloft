@@ -186,6 +186,21 @@ export function checkUsageStrings(info, locales, languages, uses) {
   }
 }
 
+/**
+ * The Expo configuration a Release app embeds (`EXConstants.bundle/app.config`) must carry neither the Document editor
+ * check's switch nor the input's timing samples. Xcode writes that file from the environment of every build, so an app
+ * prebuilt for the App Store identifier can still embed them if a check build's variables were set when it was built.
+ */
+export function checkEmbeddedConfig(embedded) {
+  if (!embedded || typeof embedded !== "object") throw new Error("The app has no embedded Expo configuration (EXConstants.bundle/app.config).");
+  const found = ["documentEditorCheck", "documentInputPrototype"].filter((key) => embedded.extra?.[key] !== undefined && embedded.extra[key] !== false);
+  if (found.length) {
+    throw new Error(
+      `The app's embedded configuration carries ${found.join(" and ")}: it was built with a check build's variables. Build it again without NIBLOFT_IOS_DOCUMENT_EDITOR_CHECK and NIBLOFT_IOS_DOCUMENT_INPUT_PROTOTYPE.`,
+    );
+  }
+}
+
 export function checkEncryption(info, assessment, { sqlCipher = false } = {}) {
   const value = /^\*\*`ITSAppUsesNonExemptEncryption` = `(true|false)`\.\*\*$/m.exec(assessment)?.[1];
   if (!value || info[encryptionKey] !== (value === "true")) {
@@ -518,6 +533,7 @@ async function main() {
     checkNotices(generated, [...bundled, ...pods], readText(join(noticeDir, "NOTICE.txt")));
     if (generated.app.source !== source) throw new Error("The generated notices and About app source links differ.");
     if (app) {
+      checkEmbeddedConfig(readJson(join(app, "EXConstants.bundle", "app.config")));
       const builtInfo = readPlist(join(app, "Info.plist"));
       const builtManifest = readPlist(join(app, "PrivacyInfo.xcprivacy"));
       checkUsageStrings(builtInfo, localizedStrings(app, languages, builtInfo), languages, permissions);

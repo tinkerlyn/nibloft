@@ -23,7 +23,8 @@ import type { DocumentPane, SessionState } from "./session";
 /** What the banner offers: Retry on the session, the sender's Retry, Discard of the unsent rows, Copy of their typing. */
 export type BannerAction = "retry" | "resend" | "discard" | "copy";
 export type Banner = { message: MessageKey; actions: readonly BannerAction[] };
-type HeadBlock = { blocked: Block | null; blockedCatalog: string | null };
+/** The page head's block, and whether the page has a draft that has not retired (it keeps the drafts' Discard). */
+type HeadBlock = { blocked: Block | null; blockedCatalog: string | null; draft?: boolean };
 
 const senderBlock = ["resend", "discard", "copy"] as const;
 
@@ -35,6 +36,12 @@ const senderBlock = ["resend", "discard", "copy"] as const;
  * `423`, and the session then reports `not-writable`.
  */
 export function editorBanner(state: SessionState, head: HeadBlock | undefined, locked = false): Banner | undefined {
+  const banner = stateBanner(state, head, locked);
+  // A page created on this iPad whose draft has not retired is discarded through its draft, never from here.
+  return banner && head?.draft ? { ...banner, actions: banner.actions.filter((action) => action !== "discard") } : banner;
+}
+
+function stateBanner(state: SessionState, head: HeadBlock | undefined, locked: boolean): Banner | undefined {
   switch (state.status) {
     case "unsupported":
       return { message: "mobileDocumentEditor.unsupported", actions: [] };
@@ -75,6 +82,12 @@ export function editorBanner(state: SessionState, head: HeadBlock | undefined, l
     case "incomplete":
       return { message: "mobileDocumentEditor.incomplete", actions: [] };
   }
+}
+
+/** Discard's confirmation, which also names the rows giving back text the server lost when there are any. */
+export function discardMessage(t: (key: MessageKey) => string, serverRows: boolean): string {
+  const message = t("mobileDocumentEditor.confirmDiscard");
+  return serverRows ? `${message} ${t("mobileDocumentEditor.confirmDiscardServer")}` : message;
 }
 
 /** The message for an edit the model or the view refused; none for the refusals the view queues again by itself. */
@@ -251,19 +264,24 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
     retry: () => pane.current?.session.retry(),
     resend: () => void editing.drafts.sender.retry(pageId).then(flush).catch(failed),
     discard: () =>
-      Alert.alert(t("mobileDocumentEditor.discard"), t("mobileDocumentEditor.confirmDiscard"), [
-        { text: t("common.cancel"), style: "cancel" },
-        {
-          text: t("mobileDocumentEditor.discard"),
-          style: "destructive",
-          // The editing document still holds the discarded rows: the session builds it again from the replica.
-          onPress: () =>
-            void editing.drafts
-              .discardEdits(pageId)
-              .then(() => pane.current?.session.retry())
-              .catch(failed),
-        },
-      ]),
+      void editing.drafts
+        .editorServerRows(pageId)
+        .catch(() => false)
+        .then((server) =>
+          Alert.alert(t("mobileDocumentEditor.discard"), discardMessage(t, server), [
+            { text: t("common.cancel"), style: "cancel" },
+            {
+              text: t("mobileDocumentEditor.discard"),
+              style: "destructive",
+              // The editing document still holds the discarded rows: the session builds it again from the replica.
+              onPress: () =>
+                void editing.drafts
+                  .discardEdits(pageId)
+                  .then(() => pane.current?.session.retry())
+                  .catch(failed),
+            },
+          ]),
+        ),
     copy: () => void copyShellText(typed ?? "").catch(failed),
   };
   const labels: Record<BannerAction, string> = {
@@ -310,12 +328,15 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   return (
     <View style={[styles.editor, style]}>
       {banner && (
-        <View
-          style={[styles.banner, { backgroundColor: colors.fillSecondary[scheme] }]}
-          accessibilityRole="summary"
-          accessibilityLabel={`${t("mobileDocumentEditor.banner")}: ${message}`}
-        >
-          <Text dynamicTypeRamp="subheadline" style={[typeStyle(typography.stateMessage), { color: colors.labelPrimary[scheme] }]} accessible={false}>
+        <View style={[styles.banner, { backgroundColor: colors.fillSecondary[scheme] }]}>
+          {/* One element reads the message once; the actions follow it as buttons of their own. */}
+          <Text
+            dynamicTypeRamp="subheadline"
+            style={[typeStyle(typography.stateMessage), { color: colors.labelPrimary[scheme] }]}
+            accessible
+            accessibilityRole="summary"
+            accessibilityLabel={`${t("mobileDocumentEditor.banner")}: ${message}`}
+          >
             {message}
           </Text>
           {!!actions.length && (

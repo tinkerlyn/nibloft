@@ -45,16 +45,23 @@ export function EditablePage({ pageId, pages, fill, queue, read }: Props) {
   const plugins = usePluginCatalog();
   const [choice, setChoice] = useState<Choice>();
   const [failed, setFailed] = useState(false);
+  // Counts the account's editing sessions destroyed under this page: each time, it asks for them again.
+  const [opening, setOpening] = useState(0);
 
   useEffect(() => {
     if (!identity || !queue) return;
     let live = true;
     let stop: (() => void) | undefined;
+    let stopDestroyed: (() => void) | undefined;
+    setFailed(false);
     let reading: Promise<void> | undefined;
     let again = false;
     void Promise.all([openDocumentDrafts(identity), openDocumentEditing(identity, queue)])
       .then(([drafts, editing]) => {
         if (!live) return;
+        // Recovery, sign-out or another download queue closes the account's sessions: open them again, or show the
+        // read view if the account cannot edit now, rather than a closed session with no banner.
+        stopDestroyed = editing.onDestroyed(() => live && setOpening((count) => count + 1));
         const choose = async () => {
           do {
             again = false;
@@ -84,8 +91,9 @@ export function EditablePage({ pageId, pages, fill, queue, read }: Props) {
     return () => {
       live = false;
       stop?.();
+      stopDestroyed?.();
     };
-  }, [identity, queue, pageId]);
+  }, [identity, queue, pageId, opening]);
 
   const editing = choice?.kind === "editor" ? choice.editing : undefined;
   // The editor's labels follow the account's language, date order, catalog titles and plugins.
@@ -143,7 +151,7 @@ function RecoveredText({ pageId, drafts, recovered }: { pageId: string; drafts: 
       ? `mobileDocumentEditor.recovered.${recovered.issue}`
       : recovered.issue === "gone" || recovered.issue === "generation"
         ? `documentReader.draft.${recovered.issue}`
-        : "mobileDocumentEditor.recovered.dependencies";
+        : "mobileDocumentEditor.recovered.other";
   const action = (label: string, press: () => void) => (
     <Pressable accessibilityRole="button" accessibilityLabel={label} style={styles.action} onPress={press}>
       <Text style={{ color: colors.tint[scheme] }}>{label}</Text>

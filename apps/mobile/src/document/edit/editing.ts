@@ -19,6 +19,8 @@ export class DocumentEditing {
   private labels: EditorLabels = {};
   private labelVersion = 0;
   private readonly stopRestore: () => void;
+  private readonly destroyedListeners = new Set<() => void>();
+  private destroyed = false;
 
   constructor(
     options: Omit<SessionOptions, "controller" | "drafts"> & { drafts: DocumentDrafts },
@@ -96,9 +98,27 @@ export class DocumentEditing {
     this.labelVersion++;
   }
 
+  /**
+   * Calls `listener` once the account's slot destroys these sessions (recovery, sign-out, another download queue), so a
+   * screen still showing a page asks for the account's editing again instead of keeping a closed session. Calls it at
+   * once when they are already destroyed.
+   */
+  onDestroyed(listener: () => void): () => void {
+    if (this.destroyed) {
+      listener();
+      return () => undefined;
+    }
+    this.destroyedListeners.add(listener);
+    return () => void this.destroyedListeners.delete(listener);
+  }
+
   destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
     this.stopRestore();
     this.sessions.destroy();
     this.documents.clear();
+    for (const listener of [...this.destroyedListeners]) listener();
+    this.destroyedListeners.clear();
   }
 }

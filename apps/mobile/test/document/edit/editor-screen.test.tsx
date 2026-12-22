@@ -18,6 +18,8 @@ const ui = vi.hoisted(() => ({
   announce: vi.fn(),
   openURL: vi.fn(async () => undefined),
   openPage: vi.fn(),
+  writeCheckResult: vi.fn(async (_json: string) => undefined),
+  extra: {} as Record<string, unknown>,
 }));
 function record(kind: string, props: object) {
   const id = useId();
@@ -41,7 +43,10 @@ vi.mock("react", async () => {
   return createRequire(new URL("../../../../web/package.json", import.meta.url))("react");
 });
 vi.mock("react-native", () => ({
-  View: ({ children }: { children?: ReactNode }) => children,
+  View: (props: { children?: ReactNode }) => {
+    record("view", props);
+    return props.children;
+  },
   ScrollView: (props: { children?: ReactNode }) => {
     record("scroll", props);
     return null;
@@ -59,9 +64,15 @@ vi.mock("react-native", () => ({
   Linking: { openURL: ui.openURL },
   AccessibilityInfo: { announceForAccessibility: ui.announce },
 }));
-vi.mock("expo-constants", () => ({ default: { expoConfig: { extra: {} } } }));
+vi.mock("expo-constants", () => ({
+  default: {
+    get expoConfig() {
+      return { extra: ui.extra };
+    },
+  },
+}));
 vi.mock("../../../modules/shell", () => ({ copyShellText: ui.copy }));
-vi.mock("../../../modules/document-input", () => ({ documentInputModule: { writeCheckResult: vi.fn(async () => undefined) } }));
+vi.mock("../../../modules/document-input", () => ({ documentInputModule: { writeCheckResult: ui.writeCheckResult } }));
 vi.mock("../../../src/account/preferences/AccountProvider", () => ({
   useAccountPresentation: () => ({ t: (key: string) => key, scheme: "light", locale: "en" }),
 }));
@@ -95,7 +106,7 @@ vi.mock("../../../src/document/read/Prose", async () => ({
 }));
 vi.mock("../../../src/document/read/usePageImages", () => ({ usePageImages: () => new Map() }));
 
-const { DocumentEditor, editorBanner, refusalMessage } = await import("../../../src/document/edit/DocumentEditor");
+const { DocumentEditor, discardMessage, editorBanner, refusalMessage } = await import("../../../src/document/edit/DocumentEditor");
 const { ShellContext } = await import("../../../src/shell/context");
 
 const { createRoot } = createRequire(new URL("../../../../web/package.json", import.meta.url))("react-dom/client") as {
@@ -114,7 +125,7 @@ function fakeEditing() {
     },
   };
   const panes: { pageId: string; send: (delivery: Delivery) => void; close: ReturnType<typeof vi.fn>; receive: ReturnType<typeof vi.fn> }[] = [];
-  const head = { blocked: null as string | null, blockedCatalog: null as string | null };
+  const head = { blocked: null as string | null, blockedCatalog: null as string | null, draft: false };
   const editing = {
     /** What the session delivers to the pane as it opens (a session already open sends its snapshot at once). */
     onOpen: undefined as ((send: (delivery: Delivery) => void) => void) | undefined,
@@ -128,6 +139,7 @@ function fakeEditing() {
     drafts: {
       editorBlock: vi.fn(async () => ({ ...head })),
       editorTyped: vi.fn(async () => " typed"),
+      editorServerRows: vi.fn(async () => false),
       subscribeEditor: vi.fn(() => () => undefined),
       discardEdits: vi.fn(async () => undefined),
       sender: { retry: vi.fn(async () => undefined) },
@@ -156,6 +168,7 @@ const showsReadView = () => recorded("scroll").some((node) => node.children === 
 beforeEach(() => {
   ui.nodes.clear();
   vi.clearAllMocks();
+  ui.extra = {};
   fake = fakeEditing();
   const document = { nodeType: 9, addEventListener() {} };
   vi.stubGlobal("document", document);
@@ -209,6 +222,21 @@ describe("banners", () => {
     expect(editorBanner(open("not-writable"), none, true)).toEqual({ message: "mobileDocumentEditor.locked", actions: [] });
   });
 
+  it("offers no Discard on a page whose draft has not retired, which keeps the drafts' Discard", () => {
+    const draft = { blocked: null, blockedCatalog: null, draft: true };
+    for (const readOnly of ["rejected", "dependencies"] as const) {
+      expect(editorBanner(open(readOnly), draft)).toEqual({ message: `mobileDocumentEditor.${readOnly}`, actions: ["resend", "copy"] });
+    }
+    expect(editorBanner(open("too-large"), { ...draft, blocked: "too-large" })?.actions).toEqual(["resend", "copy"]);
+    expect(editorBanner(open("failed"), draft)).toEqual({ message: "mobileDocumentEditor.failed", actions: ["retry"] });
+  });
+
+  it("confirms Discard, naming the rows that give back text the server lost when there are any", () => {
+    const t = (key: string) => key;
+    expect(discardMessage(t, false)).toBe("mobileDocumentEditor.confirmDiscard");
+    expect(discardMessage(t, true)).toBe("mobileDocumentEditor.confirmDiscard mobileDocumentEditor.confirmDiscardServer");
+  });
+
   it("names the refusals the person should hear about, and not the ones the view queues again", () => {
     expect(refusalMessage("stale")).toBeUndefined();
     expect(refusalMessage("conflict")).toBeUndefined();
@@ -241,10 +269,13 @@ describe("the editor", () => {
     fake.session.state = { status: "open", readOnly: null };
     await show();
     expect(input()?.initial).toEqual(snapshot("alpha"));
-    for (const away of [{ status: "loading" }, { status: "ended" }, { status: "reconciling" }, { status: "waiting" }] as SessionState[]) {
+    // `closed`: the account's sessions were torn down under the screen. It shows the read view with no banner, and the
+    // page asks for the account's editing again (reader-choice.test.tsx).
+    for (const away of [{ status: "loading" }, { status: "ended" }, { status: "reconciling" }, { status: "waiting" }, { status: "closed" }] as SessionState[]) {
       await act(async () => fake.set(away));
       expect(input()).toBeUndefined();
       expect(showsReadView()).toBe(true);
+      if (away.status === "closed") expect(recorded("text")).toEqual([]);
       await act(async () => {
         fake.panes[0]!.send({ type: "snapshot", snapshot: snapshot(`after ${away.status}`) });
         fake.set({ status: "open", readOnly: null });
@@ -281,6 +312,32 @@ describe("the editor", () => {
     expect(recorded("text").find((node) => node.children === "mobileDocumentEditor.locked")).toBeDefined();
     expect(ui.announce).toHaveBeenCalledWith("mobileDocumentEditor.locked");
     expect(buttons()).toEqual([]);
+  });
+
+  it("reads the banner to VoiceOver as one element, its message once, with the actions after it as buttons", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: "rejected" };
+    fake.head.blocked = "rejected";
+    fake.head.blockedCatalog = "c";
+    await show();
+    const nodes = [...ui.nodes.values()];
+    const labelled = nodes.filter((node) => String(node.accessibilityLabel ?? "").includes("mobileDocumentEditor.rejected"));
+    expect(labelled).toEqual([
+      expect.objectContaining({
+        kind: "text",
+        accessible: true,
+        accessibilityRole: "summary",
+        accessibilityLabel: "mobileDocumentEditor.banner: mobileDocumentEditor.rejected",
+        children: "mobileDocumentEditor.rejected",
+      }),
+    ]);
+    // No container speaks for the banner, so the message is not read twice.
+    expect(recorded("view").filter((node) => node.accessibilityLabel !== undefined || node.accessibilityRole !== undefined || node.accessible)).toEqual([]);
+    const message = nodes.indexOf(labelled[0]!);
+    const actions = nodes.flatMap((node, index) => (node.kind === "button" ? [index] : []));
+    expect(actions).toHaveLength(3);
+    expect(actions.every((index) => index > message)).toBe(true);
+    expect(buttons().every((button) => button.accessibilityRole === "button")).toBe(true);
   });
 
   it("shows a refused keystroke like any other refusal", async () => {
@@ -340,10 +397,37 @@ describe("actions", () => {
     await press("mobileDocumentEditor.discard");
     const [, message, choices] = ui.alert.mock.calls.at(-1)! as [string, string, { text: string; onPress?: () => void }[]];
     expect(message).toBe("mobileDocumentEditor.confirmDiscard");
+    expect(fake.editing.drafts.discardEdits).not.toHaveBeenCalled();
     await act(async () => choices.find((choice) => choice.text === "mobileDocumentEditor.discard")!.onPress!());
     expect(fake.editing.drafts.discardEdits).toHaveBeenCalledWith("p");
     // The editing document still holds the discarded rows: the session builds it again.
     expect(fake.session.retry).toHaveBeenCalledTimes(1);
+    // With rows giving back text the server lost among the unsent rows, the confirmation says they go too.
+    fake.editing.drafts.editorServerRows.mockResolvedValue(true);
+    await press("mobileDocumentEditor.discard");
+    expect(ui.alert.mock.calls.at(-1)![1]).toBe("mobileDocumentEditor.confirmDiscard mobileDocumentEditor.confirmDiscardServer");
+  });
+
+  it("says so when Discard did not discard, and reopens nothing", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: "rejected" };
+    fake.head.blocked = "rejected";
+    fake.editing.drafts.discardEdits.mockRejectedValue(new Error("A page created on this iPad is discarded through its draft."));
+    await show();
+    await press("mobileDocumentEditor.discard");
+    const [, , choices] = ui.alert.mock.calls.at(-1)! as [string, string, { text: string; onPress?: () => void }[]];
+    await act(async () => choices.find((choice) => choice.text === "mobileDocumentEditor.discard")!.onPress!());
+    expect(ui.alert).toHaveBeenLastCalledWith("mobileSidebar.editFailed");
+    expect(fake.session.retry).not.toHaveBeenCalled();
+  });
+
+  it("offers no Discard for a page whose draft has not retired", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: "rejected" };
+    fake.head.blocked = "rejected";
+    fake.head.draft = true;
+    await show();
+    expect(buttons().map((button) => button.accessibilityLabel)).toEqual(["mobileDiscussion.retry", "mobileDocumentEditor.copyTyped"]);
   });
 
   it("offers no Copy when the unsent rows hold no typing, and Retry alone for a second 404", async () => {
@@ -405,6 +489,29 @@ describe("cards", () => {
     expect(recorded("sheet")).toHaveLength(1);
     await act(async () => fake.set({ status: "loading" }));
     expect(recorded("sheet")).toEqual([]);
+  });
+});
+
+describe("timing", () => {
+  const timing = async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: null };
+    await show();
+    await act(async () => input()!.onEvent({ type: "timing", milliseconds: 12 } as InputEvent));
+    await act(async () => vi.advanceTimersByTimeAsync(1_500));
+  };
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("writes key-to-display samples only in an editor check build", async () => {
+    await timing();
+    expect(ui.writeCheckResult).not.toHaveBeenCalled();
+    ui.extra = { documentEditorCheck: true };
+    await timing();
+    expect(ui.writeCheckResult).not.toHaveBeenCalled();
+    ui.extra = { documentEditorCheck: true, documentInputPrototype: true };
+    await timing();
+    expect(ui.writeCheckResult).toHaveBeenCalledWith(JSON.stringify({ editorTiming: [12] }));
   });
 });
 

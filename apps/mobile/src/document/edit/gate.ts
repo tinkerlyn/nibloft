@@ -23,22 +23,18 @@ export type EditorGateSwitches = { released: boolean; editorCheck: boolean };
  */
 export const documentEditorCheckBuild = () => __DEV__ || Constants.expoConfig?.extra?.documentEditorCheck === true;
 
+/** `http` or `https`, then exactly `[::1]` or an IPv4 address in 127.0.0.0/8, an optional port, then a path or nothing. */
+const LOOPBACK_ORIGIN = /^https?:\/\/(?:\[::1\]|127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})(?::\d{1,5})?(?:\/|$)/i;
+
 /**
- * An issuer on this device's loopback interface: an `https` origin whose host is an IPv4 address in 127.0.0.0/8 or
- * IPv6 `::1`. A name such as `localhost` is not taken, since it could be resolved elsewhere.
+ * An issuer on this device's loopback interface: an `http` or `https` origin whose host is IPv6 `[::1]` or an IPv4
+ * address in 127.0.0.0/8, written out in four decimal parts. The authority is matched as written, not through `URL`:
+ * React Native's `URL` reads the host of `https://[::1]` as `[` and that of `https://notes.example.com/@127.0.0.1` as
+ * `127.0.0.1`. A name such as `localhost` is not taken, since it could be resolved elsewhere; nor is a user name, a
+ * shortened or padded address, or an IPv4-mapped IPv6 one.
  */
 export function loopbackIssuer(issuer: string | undefined): boolean {
-  if (!issuer) return false;
-  let url: URL;
-  try {
-    url = new URL(issuer);
-  } catch {
-    return false;
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
-  if (url.hostname === "[::1]") return true;
-  const parts = url.hostname.split(".");
-  return parts.length === 4 && parts[0] === "127" && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+  return typeof issuer === "string" && LOOPBACK_ORIGIN.test(issuer);
 }
 
 /**

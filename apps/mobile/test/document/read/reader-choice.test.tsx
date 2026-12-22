@@ -20,6 +20,10 @@ const h = vi.hoisted(() => ({
   discard: vi.fn(async () => undefined),
   openDrafts: vi.fn(),
   openEditing: vi.fn(),
+  alert: vi.fn(),
+  destroyed: undefined as (() => void) | undefined,
+  // One account, as the provider keeps it between renders.
+  account: { identity: { issuer: "https://127.0.0.1:4100", instanceId: "i", userId: "u" } },
 }));
 function record(kind: string, props: object) {
   const id = useId();
@@ -46,7 +50,7 @@ vi.mock("react-native", () => ({
     record("button", props);
     return null;
   },
-  Alert: { alert: vi.fn() },
+  Alert: { alert: h.alert },
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { extra: {} } } }));
@@ -54,7 +58,7 @@ vi.mock("../../../modules/shell", () => ({ copyShellText: vi.fn(async () => unde
 vi.mock("../../../src/account/preferences/AccountProvider", () => ({
   useAccountPresentation: () => ({ scheme: "light", t: (key: string) => key, locale: "en" }),
   useAccountPreferences: () => ({
-    account: { identity: { issuer: "https://127.0.0.1:4100", instanceId: "i", userId: "u" } },
+    account: h.account,
     profile: { profile: { descriptor: { operations: { documents: h.documents } } } },
   }),
 }));
@@ -74,9 +78,10 @@ vi.mock("../../../src/document/LocalDocument", () => ({
   },
 }));
 vi.mock("../../../src/document/edit/DocumentEditor", () => ({
-  DocumentEditor: (props: object) => {
+  // The editor draws the read view while no document is open: it is drawn here too.
+  DocumentEditor: (props: { readView?: ReactNode }) => {
     record("editor", props);
-    return null;
+    return props.readView;
   },
 }));
 vi.mock("../../../src/sync/native", () => ({
@@ -97,7 +102,15 @@ const drafts = {
     return () => (h.changed = undefined);
   },
 };
-const editing = { setLabels: h.setLabels };
+/** The account's editing sessions as the slot hands them out; the slot destroys them on recovery or sign-out. */
+const newEditing = () => ({
+  setLabels: h.setLabels,
+  onDestroyed: (listener: () => void) => {
+    h.destroyed = listener;
+    return () => (h.destroyed = undefined);
+  },
+});
+const editing = newEditing();
 
 beforeEach(() => {
   h.nodes.clear();
@@ -173,7 +186,9 @@ it("keeps LocalDocument for a page created on this iPad whose draft has not reti
 it("opens every other editable page in the native editor, never also in LocalDocument", async () => {
   await show(checkBuild);
   expect(h.openEditing).toHaveBeenCalledWith(expect.objectContaining({ issuer: "https://127.0.0.1:4100" }), h.queue);
-  expect(recorded("editor")).toEqual([expect.objectContaining({ pageId: "p", editing })]);
+  expect(recorded("editor")).toEqual([expect.objectContaining({ pageId: "p", editing, locked: false })]);
+  // The read view the editor draws while no document is open is the page alone, never inside LocalDocument.
+  expect(recorded("editor")[0]!.readView).toBeDefined();
   expect(recorded("local")).toEqual([]);
   expect(h.setLabels).toHaveBeenCalledWith(expect.objectContaining({ locale: "en" }));
 });
@@ -187,15 +202,31 @@ it("offers typing that became recovery text above the editor, saying only its ch
   expect(message).toContain("mobileDocumentEditor.recovered.dependencies mobileDocumentEditor.recoveredNote");
   expect(message).toContain("lost words");
   expect(recorded("button").map((node) => node.accessibilityLabel)).toEqual(["documentReader.copyDraft", "documentReader.discardDraft"]);
+  // Discard asks first: the recovered text goes only once the person confirms.
+  const discard = recorded("button").find((node) => node.accessibilityLabel === "documentReader.discardDraft") as Node & { onPress: () => void };
+  await act(async () => discard.onPress());
+  expect(h.discard).not.toHaveBeenCalled();
+  const [title, confirm, choices] = h.alert.mock.lastCall! as [string, string, { text: string; style?: string; onPress?: () => void }[]];
+  expect([title, confirm]).toEqual(["documentReader.discardDraft", "documentReader.confirmDiscard"]);
+  expect(choices.map((choice) => choice.style)).toEqual(["cancel", "destructive"]);
+  await act(async () => choices[1]!.onPress!());
+  expect(h.discard).toHaveBeenCalledWith("p");
+});
+
+it("names a reason for recovered typing the screen does not know in neutral words", async () => {
+  h.read.mockResolvedValue({ text: "lost words", issue: "something new", recovered: true });
+  await show(checkBuild);
+  expect(recorded("text").map((node) => String(node.children))).toContain("mobileDocumentEditor.recovered.other mobileDocumentEditor.recoveredNote");
 });
 
 it("keeps the editor when the catalog withdraws edit rights after it opened: the session shows that read-only", async () => {
   await show(checkBuild);
   expect(recorded("editor")).toHaveLength(1);
   await show(checkBuild, frame("viewer"));
-  expect(recorded("editor")).toHaveLength(1);
+  expect(recorded("editor")).toEqual([expect.objectContaining({ locked: false })]);
+  // A lock on a page the person may otherwise edit reaches the screen, so its banner says the page is locked.
   await show(checkBuild, frame("editor", true));
-  expect(recorded("editor")).toHaveLength(1);
+  expect(recorded("editor")).toEqual([expect.objectContaining({ locked: true })]);
   // Without the server's Document routes the gate closes: the read view as before.
   h.documents = undefined;
   await show(checkBuild);
@@ -205,6 +236,23 @@ it("keeps the editor when the catalog withdraws edit rights after it opened: the
 
 it("never opens a page the catalog does not let this account edit", async () => {
   await show(checkBuild, frame("viewer"));
+  expect(recorded("editor")).toEqual([]);
+  expect(recorded("local")).toHaveLength(1);
+});
+
+it("asks for the account's editing again when its sessions are destroyed under the page, or reads the page if it cannot", async () => {
+  await show(checkBuild);
+  expect(recorded("editor")).toEqual([expect.objectContaining({ editing })]);
+  expect(h.openEditing).toHaveBeenCalledTimes(1);
+  // Another download queue or engine: the slot destroys the sessions and hands out new ones.
+  const next = newEditing();
+  h.openEditing.mockResolvedValueOnce(next);
+  await act(async () => h.destroyed!());
+  expect(h.openEditing).toHaveBeenCalledTimes(2);
+  expect(recorded("editor")).toEqual([expect.objectContaining({ editing: next })]);
+  // Recovery: the account cannot edit until it ends, so the page is read as before, never a closed session.
+  h.openEditing.mockRejectedValueOnce(new Error("Finish account recovery before opening sync."));
+  await act(async () => h.destroyed!());
   expect(recorded("editor")).toEqual([]);
   expect(recorded("local")).toHaveLength(1);
 });

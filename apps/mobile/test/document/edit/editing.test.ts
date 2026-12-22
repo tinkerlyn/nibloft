@@ -2,12 +2,13 @@ import { randomBytes } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { DocumentEditing } from "../../../src/document/edit/editing";
+import { appendDocumentEdit, prependDocumentEdit } from "../../../src/document/edit/journal";
 import type { RemoteWire } from "../../../src/document/edit/remote";
 import { blockText, type Delivery } from "../../../src/document/input/protocol";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { refuse } from "./fake-server";
-import { occurrences, paragraphs, world, type Launch, type World } from "./session-fixture";
+import { author, occurrences, paragraphs, world, type Launch, type World } from "./session-fixture";
 import { ViewModel } from "./view";
 
 vi.mock("expo-crypto", () => ({
@@ -135,6 +136,30 @@ it("opens a session only while a pane shows the page, and closes it with the las
   expect(held).toEqual([]);
 });
 
+it("tells the screen once its sessions are destroyed, so a page still on screen asks for them again", async () => {
+  const w = await world(cleanup);
+  seed(w, [p("alpha")]);
+  const d = await w.launch();
+  await d.download();
+  const { editing } = screen(w, d);
+  const a = pane(editing);
+  await settle(w, d, editing);
+  const destroyed = vi.fn();
+  const stop = editing.onDestroyed(destroyed);
+  const stopped = vi.fn();
+  editing.onDestroyed(stopped)();
+  editing.destroy();
+  editing.destroy();
+  expect(destroyed).toHaveBeenCalledTimes(1);
+  expect(stopped).not.toHaveBeenCalled();
+  expect(a.opened.session.state).toEqual({ status: "closed" });
+  // Asked after the fact, it answers at once.
+  const late = vi.fn();
+  editing.onDestroyed(late);
+  expect(late).toHaveBeenCalledTimes(1);
+  stop();
+});
+
 it("reads a card's block for its sheet, named as the card is", async () => {
   const w = await world(cleanup);
   seed(w, [p("alpha"), node("callout", { emoji: "💡" }, p("inside the callout"))]);
@@ -167,15 +192,19 @@ it("shows a sender block with the unsent typing for Copy, and Discard reopens th
   w.fault.send = () => refuse(400, "invalid_input");
   await d.send();
   await settle(w, d, editing);
-  expect(await d.drafts.editorBlock("p")).toEqual({ blocked: "rejected", blockedCatalog: expect.anything() });
+  expect(await d.drafts.editorBlock("p")).toEqual({ blocked: "rejected", blockedCatalog: expect.anything(), draft: false });
   expect(editing.sessions.session("p")?.state).toEqual({ status: "open", readOnly: "rejected" });
   expect(await d.drafts.editorTyped("p")).toBe(" typed");
   expect(a.type(" more")).toMatchObject({ status: "refused", reason: "read-only" });
 
+  expect(await d.drafts.editorServerRows("p")).toBe(false);
+  const reset = vi.spyOn(d.drafts.sender, "reset");
   await d.drafts.discardEdits("p");
+  // The sender forgets the page's waits and refusal counts with the rows.
+  expect(reset).toHaveBeenCalledWith("p");
   editing.sessions.session("p")!.retry();
   await settle(w, d, editing);
-  expect(await d.drafts.editorBlock("p")).toEqual({ blocked: null, blockedCatalog: null });
+  expect(await d.drafts.editorBlock("p")).toEqual({ blocked: null, blockedCatalog: null, draft: false });
   expect(await d.drafts.editorTyped("p")).toBe("");
   expect(editing.sessions.session("p")?.state).toEqual({ status: "open", readOnly: null });
   // The editing document was built again from the replica: the discarded typing is gone from the display too.
@@ -186,6 +215,32 @@ it("shows a sender block with the unsent typing for Copy, and Discard reopens th
   await d.send();
   expect(paragraphs(w.server.doc("p"))).toEqual(["alpha after"]);
   expect(occurrences(paragraphs(w.server.doc("p")).join("\n"), "typed")).toBe(0);
+});
+
+it("offers one line of typing per unsent row for Copy, without the rows that give back text the server lost", async () => {
+  const w = await world(cleanup);
+  seed(w, [p("alpha")]);
+  const d = await w.launch();
+  await d.download();
+  const { editing } = screen(w, d);
+  const a = pane(editing);
+  await settle(w, d, editing);
+  expect(a.type(" first")?.status).toBe("applied");
+  await settle(w, d, editing);
+  w.fault.send = () => refuse(400, "invalid_input");
+  await d.send();
+  await settle(w, d, editing);
+  expect(await d.drafts.editorServerRows("p")).toBe(false);
+  const writer = author();
+  const entry = { pageId: "p", session: w.catalog.session, generation: w.catalog.generation };
+  await d.replica.write(function* (tx) {
+    yield* appendDocumentEdit(tx, { ...entry, operationId: w.newId(), update: writer.append("second line"), typed: "second line" });
+    yield* appendDocumentEdit(tx, { ...entry, operationId: w.newId(), update: writer.extend(0, "!"), typed: "" });
+    yield* prependDocumentEdit(tx, { ...entry, operationId: w.newId(), update: writer.append("the server lost this"), typed: "the server lost this" });
+  });
+  writer.destroy();
+  expect(await d.drafts.editorTyped("p")).toBe(" first\nsecond line");
+  expect(await d.drafts.editorServerRows("p")).toBe(true);
 });
 
 it("leaves a page created on this iPad to the drafts' Discard", async () => {
@@ -205,8 +260,10 @@ it("leaves a page created on this iPad to the drafts' Discard", async () => {
       [w.catalog.generation],
     );
   });
-  await d.drafts.discardEdits("p");
-  expect(await d.drafts.editorBlock("p")).toEqual({ blocked: "rejected", blockedCatalog: null });
+  // The screen offers no Discard for it; called anyway, Discard says it did nothing rather than report a discard.
+  expect(await d.drafts.editorBlock("p")).toEqual({ blocked: "rejected", blockedCatalog: null, draft: true });
+  await expect(d.drafts.discardEdits("p")).rejects.toThrow("discarded through its draft");
+  expect(await d.drafts.editorBlock("p")).toEqual({ blocked: "rejected", blockedCatalog: null, draft: true });
 });
 
 it("reopens restored sessions once sync acknowledges the restore", async () => {

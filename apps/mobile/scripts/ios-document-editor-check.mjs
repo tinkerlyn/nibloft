@@ -47,7 +47,9 @@ function run(command, args, options = {}) {
   return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], ...options })?.trim();
 }
 const simctl = (...args) => run("xcrun", ["simctl", ...args]);
-const device = (...args) => run(agentDevice, args);
+/** agent-device, run in the screenshots' folder: an image it falls back to writing lands there, never in the tree. */
+const agent = (args, options = {}) => run(agentDevice, args, { cwd: shots, ...options });
+const device = (...args) => agent(args);
 
 const { devices } = JSON.parse(simctl("list", "devices", "available", "-j"));
 const simulator = Object.entries(devices)
@@ -138,7 +140,7 @@ const label = (value) => `label=${JSON.stringify(value)}`;
 function press(value) {
   for (let attempt = 1; ; attempt++) {
     try {
-      return run(agentDevice, ["press", label(value)], { stdio: ["ignore", "pipe", "pipe"] });
+      return agent(["press", label(value)], { stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       if (attempt === 6 || !String(error.stderr).includes("Not dispatched")) {
         process.stderr.write(String(error.stderr ?? ""));
@@ -190,7 +192,7 @@ function frame(selector) {
 /** Runs an agent-device command quietly; whether it succeeded. */
 function attempt(...args) {
   try {
-    run(agentDevice, args, { stdio: ["ignore", "pipe", "pipe"] });
+    agent(args, { stdio: ["ignore", "pipe", "pipe"] });
     return true;
   } catch {
     return false;
@@ -239,6 +241,33 @@ function caretAtLineEnd(todo) {
   const text = frame(editor);
   const box = frame(label(todo));
   device("press", String(Math.round(text.x + text.width - 24)), String(Math.round(box.y + box.height / 2)));
+}
+
+/** Puts the caret at the end of the Document's first line: a tap at the right end of the text view's top line. */
+function caretAtFirstLineEnd() {
+  const text = frame(editor);
+  device("press", String(Math.round(text.x + text.width - 24)), String(Math.round(text.y + 16)));
+}
+
+/**
+ * Types into the focused text view. With the software keyboard hidden, agent-device's read-back of the typed text can
+ * disagree although the keys arrived (`TEXT_ENTRY_MISMATCH`): the server's copy, read back after, is what counts.
+ */
+function typeKeys(text) {
+  try {
+    agent(["type", text, "--delay-ms", "40"], { stdio: ["ignore", "pipe", "pipe"] });
+  } catch (error) {
+    if (!String(error.stderr).includes("TEXT_ENTRY_MISMATCH")) {
+      process.stderr.write(String(error.stderr ?? ""));
+      throw error;
+    }
+  }
+}
+
+/** Focuses the text view with a tap in the middle of it. */
+function focusEditor() {
+  const text = frame(editor);
+  device("press", String(Math.round(text.x + text.width / 2)), String(Math.round(text.y + text.height / 2)));
 }
 
 /** Hides the software keyboard with its own key, so that screenshots show the page. */
@@ -375,10 +404,57 @@ try {
     return placed && { markdown, lines };
   });
   for (const token of Object.keys(typed)) assert.equal(count(arrived.markdown, token), 1, `${token} must reach the server once`);
+  // Every line where it was typed: the to-do right after "First to-do", the list item after "First bullet", and the
+  // paragraph after the list.
+  const expectedLines = [
+    ["Body token EditorCheckBody01.", "doc > paragraph"],
+    ["First to-do", "doc > taskList > taskItem > paragraph"],
+    ["To-do EditorCheckTodo01", "doc > taskList > taskItem > paragraph"],
+    ["First bullet", "doc > bulletList > listItem > paragraph"],
+    ["List item EditorCheckList01", "doc > bulletList > listItem > paragraph"],
+    ["Typed line EditorCheckType01", "doc > paragraph"],
+  ];
+  assert.deepEqual(arrived.lines.map(({ text, path }) => [text, path]), expectedLines, "The typed lines must be where they were typed, in order.");
   results.steps.typedOnce = arrived.lines;
   hideKeyboard();
   await setTimeout(1_000);
   results.screenshots.document = shot("document-text-lists-card");
+
+  // --- Block type with the software keyboard hidden: the menu opens and the caret stays on the tapped line ----------
+  // After a relaunch the shortcut bar takes taps; the second software-keyboard hide of a launch can leave the
+  // simulator's floating bar passing taps through to the text view below it (see the README, "Simulator check").
+  device("open", bundle, "--relaunch");
+  device("wait", label("Open the menu"), "60000");
+  // The relaunch restores the page's tab; otherwise it opens from the sidebar.
+  const restored = await until("the restored editor", () => editorText().includes("EditorCheckType01"), { timeout: 15_000 }).catch(() => false);
+  if (!restored) {
+    openPage("Editor check");
+    await until("the editor", () => editorText().includes("EditorCheckType01"));
+  }
+  caretAtFirstLineEnd();
+  assert(keyboardUp(), "The text view did not take focus.");
+  press("Hide keyboard");
+  await setTimeout(1_500);
+  caretAtFirstLineEnd();
+  await setTimeout(1_000);
+  press("Block type");
+  wait("Heading 1", 10_000);
+  results.screenshots.blockTypeMenu = shot("block-type-menu");
+  press("Heading 1");
+  await setTimeout(1_000);
+  typeKeys(" EditorCheckHeading01");
+  const headed = await until("the heading on the server", async () => {
+    const { lines } = await serverText(pages.editor);
+    return lines.some((line) => line.text.includes("EditorCheckHeading01")) && lines;
+  });
+  assert.deepEqual(
+    headed.map(({ text, path }) => [text, path]),
+    [["Body token EditorCheckBody01. EditorCheckHeading01", "doc > heading"], ...expectedLines.slice(1)],
+    "Block type must change the tapped line, and the typing must land at its end.",
+  );
+  results.steps.blockTypeKeyboardHidden = headed;
+  await setTimeout(1_000);
+  results.screenshots.blockType = shot("block-type-heading");
 
   // --- The card's sheet -------------------------------------------------------------------------------------------
   press("View, Database");
@@ -399,7 +475,8 @@ try {
   wait("This page is locked", 60_000);
   results.screenshots.lockedBanner = shot("banner-locked");
   await ask({ op: "lock", id: pages.editor, locked: false });
-  device("wait", "absent", 'text="This page is locked, so it’s read-only. It opens for editing again once it’s unlocked."', "60000");
+  // The banner reads to VoiceOver as one element labelled "Page status: …".
+  device("wait", "absent", 'text="Page status: This page is locked, so it’s read-only. It opens for editing again once it’s unlocked."', "60000");
   await typeAtEnd(" EditorCheckLocked01");
   await sentOnce(pages.editor, "EditorCheckLocked01");
   results.steps.lockedBannerThenSentOnce = true;
@@ -428,6 +505,7 @@ try {
   wait("Favorites", 60_000);
   const pageTokens = [
     "EditorCheckBody01",
+    "EditorCheckHeading01",
     "EditorCheckList01",
     "EditorCheckType01",
     "EditorCheckTodo01",
@@ -473,7 +551,7 @@ try {
   openPage("Gauge readings");
   await until("the long Document in the editor", () => editorText().includes("One line per reading"), { timeout: 120_000 });
   rmSync(timingFile, { force: true });
-  device("press", "410", "500");
+  focusEditor();
   assert(keyboardUp(), "The long Document's text view did not take focus.");
   device("type", "abcdefghijklmnopqrstuvwxyz", "--delay-ms", "150");
   const samples = await until(

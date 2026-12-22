@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const config = vi.hoisted(() => ({ extra: {} as Record<string, unknown> }));
@@ -61,30 +63,101 @@ describe("documentEditable", () => {
     expect(documentEditable(editable({ issuer: remote }), check)).toBe(false);
     expect(documentEditable(editable({ issuer: undefined }), check)).toBe(false);
     expect(documentEditable(editable({ issuer: "https://[::1]:4100" }), check)).toBe(true);
+    expect(documentEditable(editable({ issuer: "https://notes.example.com/@127.0.0.1" }), check)).toBe(false);
     expect(documentEditable(editable({ issuer: remote }), released)).toBe(true);
     expect(documentEditable(editable({}), neither)).toBe(false);
   });
 });
 
-it("takes only loopback addresses as a loopback issuer", () => {
-  for (const issuer of ["https://127.0.0.1", "https://127.0.0.1:4100", "https://127.12.0.3:9", "https://[::1]:8443", "http://127.0.0.1:3000"]) {
-    expect(loopbackIssuer(issuer), issuer).toBe(true);
-  }
-  for (const issuer of [
-    undefined,
-    "",
-    "not a url",
-    "https://localhost:4100",
-    "https://127.0.0.1.example.com",
-    "https://128.0.0.1",
-    "https://10.0.0.2",
-    "https://127.0.0.256",
-    "https://[::2]",
-    "ftp://127.0.0.1",
-    "https://notes.example.com",
-  ]) {
-    expect(loopbackIssuer(issuer), String(issuer)).toBe(false);
-  }
+/**
+ * React Native installs its own `URL` (`Libraries/Blob/URL.js`), which reads the host of `https://[::1]:4100` as `[`
+ * and that of `https://notes.example.com/@127.0.0.1` as `127.0.0.1`. The gate reads the issuer as written, so it gives the same
+ * answers under Node's `URL`, React Native's and none.
+ */
+function reactNativeURL(): typeof URL {
+  const require = createRequire(createRequire(import.meta.url).resolve("react-native/package.json"));
+  const babel = require("@babel/core") as { transformSync(code: string, options: object): { code: string } | null };
+  const source = readFileSync(require.resolve("react-native/Libraries/Blob/URL.js"), "utf8");
+  const { code } = babel.transformSync(source, {
+    babelrc: false,
+    configFile: false,
+    plugins: [require.resolve("@babel/plugin-transform-flow-strip-types"), require.resolve("@babel/plugin-transform-modules-commonjs")],
+  })!;
+  const exports: { URL?: typeof URL } = {};
+  const stub = (name: string) => (name === "./NativeBlobModule" ? { __esModule: true, default: null } : { URLSearchParams: class {} });
+  new Function("require", "exports", code)(stub, exports);
+  return exports.URL!;
+}
+
+const loopbackIssuers = [
+  "https://127.0.0.1",
+  "https://127.0.0.1/",
+  "https://127.0.0.1:4100",
+  "https://127.0.0.1:4100/auth",
+  "https://127.12.0.3:9",
+  "https://127.255.255.255",
+  "https://[::1]",
+  "https://[::1]:4100",
+  "https://[::1]:8443/",
+  // The editor check's fixture serves plain HTTP on loopback.
+  "http://127.0.0.1:3000",
+  "HTTPS://127.0.0.1",
+];
+const otherIssuers = [
+  undefined,
+  "",
+  "not a url",
+  "127.0.0.1",
+  "//127.0.0.1",
+  "https://localhost",
+  "https://localhost:4100",
+  "https://127.0.0.1.example.com",
+  "https://127.0.0.1.",
+  "https://127.1",
+  "https://127.0.0.01",
+  "https://127.0.0.256",
+  "https://128.0.0.1",
+  "https://10.0.0.2",
+  "https://0.0.0.0",
+  "https://[::2]",
+  "https://[::ffff:127.0.0.1]",
+  "https://[0:0:0:0:0:0:0:1]",
+  "https://notes.example.com/@127.0.0.1",
+  "https://notes.example.com/a@127.0.0.1",
+  "https://user@127.0.0.1",
+  "https://127.0.0.1@notes.example.com",
+  "https://127.0.0.1\\@notes.example.com",
+  "https://127.0.0.1:4100@notes.example.com",
+  "https://127.0.0.1?next=x",
+  "https://127.0.0.1#x",
+  "https://127.0.0.1:",
+  "https://127.0.0.1:123456",
+  " https://127.0.0.1",
+  "ftp://127.0.0.1",
+  "https://notes.example.com",
+];
+
+describe("loopbackIssuer", () => {
+  const answers = () => [...loopbackIssuers, ...otherIssuers].map((issuer) => [String(issuer), loopbackIssuer(issuer)]);
+  const expected = [...loopbackIssuers.map((issuer) => [issuer, true]), ...otherIssuers.map((issuer) => [String(issuer), false])];
+
+  it("takes only loopback addresses as written: [::1] or 127.0.0.0/8, an optional port, then a path or nothing", () => {
+    expect(answers()).toEqual(expected);
+  });
+
+  it("gives the same answers under React Native's URL, which reads these issuers differently", () => {
+    const RNURL = reactNativeURL();
+    // The URL the app runs with on the device really does differ from Node's for these two.
+    expect(new RNURL("https://[::1]:4100").hostname).toBe("[");
+    expect(new RNURL("https://notes.example.com/@127.0.0.1").hostname).toBe("127.0.0.1");
+    vi.stubGlobal("URL", RNURL);
+    expect(answers()).toEqual(expected);
+  });
+
+  it("gives the same answers with no URL at all", () => {
+    vi.stubGlobal("URL", undefined);
+    expect(answers()).toEqual(expected);
+  });
 });
 
 it("counts Debug builds and builds made with the editor check switch as editor check builds", () => {

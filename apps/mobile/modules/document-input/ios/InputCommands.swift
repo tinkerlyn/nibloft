@@ -13,6 +13,8 @@ extension DocumentInputView: UITextPasteDelegate {
               action: #selector(DocumentTextView.runCommand(_:)), propertyList: name)
   }
 
+  static func blockTypeAction(_ name: String) -> UIAction.Identifier { UIAction.Identifier("dev.nibloft.blockType.\(name)") }
+
   /// The shortcut bar above the keyboard: block type menu, indent, outdent and to-do check; undo and redo.
   func configureShortcutBar() {
     func button(_ name: String, _ symbol: String) -> UIBarButtonItem {
@@ -23,8 +25,13 @@ extension DocumentInputView: UITextPasteDelegate {
       barItems[name] = item
       return item
     }
+    // Actions, not UICommands: the bar is hosted outside the text view's responder chain, so UIKit finds no responder
+    // for a command, hides every item and opens no menu.
     let types = UIBarButtonItem(title: labels["blockType"], image: UIImage(systemName: "textformat"),
-                                menu: UIMenu(title: labels["blockType"], children: Self.blockTypes.map { command(named: $0.name, symbol: $0.symbol) }))
+                                menu: UIMenu(title: labels["blockType"], children: Self.blockTypes.map { type in
+                                  UIAction(title: labels[type.name], image: UIImage(systemName: type.symbol),
+                                           identifier: Self.blockTypeAction(type.name)) { [weak self] _ in self?.command(type.name) }
+                                }))
     types.accessibilityLabel = labels["blockType"]
     barItems["blockType"] = types
     let assistant = input.inputAssistantItem

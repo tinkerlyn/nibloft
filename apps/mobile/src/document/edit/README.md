@@ -1046,11 +1046,11 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   and one controller per pane. The last pane closing ends the session: it releases the download hold, stops watching
   access, and flushes the sender once the journal has settled. `resume()` probes at once (connection or foreground
   returned); `destroy()` closes every session. A session's `state` is `loading`, `waiting` (no body yet),
-  `reconciling` (rows of another catalog session or generation wait for the sender), `unsupported` (a database row's
-  body, or a page the server refused as no Document in the catalog the iPad still holds), `ended`, `closed` or `open`
-  with a `readOnly` reason, the first of `restored`, `failed`, a sender block other than the clock wait, `incomplete`,
-  `too-large` and `not-writable` that holds. A block shows before `incomplete`: rows the server refused can be what
-  leaves the document incomplete, and only the block's Retry or Discard ends it.
+  `reconciling` (rows of another catalog session or generation wait for the sender), `unsupported` (the body of a
+  row the catalog does not list as a page, or a page the server refused as no Document in the catalog the iPad still
+  holds), `ended`, `closed` or `open` with a `readOnly` reason, the first of `restored`, `failed`, a sender block other
+  than the clock wait, `incomplete`, `too-large` and `not-writable` that holds. A block shows before `incomplete`:
+  rows the server refused can be what leaves the document incomplete, and only the block's Retry or Discard ends it.
 - **Opening.** The body and the rows are read in one write, through the same `readableDocument` condition as
   `queue.readDocument` (body of the catalog's generation, page a Document) rather than through the queue, so that the
   body and the rows belong together; the same write adds the page's head if there is none (see the next bullets). A
@@ -1230,7 +1230,8 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   or a newer catalog the page can take edits once more until the server refuses them again, and those become recovery
   text in the same way. That costs one refused request each time, never a loop, because each refusal records the
   watermark again.
-- **Not covered.** A database row's Document body is refused (`unsupported`; see [Not yet supported](#not-yet-supported)).
+- **Not covered.** The Document body of a row the catalog does not list as a page is refused (`unsupported`; see
+  [Not yet supported](#not-yet-supported)).
   A draft the catalog does not list yet ends at once, because `watchAccess` ends an unlisted page; editing a new
   draft before the catalog lists it needs `watchAccess` to accept a draft of the current catalog session and
   generation.
@@ -1612,13 +1613,14 @@ describer's labels and the cards' readings; the slot closes it when the account 
   a pane shows the page (the shell unmounts panes that leave the screen). The pane's snapshot goes to the native input
   once it is mounted, deliveries after it in order. When the state leaves `open`, the input is cleared and the read view
   shows instead; when it comes back, the input takes the new snapshot. JavaScript handles no keys.
-- **Banner.** One plain banner above the text for each read-only reason, announced to VoiceOver and labelled
-  "Page status". The page stays readable and selectable behind it.
+- **Banner.** One plain banner above the text for each read-only reason, announced to VoiceOver. Its message is one
+  element labelled "Page status: …", read once; its actions follow as buttons of their own. The page stays readable
+  and selectable behind it.
 
   | State | Banner (`mobileDocumentEditor.*`) | Actions |
   | --- | --- | --- |
-  | `failed` | `failed` | Retry (the session reloads) |
-  | `rejected`, `dependencies`, `too-large` from the sender (`413 document_too_large`) | `rejected`, `dependencies`, `tooLargeEdits` | Retry (the sender sends the rows again), Discard edits (confirmed; the journal drops them and the session reloads), Copy typed text |
+  | `failed` | `failed` | Retry (the session reloads from the replica, without the edit that was not saved) |
+  | `rejected`, `dependencies`, `too-large` from the sender (`413 document_too_large`) | `rejected`, `dependencies`, `tooLargeEdits` | Retry (the sender sends the rows again), Discard edits (confirmed, with `confirmDiscardServer` added when rows giving back text the server lost are among them; the journal drops them and the session reloads), Copy typed text (one line per row, the person's typing only) |
   | `too-large` body (over the snapshot limit) | `tooLargePage` | None: edit it on the web |
   | `gone` | `gone`; `goneAgain` when the catalog that listed it is already the current one | None; Retry for `goneAgain` |
   | `locked`, `forbidden`, `not-writable` | `locked`, `forbidden`, `notWritable`; `locked` also for `not-writable` when the catalog frame locks a page the person may otherwise edit | None: the catalog change that ends them reopens the editor |
@@ -1634,10 +1636,12 @@ describer's labels and the cards' readings; the slot closes it when the account 
   A refused keystroke (a refused acknowledgment or the input's `refused` event) shows `mobileDocumentEditor.refused.*`
   for five seconds and is announced. Discard runs `DocumentDrafts.discardEdits` and then `session.retry()`: the editing
   build still holds the discarded items until it rebuilds, so later typing would otherwise build on items the server
-  never receives.
+  never receives. A page created on this iPad whose draft has not retired (a recovered draft whose access ended on an
+  earlier build) is offered no Discard here: its rows follow the drafts' rules, and the recovered text above the editor
+  has the drafts' Discard. `discardEdits` throws for such a page rather than report a discard it did not make.
 - **Recovered typing.** Text that typing could not place (missing dependencies, or access that ended) is offered above
-  the editor with Copy and Discard, and `mobileDocumentEditor.recoveredNote` says that only the typed characters are
-  kept.
+  the editor with Copy and Discard (confirmed), and `mobileDocumentEditor.recoveredNote` says that only the typed
+  characters are kept. A reason the screen does not know reads `mobileDocumentEditor.recovered.other`.
 - **Cards.** A card's View opens its block in a sheet, drawn by the read view's `DocumentBlock` from the editing
   document (`readCard` in `describe.ts`), titled with the card's name (`cardName`).
 - **Header.** The page's cover and title stay above the editor, and a full row's properties sit above it in a scroll
@@ -1650,16 +1654,27 @@ describer's labels and the cards' readings; the slot closes it when the account 
 (prebuild first with `NIBLOFT_IOS_DOCUMENT_INPUT_PROTOTYPE=true NIBLOFT_IOS_DOCUMENT_EDITOR_CHECK=true
 NIBLOFT_IOS_BUNDLE_ID=dev.nibloft.ipad.editor-check`), signs in to a throwaway server on loopback
 (`test/document/edit/ios-server.mjs`) and, through the Device panel's `agent-device` (`NIBLOFT_IOS_AGENT_DEVICE`):
-types, presses Enter, makes a bulleted item and a to-do with Enter in a list, and reads each back once from the
-server's API; opens a card's sheet; sees a server-side change in the editor; shows the locked banner while the page is
-locked and types once it opens again; shows the rejected banner and sends the typing held behind it once after Retry;
-trashes and deletes the page and scans every file of the app for its text; types in a full row; kills the app with unsent typing while the server is
-unreachable and sees it arrive once after the relaunch; and times paced keys in the 6,015-block Document from the
-input's samples (key received to the frame that shows it), failing above 100 ms at p95. The result goes to
-`.ios-build/document-editor-result.json`. The shortcut bar's block type menu does not open from the automation's taps
-(its plain buttons do), so the check makes list items with Enter. Every typing step first waits for the software
-keyboard: with nothing focused, agent-device's `type` taps the element it takes for focused, and that tap can land on a
-to-do's checkbox.
+types, presses Enter, makes a bulleted item and a to-do with Enter in a list, and reads every line back from the
+server's API, each where it was typed and in order; after a relaunch, hides the software keyboard, taps the first line,
+opens Block type from the shortcut bar, chooses Heading 1, types, and reads back that the first line became the heading
+with the typing at its end; opens a card's sheet; sees a server-side change in the editor; shows the locked banner while
+the page is locked and types once it opens again; shows the rejected banner and sends the typing held behind it once
+after Retry; trashes and deletes the page and scans every file of the app for its text; types in a full row; kills the
+app with unsent typing while the server is unreachable and sees it arrive once after the relaunch; and times paced keys
+in the 6,015-block Document from the input's samples (key received to the frame that shows it), failing above 100 ms
+at p95. The result goes to `.ios-build/document-editor-result.json`, and agent-device runs in the screenshots' folder.
+Every typing step first waits for the software keyboard: with nothing focused, agent-device's `type` taps the element
+it takes for focused, and that tap can land on a to-do's checkbox.
+
+The block type menu's items are `UIAction`s (`InputCommands.swift`): the shortcut bar sits outside the text view's
+responder chain, so `UICommand` items found no responder, were all hidden, and the menu never opened. The native input
+check lists the block types it finds as actions in the bar (`prototypeCommandCheck.ts`), which fails with commands. On
+the iPadOS 26.5 simulator, after the software keyboard's Hide key has been pressed a second time in one launch, the
+floating shortcut bar can pass every tap through to the window below it, its own Keyboard button included: a tap on
+Block type then lands on the text view under the bar and moves the caret there (to the end of a short Document). It
+happens on the input prototype screen too, with no editor screen or session, and with the keyboard inset turned off;
+the check relaunches the app before that step. Whether a finger on an iPad passes through the same way is for the
+hardware check.
 
 ## Acceptance harness
 
@@ -2393,10 +2408,12 @@ search, for one, now fails 10 of the model's tests.
   quotes. They stay visible as cards and intact.
 - Wrapping existing text in a quote and changing a list's type. The model has no intent for either.
 - Search of unsent edits: offline search follows the acknowledged body.
-- Editing a database row's Document body: the editing session refuses it (`unsupported`).
-- Database rows' bodies are not editable on the iPad yet, but a row created on this iPad has a draft, and a draft's
-  row leaving its database is held today (the state table in [As built](#as-built)). What a person with such a draft
-  meets now:
+- Editing the Document body of a database row the catalog does not list as a page (one reached only through its
+  database): the gate keeps it in the read view, and a session opened on it stays `unsupported` ("This page can’t be
+  edited on iPad yet."). A row the catalog lists opens in the editor like any Document (The screen, above).
+- The bodies of rows reached only through their database are not editable on the iPad yet, but a row created on this
+  iPad has a draft, and a draft's row leaving its database is held today (the state table in [As built](#as-built)).
+  What a person with such a draft meets now:
   - the row is unreadable and its draft unsent from the write that holds it until a fact ends the hold: the row listed
     again, another page type, Discard, signing out, or this iPad deleting the row or its database, or a page above it
     or its space while the catalog lists the database there;
