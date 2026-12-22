@@ -1,0 +1,430 @@
+import { createRequire } from "node:module";
+import { act, useId, useImperativeHandle, useLayoutEffect, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Delivery, InputEvent, Snapshot } from "../../../src/document/input/protocol";
+import type { SessionState } from "../../../src/document/edit/session";
+
+/**
+ * The editor screen with a stand-in session: what it shows for every state, the actions that end each read-only reason,
+ * the card sheet, and the session's lifetime. Native views are recorded, not drawn.
+ */
+
+type Node = { kind: string; children?: ReactNode; [prop: string]: unknown };
+const ui = vi.hoisted(() => ({
+  nodes: new Map<string, Node>(),
+  deliver: vi.fn(async (_delivery: unknown) => undefined),
+  alert: vi.fn(),
+  copy: vi.fn(async (_text: string) => undefined),
+  announce: vi.fn(),
+  openURL: vi.fn(async () => undefined),
+  openPage: vi.fn(),
+}));
+function record(kind: string, props: object) {
+  const id = useId();
+  useLayoutEffect(() => {
+    ui.nodes.set(id, { kind, ...props });
+    return () => void ui.nodes.delete(id);
+  }, [id, props]);
+}
+const recorded = (kind: string) => [...ui.nodes.values()].filter((node) => node.kind === kind);
+const texts = () => recorded("text").map((node) => String(node.children));
+const buttons = () => recorded("button").map((node) => node as Node & { accessibilityLabel: string; onPress: () => void });
+const press = (label: string) =>
+  act(async () =>
+    buttons()
+      .find((button) => button.accessibilityLabel === label)!
+      .onPress(),
+  );
+
+vi.mock("react", async () => {
+  const { createRequire } = await import("node:module");
+  return createRequire(new URL("../../../../web/package.json", import.meta.url))("react");
+});
+vi.mock("react-native", () => ({
+  View: ({ children }: { children?: ReactNode }) => children,
+  ScrollView: (props: { children?: ReactNode }) => {
+    record("scroll", props);
+    return null;
+  },
+  Text: (props: object) => {
+    record("text", props);
+    return null;
+  },
+  Pressable: (props: object) => {
+    record("button", props);
+    return null;
+  },
+  StyleSheet: { create: (rules: unknown) => rules },
+  Alert: { alert: ui.alert },
+  Linking: { openURL: ui.openURL },
+  AccessibilityInfo: { announceForAccessibility: ui.announce },
+}));
+vi.mock("expo-constants", () => ({ default: { expoConfig: { extra: {} } } }));
+vi.mock("../../../modules/shell", () => ({ copyShellText: ui.copy }));
+vi.mock("../../../modules/document-input", () => ({ documentInputModule: { writeCheckResult: vi.fn(async () => undefined) } }));
+vi.mock("../../../src/account/preferences/AccountProvider", () => ({
+  useAccountPresentation: () => ({ t: (key: string) => key, scheme: "light", locale: "en" }),
+}));
+vi.mock("../../../src/design/Sheet", () => ({
+  Sheet: (props: { children?: ReactNode }) => {
+    record("sheet", props);
+    return props.children;
+  },
+}));
+vi.mock("../../../src/downloads/context", () => ({ useDownloadQueue: () => undefined, usePageReadiness: () => ({ status: "ready" }) }));
+vi.mock("../../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => undefined }));
+vi.mock("../../../src/document/input/DocumentInput", () => ({
+  DocumentInput: (props: { ref?: unknown }) => {
+    useImperativeHandle(props.ref as never, () => ({ deliver: ui.deliver, command: vi.fn(), checkStep: vi.fn() }));
+    record("input", props);
+    return null;
+  },
+}));
+vi.mock("../../../src/document/read/blocks", () => ({
+  DocumentBlock: (props: object) => {
+    record("block", props);
+    return null;
+  },
+}));
+vi.mock("../../../src/document/read/model", () => ({
+  linkTarget: (href: string) => (href.startsWith("/page/") ? { kind: "page", pageId: href.slice(6) } : { kind: "web", href }),
+}));
+vi.mock("../../../src/document/read/Prose", async () => ({
+  ReaderContext: (await import("react")).createContext(null),
+  typeStyle: () => ({}),
+}));
+vi.mock("../../../src/document/read/usePageImages", () => ({ usePageImages: () => new Map() }));
+
+const { DocumentEditor, editorBanner, refusalMessage } = await import("../../../src/document/edit/DocumentEditor");
+const { ShellContext } = await import("../../../src/shell/context");
+
+const { createRoot } = createRequire(new URL("../../../../web/package.json", import.meta.url))("react-dom/client") as {
+  createRoot: (container: unknown) => { render(node: ReactNode): void; unmount(): void };
+};
+
+/** A session and its drafts, as `DocumentEditing` hands them to the screen. */
+function fakeEditing() {
+  const listeners = new Set<(state: SessionState) => void>();
+  const session = {
+    state: { status: "loading" } as SessionState,
+    retry: vi.fn(),
+    subscribe: (listener: (state: SessionState) => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  };
+  const panes: { pageId: string; send: (delivery: Delivery) => void; close: ReturnType<typeof vi.fn>; receive: ReturnType<typeof vi.fn> }[] = [];
+  const head = { blocked: null as string | null, blockedCatalog: null as string | null };
+  const editing = {
+    /** What the session delivers to the pane as it opens (a session already open sends its snapshot at once). */
+    onOpen: undefined as ((send: (delivery: Delivery) => void) => void) | undefined,
+    open: vi.fn((pageId: string, send: (delivery: Delivery) => void) => {
+      const pane = { pageId, send, close: vi.fn(), receive: vi.fn() };
+      panes.push(pane);
+      editing.onOpen?.(send);
+      return { session, receive: pane.receive, snapshot: () => undefined, close: pane.close };
+    }),
+    card: vi.fn(),
+    drafts: {
+      editorBlock: vi.fn(async () => ({ ...head })),
+      editorTyped: vi.fn(async () => " typed"),
+      subscribeEditor: vi.fn(() => () => undefined),
+      discardEdits: vi.fn(async () => undefined),
+      sender: { retry: vi.fn(async () => undefined) },
+    },
+  };
+  const set = (state: SessionState) => {
+    session.state = state;
+    for (const listener of listeners) listener(state);
+  };
+  return { editing, session, panes, head, set };
+}
+
+const snapshot = (text: string, revision = 0): Snapshot => ({ revision, blocks: [{ ref: "b", kind: "paragraph", runs: [{ text }] }] }) as unknown as Snapshot;
+
+let root: ReturnType<typeof createRoot>;
+let fake: ReturnType<typeof fakeEditing>;
+const flush = vi.fn();
+
+async function show(pageId = "p", shell?: { open: (target: unknown) => void }) {
+  const editor = <DocumentEditor pageId={pageId} editing={fake.editing as never} readView="the read view" flush={flush} />;
+  await act(async () => root.render(shell ? <ShellContext.Provider value={shell as never}>{editor}</ShellContext.Provider> : editor));
+}
+const input = () => recorded("input")[0] as (Node & { initial: Snapshot; readOnly: boolean; onEvent: (event: InputEvent) => void }) | undefined;
+const showsReadView = () => recorded("scroll").some((node) => node.children === "the read view");
+
+beforeEach(() => {
+  ui.nodes.clear();
+  vi.clearAllMocks();
+  fake = fakeEditing();
+  const document = { nodeType: 9, addEventListener() {} };
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("window", { document, HTMLIFrameElement: class {} });
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("__DEV__", false);
+  root = createRoot({
+    nodeType: 1,
+    tagName: "DIV",
+    nodeName: "DIV",
+    ownerDocument: document,
+    namespaceURI: "http://www.w3.org/1999/xhtml",
+    addEventListener() {},
+    textContent: "",
+  });
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  vi.unstubAllGlobals();
+});
+
+describe("banners", () => {
+  const none = { blocked: null, blockedCatalog: null } as const;
+  const open = (readOnly: Extract<SessionState, { status: "open" }>["readOnly"]): SessionState => ({ status: "open", readOnly });
+
+  it("says what every read-only reason and state is, with the action that ends it", () => {
+    expect(editorBanner(open(null), none)).toBeUndefined();
+    expect(editorBanner({ status: "loading" }, none)).toBeUndefined();
+    expect(editorBanner({ status: "waiting" }, none)).toBeUndefined();
+    expect(editorBanner({ status: "closed" }, none)).toBeUndefined();
+    const table: [SessionState, Parameters<typeof editorBanner>[1], string, string[]][] = [
+      [open("failed"), none, "mobileDocumentEditor.failed", ["retry"]],
+      [open("rejected"), { blocked: "rejected", blockedCatalog: "c" }, "mobileDocumentEditor.rejected", ["resend", "discard", "copy"]],
+      [open("dependencies"), { blocked: "dependencies", blockedCatalog: null }, "mobileDocumentEditor.dependencies", ["resend", "discard", "copy"]],
+      [open("too-large"), { blocked: "too-large", blockedCatalog: null }, "mobileDocumentEditor.tooLargeEdits", ["resend", "discard", "copy"]],
+      [open("too-large"), none, "mobileDocumentEditor.tooLargePage", []],
+      [open("gone"), { blocked: "gone", blockedCatalog: "c" }, "mobileDocumentEditor.gone", []],
+      [open("gone"), { blocked: "gone", blockedCatalog: null }, "mobileDocumentEditor.goneAgain", ["resend"]],
+      [open("locked"), { blocked: "locked", blockedCatalog: "c" }, "mobileDocumentEditor.locked", []],
+      [open("forbidden"), { blocked: "forbidden", blockedCatalog: "c" }, "mobileDocumentEditor.forbidden", []],
+      [open("not-writable"), none, "mobileDocumentEditor.notWritable", []],
+      [open("incomplete"), none, "mobileDocumentEditor.incomplete", []],
+      [open("restored"), none, "mobileDocumentEditor.restored", []],
+      [open(null), { blocked: "clock", blockedCatalog: null }, "documentReader.draft.clock", ["resend"]],
+      [{ status: "unsupported" }, none, "mobileDocumentEditor.unsupported", []],
+      [{ status: "ended" }, none, "mobileDocumentEditor.ended", []],
+      [{ status: "reconciling" }, none, "mobileDocumentEditor.reconciling", []],
+    ];
+    for (const [state, head, message, actions] of table) expect(editorBanner(state, head), JSON.stringify([state, head])).toEqual({ message, actions });
+    // A lock that arrives with the catalog, before any send meets the server's 423, says the page is locked.
+    expect(editorBanner(open("not-writable"), none, true)).toEqual({ message: "mobileDocumentEditor.locked", actions: [] });
+  });
+
+  it("names the refusals the person should hear about, and not the ones the view queues again", () => {
+    expect(refusalMessage("stale")).toBeUndefined();
+    expect(refusalMessage("conflict")).toBeUndefined();
+    expect(refusalMessage("read-only")).toBe("mobileDocumentEditor.refused.readOnly");
+    expect(refusalMessage("protected")).toBe("mobileDocumentEditor.refused.protected");
+    expect(refusalMessage("too-large")).toBe("mobileDocumentEditor.refused.tooLarge");
+    expect(refusalMessage("unsupported")).toBe("mobileDocumentEditor.refused.unsupported");
+    expect(refusalMessage("undo-unavailable")).toBe("mobileDocumentEditor.refused.undo");
+    expect(refusalMessage("invalid-range")).toBe("mobileDocumentEditor.refused.other");
+  });
+});
+
+describe("the editor", () => {
+  it("draws the read view until the session opens, then the snapshot the pane sends", async () => {
+    await show();
+    expect(fake.editing.open).toHaveBeenCalledWith("p", expect.any(Function));
+    expect(input()).toBeUndefined();
+    expect(showsReadView()).toBe(true);
+    await act(async () => {
+      fake.panes[0]!.send({ type: "snapshot", snapshot: snapshot("alpha") });
+      fake.set({ status: "open", readOnly: null });
+    });
+    expect(input()?.initial).toEqual(snapshot("alpha"));
+    expect(input()?.readOnly).toBe(false);
+    expect(showsReadView()).toBe(false);
+  });
+
+  it("clears what it shows on every change away from open, and takes the new snapshot when the session opens again", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: null };
+    await show();
+    expect(input()?.initial).toEqual(snapshot("alpha"));
+    for (const away of [{ status: "loading" }, { status: "ended" }, { status: "reconciling" }, { status: "waiting" }] as SessionState[]) {
+      await act(async () => fake.set(away));
+      expect(input()).toBeUndefined();
+      expect(showsReadView()).toBe(true);
+      await act(async () => {
+        fake.panes[0]!.send({ type: "snapshot", snapshot: snapshot(`after ${away.status}`) });
+        fake.set({ status: "open", readOnly: null });
+      });
+      expect(input()?.initial).toEqual(snapshot(`after ${away.status}`));
+    }
+  });
+
+  it("hands the view what followed its snapshot, in order, and later snapshots as deliveries", async () => {
+    const acks: Delivery = { type: "acks", acks: [{ sequence: 1, status: "applied" }] };
+    const state: Delivery = { type: "state", canUndo: true, canRedo: false };
+    fake.editing.onOpen = (send) => {
+      send({ type: "snapshot", snapshot: snapshot("alpha") });
+      send(acks);
+      send(state);
+    };
+    fake.session.state = { status: "open", readOnly: null };
+    await show();
+    expect(ui.deliver.mock.calls.map(([delivery]) => delivery)).toEqual([acks, state]);
+    const resync: Delivery = { type: "snapshot", snapshot: snapshot("again", 4) };
+    await act(async () => fake.panes[0]!.send(resync));
+    expect(ui.deliver).toHaveBeenLastCalledWith(resync);
+    expect(input()?.initial).toEqual(snapshot("alpha"));
+  });
+
+  it("keeps the text readable while read-only, with the banner", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: "locked" };
+    fake.head.blocked = "locked";
+    fake.head.blockedCatalog = "c";
+    await show();
+    expect(input()?.readOnly).toBe(true);
+    expect(texts()).toContain("mobileDocumentEditor.locked");
+    expect(recorded("text").find((node) => node.children === "mobileDocumentEditor.locked")).toBeDefined();
+    expect(ui.announce).toHaveBeenCalledWith("mobileDocumentEditor.locked");
+    expect(buttons()).toEqual([]);
+  });
+
+  it("shows a refused keystroke like any other refusal", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: null };
+    await show();
+    await act(async () => fake.panes[0]!.send({ type: "acks", acks: [{ sequence: 2, status: "refused", reason: "stale" }] }));
+    expect(texts().filter((text) => text.startsWith("mobileDocumentEditor.refused"))).toEqual([]);
+    await act(async () => fake.panes[0]!.send({ type: "acks", acks: [{ sequence: 3, status: "refused", reason: "read-only" }] }));
+    expect(texts()).toContain("mobileDocumentEditor.refused.readOnly");
+    await act(async () => input()!.onEvent({ type: "refused", reason: "protected" }));
+    expect(texts()).toContain("mobileDocumentEditor.refused.protected");
+  });
+
+  it("passes the view's edits to the session, and opens page links in the app", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: null };
+    await show("p", { open: ui.openPage });
+    const edits: InputEvent = { type: "edits", revision: 0, edits: [{ sequence: 1, edit: { type: "insert", at: { block: "b", offset: 5 }, text: "!" } }] };
+    await act(async () => input()!.onEvent(edits));
+    expect(fake.panes[0]!.receive).toHaveBeenCalledWith(edits);
+    await act(async () => input()!.onEvent({ type: "openLink", href: "/page/other" }));
+    expect(ui.openPage).toHaveBeenCalledWith({ type: "page", id: "other" });
+    await act(async () => input()!.onEvent({ type: "openLink", href: "https://example.com" }));
+    expect(ui.openURL).toHaveBeenCalledWith("https://example.com");
+    expect(fake.panes[0]!.receive).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("actions", () => {
+  it("retries a failed write on the session", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: "failed" };
+    await show();
+    expect(texts()).toContain("mobileDocumentEditor.failed");
+    await press("mobileDiscussion.retry");
+    expect(fake.session.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers the sender's Retry, Discard and Copy of the typing under a sender block", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha typed") });
+    fake.session.state = { status: "open", readOnly: "rejected" };
+    fake.head.blocked = "rejected";
+    fake.head.blockedCatalog = "c";
+    await show();
+    expect(texts()).toContain("mobileDocumentEditor.rejected");
+    expect(buttons().map((button) => button.accessibilityLabel)).toEqual([
+      "mobileDiscussion.retry",
+      "mobileDocumentEditor.discard",
+      "mobileDocumentEditor.copyTyped",
+    ]);
+    await press("mobileDocumentEditor.copyTyped");
+    expect(ui.copy).toHaveBeenCalledWith(" typed");
+    await press("mobileDiscussion.retry");
+    expect(fake.editing.drafts.sender.retry).toHaveBeenCalledWith("p");
+    expect(flush).toHaveBeenCalled();
+    await press("mobileDocumentEditor.discard");
+    const [, message, choices] = ui.alert.mock.calls.at(-1)! as [string, string, { text: string; onPress?: () => void }[]];
+    expect(message).toBe("mobileDocumentEditor.confirmDiscard");
+    await act(async () => choices.find((choice) => choice.text === "mobileDocumentEditor.discard")!.onPress!());
+    expect(fake.editing.drafts.discardEdits).toHaveBeenCalledWith("p");
+    // The editing document still holds the discarded rows: the session builds it again.
+    expect(fake.session.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers no Copy when the unsent rows hold no typing, and Retry alone for a second 404", async () => {
+    fake.editing.drafts.editorTyped.mockResolvedValue("");
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: "dependencies" };
+    fake.head.blocked = "dependencies";
+    await show();
+    expect(buttons().map((button) => button.accessibilityLabel)).toEqual(["mobileDiscussion.retry", "mobileDocumentEditor.discard"]);
+    fake.head.blocked = "gone";
+    fake.head.blockedCatalog = null;
+    await act(async () => fake.set({ status: "open", readOnly: "gone" }));
+    expect(texts()).toContain("mobileDocumentEditor.goneAgain");
+    expect(buttons().map((button) => button.accessibilityLabel)).toEqual(["mobileDiscussion.retry"]);
+  });
+
+  it("tells the sender's too-large from a body too large to edit, which has no action", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: "too-large" };
+    await show();
+    expect(texts()).toContain("mobileDocumentEditor.tooLargePage");
+    expect(buttons()).toEqual([]);
+  });
+
+  it("shows the clock wait with the sender's Retry while the page stays editable", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: null };
+    fake.head.blocked = "clock";
+    await show();
+    expect(texts()).toContain("documentReader.draft.clock");
+    expect(input()?.readOnly).toBe(false);
+    await press("mobileDiscussion.retry");
+    expect(fake.editing.drafts.sender.retry).toHaveBeenCalledWith("p");
+  });
+});
+
+describe("cards", () => {
+  it("opens a card's block, drawn by the read view, in a sheet", async () => {
+    const block = { kind: "callout", key: "b0", children: [] };
+    fake.editing.card.mockReturnValue({ block, label: "Callout", icon: "lightbulb" });
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: null };
+    await show();
+    await act(async () => input()!.onEvent({ type: "open", block: "card-ref" }));
+    expect(fake.editing.card).toHaveBeenCalledWith("p", "card-ref");
+    const [sheet] = recorded("sheet") as (Node & { title: string; cancelLabel: string; onCancel: () => void })[];
+    expect(sheet).toMatchObject({ title: "Callout", cancelLabel: "common.close", leading: "close" });
+    expect(recorded("block")).toEqual([expect.objectContaining({ block })]);
+    await act(async () => sheet!.onCancel());
+    expect(recorded("sheet")).toEqual([]);
+  });
+
+  it("closes the sheet when the session leaves open", async () => {
+    fake.editing.card.mockReturnValue({ block: { kind: "callout", key: "b0", children: [] }, label: "Callout" });
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: null };
+    await show();
+    await act(async () => input()!.onEvent({ type: "open", block: "card-ref" }));
+    expect(recorded("sheet")).toHaveLength(1);
+    await act(async () => fake.set({ status: "loading" }));
+    expect(recorded("sheet")).toEqual([]);
+  });
+});
+
+describe("lifetime", () => {
+  it("closes the page's session when the page leaves the screen", async () => {
+    await show("p");
+    expect(fake.panes.map((pane) => pane.pageId)).toEqual(["p"]);
+    await show("q");
+    expect(fake.panes[0]!.close).toHaveBeenCalledTimes(1);
+    expect(fake.panes.map((pane) => pane.pageId)).toEqual(["p", "q"]);
+    await act(async () => root.unmount());
+    expect(fake.panes[1]!.close).toHaveBeenCalledTimes(1);
+    root = createRoot({
+      nodeType: 1,
+      tagName: "DIV",
+      nodeName: "DIV",
+      ownerDocument: (globalThis as { document: unknown }).document,
+      namespaceURI: "http://www.w3.org/1999/xhtml",
+      addEventListener() {},
+      textContent: "",
+    });
+  });
+});

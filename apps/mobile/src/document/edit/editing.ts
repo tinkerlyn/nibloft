@@ -1,0 +1,104 @@
+import type * as Y from "yjs";
+import { t as translate } from "../../reuse/i18n";
+import type { DocumentDrafts } from "../drafts";
+import type { Delivery } from "../input/protocol";
+import { cardName, documentDescriber, readCard, type DescribeOptions } from "./describe";
+import { DocumentSessions, type DocumentPane, type SessionOptions } from "./session";
+
+/** What the editor screen's labels follow: the account's language, date order, catalog titles and plugins. */
+export type EditorLabels = Pick<DescribeOptions, "t" | "locale" | "dateOrder" | "pageTitle" | "pluginName">;
+
+/**
+ * The editing sessions of one account slot, for the editor screen: a pane per page on screen, the card sheet's reading
+ * of the editing document, and the labels its describer uses. The slot destroys it when the account closes.
+ */
+export class DocumentEditing {
+  readonly sessions: DocumentSessions;
+  readonly drafts: DocumentDrafts;
+  private readonly documents = new Map<string, () => Y.Doc>();
+  private labels: EditorLabels = {};
+  private labelVersion = 0;
+  private readonly stopRestore: () => void;
+
+  constructor(
+    options: Omit<SessionOptions, "controller" | "drafts"> & { drafts: DocumentDrafts },
+    /** The account's issuer, for the read view's reading of a card (links and images). */
+    private readonly issuer?: string,
+  ) {
+    this.drafts = options.drafts;
+    const labels = () => this.labels;
+    const describe: DescribeOptions = {
+      t: (key) => (labels().t ?? translate)(key),
+      get locale() {
+        return labels().locale;
+      },
+      get dateOrder() {
+        return labels().dateOrder;
+      },
+      pageTitle: (pageId) => labels().pageTitle?.(pageId),
+      pluginName: (name) => labels().pluginName?.(name),
+      version: () => this.labelVersion,
+    };
+    this.sessions = new DocumentSessions({
+      ...options,
+      controller: (doc, pageId) => {
+        this.documents.set(pageId, doc);
+        return { describe: documentDescriber(doc, describe) };
+      },
+    });
+    // A replica restored from a device backup keeps its sessions read-only (`restored`) and they do not reopen by
+    // themselves when sync acknowledges the restore: reopen them then.
+    const { replica } = options;
+    this.stopRestore = replica.subscribe(({ changes }) => {
+      if (replica.restoredFromBackup || !changes.some(({ table }) => table === "replica_metadata")) return;
+      for (const pageId of [...this.documents.keys()]) {
+        const session = this.sessions.session(pageId);
+        if (session?.state.status === "open" && session.state.readOnly === "restored") session.retry();
+      }
+    });
+  }
+
+  /** A pane for a page on screen; closing the last pane closes the session. */
+  open(pageId: string, send: (delivery: Delivery) => void): DocumentPane {
+    const pane = this.sessions.open(pageId, send);
+    return {
+      session: pane.session,
+      receive: (event) => pane.receive(event),
+      snapshot: () => pane.snapshot(),
+      close: () => {
+        pane.close();
+        if (!this.sessions.session(pageId)) this.documents.delete(pageId);
+      },
+    };
+  }
+
+  /** The read view's block for a card of an open page, located by its ref in the editing document, and its name. */
+  card(pageId: string, ref: string) {
+    const doc = this.sessions.session(pageId) && this.documents.get(pageId)?.();
+    const block = doc ? readCard(doc, ref, this.issuer) : undefined;
+    if (!block) return;
+    const t = this.labels.t ?? translate;
+    return { block, ...cardName(block, (key) => t(key), this.labels.pluginName) };
+  }
+
+  /** New labels describe the next update's inline content and cards with them. */
+  setLabels(labels: EditorLabels) {
+    const current = this.labels;
+    if (
+      current.t === labels.t &&
+      current.locale === labels.locale &&
+      current.dateOrder === labels.dateOrder &&
+      current.pageTitle === labels.pageTitle &&
+      current.pluginName === labels.pluginName
+    )
+      return;
+    this.labels = labels;
+    this.labelVersion++;
+  }
+
+  destroy() {
+    this.stopRestore();
+    this.sessions.destroy();
+    this.documents.clear();
+  }
+}

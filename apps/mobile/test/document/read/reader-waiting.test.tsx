@@ -35,6 +35,9 @@ vi.mock("../../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () =
 vi.mock("../../../src/document/read/blocks", () => ({ blockGap: () => 0, DocumentBlock: () => "a block" }));
 vi.mock("../../../src/document/read/load", () => ({ loadDocument: async () => h.document }));
 vi.mock("../../../src/document/read/usePageImages", () => ({ usePageImages: () => undefined, useCardPreviews: () => undefined }));
+// The native editor's path, which the gate keeps closed here (no Document routes advertised).
+vi.mock("expo-constants", () => ({ default: { expoConfig: { extra: {} } } }));
+vi.mock("../../../src/document/edit/EditablePage", () => ({ EditablePage: () => null }));
 vi.mock("../../../src/document/LocalDocument", () => ({
   LocalDocument: (props: { children: ReactNode; waiting: ReactNode }) => {
     h.local = props;

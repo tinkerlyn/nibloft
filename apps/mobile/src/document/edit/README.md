@@ -17,7 +17,7 @@ display: Swift shows an edit only after JavaScript has applied it to the model.
 | Controller | `controller.ts`, `context.ts` | One per input view. Turns input edits into model intents and replies with acknowledgments. `context.ts` holds the binding, the undo manager and the undo history the controllers share, and decides which updates may leave the device ([guarded steps](#guarded-steps)). |
 | Session | `session.ts`, `remote.ts`, `shown.ts` | One per account and page, shared by every pane showing it. Owns the editing `Y.Doc`, its binding and its undo history, merges server changes and records local updates. `shown.ts` gives the reader the body with the page's unsent editor rows on top while it has any. |
 | Journal and sender | `journal.ts`, `send.ts`, `migration.ts` | Keeps local updates until the server acknowledges them and sends each exactly once. |
-| Screen and gate | `DocumentEditor.tsx`, `gate.ts` | Chooses the editor or the [read view](../read/README.md) for a pane. |
+| Screen and gate | `DocumentEditor.tsx`, `EditablePage.tsx`, `editing.ts`, `gate.ts` | Chooses the editor or the [read view](../read/README.md) for a pane and shows the session's state ([the screen](#the-screen)). |
 
 Shared code enters only through `src/reuse/` (`reuse/document` for the model).
 
@@ -1594,6 +1594,72 @@ which only a build that can edit writes.
 Unit tests inject the gate; the Node harness drives the session directly and never consults it. `DocumentReader`
 makes the choice, so the shell mounts it unchanged. Full rows pass their properties as the editor's header; the row
 inspector's preview keeps the read view.
+
+The gate needs the page's catalog frame (role and lock), so a row the catalog does not list (one reached only through
+its database) keeps the read view, as the session would call it `unsupported`. Once a pane has opened the editor, it
+keeps it while discovery advertises the routes and the gate's switch holds: a role or lock that changes afterwards is
+the session's to show (`not-writable`, `locked`, `forbidden`), so the same text is never drawn twice in one pane.
+
+## The screen
+
+`DocumentReader` picks one of three for a pane: the gate says no, and the page reads exactly as before; a page made on
+the iPad whose draft has not retired keeps `LocalDocument`; any other editable page opens `EditablePage`, which mounts
+`DocumentEditor` with the read view (`ReadBody` without `LocalDocument`) as the text to show while the session has
+none. `editing.ts` holds one `DocumentSessions` per account slot (`openDocumentEditing` in `sync/native.ts`), with the
+describer's labels and the cards' readings; the slot closes it when the account ends or recovers.
+
+- **Session.** `DocumentEditor` opens the page's pane on mount and closes it on unmount, so a session lives only while
+  a pane shows the page (the shell unmounts panes that leave the screen). The pane's snapshot goes to the native input
+  once it is mounted, deliveries after it in order. When the state leaves `open`, the input is cleared and the read view
+  shows instead; when it comes back, the input takes the new snapshot. JavaScript handles no keys.
+- **Banner.** One plain banner above the text for each read-only reason, announced to VoiceOver and labelled
+  "Page status". The page stays readable and selectable behind it.
+
+  | State | Banner (`mobileDocumentEditor.*`) | Actions |
+  | --- | --- | --- |
+  | `failed` | `failed` | Retry (the session reloads) |
+  | `rejected`, `dependencies`, `too-large` from the sender (`413 document_too_large`) | `rejected`, `dependencies`, `tooLargeEdits` | Retry (the sender sends the rows again), Discard edits (confirmed; the journal drops them and the session reloads), Copy typed text |
+  | `too-large` body (over the snapshot limit) | `tooLargePage` | None: edit it on the web |
+  | `gone` | `gone`; `goneAgain` when the catalog that listed it is already the current one | None; Retry for `goneAgain` |
+  | `locked`, `forbidden`, `not-writable` | `locked`, `forbidden`, `notWritable`; `locked` also for `not-writable` when the catalog frame locks a page the person may otherwise edit | None: the catalog change that ends them reopens the editor |
+  | `incomplete` | `incomplete` | None: it ends when the body arrives |
+  | `restored` | `restored` | None: it ends when the restore is reconciled (the screen reloads such sessions then) |
+  | Head blocked for the clock | `documentReader.draft.clock` | Retry |
+  | `unsupported`, `ended`, `reconciling` | `unsupported`, `ended`, `reconciling` | None |
+
+  A lock usually reaches the iPad with the catalog before any send meets the server's `423`, and the session then
+  reports `not-writable`; the screen reads the catalog frame's lock so that the banner says the page is locked rather
+  than that the person cannot edit it.
+
+  A refused keystroke (a refused acknowledgment or the input's `refused` event) shows `mobileDocumentEditor.refused.*`
+  for five seconds and is announced. Discard runs `DocumentDrafts.discardEdits` and then `session.retry()`: the editing
+  build still holds the discarded items until it rebuilds, so later typing would otherwise build on items the server
+  never receives.
+- **Recovered typing.** Text that typing could not place (missing dependencies, or access that ended) is offered above
+  the editor with Copy and Discard, and `mobileDocumentEditor.recoveredNote` says that only the typed characters are
+  kept.
+- **Cards.** A card's View opens its block in a sheet, drawn by the read view's `DocumentBlock` from the editing
+  document (`readCard` in `describe.ts`), titled with the card's name (`cardName`).
+- **Header.** The page's cover and title stay above the editor, and a full row's properties sit above it in a scroll
+  view of their own (at most 40 % of the pane). The text view is the only thing that scrolls the text, so TextKit 2
+  keeps laying out only its viewport; putting React Native views inside the text view's scroll content would need a
+  native host for Fabric children, which is not a contained change. The text view insets its content for the keyboard
+  (`DocumentInputView.keyboardWillChange`).
+
+**Simulator check.** `pnpm --filter @nibloft/mobile ios:document-editor-check` builds an editor check build in Release
+(prebuild first with `NIBLOFT_IOS_DOCUMENT_INPUT_PROTOTYPE=true NIBLOFT_IOS_DOCUMENT_EDITOR_CHECK=true
+NIBLOFT_IOS_BUNDLE_ID=dev.nibloft.ipad.editor-check`), signs in to a throwaway server on loopback
+(`test/document/edit/ios-server.mjs`) and, through the Device panel's `agent-device` (`NIBLOFT_IOS_AGENT_DEVICE`):
+types, presses Enter, makes a bulleted item and a to-do with Enter in a list, and reads each back once from the
+server's API; opens a card's sheet; sees a server-side change in the editor; shows the locked banner while the page is
+locked and types once it opens again; shows the rejected banner and sends the typing held behind it once after Retry;
+trashes and deletes the page and scans every file of the app for its text; types in a full row; kills the app with unsent typing while the server is
+unreachable and sees it arrive once after the relaunch; and times paced keys in the 6,015-block Document from the
+input's samples (key received to the frame that shows it), failing above 100 ms at p95. The result goes to
+`.ios-build/document-editor-result.json`. The shortcut bar's block type menu does not open from the automation's taps
+(its plain buttons do), so the check makes list items with Enter. Every typing step first waits for the software
+keyboard: with nothing focused, agent-device's `type` taps the element it takes for focused, and that tap can land on a
+to-do's checkbox.
 
 ## Acceptance harness
 

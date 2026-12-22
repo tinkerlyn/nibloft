@@ -78,7 +78,7 @@ vi.mock("../../src/tasks/TasksView", () => ({}));
 vi.mock("../../src/document/read/blocks", () => ({}));
 vi.mock("../../src/document/read/usePageImages", () => ({ usePageImages: vi.fn(), useCardPreviews: vi.fn() }));
 vi.mock("../../src/document/read/Prose", async () => ({ ReaderContext: (await import("react")).createContext(null) }));
-vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: () => record({ children: "reader" }) }));
+vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: () => record({ children: "reader" }), useDocumentEditable: () => false }));
 vi.mock("../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => undefined }));
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({}));
 vi.mock("../../src/database/cells", () => ({ Cell: record, CellEditor: record }));

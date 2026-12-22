@@ -13,8 +13,7 @@ import { scopedCellReason } from "./cells/advanced/registry";
 import { Cell, CellEditor, type CellEditorHandle } from "./cells";
 import { cellFormat, cellValue, cellWriteReason, writeReason } from "./cells/core/value";
 import { usePageReader } from "../downloads/ReaderActions";
-import { DocumentReader } from "../document/read/DocumentReader";
-import type { Reader } from "../document/read/Prose";
+import { DocumentReader, useDocumentEditable, type CatalogPages } from "../document/read/DocumentReader";
 import { PluginPage } from "../plugins/fallback/PluginPage";
 import { fallbackPageType } from "../plugins/fallback/page";
 import { hasDocumentBody } from "../reuse/sidebar";
@@ -39,7 +38,7 @@ type Props = {
   | { openFull: () => void }
   | {
       openFull?: undefined;
-      pages: Reader["pages"];
+      pages: CatalogPages;
       pendingFileTitle?: string;
       offline: boolean;
       renderSurface: (pageId: string, type: "file" | "notebook" | "whiteboard") => ReactNode;
@@ -57,6 +56,8 @@ export function DatabaseRowPage(props: Props) {
   const single = useMemo(() => ({ databaseId, rowId }), [databaseId, rowId]);
   const parent = useMemo(() => ({ databaseId }), [databaseId]);
   const { model, failed } = useDatabase(identity, single);
+  // A full row whose body opens in the native editor: its title and properties stay above the editor.
+  const editable = useDocumentEditable(rowId, props.openFull ? undefined : props.pages);
   const state = useDatabaseRow(model, scoped ? single : parent, rowId, weekStartsOn);
   const origin = state?.window?.rowOrigin;
   const fromSource = !!origin && !origin.individual;
@@ -124,6 +125,17 @@ export function DatabaseRowPage(props: Props) {
   const surface =
     !props.openFull && (pageType === "file" || pageType === "notebook" || pageType === "whiteboard") ? props.renderSurface(rowId, pageType) : null;
   const propertyInset = !openFull && !framed && styles.propertyInset;
+  const reader =
+    !props.openFull && !pluginType && hasDocumentBody(typedRow) && bodyGranted ? (
+      <DocumentReader
+        pageId={rowId}
+        pages={props.pages}
+        otherwise={<Text style={secondary}>{t(props.offline ? "mobileDownloads.unavailableOffline" : "mobileSidebar.notAvailable")}</Text>}
+        fill={editable}
+      />
+    ) : null;
+  // The editor is the page's one scroller of its text, so the properties scroll on their own above it, as above a canvas.
+  const bodyEditor = !surface && editable && reader;
   const title = schema.properties.find((prop) => prop.type === "title");
   const properties = schema.properties.filter((prop) => prop.type !== "title");
   // Keep the editor mounted while its value clears or a different pane changes the default.
@@ -201,7 +213,7 @@ export function DatabaseRowPage(props: Props) {
   );
   const content = (
     <ScrollView
-      style={surface ? styles.surfaceProperties : styles.flex}
+      style={surface || bodyEditor ? styles.surfaceProperties : styles.flex}
       contentContainerStyle={openFull ? styles.preview : { ...styles.content, ...framed }}
       keyboardShouldPersistTaps="handled"
     >
@@ -275,22 +287,18 @@ export function DatabaseRowPage(props: Props) {
           </View>
         </View>
       ))}
-      {!props.openFull &&
-        (pluginType ? (
-          <PluginPage type={pluginType} pageId={rowId} />
-        ) : hasDocumentBody(typedRow) && bodyGranted ? (
-          <DocumentReader
-            pageId={rowId}
-            pages={props.pages}
-            otherwise={<Text style={secondary}>{t(props.offline ? "mobileDownloads.unavailableOffline" : "mobileSidebar.notAvailable")}</Text>}
-          />
-        ) : null)}
+      {!props.openFull && (pluginType ? <PluginPage type={pluginType} pageId={rowId} /> : bodyEditor ? null : reader)}
     </ScrollView>
   );
   return surface ? (
     <View style={styles.flex}>
       {content}
       {surface}
+    </View>
+  ) : bodyEditor ? (
+    <View style={styles.flex}>
+      {content}
+      <View style={[styles.editor, framed]}>{bodyEditor}</View>
     </View>
   ) : (
     content
@@ -305,6 +313,7 @@ function ViewedRow({ pageId }: { pageId: string }) {
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   surfaceProperties: { flexGrow: 0, maxHeight: "40%" },
+  editor: { flex: 1, minHeight: 0, paddingTop: space[2] },
   preview: { paddingBottom: space[3], gap: space[1] },
   content: { ...layout.page, paddingVertical: space[3], gap: space[1] },
   inset: { paddingVertical: space[3], paddingHorizontal: space[3], gap: space[1] },
