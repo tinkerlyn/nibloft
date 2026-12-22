@@ -1318,6 +1318,9 @@ describe("sender", () => {
       expect(s.requests).toHaveLength(requests);
       const until = s.nextTimer();
       expect(until - s.mono()).toBeGreaterThan(3_000);
+      // A wait the sender knows the end of: a timer at most minutes away (with none, `nextTimer` is Infinity and the
+      // typing below would never end).
+      expect(until - s.mono()).toBeLessThan(10 * MINUTE);
       const fired = s.fired();
       const reads = s.reads();
       // Typing goes on, an edit a second, until a second before the wait ends.

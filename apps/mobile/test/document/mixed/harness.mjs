@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, inject, onTestFinished, vi } from "vitest";
 import * as Y from "yjs";
@@ -8,14 +9,15 @@ import { CATALOG_DIGEST_INTERVAL_MS } from "../../../../server/src/mobile/change
 import { encodeContent } from "../../../../server/src/collab.ts";
 import { canonicalPayloadHash } from "../../../../server/src/page-creation.ts";
 import { Client, inviteUser } from "../../../../server/test/helpers.ts";
+import { AccountRecovery } from "../../../src/account/recovery/flow";
 import { ConnectionClient } from "../../../src/connection/client";
 import { ConnectionError } from "../../../src/connection/errors";
+import { profileKey } from "../../../src/connection/types";
 import { DocumentDrafts } from "../../../src/document/drafts";
 import { pendingDocumentEdits, readRecoveredText } from "../../../src/document/edit/access";
-import { documentDescriber } from "../../../src/document/edit/describe";
+import { DocumentEditing } from "../../../src/document/edit/editing";
 import { documentRemoteWire, PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { documentUpdateWire } from "../../../src/document/edit/send";
-import { DocumentSessions } from "../../../src/document/edit/session";
 import { blockText } from "../../../src/document/input/protocol";
 import { DownloadQueue } from "../../../src/downloads/queue";
 import { downloadWire } from "../../../src/downloads/wire";
@@ -26,7 +28,6 @@ import { pendingSyncWork, uuid7 } from "../../../src/sync/outbox";
 import { connectionTransport } from "../../../src/sync/wire";
 import { startConnectionServers } from "../../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
-import { describeOptions } from "../edit/helpers";
 import { ViewModel } from "../edit/view";
 import { plainText, sameSeen, seen } from "./model.mjs";
 import { waitUntil } from "./wait.mjs";
@@ -102,6 +103,13 @@ export async function mixedWorld() {
     onUpdate: undefined,
     /** While true, Document update requests fail before they leave, as on a flaky link; reads still pass. */
     holdUpdates: false,
+    /**
+     * Called with each Document read (`snapshot`, `changes`) before it leaves, and awaited: "lose" (it never reaches the
+     * server and the iPad cannot tell), "drop" (the server answers and the reply is lost), or nothing.
+     */
+    onRead: undefined,
+    /** While true, the server's discovery document leaves out Document updates, as a server without them would. */
+    withoutUpdates: false,
   };
   let catalogStore = { profiles: [], accounts: [] };
   const tokens = new Map();
@@ -125,11 +133,30 @@ export async function mixedWorld() {
       const url = new URL(request.url);
       const kind = ["updates", "snapshot", "changes"].find((name) => url.pathname.endsWith(`/documents/${name}`));
       if (!network.online && url.pathname.startsWith("/api/mobile")) throw new ConnectionError("offline", { delivery: "unsent" });
+      if (url.pathname === "/api/mobile/discovery" && network.withoutUpdates) {
+        // Asked afresh, so that no cached copy of the full document answers for it.
+        const { "if-none-match": _cached, ...headers } = request.headers ?? {};
+        const response = await local.transport({ ...request, headers });
+        if (response.status !== 200) return response;
+        const payload = JSON.parse(response.body);
+        if (payload.operations?.documents) payload.operations.documents = { ...payload.operations.documents, updates: false };
+        const { etag: _etag, ...kept } = response.headers;
+        return { ...response, headers: kept, body: JSON.stringify(payload) };
+      }
       if (kind !== "updates") {
         const entry = kind && { kind, pageId: url.searchParams.get("id") ?? undefined, status: "not sent" };
         if (entry) requests.push(entry);
+        const fault = entry && (await network.onRead?.(entry));
+        if (fault === "lose") {
+          entry.status = "lost";
+          throw new ConnectionError("timeout", { delivery: "unknown" });
+        }
         const response = await local.transport(request);
         if (entry) entry.status = response.status;
+        if (fault === "drop") {
+          entry.dropped = true;
+          throw new ConnectionError("timeout", { delivery: "unknown" });
+        }
         return response;
       }
       if (network.holdUpdates) throw new ConnectionError("offline", { delivery: "unsent" });
@@ -193,20 +220,31 @@ export async function mixedWorld() {
   }
 
   /**
-   * The iPad, its replica in `directory`. `kill` abandons it without closing, as a killed process would: a later
-   * `device(directory)` opens the same files, as a relaunch does.
+   * The iPad, its replica in `directory`, opened as `sync/native.ts` opens an account's slot: one `DocumentDrafts` with
+   * the slot's gates, its sender attached with the slot's online checks, and the editor screen's `DocumentEditing`.
+   * `kill` abandons it without closing, as a killed process would: a later `device(directory)` opens the same files, as
+   * a relaunch does.
+   *
+   * `describer` replaces the controller's describer for a document (the golden files' describer, which shows dates as
+   * stored); by default the editing's own describer runs, with the labels the screen sets.
    */
-  /** `describer` makes the controller's describer for a document; the default labels dates relative to the run's day. */
-  async function device(directory = join(root, "ipad"), { describer = (doc) => documentDescriber(doc, describeOptions) } = {}) {
+  async function device(directory = join(root, "ipad"), { describer } = {}) {
     const files = nodeFiles(directory);
     const manager = new ReplicaManager(nodeSql, files);
     // As sync/native.ts registers them: they keep a replica holding unsent rows or recovery text from deletion.
     manager.registerUnsentWork(pendingSyncWork);
     manager.registerUnsentWork(pendingDocumentEdits);
-    const replica = await manager.open({ canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId });
+    const replicaIdentity = { canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId };
+    const replica = await manager.open(replicaIdentity);
     cleanup(() => replica.close().catch(() => undefined));
     let alive = true;
-    const online = () => alive && network.online;
+    // The slot's state (`sync/native.ts`): `ending` once the account's recovery begins, `foreground` while the app is.
+    let ending = false;
+    let foreground = true;
+    const canRead = () => alive && !ending;
+    // `documentsOnline`: the account online, the app in the foreground (or not, for a send while it moves there).
+    const online = () => canRead() && foreground && network.online;
+    const backgroundOnline = () => canRead() && network.online;
     const engine = SyncEngine.open(replica, {
       transport: connectionTransport(client, identity),
       randomBytes,
@@ -214,11 +252,17 @@ export async function mixedWorld() {
       digest: async (value) => createHash("sha256").update(value).digest(),
       jitter: () => 0.5,
     });
+    // The slot's gates: drafts read only while the slot can and the replica is not a device backup's copy, and send only
+    // while the server's discovery document advertises Document updates.
+    const supported = () =>
+      client
+        .getSnapshot()
+        .profiles.some(({ profile }) => profileKey(profile) === profileKey(identity) && profile.descriptor.operations.documents?.updates === true);
     const drafts = new DocumentDrafts(
       replica,
-      () => alive,
+      () => canRead() && !replica.restoredFromBackup,
       newId,
-      () => true,
+      supported,
       () => Date.now(),
       mono,
     );
@@ -234,8 +278,9 @@ export async function mixedWorld() {
         },
       },
       online,
+      backgroundOnline,
       refresh: async () => {
-        if (online()) await engine.sync();
+        if (online()) await engine.syncTaskChanges();
       },
     };
     const queue = new DownloadQueue(replica, {
@@ -243,7 +288,7 @@ export async function mixedWorld() {
       now: () => Date.now(),
       freeBytes: async () => 8 * 1024 ** 3,
       network: () => (online() ? "online" : "offline"),
-      account: () => alive,
+      account: canRead,
       randomId: files.randomId,
       digest: files.digest,
     });
@@ -251,32 +296,65 @@ export async function mixedWorld() {
       queue.stop();
       await queue.settled().catch(() => undefined);
     });
-    /** The editing document of each open page, as the session holds it now. */
+    /** The editing document of each page opened, as the session holds it now (the harness's reference, for assertions). */
     const documents = new Map();
-    const sessions = new DocumentSessions({
-      replica,
-      drafts,
-      downloads: queue,
-      wire: remoteWire,
-      available: () => alive,
-      active: online,
-      newId,
-      tracking: { user: { id: writerId, name: "Writer" }, now: () => Date.now() },
-      refresh: context.refresh,
-      timers: manual,
-      clock: mono,
-      controller: (doc, pageId) => {
-        documents.set(pageId, doc);
-        const schedule = (run, ms) => {
-          const timer = manual.setTimeout(run, ms);
-          return () => manual.clearTimeout(timer);
-        };
-        return { describe: describer(doc), schedule };
+    // `openDocumentEditing`: the account's sessions with the slot's gates. `available` is not `restoredFromBackup`: a
+    // restored replica's sessions open read-only as `restored`, saying why.
+    const editing = new DocumentEditing(
+      {
+        replica,
+        drafts,
+        downloads: queue,
+        wire: remoteWire,
+        available: canRead,
+        active: online,
+        newId,
+        tracking: { user: { id: writerId, name: "Writer" }, now: () => Date.now() },
+        refresh: context.refresh,
+        timers: manual,
+        clock: mono,
       },
-    });
-    cleanup(async () => sessions.destroy());
+      identity.issuer,
+    );
+    // The labels the screen sets (`EditablePage`).
+    editing.setLabels({ locale: "en", dateOrder: "mdy" });
+    const sessions = editing.sessions;
+    // The editing's controller options, with the card previews' refresh on the manual clock and, for golden files, a
+    // describer that shows dates as stored.
+    const production = sessions.options.controller;
+    sessions.options.controller = (doc, pageId) => {
+      documents.set(pageId, doc);
+      const made = production(doc, pageId);
+      const schedule = (run, ms) => {
+        const timer = manual.setTimeout(run, ms);
+        return () => manual.clearTimeout(timer);
+      };
+      return { describe: describer ? describer(doc) : made.describe, schedule };
+    };
+    cleanup(async () => editing.destroy());
     const detachSender = drafts.sender.attach(context, manual);
     cleanup(async () => detachSender());
+
+    // The account's recovery, as the slot runs it (`beginRecovery` and `updateAccount` in `sync/native.ts`), with the
+    // recovery journal in memory.
+    let journaled = null;
+    const recovery = new AccountRecovery(manager, replicaIdentity, {
+      load: async () => structuredClone(journaled),
+      save: async (intent) => {
+        journaled = structuredClone(intent);
+      },
+      remove: async () => {
+        journaled = null;
+      },
+    });
+    const beginRecovery = async (_identity, reason) => {
+      ending = true;
+      engine.freeze();
+      editing.destroy();
+      if (reason === "sign_out" || reason === "session_revoked") await recovery.begin(reason);
+      await recovery.begin(reason, replica);
+    };
+    client.configureAccountRecovery(beginRecovery);
 
     /** Lets the download queue, the sessions, the journal and the sender finish what they started. */
     async function settle() {
@@ -291,16 +369,28 @@ export async function mixedWorld() {
       }
     }
 
-    /** A pane with the display a Swift view would hold, and edits sent as Swift sends them. */
+    /**
+     * A pane, opened through the editing as `DocumentEditor` opens it, with the display a Swift view would hold, and
+     * edits sent as Swift sends them. As the screen does, every change of the session's state away from `open` clears
+     * the display (the screen unmounts the native view), and the next snapshot mounts it again.
+     */
     function open(pageId) {
       let view;
       const deliveries = [];
+      /** The session's states, in order, from the one the pane opened in. */
+      const states = [];
       let sequence = 0;
-      const pane = sessions.open(pageId, (delivery) => {
+      const pane = editing.open(pageId, (delivery) => {
         deliveries.push(delivery);
         if (delivery.type === "snapshot") view = new ViewModel(delivery.snapshot);
         else view?.receive(delivery);
       });
+      const follow = (state) => {
+        states.push(state);
+        if (state.status !== "open") view = undefined;
+      };
+      follow(pane.session.state);
+      const stopFollowing = pane.session.subscribe(follow);
       const blocks = () => view?.blocks ?? [];
       /** The display block holding `needle`, and the offset right after it (or before it). */
       const find = (needle, before = false) => {
@@ -325,6 +415,7 @@ export async function mixedWorld() {
       return {
         pane,
         deliveries,
+        states,
         get view() {
           return view;
         },
@@ -332,6 +423,15 @@ export async function mixedWorld() {
         text: () => blocks().map(blockText),
         find,
         batch,
+        /** Where `needle` ends (or starts) in the display now: a block ref and an offset, for keys sent later. */
+        target(needle, { before = false } = {}) {
+          const { block, offset } = find(needle, before);
+          return { ref: block.ref, offset };
+        },
+        /** Keys at a target taken earlier, as a view that has not drawn a later change would send them. */
+        typeInto({ ref, offset }, text) {
+          return keys(ref, offset, text);
+        },
         /** Types `text` key by key right after `needle` (before it with `before`), in one batch. */
         typeAt(needle, text, { before = false } = {}) {
           const { block, offset } = find(needle, before);
@@ -352,21 +452,65 @@ export async function mixedWorld() {
           const { block } = find(needle);
           return batch([{ type: "joinBackward", at: { block: block.ref, offset: 0 } }]);
         },
-        close: () => pane.close(),
+        close: () => {
+          stopFollowing();
+          pane.close();
+        },
       };
     }
 
     return {
       directory,
+      manager,
       replica,
       engine,
       drafts,
+      editing,
       sessions,
       queue,
       documents,
       context,
       open,
       settle,
+      /**
+       * The app moves to the background, as `startAccountSync` handles it: the editor's queued updates commit and are
+       * sent while the app still runs; probes and scheduled sends stop.
+       */
+      async background() {
+        foreground = false;
+        await drafts.background();
+        await settle();
+      },
+      /** The app returns to the foreground: backoffs end, the sessions probe and the sender runs at once. */
+      async foreground() {
+        foreground = true;
+        drafts.sender.resume();
+        sessions.resume();
+        await this.flush();
+      },
+      /** The account's recovery journal, as the slot keeps it. */
+      recoveryIntent: () => recovery.getIntent(),
+      /**
+       * What the slot does next with an account whose recovery began (`updateAccount` in `sync/native.ts`): drains the
+       * engine, signs a credential out if one is left, and finishes the recovery (the replica is deleted, or scrubbed for
+       * the person's choice when it holds unsent work).
+       */
+      async finishRecovery() {
+        const intent = await recovery.getIntent();
+        if (!intent) return;
+        ending = true;
+        engine.freeze();
+        editing.destroy();
+        await engine.drain();
+        const state = client.getSnapshot().accounts.find((entry) => entry.identity.userId === identity.userId)?.state;
+        if (intent.phase !== "reauth") {
+          if (await recovery.credentialToRetire(state)) await client.signOut(identity);
+          await recovery.finish();
+        }
+        await quiet();
+      },
+      /** Whether the account's slot is ending (its recovery began). */
+      ending: () => ending,
       /** The editing session's state for the page. */
       state: (pageId) => sessions.session(pageId)?.state,
       /** The editing document's plain text, as the iPad's model holds it. */
@@ -427,7 +571,7 @@ export async function mixedWorld() {
         alive = false;
         files.invalidate();
         queue.stop();
-        sessions.destroy();
+        editing.destroy();
         detachSender();
       },
       alive: () => alive,
@@ -532,6 +676,21 @@ export async function mixedWorld() {
         doc.destroy();
       }
     },
+    /**
+     * Whether the server's discovery document advertises Document updates (it does unless a scenario says otherwise); the
+     * iPad reads it again, as it does after an error or on its own schedule.
+     */
+    async advertiseUpdates(on) {
+      network.withoutUpdates = !on;
+      await client.checkServerProfile(identity);
+    },
+    /**
+     * The replica in `directory` comes back from a device backup on a new install: the install's marker, which a backup
+     * does not carry, is gone, so the next `device(directory)` opens the replica as restored from a backup.
+     */
+    restoreFromBackup(directory = join(root, "ipad")) {
+      rmSync(join(directory, "install-id"));
+    },
     /** Moves the iPad's and the server's clocks, then runs the iPad's timers that came due. */
     async advance(ms) {
       offset += ms;
@@ -589,6 +748,10 @@ export async function mixedWorld() {
         doc.destroy();
       }
     },
+    /** The person signs out on the iPad: the connection ends the account and the slot's recovery begins. */
+    signOut: () => client.signOut(identity),
+    /** The connection's handle on an account deletion made on this iPad (`pinAccountDeletion`). */
+    pinDeletion: () => client.pinAccountDeletion(identity),
     /** Signs the iPad in again as the writer: a new device session in the same generation. */
     async signInAgain() {
       const again = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });

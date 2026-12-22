@@ -70,6 +70,13 @@ export async function webOpens(w, pageId, lines) {
   expect(await tab.wrote()).toBe(false);
   expect(outline(await tab.json())).toEqual(lines);
   expect(seen(w.serverDoc(pageId))).toEqual(before);
+  // A write after the first sync (a normalization on a timer, the edit attribution's own transaction) comes after
+  // `ready`: watch for three more seconds of the browser's own time, on its own timer queue (so that a timer the page
+  // set earlier for that window has run), then let anything it wrote reach the server before calling the page unchanged.
+  await tab.page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 3_000)));
+  await tab.ready();
+  expect(await tab.wrote()).toBe(false);
+  expect(seen(w.serverDoc(pageId))).toEqual(before);
   expect(person.errors).toEqual([]);
   return tab;
 }
