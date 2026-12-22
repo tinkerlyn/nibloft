@@ -1,0 +1,439 @@
+import { randomBytes } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import { applyUpdate, Doc, mergeUpdates, XmlElement, XmlText } from "yjs";
+import { ConnectionError } from "../../../src/connection/errors";
+import { markReset, purgeConfirmedPermanentDelete } from "../../../src/sync/catalog";
+import type { PageFrame } from "../../../src/sync/types";
+import { readSidebarSnapshot } from "../../../src/sync/view";
+import { page } from "../../downloads/fixtures";
+import { DocumentDrafts } from "../../../src/document/drafts";
+import { recordDraftText, recoveryUpdate } from "../../../src/document/edit/access";
+import { outOfView } from "../../../src/document/edit/rows";
+import { acknowledgeDocumentUpdate, appendDocumentUpdate } from "../../../src/storage";
+import { author } from "./access-fixture";
+import { scanFiles, scanReplica } from "./replica-scan";
+import { database, DB, draftRow, rowsDevice, SERVER } from "./row-fixture";
+
+vi.mock("expo-crypto", () => ({
+  getRandomValues: (bytes: Uint8Array) => {
+    bytes.set(randomBytes(bytes.length));
+    return bytes;
+  },
+}));
+
+/**
+ * What the reader offers of a draft while the iPad would not show its page's body (`draftOutOfView`): the note as the
+ * person left it when nobody else's text can be in it, otherwise what the saves recorded, and never a copy of someone
+ * else's text. Drafts are what installed builds edit with, so each history goes through the app's own save path.
+ */
+
+type Rows = Awaited<ReturnType<typeof rowsDevice>>;
+const rows = () => rowsDevice(["r1", "r2"]);
+
+type Opened = { d: Rows; draft: Awaited<ReturnType<typeof draftRow>> };
+/** The draft of a database row: `own` holds nothing yet, `r1` someone else's line. */
+const row = async (id: string): Promise<Opened> => {
+  const d = await rows();
+  return { d, draft: await draftRow(d, id) };
+};
+/** The same for a page of the catalog's own, made on this iPad, under page `top`. */
+const own = async (id: string): Promise<Opened> => {
+  const d = await rowsDevice(["r2"]);
+  await d.publish([database(), page("top"), { ...page(id), parentId: "top" }]);
+  if (id === "r1") {
+    d.server.web(id, author().append(`alpha ${SERVER}r1 omega`));
+    await d.download(d.server.snapshot(id).update, id);
+  }
+  return { d, draft: await draftRow(d, id, null) };
+};
+
+/** The ways a page leaves the reader's view with its draft unsent. */
+const hidden: [string, (id: string) => Promise<Opened>, (d: Rows, id: string) => Promise<unknown>][] = [
+  ["a held row: its database's batch leaves it out", row, (d, id) => d.remove(id)],
+  ["a held row: its database is in the trash", row, (d) => d.publish([], { trash: [DB] })],
+  ["a row not held: the account's access is being checked again", row, (d) => d.replica.write((tx) => markReset(tx, "grants_changed"))],
+  ["a page in the trash", own, (d, id) => d.publish([database(), page("top")], { trash: [id] })],
+  ["a page under a page in the trash", own, (d) => d.publish([database()], { trash: ["top"] })],
+];
+
+describe.each(hidden)("a draft that holds nobody else's text, %s", (_name, open, hide) => {
+  it.each([
+    ["a word replaced by one that shares letters with it", ["Call Anna at 5", "Call Anton tomorrow"]],
+    ["text deleted, then typed before what stays", ["Salary 4000", "Salary ", "Salary to discuss", "My salary to discuss"]],
+    ["a change in the first of two lines", ["Meet Anna on Tuesday", "Meet Anna on Tuesday\nBring the contract", "Meet Anna on Thursday\nBring the contract"]],
+    ["an empty line kept at the top", ["Title", "\nTitle"]],
+    ["everything deleted", ["Never mind", ""]],
+  ])("shows it as the person left it: %s", async (_change, saves) => {
+    const { d, draft } = await open("own");
+    await draft.save(...saves);
+    expect(await draft.text()).toBe(saves.at(-1));
+    await hide(d, "own");
+    expect(await d.replica.readSnapshot((tx) => outOfView(tx, "own"))).toBe(true);
+    expect(await draft.read()).toEqual({ text: saves.at(-1), issue: "forbidden" });
+  });
+
+  it("shows the whole note when its unsent part changes what this iPad already sent, and that part alone when it stands alone", async () => {
+    const { d, draft } = await open("own");
+    await draft.save("Call Anna at 5");
+    await d.flush();
+    expect(d.server.text("own")).toContain("Call Anna at 5");
+    await draft.save("Call Anton at 6");
+    await hide(d, "own");
+    expect(await draft.read()).toEqual({ text: "Call Anton at 6", issue: "forbidden" });
+  });
+});
+
+it("shows a note whose saves recorded nothing (build 11) as the person left it", async () => {
+  const d = await rows();
+  const draft = await draftRow(d);
+  await draft.save("Call Anna at 5", "Call Anton tomorrow");
+  await d.replica.write((tx) => tx.run({ table: "document_draft_edits", key: "own" }, "DELETE FROM document_draft_edits WHERE page_id = 'own'"));
+  await d.remove("own");
+  expect(await draft.text()).toBe("Call Anton tomorrow");
+});
+
+it("shows it after text recovered earlier, on a line of its own", async () => {
+  const d = await rows();
+  const draft = await draftRow(d);
+  await draft.save("Call Anna at 5", "Call Anton tomorrow");
+  await d.replica.write((tx) =>
+    tx.run({ table: "sync_detached_updates", key: "own" }, "INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES ('own', 'recovered-text', ?)", [
+      recoveryUpdate("recovered before"),
+    ]),
+  );
+  await d.remove("own");
+  expect(await draft.text()).toBe("recovered before\nCall Anton tomorrow");
+});
+
+describe.each(hidden)("a draft on someone else's line, %s", (_name, open, hide) => {
+  it("shows none of their text after Enter in the middle of their line, and keeps what was typed", async () => {
+    const { d, draft } = await open("r1");
+    const theirs = `alpha ${SERVER}r1 omega`;
+    expect(await draft.text()).toBe(theirs);
+    await draft.save(`alpha \n${SERVER}r1 omega`, `alpha \n${SERVER}r1 omega and mine`);
+    await hide(d, "r1");
+    const read = await draft.read();
+    expect(JSON.stringify(read)).not.toMatch(new RegExp(`${SERVER}|alpha|omega`));
+    expect(read).toEqual({ text: " and mine", issue: "forbidden" });
+  });
+
+  it("shows an empty text, with nothing to copy, when nothing was typed", async () => {
+    const { d, draft } = await open("r1");
+    await draft.save(`alpha \n${SERVER}r1 omega`);
+    await hide(d, "r1");
+    expect(await draft.read()).toEqual({ text: "", issue: "forbidden" });
+  });
+
+  // Known limit (README, "A draft out of view"): what each save recorded, joined, not the line as it was left. The line
+  // stands on a paragraph the iPad no longer holds, so its place cannot be worked out from the draft's rows alone.
+  it.each([
+    ["a word of it replaced", ["Call Anna at 5", "Call Anton tomorrow"], "Call Anna at 5"],
+    ["part of it deleted", ["Salary 4000", "Salary ", "Salary to discuss"], "Salary 4000to discuss"],
+  ])("shows what was recorded of a line typed below theirs, which can be old or incomplete: %s", async (_change, lines, shown) => {
+    const { d, draft } = await open("r1");
+    const theirs = await draft.text();
+    await draft.save(...lines.map((line) => `${theirs}\n${line}`));
+    await hide(d, "r1");
+    expect(await draft.read()).toEqual({ text: shown, issue: "forbidden" });
+  });
+});
+
+/**
+ * Rows that carry someone else's insertions themselves, rather than a copy made by editing: the draft of row `own`
+ * with `first`, sent or not, and then a paragraph typed after it, not sent.
+ */
+async function carrying(sent: boolean, first: (mine: ReturnType<typeof author>, theirs: Uint8Array) => Uint8Array) {
+  const d = await rows();
+  const draft = await draftRow(d);
+  const theirs = author().append(`${SERVER} their line`);
+  const mine = author();
+  mine.receive(theirs);
+  const updates = [first(mine, theirs), mine.append("not sent")];
+  await d.replica.write(function* (tx) {
+    for (const [index, bytes] of updates.entries()) {
+      const operationId = d.newId();
+      yield* appendDocumentUpdate(tx, { pageId: "own", operationId, bytes, origin: "local" });
+      if (index === 0 && sent) yield* acknowledgeDocumentUpdate(tx, "own", operationId);
+      else yield* recordDraftText(tx, "own", operationId, index ? "not sent" : "mine");
+    }
+  });
+  await d.remove("own");
+  return draft.read();
+}
+const joined = (mine: ReturnType<typeof author>, theirs: Uint8Array) => mergeUpdates([theirs, mine.append("mine")]);
+it("shows only the typing of a draft one of whose rows carries someone else's line itself, sent or not", async () => {
+  expect(await carrying(true, joined)).toEqual({ text: "not sent", issue: "forbidden" });
+  expect(await carrying(false, joined)).toEqual({ text: "minenot sent", issue: "forbidden" });
+});
+
+// Only the editor's repairs of what the server lost write such a row, and an acknowledged row keeps no mark. Before
+// the editor is switched on (README, Not yet supported).
+it.fails("FAULT: shows only the typing of a draft on a sent row that carries one other person's line alone", async () => {
+  expect(await carrying(true, (_mine, theirs) => theirs)).toEqual({ text: "not sent", issue: "forbidden" });
+});
+
+it("shows it as it was left after a send that failed, which merges none of its rows", async () => {
+  const d = await rows();
+  const draft = await draftRow(d);
+  await draft.save("Call Anna at 5", "Call Anton tomorrow");
+  d.refuseWith(() => new ConnectionError("timeout", { delivery: "unknown" }));
+  await d.flush();
+  expect(d.requests).toHaveLength(1);
+  expect(await d.rows("own")).toHaveLength(2);
+  await d.remove("own");
+  expect(await draft.text()).toBe("Call Anton tomorrow");
+});
+
+it("comes back whole, and is sent once, when the row can be read again", async () => {
+  const d = await rows();
+  const draft = await draftRow(d, "r1");
+  const theirs = await draft.text();
+  await draft.save(`${theirs}\nCall Anna at 5`, `${theirs}\nCall Anton tomorrow`);
+  await d.remove("r1");
+  await d.publish([database()]);
+  await d.upsert("r1");
+  await d.download(d.server.snapshot("r1").update, "r1");
+  expect(await draft.read()).toMatchObject({ text: `${theirs}\nCall Anton tomorrow`, issue: undefined });
+  await d.flush();
+  expect(d.server.text("r1").split("Call Anton tomorrow")).toHaveLength(2);
+});
+
+/** Queues this iPad's request to trash page `id`, as the outbox holds it; the function returned has it refused. */
+async function requestTrash(d: Rows, id: string) {
+  const command = { id: `trash-${id}`, type: "page.trash", payload: { id }, base: {}, dependsOn: [] };
+  await d.replica.write((tx) =>
+    tx.run(
+      { table: "sync_outbox" },
+      "INSERT INTO sync_outbox(id, session, generation, command, effect, state, base_values, review_values) VALUES (?, ?, ?, ?, '{}', 'queued', '{}', '{}')",
+      [command.id, d.session(), d.generation(), JSON.stringify(command)],
+    ),
+  );
+  const receipt = JSON.stringify({ outcome: "refused", reason: "no_permission" });
+  return () => d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET receipt = ? WHERE id = ?", [receipt, command.id]));
+}
+
+describe("a page of the catalog's own whose draft has a plain-text buffer, which holds the whole text the person saw", () => {
+  const theirs = `alpha ${SERVER}r1 omega`;
+  const buffer = `${theirs}\nmine`;
+  /** The buffer as a save writes it once formatted text arrived in the page during the edit; its rows are all sent. */
+  async function buffered() {
+    const { d, draft } = await own("r1");
+    await d.replica.write(function* (tx) {
+      yield* tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET recovery_text = ? WHERE page_id = 'r1'", [buffer]);
+      yield* tx.run({ table: "sync_detached_updates", key: "r1" }, "INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES ('r1', 'create-r1', ?)", [
+        recoveryUpdate(buffer),
+      ]);
+      yield* recordDraftText(tx, "r1", "create-r1", "mine");
+    });
+    expect(await draft.read()).toMatchObject({ text: buffer, issue: "rich" });
+    return { d, draft };
+  }
+  /** What the replica keeps of the draft. */
+  const kept = (d: Rows) =>
+    Promise.all(
+      ["document_drafts", "document_draft_edits", "document_updates", "sync_detached_updates", "document_trash", "download_pages"].map((table) =>
+        d.replica.read(`SELECT * FROM ${table} WHERE page_id = 'r1'`),
+      ),
+    );
+
+  it("shows only the typing while the page is in the trash, changes nothing stored, and shows whole again once restored", async () => {
+    const { d, draft } = await buffered();
+    await d.publish([database(), page("top")], { trash: ["r1"] });
+    const before = await kept(d);
+    expect(await draft.read()).toEqual({ text: "mine", issue: "forbidden" });
+    expect(await d.sidebarRecovery()).toEqual(["r1"]);
+    expect(await kept(d)).toEqual(before);
+    await d.publish([database(), page("top"), { ...page("r1"), parentId: "top" }]);
+    await d.download(d.server.snapshot("r1").update, "r1");
+    expect(await draft.text()).toBe(buffer);
+  });
+
+  // The app hides the page at once, though the catalog lists it until it answers.
+  it.each([
+    ["the page", "r1"],
+    ["a page above it", "top"],
+  ])("shows only the typing while this iPad's own request to trash %s waits, and whole again if that is refused", async (_which, target) => {
+    const { d, draft } = await buffered();
+    const refused = await requestTrash(d, target);
+    const before = await kept(d);
+    const { tree } = await readSidebarSnapshot(d.replica);
+    expect(JSON.stringify([tree.spaces, tree.shared, tree.unlisted ?? []])).not.toContain('"id":"r1"');
+    expect(tree.documentRecovery).toEqual(["r1"]);
+    expect(await draft.read()).toMatchObject({ text: "mine", issue: "rich" });
+    expect(await kept(d)).toEqual(before);
+    await refused();
+    expect(await draft.text()).toBe(buffer);
+  });
+
+  it("the same while the page's body is to be downloaded again", async () => {
+    const { d, draft } = await buffered();
+    await d.replica.write((tx) => tx.run({ table: "download_pages", key: "r1" }, "DELETE FROM download_pages WHERE page_id = 'r1'"));
+    expect(await draft.read()).toEqual({ text: buffer, issue: "rich" });
+    await requestTrash(d, "r1");
+    expect(await draft.read()).toEqual({ text: "mine", issue: "rich" });
+  });
+
+  it("shows it whole while another page's request waits, and while the app applies none as access is checked again", async () => {
+    const { d, draft } = await buffered();
+    await requestTrash(d, DB);
+    expect(await draft.text()).toBe(buffer);
+    await requestTrash(d, "r1");
+    expect(await draft.text()).toBe("mine");
+    await d.replica.write((tx) => markReset(tx, "grants_changed"));
+    expect((await readSidebarSnapshot(d.replica)).tree.grantsPending).toBe(true);
+    expect(await draft.text()).toBe(buffer);
+  });
+});
+
+describe("a refused draft of a database row, whose text is on someone else's line", () => {
+  async function refusedRow() {
+    const { d, draft } = await row("r1");
+    await draft.save(`alpha ${SERVER}r1 omega\nmine`);
+    await d.replica.write((tx) => tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET blocked = 1, refusal = 'rejected' WHERE page_id = 'r1'"));
+    const whole = { text: `alpha ${SERVER}r1 omega\nmine`, issue: "rejected" };
+    expect(await draft.read()).toMatchObject(whole);
+    return { d, draft, whole };
+  }
+
+  it("shows only the typing while this iPad's own request to trash its database waits", async () => {
+    const { d, draft, whole } = await refusedRow();
+    const refused = await requestTrash(d, DB);
+    expect((await readSidebarSnapshot(d.replica)).tree.documentRecovery).toEqual(["r1"]);
+    expect(await draft.read()).toMatchObject({ text: "mine", issue: "rejected" });
+    await refused();
+    expect(await draft.read()).toMatchObject(whole);
+  });
+
+  it("the same when the row cannot be edited, as when it is locked", async () => {
+    const { d, draft } = await row("r1");
+    await draft.save(`alpha \n${SERVER}r1 omega mine`);
+    await d.replica.write((tx) => tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET blocked = 1, refusal = 'rejected' WHERE page_id = 'r1'"));
+    await d.publish([database(), { ...page("r1"), kind: "row", parentId: DB, locked: true } as PageFrame]);
+    expect(await draft.read()).toEqual({ text: `${SERVER}r1 omega mine`, issue: "rejected" });
+    await requestTrash(d, DB);
+    expect(await draft.read()).toEqual({ text: " mine", issue: "rejected" });
+  });
+
+  it("shows whole while a request for the row alone waits: its database still shows it", async () => {
+    const { d, draft, whole } = await refusedRow();
+    await requestTrash(d, "r1");
+    expect(await draft.read()).toMatchObject(whole);
+  });
+});
+
+it.each([
+  ["nothing refused", undefined, true],
+  ["a wait for the iPad's clock", "clock", true],
+  ["a server that needs an update", "upgrade", false],
+] as const)("never shortens the text of a field that can be edited, as a save would take what is left out for deleted: %s", async (_name, issue, supported) => {
+  const { d, draft } = await own("r1");
+  const whole = `alpha ${SERVER}r1 omega\nmine`;
+  await draft.save(whole);
+  if (issue === "clock") await d.replica.write((tx) => tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET refusal = 'clock' WHERE page_id = 'r1'"));
+  await requestTrash(d, "r1");
+  const drafts = new DocumentDrafts(d.replica, () => true, () => "unused", () => supported);
+  expect(await drafts.read("r1")).toMatchObject({ text: whole, base: expect.anything(), issue });
+  expect((await readSidebarSnapshot(d.replica)).tree.documentRecovery).toBeUndefined();
+});
+
+it("a draft of a row that can still be read shows as before, someone else's line included: locked", async () => {
+  const d = await rows();
+  const draft = await draftRow(d, "r1");
+  await draft.save(`alpha \n${SERVER}r1 omega`);
+  await d.publish([database(), { ...page("r1"), kind: "row", parentId: DB, locked: true } as PageFrame]);
+  expect(await draft.read()).toEqual({ text: `${SERVER}r1 omega`, issue: "forbidden" });
+});
+
+it("Discard deletes the unsent rows from the app's files; rows already sent stay until the database's next batch", async () => {
+  const d = await rows();
+  const draft = await draftRow(d, "r1");
+  await draft.save(`alpha \n${SERVER}r1 omega`);
+  await d.flush();
+  await draft.save(`alpha \n${SERVER}r1 omega kvwunsent`);
+  await d.remove("r1");
+  await d.drafts.discard("r1");
+  expect(await draft.read()).toBeUndefined();
+  expect(await d.sidebarRecovery()).toEqual([]);
+  expect(await scanFiles(d.replica, d.root, ["kvwunsent"])).toEqual([]);
+  // Known limit: the sent row carries a copy of the line's end. Nothing shows it.
+  expect(await scanReplica(d.replica, [`${SERVER}r1`])).toEqual(["document_updates.bytes"]);
+  await d.remove();
+  expect(await scanFiles(d.replica, d.root, [`${SERVER}r1`])).toEqual([]);
+});
+
+it("once this iPad deletes the row for good, offers what the saves recorded, as every end of access does", async () => {
+  const d = await rows();
+  const draft = await draftRow(d);
+  await draft.save("Call Anna at 5", "Call Anton tomorrow");
+  await d.remove("own");
+  await d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, "own", Date.now()));
+  expect(await draft.read()).toEqual({ text: "Call Anna at 5", issue: "gone", recovered: true });
+});
+
+/**
+ * Someone else types only Greek capitals, the person only Latin letters: whatever the person did to the other's lines,
+ * a row out of view shows no Greek letter. No step cuts text in one save and puts it back in another, which counts as
+ * typing it. A longer walk: set NIBLOFT_HIDDEN_DRAFT_SEEDS.
+ */
+const seeds = Number(process.env.NIBLOFT_HIDDEN_DRAFT_SEEDS ?? 20);
+it.each(Array.from({ length: seeds }, (_, index) => index + 1))("shows nobody else's letters after a random history (seed %i)", async (seed) => {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = (n: number) => (next() * n) | 0;
+  const letters = (first: number, count: number, length: number) => Array.from({ length }, () => String.fromCharCode(first + pick(count))).join("");
+  const latin = (length: number) => letters(97, 26, length);
+  const [, open, hide] = hidden[seed % hidden.length]!;
+  const { d, draft } = await open("own");
+  const web = async () => {
+    const doc = new Doc();
+    applyUpdate(doc, d.server.snapshot("own").update);
+    let update: Uint8Array | undefined;
+    doc.on("update", (value: Uint8Array) => (update = value));
+    const fragment = doc.getXmlFragment("default");
+    const block = fragment.length && next() < 0.5 ? (fragment.get(pick(fragment.length)) as XmlElement) : undefined;
+    const text = block?.get(0) as XmlText | undefined;
+    if (text) text.insert(pick(text.length + 1), letters(0x0391, 16, 3 + pick(5)));
+    else {
+      const line = new XmlElement("paragraph");
+      line.insert(0, [new XmlText(letters(0x0391, 16, 4 + pick(8)))]);
+      fragment.insert(pick(fragment.length + 1), [line]);
+    }
+    d.server.web("own", update!);
+    doc.destroy();
+    await d.download(d.server.snapshot("own").update, "own");
+  };
+  const steps: string[] = [];
+  if (seed % 2) await web();
+  for (let step = 0; step < 4 + pick(8); step++) {
+    const kind = pick(9);
+    if (kind === 0) await web();
+    else if (kind === 1) await d.flush();
+    if (kind < 2) continue;
+    const read = await draft.read();
+    if (!read || read.issue || read.awaitingBody) continue;
+    const { text } = read;
+    const at = pick(text.length + 1);
+    const to = Math.min(text.length, at + 1 + pick(4));
+    const lines = text.split("\n");
+    const join = pick(Math.max(1, lines.length - 1));
+    const value =
+      kind === 2 ? `${text.slice(0, at)}\n${text.slice(at)}`
+      : kind === 3 ? text.slice(0, at) + latin(2 + pick(5)) + text.slice(at)
+      : kind === 4 ? text.slice(0, at) + latin(1 + pick(4)) + text.slice(to)
+      : kind === 5 ? text.slice(0, at) + text.slice(to)
+      : kind === 6 ? [...lines.slice(1), lines[0]].join("\n")
+      : kind === 7 && lines.length > 1 ? [...lines.slice(0, join), lines[join]! + lines[join + 1]!, ...lines.slice(join + 2)].join("\n")
+      : `${text}${text ? "\n" : ""}${latin(3 + pick(6))}`;
+    if (value === text) continue;
+    await d.drafts.save("own", value, read.base);
+    steps.push(`${JSON.stringify(text)} > ${JSON.stringify(value)}`);
+  }
+  await hide(d, "own");
+  expect(await d.replica.readSnapshot((tx) => outOfView(tx, "own"))).toBe(true);
+  expect((await draft.text()) ?? "", steps.join("\n")).not.toMatch(/[\u0391-\u03A9]/);
+}, 20_000);

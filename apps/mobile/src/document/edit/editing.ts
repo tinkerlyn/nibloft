@@ -15,6 +15,7 @@ export type EditorLabels = Pick<DescribeOptions, "t" | "locale" | "dateOrder" | 
 export class DocumentEditing {
   readonly sessions: DocumentSessions;
   readonly drafts: DocumentDrafts;
+  /** The editing document of each open session, for `card`; a session that leaves `open` is forgotten (`open`). */
   private readonly documents = new Map<string, () => Y.Doc>();
   private labels: EditorLabels = {};
   private labelVersion = 0;
@@ -60,24 +61,34 @@ export class DocumentEditing {
     });
   }
 
-  /** A pane for a page on screen; closing the last pane closes the session. */
+  /**
+   * A pane for a page on screen; closing the last pane closes the session. An ended session lasts as long as its pane
+   * is on screen, and a destroyed `Y.Doc` still holds its text: once the session is no longer open its document is
+   * forgotten here. When the session opens again, the document it builds registers itself (`controller`, above).
+   */
   open(pageId: string, send: (delivery: Delivery) => void): DocumentPane {
     const pane = this.sessions.open(pageId, send);
+    const stop = pane.session.subscribe(({ status }) => {
+      if (status !== "open") this.documents.delete(pageId);
+    });
     return {
       session: pane.session,
       receive: (event) => pane.receive(event),
       snapshot: () => pane.snapshot(),
       close: () => {
         pane.close();
-        if (!this.sessions.session(pageId)) this.documents.delete(pageId);
+        stop();
       },
     };
   }
 
-  /** The read view's block for a card of an open page, located by its ref in the editing document, and its name. */
+  /**
+   * The read view's block for a card of an open page, located by its ref in the editing document, and its name. Nothing
+   * is read from a destroyed document: a session that builds its document again destroys the old one first.
+   */
   card(pageId: string, ref: string) {
-    const doc = this.sessions.session(pageId) && this.documents.get(pageId)?.();
-    const block = doc ? readCard(doc, ref, this.issuer) : undefined;
+    const doc = this.documents.get(pageId)?.();
+    const block = doc && !doc.isDestroyed ? readCard(doc, ref, this.issuer) : undefined;
     if (!block) return;
     const t = this.labels.t ?? translate;
     return { block, ...cardName(block, (key) => t(key), this.labels.pluginName) };

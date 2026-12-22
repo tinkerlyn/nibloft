@@ -473,7 +473,7 @@ export class SyncEngine {
         changes.some(
           ({ table, key }) =>
             table === "sync_frames" || table === "sync_outbox" || table === "file_page_outbox" || table === "sync_recovery" ||
-            (catalog && ["sidebar_revisions", "document_drafts", "sync_detached_updates"].includes(table)) || (table === "sync_catalog" && (catalog || key === "reset")),
+            (catalog && ["sidebar_revisions", "document_drafts", "document_trash", "sync_detached_updates"].includes(table)) || (table === "sync_catalog" && (catalog || key === "reset")),
         )
       )
         listener();

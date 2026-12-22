@@ -4635,7 +4635,7 @@ export const fr: Messages = {
   "mobileDocumentEditor.recovered.dependencies": "Une partie de votre saisie n’a pas pu être insérée dans cette page, car l’endroit où vous l’avez saisie n’existe plus.",
   "mobileDocumentEditor.recovered.ended": "L’accès à cette page a pris fin avant l’envoi d’une partie de votre saisie.",
   "mobileDocumentEditor.recovered.other": "Une partie de votre saisie n’a pas pu être insérée dans cette page.",
-  "mobileDocumentEditor.recoveredNote": "Seuls les caractères que vous avez saisis sont proposés ici. Les autres changements apportés dans ces modifications, comme le texte supprimé, les nouvelles lignes et la mise en forme, n’ont pas été conservés.",
+  "mobileDocumentEditor.recoveredNote": "Seuls les caractères que vous avez saisis sont proposés ici. Les autres changements apportés dans ces modifications, comme le texte supprimé et la mise en forme, n’ont pas été conservés.",
   "mobileDocumentEditor.refused.protected": "Cette partie de la page ne peut pas être modifiée sur iPad. Modifiez-la sur le Web.",
   "mobileDocumentEditor.refused.tooLarge": "Cette modification rendrait la page trop volumineuse.",
   "mobileDocumentEditor.refused.readOnly": "Cette page ne peut pas être modifiée pour le moment.",

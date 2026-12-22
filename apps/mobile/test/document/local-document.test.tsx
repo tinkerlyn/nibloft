@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Doc } from "yjs";
 import { LocalDocument } from "../../src/document/LocalDocument";
 import { draftParagraphs, draftText, editDraft } from "../../src/document/draftText";
+import { LOCALES, tIn } from "../../src/reuse/i18n";
 
 type Input = { value: string; editable: boolean; onChangeText(value: string): void };
 const h = vi.hoisted(() => ({
@@ -12,6 +13,7 @@ const h = vi.hoisted(() => ({
   unmounted: 0,
   buttons: new Map<string, () => void>(),
   labels: new Set<string>(),
+  t: undefined as ((key: string) => string) | undefined,
   alert: vi.fn(),
   copy: vi.fn(async (_text: string) => {}),
   store: {
@@ -50,7 +52,7 @@ vi.mock("react-native", () => ({
 vi.mock("../../modules/shell", () => ({ copyShellText: h.copy }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
   useAccountPreferences: () => ({ account: { identity: h.identity } }),
-  useAccountPresentation: () => ({ scheme: "light", t: (key: string) => key }),
+  useAccountPresentation: () => ({ scheme: "light", t: h.t ?? ((key: string) => key) }),
 }));
 vi.mock("../../src/sync/native", () => ({
   openDocumentDrafts: async () => h.store, flushDocumentDrafts: () => undefined, wakeAccountSync: vi.fn(),
@@ -65,6 +67,7 @@ const show = (pageId = "page") => <LocalDocument pageId={pageId}>{null}</LocalDo
 beforeEach(() => {
   vi.clearAllMocks();
   h.unmounted = 0;
+  h.t = undefined;
   const document = { nodeType: 9, addEventListener() {} };
   vi.stubGlobal("document", document);
   vi.stubGlobal("window", { document, HTMLIFrameElement: class {} });
@@ -138,6 +141,63 @@ it("copies a refused draft and only discards it after confirmation", async () =>
   expect(h.labels.has("documentReader.continueOnWeb")).toBe(true);
 });
 
+it("offers the typing of a held row read-only, with Retry, Copy and Discard, and Discard only once confirmed", async () => {
+  h.store.read.mockResolvedValue({ text: "Typed in the row", issue: "forbidden" });
+  h.store.retain.mockReturnValue(async () => undefined);
+  h.store.retry.mockResolvedValue(undefined);
+  h.store.discard.mockResolvedValue(undefined);
+  await act(async () => root.render(show()));
+  expect(h.input).toMatchObject({ value: "Typed in the row", editable: false });
+  expect(h.labels.has("documentReader.draft.forbidden")).toBe(true);
+  expect([...h.buttons.keys()]).toEqual(["mobileDiscussion.retry", "documentReader.copyDraft", "documentReader.discardDraft"]);
+  await act(async () => h.buttons.get("mobileDiscussion.retry")?.());
+  expect(h.store.retry).toHaveBeenCalledWith("page");
+  await act(async () => h.buttons.get("documentReader.copyDraft")?.());
+  expect(h.copy).toHaveBeenCalledWith("Typed in the row");
+  await act(async () => h.buttons.get("documentReader.discardDraft")?.());
+  expect(h.store.discard).not.toHaveBeenCalled();
+  await act(async () => h.alert.mock.lastCall?.[2].find(({ style }: { style: string }) => style === "destructive").onPress());
+  expect(h.store.discard).toHaveBeenCalledWith("page");
+  expect(h.input).toBeUndefined();
+});
+
+it.each(LOCALES)("says before Discard that text the server lost goes with the typing, only when it does (%s)", async (locale) => {
+  h.t = (key) => tIn(locale, key as Parameters<typeof tIn>[1]);
+  const question = tIn(locale, "documentReader.confirmDiscard");
+  h.store.retain.mockReturnValue(async () => undefined);
+  for (const [server, said] of [
+    [undefined, question],
+    [true, `${question} ${tIn(locale, "mobileDocumentEditor.confirmDiscardServer")}`],
+  ] as const) {
+    h.store.read.mockResolvedValue({ text: "Typed in the row", issue: "forbidden", server });
+    await act(async () => root.render(show(`page-${server}`)));
+    await act(async () => h.buttons.get(tIn(locale, "documentReader.discardDraft"))?.());
+    expect(h.alert.mock.lastCall?.[1]).toBe(said);
+  }
+});
+
+/** What the message above text whose place is gone says besides why: the other changes in those edits weren't kept. */
+const LEFT_OUT = {
+  en: ["characters you typed", "deleted text", "formatting", "weren’t kept"],
+  de: ["getippten Zeichen", "gelöschter Text", "Formatierungen", "nicht übernommen"],
+  es: ["caracteres que escribiste", "texto eliminado", "formato", "no se conservaron"],
+  fr: ["caractères que vous avez saisis", "texte supprimé", "mise en forme", "n’ont pas été conservés"],
+  it: ["caratteri che hai digitato", "testo eliminato", "formattazione", "non sono stati conservati"],
+} as const;
+
+it.each(LOCALES)("says in one text why recovered typing is offered and what it leaves out (%s)", async (locale) => {
+  h.t = (key) => tIn(locale, key as Parameters<typeof tIn>[1]);
+  h.store.read.mockResolvedValue({ text: "Typed", issue: "dependencies", recovered: true });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  // One text is one VoiceOver element: the reason, then what is left out.
+  const [message, ...more] = [...h.labels].filter((label) => label.includes(h.t!("documentReader.draft.dependencies")));
+  expect(more).toEqual([]);
+  expect(message!.startsWith(h.t("documentReader.draft.dependencies") + " ")).toBe(true);
+  for (const words of LEFT_OUT[locale]) expect(message).toContain(words);
+  if (locale !== "en") expect(message).not.toContain(tIn("en", "mobileDocumentEditor.recoveredNote"));
+});
+
 it.each([
   ["gone", false],
   ["dependencies", true],
@@ -148,7 +208,8 @@ it.each([
   h.store.retain.mockReturnValue(async () => undefined);
   await act(async () => root.render(<LocalDocument pageId="page"><Text>The page itself</Text></LocalDocument>));
   expect(h.input).toMatchObject({ value: "Typed", editable: false });
-  expect(h.labels.has(`documentReader.draft.${issue}`)).toBe(true);
+  const note = issue === "dependencies" ? " mobileDocumentEditor.recoveredNote" : "";
+  expect(h.labels.has(`documentReader.draft.${issue}${note}`)).toBe(true);
   expect(h.buttons.has("mobileDiscussion.retry")).toBe(false);
   expect(h.buttons.has("documentReader.copyDraft")).toBe(true);
   expect(h.buttons.has("documentReader.discardDraft")).toBe(true);
@@ -188,6 +249,7 @@ it("shows rows that cannot apply on the body as refused: what the person typed, 
   h.store.retain.mockReturnValue(async () => undefined);
   await act(async () => root.render(<LocalDocument pageId="page" waiting={<Text>common.loading</Text>}><Text>The page itself</Text></LocalDocument>));
   expect(h.input).toMatchObject({ value: "new km", editable: false });
+  // Refused, not recovered: the draft keeps all its changes and Retry may still place them, so nothing is said to be lost.
   expect(h.labels.has("documentReader.draft.dependencies")).toBe(true);
   expect(h.labels.has("common.loading")).toBe(false);
   await act(async () => h.buttons.get("documentReader.copyDraft")?.());

@@ -146,6 +146,20 @@ function deletedClients(row: Shape, rows: readonly (Shape | undefined)[]): numbe
  * several rows join without one.
  */
 export function ownRowTexts(rows: readonly Uint8Array[]): string[] {
+  const { shapes, trusted } = trust(rows);
+  return shapes.map((row) => (row?.clients.length === 1 && trusted(row) ? row.text : ""));
+}
+
+/**
+ * Whether each of a page's own rows is known to hold nobody else's text, by the rule of `ownRowTexts`. A row that only
+ * deletes inserts nothing, so it holds none.
+ */
+export function onlyOwnText(rows: readonly Uint8Array[]): boolean[] {
+  const { shapes, trusted } = trust(rows);
+  return shapes.map((row) => !!row && trusted(row));
+}
+
+function trust(rows: readonly Uint8Array[]) {
   const shapes = rows.map(shape);
   const own = new Set(shapes.flatMap((row) => (row?.clients.length === 1 ? row.clients : [])));
   const deletes = shapes.map((row) => (row ? deletedClients(row, shapes) : []));
@@ -161,5 +175,5 @@ export function ownRowTexts(rows: readonly Uint8Array[]): string[] {
       }
     });
   }
-  return shapes.map((row) => (row?.clients.length === 1 && own.has(row.clients[0]!) && !untrusted.has(row.clients[0]!) ? row.text : ""));
+  return { shapes, trusted: (row: Shape) => row.clients.every((client) => own.has(client) && !untrusted.has(client)) };
 }

@@ -93,3 +93,28 @@ export async function filesNow(root: string, needle: string): Promise<string[]> 
   await walk(root);
   return found.sort();
 }
+
+/**
+ * Row `id` as a page created on this iPad, its create applied, with its draft: `own` rows start without a body on the
+ * server. `save` types through the app's own path, one save per value, as `LocalDocument` does. With `database` null,
+ * the draft of a page of the catalog's own, which the caller lists.
+ */
+export async function draftRow(d: Awaited<ReturnType<typeof rowsDevice>>, id = "own", database: string | null = DB) {
+  if (id === "own" && database !== null) await d.upsert(id);
+  await d.replica.write((tx) =>
+    tx.run(
+      { table: "document_drafts", key: id },
+      "INSERT INTO document_drafts(page_id, create_id, session, generation, database_id) VALUES (?, 'create-' || ?, ?, ?, ?)",
+      [id, id, d.session(), d.generation(), database],
+    ),
+  );
+  d.drafts.retain(id);
+  return {
+    read: () => d.drafts.read(id),
+    text: async () => (await d.drafts.read(id))?.text,
+    async save(...values: string[]) {
+      let base = (await d.drafts.read(id))?.base;
+      for (const value of values) base = await d.drafts.save(id, value, base);
+    },
+  };
+}

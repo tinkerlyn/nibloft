@@ -23,9 +23,10 @@ vi.mock("expo-crypto", () => ({
 
 /**
  * The state table of a database row body with unsent work (src/document/edit/README.md, "Every state and event"), one
- * event per row of the README's table and every state of it, for row `r1` with an unsent draft row (an unsent editor
- * row where the row says so): what each event does to each state, then the four invariants. The iPad cannot edit a
- * row's body yet, so a draft is the case people meet; row-holds.test.ts runs both kinds through the main paths.
+ * event per row of the README's table and every state of it, for row `r1` with an unsent draft row and with an unsent
+ * editor row, each in a cell of its own: what the event does to the state, where the typing shows then (`typingIn`), and
+ * the four invariants. The iPad cannot edit a row's body yet, so a draft is the case people meet; a row the catalog
+ * lists itself, open in the editor, can have editor rows.
  */
 
 /** Not held (readable); held while the catalog lists its database; held while it does not. */
@@ -35,6 +36,7 @@ type Outcome =
   | State
   | "self" // the catalog still lists the row itself: it is the catalog's page, not held, nothing ended
   | "unreadable" // not held, and not readable until the next catalog or batch
+  | "retyped" // not held, and its projection lists it as another page type: its rows stay
   | "released" // the hold goes in this write, and the row is readable
   | "released-later" // held until a catalog lists its database again, which releases it
   | "ended"
@@ -43,6 +45,30 @@ type Outcome =
   | "gone"; // nothing is left to keep or send: the hold goes
 
 const states: readonly State[] = ["none", "listed", "unlisted"];
+
+/**
+ * Where a cell's outcome leaves the unsent typing for the person, the same for a draft's rows and for editor rows
+ * except in `hidden` (`expectTyping`):
+ * - `page`: with the page, which is not held: its rows wait to be sent, and the recovery list offers nothing of them;
+ * - `held`: once in the recovery list, and in the reader with Retry, Copy and Discard: only the characters typed;
+ * - `hidden`: not held, and the page cannot be shown: editor rows as `held`; a draft in the reader only, not listed;
+ * - `recovered`: once in the recovery list, and in the reader as recovery text, with Copy and Discard;
+ * - `nowhere`: discarded, or the server has it.
+ */
+const typingIn: Record<Outcome, "page" | "held" | "hidden" | "recovered" | "nowhere"> = {
+  none: "page",
+  self: "page",
+  unreadable: "hidden",
+  retyped: "hidden",
+  released: "page",
+  listed: "held",
+  unlisted: "held",
+  "released-later": "held",
+  ended: "recovered",
+  recovered: "recovered",
+  discarded: "nowhere",
+  gone: "nowhere",
+};
 
 /** Database `DB` under page `P` in space `w`, both listed with full access. */
 const under = (): PageFrame[] => [page("P"), { ...database(), parentId: "P" } as PageFrame];
@@ -71,7 +97,9 @@ const all = (outcome: Outcome) => Object.fromEntries(states.map((state) => [stat
 const unchanged = Object.fromEntries(states.map((state) => [state, state])) as Record<State, Outcome>;
 const whenHeld = (none: Outcome, outcome: Outcome): Record<State, Outcome> => ({ none, listed: outcome, unlisted: outcome });
 
-const events: { name: string; kind?: "editor"; run: (d: UnsentRow, state: State) => Promise<unknown>; outcome: Record<State, Outcome> }[] = [
+type Kind = UnsentRow["kind"];
+const kinds: readonly Kind[] = ["draft", "editor"];
+const events: { name: string; kind?: Kind; run: (d: UnsentRow, state: State) => Promise<unknown>; outcome: Record<State, Outcome> }[] = [
   {
     name: "a batch lists it as a Document",
     run: (d) => d.upsert("r1"),
@@ -87,7 +115,7 @@ const events: { name: string; kind?: "editor"; run: (d: UnsentRow, state: State)
       expect(await d.model.refresh(selection)).toBe("current");
       expect(await d.replica.read("SELECT 1 FROM database_frames WHERE selection = ? AND subject = 'r1'", [selectionKey(selection)])).toHaveLength(1);
     },
-    outcome: whenHeld("none", "ended"),
+    outcome: whenHeld("retyped", "ended"),
   },
   {
     name: "a batch leaves it out",
@@ -192,12 +220,14 @@ const events: { name: string; kind?: "editor"; run: (d: UnsentRow, state: State)
     outcome: { none: "none", listed: "listed", unlisted: "listed" },
   },
   {
+    // A held row's, in the reader. Of a row that is not held, a draft's in the reader and editor rows' in the editor.
     name: "Discard",
-    run: (d) => d.drafts.discard("r1"),
+    run: (d, state) => (d.kind === "editor" && state === "none" ? d.drafts.discardEdits("r1") : d.drafts.discard("r1")),
     outcome: all("discarded"),
   },
   {
     name: "its last unsent row acknowledged by a late reply while its draft stays",
+    kind: "draft",
     run: (d) => d.replica.write((tx) => acknowledgeDocumentUpdate(tx, "r1", d.before[0]!)),
     outcome: unchanged,
   },
@@ -229,6 +259,35 @@ const selfListed = async (d: UnsentRow) => (await d.replica.read("SELECT 1 FROM 
  * and the catalog awaiting no grant check (the drafts read nothing while it does).
  */
 const selfReadable = async (d: UnsentRow) => (await d.replica.read("SELECT 1 FROM sync_catalog WHERE reset IS NULL")).length > 0 && (await body(d));
+
+/**
+ * The typing shows where the outcome says (`typingIn`), and nowhere else. Read before anything else runs, so that this
+ * is what the event itself leaves. `typed`: the text, when the row has more than one kind of unsent work.
+ */
+async function expectTyping(d: UnsentRow, outcome: Outcome, typed = TYPED) {
+  const reader = await d.drafts.read("r1");
+  const where = typingIn[outcome];
+  if (where === "recovered") {
+    expect(await offered(d)).toBe(1);
+    expect(reader).toMatchObject({ text: typed, recovered: true });
+    return;
+  }
+  const unsent = (await d.unsent()).length;
+  if (unsent && (where === "held" || (where === "hidden" && d.kind === "editor"))) {
+    expect(await offered(d)).toBe(1);
+    expect(await d.drafts.authored("r1")).toBe(true);
+    // A draft of an earlier restore generation is never sent, and says why.
+    expect(reader).toEqual({ text: typed, issue: d.kind === "draft" && d.generation() !== generation ? "generation" : "forbidden" });
+    return;
+  }
+  // A draft that has not retired is the page's own reading (`expectInvariants`), and a restore lists it as unsent.
+  if (d.kind === "draft" && (await d.draft()) === 0) {
+    if (d.generation() === generation) expect(await offered(d)).toBe(0);
+    return;
+  }
+  expect(await offered(d)).toBe(0);
+  expect(reader).toBeUndefined();
+}
 
 /**
  * What `outcome` says about row `r1` right after the event. `hold`: the database a hold records, `DB`, or the row itself
@@ -264,7 +323,7 @@ async function expectOutcome(d: UnsentRow, outcome: Outcome, hold = DB) {
     expect(await d.recovered("r1")).toBeUndefined();
     return;
   }
-  if (outcome === "none" || outcome === "released" || outcome === "unreadable") {
+  if (["none", "released", "unreadable", "retyped"].includes(outcome)) {
     expect(await d.held()).toBe(false);
     expect(await selfListed(d)).toBe(false);
     expect(await d.readable("r1")).toBe(outcome !== "unreadable");
@@ -336,17 +395,16 @@ async function expectInvariants(d: UnsentRow, outcome: Outcome, later = false, f
     // Acknowledged: the server has the typing; the draft keeps it until it retires.
     expect(await d.recovered("r1")).toBeUndefined();
   } else if (isHeld) {
-    if (d.kind === "draft") {
-      expect(await offered(d)).toBe(1);
-      expect(reader?.text).toBe(TYPED);
-    } else expect(await d.head("r1")).toBe("gone");
+    expect(await offered(d)).toBe(1);
+    expect(reader?.text).toBe(TYPED);
+    if (d.kind === "editor") expect(await d.head("r1")).toBe("gone");
   } else if (readable) sendable = true;
   // Editor rows of an earlier restore generation: the sender reconciles them once the restored body is downloaded
   // (access.test.ts, "reconciliation after a restore"); a draft's are offered by the reader (below).
   else if (d.kind === "editor" && d.generation() !== generation) expect(unsent).toBeGreaterThan(0);
   // Unreadable, neither held nor ended: offered by the reader, or a draft of an earlier session or of a catalog that
-  // awaits a grant check, which waits for its row to be readable again and is then sent.
-  else if (reader?.text !== TYPED) sendable = true;
+  // awaits a grant check. Editor rows and such a draft wait for the row to be readable again and are then sent.
+  else if (d.kind === "editor" || reader?.text !== TYPED) sendable = true;
   if (!listedRow) expect(JSON.stringify(reader ?? null)).not.toContain(SERVER);
   if (!readable && (isHeld || ended)) expect(await scanReplica(d.replica, [SERVER + "r1"])).toEqual([]);
   if (readable) {
@@ -394,18 +452,21 @@ describe("the state table of a database row body with unsent work", () => {
     describe(event.name, () => {
       for (const state of states) {
         const outcome = event.outcome[state];
-        it(`${state} → ${outcome}`, async () => {
-          const d = await unsentRow(event.kind ?? "draft");
-          await reach(d, state);
-          await event.run(d, state);
-          await expectOutcome(d, outcome);
-          const released = outcome === "released" || outcome === "released-later";
-          if (released) {
-            await expectReleased(d);
-            await expectSent(d, true);
-          }
-          await expectInvariants(d, outcome, released);
-        });
+        for (const kind of event.kind ? [event.kind] : kinds) {
+          it(`${state} (${kind}) → ${outcome}, the typing: ${typingIn[outcome]}`, async () => {
+            const d = await unsentRow(kind);
+            await reach(d, state);
+            await event.run(d, state);
+            await expectTyping(d, outcome);
+            await expectOutcome(d, outcome);
+            const released = outcome === "released" || outcome === "released-later";
+            // What is typed right after a release goes through the draft's own field; editor rows are only sent.
+            const later = released && kind === "draft";
+            if (later) await expectReleased(d);
+            if (released) await expectSent(d, later);
+            await expectInvariants(d, outcome, later);
+          });
+        }
       }
     });
   }
@@ -455,8 +516,8 @@ const named = (prefix: string) => (d: UnsentRow) => events.find(({ name }) => na
 
 const selfEvents: {
   name: string;
-  /** Which unsent work: a draft (the default), editor rows, or each in a cell of its own. `unnamed` is editor rows. */
-  kinds?: "both" | "editor";
+  /** Which unsent work: each in a cell of its own, unless one is named. `unnamed` is editor rows. */
+  kind?: Kind;
   run: (d: UnsentRow, state: SelfState) => Promise<unknown>;
   outcome: Record<SelfState, Outcome | null>;
 }[] = [
@@ -490,7 +551,6 @@ const selfEvents: {
   },
   {
     name: "this iPad leaves its space, and the next catalog lists neither the space nor anything in it",
-    kinds: "both",
     run: async (d) => {
       await removeConfirmedSpace(d.replica, "w", generation, Date.now(), "leave");
       await without(d, "9003");
@@ -509,7 +569,6 @@ const selfEvents: {
   },
   {
     name: "this iPad deletes the row for good",
-    kinds: "both",
     run: (d) => d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, "r1", Date.now())),
     outcome: selfAll("ended"),
   },
@@ -518,63 +577,62 @@ const selfEvents: {
     // projection lists it, which no projection does once the catalog dropped the database: a database the replica only
     // recorded for it may be stale (the row moved), so the catalog's next write decides, as for any page it lists.
     name: "this iPad deletes its database for good",
-    kinds: "both",
     run: (d) => d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, DB, Date.now())),
     outcome: { readable: "ended", left: "ended", alone: "self", unnamed: "self" },
   },
   {
     name: "this iPad deletes the page above its database for good",
-    kinds: "both",
     run: (d) => d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, "P", Date.now())),
     outcome: { readable: "ended", left: "ended", alone: "self", unnamed: "self" },
   },
-  { name: "this iPad deletes its space", kinds: "both", run: (d) => removeConfirmedSpace(d.replica, "w", generation, Date.now()), outcome: selfAll("ended") },
-  { name: "Discard", run: (d) => d.drafts.discard("r1"), outcome: { ...selfAll("discarded"), unnamed: null } },
+  { name: "this iPad deletes its space", run: (d) => removeConfirmedSpace(d.replica, "w", generation, Date.now()), outcome: selfAll("ended") },
+  {
+    // Editor rows of a page the catalog lists are discarded in the editor.
+    name: "Discard",
+    run: (d) => (d.kind === "editor" ? d.drafts.discardEdits("r1") : d.drafts.discard("r1")),
+    outcome: selfAll("discarded"),
+  },
   {
     name: "its last unsent row acknowledged by a late reply while its draft stays",
+    kind: "draft",
     run: (d) => d.replica.write((tx) => acknowledgeDocumentUpdate(tx, "r1", d.before[0]!)),
     outcome: { ...selfAll("self"), unnamed: null },
   },
   {
     name: "its last unsent editor row acknowledged by a late reply, with no draft",
-    kinds: "editor",
+    kind: "editor",
     run: (d) => d.replica.write((tx) => acknowledgeDocumentUpdate(tx, "r1", d.before[0]!)),
     outcome: selfAll("self"),
   },
   // The catalog's body stays until the scrub's later step purges every downloaded body (`purgeReplicaDerivedData`).
-  { name: "the account recovery scrub", kinds: "both", run: (d) => d.replica.write((tx) => endAccountDocumentAccess(tx)), outcome: selfAll("recovered") },
+  { name: "the account recovery scrub", run: (d) => d.replica.write((tx) => endAccountDocumentAccess(tx)), outcome: selfAll("recovered") },
   // The catalog drops the row: from now on its database decides.
   {
     name: "the catalog drops it (out of the recents, no longer a favourite), its trash showing nothing",
-    kinds: "both",
     run: (d, state) => d.publish(selfDropped(state)),
     outcome: dropped,
   },
-  { name: "the catalog drops it, its trash showing it", kinds: "both", run: (d, state) => d.publish(selfDropped(state), { trash: ["r1"] }), outcome: dropped },
+  { name: "the catalog drops it, its trash showing it", run: (d, state) => d.publish(selfDropped(state), { trash: ["r1"] }), outcome: dropped },
   {
     name: "the catalog drops it, its trash past its first 50",
-    kinds: "both",
     run: (d, state) => d.publish(selfDropped(state), { more: true }),
     outcome: dropped,
   },
   {
     name: "the catalog drops it, with edit access only (the trash cannot show it)",
-    kinds: "both",
     run: (d, state) => d.publish(selfDropped(state).map(editorFrame)),
     outcome: dropped,
   },
   {
     name: "the catalog drops it and its database, its trash showing the database",
-    kinds: "both",
     run: (d) => d.publish([page("P")], { trash: [DB] }),
     outcome: selfAll("unlisted"),
   },
-  { name: "the catalog drops it and its database, its trash showing nothing", kinds: "both", run: (d) => d.publish([page("P")]), outcome: selfAll("unlisted") },
+  { name: "the catalog drops it and its database, its trash showing nothing", run: (d) => d.publish([page("P")]), outcome: selfAll("unlisted") },
   {
     // Row `r2` has no unsent work, so its drop clears the database's projection (the catalog-page rule), and row `r1`
     // can no longer be read through it: held, not ended, until the database's next batch.
     name: "the catalog drops it and another row of its database that it listed, without unsent work",
-    kinds: "both",
     run: async (d, state) => {
       const other = state === "readable" || state === "left" ? rowFrame("r2") : sharedRow("r2");
       await d.publish([...selfFrames(state), other]);
@@ -584,13 +642,11 @@ const selfEvents: {
   },
   {
     name: "a catalog of another restore generation, which no longer lists it",
-    kinds: "both",
     run: (d, state) => d.publish(selfDropped(state), { generation: RESTORED }),
     outcome: heldDropped,
   },
   {
     name: "a catalog of a new session (signed in again), which no longer lists it",
-    kinds: "both",
     run: (d, state) => d.publish(selfDropped(state), { session: "session-2" }),
     outcome: heldDropped,
   },
@@ -598,7 +654,7 @@ const selfEvents: {
     // The catalog's own rule for its pages, unchanged: editor rows end, and a page created on this iPad keeps the
     // drafts' rules.
     name: "a catalog lists it as another page type",
-    kinds: "editor",
+    kind: "editor",
     run: (d, state) => d.publish(selfFrames(state).map((frame) => (frame.id === "r1" ? ({ ...frame, pageType: "board" } as PageFrame) : frame))),
     outcome: selfAll("ended"),
   },
@@ -610,13 +666,12 @@ describe("the state table of a database row body with unsent work that the catal
       for (const state of selfStates) {
         const outcome = event.outcome[state];
         if (!outcome) continue;
-        const kinds: ("draft" | "editor")[] =
-          state === "unnamed" || event.kinds === "editor" ? ["editor"] : event.kinds === "both" ? ["draft", "editor"] : ["draft"];
-        for (const kind of kinds) {
-          it(`${state} (${kind}) → ${outcome}`, async () => {
+        for (const kind of state === "unnamed" ? (["editor"] as const) : event.kind ? [event.kind] : kinds) {
+          it(`${state} (${kind}) → ${outcome}, the typing: ${typingIn[outcome]}`, async () => {
             const d = await unsentRow(kind);
             await reachSelf(d, state);
             await event.run(d, state);
+            await expectTyping(d, outcome);
             await expectOutcome(d, outcome, state === "unnamed" ? "r1" : DB);
             await expectInvariants(d, outcome, false, selfFrames(state));
           });
@@ -1343,30 +1398,5 @@ describe("what decides that a dropped row page takes the row rule (the review's 
     expect(await d.held()).toBe(false);
     expect(await d.readable("r1")).toBe(true);
     await expectSent(d);
-  });
-});
-
-describe("unsent editor rows of a held row body (not yet supported: must be fixed before the editor is switched on)", () => {
-  /** Row `r1` with unsent editor rows, listed by the catalog itself, trashed on the web, then dropped: held. */
-  async function heldEditorRow() {
-    const d = await unsentRow("editor");
-    await d.publish([database(), rowFrame()]);
-    await d.remove("r1");
-    await d.publish([database()]);
-    await expectHeld(d);
-    return d;
-  }
-
-  it("control: held, its typing kept and never sent, and listed nowhere today", async () => {
-    const d = await heldEditorRow();
-    expect(await d.sidebarRecovery()).not.toContain("r1");
-    expect(await d.drafts.read("r1")).toBeUndefined();
-  });
-
-  // Expected failure: the recovery list shows drafts and recovered text only, so typing held in editor rows is kept
-  // unseen until the row is restored, a fact ends it, or signing out exports it.
-  it.fails("FAULT: the typing held in its unsent editor rows shows in the sidebar's recovery list", async () => {
-    const d = await heldEditorRow();
-    expect(await d.sidebarRecovery()).toContain("r1");
   });
 });

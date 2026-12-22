@@ -5,7 +5,7 @@ import { storageTransaction } from "../../storage/transaction";
 import { documentDraftMigration, documentDraftTypedMigration } from "../migration";
 import { draftParagraphs, draftText, editDraft } from "../draftText";
 import { documentEditMigration } from "./migration";
-import { ownRowTexts } from "./typed";
+import { onlyOwnText, ownRowTexts } from "./typed";
 
 /**
  * What happens to a page's unsent editor rows when its restore generation or catalog session changes, when it moves
@@ -497,13 +497,13 @@ export function* accessEndedEarlier(tx: ReadTransaction, pageId: string): Task<b
 
 /**
  * The plain-text buffer as the reader shows it. A buffer holds the whole text the person saw, other people's included,
- * so for a draft out of reach (`outOfReach`), whatever its create command's state, and for a database row's draft
- * the trash holds while the row is not readable (`heldRow`, `heldRowBody` in rows.ts), it is shown only as the text an
- * end of access would keep (`endedDraftText`). Nothing stored changes here: either keeps its buffer until the draft
- * ends or is discarded, and a row released from its hold shows its buffer whole again.
+ * so for a draft out of reach (`outOfReach`), whatever its create command's state, and for one whose page the reader
+ * cannot show (`hidden`, `draftOutOfView` in rows.ts), it is shown only as the text an end of access would keep
+ * (`endedDraftText`). Nothing stored changes here: either keeps its buffer until the draft ends or is discarded, and a
+ * row that can be read again shows its buffer whole again.
  */
-export function* shownBuffer(tx: ReadTransaction, pageId: string, buffer: string | null, heldRow = false): Task<string | null> {
-  if (buffer === null || (!heldRow && (yield* outOfReach(tx, pageId)) === undefined)) return buffer;
+export function* shownBuffer(tx: ReadTransaction, pageId: string, buffer: string | null, hidden = false): Task<string | null> {
+  if (buffer === null || (!hidden && (yield* outOfReach(tx, pageId)) === undefined)) return buffer;
   return (yield* endedDraftText(tx, pageId)) ?? "";
 }
 
@@ -516,6 +516,60 @@ export function* endedDraftText(tx: ReadTransaction, pageId: string): Task<strin
   const earlier = yield* readRecoveredText(tx, pageId);
   const ending = yield* endingDraft(tx, pageId);
   return ending ? withRecovered(earlier, ending.text) : earlier;
+}
+
+/**
+ * What the reader offers of a page it cannot show (`outOfView` in rows.ts): the text that ending access to the page now
+ * would leave (`endDocumentAccess`, then `endDraftAccess`), read without changing anything. Only typed text, each row's
+ * once: never the rows' bytes, which can carry copies of other people's.
+ */
+export function* endedAccessText(tx: ReadTransaction, pageId: string): Task<string | undefined> {
+  const rows = (yield* pendingRows(tx, pageId)).filter(({ edit }) => edit);
+  const recovered = withRecovered(yield* readRecoveredText(tx, pageId), rows.map(({ typed }) => typed).join(""));
+  const ending = yield* endingDraft(tx, pageId);
+  return ending ? withRecovered(recovered, ending.text) : recovered;
+}
+
+/**
+ * The text of a draft the reader cannot show the page of, as the person left it, when its unsent rows are known to hold
+ * nobody else's text (`onlyOwnText`) and stand on nothing the iPad no longer holds: the unsent rows, or those with the
+ * draft's acknowledged ones. After any text recovered before. What the saves recorded (`endedAccessText`) is only the
+ * next best: it brings deleted text back, puts text typed in the middle at the end, and lacks what a save replaced
+ * without recording it (`addedText`). Undefined when the rows may hold a copy of someone else's text or build on text
+ * that is not here, and for a page with editor rows, a plain-text buffer or rows an earlier build set aside.
+ */
+export function* ownDraftText(tx: ReadTransaction, pageId: string): Task<string | undefined> {
+  if (yield* unsentEditorRows(tx, pageId)) return;
+  if ((yield* tx.all("SELECT 1 FROM sync_detached_updates WHERE page_id = ? AND operation_id <> ? LIMIT 1", [pageId, RECOVERED_TEXT])).length) return;
+  const rows = yield* tx.all<{ bytes: Uint8Array; acknowledged: number }>(
+    "SELECT bytes, acknowledged FROM document_updates WHERE page_id = ? AND origin = 'local' ORDER BY sequence",
+    [pageId],
+  );
+  const own = onlyOwnText(rows.map(({ bytes }) => bytes));
+  const unsent = rows.filter(({ acknowledged }) => !acknowledged);
+  if (!unsent.length || rows.some(({ acknowledged }, index) => !acknowledged && !own[index])) return;
+  for (const read of own.every(Boolean) ? [unsent, rows] : [unsent]) {
+    const doc = new Doc();
+    try {
+      for (const { bytes } of read) applyUpdate(doc, bytes);
+      const paragraphs = draftParagraphs(doc);
+      if (!paragraphs || doc.store.pendingStructs || doc.store.pendingDs) continue;
+      const earlier = yield* readRecoveredText(tx, pageId);
+      return earlier === undefined ? draftText(paragraphs) : withRecovered(earlier, draftText(paragraphs), true);
+    } finally {
+      doc.destroy();
+    }
+  }
+}
+
+/** Whether the page has unsent editor rows: unacknowledged local rows with a journal row. */
+export function* unsentEditorRows(tx: ReadTransaction, pageId: string): Task<boolean> {
+  const rows = yield* tx.all(
+    `SELECT 1 FROM document_edits e JOIN document_updates u ON u.operation_id = e.operation_id AND u.page_id = e.page_id
+     WHERE e.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0 LIMIT 1`,
+    [pageId],
+  );
+  return rows.length > 0;
 }
 
 /**

@@ -4635,7 +4635,7 @@ export const de: Catalogue = {
   "mobileDocumentEditor.recovered.dependencies": "Ein Teil deiner Eingaben ließ sich nicht in diese Seite einfügen, weil die Stelle, an der du ihn eingegeben hast, nicht mehr da ist.",
   "mobileDocumentEditor.recovered.ended": "Der Zugriff auf diese Seite endete, bevor ein Teil deiner Eingaben gesendet war.",
   "mobileDocumentEditor.recovered.other": "Ein Teil deiner Eingaben ließ sich nicht in diese Seite einfügen.",
-  "mobileDocumentEditor.recoveredNote": "Hier werden nur die getippten Zeichen angeboten. Andere Änderungen in diesen Bearbeitungen, etwa gelöschter Text, neue Zeilen und Formatierungen, wurden nicht übernommen.",
+  "mobileDocumentEditor.recoveredNote": "Hier werden nur die getippten Zeichen angeboten. Andere Änderungen in diesen Bearbeitungen, etwa gelöschter Text und Formatierungen, wurden nicht übernommen.",
   "mobileDocumentEditor.refused.protected": "Dieser Teil der Seite lässt sich auf dem iPad nicht bearbeiten. Bearbeite ihn im Web.",
   "mobileDocumentEditor.refused.tooLarge": "Durch diese Änderung würde die Seite zu groß.",
   "mobileDocumentEditor.refused.readOnly": "Diese Seite lässt sich gerade nicht bearbeiten.",

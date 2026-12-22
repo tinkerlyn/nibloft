@@ -4631,7 +4631,7 @@ export const es: Catalogue = {
   "mobileDocumentEditor.recovered.dependencies": "Parte de lo que escribiste no se pudo colocar en esta página porque el lugar donde lo escribiste ya no existe.",
   "mobileDocumentEditor.recovered.ended": "El acceso a esta página terminó antes de que se enviara parte de lo que escribiste.",
   "mobileDocumentEditor.recovered.other": "Parte de lo que escribiste no se pudo colocar en esta página.",
-  "mobileDocumentEditor.recoveredNote": "Aquí solo se ofrecen los caracteres que escribiste. Los demás cambios hechos en esas ediciones, como texto eliminado, líneas nuevas y formato, no se conservaron.",
+  "mobileDocumentEditor.recoveredNote": "Aquí solo se ofrecen los caracteres que escribiste. Los demás cambios hechos en esas ediciones, como texto eliminado y formato, no se conservaron.",
   "mobileDocumentEditor.refused.protected": "Esta parte de la página no se puede editar en iPad. Edítala en la web.",
   "mobileDocumentEditor.refused.tooLarge": "Ese cambio haría la página demasiado grande.",
   "mobileDocumentEditor.refused.readOnly": "Esta página no se puede editar en este momento.",

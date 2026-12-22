@@ -4628,7 +4628,7 @@ export const it: Catalogue = {
   "mobileDocumentEditor.recovered.dependencies": "Una parte di ciò che hai digitato non è stata inserita in questa pagina perché il punto in cui l’hai digitata non c’è più.",
   "mobileDocumentEditor.recovered.ended": "L’accesso a questa pagina è terminato prima che una parte di ciò che hai digitato fosse inviata.",
   "mobileDocumentEditor.recovered.other": "Una parte di ciò che hai digitato non è stata inserita in questa pagina.",
-  "mobileDocumentEditor.recoveredNote": "Qui vengono offerti solo i caratteri che hai digitato. Gli altri cambiamenti fatti in quelle modifiche, come testo eliminato, nuove righe e formattazione, non sono stati conservati.",
+  "mobileDocumentEditor.recoveredNote": "Qui vengono offerti solo i caratteri che hai digitato. Gli altri cambiamenti fatti in quelle modifiche, come testo eliminato e formattazione, non sono stati conservati.",
   "mobileDocumentEditor.refused.protected": "Questa parte della pagina non si può modificare su iPad. Modificala sul web.",
   "mobileDocumentEditor.refused.tooLarge": "Questa modifica renderebbe la pagina troppo grande.",
   "mobileDocumentEditor.refused.readOnly": "Questa pagina non si può modificare in questo momento.",

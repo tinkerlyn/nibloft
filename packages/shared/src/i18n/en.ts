@@ -4596,7 +4596,7 @@ export const en = {
   "mobileDocumentEditor.recovered.dependencies": "Some of your typing couldn’t be placed on this page because the place it was typed into is no longer there.",
   "mobileDocumentEditor.recovered.ended": "Access to this page ended before some of your typing was sent.",
   "mobileDocumentEditor.recovered.other": "Some of your typing couldn’t be placed on this page.",
-  "mobileDocumentEditor.recoveredNote": "Only the characters you typed are offered here. Other changes made in those edits, such as deleted text, new lines and formatting, weren’t kept.",
+  "mobileDocumentEditor.recoveredNote": "Only the characters you typed are offered here. Other changes made in those edits, such as deleted text and formatting, weren’t kept.",
   "mobileDocumentEditor.refused.protected": "This part of the page can’t be edited on iPad. Edit it on the web.",
   "mobileDocumentEditor.refused.tooLarge": "That change would make the page too large.",
   "mobileDocumentEditor.refused.readOnly": "This page can’t be edited right now.",

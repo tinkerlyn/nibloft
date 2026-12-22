@@ -1198,7 +1198,8 @@ describe("a page created on this iPad, after signing in again", () => {
     d.server.session = "session-2";
     await d.publish([], { trash: [id], session: "session-2" });
     expect(await d.sidebarRecovery()).toEqual([id]);
-    expect((await d.drafts.read(id))?.text).toBe("Second line");
+    // All of it is the person's own, so it shows as they left it, the line already sent included.
+    expect((await d.drafts.read(id))?.text).toBe("First line\nSecond line");
     await d.flush();
     expect(sentFor(d, id)).toHaveLength(1);
     await d.publish([page(id)]);

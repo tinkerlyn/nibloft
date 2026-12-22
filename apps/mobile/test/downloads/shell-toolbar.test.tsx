@@ -1,10 +1,12 @@
 import { createRequire } from "node:module";
-import { act, type ReactNode } from "react";
+import { act as reactAct, useId, useLayoutEffect, type ReactNode } from "react";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import type { ShellEvent } from "../../modules/shell";
 import { observeProfile } from "../../src/account/profile/current";
 import { accountKey, type ServerProfile } from "../../src/connection/types";
+import { DocumentDrafts } from "../../src/document/drafts";
+import { appendDocumentEdit } from "../../src/document/edit/journal";
 import type { DownloadQueue } from "../../src/downloads/queue";
 import type { GalleryStatus } from "../../src/gallery/creation";
 import { tIn } from "../../src/reuse/i18n";
@@ -18,16 +20,35 @@ import { makeWindow, openBeside, openTab } from "../../src/tabs/model";
 import { catalog, fixture, identity, generation, now, page, space } from "./fixtures";
 import { independentAsset, linkedAsset, linkedAttachment } from "./linked-attachment";
 
-type ShellProps = { configuration: string; downloads: string; onShellEvent(event: { nativeEvent: ShellEvent }): void };
+type ShellProps = { children?: ReactNode; configuration: string; downloads: string; onShellEvent(event: { nativeEvent: ShellEvent }): void };
 const native = vi.hoisted(() => ({
-  shell: vi.fn((_props: ShellProps) => null),
+  shell: vi.fn((props: ShellProps): ReactNode => (native.drawn ? props.children : null)),
   button: vi.fn((_props: { label: string; onPress(): void }) => null),
   queue: undefined as DownloadQueue | undefined,
   engine: vi.fn(),
   open: vi.fn<() => Promise<Replica>>(),
   authorize: vi.fn(),
   alert: vi.fn<(...args: [string, string?, { onPress?: () => void }[]?]) => void>(),
+  /** Set by a test that looks at a pane's content: its texts, fields and buttons, drawn or gone. */
+  drawn: undefined as Map<string, { kind: "text" | "field" | "button"; text: string; press?: () => void }> | undefined,
+  identity: undefined as object | undefined,
+  drafts: undefined as DocumentDrafts | undefined,
 }));
+type Drawable = { children?: ReactNode; value?: string; onPress?: () => void };
+/** The one text in a button. */
+const labelOf = (node: ReactNode): string =>
+  typeof node === "string" ? node : ((node as { props?: { children?: ReactNode } } | undefined)?.props ? labelOf((node as { props: { children?: ReactNode } }).props.children) : "");
+function useDrawn(kind: "text" | "field" | "button", { children, value, onPress }: Drawable) {
+  const id = useId();
+  const text = kind === "field" ? (value ?? "") : labelOf(children);
+  useLayoutEffect(() => {
+    const drawn = native.drawn;
+    drawn?.set(id, { kind, text, press: onPress });
+    return () => void drawn?.delete(id);
+  }, [id, kind, text, onPress]);
+  return null;
+}
+const Box = ({ children }: Drawable) => (native.drawn ? (children ?? null) : null);
 vi.mock("react", async () => {
   const { createRequire } = await import("node:module");
   return createRequire(new URL("../../../web/package.json", import.meta.url))("react");
@@ -39,11 +60,11 @@ vi.mock("react-native", () => ({
   StyleSheet: { create: (rules: unknown) => rules },
   useWindowDimensions: () => ({ width: 1200, height: 900 }),
   Modal: () => null,
-  View: () => null,
-  Text: () => null,
-  Pressable: () => null,
+  View: (props: Drawable) => Box(props),
+  Text: (props: Drawable) => useDrawn("text", props),
+  Pressable: (props: Drawable) => useDrawn("button", props),
   FlatList: () => null,
-  TextInput: () => null,
+  TextInput: (props: Drawable) => useDrawn("field", props),
 }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: () => null }));
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
@@ -85,10 +106,17 @@ vi.mock("../../src/sync/native", () => ({
   openAccountSync: native.engine,
   nativePageId: vi.fn(),
   openAccountDatabaseModel: async () => ({ observeRowTitle: () => () => {} }),
+  openDocumentDrafts: async () => native.drafts,
+  flushDocumentDrafts: () => undefined,
+  wakeAccountSync: () => undefined,
   retainCoverPreparation: () => () => {},
 }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
-  useAccountPreferences: () => ({ beforeAccountChange: {}, view: { preferences: {} } }),
+  useAccountPreferences: () => ({
+    beforeAccountChange: {},
+    view: { preferences: {} },
+    ...(native.identity && { account: { identity: native.identity } }),
+  }),
   useAccountPresentation: () => ({ scheme: "light", locale: "en", t }),
 }));
 vi.mock("../../src/account/preferences/sidebarShortcutLayout", () => ({ useShortcutLayout: () => [false] }));
@@ -116,7 +144,7 @@ vi.mock("../../src/plugins/timer/core/TimerProvider", () => ({ useTimer: () => (
 vi.mock("../../src/plugins/timer/core/TimerPanel", () => ({ TimerSheet: () => null, SidebarTimer: () => null, TimerFeedback: () => null }));
 vi.mock("../../src/ink/sync/runtime", () => ({}));
 vi.mock("../../src/tabs/TabBar", () => ({ TabBar: () => null, tabActions: () => [] }));
-vi.mock("../../src/tabs/PaneScroll", () => ({ PaneScroll: () => null }));
+vi.mock("../../src/tabs/PaneScroll", () => ({ PaneScroll: (props: Drawable) => Box(props) }));
 vi.mock("../../src/design/feedback", () => ({ Toast: () => null }));
 vi.mock("../../src/design/InspectorSection", () => ({ UnavailableInspector: () => null }));
 vi.mock("../../src/shell/InspectorPane", () => ({ InspectorPane: () => null }));
@@ -153,6 +181,20 @@ const member = { ...shared(), tree: { ...shared().tree!, section: "space" as con
 const sidebar = { type: "sidebar" as const, hidden: [], homePageId: "home-id", inboxPageId: "inbox-id", captureTargetPageId: null };
 const shortcuts = [sidebar, page("home-id", "personal"), page("inbox-id", "personal")];
 
+/** The sidebar's reads of the replica that have not come back. */
+const reads = new Set<Promise<unknown>>();
+/**
+ * React's `act`, which also waits for the sidebar's reads and draws them: the shell reads the replica again after a
+ * change, and React's own does not wait for that, so on a busy machine a test would look at the toolbar before it.
+ * The download queue reads the catalog on its own, and the toolbar offers a download once both agree: a test that
+ * changes the catalog waits for `f.queue.settled()` itself, as some tests hold a transfer open.
+ */
+async function act(run: () => unknown) {
+  await reactAct(async () => void (await run()));
+  do await reactAct(async () => void (await Promise.all(reads)));
+  while (reads.size);
+}
+
 async function mount(frames: Parameters<typeof catalog>[1], offline = false, galleryStatus?: GalleryStatus) {
   const document = { nodeType: 9, addEventListener() {} };
   vi.stubGlobal("document", document);
@@ -184,6 +226,9 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     await f.close();
     await removeTestTempDir(dir);
     native.queue = undefined;
+    native.drawn = undefined;
+    native.identity = undefined;
+    native.drafts = undefined;
     vi.unstubAllGlobals();
     vi.resetAllMocks();
   });
@@ -200,10 +245,16 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
   });
   native.engine.mockResolvedValue({
     reviewGallery,
-    readSidebarSnapshot: async () => {
-      const snapshot = await readSidebarSnapshot(f.replica);
-      if (snapshot.gallery && galleryStatus) snapshot.gallery.status = galleryStatus;
-      return snapshot;
+    readSidebarSnapshot: () => {
+      const read = (async () => {
+        const snapshot = await readSidebarSnapshot(f.replica);
+        if (snapshot.gallery && galleryStatus) snapshot.gallery.status = galleryStatus;
+        return snapshot;
+      })();
+      reads.add(read);
+      const done = () => void reads.delete(read);
+      read.then(done, done);
+      return read;
     },
     readPendingPageCommands: async () => [],
     readNotSent: async () => [],
@@ -211,7 +262,7 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     getSnapshot: () => ({ phase: "idle" }),
     subscribeSidebar: (update: () => void) =>
       f.replica.subscribe(({ changes }) => {
-        if (changes.some(({ table }) => table === "sync_catalog" || table === "sync_frames")) update();
+        if (changes.some(({ table }) => ["sync_catalog", "sync_frames", "document_trash"].includes(table))) update();
       }),
   });
   const pins = vi.spyOn(f.queue, "pin");
@@ -236,6 +287,50 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
   await render();
   return { f, account, event, props, config, restore, pins, role, manage, release, render, reviewGallery };
 }
+
+it("lists the typing of a held row once under what was not sent, opens it, and lists nothing once it is discarded", async () => {
+  const { f, account, event, props } = await mount([space("a"), member]);
+  native.identity = account.identity;
+  native.drafts = new DocumentDrafts(
+    f.replica,
+    () => true,
+    () => "retry",
+  );
+  native.drawn = new Map();
+  const drawn = (kind: "text" | "field" | "button") => [...native.drawn!.values()].filter((entry) => entry.kind === kind);
+  const labels = () => drawn("button").map(({ text }) => text);
+  const press = (label: string) => act(async () => drawn("button").find(({ text }) => text === label)!.press!());
+  // A database row with typing from the editor and from its draft, which the trash holds: nothing in the catalog names it.
+  await act(async () => {
+    await f.replica.write(function* (tx) {
+      const entry = { pageId: "r1", session: "session", generation };
+      yield* appendDocumentEdit(tx, { ...entry, operationId: "edit-1", update: new Uint8Array([0, 0]), typed: "typed in the row" });
+      yield* tx.run(
+        { table: "document_drafts", key: "r1" },
+        "INSERT INTO document_drafts(page_id, create_id, session, generation, database_id) VALUES ('r1', 'create-r1', 'session', ?, 'db')",
+        [generation],
+      );
+      yield* tx.run({ table: "document_trash", key: "r1" }, "INSERT INTO document_trash(page_id, root, database_id) VALUES ('r1', 'r1', 'db')");
+    });
+  });
+  const nav = makeWindow();
+  const navigation = { ...nav, main: openTab(nav.main, { type: "destination" as const, id: "status" }) };
+  await act(async () => event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation })));
+  // Counted once in the sidebar's status row, and one button in the list it opens.
+  expect(JSON.stringify(props())).toContain(t("offline.failed", { count: 1 }));
+  expect(labels().filter((label) => label === t("documentReader.recoverDraft"))).toHaveLength(1);
+
+  await press(t("documentReader.recoverDraft"));
+  expect(drawn("field").map(({ text }) => text)).toEqual(["typed in the row"]);
+  expect(drawn("text").map(({ text }) => text)).toContain(t("documentReader.draft.forbidden"));
+  expect(labels()).toEqual(expect.arrayContaining([t("mobileDiscussion.retry"), t("documentReader.copyDraft"), t("documentReader.discardDraft")]));
+
+  await press(t("documentReader.discardDraft"));
+  await act(async () => native.alert.mock.lastCall![2]!.at(-1)!.onPress!());
+  expect(drawn("field")).toEqual([]);
+  expect((await readSidebarSnapshot(f.replica)).tree.documentRecovery).toBeUndefined();
+  expect(JSON.stringify(props())).not.toContain(t("offline.failed", { count: 1 }));
+});
 
 it("opens a confirmed gallery page only in the focused pane and waits for an explicit pin", async () => {
   const created = { ...member, id: "created", title: "Meeting notes" };
@@ -461,6 +556,7 @@ it.each(["member to guest", "full to viewer", "move"])("discards stale taps and 
   else
     await act(async () => {
       await catalog(f.replica, [change === "move" ? { ...shared(), workspaceId: "b" } : shared("viewer")], "2");
+      await f.queue.settled();
     });
   expect.soft(config().pageDownload.token).not.toBe(token);
   await act(async () => {

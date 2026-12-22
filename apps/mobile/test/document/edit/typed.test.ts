@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, mergeUpdates, XmlElement, XmlText } from "yjs";
 import { draftParagraphs, editDraft } from "../../../src/document/draftText";
-import { addedText, ownRowTexts } from "../../../src/document/edit/typed";
+import { addedText, onlyOwnText, ownRowTexts } from "../../../src/document/edit/typed";
 
 const BOB = "Bob kqbobfirst kqbobsecond";
 
@@ -293,5 +293,22 @@ describe("the text of a row written before saves recorded it", () => {
   it("is nothing for a row that holds items of several clients, or that cannot be read", () => {
     const { mine, bob } = page();
     expect(ownRowTexts([mergeUpdates([mine, bob]), new Uint8Array([1, 2, 3])])).toEqual(["", ""]);
+  });
+});
+
+describe("whether a row holds only the person's own text", () => {
+  it("is so for their insertions and for a row that only deletes, and not for a copy of someone else's text or what is placed on it", () => {
+    const { mine, base } = page();
+    const own = save(base, `Mine\n${BOB}\nOwn`);
+    const deletes = save(own.state, `Mine\n${BOB}\nO`);
+    expect(onlyOwnText([mine, own.row, deletes.row])).toEqual([true, true, true]);
+    const enter = save(base, `Mine\nBob kqbobfirst \nkqbobsecond and mine`);
+    const again = save(enter.state, `Mine\nBob kqbobfirst \nkqbob\nsecond and mine`);
+    expect(onlyOwnText([mine, enter.row, again.row])).toEqual([true, false, false]);
+  });
+
+  it("is not known for a row that holds items of several clients, or that cannot be read", () => {
+    const { mine, bob } = page();
+    expect(onlyOwnText([mergeUpdates([mine, bob]), new Uint8Array([1, 2, 3])])).toEqual([false, false]);
   });
 });
