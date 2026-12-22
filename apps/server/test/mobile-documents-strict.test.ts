@@ -577,6 +577,40 @@ describe("crafted and unusual updates", () => {
     expect(stored(second)).toEqual(["Alpha line", "Beta line ipad"]);
   });
 
+  it("judges only the group Yjs integrates when a dropped group lists clocks the store holds", async () => {
+    const seed = prose();
+    const browser = docFrom(encode(seed), { clientID: 3 });
+    join(browser);
+    seedBody(browser);
+    const device = docFrom(encode(seed), { gc: false, clientID: 900 });
+    // The last group: an attribute, an empty Yjs type, set on the paragraph the server collected. It lands as a GC struct
+    // and is a map entry by its bit 6 (no origin).
+    const attribute = edit(device, () => (body(device).get(1) as Y.XmlElement).setAttribute("data", new Y.Array() as never));
+    // A first group for the same client at clock 0: one character with an origin, which Yjs drops.
+    const dropped = [...varuints(1, 900, 0), 0x84, ...varuints(1, 3), ...varuints(1), 0x7a];
+    const crafted = Uint8Array.from([...varuints(2), ...dropped, ...attribute.subarray(1)]);
+    expect(Y.decodeUpdate(crafted).structs).toHaveLength(2);
+    ok(await send([row(crafted)]));
+    const second = await owner.createPage(space, "Second");
+    seedBody(browser, second);
+    ok(await send([row(crafted)], true, access, second));
+  });
+
+  it("is not content when the device's attribute value loses to a concurrent one, a map entry it reads from the stored item", async () => {
+    const seed = prose();
+    (body(seed).get(0) as Y.XmlElement).setAttribute("data", "old");
+    // The browser's value wins: concurrent values with the same origin keep the one by the higher client.
+    const browser = docFrom(encode(seed), { clientID: 950 });
+    (body(browser).get(0) as Y.XmlElement).setAttribute("data", new Y.Array() as never);
+    seedBody(browser);
+    const device = docFrom(encode(seed), { gc: false, clientID: 900 });
+    // Its origin is the earlier value, so its key comes from there, not from its bytes; it is deleted on arrival.
+    ok(await send([row(edit(device, () => (body(device).get(0) as Y.XmlElement).setAttribute("data", new Y.Array() as never)))], true));
+    const after = docFrom(persisted());
+    expect((body(after).get(0) as Y.XmlElement).getAttribute("data")).toBeInstanceOf(Y.Array);
+    expect(((body(after).get(0) as Y.XmlElement).getAttribute("data") as unknown as Y.Array<unknown>)._item!.id.client).toBe(950);
+  });
+
   it("reads a map entry from the stored item, not from bit 6 of an item with an origin, which Yjs ignores", async () => {
     const seed = prose();
     const browser = docFrom(encode(seed), { clientID: 3 });
