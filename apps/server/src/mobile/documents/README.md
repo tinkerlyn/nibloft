@@ -225,19 +225,20 @@ Pinned by **does not count attributes or marks it deletes with a node** and the 
   in a …** on all three server states, and **is found when the update's own delete set takes the node it types into,
   in the same transaction**.
 - An item's info byte names its content in its low five bits and sets bit 6 for a map entry (`Item.write`), but Yjs
-  reads bit 6 only for an item without an origin: one with an origin takes its parent and key from its neighbour when
-  it integrates, and the decoder drops the key. So an item counts as a map entry when the item stored for it has a
-  key; where it landed as a `GC` struct, when it has no origin and bit 6 set, as Yjs reads it; an item with an origin
-  that landed as a `GC` struct counts as content (**reads a map entry from the stored item, not from bit 6 of an item
-  with an origin, which Yjs ignores**). `assertUpdateEncoding`'s decoder records the info bytes as it checks the
-  encoding; there is no second decoder (**keeps the map-entry bit in an item's info byte when the update leaves the key
-  out, and these content types**, which fails if a Yjs upgrade changes the info byte's meaning).
+  reads bit 6 only for an item without an origin: one with an origin takes its parent and key from its neighbour when it
+  integrates, and the decoder drops the key. So an item counts as a map entry when the item stored for it has a key;
+  where it landed as a `GC` struct, when it has no origin and bit 6 set, as Yjs reads it; an item with an origin that
+  landed as a `GC` struct counts as content (**reads a map entry from the stored item, not from bit 6 of an item with an
+  origin, which Yjs ignores**; **is not content when the device's attribute value loses to a concurrent one, a map entry
+  it reads from the stored item**). `assertUpdateEncoding`'s decoder records the info bytes as it checks the encoding;
+  there is no second decoder (**keeps the map-entry bit in an item's info byte when the update leaves the key out, and
+  these content types**, which fails if a Yjs upgrade changes the info byte's meaning).
 - Yjs integrates only the last group of structs an update lists for a client (`readClientsStructRefs`), while
   `decodeUpdate` returns them all. The check reads only that last group, and only the clocks the store holds after the
   update, so content Yjs never integrated is not judged (**judges an update that lists a client twice by the group Yjs
-  integrates, as plain mode takes it**). Clocks the store held before the update are not counted as arriving either
-  (**does not count what an update repeats from the server's state as arriving, even after its paragraph was joined
-  away**).
+  integrates, as plain mode takes it**; **judges only the group Yjs integrates when a dropped group lists clocks the
+  store holds**). Clocks the store held before the update are not counted as arriving either (**does not count what an
+  update repeats from the server's state as arriving, even after its paragraph was joined away**).
 - Only the update's own transaction counts (`Y.applyUpdate` marks it non-local). The formatting cleanup
   (`cleanupYTextAfterTransaction`) runs in later local transactions and deletes only marks (**runs its formatting
   cleanup in later local transactions that delete only marks**).
@@ -260,15 +261,15 @@ Document. No migration and no new storage.
 
 Route measurements, `test/mobile-documents-strict-cost.test.ts`: the same accepted batch sent plain and strict, each to
 a fresh page holding the same stored body, in alternating order; medians of seven pairs on a development machine with
-other work running. Times are from one run of the file alone; the ratios span three such runs.
+other work running. Times are from one run of the file alone; the ratios span four such runs.
 
 | Stored body | Batch | Plain | Strict | Median paired ratio |
 | --- | --- | --- | --- | --- |
-| 421 KB, 3,000 paragraphs | 16 updates typing into 16 paragraphs | 22.2 ms | 21.7 ms | 0.97–1.00 |
+| 421 KB, 3,000 paragraphs | 16 updates typing into 16 paragraphs | 22.2 ms | 21.7 ms | 0.96–1.00 |
 | 421 KB, 3,000 paragraphs | one update deleting 500 paragraphs | 19.2 ms | 18.3 ms | 0.99–1.04 |
-| 4.3 MB, 30,000 paragraphs | 16 updates typing into 16 paragraphs | 220.0 ms | 213.3 ms | 0.94–0.97 |
+| 4.3 MB, 30,000 paragraphs | 16 updates typing into 16 paragraphs | 220.0 ms | 213.3 ms | 0.94–0.98 |
 | 4.3 MB, 30,000 paragraphs | one update deleting 500 paragraphs | 216.2 ms | 207.0 ms | 0.95–1.00 |
-| 4.3 MB, 30,000 paragraphs | one update deleting 7,500 scattered paragraphs | 559.8 ms | 555.7 ms | 0.99–1.00 |
+| 4.3 MB, 30,000 paragraphs | one update deleting 7,500 scattered paragraphs | 559.8 ms | 555.7 ms | 0.99–1.08 |
 
 The difference is within noise; the full-Document work of every write dominates. Run beside other test files, the
 ratios stayed between 0.94 and 1.05 except once, 1.87 for the scattered delete, a batch whose plain time alone ranged
