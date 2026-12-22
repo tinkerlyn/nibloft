@@ -303,6 +303,22 @@ Lock affected cached content and pending edits on confirmed loss, and block copy
 only after fresh online authorization for that resource. A team membership change by itself cannot restore
 access.
 
+## Exporting unsent work
+
+This applies to every client that offers a copy of unsent work before it removes an account's local data, including
+future ones. Locked work stays out of the copy, under the rules above.
+
+- Call an export complete only when it holds all of the account's unsent work on that device. Attachments that are
+  missing, damaged or can't be copied, files that were never finished being added, records that can't be read, and queues
+  the export doesn't support all make it incomplete. A count or a check that fails is not zero.
+- Still export what can be used. Say in the file and on screen, and to screen readers, that something is missing. When
+  nothing can be exported but work remains, say that and share no empty file.
+- Name missing work only in general terms. Never reveal titles, places, file names or counts of locked work, and never
+  export the raw bytes of an unfinished file. Unfinished downloads are not unsent work.
+- An incomplete, cancelled or failed export never removes anything or counts as consent. Check again after sharing, since
+  work can arrive meanwhile. Removing the rest takes the person's own confirmed choice, where the rules above allow one.
+- Use the same definition of unsent work for the check before a removal, the counts shown and the export.
+
 ## Team draft recovery
 
 The [team draft recovery API](API.md#team-draft-recovery) lets a current team owner approve local recovery of

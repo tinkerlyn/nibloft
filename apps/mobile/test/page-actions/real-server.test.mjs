@@ -1650,6 +1650,7 @@ it("exports quarantined cover metadata with a verified separate image file", asy
     salvageQuarantined: async () => ({
       featureWork: { R02: { page_cover_drafts: { rows: draftRows } } },
       authoredOriginals: [{ hash: coverHash(), size: coverBytes.length, path: original }],
+      authoredStages: [],
       documentUpdates: [],
       detachedUpdates: [],
       unreadable: [],

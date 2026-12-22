@@ -325,6 +325,38 @@ it.each(LOCALES)("says in %s that a missing file is not in the export, and not t
   expect(find(t("account.deleteAccountButton")).disabled).toBe(true);
 });
 
+const leaveUnfinished = async (app: App) => {
+  const replica = await app.open(account);
+  await replica.appendStaging(await replica.createStaging({ authored: true }), Uint8Array.of(1));
+};
+
+it.each(LOCALES)("says in %s that an unfinished file is not in the export, and still asks to confirm what goes", async (locale) => {
+  setLocaleResolver(() => locale);
+  const { app } = await launch();
+  await leaveUnfinished(app);
+  await openSheet(app);
+  const { exportWithheld, exportIncomplete, nothingToExport } = recoveryMessages[locale];
+  // Nothing else is unsent, so there is no file to share and no success to report.
+  await tapExport();
+  expect(native.share).not.toHaveBeenCalled();
+  expect(native.texts).toContain(exportWithheld);
+  expect(native.texts).not.toContain(nothingToExport);
+  expect(native.announced.mock.calls).toEqual([[exportWithheld]]);
+
+  await act(async () => draw(app));
+  native.share.mockResolvedValueOnce(false);
+  await tapExport();
+  for (const text of [exportWithheld, exportIncomplete]) expect(native.texts).not.toContain(text);
+  await tapExport();
+  expect(native.texts).toContain(exportIncomplete);
+  expect(native.texts).not.toContain(t("mobileDeletion.exported"));
+  expect(native.announced.mock.calls).toEqual([[exportWithheld], [exportIncomplete]]);
+  await act(async () => find(t("mobileDeletion.email")).onChangeText!(email));
+  expect(native.texts).toContain(t("mobileDeletion.stagedFiles", { count: 1 }));
+  expect(find(t("mobileDeletion.confirmFiles")).value).toBe(false);
+  expect(find(t("account.deleteAccountButton")).disabled).toBe(true);
+});
+
 it("says so when a file went missing while the export ran", async () => {
   const { app } = await launch();
   await attach(await app.open(account), "cell");

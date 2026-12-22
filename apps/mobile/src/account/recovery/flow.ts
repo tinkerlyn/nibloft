@@ -1,5 +1,5 @@
 import { hasHeldEdits, readPendingEditHolds, reconcilePendingEdits, rememberPendingEditHolds, visibleCommand, visibleFileCell } from "../../policy/pending";
-import { captureFromRow, readCaptures } from "../../capture/queue";
+import { readCaptures } from "../../capture/queue";
 import { endAccountDocumentAccess, endDocumentAccess, endDraftAccess, exportedDocumentUpdates, exportedDraftTexts } from "../../document/edit/access";
 import { ConnectionError } from "../../connection/errors";
 import { isReauthentication, type AccountRecoveryReason, type ConnectionState } from "../../connection/types";
@@ -15,8 +15,9 @@ import type { ReplicaManager } from "../../storage/manager";
 import { guardCommit } from "../../storage/transaction";
 import { base64url, readCatalogState, readFrames } from "../../sync/catalog";
 import type { SyncEngine } from "../../sync/engine";
-import { readOutbox } from "../../sync/outbox";
+import { readOutbox, unsentCommand } from "../../sync/outbox";
 import { scrubPersonal } from "../../sync/personal/store";
+import { damaged, salvagedCaptures, salvagedCommands } from "./salvage";
 
 export type RecoveryPhase = "reauth" | "purge" | "choice" | "confirm" | "discard" | "erase";
 export type RecoveryIntent = {
@@ -72,8 +73,17 @@ type CoverExportRow = { command_id: string; hash: string; filename: string; size
 /** `hash` is what a copy of the file must have to count as one. */
 export type RecoveryFile = { name: string; path: string; hash: string };
 
-/** What an export came to. `incomplete`: it lacks unsent work or files that are locked, missing, or can't be read or copied. */
-export type ExportResult = "exported" | "incomplete" | "empty";
+/**
+ * What an export came to. `incomplete`: it lacks unsent work or files that are locked, unfinished or missing, or that
+ * can't be exported, read or copied. `withheld`: nothing was shared, because such work is all there is. `empty`: nothing
+ * was shared either, and only locked work can be left.
+ */
+export type ExportResult = "exported" | "incomplete" | "withheld" | "empty";
+
+/** The features whose unsent work the export carries. It names the work of any other one only as missing. */
+const exportedWork = ["R02", "R03", "R05", "D02", "Document", "Surface", "Annotations"];
+const unfinishedFiles = "unfinished-files";
+const otherWork = "other-work";
 
 /**
  * Resolves with whether the person shared the work, or `incomplete` when they shared it without files that could not be
@@ -576,7 +586,7 @@ export class AccountRecovery {
     summary: (count: number) => string,
     includeUpdatesInCount = false,
     reason?: AccountRecoveryReason,
-    /** Damaged work that can't be read isn't "empty": the shared file names it. */
+    /** Report an export with nothing in it, even when nothing is left out either. */
     skipEmpty = false,
   ): Promise<{ shared: boolean; canPurge: boolean; result?: ExportResult }> {
     let data;
@@ -611,24 +621,12 @@ export class AccountRecovery {
       const filePages = quarantinedRecoveryFiles(recovered, reason);
       const editLock = quarantinedEditsLocked(recovered, reason);
       const ink = editLock ? { fields: {}, count: 0, unreadable: [] } : withoutHeldFileInk(salvageInkExport(recovered), filePages);
-      const unreadable: string[] = [...recovered.unreadable, ...ink.unreadable];
-      if (!editLock) {
-        // An attachment whose record is damaged can't even be listed.
-        const attachments = { page_cover_drafts: recovered.featureWork.R02, database_file_uploads: recovered.featureWork.D02 };
-        for (const [table, work] of Object.entries(attachments)) if (work?.[table]?.unreadable) unreadable.push(table);
-      }
-      const rows = editLock ? [] : recovered.featureWork.R02?.sync_outbox?.rows ?? [];
-      const commands = rows.flatMap(({ command, effect, reason }) => {
-        try {
-          if (typeof command === "string") return [{ command: JSON.parse(command), effect: typeof effect === "string" ? JSON.parse(effect) : {}, reason }];
-        } catch {
-          // A damaged command must not hide intact ink and other readable work.
-        }
-        if (!unreadable.includes("sync_outbox")) unreadable.push("sync_outbox");
-        return [];
-      });
-      const captures = (editLock ? [] : recovered.featureWork.R05?.capture_queue?.rows ?? []).map((row) => captureFromRow(row as Parameters<typeof captureFromRow>[0]));
-      const coverDrafts = (editLock ? [] : recovered.featureWork.R02?.page_cover_drafts?.rows ?? []).flatMap((row) =>
+      // While the edits are locked, not even their tables are named.
+      const work = editLock ? undefined : recovered.featureWork;
+      const { commands, whole: wholeCommands } = salvagedCommands(work?.R02?.sync_outbox);
+      const { captures, whole: wholeCaptures } = salvagedCaptures(work?.R05?.capture_queue);
+      const coverRows = work?.R02?.page_cover_drafts;
+      const coverDrafts = (coverRows?.rows ?? []).flatMap((row) =>
         typeof row.command_id === "string" &&
         typeof row.hash === "string" &&
         typeof row.size === "number" &&
@@ -640,8 +638,9 @@ export class AccountRecovery {
       const paths = new Map(recovered.authoredOriginals.map(({ hash, path }) => [hash, path]));
       const covers = coverAttachmentExport(coverDrafts, paths);
       const pdfs = pdfAttachmentExport(filePages.files.map(({ file }) => file), paths);
+      const cellRows = work?.D02?.database_file_uploads;
       const cells = fileCellExport(
-        (editLock ? [] : recovered.featureWork.D02?.database_file_uploads?.rows ?? []).flatMap((row) =>
+        (cellRows?.rows ?? []).flatMap((row) =>
           ["id", "database_id", "row_id", "property_id", "row_title", "property_name", "hash", "filename", "media_type"].every(
             (key) => typeof row[key] === "string",
           ) &&
@@ -652,10 +651,19 @@ export class AccountRecovery {
         ),
         paths,
       );
+      const unreadable: string[] = [...recovered.unreadable, ...ink.unreadable];
+      if (!wholeCommands) unreadable.push("sync_outbox");
+      if (!wholeCaptures) unreadable.push("capture_queue");
+      // An attachment whose record is damaged can't even be listed.
+      if (damaged(coverRows) || coverDrafts.length !== (coverRows?.rows.length ?? 0)) unreadable.push("page_cover_drafts");
+      if (damaged(cellRows) || cells.metadata.length !== (cellRows?.rows.length ?? 0)) unreadable.push("database_file_uploads");
+      if (recovered.authoredStages.length) unreadable.push(unfinishedFiles);
+      const otherTables = Object.entries(recovered.featureWork).flatMap(([owner, tables]) => (exportedWork.includes(owner) ? [] : Object.values(tables)));
+      if (otherTables.some((table) => table.rows.length || damaged(table))) unreadable.push(otherWork);
       const locked = editLock || filePages.locked || quarantinedDocumentsLocked(recovered);
-      const suppressEmpty = locked || (skipEmpty && !unreadable.length);
-      if (suppressEmpty && !commands.length && !captures.length && !ink.count &&
-          !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length) return { shared: false, canPurge: false, result: "empty" };
+      if ((locked || skipEmpty || unreadable.length) && !commands.length && !captures.length && !ink.count &&
+          !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length)
+        return { shared: false, canPurge: false, result: unreadable.length ? "withheld" : "empty" };
       const { shared, complete } = await shareExport(
         share,
         summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count),
@@ -675,11 +683,15 @@ export class AccountRecovery {
     const ink = filePages ? withoutHeldFileInk(data.ink, filePages) : data.ink;
     // Kept files are listed even when their refused cell edit is not, so look at the list and not at their count.
     const offered = !!(commands.length || ink.count || captures.length || fileCells.metadata.length || pdfExport.metadata.length || documentUpdates.length);
+    const locked = data.editsLocked || !!filePages?.locked;
+    const unreadable = [...ink.unreadable, ...(await this.leftOut(replica))];
+    // A locked record is why its upload isn't listed. Otherwise a file is kept that no record names.
+    const listed = new Set([...data.coverDrafts, ...data.fileCells, ...(filePages?.files.map(({ file }) => file.file) ?? [])].map(({ hash }) => hash));
+    const unlisted = !locked && data.uploadHashes.some((hash) => !listed.has(hash));
     const quarantined = await this.manager.hasQuarantine(this.identity);
     // A quarantined copy can't be read while this one is open, so `heldWork` counts it as locked. Do the same here.
-    if (!offered && (quarantined || data.editsLocked || filePages?.locked || (skipEmpty && !ink.unreadable.length)))
-      return { shared: false, canPurge: false, result: "empty" };
-    const unreadable = [...ink.unreadable];
+    if (!offered && (quarantined || locked || skipEmpty || unlisted || unreadable.length))
+      return { shared: false, canPurge: false, result: unlisted || unreadable.length ? "withheld" : "empty" };
     if (quarantined) unreadable.push("quarantine");
     const stillAuthorized = offered
       ? async () => {
@@ -715,20 +727,31 @@ export class AccountRecovery {
       { coverDrafts: coverExport, filePages: pdfExport, fileCells },
       unreadable,
       stillAuthorized,
+      unlisted,
     );
+    // What the export leaves out can also have arrived while the share sheet was open.
+    const whole = complete && !(await this.leftOut(replica)).length;
     // A copy of ink isn't permission to discard it. Also check the live
     // guards after the share sheet closes, in case more work arrived.
     const canPurge =
-      complete &&
+      whole &&
       !includeUpdatesInCount &&
-      !filePages?.locked &&
-      !data.editsLocked &&
+      !locked &&
       !ink.count &&
       !data.pendingUploads &&
-      !(await replica.hasAuthoredStaging()) &&
       !(await this.manager.hasOtherUnsentWork(replica, "R02", "R05"));
-    const lacksWork = !complete || data.editsLocked || filePages?.locked;
-    return { shared: complete, canPurge, ...(shared && { result: lacksWork ? "incomplete" : "exported" }) };
+    return { shared: whole, canPurge, ...(shared && { result: whole && !locked ? "exported" : "incomplete" }) };
+  }
+
+  /**
+   * The unsent work here that an export only names as missing, never which or how much. The bytes of an unfinished file
+   * were not checked, and nothing says where it was going.
+   */
+  private async leftOut(replica: Replica) {
+    return [
+      ...((await replica.hasAuthoredStaging()) ? [unfinishedFiles] : []),
+      ...((await this.manager.hasOtherUnsentWork(replica, ...exportedWork)) ? [otherWork] : []),
+    ];
   }
 }
 
@@ -779,11 +802,10 @@ function* readShareableDocumentUpdates(tx: ReadTransaction) {
 
 function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => Task<T>, includeFiles?: { reason?: AccountRecoveryReason }) {
   return replica.readSnapshot(function* (tx) {
-    const entries = (yield* readOutbox(tx, true, undefined, !includeFiles)).filter(
-      (entry) => entry.reason !== "conflicted" || entry.command.type === "page.setCover" || entry.command.type === "page.setIcon",
-    );
+    const unsent = new Set((yield* tx.all<{ id: string }>(`SELECT id FROM sync_outbox WHERE ${unsentCommand}`)).map(({ id }) => id));
+    const entries = (yield* readOutbox(tx, true, undefined, !includeFiles)).filter(({ id }) => unsent.has(id));
     const updates = yield* readShareableDocumentUpdates(tx);
-    const [assets] = yield* tx.all<{ count: number }>("SELECT count(*) AS count FROM replica_blob_holds WHERE reason = 'pending_upload'");
+    const uploads = yield* tx.all<{ hash: string }>("SELECT hash FROM replica_blob_holds WHERE reason = 'pending_upload'");
     const editsLocked = (yield* hasDocumentEditHolds(tx)) || (includeFiles && (yield* hasHeldEdits(tx)));
     const coverDrafts = includeFiles
       ? (yield* tx.all<CoverExportRow>("SELECT command_id, hash, size, filename, content_type FROM page_cover_drafts WHERE hash IS NOT NULL"))
@@ -795,13 +817,13 @@ function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => 
     ) : [];
     const ink = yield* readInk(tx);
     return { entries, updates, ink, captures: yield* readCaptures(tx, !includeFiles),
-      pendingUploads: assets!.count, coverDrafts, filePages, fileCells, editsLocked };
+      pendingUploads: uploads.length, uploadHashes: uploads.map(({ hash }) => hash), coverDrafts, filePages, fileCells, editsLocked };
   });
 }
 
 /**
  * Shares the work with its attachments. An entry names its separate file only if that file goes with it. `complete` is
- * whether the person shared it with every file, and with nothing in it that can't be read.
+ * whether the person shared it with every file, and with nothing in `unreadable`: what it can't carry or read.
  */
 async function shareExport(
   share: ShareRecovery,
@@ -810,9 +832,11 @@ async function shareExport(
   attachments: Record<string, { metadata: readonly { separateFile: string | null }[]; files: readonly RecoveryFile[] }>,
   unreadable: readonly string[],
   stillAuthorized?: () => Promise<boolean>,
+  /** A kept file is in none of the lists. */
+  unlisted = false,
 ) {
   const lists = Object.entries(attachments).filter(([, { metadata }]) => metadata.length);
-  const missing = lists.some(([, { metadata }]) => metadata.some(({ separateFile }) => !separateFile));
+  const missing = unlisted || lists.some(([, { metadata }]) => metadata.some(({ separateFile }) => !separateFile));
   const contentWithout = (names: ReadonlySet<string>) => {
     const lacking = [...unreadable, ...(missing || names.size ? ["attachments"] : [])];
     const listed = lists.map(([list, { metadata }]) => [

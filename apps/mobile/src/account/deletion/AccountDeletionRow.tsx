@@ -261,7 +261,13 @@ function DeletionSheet({
   const copy = recoveryMessages[currentLocale()];
   const exportFeedback =
     exportResult &&
-    { exported: t("mobileDeletion.exported"), incomplete: copy.exportIncomplete, empty: copy.nothingToExport, failed: copy.failed }[exportResult];
+    {
+      exported: t("mobileDeletion.exported"),
+      incomplete: copy.exportIncomplete,
+      withheld: copy.exportWithheld,
+      empty: copy.nothingToExport,
+      failed: copy.failed,
+    }[exportResult];
   useEffect(() => {
     if (message) AccessibilityInfo.announceForAccessibility(message);
   }, [message]);

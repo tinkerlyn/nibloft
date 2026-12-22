@@ -20,7 +20,8 @@ const en = {
   exportOther: "Export other unsent work",
   nothingToExport: "There is no other unsent work to export.",
   exportIncomplete:
-    "The export is incomplete. Some unsent work or files are missing from it because they’re locked, can’t be read or copied, or are no longer on this iPad. Exporting didn’t remove anything.",
+    "The export is incomplete. Some unsent work or files are missing from it because they’re locked, unfinished, can’t be exported, read or copied, or are no longer on this iPad. Exporting didn’t remove anything.",
+  exportWithheld: "Nothing was exported. This iPad still holds unsent work or unfinished files for this account that can’t be exported. Nothing was removed.",
   removing: "Removing this account’s data from this iPad.",
   removed: "This account’s data was removed from this iPad.",
   keepLocked: "Keep locked",
@@ -53,7 +54,9 @@ export const recoveryMessages = {
     exportOther: "Exporter les autres modifications",
     nothingToExport: "Il n’y a pas d’autres modifications non envoyées à exporter.",
     exportIncomplete:
-      "L’export est incomplet. Certaines modifications ou certains fichiers non envoyés n’y figurent pas, car ils sont verrouillés, ne peuvent pas être lus ou copiés, ou ne se trouvent plus sur cet iPad. L’export n’a rien supprimé.",
+      "L’export est incomplet. Certaines modifications ou certains fichiers non envoyés n’y figurent pas, car ils sont verrouillés, incomplets, ne peuvent pas être exportés, lus ou copiés, ou ne se trouvent plus sur cet iPad. L’export n’a rien supprimé.",
+    exportWithheld:
+      "Rien n’a été exporté. Cet iPad conserve encore, pour ce compte, des modifications non envoyées ou des fichiers incomplets qui ne peuvent pas être exportés. Rien n’a été supprimé.",
     removing: "Les données de ce compte sont en cours de suppression sur cet iPad.",
     removed: "Les données de ce compte ont été supprimées de cet iPad.",
     keepLocked: "Laisser verrouillé",
@@ -83,7 +86,9 @@ export const recoveryMessages = {
     exportOther: "Andere Änderungen exportieren",
     nothingToExport: "Es gibt keine anderen nicht gesendeten Änderungen, die du exportieren kannst.",
     exportIncomplete:
-      "Der Export ist unvollständig. Einige nicht gesendete Änderungen oder Dateien fehlen darin, weil sie gesperrt sind, sich nicht lesen oder kopieren lassen oder nicht mehr auf diesem iPad sind. Durch den Export wurde nichts gelöscht.",
+      "Der Export ist unvollständig. Einige nicht gesendete Änderungen oder Dateien fehlen darin, weil sie gesperrt oder unvollständig sind, sich nicht exportieren, lesen oder kopieren lassen oder nicht mehr auf diesem iPad sind. Durch den Export wurde nichts gelöscht.",
+    exportWithheld:
+      "Es wurde nichts exportiert. Auf diesem iPad sind für dieses Konto noch nicht gesendete Änderungen oder unvollständige Dateien gespeichert, die sich nicht exportieren lassen. Es wurde nichts gelöscht.",
     removing: "Die Daten dieses Kontos werden von diesem iPad entfernt.",
     removed: "Die Daten dieses Kontos wurden von diesem iPad entfernt.",
     keepLocked: "Gesperrt lassen",
@@ -113,7 +118,9 @@ export const recoveryMessages = {
     exportOther: "Exportar los demás cambios",
     nothingToExport: "No hay otros cambios sin enviar que se puedan exportar.",
     exportIncomplete:
-      "La exportación está incompleta. Faltan algunos cambios o archivos sin enviar porque están bloqueados, no se pueden leer ni copiar, o ya no están en este iPad. La exportación no ha borrado nada.",
+      "La exportación está incompleta. Faltan algunos cambios o archivos sin enviar porque están bloqueados o incompletos, no se pueden exportar, leer ni copiar, o ya no están en este iPad. La exportación no ha borrado nada.",
+    exportWithheld:
+      "No se ha exportado nada. Este iPad aún guarda cambios sin enviar o archivos incompletos de esta cuenta que no se pueden exportar. No se ha borrado nada.",
     removing: "Se están quitando los datos de esta cuenta de este iPad.",
     removed: "Se han quitado los datos de esta cuenta de este iPad.",
     keepLocked: "Dejar bloqueado",
@@ -143,7 +150,9 @@ export const recoveryMessages = {
     exportOther: "Esporta le altre modifiche",
     nothingToExport: "Non ci sono altre modifiche non inviate da esportare.",
     exportIncomplete:
-      "L’esportazione è incompleta. Mancano alcune modifiche o alcuni file non inviati perché sono bloccati, non si possono leggere o copiare, oppure non sono più su questo iPad. L’esportazione non ha rimosso nulla.",
+      "L’esportazione è incompleta. Mancano alcune modifiche o alcuni file non inviati perché sono bloccati o incompleti, non si possono esportare, leggere o copiare, oppure non sono più su questo iPad. L’esportazione non ha rimosso nulla.",
+    exportWithheld:
+      "Non è stato esportato nulla. Questo iPad conserva ancora, per questo account, modifiche non inviate o file incompleti che non si possono esportare. Non è stato rimosso nulla.",
     removing: "È in corso la rimozione dei dati di questo account da questo iPad.",
     removed: "I dati di questo account sono stati rimossi da questo iPad.",
     keepLocked: "Lascia bloccato",

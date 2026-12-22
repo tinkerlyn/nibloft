@@ -16,7 +16,7 @@ export function LockedWork({
   scheme,
   busy,
   failed,
-  incomplete,
+  shortfall,
   run,
   onExport,
 }: {
@@ -26,8 +26,8 @@ export function LockedWork({
   scheme: "dark" | "light";
   busy: boolean;
   failed: boolean;
-  /** The last export lacks work or files (`ExportResult`). */
-  incomplete: boolean;
+  /** What the last export left out (`ExportResult`), as shown to the person. */
+  shortfall?: string;
   run: (action: (flow: AccountRecovery) => Promise<unknown>) => void;
   /** Absent when all that is left is locked: an export would have nothing in it. */
   onExport?: () => void;
@@ -58,9 +58,9 @@ export function LockedWork({
         <Text style={secondary}>{account}</Text>
         {!erasing && !onExport && <Text style={secondary}>{copy.nothingToExport}</Text>}
         {!!importNotice && <Text style={secondary}>{importNotice}</Text>}
-        {incomplete && !erasing && (
+        {!!shortfall && !erasing && (
           <Text accessibilityRole="alert" style={{ color: colors.labelPrimary[scheme] }}>
-            {copy.exportIncomplete}
+            {shortfall}
           </Text>
         )}
         {failed && (

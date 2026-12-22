@@ -359,40 +359,48 @@ it.each(["deleted", "removed", undefined] as const)("passes on what is known onc
   expect(native.deletedMessage.mock.calls).toEqual(removal ? [[removal]] : []);
 });
 
-const exportsWith = (result: "exported" | "incomplete" | "empty") =>
+const exportsWith = (result: "exported" | "incomplete" | "withheld" | "empty") =>
   native.flow.export.mockImplementationOnce(async (...args: unknown[]) => {
     (args[2] as (result: string) => void)(result);
     return result === "exported";
   });
 
-it.each(LOCALES)("says in %s that an export lacks some work, beside every choice that offers one", async (code) => {
-  setLocaleResolver(() => code);
-  const texts = recoveryMessages[code];
-  if (code !== "en") expect(texts.exportIncomplete).not.toBe(copy.exportIncomplete);
-  const choices: [AccountConnection, RecoveryNotice, string][] = [
-    [deleted, locked, texts.exportOther],
-    [{ ...deleted, deletionDisproved: true }, locked, texts.exportOther],
-    [{ identity: account, state: "signed_out" }, { identity: account, phase: "choice" }, texts.export],
-  ];
-  for (const [entry, notice, button] of choices) {
-    native.states.clear();
-    native.announced.mockClear();
-    native.accounts = [entry];
-    native.notices = [notice];
-    expect(screen().texts).not.toContain(texts.exportIncomplete);
-    exportsWith("incomplete");
-    await screen().press(button);
-    expect(screen().texts).toContain(texts.exportIncomplete);
-    expect(native.announced.mock.calls).toEqual([[texts.exportIncomplete]]);
-    // The next try takes it away: closing the share sheet, or a complete export, says nothing.
-    await screen().press(button);
-    expect(screen().texts).not.toContain(texts.exportIncomplete);
-    exportsWith("exported");
-    await screen().press(button);
-    expect(screen().texts).not.toContain(texts.exportIncomplete);
-    expect(native.announced).toHaveBeenCalledTimes(1);
-  }
-});
+const shortfalls = [
+  ["incomplete", "exportIncomplete"],
+  ["withheld", "exportWithheld"],
+] as const;
+it.each(LOCALES.flatMap((code) => shortfalls.map(([result, key]) => [code, result, key] as const)))(
+  "says in %s that an export was %s, beside every choice that offers one",
+  async (code, result, key) => {
+    setLocaleResolver(() => code);
+    const texts = recoveryMessages[code];
+    const message = texts[key];
+    if (code !== "en") expect(message).not.toBe(copy[key]);
+    const choices: [AccountConnection, RecoveryNotice, string][] = [
+      [deleted, locked, texts.exportOther],
+      [{ ...deleted, deletionDisproved: true }, locked, texts.exportOther],
+      [{ identity: account, state: "signed_out" }, { identity: account, phase: "choice" }, texts.export],
+    ];
+    for (const [entry, notice, button] of choices) {
+      native.states.clear();
+      native.announced.mockClear();
+      native.accounts = [entry];
+      native.notices = [notice];
+      expect(screen().texts).not.toContain(message);
+      exportsWith(result);
+      await screen().press(button);
+      expect(screen().texts).toContain(message);
+      expect(native.announced.mock.calls).toEqual([[message]]);
+      // The next try takes it away: closing the share sheet, or a complete export, says nothing.
+      await screen().press(button);
+      expect(screen().texts).not.toContain(message);
+      exportsWith("exported");
+      await screen().press(button);
+      expect(screen().texts).not.toContain(message);
+      expect(native.announced).toHaveBeenCalledTimes(1);
+    }
+  },
+);
 
 it("keeps that answer to the account, the choice and the recovery it was about", async () => {
   native.accounts = [deleted, { ...deleted, identity: neighbour }];

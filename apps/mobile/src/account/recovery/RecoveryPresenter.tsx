@@ -34,11 +34,12 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [failedAccount, setFailedAccount] = useState<string>();
   const failed = !!notice && failedAccount === accountKey(notice.identity);
-  const [incompleteAccount, setIncompleteAccount] = useState<string>();
-  const incomplete = notice?.phase === "choice" && incompleteAccount === accountKey(notice.identity);
-  // The answer was about this recovery, not about a later one of the same account.
-  if (incompleteAccount && !notices.some(({ identity }) => accountKey(identity) === incompleteAccount)) setIncompleteAccount(undefined);
   const copy = recoveryMessages[currentLocale()];
+  const shortfalls = { incomplete: copy.exportIncomplete, withheld: copy.exportWithheld };
+  const [lacking, setLacking] = useState<{ account: string; result: keyof typeof shortfalls }>();
+  const shortfall = notice?.phase === "choice" && lacking?.account === accountKey(notice.identity) ? shortfalls[lacking.result] : undefined;
+  // The answer was about this recovery, not about a later one of the same account.
+  if (lacking && !notices.some(({ identity }) => accountKey(identity) === lacking.account)) setLacking(undefined);
   const scheme = useColorScheme() === "dark" ? "dark" : "light";
   const { accounts, profiles } = useSyncExternalStore(connection.subscribe, connection.getSnapshot);
 
@@ -46,7 +47,7 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
     if (!notice || busy) return;
     setBusy(true);
     setFailedAccount(undefined);
-    setIncompleteAccount(undefined);
+    setLacking(undefined);
     void recoveryAction(notice.identity, action)
       .then((removed) => {
         if (removed) presentRecoveredDeletion(removed);
@@ -65,9 +66,9 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
         shareWork,
         (count) => copy.summary + " (" + count + ")" + (importNotice ? "\n" + importNotice : ""),
         (result) => {
-          if (result !== "incomplete" || !notice) return;
-          setIncompleteAccount(accountKey(notice.identity));
-          AccessibilityInfo.announceForAccessibility(copy.exportIncomplete);
+          if ((result !== "incomplete" && result !== "withheld") || !notice) return;
+          setLacking({ account: accountKey(notice.identity), result });
+          AccessibilityInfo.announceForAccessibility(shortfalls[result]);
         },
       );
       if (!shared && !notice?.locked) await checkLocked(flow);
@@ -140,7 +141,7 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
           scheme={scheme}
           busy={busy}
           failed={failed && !unchecked}
-          incomplete={incomplete}
+          shortfall={shortfall}
           run={run}
           onExport={notice.nothingToExport || unchecked ? undefined : exportWork}
         />
@@ -170,9 +171,9 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
               <Text style={{ color: colors.labelSecondary[scheme] }}>{recoveryAccountLabel(notice.identity, accounts, profiles)}</Text>
               {locked && notice.nothingToExport && <Text style={{ color: colors.labelSecondary[scheme] }}>{copy.nothingToExport}</Text>}
               {!!importNotice && <Text style={{ color: colors.labelSecondary[scheme] }}>{importNotice}</Text>}
-              {incomplete && (
+              {!!shortfall && (
                 <Text accessibilityRole="alert" style={{ color: colors.labelPrimary[scheme] }}>
-                  {copy.exportIncomplete}
+                  {shortfall}
                 </Text>
               )}
               {(failed || unchecked) && (

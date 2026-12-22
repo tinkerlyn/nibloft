@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { FakeAuthenticator } from "../../../../../server/test/fixtures/fake-authenticator.ts";
 import { startFakeOidc } from "../../../../../server/test/oidc-fake.ts";
 import { AccountDeletion, deletionPath, matchesEmail } from "../flow";
@@ -1039,20 +1039,25 @@ it("counts the exported commands and documents together and names both kinds of 
   const stage = await replica.createStaging({ authored: true });
   await replica.appendStaging(stage, Uint8Array.of(3, 4));
   const recovery = f.recovery(f.identity);
+  const result = vi.fn();
   expect(await recovery.deletionCounts()).toEqual({ queued: 1, notSent: 2, documentUpdates: 1, pendingUploads: 1, stagedFiles: 1, otherWork: false });
   expect(
     await recovery.exportBeforeDeletion(
       async (content) => {
         const [summary, json] = content.split("\n\n");
         expect(summary).toBe("Edits: 4");
-        const { commands, documentUpdates } = JSON.parse(json);
+        const { commands, documentUpdates, unreadable } = JSON.parse(json);
+        // Neither the staged file nor the kept upload is in the export.
+        expect(unreadable).toEqual(["unfinished-files", "attachments"]);
         expect(commands.map(({ command }) => command.type)).toEqual(["queued sample", "held sample", "clock skew sample"]);
         // The page's unsent draft row, as the text it typed.
         expect(documentUpdates.map(({ operationId }) => operationId)).toEqual(["unsent-text"]);
         return true;
       },
       (count) => `Edits: ${count}`,
+      result,
     ),
-  ).toBe(true);
+  ).toBe(false);
+  expect(result.mock.calls).toEqual([["incomplete"]]);
   expect(await replica.countAuthoredStaging()).toBe(1);
 }, 30_000);

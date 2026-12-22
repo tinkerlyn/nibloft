@@ -1991,12 +1991,12 @@ describe("account recovery", () => {
         async (text) => {
           const [summary, json] = text.split("\n\n");
           expect(summary).toBe("Unsynced commands: 1");
-          expect(JSON.parse(json!).commands).toMatchObject([{ command: { id, payload: { title: "Saved copy" } } }]);
+          expect(JSON.parse(json!)).toMatchObject({ commands: [{ command: { id, payload: { title: "Saved copy" } } }], unreadable: ["other-work"] });
           return true;
         },
         (count) => "Unsynced commands: " + count,
       ),
-    ).toBe(true);
+    ).toBe(false);
     expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
     expect(await replica.read("SELECT id FROM preference_commands")).toEqual([{ id: "preference-id" }]);
   });

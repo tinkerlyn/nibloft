@@ -107,7 +107,8 @@ export function decodeOutbox(rows: EntryRow[]): Entry[] {
   }));
 }
 
-const unsent =
+/** The commands storage keeps as unsent work. A conflicted edit of any other kind counts as settled. */
+export const unsentCommand =
   `state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR ${propertyCommandSql}
     OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete', 'page.setCover', 'page.setIcon')
     OR json_extract(command, '$.type') GLOB 'savedSearch.*'))`;
@@ -115,9 +116,9 @@ export const notSentFilter = "(state = 'not_sent' OR (state = 'sent' AND reason 
 
 export const pendingSyncWork = {
   owner: "R02",
-  query: `SELECT 1 FROM sync_outbox WHERE (${unsent}) OR (state <> 'applied' AND NOT (${visibleCommand})) UNION ALL SELECT 1 FROM sync_detached_updates LIMIT 1`,
+  query: `SELECT 1 FROM sync_outbox WHERE (${unsentCommand}) OR (state <> 'applied' AND NOT (${visibleCommand})) UNION ALL SELECT 1 FROM sync_detached_updates LIMIT 1`,
   salvage: [
-    { table: "sync_outbox", columns: ["command", "effect", "reason"], where: unsent },
+    { table: "sync_outbox", columns: ["command", "effect", "reason"], where: unsentCommand },
     pendingAccessSalvage,
     { table: "page_cover_drafts", columns: ["command_id", "hash", "size", "filename", "content_type"], where: "hash IS NOT NULL" },
     // sync_detached_updates is salvaged by the storage layer itself (QuarantineSalvage.detachedUpdates).
