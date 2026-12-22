@@ -136,7 +136,7 @@ describe("a set-aside copy beside one with work of its own", () => {
     const recovery = await f.begin("sign_out");
     expect(await recovery.hasExportableWork()).toBe(true);
     const share = vi.fn(async (text: string) => {
-      expect(body(text)).toMatchObject({ ...content, documentUpdates: [], unreadable: ["quarantine"] });
+      expect(body(text)).toMatchObject({ documentUpdates: [], unreadable: ["quarantine"], ...content });
       expect(text).not.toContain("team-page");
       expect(text).not.toContain(Buffer.from(lockedBytes).toString("base64url"));
       return true;
@@ -174,6 +174,11 @@ describe("a set-aside copy beside one with work of its own", () => {
         ["c".repeat(64)],
       );
     });
-    await expectShared(f, { commands: [], fileCells: [{ keptId: "kept", filename: "notes.txt" }] });
+    // Its bytes were never stored here, so the export says that the file is missing too.
+    await expectShared(f, {
+      commands: [],
+      fileCells: [{ keptId: "kept", filename: "notes.txt", separateFile: null }],
+      unreadable: ["quarantine", "attachments"],
+    });
   });
 });

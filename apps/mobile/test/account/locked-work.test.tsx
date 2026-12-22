@@ -5,6 +5,7 @@ import { recoveryMessages } from "../../src/account/recovery/messages";
 import { accountKey, type AccountConnection, type AccountIdentity } from "../../src/connection/types";
 import { LOCALES, setLocaleResolver, t } from "../../src/reuse/i18n";
 import type { RecoveryNotice } from "../../src/sync/native";
+import { attach, loseFile } from "./attachment-fixture";
 import { ipad, lockTeamEdit, lockedWork, revokedSession, settle, stillLocked, type App } from "./deleted-account-fixture";
 
 const native = vi.hoisted(() => ({
@@ -345,6 +346,7 @@ it("shows a failure only for the account it happened to", async () => {
   });
   await screen().press(copy.exportOther);
   expect(screen().texts).toContain(copy.failed);
+  expect(native.announced.mock.calls).toEqual([[copy.failed]]);
   native.notices = [{ ...locked, identity: neighbour }];
   expect(screen().texts).not.toContain(copy.failed);
   await screen().press(copy.keepLocked);
@@ -466,6 +468,30 @@ it("keeps locked work through a revoked session", async () => {
   await sheet.press(copy.keepLocked);
   expect((await publish(app)).titles).toEqual([copy.lockedTitle]);
   expect(await lockedWork(app, account)).toEqual(stillLocked);
+});
+
+it.each(["signed out", "deleted, with locked work"] as const)("says that a missing file is not in the export of an account that was %s", async (state) => {
+  const device = await ipad();
+  const app = device.launch();
+  if (state !== "signed out") await lockTeamEdit(app, account);
+  await loseFile(device, await attach(await app.open(account), "cover"));
+  if (state === "signed out") await app.client.signOut(account);
+  else await app.deleteAccount();
+  await app.recovery(account).finish();
+  const button = state === "signed out" ? copy.export : copy.exportOther;
+  native.share.mockResolvedValueOnce(false);
+  await (await publish(app)).press(button);
+  expect(native.announced).not.toHaveBeenCalled();
+  await (await publish(app)).press(button);
+  const content = native.share.mock.calls[1]![0] as string;
+  expect(content).toContain('"separateFile": null');
+  expect(content).not.toContain("team-page");
+  expect(native.announced.mock.calls).toEqual([[copy.exportIncomplete]]);
+  const after = await publish(app);
+  expect(after.texts).toContain(copy.exportIncomplete);
+  // Each choice stays the person's own.
+  expect(after.titles).toEqual(state === "signed out" ? [copy.export, copy.discard, copy.later] : [copy.keepLocked, copy.exportOther, copy.erase]);
+  if (state !== "signed out") expect(await lockedWork(app, account)).toEqual(stillLocked);
 });
 
 it.each(["export", "discard"] as const)("shows work as locked when it locked after the %s was offered", async (choice) => {

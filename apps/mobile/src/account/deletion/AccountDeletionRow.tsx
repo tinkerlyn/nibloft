@@ -124,7 +124,7 @@ function DeletionSheet({
   const [review, setReview] = useState<Review>();
   const [counts, setCounts] = useState<Counts>();
   const [confirmedFiles, setConfirmedFiles] = useState<string>();
-  const [exportResult, setExportResult] = useState<ExportResult>();
+  const [exportResult, setExportResult] = useState<ExportResult | "failed">();
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -260,7 +260,8 @@ function DeletionSheet({
 
   const copy = recoveryMessages[currentLocale()];
   const exportFeedback =
-    exportResult && { exported: t("mobileDeletion.exported"), incomplete: copy.exportIncomplete, empty: copy.nothingToExport }[exportResult];
+    exportResult &&
+    { exported: t("mobileDeletion.exported"), incomplete: copy.exportIncomplete, empty: copy.nothingToExport, failed: copy.failed }[exportResult];
   useEffect(() => {
     if (message) AccessibilityInfo.announceForAccessibility(message);
   }, [message]);
@@ -329,7 +330,8 @@ function DeletionSheet({
                           t("mobileDeletion.exportSummary", { count }) +
                           (counts?.unfinishedImports ? "\n" + t("mobileImport.discardOnAccountEnd", { count: counts.unfinishedImports }) : ""),
                         setExportResult,
-                      );
+                        // Nothing was asked of the server, so this failure isn't one of the deletion.
+                      ).catch(() => setExportResult("failed"));
                     });
                   }}
                 />

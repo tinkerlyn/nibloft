@@ -102,7 +102,7 @@ discarded, when the file is removed before it is queued, when the cell edit sett
 the account leaves the iPad. Sign-out and account deletion count kept files that are not queued yet as unsent work
 (`pendingFileCellWork`, registered in `sync/native.ts`); queued ones are counted with the outbox. Sharing the unsent work
 (`account/recovery/flow.ts`) lists authorized files with their name, row title and property name and adds their bytes as
-`FileCell-<hash>.<ext>`. A row with a kept file,
+`FileCell-<hash>.<ext>`. When those bytes are gone, the entry stays and the export is incomplete. A row with a kept file,
 and its database, are not evicted under storage pressure until the file is sent or discarded.
 
 When the replica learns that edit access expired or was revoked, it locks pending work for the affected destination.

@@ -8,6 +8,7 @@ import { recoveryMessages } from "../../src/account/recovery/messages";
 import { pendingSurfaceInk } from "../../src/ink/sync/migration";
 import type { AccountConnection } from "../../src/connection/types";
 import { LOCALES, setLocaleResolver, t } from "../../src/reuse/i18n";
+import { attach, loseFile } from "./attachment-fixture";
 import { account, email, ipad, lockTeamEdit, lockedWork, stillLocked, type App } from "./deleted-account-fixture";
 
 type Control = {
@@ -24,7 +25,7 @@ const native = vi.hoisted(() => ({
   texts: new Set<string>(),
   announced: vi.fn(),
   /** What the person does with the share sheet: true shares the file, false closes the sheet. */
-  share: vi.fn(async (..._args: unknown[]) => true),
+  share: vi.fn(async (..._args: unknown[]): Promise<boolean | "incomplete"> => true),
   submit: vi.fn(),
   resume: vi.fn(),
   alert: vi.fn(),
@@ -304,6 +305,48 @@ it.each(LOCALES)("says in %s that locked work is missing from the export, and ke
   expect(native.texts).not.toContain(t("mobileDeletion.exported"));
   expect(native.announced.mock.calls).toEqual([[message]]);
   expect(await lockedWork(app, account)).toEqual(stillLocked);
+});
+
+it.each(LOCALES)("says in %s that a missing file is not in the export, and not that it is still here", async (locale) => {
+  setLocaleResolver(() => locale);
+  const { device, app } = await launch();
+  await loseFile(device, await attach(await app.open(account), "cell"));
+  await openSheet(app);
+  const message = recoveryMessages[locale].exportIncomplete;
+  native.share.mockResolvedValueOnce(false);
+  await tapExport();
+  expect(native.announced).not.toHaveBeenCalled();
+  await tapExport();
+  expect(native.texts).toContain(message);
+  expect(native.texts).not.toContain(t("mobileDeletion.exported"));
+  expect(native.announced.mock.calls).toEqual([[message]]);
+  // The file also still needs its own confirmation before the account can be deleted.
+  await act(async () => find(t("mobileDeletion.email")).onChangeText!(email));
+  expect(find(t("account.deleteAccountButton")).disabled).toBe(true);
+});
+
+it("says so when a file went missing while the export ran", async () => {
+  const { app } = await launch();
+  await attach(await app.open(account), "cell");
+  await openSheet(app);
+  native.share.mockResolvedValueOnce("incomplete");
+  await tapExport();
+  expect(native.texts).not.toContain(exported);
+  expect(native.announced.mock.calls).toEqual([[incomplete]]);
+});
+
+it.each(LOCALES)("says in %s that an export failed, and nothing about the server", async (locale) => {
+  setLocaleResolver(() => locale);
+  const { app } = await launch();
+  await draw(app);
+  await openSheet(app);
+  native.share.mockRejectedValue(new Error("Injected share failure"));
+  await tapExport();
+  await tapExport();
+  const { failed } = recoveryMessages[locale];
+  expect(native.texts).toContain(failed);
+  expect(native.texts).not.toContain(t("mobileDeletion.failed"));
+  expect(native.announced.mock.calls).toEqual([[failed], [failed]]);
 });
 
 it("never calls an export complete that lacks the set-aside copy", async () => {

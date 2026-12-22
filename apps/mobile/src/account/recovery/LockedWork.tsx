@@ -26,7 +26,7 @@ export function LockedWork({
   scheme: "dark" | "light";
   busy: boolean;
   failed: boolean;
-  /** The last export lacks work that is locked or can't be read. */
+  /** The last export lacks work or files (`ExportResult`). */
   incomplete: boolean;
   run: (action: (flow: AccountRecovery) => Promise<unknown>) => void;
   /** Absent when all that is left is locked: an export would have nothing in it. */

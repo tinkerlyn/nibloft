@@ -1624,7 +1624,7 @@ it("warns at sign-out about conflicted appearance, exports the file separately, 
     const manifest = JSON.parse(content.slice(content.indexOf("{")));
     expect(manifest.commands).toHaveLength(2);
     expect(manifest.coverDrafts).toMatchObject([{ hash: coverHash(), separateFile: `Cover-${coverHash()}.png` }]);
-    expect(files).toEqual([{ name: `Cover-${coverHash()}.png`, path: original }]);
+    expect(files).toEqual([{ name: `Cover-${coverHash()}.png`, path: original, hash: coverHash() }]);
     expect(await readFile(files[0].path)).toEqual(coverBytes);
     return true;
   });
@@ -1659,7 +1659,7 @@ it("exports quarantined cover metadata with a verified separate image file", asy
   const share = vi.fn(async (content, files) => {
     expect(content).not.toContain(coverFixture.base64);
     expect(JSON.parse(content.slice(content.indexOf("{"))).coverDrafts).toMatchObject([{ hash: coverHash(), separateFile: `Cover-${coverHash()}.png` }]);
-    expect(files).toEqual([{ name: `Cover-${coverHash()}.png`, path: original }]);
+    expect(files).toEqual([{ name: `Cover-${coverHash()}.png`, path: original, hash: coverHash() }]);
     expect(await readFile(files[0].path)).toEqual(coverBytes);
     return true;
   });

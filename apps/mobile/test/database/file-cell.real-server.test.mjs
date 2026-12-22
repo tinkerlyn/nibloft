@@ -940,8 +940,8 @@ it("exports waiting files with their row, property, name and bytes when the acco
     }),
   ]);
   expect(separate).toEqual([
-    { name: fileName(queued[0].hash, "txt"), path: paths[0] },
-    { name: fileName(waiting[0].hash, "pdf"), path: paths[1] },
+    { name: fileName(queued[0].hash, "txt"), path: paths[0], hash: queued[0].hash },
+    { name: fileName(waiting[0].hash, "pdf"), path: paths[1], hash: waiting[0].hash },
   ]);
   // A copy is not permission to discard: the waiting file and its bytes stay until the person discards them.
   expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });

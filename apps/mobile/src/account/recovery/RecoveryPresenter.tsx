@@ -51,7 +51,10 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
       .then((removed) => {
         if (removed) presentRecoveredDeletion(removed);
       })
-      .catch(() => setFailedAccount(accountKey(notice.identity)))
+      .catch(() => {
+        setFailedAccount(accountKey(notice.identity));
+        AccessibilityInfo.announceForAccessibility(copy.failed);
+      })
       .finally(() => setBusy(false));
   }
 

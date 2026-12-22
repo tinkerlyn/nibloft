@@ -69,12 +69,22 @@ export interface RecoveryJournal {
 }
 
 type CoverExportRow = { command_id: string; hash: string; filename: string; size: number; content_type: string };
-export type RecoveryFile = { name: string; path: string };
+/** `hash` is what a copy of the file must have to count as one. */
+export type RecoveryFile = { name: string; path: string; hash: string };
 
-/** What an export came to. `incomplete`: the shared file lacks unsent work that is locked or can't be read. */
+/** What an export came to. `incomplete`: it lacks unsent work or files that are locked, missing, or can't be read or copied. */
 export type ExportResult = "exported" | "incomplete" | "empty";
 
-type ShareRecovery = (content: string, files?: readonly RecoveryFile[], stillAuthorized?: () => Promise<boolean>) => Promise<boolean>;
+/**
+ * Resolves with whether the person shared the work, or `incomplete` when they shared it without files that could not be
+ * copied. The shared text is then `contentWithout` the names of those files.
+ */
+type ShareRecovery = (
+  content: string,
+  files?: readonly RecoveryFile[],
+  stillAuthorized?: () => Promise<boolean>,
+  contentWithout?: (names: ReadonlySet<string>) => string,
+) => Promise<boolean | "incomplete">;
 
 function coverAttachmentExport(rows: readonly CoverExportRow[], paths: ReadonlyMap<string, string>) {
   const files = new Map<string, RecoveryFile>();
@@ -82,7 +92,7 @@ function coverAttachmentExport(rows: readonly CoverExportRow[], paths: ReadonlyM
     const path = paths.get(hash);
     const extension = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif" }[content_type];
     const name = extension && /^[a-f0-9]{64}$/.test(hash) ? `Cover-${hash}.${extension}` : undefined;
-    if (path && name) files.set(hash, { name, path });
+    if (path && name) files.set(name, { name, path, hash });
     return { commandId: command_id, hash, filename, size, contentType: content_type, separateFile: path && name ? name : null };
   });
   return { metadata, files: [...files.values()] };
@@ -113,7 +123,7 @@ function fileCellExport(rows: readonly FileCellExportRow[], paths: ReadonlyMap<s
     const path = paths.get(row.hash);
     const extension = /\.([A-Za-z0-9]{1,10})$/.exec(row.filename)?.[1];
     const name = /^[a-f0-9]{64}$/.test(row.hash) ? `FileCell-${row.hash}${extension ? "." + extension.toLowerCase() : ""}` : undefined;
-    if (path && name) files.set(row.hash, { name, path });
+    if (path && name) files.set(name, { name, path, hash: row.hash });
     return {
       keptId: row.id,
       commandId: row.command_id,
@@ -138,7 +148,7 @@ function pdfAttachmentExport(intents: readonly FileIntent[], paths: ReadonlyMap<
   const metadata = intents.map(({ title, destination, file }) => {
     const path = paths.get(file.hash);
     const name = `File-${file.hash}.pdf`;
-    if (path) files.set(file.hash, { name, path });
+    if (path) files.set(name, { name, path, hash: file.hash });
     return { title, destination, file, separateFile: path ? name : null };
   });
   return { metadata, files: [...files.values()] };
@@ -585,7 +595,11 @@ export class AccountRecovery {
       const filePages = data.filePages?.files.map(({ file }) => file) ?? [];
       const paths = new Map<string, string>();
       for (const { hash } of [...data.coverDrafts, ...filePages.map(({ file }) => file), ...data.fileCells]) {
-        const path = await replica.originalPath(hash);
+        const path = await replica.originalPath(hash).catch((error: unknown) => {
+          // One file that can't be reached must not hold back the rest of the work.
+          if (error instanceof ReplicaError && (error.code === "file-io" || error.code === "inaccessible")) return null;
+          throw error;
+        });
         if (path) paths.set(hash, path);
       }
       coverExport = coverAttachmentExport(data.coverDrafts, paths);
@@ -597,7 +611,12 @@ export class AccountRecovery {
       const filePages = quarantinedRecoveryFiles(recovered, reason);
       const editLock = quarantinedEditsLocked(recovered, reason);
       const ink = editLock ? { fields: {}, count: 0, unreadable: [] } : withoutHeldFileInk(salvageInkExport(recovered), filePages);
-      const unreadable = [...recovered.unreadable, ...ink.unreadable];
+      const unreadable: string[] = [...recovered.unreadable, ...ink.unreadable];
+      if (!editLock) {
+        // An attachment whose record is damaged can't even be listed.
+        const attachments = { page_cover_drafts: recovered.featureWork.R02, database_file_uploads: recovered.featureWork.D02 };
+        for (const [table, work] of Object.entries(attachments)) if (work?.[table]?.unreadable) unreadable.push(table);
+      }
       const rows = editLock ? [] : recovered.featureWork.R02?.sync_outbox?.rows ?? [];
       const commands = rows.flatMap(({ command, effect, reason }) => {
         try {
@@ -637,23 +656,14 @@ export class AccountRecovery {
       const suppressEmpty = locked || (skipEmpty && !unreadable.length);
       if (suppressEmpty && !commands.length && !captures.length && !ink.count &&
           !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length) return { shared: false, canPurge: false, result: "empty" };
-      const shared = await share(
-        formatExport(
-          summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count),
-          {
-            commands,
-            ...ink.fields,
-            documentUpdates: [],
-            ...(captures.length && { captures }),
-            ...(covers.metadata.length && { coverDrafts: covers.metadata }),
-            ...(pdfs.metadata.length && { filePages: pdfs.metadata }),
-            ...(cells.metadata.length && { fileCells: cells.metadata }),
-            unreadable,
-          },
-        ),
-        [...covers.files, ...pdfs.files, ...cells.files],
+      const { shared, complete } = await shareExport(
+        share,
+        summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count),
+        { commands, ...ink.fields, documentUpdates: [], ...(captures.length && { captures }), unreadable },
+        { coverDrafts: covers, filePages: pdfs, fileCells: cells },
+        unreadable,
       );
-      return { shared: shared && !unreadable.length, canPurge: false, ...(shared && { result: locked || unreadable.length ? "incomplete" : "exported" }) };
+      return { shared: complete, canPurge: false, ...(shared && { result: locked || !complete ? "incomplete" : "exported" }) };
     }
     const commands = data.entries.map(({ command, effect, state, reason }) => ({ command, effect, state, reason }));
     const documentUpdates = data.updates.map(({ page_id, operation_id, bytes }) => ({
@@ -696,28 +706,18 @@ export class AccountRecovery {
         }
       : undefined;
     if (stillAuthorized && !(await stillAuthorized())) return { shared: false, canPurge: false };
-    const shared = await share(
-      formatExport(
-        summary(
-          commands.length + ink.count + captures.length + pdfExport.metadata.length + fileCells.count + (includeUpdatesInCount ? documentUpdates.length : 0),
-        ),
-        {
-          commands,
-          ...ink.fields,
-          ...(unreadable.length && { unreadable }),
-          documentUpdates,
-          ...(captures.length && { captures }),
-          ...(coverExport.metadata.length && { coverDrafts: coverExport.metadata }),
-          ...(pdfExport.metadata.length && { filePages: pdfExport.metadata }),
-          ...(fileCells.metadata.length && { fileCells: fileCells.metadata }),
-        },
+    const { shared, complete } = await shareExport(
+      share,
+      summary(
+        commands.length + ink.count + captures.length + pdfExport.metadata.length + fileCells.count + (includeUpdatesInCount ? documentUpdates.length : 0),
       ),
-      [...coverExport.files, ...pdfExport.files, ...fileCells.files],
+      { commands, ...ink.fields, documentUpdates, ...(captures.length && { captures }) },
+      { coverDrafts: coverExport, filePages: pdfExport, fileCells },
+      unreadable,
       stillAuthorized,
     );
     // A copy of ink isn't permission to discard it. Also check the live
     // guards after the share sheet closes, in case more work arrived.
-    const complete = shared && !unreadable.length;
     const canPurge =
       complete &&
       !includeUpdatesInCount &&
@@ -727,7 +727,7 @@ export class AccountRecovery {
       !data.pendingUploads &&
       !(await replica.hasAuthoredStaging()) &&
       !(await this.manager.hasOtherUnsentWork(replica, "R02", "R05"));
-    const lacksWork = unreadable.length || data.editsLocked || filePages?.locked;
+    const lacksWork = !complete || data.editsLocked || filePages?.locked;
     return { shared: complete, canPurge, ...(shared && { result: lacksWork ? "incomplete" : "exported" }) };
   }
 }
@@ -799,6 +799,30 @@ function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => 
   });
 }
 
-function formatExport(summary: string, data: object): string {
-  return summary + "\n\n" + JSON.stringify({ version: 1, ...data }, null, 2) + "\n";
+/**
+ * Shares the work with its attachments. An entry names its separate file only if that file goes with it. `complete` is
+ * whether the person shared it with every file, and with nothing in it that can't be read.
+ */
+async function shareExport(
+  share: ShareRecovery,
+  summary: string,
+  work: object,
+  attachments: Record<string, { metadata: readonly { separateFile: string | null }[]; files: readonly RecoveryFile[] }>,
+  unreadable: readonly string[],
+  stillAuthorized?: () => Promise<boolean>,
+) {
+  const lists = Object.entries(attachments).filter(([, { metadata }]) => metadata.length);
+  const missing = lists.some(([, { metadata }]) => metadata.some(({ separateFile }) => !separateFile));
+  const contentWithout = (names: ReadonlySet<string>) => {
+    const lacking = [...unreadable, ...(missing || names.size ? ["attachments"] : [])];
+    const listed = lists.map(([list, { metadata }]) => [
+      list,
+      metadata.map((entry) => (entry.separateFile && names.has(entry.separateFile) ? { ...entry, separateFile: null } : entry)),
+    ]);
+    const data = { version: 1, ...work, ...(lacking.length && { unreadable: lacking }), ...Object.fromEntries(listed) };
+    return summary + "\n\n" + JSON.stringify(data, null, 2) + "\n";
+  };
+  const files = lists.flatMap(([, entry]) => entry.files);
+  const result = await share(contentWithout(new Set()), files, stillAuthorized, contentWithout);
+  return { shared: !!result, complete: result === true && !missing && !unreadable.length };
 }
