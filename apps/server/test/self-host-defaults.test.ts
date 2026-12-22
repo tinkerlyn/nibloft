@@ -140,7 +140,9 @@ it("keeps a pre-policy self-host workspace usable after upgrading with policy st
         expect(ok(await owner.get(workspacePolicy))).toEqual(expectedPolicy);
 
         const device = bearer((await signInDevice(anon, owner)).access_token);
-        expect(ok(await anon.request("GET", `/api/mobile/v1/workspaces/${workspaceId}/policy`, undefined, device))).toEqual(expectedPolicy);
+        const devicePolicy = ok(await anon.request("GET", `/api/mobile/v1/workspaces/${workspaceId}/policy`, undefined, device));
+        // Only the device response confirms that the account owns this workspace directly.
+        expect(devicePolicy).toEqual({ ...expectedPolicy, ownedByCurrentAccount: true });
         const { plugins } = ok(await owner.get("/api/plugins"));
         expect(plugins).toEqual(
           expect.arrayContaining([expect.objectContaining({ id: "embed", enabled: false }), expect.objectContaining({ id: "timer", enabled: true })]),

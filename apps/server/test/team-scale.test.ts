@@ -198,7 +198,10 @@ it("keeps personal and team views and usage consistent across imports and a memb
 
   async function checkPolicy(workspaceId: string, expected: Policy) {
     const browser = json<Policy>(await member.get(`/api/auth/workspaces/${workspaceId}/policy`));
-    expect(json(await device(`${mobileBase}/workspaces/${workspaceId}/policy`))).toEqual(browser);
+    expect(browser).not.toHaveProperty("ownedByCurrentAccount");
+    // Only the device response confirms direct ownership, and only for the member's own workspace, never a team's.
+    const attestation = workspaceId === personal ? { ownedByCurrentAccount: true } : {};
+    expect(json(await device(`${mobileBase}/workspaces/${workspaceId}/policy`))).toEqual({ ...browser, ...attestation });
     expect(browser).toMatchObject(expected);
     expect(browser.features.publicLinks).toBe(expected.features.publicLinks);
   }
