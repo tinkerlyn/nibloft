@@ -476,6 +476,13 @@ export class DocumentSession {
   private aside: StoredRow[] = [];
   /** The build set rows aside and has not applied a read of the server's state since: the page is incomplete until then. */
   private unread = false;
+  /** Rows the server took since the last read left: what the next one is compared with holds them too (`fetch`). */
+  private taken: Uint8Array[] = [];
+  /**
+   * With rows set aside, the stored copy deletes something the server has not deleted: possibly half of a move whose
+   * other half waits in one of those rows. The page is incomplete until they have their place or the server deletes it.
+   */
+  private torn = false;
   private tooLarge = false;
   private failed = false;
   /**
@@ -691,6 +698,7 @@ export class DocumentSession {
     this.blocked = found.blocked;
     this.aside = aside;
     this.unread = aside.length > 0;
+    this.torn = false;
     this.incomplete = broken || pending(doc) || this.unread;
     this.tooLarge = !!found.body && found.body.body.length > SNAPSHOT_LIMIT;
     this.bodyVersion = found.body?.version;
@@ -746,6 +754,7 @@ export class DocumentSession {
     this.body = undefined;
     this.replaced = [];
     this.aside = [];
+    this.taken = [];
     this.verify = false;
   }
 
@@ -890,6 +899,7 @@ export class DocumentSession {
       } catch {
         // Not decodable: the next read's state vector holds it.
       }
+      this.taken.push(bytes);
     }
     this.acknowledged = Math.max(this.acknowledged, rows[rows.length - 1]!.sequence);
   }
@@ -949,6 +959,14 @@ export class DocumentSession {
       const vector = Y.encodeStateVector(this.context!.doc);
       whole = full || vector.length > VECTOR_LIMIT;
       acknowledged = this.acknowledged;
+      // A server that lacks a row it took before this request leaves has lost it, as it can lose what it served.
+      for (const bytes of this.taken.splice(0)) {
+        try {
+          if (this.known) this.known = union(this.known, contentOf(bytes));
+        } catch {
+          // Not decodable: not compared.
+        }
+      }
       snapshot = await wire.snapshot(this.pageId, edited.generation, whole ? undefined : vector, requests.beforeSend(check));
     } catch (error) {
       if (poller.throttled(error) || !(error instanceof ConnectionError)) return;
@@ -965,7 +983,6 @@ export class DocumentSession {
       // A row set aside that this read gave its place back is compared with the server's state by the next one.
       this.verify = this.aside.length < aside;
       this.unread = false;
-      this.updateIncomplete();
       this.pulledAcknowledged = Math.max(this.pulledAcknowledged, acknowledged);
     });
   }
@@ -1016,11 +1033,15 @@ export class DocumentSession {
     if (!built()) return false;
     if (server) this.tracker?.serverHolds(server.sv);
     this.apply(epoch, edited, update, head?.sequence);
+    // Sent alone, a deletion that is half of a move would take the text from everyone, and an edit made while the page
+    // hides that text could too. So nothing the server lost is sent, and the page takes no edits, in this same turn.
+    this.torn = this.aside.length > 0 && !(server && this.known && covers(server, Y.createSnapshot(this.known.ds, new Map())));
     applied?.();
+    this.updateIncomplete();
     // What the server lost becomes a local row that the sender owns from now on: it is not compared again.
-    if (server && this.known) this.known = lost ? server : union(this.known, server);
+    if (server && this.known) this.known = lost && !this.torn ? server : union(this.known, server);
     this.repairMoves(epoch, edited);
-    if (lost && server) await this.restoreLost(epoch, edited, server, snapshot.stateVector);
+    if (lost && server && !this.torn) await this.restoreLost(epoch, edited, server, snapshot.stateVector);
     return true;
   }
 
@@ -1163,30 +1184,40 @@ export class DocumentSession {
   }
 
   /**
-   * Tries the rows set aside again once server state was applied: one that now has everything it builds on shows, counts
-   * as server state the iPad holds, and is compared with the server's by the next read, which finds whether the server
-   * lacks it (`restoreLost`).
+   * Tries the rows set aside again once server state was applied: one that now has everything it builds on shows, and is
+   * compared with the server's by the next read, which finds whether the server lacks it (`restoreLost`). What the rows
+   * add counts as server state the iPad holds, also what a row that still waits adds: its deletions apply as soon as
+   * their text is there, so until the next read says otherwise they are half of a move (`torn`).
    */
   private placeAside(doc: Y.Doc) {
     if (!this.aside.length || pending(doc)) return;
     const waiting: StoredRow[] = [];
+    let deletes = false;
+    const note = ({ origin, deleteSet, beforeState, afterState }: Y.Transaction) => {
+      if (origin !== SESSION_REMOTE_ORIGIN) return;
+      deletes ||= deleteSet.clients.size > 0;
+      const added = new Map([...afterState].filter(([client, clock]) => clock > (beforeState.get(client) ?? 0)));
+      if (this.known) this.known = union(this.known, Y.createSnapshot(deleteSet, added));
+    };
+    doc.on("afterTransaction", note);
     for (const row of this.aside) {
       try {
         Y.applyUpdate(doc, row.bytes, SESSION_REMOTE_ORIGIN);
       } catch {
         // Not decodable: the next build says so.
       }
-      if (pending(doc)) {
-        dropWaiting(doc);
-        waiting.push(row);
-      } else if (this.known) this.known = union(this.known, contentOf(row.bytes));
+      if (!pending(doc)) continue;
+      dropWaiting(doc);
+      waiting.push(row);
     }
+    doc.off("afterTransaction", note);
     if (waiting.length < this.aside.length) this.verify = true;
+    this.torn = waiting.length > 0 && (this.torn || deletes);
     this.aside = waiting;
   }
 
   private updateIncomplete() {
-    const incomplete = this.unread || (!!this.context && pending(this.context.doc));
+    const incomplete = this.unread || this.torn || (!!this.context && pending(this.context.doc));
     if (incomplete === this.incomplete) return;
     this.incomplete = incomplete;
     this.publish();

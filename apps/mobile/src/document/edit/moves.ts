@@ -32,9 +32,10 @@ export type TrackedDocument = {
 
 /**
  * Finds the acknowledged rows that leave the document waiting, when the body and every unsent row are applied whole, and
- * takes what waits out of the document: it is complete without them. The server took them and lost what they build on,
- * so they are server state the iPad holds a part of, and nothing the person typed waits for them. Returns no row, and
- * leaves the document waiting, when the body or an unsent row waits too: that page stays incomplete.
+ * takes what waits out of the document. What applied of them stays, and can be half of a move (`torn` in session.ts).
+ * The server took them and lost what they build on, so they are server state the iPad holds a part of, and nothing the
+ * person typed waits for them. Returns no row, and leaves the document waiting, when the body or an unsent row waits
+ * too: that page stays incomplete.
  */
 function setAside(doc: Y.Doc, body: Uint8Array | undefined, rows: readonly StoredRow[]): StoredRow[] {
   if (!pending(doc)) return [];
@@ -53,7 +54,7 @@ function setAside(doc: Y.Doc, body: Uint8Array | undefined, rows: readonly Store
  * Every local row is applied as one of this iPad's own transactions, so the tracker infers the moves it made, except an
  * unacknowledged row that carries server state: that one holds what other replicas wrote. A fresh random client ID for
  * every build: a rebuilt document never reuses the clocks of an earlier one. Acknowledged rows that wait for text no
- * copy holds are set aside (`setAside`), and the document is complete without them.
+ * copy holds are set aside (`setAside`).
  */
 export function openTracked(body: Uint8Array | undefined, rows: readonly StoredRow[]): TrackedDocument {
   const doc = new Y.Doc({ gc: false });

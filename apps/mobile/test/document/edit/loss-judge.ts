@@ -1,5 +1,5 @@
 /**
- * Judges the seeds of `loss.random.test.ts`: which words the person saw last are lost, and which show twice. No imports
+ * Judges the seeds of the loss walks (loss-walk.ts): which words the person saw last are lost, and which show twice. No imports
  * and no syntax Node cannot strip: `loss-compare.mjs` reads this file as it is.
  */
 
@@ -25,6 +25,10 @@ export type LossLine = {
   blocked: string | null;
   /** Requests of the page after the loss. */
   requests: number;
+  /** Why the page takes no edits at the end, or null when it takes them. */
+  readOnly: string | null;
+  /** `loss-closed.random.test.ts`: the server, the recovery text and the requests before the page was opened again. */
+  whileClosed?: { server: string; recovered: string; requests: number };
 };
 
 /** Words of the first page (s…), of the browser (w…) and of the iPad (i…); each is written once in a seed. */
@@ -53,7 +57,8 @@ export function words(text: string): Map<string, number> {
  *   words, and words it held before the loss and not after it (typing it had taken, a word undo had brought back there).
  * - `both`: typing on the page and in the recovery text too.
  * - `twice`: a word on the page more often than the person saw it.
- * - `left`, `blocked`, `differs`: rows still unsent, the page blocked, the iPad's page not the server's.
+ * - `left`, `blocked`, `readOnly`, `differs`: rows still unsent, the page blocked, the page read-only, and, while it takes
+ *   edits, the iPad's page not the server's.
  */
 export function judge(line: LossLine) {
   const [server, recovered, shown] = [words(line.server), words(line.recovered), words(line.shown)];
@@ -69,7 +74,8 @@ export function judge(line: LossLine) {
     twice: [...server].filter(([word, count]) => !word.startsWith("w") && count > Math.max(1, shown.get(word) ?? 0)).map(([word]) => word),
     left: line.left,
     blocked: line.blocked ? [line.blocked] : [],
-    differs: line.final === line.server ? [] : ["the iPad's page"],
+    readOnly: line.readOnly ? [line.readOnly] : [],
+    differs: line.final === line.server || line.readOnly ? [] : ["the iPad's page"],
   };
 }
 export type Verdict = ReturnType<typeof judge>;

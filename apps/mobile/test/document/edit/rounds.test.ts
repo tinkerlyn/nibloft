@@ -374,6 +374,29 @@ describe("typing merged with typing nothing can place", () => {
     await rounds(w, d, 6);
     expect(await d.rows()).toEqual([]);
     expect({ page: text(w), recovered: await d.recovered() }).toEqual({ page: ["alpha mine more", "keep"], recovered: " Y" });
+  }, 20_000);
+
+  // Two openings of the page: the rows of one do not merge with the other's. The second cuts what the first typed and
+  // pastes it behind the browser's word: the typing and its deletion go to the page, the copy to the recovery text. When
+  // the first opening also typed behind that word, its typing goes there whole, " mine" as typed and as pasted.
+  it.each([
+    [false, " mine"],
+    [true, " mine far mine"],
+  ])("does not show typing of an earlier opening on the page too after cut and paste (typing nothing can place next to it: %s)", async (far, recovered) => {
+    const { d, a, refused } = await besideTheBrowser(false, [1, "keep".length]);
+    expect(a.type(" mine", 0).status).toBe("applied");
+    if (far) expect(a.type(" far", 1).status).toBe("applied");
+    await d.settle();
+    a.close();
+    await d.settle();
+    const b = d.open();
+    await d.settle();
+    expect(b.remove(0, "alpha bravo".length, "alpha bravo mine".length).status).toBe("applied");
+    await d.settle();
+    expect(b.paste(" mine").status).toBe("applied");
+    await d.settle();
+    expect(b.text()).toEqual(["alpha bravo", far ? "keep web far mine" : "keep web mine"]);
+    expect(await refused()).toEqual({ page: ["alpha bravo", "keep"], recovered });
   });
 
   // Why a refused row is never cut into the part the server can place and the rest: Backspace at the start of "Beta"
@@ -1620,6 +1643,83 @@ describe("what the server lost, after signing in again", () => {
     });
   }
 });
+
+describe("what the server loses right after it took it from the iPad", () => {
+  // The iPad has the reply and no read of the server's state since: what it sent counts as state the server held.
+  for (const strict of [false, true]) {
+    for (const read of [false, true]) {
+      it.each(["typing", "a deletion"] as const)(
+        `is found by the next read and sent again, once: %s (strict ${strict}, a read in between: ${read})`,
+        async (edit) => {
+          const { w, d, a } = await opened([p("alpha bravo"), p("keep")], strict);
+          await rounds(w, d, 1);
+          const before = w.server.snapshot("p").update;
+          const status = edit === "typing" ? a.type(" mine", 0).status : a.remove(0, "alpha".length, "alpha bravo".length).status;
+          expect(status).toBe("applied");
+          await d.settle();
+          await d.send();
+          expect(await d.rows()).toEqual([]);
+          const sent = [edit === "typing" ? "alpha bravo mine" : "alpha", "keep"];
+          expect(text(w)).toEqual(sent);
+          if (read) {
+            await w.time.advance(PROBE_INTERVAL);
+            await d.settle();
+          }
+          w.server.restore("p", before);
+          w.server.receipts.clear();
+          browser(w).append("later");
+          const requests = sends(w);
+          await rounds(w, d, 4);
+          expect(text(w)).toEqual([...sent, "later"]);
+          expect(a.text()).toEqual(text(w));
+          expect(sends(w) - requests).toBe(1);
+          expect(await d.recovered()).toBeUndefined();
+          expect(state(d)).toEqual(EDITABLE);
+        },
+      );
+    }
+  }
+
+  it("leaves nothing of what was sent in a session whose access ends before the next read", async () => {
+    const { w, d, a } = await opened([p("alpha"), p("keep")], false);
+    await rounds(w, d, 1);
+    expect(a.type(" mine", 0).status).toBe("applied");
+    await d.settle();
+    await d.send();
+    expect(text(w)).toEqual(["alpha mine", "keep"]);
+    const session = d.sessions.session("p") as unknown as { taken: Uint8Array[] };
+    expect(session.taken.length).toBe(1);
+    await d.publish({ frames: [] });
+    await d.settle();
+    await finishSearchPurges(d.replica);
+    expect(await scanReplica(d.replica, [" mine"])).toEqual([]);
+    // The pane is still open and keeps its session.
+    expect(session.taken).toEqual([]);
+  });
+});
+
+// Known fault (the README, "Not yet supported"), on `main` too. The browser sends only what it typed last, which builds on
+// text the server lost: the server's copy keeps it waiting, and the iPad's repair does not copy it behind the moved text.
+it.fails.each([false, true])(
+  "FAULT: keeps what a browser typed behind text the iPad moved, when it also builds on text the server lost (strict: %s)",
+  async (strict) => {
+    const { w, d, a } = await opened([p("alpha"), p(" keep")], strict);
+    const before = w.server.snapshot("p").update;
+    const web = browser(w);
+    web.append("unsaved");
+    await rounds(w, d, 1);
+    w.fault.send = failing;
+    expect(a.edit({ type: "joinBackward", at: { block: a.view!.blocks[1]!.ref, offset: 0 } }).status).toBe("applied");
+    await d.settle();
+    w.server.restore("p", before);
+    web.insert(1, " keep".length, " word");
+    w.fault.send = undefined;
+    d.drafts.sender.resume();
+    await rounds(w, d, 6);
+    expect(await d.rows()).toEqual([]);
+    expect(text(w)).toEqual(["alpha keep word", "unsaved"]);
+  },
+);
 
 describe("a naming row next to typing nothing can place", () => {
   /**
