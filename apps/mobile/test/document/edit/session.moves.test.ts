@@ -1192,10 +1192,13 @@ describe("a kill between a read and the settle it leads to", { timeout: 30_000 }
       await d.publish({ frames: [{ ...page("p"), locked: true } as ReturnType<typeof page>] });
       await d.settle();
       expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: "not-writable" });
+      const reads = countReads(w);
       for (let i = 0; i < 2; i++) {
         await w.time.advance(PROBE_INTERVAL);
         await d.settle();
       }
+      // Not polled either: a read it would not store is not made.
+      expect(reads.reads).toBe(0);
       // A read stored now, without the settle a read-only build does not make, could not be settled by any later build.
       expect(a.text()).toEqual(["Alpha lineBeta line"]);
       expect(await origins(d)).toEqual(["local"]);
@@ -1432,6 +1435,51 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       expect(await d.recovered()).toBe(" one\n two");
     });
   }
+
+  it("through the download queue, the page opened while its newer body downloads: the session follows the typing, the body write adds nothing, and the typing shows once", async () => {
+    const { w, d, senderOnline } = await closedJoin({ realQueue: true });
+    // The page opens as the queue fetches the newer body: the write that stores it finds the page held by the session,
+    // which applies the body and repairs itself (`refreshBody`).
+    const server = w.server as unknown as { snapshot: (pageId: string) => { update: Uint8Array } };
+    const snapshot = server.snapshot.bind(server);
+    let b: TestPane | undefined;
+    server.snapshot = (pageId) => {
+      b ??= d.open();
+      return snapshot(pageId);
+    };
+    cleanup.push(async () => void (server.snapshot = snapshot));
+    const close = d.queue!.viewPage("p");
+    await d.settle();
+    close();
+    expect(b).toBeDefined();
+    server.snapshot = snapshot;
+    d.sendContext.online = senderOnline;
+    for (let i = 0; i < 3; i++) {
+      await d.send();
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    expect(b!.text()).toEqual(["Alpha lineBeta line ipadtyped"]);
+    expect(text(w)).toEqual(["Alpha lineBeta line ipadtyped"]);
+    expect(await d.rows()).toEqual([]);
+    once(w, ["ipadtyped"], b!.text());
+  });
+
+  it("typing undone and written again by redo, in a paragraph the browser deletes: the redo's row does not hold its text, so it waits for access to end, which offers it once", async () => {
+    const typing = (a: TestPane) => {
+      expect(a.type(" qabc").status).toBe("applied");
+      expect(a.undo().status).toBe("applied");
+      expect(a.redo().status).toBe("applied");
+      expect(a.text()).toEqual(["Alpha line", "Beta line qabc"]);
+    };
+    const { d } = await closedJoin({ typing, act: (web) => web.remove(1) });
+    await d.download();
+    // Its text is in the typed text of the row the undo deleted, not of the redo's: when not sure, nothing is taken.
+    expect(await d.recovered()).toBeUndefined();
+    await d.publish({ frames: [] });
+    await d.settle();
+    expect(occurrences((await d.recovered()) ?? "", "qabc")).toBe(1);
+  });
 
   it("own typing the server took though its reply was lost stays out of the recovery text: the browser's copy shows it", async () => {
     const w = await world(cleanup);

@@ -145,6 +145,26 @@ describe("the body write of a page without unsent editor rows is byte for byte t
       },
       rows: ["local:0"],
     },
+    {
+      what: "unsent editor rows on a page whose draft has not retired (they keep the drafts' lifecycle)",
+      before: async (w, d) => {
+        const a = d.open();
+        await d.settle();
+        d.sendContext.online = () => false;
+        a.type(" waiting");
+        await d.settle();
+        a.close();
+        await d.settle();
+        await d.replica.write(function* (tx) {
+          yield* tx.run(
+            { table: "document_drafts", key: "p" },
+            "INSERT INTO document_drafts(page_id, create_id, session, generation, database_id) VALUES ('p', 'create-1', ?, ?, NULL)",
+            [w.catalog.session, w.catalog.generation],
+          );
+        });
+      },
+      rows: ["local:0"],
+    },
   ];
 
   for (const { what, before, rows } of cases) {

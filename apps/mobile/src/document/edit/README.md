@@ -1633,9 +1633,9 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   typed after access ended is stored. Such text is not recovered: it was never committed. **A refused row** breaks
   the chain the same way, but the session does not turn `failed`: whatever reaches it first, the refusal or the
   session's own read of the purge, it rebuilds from the replica, which then shows the page `ended`, `unsupported`,
-  `waiting` or open again. `failed` is only for a write that failed, which `retry()` answers A read's group that fails to be
-  written with no typing behind it rebuilds the session editable instead: only server state was lost, which the next
-  read brings again.
+  `waiting` or open again. `failed` is only for a write that failed, which `retry()` answers. A read's group that
+  fails to be written with no typing behind it rebuilds the session editable instead: only server state was lost,
+  which the next read brings again.
 - **The head marks what a build stands on.** Every write that turns a page's rows into recovery text, renumbers
   them or deletes rows the editing document built on deletes its head in the same commit: access ending
   (`endDocumentAccess`), which the sender also runs on `409 unsupported_page_type` while the catalog still lists the
@@ -3482,8 +3482,11 @@ puts it there. An open session applies a newer body itself and repairs (`refresh
 2. **Typing whose place is gone becomes recovery text.** Then, in the same write (`recoverPlaceless`): the iPad's own
    units from unsent editor rows that a build from the newer body and the rows holds only as collected placeholders,
    that no stored row deletes and that the server never held. A unit the server holds (sent, its reply lost) was there
-   for the device that deleted or moved it: delete wins, and that device's copy may show it. Each piece is taken out of its row's typed text (`moveTypedToRecovery`), so access
-   ending later does not offer it twice, and a naming row deletes its units, so a strict send of the rows is taken.
+   for the device that deleted or moved it: delete wins, and that device's copy may show it. The text is read from the
+   rows' own bytes in the order it was typed, so typing out of order at one place is found too, a row's piece on a
+   line of its own. Each piece is taken out of its row's typed text (`moveTypedToRecovery`), so access ending later
+   does not offer it twice, and a naming row deletes its units, so a strict send of the rows is taken. The same holds
+   for a paragraph the browser deleted and a list it removed whole (`session.moves.test.ts`, plain and strict).
    The naming row passes the strict round's guard (`namingGuard` in `strict.ts`, the same implementation): it names
    only units the page's own unsent rows inserted, each deleted or collected in the server's state with the rows
    applied; acknowledged typing is never named. A piece whose text is not in its row's typed text stays as it is. Run
