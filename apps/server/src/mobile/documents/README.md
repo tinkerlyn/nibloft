@@ -74,8 +74,11 @@ While staging, the server collects for each fresh update:
 
 A **content unit** is a sequence item (not a map entry) holding text (`ContentString`), an embed (`ContentEmbed`) or a
 node (`ContentType`): characters, inline embeds, paragraphs, text nodes, list items, hard breaks and other atoms.
-Formatting marks (`ContentFormat`), attributes (map entries, whatever their value) and deleted placeholders are not
-content.
+Formatting marks (`ContentFormat`) and deleted placeholders are not content, and neither is an attribute (a map entry),
+whatever its value. When the value is itself a Yjs type, which no editor writes, the characters, embeds and nodes in
+that type's own sequence are content like any others (**an attribute whose value is a Yjs type (no editor writes
+one)**, three tests: an empty type deleted with its node is taken, one holding text is refused as `deletes_unnamed`,
+and one set on a node the server collected is taken empty and refused as `arrives_deleted` holding text).
 
 The batch is refused when a collected unit is not in the union of the delete sets of the request's fresh updates. In
 one sentence: a strict batch is taken only if it names everything it deletes and everything of its own that is deleted
@@ -89,10 +92,10 @@ on arrival.
   inserts it (**is found when the browser's join is in a …, and taken once the typing is named**; **counts a name in
   any fresh update of the batch, an earlier one too**). Naming part of a unit's characters is not enough (the same
   first test).
-- **Only fresh updates count.** An update taken earlier under its ID adds nothing, because its delete set was applied
-  when it was taken: what it names was deleted before this batch began, so no update of the batch can delete it again,
-  and it cannot name content the batch brings in, which the server did not hold then (**answers taken updates with
-  their saved receipts, strict or not, and keeps them through a refused mix**).
+- **Only fresh updates count.** An update taken earlier under its ID adds nothing, and counting it too would change no
+  answer, so no test can observe the difference: its delete set was applied when it was taken, so what it names was
+  deleted before this batch began and no update of the batch can delete it again, and it cannot name content the
+  batch brings in, which the server did not hold then.
 - **Names refer to what the server holds.** A delete set naming an item the server lacks leaves the update pending, as
   without strict mode: `409 document_dependencies_missing`. An edit and the repair naming its content therefore travel
   in one request, the edit first (**refuses a name for content the server lacks as missing dependencies, so the edit
@@ -110,14 +113,32 @@ snapshot difference to repair anyway, and the rule is deterministic over the sta
 repair before sending it. The message is user-visible text in the user's language, in all five languages
 (`error.documentUpdateHidesContent`).
 
-The check runs inside the immediate transaction after staging and before anything is written but the receipt retention
-cutoff, which the refusal rolls back with the transaction. Nothing is committed: the stored Yjs state and revision, the
-JSON projection, search text, edit stamp, history versions and their authors, receipts, changes journal and Document
-head, mentions, reminders, backlinks and other delivery intent, the live room's content and what its browser peers
-receive all stay as they were (**leaves the body, projection, search, history and its authors, receipts, journal,
-head, effects, room and peers as they were**, which compares each item by item before and after a refused batch that
-would have added a mention, a page link and a date reminder, then checks that the browser's next version is credited
-to the browser's user alone). The fixture cases also check the stored body after each refusal.
+**Order of refusals.** A strict request meets the route's checks in this order: the request limits, the envelope
+(`400 invalid_input`), access and generation, the update IDs (`409 document_update_expired`,
+`document_update_id_reused`, `document_clock_skew`), the write budget (`429 too_many_requests`) and the Document's size
+(`413 document_too_large`); then, update by update, decoding and applying (`400 invalid_document_update`) and missing
+dependencies (`409 document_dependencies_missing`); then the strict check (`409 document_update_hides_content`); and
+last the projection of the resulting body (`400 invalid_document_update` when it cannot be projected,
+`413 document_too_large` above 16 MiB). So a batch repaired after a strict refusal can still be refused by the
+projection.
+
+**A failure of the check itself** refuses the request with `400 invalid_document_update`, as an update Yjs cannot apply
+is, with nothing committed; it never becomes a server error (**a failure of the check itself**: a throw injected into
+each step, and a failure inside Yjs's transaction kept for the end). Strict mode never answers with a server error where
+plain mode takes an update or refuses it: over 3,000 mutated updates on two server states, it gave plain mode's answer
+or refused the update as `document_update_hides_content`, and the check itself never failed (**never answers with a
+server error where plain mode takes the update or refuses it, over mutated updates**).
+
+The check runs inside the immediate transaction after staging. Before it, only the receipt retention step has written:
+it advances the retention cutoff, deletes receipts past it in the four receipt tables, and expires the bootstrap reply,
+personal receipts and database creates past it. A refusal rolls all of that back with the transaction. Nothing is
+committed: the stored Yjs state and revision, the JSON projection, search text, edit stamp, history versions and their
+authors, receipts, changes journal and Document head, mentions, reminders, backlinks and other delivery intent, the live
+room's content and what its browser peers receive all stay as they were (**leaves the body, projection, search, history
+and its authors, receipts, journal, head, effects, room and peers as they were**, which compares each item by item
+before and after a refused batch that would have added a mention, a page link and a date reminder, then checks that the
+browser's next version is credited to the browser's user alone). The fixture cases also check the stored body after each
+refusal.
 
 A refused batch is charged like any batch with fresh IDs, since the server staged the Document (**charges a refused
 batch like any batch with fresh IDs, against the session's write budget**).
@@ -203,10 +224,20 @@ Pinned by **does not count attributes or marks it deletes with a node** and the 
   holds a deleted item or a `GC` there. Through the route: the fixture cases and **is found when the browser's join is
   in a …** on all three server states, and **is found when the update's own delete set takes the node it types into,
   in the same transaction**.
-- The decoder drops `parentSub` when an item has an origin, but the item's info byte keeps bit 6 for a map entry, and
-  its low five bits name the content (`Item.write`). `assertUpdateEncoding`'s decoder records the info bytes as it
-  checks the encoding; there is no second decoder (**keeps the map-entry bit in an item's info byte when the update
-  leaves the key out, and these content types**, which fails if a Yjs upgrade changes the info byte's meaning).
+- An item's info byte names its content in its low five bits and sets bit 6 for a map entry (`Item.write`), but Yjs
+  reads bit 6 only for an item without an origin: one with an origin takes its parent and key from its neighbour when
+  it integrates, and the decoder drops the key. So an item counts as a map entry when the item stored for it has a
+  key; where it landed as a `GC` struct, when it has no origin and bit 6 set, as Yjs reads it; an item with an origin
+  that landed as a `GC` struct counts as content (**reads a map entry from the stored item, not from bit 6 of an item
+  with an origin, which Yjs ignores**). `assertUpdateEncoding`'s decoder records the info bytes as it checks the
+  encoding; there is no second decoder (**keeps the map-entry bit in an item's info byte when the update leaves the key
+  out, and these content types**, which fails if a Yjs upgrade changes the info byte's meaning).
+- Yjs integrates only the last group of structs an update lists for a client (`readClientsStructRefs`), while
+  `decodeUpdate` returns them all. The check reads only that last group, and only the clocks the store holds after the
+  update, so content Yjs never integrated is not judged (**judges an update that lists a client twice by the group Yjs
+  integrates, as plain mode takes it**). Clocks the store held before the update are not counted as arriving either
+  (**does not count what an update repeats from the server's state as arriving, even after its paragraph was joined
+  away**).
 - Only the update's own transaction counts (`Y.applyUpdate` marks it non-local). The formatting cleanup
   (`cleanupYTextAfterTransaction`) runs in later local transactions and deletes only marks (**runs its formatting
   cleanup in later local transactions that delete only marks**).
@@ -290,10 +321,17 @@ a few refused rounds in a row and fall back before it reaches the session's 30 r
 - **What a name means.** The server cannot verify that a device looked before naming: a device that names everything
   drops what it names (**counts a name in any fresh update of the batch, an earlier one too; the server cannot tell
   whether the device looked**).
+- **Hand-made encodings.** Strict mode judges an update by what Yjs integrates from it, which an encoder other than
+  Yjs's can make differ from what the bytes list. A client listed twice in one update keeps only its last group, and
+  the dropped group is acknowledged as `applied` in both modes although nothing of it was applied. A Yjs type set as
+  an attribute value over an earlier value, on a node the server has collected, has an origin and lands as a `GC`
+  struct, so it counts as content arriving deleted and refuses the sender's own batch; no editor writes such a value.
 
 ### What a device must guarantee
 
-- Send `strict` only where discovery advertises `strictUpdates`.
+- Send `strict` only where discovery advertises `strictUpdates`. On `400 invalid_input` for a strict send (an older
+  server, or one downgraded after the device read discovery), refresh discovery and send again without the field;
+  today's iPad treats that reply as a rejected page.
 - After a refusal, read, then resend the refused updates unchanged (same IDs and bytes) followed by the repair, in one
   request.
 - Name every content unit a repair accounts for: the characters it copies, and the nodes and text nodes too. The iPad's

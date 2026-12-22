@@ -882,7 +882,7 @@ export const it: Catalogue = {
   "error.documentUpdateExpired": "È scaduto il termine per inviare di nuovo questa modifica.",
   "error.documentUpdateIdReused": "Questo ID è già in uso per un’altra modifica al documento.",
   "error.documentClockSkew": "Correggi l’orologio del dispositivo prima di riprovare.",
-  "error.documentUpdateHidesContent": "Qualcuno ha modificato questa parte del documento nel frattempo. Rileggi il documento prima di inviare queste modifiche.",
+  "error.documentUpdateHidesContent": "Qualcuno ha modificato questa parte del documento nel frattempo. La tua modifica verrà inviata di nuovo non appena il documento sarà aggiornato.",
   "lock.badge": "Bloccata",
   "lock.databaseHint": "Bloccato: colonne e viste non possono essere modificate, le righe possono ancora essere aggiunte e compilate.",
   "lock.keywords": "blocca sblocca lucchetto sola lettura congela lock unlock",

@@ -61,7 +61,10 @@ type DeleteSet = ReturnType<typeof Y.createDeleteSet>;
 type Range = { client: number; clock: number; len: number };
 export type HiddenReason = "arrives_deleted" | "deletes_unnamed";
 
-/** Item info: the low five bits are the content type; bit 6 marks a map entry (`Item.write`). */
+/**
+ * Item info: the low five bits are the content type; bit 6 marks a map entry (`Item.write`), but Yjs reads it only for
+ * an item without an origin. One with an origin takes its key from its neighbour when it integrates.
+ */
 const CONTENT_BITS = 0b1_1111;
 const MAP_ENTRY = 0b10_0000;
 /** Text, an embed or a node: `ContentString`, `ContentEmbed`, `ContentType`. Marks, attributes and deleted placeholders are not content. */
@@ -97,26 +100,32 @@ function names(ds: DeleteSet, { client, clock, len }: Range) {
 /**
  * Strict updates (README, "Strict updates"): collects, per fresh update staged on `doc`, the content units it deletes
  * that existed before its transaction and the content units it inserts that are deleted when its transaction ends.
- * `refusal` names the first update whose units the batch's delete sets do not all name.
+ * `refusal` names the first update whose units the batch's delete sets do not all name. The caller turns any throw
+ * from here into a refusal of the update (store.ts), never a server error.
  */
 export function watchHiddenContent(doc: Y.Doc) {
   const named: DeleteSet[] = [];
   const found: { id: string; deletes: Range[]; arrives: Range[] }[] = [];
   let current: (typeof found)[number] | undefined;
+  let failed = false;
   // Emitted once the transaction's delete set is complete and before the collection replaces deleted items, so their
   // content and parent are still readable. Only the update's own transaction counts: Yjs's formatting cleanup runs in
-  // later local transactions and deletes only marks.
+  // later local transactions and deletes only marks. A failure is kept for refusal() rather than thrown into Yjs.
   const observe = (transaction: Y.Transaction) => {
     if (!current || transaction.local) return;
-    for (const [client, items] of transaction.deleteSet.clients) {
-      const before = transaction.beforeState.get(client) ?? 0;
-      for (const { clock, len } of items) {
-        const end = Math.min(clock + len, before);
-        if (clock < end)
-          walk(doc, client, clock, end, (struct, start, stop) => {
-            if (isContent(struct)) current!.deletes.push({ client, clock: start, len: stop - start });
-          });
+    try {
+      for (const [client, items] of transaction.deleteSet.clients) {
+        const before = transaction.beforeState.get(client) ?? 0;
+        for (const { clock, len } of items) {
+          const end = Math.min(clock + len, before);
+          if (clock < end)
+            walk(doc, client, clock, end, (struct, start, stop) => {
+              if (isContent(struct)) current!.deletes.push({ client, clock: start, len: stop - start });
+            });
+        }
       }
+    } catch {
+      failed = true;
     }
   };
   doc.on("beforeObserverCalls", observe);
@@ -125,7 +134,14 @@ export function watchHiddenContent(doc: Y.Doc) {
     watch(id: string, decoded: ReturnType<typeof Y.decodeUpdate>, infos: number[]) {
       named.push(decoded.ds);
       const before = new Map<number, number>();
-      for (const { id } of decoded.structs) if (!before.has(id.client)) before.set(id.client, Y.getState(doc.store, id.client));
+      // Yjs integrates only the last group of structs an update lists for a client; a group starts where the client
+      // changes or its clocks stop following on.
+      const lastGroup = new Map<number, number>();
+      decoded.structs.forEach(({ id: { client, clock } }, index) => {
+        const previous = decoded.structs[index - 1];
+        if (previous?.id.client !== client || previous.id.clock + previous.length !== clock) lastGroup.set(client, index);
+        if (!before.has(client)) before.set(client, Y.getState(doc.store, client));
+      });
       const entry = { id, deletes: [] as Range[], arrives: [] as Range[] };
       found.push(entry);
       current = entry;
@@ -133,17 +149,22 @@ export function watchHiddenContent(doc: Y.Doc) {
         stop: () => (current = undefined),
         /**
          * After the update integrated. An item whose neighbour or parent the server collected integrates as a GC struct
-         * and enters no delete set, so its content type and map-entry bit come from the update's own structs.
+         * and enters no delete set, so its content type comes from the update's own structs. Whether it is a map entry
+         * comes from the stored item when it integrated as one, and from bit 6 only for an item without an origin,
+         * where Yjs reads it too; an item with an origin that landed as a GC struct counts as content.
          */
         arrived() {
           decoded.structs.forEach((struct, index) => {
             const info = infos[index]!;
-            if (!(struct instanceof Y.Item) || !CONTENT.has(info & CONTENT_BITS) || info & MAP_ENTRY) return;
+            if (!(struct instanceof Y.Item) || !CONTENT.has(info & CONTENT_BITS)) return;
             const { client, clock } = struct.id;
+            if (index < lastGroup.get(client)!) return;
+            if (struct.origin === null && struct.rightOrigin === null && info & MAP_ENTRY) return;
             const from = Math.max(clock, before.get(client)!);
-            if (from < clock + struct.length)
-              walk(doc, client, from, clock + struct.length, (stored, start, stop) => {
-                if (stored.deleted) entry.arrives.push({ client, clock: start, len: stop - start });
+            const to = Math.min(clock + struct.length, Y.getState(doc.store, client));
+            if (from < to)
+              walk(doc, client, from, to, (stored, start, stop) => {
+                if (stored.deleted && !(stored instanceof Y.Item && stored.parentSub !== null)) entry.arrives.push({ client, clock: start, len: stop - start });
               });
           });
         },
@@ -151,6 +172,7 @@ export function watchHiddenContent(doc: Y.Doc) {
     },
     /** The first update, in input order, with a unit the batch does not name; deleting comes first within one update. */
     refusal(): { id: string; reason: HiddenReason } | undefined {
+      if (failed) throw new Error("The strict check failed while an update was applied");
       const all = Y.mergeDeleteSets(named);
       for (const { id, deletes, arrives } of found) {
         if (deletes.some((range) => !names(all, range))) return { id, reason: "deletes_unnamed" };

@@ -9,6 +9,9 @@ import * as Y from "yjs";
 import { CONTENT_FIELD, encodeContent } from "../src/collab.js";
 import { SNAPSHOT_INTERVAL } from "../src/history.js";
 import { withLocale } from "../src/i18n.js";
+import { HttpError } from "../src/http.js";
+import { applyDocumentUpdates, prepareUpdates } from "../src/mobile/documents/store.js";
+import * as documentWire from "../src/mobile/documents/wire.js";
 import { assertUpdateEncoding } from "../src/mobile/documents/wire.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -541,6 +544,296 @@ describe("what strict mode does not catch", () => {
     ok(await send([row(join(device))], true));
     expect(stored()).toEqual(["Alpha lineBeta lineBeta line"]);
   });
+});
+
+describe("crafted and unusual updates", () => {
+  /** Unsigned varints, as Yjs's v1 encoding writes clients, clocks and lengths. */
+  function varuints(...values: number[]) {
+    const bytes: number[] = [];
+    for (let value of values) {
+      while (value > 0x7f) {
+        bytes.push(0x80 | (value & 0x7f));
+        value = Math.floor(value / 128);
+      }
+      bytes.push(value);
+    }
+    return bytes;
+  }
+
+  it("judges an update that lists a client twice by the group Yjs integrates, as plain mode takes it", async () => {
+    seedBody(prose());
+    const second = await owner.createPage(space, "Second");
+    seedBody(prose(), second);
+    const device = docFrom(encode(prose()), { gc: false, clientID: 900 });
+    const typing = edit(device, () => textOf(device, 1).insert(9, " ipad"));
+    // A first group for the same client at clock 100, one string "zz": Yjs keeps only the last group per client
+    // (readClientsStructRefs), decodeUpdate returns both.
+    const dropped = [...varuints(1, 900, 100), 0x84, ...varuints(900, 4), ...varuints(2), 0x7a, 0x7a];
+    const crafted = Uint8Array.from([...varuints(2), ...dropped, ...typing.subarray(1)]);
+    expect(Y.decodeUpdate(crafted).structs).toHaveLength(2);
+    const plain = mobileDocumentUpdatesResultSchema.parse(ok(await send([row(crafted)])));
+    const strict = mobileDocumentUpdatesResultSchema.parse(ok(await send([row(crafted)], true, access, second)));
+    expect(strict.outcomes[0]!.revision).toBe(plain.outcomes[0]!.revision);
+    expect(stored(second)).toEqual(["Alpha line", "Beta line ipad"]);
+  });
+
+  it("reads a map entry from the stored item, not from bit 6 of an item with an origin, which Yjs ignores", async () => {
+    const seed = prose();
+    const browser = docFrom(encode(seed), { clientID: 3 });
+    join(browser);
+    seedBody(browser);
+    const device = docFrom(encode(seed), { gc: false, clientID: 900 });
+    const vector = Y.encodeStateVector(device);
+    textOf(device, 1).insert(9, " ipad");
+    class MapEntryBit extends Y.UpdateEncoderV1 {
+      override writeInfo(info: number) {
+        super.writeInfo((info & 0b1_1111) === 4 ? info | 0b10_0000 : info);
+      }
+    }
+    const crafted = Y.encodeStateAsUpdateV2(device, vector, new MapEntryBit());
+    const honest = Y.encodeStateAsUpdate(device, vector);
+    expect(Buffer.from(crafted)).not.toEqual(Buffer.from(honest));
+    // Yjs applies both as the same typing.
+    const [a, b] = [docFrom(encode(seed)), docFrom(encode(seed))];
+    Y.applyUpdate(a, crafted);
+    Y.applyUpdate(b, honest);
+    expect(encode(a)).toEqual(encode(b));
+    const [honestRow, craftedRow] = [row(honest), row(crafted)];
+    hides(await send([honestRow], true), honestRow.id, "arrives_deleted");
+    hides(await send([craftedRow], true), craftedRow.id, "arrives_deleted");
+    expect(receipts()).toBe(0);
+  });
+
+  it("does not count what an update repeats from the server's state as arriving, even after its paragraph was joined away", async () => {
+    const seed = prose();
+    seedBody(seed);
+    const device = docFrom(encode(seed), { gc: false, clientID: 900 });
+    const typing = edit(device, () => textOf(device, 1).insert(9, " ipad"));
+    ok(await send([row(typing)], true));
+    // The browser joins the paragraph away afterwards; the device's typing goes with it, outside this route.
+    const browser = docFrom(persisted(), { clientID: 3 });
+    join(browser);
+    seedBody(browser);
+    // A journal that merges rows sends the taken bytes again under a new ID, with new typing elsewhere.
+    const more = edit(device, () => textOf(device, 0).insert(0, "> "));
+    ok(await send([row(Y.mergeUpdates([typing, more]))], true));
+    expect(stored()).toEqual(["> Alpha lineBeta line ipad"]);
+  });
+
+  describe("an attribute whose value is a Yjs type (no editor writes one)", () => {
+    function withAttribute(value: Y.AbstractType<any>) {
+      const seed = prose();
+      const browser = docFrom(encode(seed), { clientID: 3 });
+      (body(browser).get(1) as Y.XmlElement).setAttribute("data", value as never);
+      seedBody(browser);
+      return docFrom(encode(seed), { gc: false, clientID: 900 });
+    }
+
+    it("is not content itself when a deleted node takes it", async () => {
+      const device = withAttribute(new Y.Array());
+      ok(await send([row(join(device))], true));
+      expect(stored()).toEqual(["Alpha lineBeta line"]);
+    });
+
+    it("counts the characters, embeds and nodes in the value's own sequence", async () => {
+      const device = withAttribute(new Y.XmlText("note"));
+      const joined = row(join(device));
+      hides(await send([joined], true), joined.id, "deletes_unnamed");
+    });
+
+    it("is not content when the device sets it on a node the server collected, but its sequence is", async () => {
+      const seed = prose();
+      const browser = docFrom(encode(seed), { clientID: 3 });
+      join(browser);
+      seedBody(browser);
+      const device = docFrom(encode(seed), { gc: false, clientID: 900 });
+      const paragraph = body(device).get(1) as Y.XmlElement;
+      ok(await send([row(edit(device, () => paragraph.setAttribute("data", new Y.Array() as never)))], true));
+      const text = row(edit(device, () => paragraph.setAttribute("note", new Y.XmlText("note") as never)));
+      hides(await send([text], true), text.id, "arrives_deleted");
+    });
+  });
+
+  describe("a failure of the check itself", () => {
+    it.each(["watch", "arrived", "refusal", "an observer"] as const)(
+      "refuses the update as invalid_document_update, with nothing committed, when %s throws",
+      async (step) => {
+        seedBody(prose());
+        const real = documentWire.watchHiddenContent;
+        const spy = vi.spyOn(documentWire, "watchHiddenContent").mockImplementation((doc) => {
+          const hidden = real(doc);
+          const fail = () => {
+            throw new Error(`injected failure in ${step}`);
+          };
+          return {
+            watch(...args: Parameters<typeof hidden.watch>) {
+              if (step === "watch") fail();
+              if (step === "an observer") doc.once("beforeObserverCalls", fail);
+              const watch = hidden.watch(...args);
+              return { stop: watch.stop, arrived: () => (step === "arrived" ? fail() : watch.arrived()) };
+            },
+            refusal: () => (step === "refusal" ? fail() : hidden.refusal()),
+          };
+        });
+        try {
+          const before = persisted();
+          const device = docFrom(encode(prose()), { gc: false, clientID: 900 });
+          const typed = row(edit(device, () => textOf(device, 0).insert(5, " ipad")));
+          const response = await send([typed], true);
+          expect(response.statusCode, response.body).toBe(400);
+          expect(response.json().error).toBe("invalid_document_update");
+          expect(persisted()).toEqual(before);
+          expect(receipts()).toBe(0);
+          expect(spy).toHaveBeenCalled();
+          // Without the field the check does not run.
+          ok(await send([typed]));
+        } finally {
+          spy.mockRestore();
+        }
+      },
+    );
+
+    it("keeps a failure inside Yjs's transaction for refusal() instead of throwing into Yjs", () => {
+      let observer: ((transaction: Y.Transaction) => void) | undefined;
+      const fake = { on: (_event: string, listener: typeof observer) => (observer = listener) } as unknown as Y.Doc;
+      const hidden = documentWire.watchHiddenContent(fake);
+      hidden.watch(uuidv7(), { structs: [], ds: Y.createDeleteSet() }, []);
+      const broken = {
+        local: false,
+        get deleteSet(): never {
+          throw new Error("unreadable");
+        },
+      } as unknown as Y.Transaction;
+      expect(() => observer!(broken)).not.toThrow();
+      expect(() => hidden.refusal()).toThrow();
+    });
+  });
+
+  it("never answers with a server error where plain mode takes the update or refuses it, over mutated updates", () => {
+    const { id: sessionId, user_id: userId } = app.db.$client.prepare("SELECT id, user_id FROM mobile_device_sessions").get() as Record<string, string>;
+    const actor = { userId, sessionId, incarnation };
+    class Rollback extends Error {}
+    /** Stages the rows as the route does, in a transaction that always rolls back, and answers the route's status. */
+    function stage(pageId: string, rows: Row[], strict: boolean) {
+      try {
+        app.db.transaction(
+          (tx) => {
+            applyDocumentUpdates(
+              tx,
+              app.collab,
+              pageId,
+              actor,
+              prepareUpdates(pageId, { id: pageId, incarnation, updates: rows }),
+              Date.now(),
+              () => {},
+              strict,
+            );
+            throw new Rollback();
+          },
+          { behavior: "immediate" },
+        );
+      } catch (error) {
+        if (error instanceof Rollback) return "200";
+        if (error instanceof HttpError) return `${error.statusCode} ${error.code}`;
+        return `500 ${(error as Error).message}`;
+      }
+      return "no rollback";
+    }
+    // Two server states: the base, and the base after the browser typed into the second paragraph and joined it away.
+    const seed = prose();
+    seedBody(seed);
+    const browser = docFrom(encode(seed), { clientID: 3 });
+    textOf(browser, 1).insert(9, " web");
+    join(browser);
+    const device = docFrom(encode(seed), { gc: false, clientID: 900 });
+    const sources = [
+      edit(device, () => textOf(device, 1).insert(9, " ipad")),
+      edit(device, () => textOf(device, 0).insert(5, "!")),
+      edit(device, () => textOf(device, 0).format(0, 5, { bold: true })),
+      edit(device, () => (body(device).get(0) as Y.XmlElement).setAttribute("textAlign", "center")),
+      edit(device, () => (body(device).get(1) as Y.XmlElement).insert(1, [new Y.XmlElement("hardBreak")])),
+      join(device),
+      Buffer.from(fixtures.listItemDeletedList.device[0]!, "base64"),
+      Buffer.from(fixtures.mergedTextNode.repair![0]!, "base64"),
+    ];
+    let random = 0x2545f491;
+    const next = (bound: number) => {
+      random ^= random << 13;
+      random ^= random >>> 17;
+      random ^= random << 5;
+      return (random >>> 0) % bound;
+    };
+    /** Re-encodes an update with bit 6 toggled on some items, which Yjs ignores where an item has an origin. */
+    function toggled(bytes: Uint8Array) {
+      const scratch = docFrom(encode(seed), { gc: false });
+      Y.applyUpdate(scratch, bytes);
+      if (scratch.store.pendingStructs || scratch.store.pendingDs) return bytes;
+      class Toggle extends Y.UpdateEncoderV1 {
+        override writeInfo(info: number) {
+          super.writeInfo((info & 0b1_1111) !== 0 && (info & 0b1_1111) !== 10 && next(2) ? info ^ 0b10_0000 : info);
+        }
+      }
+      return Y.encodeStateAsUpdateV2(scratch, Y.encodeStateVector(seed), new Toggle());
+    }
+    /** Adds names for random ranges of the seed's client, held by the server, and now and then of the device's. */
+    function named(bytes: Uint8Array) {
+      const held = Y.getState(seed.store, 1);
+      const ranges = Array.from({ length: 1 + next(3) }, () => {
+        const len = 1 + next(4);
+        return next(4) ? { client: 1, clock: next(held - len), len } : { client: 900, clock: next(6), len };
+      });
+      return Y.mergeUpdates([bytes, naming(ranges)]);
+    }
+    /** Prepends a group for the device's client that Yjs drops, at a random clock, holding a short string. */
+    function doubled(bytes: Uint8Array) {
+      const text = "xyz".slice(0, 1 + next(3));
+      const group = [...varuints(1, 900, next(40)), 0x84, ...varuints(900, 4), ...varuints(text.length), ...Buffer.from(text)];
+      const [clients, ...rest] = bytes;
+      return clients === undefined || clients > 0x7f ? bytes : Uint8Array.from([clients + 1, ...group, ...rest]);
+    }
+    function mutate(bytes: Uint8Array) {
+      const kind = next(4);
+      if (kind === 1) return toggled(bytes);
+      if (kind === 2) return named(bytes);
+      if (kind === 3) return doubled(bytes);
+      const out = [...bytes];
+      for (let edits = 1 + next(3); edits > 0; edits--) {
+        const at = next(out.length + 1);
+        const kind = next(5);
+        if (kind === 0 && out.length) out[at % out.length] = next(256);
+        else if (kind === 1 && out.length) out[at % out.length]! ^= 1 << next(8);
+        else if (kind === 2) out.splice(at, 0, next(256));
+        else if (kind === 3 && out.length) out.splice(at % out.length, 1);
+        else out.splice(at, 0, ...out.slice(next(out.length + 1), next(out.length + 1)));
+      }
+      return Uint8Array.from(out);
+    }
+    const tally = new Map<string, number>();
+    let checked = 0;
+    for (const [state, doc] of [
+      ["base", seed],
+      ["joined", browser],
+    ] as const) {
+      seedBody(doc);
+      for (let i = 0; i < 1500; i++) {
+        const source = sources[next(sources.length)]!;
+        const rows = [row(i % 10 === 0 ? source : mutate(source))];
+        docs.splice(1_000).forEach((doc) => doc.destroy());
+        const plain = stage(page, rows, false);
+        const strict = stage(page, rows, true);
+        const key = `${state}: plain ${plain.split(" ")[0]} / strict ${strict.split(" ").slice(0, 2).join(" ")}`;
+        tally.set(key, (tally.get(key) ?? 0) + 1);
+        checked++;
+        expect(plain, `plain mode, ${state}, row ${rows[0]!.update}`).not.toMatch(/^500|no rollback/);
+        expect(strict, `strict mode, ${state}, row ${rows[0]!.update}`).not.toMatch(/^500|no rollback/);
+        // Strict mode checks after decoding, applying and dependencies, before the projection's checks. The check never
+        // failed on an update Yjs takes here; a failure would be a 400, never a 500 (tests above).
+        if (plain === "200") expect(["200", "409 document_update_hides_content"]).toContain(strict);
+        else if (strict !== plain) expect(strict).toBe("409 document_update_hides_content");
+      }
+    }
+    console.log(`STRICT-FUZZ checked=${checked} ${JSON.stringify(Object.fromEntries([...tally].sort()))}`);
+  }, 120_000);
 });
 
 describe("nothing is committed on a refusal", () => {

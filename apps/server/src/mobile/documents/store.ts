@@ -35,6 +35,15 @@ import {
 } from "./wire.js";
 
 type Receipt = { payloadHash: string; outcome: string };
+
+/** The strict check failing on an update refuses it as one Yjs cannot apply (README, "Strict updates"), never as a server error. */
+function checked<T>(step: () => T): T {
+  try {
+    return step();
+  } catch {
+    throw invalidUpdate();
+  }
+}
 type Update = { id: string; bytes: Buffer; payloadHash: string };
 
 export function requireDocument(db: DbLike, userId: string, pageId: string, write = false) {
@@ -150,7 +159,7 @@ export function applyDocumentUpdates(
     for (const { id, bytes } of fresh.values()) {
       const infos = hidden ? ([] as number[]) : undefined;
       const decoded = assertUpdateEncoding(bytes, infos);
-      const watch = hidden?.watch(id, decoded, infos!);
+      const watch = hidden && checked(() => hidden.watch(id, decoded, infos!));
       try {
         Y.applyUpdate(doc, bytes);
       } catch {
@@ -159,10 +168,11 @@ export function applyDocumentUpdates(
         watch?.stop();
       }
       assertIntegratedUpdate(doc);
-      watch?.arrived();
+      if (watch) checked(() => watch.arrived());
     }
-    // Nothing is written before this point but the retention cutoff, which the refusal rolls back with the transaction.
-    const refusal = hidden?.refusal();
+    // Before this point only the retention step has written: the cutoff, expired receipts and the expired bootstrap
+    // reply, personal receipts and database creates. A refusal rolls all of it back with the transaction.
+    const refusal = hidden && checked(() => hidden.refusal());
     if (refusal) throw hidesContent(refusal);
 
     // A replay from another device can be a no-op, or its bytes can be present in a pending web save.
