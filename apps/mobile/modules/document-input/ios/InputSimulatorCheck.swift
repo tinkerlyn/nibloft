@@ -145,9 +145,10 @@ extension DocumentInputView {
       if let item = barItems[step.name ?? ""], let action = item.action {
         guard UIApplication.shared.sendAction(action, to: item.target, from: item, for: nil) else { throw CheckError(message: "Bar item did not run") }
       } else {
-        let types = barItems["blockType"]?.menu?.children.compactMap { $0 as? UICommand } ?? []
-        guard let command = types.first(where: { $0.propertyList as? String == step.name }) else { throw CheckError(message: "No bar item \(step.name ?? "")") }
-        guard UIApplication.shared.sendAction(command.action, to: input, from: command, for: nil) else { throw CheckError(message: "Block type did not run") }
+        // The block type menu's own action runs, as a tap on its item would.
+        let types = barItems["blockType"]?.menu?.children.compactMap { $0 as? UIAction } ?? []
+        guard let action = types.first(where: { $0.identifier == Self.blockTypeAction(step.name ?? "") }) else { throw CheckError(message: "No bar item \(step.name ?? "")") }
+        UIControl().sendAction(action)
       }
     case "linkPrompt": promptLink()
     case "linkSubmit": finishLinkPrompt(step.text)
@@ -244,7 +245,10 @@ extension DocumentInputView {
     // them, so the inspections that poll while edits are in flight do not delay the frames being timed.
     let controls = step.type == "controls"
     let menu = controls ? editMenuItems(for: input.selectedRange).compactMap { ($0 as? UICommand)?.propertyList as? String } : []
-    let bar = controls ? barItems.keys.sorted() + (barItems["blockType"]?.menu?.children.compactMap { ($0 as? UICommand)?.propertyList as? String } ?? []) : []
+    // Block types count only as actions: a UICommand there needs a responder the bar doesn't have, and never shows.
+    let bar = controls ? barItems.keys.sorted() + Self.blockTypes.map(\.name).filter { name in
+      barItems["blockType"]?.menu?.children.contains { ($0 as? UIAction)?.identifier == Self.blockTypeAction(name) } == true
+    } : []
     let shortcuts = controls ? input.keyCommands?.compactMap { $0.propertyList as? String } ?? [] : []
     let state = CheckState(
       matchesExpectedText: step.block == nil ? step.expectedText.map { displayed.sameUTF16(as: $0) } ?? false : false,

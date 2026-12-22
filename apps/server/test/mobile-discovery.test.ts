@@ -137,7 +137,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
           deletePermanently: true, setIcon: true, setCover: true, duplicateRow: true, exactCellDependencies: true, exactCellBases: true, revisionsBatch: true,
           galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: 1, offlineNotebook: true, offlineFile: true,
         },
-        documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
+        documents: { snapshot: true, updates: true, strictUpdates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
         assets: { ...legacyAssetOperations, fileCellUpload: true },
         annotations: { reconcile: true },
         database: { projection: true, deltas: true, people: true, membership: true },

@@ -7,7 +7,8 @@ import type { DatabaseTransport } from "../../src/database/model";
 import { nativeCellDrafts } from "../../src/database/nativeDrafts";
 import type { Replica } from "../../src/storage";
 import { SyncEngine } from "../../src/sync";
-import { openAccountDatabaseModel, openAccountSync, retainCoverPreparation, startAccountSync } from "../../src/sync/native";
+import { DocumentEditing } from "../../src/document/edit/editing";
+import { openAccountDatabaseModel, openAccountSync, openDocumentEditing, retainCoverPreparation, startAccountSync } from "../../src/sync/native";
 import { dataset, device, fakeProjection, follow, property, selection } from "../database/fixture";
 import { page } from "../downloads/fixtures";
 import { testIdentity } from "../storage/storage.corpus";
@@ -257,6 +258,38 @@ it("checks reachability for pins and keeps required receipt coverage on reconnec
   } finally {
     mocks.snapshot.mockReset();
     mocks.network.mockReset();
+    await d.close();
+  }
+});
+
+it("resumes the account's editing sessions on the foreground and closes them when its recovery begins", async () => {
+  const identity = { issuer: testIdentity.canonicalOrigin, userId: "editing-sessions", instanceId: testIdentity.instanceId };
+  const server = fakeProjection(dataset(1, 5));
+  const d = await device(server.transport);
+  mocks.open.mockResolvedValue(d.replica);
+  mocks.transport.mockReturnValue(server.transport);
+  const destroy = vi.spyOn(DocumentEditing.prototype, "destroy");
+  const stop = startAccountSync();
+  try {
+    const downloads = { holdForEditing: () => () => undefined };
+    const editing = await openDocumentEditing(identity, downloads);
+    expect(await openDocumentEditing(identity, downloads)).toBe(editing);
+    const resume = vi.spyOn(editing.sessions, "resume");
+    const change = mocks.appListener.mock.lastCall?.[1];
+    change("background");
+    expect(resume).not.toHaveBeenCalled();
+    // Back in the foreground, a session waiting to probe or to send probes at once.
+    change("active");
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(destroy).not.toHaveBeenCalled();
+    // Recovery (session expired, sign-out) closes every session of the account before anything is purged.
+    await beginRecovery(identity, "session_expired");
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(destroy.mock.contexts[0]).toBe(editing);
+    await expect(openDocumentEditing(identity, downloads)).rejects.toThrow("Finish account recovery");
+  } finally {
+    destroy.mockRestore();
+    stop();
     await d.close();
   }
 });

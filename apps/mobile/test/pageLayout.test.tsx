@@ -41,7 +41,7 @@ vi.mock("../src/account/preferences/AccountProvider", () => ({ useAccountPresent
 vi.mock("../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => undefined }));
 vi.mock("../src/plugins/fallback/PluginPage", () => ({}));
 vi.mock("../src/sync/native", () => ({ nativePageId: vi.fn() }));
-vi.mock("../src/document/read/DocumentReader", () => ({ DocumentReader: "Reader" }));
+vi.mock("../src/document/read/DocumentReader", () => ({ DocumentReader: "Reader", useDocumentEditable: () => false }));
 vi.mock("../src/database/cells", () => ({}));
 vi.mock("../src/database/schema/PropertySettings", () => ({ canEditProperties: () => false, PropertySettings: "PropertySettings" }));
 vi.mock("../src/database/view-config/ViewControls", () => ({}));

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   checkCollectedData,
+  checkEmbeddedConfig,
   checkEncryption,
   checkFinal,
   checkManifest,
@@ -204,5 +205,24 @@ describe("release SDK requirements, source availability and final mode", () => {
         sourceArchive: true,
       }),
     ).not.toThrow();
+  });
+});
+
+describe("the configuration a Release app embeds", () => {
+  it("passes an app built without a check build's variables", () => {
+    expect(() => checkEmbeddedConfig({ name: "Nibloft", extra: { appSource: { url: "https://example.org/source" } } })).not.toThrow();
+    expect(() => checkEmbeddedConfig({ name: "Nibloft" })).not.toThrow();
+  });
+
+  it("fails an app that embeds the editor check's switch or the input's timing samples", () => {
+    expect(() => checkEmbeddedConfig({ extra: { documentEditorCheck: true } })).toThrow(/carries documentEditorCheck:/);
+    expect(() => checkEmbeddedConfig({ extra: { documentInputPrototype: true } })).toThrow(/carries documentInputPrototype:/);
+    expect(() => checkEmbeddedConfig({ extra: { documentEditorCheck: "true", documentInputPrototype: 1 } })).toThrow(
+      /carries documentEditorCheck and documentInputPrototype/,
+    );
+  });
+
+  it("fails an app without an embedded configuration", () => {
+    expect(() => checkEmbeddedConfig(undefined)).toThrow(/no embedded Expo configuration/);
   });
 });

@@ -51,6 +51,10 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
     check(state.shortcuts.includes(name), `No ${name} shortcut`);
   }
   for (const name of ["bold", "italic", "underline", "strike", "code", "link"]) check(state.menu.includes(name), `No ${name} menu item`);
+  // Each block type is an action in the shortcut bar's menu, which works outside the text view's responder chain.
+  for (const name of ["blockType", "indent", "outdent", "toggleTask", "undo", "redo", "paragraph", "heading1", "heading2", "heading3", "bullet", "ordered", "task", "quote", "divider"]) {
+    check(state.bar.includes(name), `No ${name} in the shortcut bar`);
+  }
   // Code excludes every other mark, as on the web: it is checked on its own.
   for (const name of ["bold", "italic", "underline", "strike", "highlight"] as const) {
     await run("key", name, () => marks("intro", 0).includes(name));

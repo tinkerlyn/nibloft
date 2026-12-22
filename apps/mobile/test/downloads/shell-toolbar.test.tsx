@@ -134,7 +134,7 @@ vi.mock("../../src/design/feedback", () => ({ Toast: () => null }));
 vi.mock("../../src/design/InspectorSection", () => ({ UnavailableInspector: () => null }));
 vi.mock("../../src/shell/InspectorPane", () => ({ InspectorPane: () => null }));
 vi.mock("../../src/home/HomeView", () => ({ HomeView: () => null }));
-vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: () => null }));
+vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: () => null, useDocumentEditable: () => false }));
 vi.mock("../../src/library/BacklinksPanel", () => ({ BacklinksPanel: () => null }));
 vi.mock("../../src/library/LibraryScreen", () => ({}));
 vi.mock("../../src/graph/GraphScreen", () => ({}));

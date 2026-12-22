@@ -1,3 +1,4 @@
+import { ConnectionError } from "../../connection/errors";
 import { confirmsPersonalDocument, documentEditsHeld, supportsDocumentHolds, visibleDocumentEdits } from "../../policy/document-access";
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, snapshot, snapshotContainsUpdate } from "yjs";
 import { readableDocument } from "../../downloads/store";
@@ -253,12 +254,13 @@ export function* readRecoveredText(tx: ReadTransaction, pageId: string): Task<st
 }
 
 /**
- * `text` after the text recovered before, on a new line. Line breaks at the start of `text` are dropped: rows that
- * pressed Enter at the end of a line give text that starts with one, which reads as an empty first line. Breaks
- * between rows stay. Undefined when there is no text at all.
+ * `text` after the text recovered before, on a new line. Line breaks at the start of `text` are dropped, unless `exact`:
+ * rows that pressed Enter at the end of a line give text that starts with one, which reads as an empty first line.
+ * Breaks between rows stay. Text a strict round moves out of its rows' typed text (`exact`) is kept as it was, each
+ * character once. Undefined when there is no text at all.
  */
-function withRecovered(earlier: string | undefined, text: string): string | undefined {
-  const added = text.replace(/^\n+/, "");
+function withRecovered(earlier: string | undefined, text: string, exact = false): string | undefined {
+  const added = exact ? text : text.replace(/^\n+/, "");
   if (!added) return earlier;
   return earlier === undefined ? added : `${earlier}\n${added}`;
 }
@@ -278,14 +280,38 @@ export function* storeDetachedText(tx: WriteTransaction, pageId: string, operati
   );
 }
 
-/** Adds text to the page's one recovery update, after any text recovered before, as new paragraphs. */
-function* addRecoveredText(tx: WriteTransaction, pageId: string, text: string, knownPersonal = false): Task<boolean> {
+/**
+ * Adds text to the page's one recovery update, after any text recovered before, as new paragraphs. `exact` says how the
+ * text is joined (`withRecovered`), `personal` that all of it was typed in one of the account's own workspaces. Neither
+ * says anything about the other.
+ */
+function* addRecoveredText(
+  tx: WriteTransaction, pageId: string, text: string, { exact = false, personal: knownPersonal = false }: { exact?: boolean; personal?: boolean } = {},
+): Task<boolean> {
   const earlier = yield* readRecoveredText(tx, pageId);
-  const combined = withRecovered(earlier, text);
+  const combined = withRecovered(earlier, text, exact);
   if (combined === earlier) return false;
   const personal = knownPersonal || (yield* confirmsPersonalDocument(tx, pageId));
   yield* storeDetachedText(tx, pageId, RECOVERED_TEXT, recoveryUpdate(combined!), personal);
   return true;
+}
+
+/**
+ * Moves typing out of editor rows into the page's recovery update, for a strict send whose batch hid it
+ * (strict.ts, `planNames`): each row's typed text becomes `typed`'s, without the text that now is recovery text, so that
+ * the text is there once whatever happens to the rows later (sent, merged, or recovered when access ends). Refused under
+ * an access hold, before anything changes: held rows keep their typed text, and the text recovered before cannot be read
+ * then, so adding to it would replace it. `personal`: every pending edit of the page is known to have begun in one of the
+ * account's own workspaces (`confirmsPersonalOrigin`), which the caller asks before it changes the rows.
+ */
+export function* moveTypedToRecovery(
+  tx: WriteTransaction, pageId: string, typed: ReadonlyMap<string, string>, text: string, { personal = false }: { personal?: boolean } = {},
+): Task<void> {
+  if (yield* documentEditsHeld(tx, pageId)) throw new ConnectionError("forbidden");
+  for (const [operationId, value] of typed) {
+    yield* tx.run({ table: "document_edits", key: pageId }, "UPDATE document_edits SET typed = ? WHERE page_id = ? AND operation_id = ?", [value, pageId, operationId]);
+  }
+  if (text) yield* addRecoveredText(tx, pageId, text, { exact: true, personal });
 }
 
 /** Deletes rows and their journal rows; for the caller's reconciliation or recovery. */
@@ -322,7 +348,7 @@ export function* recoverEditorRows(
     recovered.map(({ operation_id }) => operation_id),
   );
   const text = recovered.map(({ typed }) => typed).join("");
-  if (text) yield* addRecoveredText(tx, pageId, text, personal);
+  if (text) yield* addRecoveredText(tx, pageId, text, { personal });
 }
 
 /**
@@ -413,7 +439,7 @@ export function* endDraftAccess(tx: WriteTransaction, pageId: string, reason: "a
     "UPDATE document_drafts SET retired = 1, blocked = 0, refusal = ?, refused_catalog = NULL, recovery_text = NULL WHERE page_id = ?",
     [reason === "dependencies" ? reason : null, pageId],
   );
-  if ((yield* addRecoveredText(tx, pageId, ending.text, personal)) && reason === "access") yield* markAccessEnded(tx, pageId, true);
+  if ((yield* addRecoveredText(tx, pageId, ending.text, { personal })) && reason === "access") yield* markAccessEnded(tx, pageId, true);
 }
 
 /** Whether the page's recovery update holds text typed into its draft before access to the page ended (migration 604). */
@@ -582,6 +608,17 @@ export function* settleDrafts(tx: WriteTransaction, session: string, generation:
      ))`,
     [session, session, generation],
   );
+}
+
+/** Whether the page has unsent work, what a hold keeps (`holdTrashedDocument`): unsent local rows, or an unretired draft. */
+export function* unsentWork(tx: ReadTransaction, pageId: string): Task<boolean> {
+  if (!(yield* editorTables(tx))) return false;
+  const rows = yield* tx.all(
+    `SELECT 1 WHERE EXISTS (SELECT 1 FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0)
+       OR EXISTS (SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0)`,
+    [pageId, pageId],
+  );
+  return rows.length > 0;
 }
 
 /**

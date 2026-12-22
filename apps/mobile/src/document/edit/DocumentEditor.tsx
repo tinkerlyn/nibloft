@@ -1,0 +1,447 @@
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AccessibilityInfo, Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import Constants from "expo-constants";
+import { copyShellText } from "../../../modules/shell";
+import { documentInputModule } from "../../../modules/document-input";
+import { useAccountPresentation } from "../../account/preferences/AccountProvider";
+import { Sheet } from "../../design/Sheet";
+import { colors, hitTarget, radius, space, typography } from "../../design/tokens";
+import { useDownloadQueue, usePageReadiness } from "../../downloads/context";
+import { usePluginCatalog } from "../../plugins/usePluginCatalog";
+import type { MessageKey } from "../../reuse/i18n";
+import { ShellContext } from "../../shell/context";
+import { DocumentInput, type DocumentInputHandle } from "../input/DocumentInput";
+import type { Delivery, InputEvent, Refusal, Snapshot } from "../input/protocol";
+import { DocumentBlock } from "../read/blocks";
+import { linkTarget, type ReadBlock } from "../read/model";
+import { ReaderContext, typeStyle, type Reader } from "../read/Prose";
+import { usePageImages } from "../read/usePageImages";
+import type { Block } from "./journal";
+import type { DocumentEditing } from "./editing";
+import type { DocumentPane, SessionState } from "./session";
+
+/** What the banner offers: Retry on the session, the sender's Retry, Discard of the unsent rows, Copy of their typing. */
+export type BannerAction = "retry" | "resend" | "discard" | "copy";
+export type Banner = { message: MessageKey; actions: readonly BannerAction[] };
+/** The page head's block, and whether the page has a draft that has not retired (it keeps the drafts' Discard). */
+type HeadBlock = { blocked: Block | null; blockedCatalog: string | null; draft?: boolean };
+
+const senderBlock = ["resend", "discard", "copy"] as const;
+
+/**
+ * The banner for a session state, with the actions that end it (the README, "Notes for the editor screen"). `head` is
+ * the page head's block: it tells a sender's `too-large` from a body over 4 MiB, a second `404` (only Retry ends it)
+ * from the first, and shows the clock wait, during which the page stays editable. `locked` is the catalog frame's lock
+ * on a page the person may otherwise edit: a lock usually arrives with the catalog before any send meets the server's
+ * `423`, and the session then reports `not-writable`.
+ */
+export function editorBanner(state: SessionState, head: HeadBlock | undefined, locked = false): Banner | undefined {
+  const banner = stateBanner(state, head, locked);
+  // A page created on this iPad whose draft has not retired is discarded through its draft, never from here.
+  return banner && head?.draft ? { ...banner, actions: banner.actions.filter((action) => action !== "discard") } : banner;
+}
+
+function stateBanner(state: SessionState, head: HeadBlock | undefined, locked: boolean): Banner | undefined {
+  switch (state.status) {
+    case "unsupported":
+      return { message: "mobileDocumentEditor.unsupported", actions: [] };
+    case "ended":
+      return { message: "mobileDocumentEditor.ended", actions: [] };
+    case "reconciling":
+      return { message: "mobileDocumentEditor.reconciling", actions: [] };
+    case "open":
+      break;
+    default:
+      return;
+  }
+  switch (state.readOnly) {
+    case null:
+      return head?.blocked === "clock" ? { message: "documentReader.draft.clock", actions: ["resend"] } : undefined;
+    case "restored":
+      return { message: "mobileDocumentEditor.restored", actions: [] };
+    case "failed":
+      return { message: "mobileDocumentEditor.failed", actions: ["retry"] };
+    case "rejected":
+      return { message: "mobileDocumentEditor.rejected", actions: senderBlock };
+    case "dependencies":
+      return { message: "mobileDocumentEditor.dependencies", actions: senderBlock };
+    case "too-large":
+      return head?.blocked === "too-large"
+        ? { message: "mobileDocumentEditor.tooLargeEdits", actions: senderBlock }
+        : { message: "mobileDocumentEditor.tooLargePage", actions: [] };
+    case "gone":
+      return head?.blocked === "gone" && head.blockedCatalog === null
+        ? { message: "mobileDocumentEditor.goneAgain", actions: ["resend"] }
+        : { message: "mobileDocumentEditor.gone", actions: [] };
+    case "locked":
+      return { message: "mobileDocumentEditor.locked", actions: [] };
+    case "forbidden":
+      return { message: "mobileDocumentEditor.forbidden", actions: [] };
+    case "not-writable":
+      return { message: locked ? "mobileDocumentEditor.locked" : "mobileDocumentEditor.notWritable", actions: [] };
+    case "incomplete":
+      return { message: "mobileDocumentEditor.incomplete", actions: [] };
+  }
+}
+
+/** Discard's confirmation, which also names the rows giving back text the server lost when there are any. */
+export function discardMessage(t: (key: MessageKey) => string, serverRows: boolean): string {
+  const message = t("mobileDocumentEditor.confirmDiscard");
+  return serverRows ? `${message} ${t("mobileDocumentEditor.confirmDiscardServer")}` : message;
+}
+
+/** The message for an edit the model or the view refused; none for the refusals the view queues again by itself. */
+export function refusalMessage(reason: Refusal): MessageKey | undefined {
+  switch (reason) {
+    case "stale":
+    case "conflict":
+      return;
+    case "protected":
+      return "mobileDocumentEditor.refused.protected";
+    case "too-large":
+      return "mobileDocumentEditor.refused.tooLarge";
+    case "read-only":
+      return "mobileDocumentEditor.refused.readOnly";
+    case "unsupported":
+      return "mobileDocumentEditor.refused.unsupported";
+    case "undo-unavailable":
+      return "mobileDocumentEditor.refused.undo";
+    default:
+      return "mobileDocumentEditor.refused.other";
+  }
+}
+
+type Props = {
+  pageId: string;
+  editing: DocumentEditing;
+  /** The read view, drawn while no document is open: loading, waiting for the body, or a state with no document. */
+  readView: ReactNode;
+  /** Sends the account's unsent rows now, after Retry. */
+  flush: () => void;
+  /** The catalog frame locks a page the person may otherwise edit. */
+  locked?: boolean;
+  style?: StyleProp<ViewStyle>;
+};
+
+/**
+ * The native editor for one page in one pane. It opens the page's session while it is mounted (only while the page is
+ * on screen) and closes it when it unmounts. Hardware keyboard, IME, Scribble and VoiceOver belong to the native view.
+ */
+export function DocumentEditor({ pageId, editing, readView, flush, locked = false, style }: Props) {
+  const { t, scheme } = useAccountPresentation();
+  const shell = useContext(ShellContext);
+  const input = useRef<DocumentInputHandle>(null);
+  const pane = useRef<DocumentPane>(undefined);
+  // The view's channel: deliveries wait for the view that shows the snapshot they follow.
+  const channel = useRef({ key: 0, ready: -1, queue: [] as Delivery[] });
+  const [state, setState] = useState<SessionState>({ status: "loading" });
+  const [shown, setShown] = useState<{ key: number; snapshot: Snapshot }>();
+  const [head, setHead] = useState<HeadBlock>();
+  const [typed, setTyped] = useState<string>();
+  const [notice, setNotice] = useState<MessageKey>();
+  const [sheet, setSheet] = useState<{ block: ReadBlock; label: string }>();
+  const timing = useTimingRecorder();
+
+  useEffect(() => {
+    const current = channel.current;
+    let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+    const notify = (message: MessageKey | undefined) => {
+      if (!message) return;
+      clearTimeout(noticeTimer);
+      setNotice(message);
+      noticeTimer = setTimeout(() => setNotice(undefined), 5_000);
+    };
+    const clear = () => {
+      current.key++;
+      current.queue = [];
+      setShown(undefined);
+      setSheet(undefined);
+    };
+    const send = (delivery: Delivery) => {
+      if (delivery.type === "acks") {
+        const refused = delivery.acks.find((ack) => ack.status === "refused" && refusalMessage(ack.reason));
+        if (refused?.status === "refused") notify(refusalMessage(refused.reason));
+      }
+      // A snapshot for a view that is not showing yet mounts one with it; a showing view takes it as a delivery.
+      if (delivery.type === "snapshot" && current.ready !== current.key) {
+        current.key++;
+        current.queue = [];
+        setShown({ key: current.key, snapshot: delivery.snapshot });
+        return;
+      }
+      if (current.ready === current.key && input.current) void input.current.deliver(delivery).catch(() => undefined);
+      else current.queue.push(delivery);
+    };
+    let opened: DocumentPane;
+    try {
+      opened = editing.open(pageId, send);
+    } catch {
+      setState({ status: "ended" });
+      return;
+    }
+    pane.current = opened;
+    // Every change away from `open` clears the view; the session sends a snapshot when it opens again.
+    const follow = (next: SessionState) => {
+      setState(next);
+      if (next.status !== "open") clear();
+    };
+    follow(opened.session.state);
+    const stop = opened.session.subscribe(follow);
+    return () => {
+      stop();
+      clearTimeout(noticeTimer);
+      pane.current = undefined;
+      current.key++;
+      current.queue = [];
+      opened.close();
+    };
+  }, [editing, pageId]);
+
+  // The view for a snapshot is mounted: what followed the snapshot goes to it, in order.
+  useEffect(() => {
+    const current = channel.current;
+    if (!shown || shown.key !== current.key) return;
+    current.ready = shown.key;
+    const queued = current.queue.splice(0);
+    for (const delivery of queued) void input.current?.deliver(delivery).catch(() => undefined);
+  }, [shown]);
+
+  // The head's block: a clock wait, a sender's too-large or a second 404.
+  useEffect(() => {
+    let live = true;
+    let again = false;
+    let reading = false;
+    const read = async () => {
+      if (reading) {
+        again = true;
+        return;
+      }
+      reading = true;
+      try {
+        do {
+          again = false;
+          const value = await editing.drafts.editorBlock(pageId).catch(() => undefined);
+          if (live) setHead(value);
+        } while (again && live);
+      } finally {
+        reading = false;
+      }
+    };
+    void read();
+    const stop = editing.drafts.subscribeEditor(pageId, () => void read());
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [editing, pageId, state]);
+
+  const banner = editorBanner(state, head, locked);
+  const copyable = !!banner?.actions.includes("copy");
+  // Copy is offered when the unsent rows hold typing; a block leaves them as they are until Retry or Discard.
+  useEffect(() => {
+    if (!copyable) return setTyped(undefined);
+    let live = true;
+    void editing.drafts.editorTyped(pageId).then(
+      (value) => live && setTyped(value),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [editing, pageId, copyable, head]);
+
+  const message = banner && t(banner.message);
+  useEffect(() => {
+    if (message) AccessibilityInfo.announceForAccessibility(message);
+  }, [message]);
+  const noticeText = notice && t(notice);
+  useEffect(() => {
+    if (noticeText) AccessibilityInfo.announceForAccessibility(noticeText);
+  }, [noticeText]);
+
+  const failed = () => Alert.alert(t("mobileSidebar.editFailed"));
+  const run: Record<BannerAction, () => void> = {
+    retry: () => pane.current?.session.retry(),
+    resend: () => void editing.drafts.sender.retry(pageId).then(flush).catch(failed),
+    discard: () =>
+      void editing.drafts
+        .editorServerRows(pageId)
+        .catch(() => false)
+        .then((server) =>
+          Alert.alert(t("mobileDocumentEditor.discard"), discardMessage(t, server), [
+            { text: t("common.cancel"), style: "cancel" },
+            {
+              text: t("mobileDocumentEditor.discard"),
+              style: "destructive",
+              // The editing document still holds the discarded rows: the session builds it again from the replica.
+              onPress: () =>
+                void editing.drafts
+                  .discardEdits(pageId)
+                  .then(() => pane.current?.session.retry())
+                  .catch(failed),
+            },
+          ]),
+        ),
+    // Read again as it is pressed: the rows can have been locked since the banner showed them.
+    copy: () =>
+      void editing.drafts
+        .editorTyped(pageId)
+        .then((value) => (value ? copyShellText(value) : undefined))
+        .catch(failed),
+  };
+  const labels: Record<BannerAction, string> = {
+    retry: t("mobileDiscussion.retry"),
+    resend: t("mobileDiscussion.retry"),
+    discard: t("mobileDocumentEditor.discard"),
+    copy: t("mobileDocumentEditor.copyTyped"),
+  };
+  const actions = banner?.actions.filter((action) => action !== "copy" || !!typed) ?? [];
+
+  const onEvent = (event: InputEvent) => {
+    switch (event.type) {
+      case "open": {
+        const card = editing.card(pageId, event.block);
+        if (card) setSheet(card);
+        return;
+      }
+      case "openLink": {
+        const target = linkTarget(event.href);
+        if (target?.kind === "page") shell?.open({ type: "page", id: target.pageId });
+        else if (target) void Linking.openURL(target.href).catch(() => Alert.alert(t("mobileSidebar.loadFailed")));
+        return;
+      }
+      case "refused": {
+        const refused = refusalMessage(event.reason);
+        if (refused) {
+          setNotice(refused);
+          setTimeout(() => setNotice((current) => (current === refused ? undefined : current)), 5_000);
+        }
+        return;
+      }
+      case "timing":
+        timing?.(event.milliseconds);
+        return;
+      case "scroll":
+        return;
+      default:
+        pane.current?.receive(event);
+    }
+  };
+
+  const open = state.status === "open" && shown;
+  const secondary = { color: colors.labelSecondary[scheme] };
+  return (
+    <View style={[styles.editor, style]}>
+      {banner && (
+        <View style={[styles.banner, { backgroundColor: colors.fillSecondary[scheme] }]}>
+          {/* One element reads the message once; the actions follow it as buttons of their own. */}
+          <Text
+            dynamicTypeRamp="subheadline"
+            style={[typeStyle(typography.stateMessage), { color: colors.labelPrimary[scheme] }]}
+            accessible
+            accessibilityRole="summary"
+            accessibilityLabel={`${t("mobileDocumentEditor.banner")}: ${message}`}
+          >
+            {message}
+          </Text>
+          {!!actions.length && (
+            <View style={styles.actions}>
+              {actions.map((action) => (
+                <Pressable key={action} accessibilityRole="button" accessibilityLabel={labels[action]} style={styles.action} onPress={run[action]}>
+                  <Text style={{ color: colors.tint[scheme] }}>{labels[action]}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+        </View>
+      )}
+      {noticeText && (
+        <Text dynamicTypeRamp="footnote" style={[styles.notice, secondary]} accessibilityLiveRegion="polite">
+          {noticeText}
+        </Text>
+      )}
+      {open ? (
+        <DocumentInput key={shown.key} ref={input} initial={shown.snapshot} onEvent={onEvent} readOnly={state.readOnly !== null} style={styles.input} />
+      ) : (
+        <ScrollView style={styles.input} contentContainerStyle={styles.read}>
+          {readView}
+        </ScrollView>
+      )}
+      {sheet && <CardSheet pageId={pageId} card={sheet} onClose={() => setSheet(undefined)} />}
+    </View>
+  );
+}
+
+/** A card's block, drawn by the read view in a sheet. */
+function CardSheet({ pageId, card, onClose }: { pageId: string; card: { block: ReadBlock; label: string }; onClose: () => void }) {
+  const presentation = useAccountPresentation();
+  const shell = useContext(ShellContext);
+  const plugins = usePluginCatalog();
+  const queue = useDownloadQueue();
+  const readiness = usePageReadiness(pageId);
+  const blocks = useMemo(() => [card.block], [card.block]);
+  const images = usePageImages(queue, pageId, readiness, blocks);
+  const reader = useMemo<Reader>(
+    () => ({
+      scheme: presentation.scheme,
+      t: presentation.t,
+      locale: presentation.locale,
+      dateOrder: presentation.dateOrder,
+      pageId,
+      openPage: shell
+        ? (id: string) => {
+            onClose();
+            shell.open({ type: "page", id });
+          }
+        : undefined,
+      images,
+      plugins,
+    }),
+    [presentation, pageId, shell, images, plugins, onClose],
+  );
+  return (
+    <Sheet
+      scheme={presentation.scheme}
+      title={card.label}
+      cancelLabel={presentation.t("common.close")}
+      leading="close"
+      detents="mediumLarge"
+      onCancel={onClose}
+      contentStyle={styles.sheet}
+    >
+      <ReaderContext.Provider value={reader}>
+        <DocumentBlock block={card.block} />
+      </ReaderContext.Provider>
+    </Sheet>
+  );
+}
+
+/**
+ * Editor check builds measure key to display: the native view's timing samples (compiled into Debug and measuring
+ * builds only) are written for the simulator check a second after the last one.
+ */
+function useTimingRecorder() {
+  const samples = useRef<number[]>([]);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const extra = Constants.expoConfig?.extra;
+  if (!(__DEV__ || (extra?.documentEditorCheck === true && extra.documentInputPrototype === true))) return;
+  return (milliseconds: number) => {
+    samples.current.push(milliseconds);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      void documentInputModule.writeCheckResult(JSON.stringify({ editorTiming: samples.current })).catch(() => undefined);
+    }, 1_000);
+  };
+}
+
+const styles = StyleSheet.create({
+  editor: { flex: 1, minHeight: 0, gap: space[2] },
+  banner: { borderRadius: radius.card, padding: space[3], gap: space[2] },
+  actions: { flexDirection: "row", flexWrap: "wrap", columnGap: space[4] },
+  action: { minHeight: hitTarget.min, justifyContent: "center" },
+  notice: { paddingHorizontal: space[1] },
+  input: { flex: 1, minHeight: 0 },
+  read: { paddingBottom: space[16] },
+  sheet: { padding: space[4] },
+});

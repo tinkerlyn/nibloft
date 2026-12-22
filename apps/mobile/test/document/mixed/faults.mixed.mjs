@@ -220,9 +220,152 @@ it.fails(
     });
     await waitUntil(() => w.storedText(pageId) === w.serverText(pageId), { what: "the room's body to be stored" });
     expect(w.web.errors).toEqual([]);
-    check({ agree: true, blocks: blockTexts(w.serverDoc(pageId)) });
+    // Every side of the web alone shows the server's body: both browsers and the stored copy.
+    const sides = { first: await tab.plain(), other: await other.plain(), stored: w.storedText(pageId), server: w.serverText(pageId) };
+    check({ agree: [sides.first, sides.other, sides.stored].every((text) => text === sides.server), blocks: blockTexts(w.serverDoc(pageId)) });
   }),
 );
+
+// The browser's structural edits against typing the iPad has committed (a confirmed edit) and not yet sent. The iPad's
+// sender runs 2 s after typing and its session reads the server every 10 s, so the browser's edit can reach the server
+// either between the iPad's last read and its send ("sends before its next read") or before a read that comes first
+// ("reads first"). Before its send, the sender reads only for the iPad's own moves, not for typing.
+//
+// Each case ends with one observation: whether every side shows the server's body, how often the typing shows on each
+// side, the server's blocks, and the recovery text. `correct` is the behaviour the bar asks for: the typing kept, once,
+// where it was typed when that place still exists, otherwise offered as recovery text. `today` is what the product
+// does now; null makes the case a plain test.
+//
+// The iPad sends strict Document updates, as `sync/native.ts` wires it against a server that advertises them (the
+// README, "Strict updates"): the server refuses an update that would hide text it does not name, and the iPad reads,
+// lets the tracker follow its typing into the paragraph the browser joined it into, and turns what nothing can place
+// into recovery text. The join and both deletions pass so, in either order. The Enter cases hide nothing, so strict
+// updates leave them as they are.
+async function browserMovesUnsent({ content, typeAfter, token, webEdit }, { readFirst }) {
+  const w = await mixedWorld();
+  const ipad = await w.device(undefined, { strict: true });
+  const pageId = await w.page(content, ipad);
+  const pane = ipad.open(pageId);
+  await ipad.settle();
+  const tab = await w.web.open(pageId);
+  w.network.holdUpdates = true;
+  expect(applied(pane.typeAt(typeAfter, token))).toBe(true);
+  await ipad.drafts.journal.settled();
+  // Committed and not sent: one unsent row holds the typing.
+  expect((await ipad.rows(pageId)).filter((row) => row.origin === "local" && row.acknowledged === 0).map(({ typed }) => typed)).toEqual([token]);
+  await webEdit(tab);
+  await tab.ready();
+  await waitUntil(() => w.storedText(pageId) === w.serverText(pageId), { what: "the browser's edit to be stored" });
+  // A read before the send: the poll runs while update requests still fail before they leave.
+  if (readFirst) await ipad.poll();
+  w.network.holdUpdates = false;
+  await ipad.sendHeld();
+  await w.converge(pageId, ipad, tab);
+  expect(w.web.errors).toEqual([]);
+  const texts = await w.observe(pageId, ipad, pane, tab);
+  return {
+    agree: agree(texts, w, pageId),
+    counts: counts(texts, token.trim()),
+    blocks: blockTexts(w.serverDoc(pageId)),
+    recovered: (await ipad.recovered(pageId)) ?? null,
+  };
+}
+const listItem = (text) => ({ type: "listItem", content: [paragraph(text)] });
+const kept = (blocks, recovered = null) => ({ agree: true, counts: onEverySide(recovered ? 0 : 1), blocks, recovered });
+const unsentEdits = {
+  join: {
+    what: "Backspace-join in the browser",
+    content: [paragraph("Alpha line"), paragraph("Beta line")],
+    typeAfter: "Beta line",
+    token: " ilatejoin",
+    webEdit: async (tab) => {
+      await tab.caret("Beta", true);
+      await tab.press("Backspace");
+    },
+  },
+  enter: {
+    what: "Enter in the browser",
+    content: [paragraph("Gamma first second")],
+    typeAfter: "second",
+    token: " ilateenter",
+    webEdit: async (tab) => {
+      await tab.caret("Gamma", false);
+      await tab.press("Enter");
+    },
+  },
+  paragraph: {
+    what: "Deletion of the paragraph in the browser",
+    content: [paragraph("Keep line"), paragraph("Delete line"), paragraph("After line")],
+    typeAfter: "Delete line",
+    token: " ilatedelete",
+    // Selects the paragraph's text and deletes it, then the empty paragraph.
+    webEdit: async (tab) => {
+      await tab.selectText("Delete", "line");
+      await tab.press("Backspace");
+      await tab.press("Backspace");
+      expect(await tab.blocks()).toEqual([
+        ["paragraph", "Keep line"],
+        ["paragraph", "After line"],
+      ]);
+    },
+  },
+  list: {
+    what: "Deletion of the list in the browser",
+    content: [paragraph("Intro line"), { type: "bulletList", content: [listItem("First item"), listItem("Second item")] }, paragraph("Outro line")],
+    typeAfter: "Second item",
+    token: " ilatelist",
+    // Selects the text of both items and deletes it: the editor removes the whole list.
+    webEdit: async (tab) => {
+      await tab.selectText("First", "Second item");
+      await tab.press("Backspace");
+      expect(await tab.blocks()).toEqual([
+        ["paragraph", "Intro line"],
+        ["paragraph", "Outro line"],
+      ]);
+    },
+  },
+};
+const unsentCases = [
+  { edit: "join", readFirst: true, correct: kept(["Alpha lineBeta line ilatejoin"]), today: null },
+  { edit: "join", readFirst: false, correct: kept(["Alpha lineBeta line ilatejoin"]), today: null },
+  // Found by this harness, not yet decided (README, "Not yet supported"): the typing stays in the first paragraph,
+  // after "Gamma", away from the word it was typed after, in either order.
+  ...[false, true].map((readFirst) => ({
+    edit: "enter",
+    readFirst,
+    correct: kept(["Gamma", " first second ilateenter"]),
+    today: kept(["Gamma ilateenter", " first second"]),
+    fault: "the typing stays in the first paragraph, away from the word it was typed after",
+  })),
+  ...[false, true].flatMap((readFirst) => [
+    {
+      edit: "paragraph",
+      readFirst,
+      correct: kept(["Keep line", "After line"], " ilatedelete"),
+      today: null,
+    },
+    {
+      edit: "list",
+      readFirst,
+      correct: kept(["Intro line", "Outro line"], " ilatelist"),
+      today: null,
+    },
+  ]),
+];
+for (const { edit, readFirst, correct, today, fault } of unsentCases) {
+  const spec = unsentEdits[edit];
+  const title = `${spec.what} keeps the iPad's committed, unsent typing (${readFirst ? "the iPad reads first" : "the iPad sends before its next read"})`;
+  if (!today) {
+    it(title, async () => {
+      expect(await browserMovesUnsent(spec, { readFirst })).toEqual(correct);
+    });
+  } else {
+    it.fails(
+      title,
+      pinnedFault({ what: `${spec.what}: ${fault}`, correct, observed: today }, async (check) => check(await browserMovesUnsent(spec, { readFirst }))),
+    );
+  }
+}
 
 // Enter before a commented passage (once a known fault on the iPad; the README, "Edits that move text"). The comment's
 // anchor is a pair of Yjs relative positions inside the paragraph's text node. Enter moves the shorter half of the

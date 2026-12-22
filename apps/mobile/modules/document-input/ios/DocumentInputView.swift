@@ -101,6 +101,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     undoForwarder.owner = self
     addSubview(input)
     configureShortcutBar()
+    NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillChange(_:)), name: UIResponder.keyboardWillHideNotification, object: nil)
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: DocumentInputView, _) in
       view.restyle()
     }
@@ -118,6 +120,23 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       initialScrollOffset = .infinity
       if offset.isFinite { input.setContentOffset(CGPoint(x: 0, y: min(offset, max(0, input.contentSize.height - input.bounds.height))), animated: false) }
     }
+  }
+
+  /// How far the on-screen keyboard covers the bottom of the view.
+  private var keyboardOverlap: CGFloat = 0
+
+  /// The on-screen keyboard covers the bottom of the text view: its content is inset by the overlap, so the caret and the
+  /// last lines scroll above the keyboard. A hardware keyboard's shortcut bar overlaps little or nothing.
+  @objc private func keyboardWillChange(_ note: Notification) {
+    guard let window, let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+    let hiding = note.name == UIResponder.keyboardWillHideNotification
+    let frame = convert(end, from: window.screen.coordinateSpace)
+    let overlap = hiding ? 0 : max(0, min(bounds.height, bounds.maxY - frame.minY))
+    guard abs(overlap - keyboardOverlap) > 0.5 else { return }
+    keyboardOverlap = overlap
+    input.contentInset.bottom = overlap
+    input.verticalScrollIndicatorInsets.bottom = overlap
+    if !hiding && input.isFirstResponder { input.scrollRangeToVisible(input.selectedRange) }
   }
 
   override func didMoveToWindow() {

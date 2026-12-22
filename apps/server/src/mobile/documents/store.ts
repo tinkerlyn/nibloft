@@ -21,9 +21,29 @@ import { canonicalPayloadHash } from "../../page-creation.js";
 import { enqueueEffect } from "../commands/effects.js";
 import { commandTime, type Actor } from "../commands/revisions.js";
 import { advanceCommandRetention } from "../commands/store.js";
-import { MAX_DOCUMENT_STATE, assertIntegratedUpdate, assertUpdateEncoding, decodeBase64, invalidUpdate, projectUpdate, revisionOf, tooLarge } from "./wire.js";
+import {
+  MAX_DOCUMENT_STATE,
+  assertIntegratedUpdate,
+  assertUpdateEncoding,
+  decodeBase64,
+  hidesContent,
+  invalidUpdate,
+  projectUpdate,
+  revisionOf,
+  tooLarge,
+  watchHiddenContent,
+} from "./wire.js";
 
 type Receipt = { payloadHash: string; outcome: string };
+
+/** The strict check failing on an update refuses it as one Yjs cannot apply (README, "Strict updates"), never as a server error. */
+function checked<T>(step: () => T): T {
+  try {
+    return step();
+  } catch {
+    throw invalidUpdate();
+  }
+}
 type Update = { id: string; bytes: Buffer; payloadHash: string };
 
 export function requireDocument(db: DbLike, userId: string, pageId: string, write = false) {
@@ -98,6 +118,7 @@ export function applyDocumentUpdates(
   updates: Update[],
   now: number,
   charge: (bytes: number) => void,
+  strict = false,
 ) {
   const cutoff = advanceCommandRetention(tx, now);
   const key = sql`user_id = ${actor.userId} AND session_id = ${actor.sessionId} AND incarnation = ${actor.incarnation}`;
@@ -130,19 +151,29 @@ export function applyDocumentUpdates(
   const base = live ? Y.encodeStateAsUpdate(live.room) : durable;
   if (base && base.length > MAX_DOCUMENT_STATE) throw tooLarge();
   const doc = new Y.Doc();
+  const hidden = strict ? watchHiddenContent(doc) : undefined;
   try {
     if (base) Y.applyUpdate(doc, base);
     const integrated: Uint8Array[] = [];
     doc.on("update", (update: Uint8Array) => integrated.push(update));
-    for (const { bytes } of fresh.values()) {
-      assertUpdateEncoding(bytes);
+    for (const { id, bytes } of fresh.values()) {
+      const infos = hidden ? ([] as number[]) : undefined;
+      const decoded = assertUpdateEncoding(bytes, infos);
+      const watch = hidden && checked(() => hidden.watch(id, decoded, infos!));
       try {
         Y.applyUpdate(doc, bytes);
       } catch {
         throw invalidUpdate();
+      } finally {
+        watch?.stop();
       }
       assertIntegratedUpdate(doc);
+      if (watch) checked(() => watch.arrived());
     }
+    // Before this point only the retention step has written: the cutoff, expired receipts and the expired bootstrap
+    // reply, personal receipts and database creates. A refusal rolls all of it back with the transaction.
+    const refusal = hidden && checked(() => hidden.refusal());
+    if (refusal) throw hidesContent(refusal);
 
     // A replay from another device can be a no-op, or its bytes can be present in a pending web save.
     const stateChanged = integrated.length > 0 || (base !== null && !(durable?.equals(base) ?? base.length === 2));

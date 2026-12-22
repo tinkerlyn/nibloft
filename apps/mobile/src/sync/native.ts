@@ -1,4 +1,6 @@
 import { DocumentDrafts } from "../document/drafts";
+import { DocumentEditing } from "../document/edit/editing";
+import { documentRemoteWire } from "../document/edit/remote";
 import { documentUpdateWire } from "../document/edit/send";
 import { newUuid } from "../ink/sync/uuid";
 import { pendingFileInk, pendingSurfaceInk } from "../ink/sync/migration";
@@ -41,6 +43,8 @@ type Slot = {
   engine?: SyncEngine;
   database?: DatabaseModel;
   documents?: DocumentDrafts;
+  /** The editor screen's sessions, for the engine and download queue they were opened with. */
+  editing?: { engine: SyncEngine; downloads: { holdForEditing(pageId: string): () => void }; value: DocumentEditing };
   recovery: Promise<AccountRecovery>;
   queue: Queue;
   timer?: ReturnType<typeof setTimeout>;
@@ -212,6 +216,9 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       online: documentsOnline(identity, slot),
       backgroundOnline: documentsOnline(identity, slot, true),
       refresh: async () => slot.engine?.syncTaskChanges(),
+      strict: () => connection.getSnapshot().profiles.some(({ profile }) => profileKey(profile) === profileKey(identity) &&
+        profile.descriptor.operations.documents?.strictUpdates === true),
+      refreshDiscovery: () => connection.checkServerProfile(identity),
     });
     slot.database = new DatabaseModel(replica, {
       accountId: identity.userId,
@@ -243,6 +250,43 @@ export async function openDocumentDrafts(identity: AccountIdentity) {
   return slotFor(identity).documents!;
 }
 
+/**
+ * The account's editing sessions for the editor screen, sharing the account's sender and request budget. They close
+ * when the account's sync closes (sign-out, recovery, deletion) or another download queue takes over.
+ */
+export async function openDocumentEditing(identity: AccountIdentity, downloads: { holdForEditing(pageId: string): () => void }) {
+  const engine = await openAccountSync(identity);
+  const slot = slotFor(identity);
+  if (slot.editing?.engine === engine && slot.editing.downloads === downloads) return slot.editing.value;
+  const replica = await replicaStorage.open(replicaIdentity(identity));
+  if (slot.ending || slot.engine !== engine || !slot.documents) throw new Error("Finish account recovery before opening sync.");
+  if (slot.editing?.engine === engine && slot.editing.downloads === downloads) return slot.editing.value;
+  closeDocumentEditing(slot);
+  const name = connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === accountKey(identity))?.displayName ?? "";
+  const value = new DocumentEditing(
+    {
+      replica,
+      drafts: slot.documents,
+      downloads,
+      wire: documentRemoteWire(connection, identity),
+      // Not `restoredFromBackup`: a restored replica's sessions open read-only as `restored`, saying why.
+      available: () => !slot.ending && slot.engine === engine,
+      active: documentsOnline(identity, slot),
+      newId: newUuid,
+      tracking: { user: { id: identity.userId, name }, now: Date.now },
+      refresh: async () => slot.engine?.syncTaskChanges(),
+    },
+    identity.issuer,
+  );
+  slot.editing = { engine, downloads, value };
+  return value;
+}
+
+function closeDocumentEditing(slot: Slot) {
+  slot.editing?.value.destroy();
+  slot.editing = undefined;
+}
+
 function documentsOnline(identity: AccountIdentity, slot: Slot, background = false) {
   return () => (background || foreground) && available && !slot.ending && connection.getSnapshot().accounts.some(
     (entry) => accountKey(entry.identity) === accountKey(identity) && entry.state === "online" && !entry.recoveryPending && !entry.deletionIntent,
@@ -260,6 +304,7 @@ async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryR
   const slot = slotFor(identity);
   slot.ending = true;
   slot.engine?.freeze(reason === "sign_out");
+  closeDocumentEditing(slot);
   clearTimeout(slot.timer);
   const dismissed = nibloftCore.dismissDatabaseFile(accountKey(identity));
   // Awaited below; this only keeps an early failure from being reported as unhandled.
@@ -325,6 +370,7 @@ export function finishDeletedAccount(identity: AccountIdentity, reason: DeletedA
   const slot = slotFor(identity);
   slot.ending = true;
   slot.engine?.freeze();
+  closeDocumentEditing(slot);
   clearTimeout(slot.timer);
   return slot.queue.add(async () => {
     const recovery = await slot.recovery;
@@ -369,6 +415,7 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
       if (intent) {
         slot.ending = true;
         slot.engine?.freeze();
+        closeDocumentEditing(slot);
         await slot.engine?.drain();
         if (intent.phase === "reauth" || intent.phase === "choice") {
           await publishNotice(identity, recovery);
@@ -493,7 +540,10 @@ export function startAccountSync() {
       }
       void replicaStorage.initialize().catch(() => undefined);
       // Document sends that were backing off, or waiting for the clocks to agree, are tried again at once.
-      for (const slot of slots.values()) slot.documents?.sender.resume();
+      for (const slot of slots.values()) {
+        slot.documents?.sender.resume();
+        slot.editing?.value.sessions.resume();
+      }
       check(false);
     } else
       for (const slot of slots.values()) {
@@ -506,7 +556,10 @@ export function startAccountSync() {
     if (available !== connected) for (const slot of slots.values()) slot.engine?.invalidatePolicy();
     available = connected;
     if (connected) {
-      for (const slot of slots.values()) slot.documents?.sender.resume();
+      for (const slot of slots.values()) {
+        slot.documents?.sender.resume();
+        slot.editing?.value.sessions.resume();
+      }
       check(false);
     } else for (const slot of slots.values()) {
       slot.engine?.suspendCoverPreparation();

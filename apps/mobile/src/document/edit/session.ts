@@ -892,7 +892,9 @@ export class DocumentSession {
     const epoch = this.epoch;
     const pageId = this.pageId;
     const found = await this.registry.options.replica.readSnapshot((tx) => readAuthority(tx, pageId));
-    if (epoch !== this.epoch || !found) return;
+    if (epoch !== this.epoch) return;
+    // The catalog no longer lists the page, a database row its database's projection still shows: the reload decides.
+    if (!found) return this.rebuild(epoch);
     // The rows this build stands on became recovery text or were renumbered (see `headHeld`): rebuild from the replica.
     if (!found.head && !this.registry.options.replica.restoredFromBackup) return this.rebuild(epoch);
     this.writable = found.writable;
@@ -1084,23 +1086,29 @@ export class DocumentSession {
    * For the sender, before the page's rows leave (`MoveRepair`). While an own move or own typing into a text node a
    * browser may merge away is not known to be on the server, and was not read for just before (`MOVE_READ_FRESH_MS`,
    * with nothing new since), the server's state is read, stored, applied and repaired against, and the repair's row
-   * commits before the sender plans its request.
+   * commits before the sender plans its request. Before a strict request (`strict`), only an own move of text the server
+   * holds calls for the read: strict mode refuses what the other reads were for (the README, "Edits that move text").
+   * After a strict refusal (`full`), the server's full state is read whatever the moves, and returned once stored and
+   * applied to the editing document; when it is not, nothing is returned, and the sender's round writes nothing.
    */
-  private moveRepair: MoveRepair = async (_pageId, read) => {
+  private moveRepair: MoveRepair = async (_pageId, read, options = {}) => {
     await this.loading?.catch(() => undefined);
     const { tracker, known, edited } = this;
     const epoch = this.epoch;
     if (!tracker || !known || !edited || this.closed || this.value.status !== "open" || this.readOnlyReason() !== null) return;
-    if (!tracker.unsettled(known)) return;
-    const last = this.movesRead;
     const sender = this.registry.options.drafts.sender;
-    if (last && last.version === tracker.version && sender.mono() - last.at < MOVE_READ_FRESH_MS) return;
+    if (!options.full) {
+      if (!(options.strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
+      const last = this.movesRead;
+      if (last && last.version === tracker.version && sender.mono() - last.at < MOVE_READ_FRESH_MS) return;
+    }
     // Only what the server holds beyond the editing document: the reply is stored as what the document lacks of it.
     const vector = this.context && Y.encodeStateVector(this.context.doc);
-    const snapshot = await read(edited.generation, vector && vector.length <= VECTOR_LIMIT ? vector : undefined);
-    if (!(await this.storeServerState(epoch, edited, snapshot, true))) return;
+    const snapshot = await read(edited.generation, !options.full && vector && vector.length <= VECTOR_LIMIT ? vector : undefined);
+    if (!(await this.storeServerState(epoch, edited, snapshot, true))) return undefined;
     this.movesRead = { version: tracker.version, at: sender.mono() };
     await this.registry.options.drafts.journal.settled();
+    return snapshot;
   };
 
   /**

@@ -35,6 +35,11 @@ const documentInputPrototype = process.env.NIBLOFT_IOS_DOCUMENT_INPUT_PROTOTYPE 
 if (documentInputPrototype && bundleIdentifier === "com.nibloft.app") {
   throw new Error("NIBLOFT_IOS_DOCUMENT_INPUT_PROTOTYPE is for measuring builds. Use another NIBLOFT_IOS_BUNDLE_ID than the App Store one.");
 }
+// Lets a Release build edit Documents on a loopback server, for the editor's simulator check (src/document/edit/gate.ts).
+const documentEditorCheck = process.env.NIBLOFT_IOS_DOCUMENT_EDITOR_CHECK === "true";
+if (documentEditorCheck && bundleIdentifier === "com.nibloft.app") {
+  throw new Error("NIBLOFT_IOS_DOCUMENT_EDITOR_CHECK is for checking builds. Use another NIBLOFT_IOS_BUNDLE_ID than the App Store one.");
+}
 const relayOrigin = process.env.NIBLOFT_PUSH_RELAY_ORIGIN?.trim();
 const topic = process.env.NIBLOFT_PUSH_APNS_TOPIC?.trim();
 const environment = process.env.NIBLOFT_PUSH_APNS_ENVIRONMENT?.trim();
@@ -67,6 +72,7 @@ export default {
     appSource: buildSource(process.env),
     ...(push && { push }),
     ...(documentInputPrototype && { documentInputPrototype }),
+    ...(documentEditorCheck && { documentEditorCheck }),
     eas: { projectId: "24abf76e-158a-41bd-b253-bb47f3bdfabc" },
   },
   ios: {

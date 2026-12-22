@@ -386,3 +386,46 @@ it("after a request lost before it reached the server, sends it again with the s
   expectOneReceiptPerRow(w, pageId, ledger);
   expect(w.web.errors).toEqual([]);
 });
+
+it("after six lost requests in a row, keeps the row and sends it with the same ID and bytes until a reply comes", async () => {
+  const w = await mixedWorld();
+  const ipad = await w.device();
+  const pageId = await w.page([paragraph("Streak start")], ipad);
+  const pane = ipad.open(pageId);
+  await ipad.settle();
+  const tab = await w.web.open(pageId);
+
+  expect(applied(pane.typeAt("Streak", " ilongoutage"))).toBe(true);
+  await ipad.drafts.journal.settled();
+  // Six requests in a row never reach the server, as on a link that times out for a minute; the seventh gets through.
+  const lost = [];
+  w.network.onUpdate = (entry) => {
+    if (lost.length === 6) {
+      w.network.onUpdate = undefined;
+      return undefined;
+    }
+    lost.push(entry);
+    return "lose";
+  };
+  const mark = w.requests.length;
+  // The back-off waits 0, 2, 4, 8, 16 and 32 s between attempts. The clock moves in steps of five seconds (a timer
+  // set while a step runs is due from that step on), for at most five minutes, then one more minute: no further send.
+  for (let step = 0; step < 60 && updatesSince(w, mark).length < 7; step++) {
+    await w.advance(5_000);
+    await ipad.settle();
+  }
+  await w.advance(60_000);
+  await ipad.settle();
+  expect(lost.length).toBe(6);
+  const attempts = updatesSince(w, mark);
+  expect(attempts.map(({ status }) => status)).toEqual([...Array(6).fill("lost"), 200]);
+  for (const attempt of attempts) expect(attempt.updates).toEqual(lost[0].updates);
+  expect(await unsent(ipad, pageId)).toEqual([]);
+  const ledger = new Map();
+  await noteSent(ipad, pageId, ledger);
+  await w.converge(pageId, ipad, tab);
+  const texts = await w.observe(pageId, ipad, pane, tab);
+  expectOnceInOrder(texts, [["ilongoutage"]]);
+  expectOneReceiptPerRow(w, pageId, ledger);
+  expect(w.web.errors).toEqual([]);
+});

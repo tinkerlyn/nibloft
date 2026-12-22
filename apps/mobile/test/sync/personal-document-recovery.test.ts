@@ -4,6 +4,7 @@ import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement, X
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
 import { apiError } from "../../src/connection/errors";
+import { DatabaseReplica } from "../../src/database/model/replica";
 import { DocumentDrafts, seedDocument } from "../../src/document/drafts";
 import { readPendingRows } from "../../src/document/edit/journal";
 import { personalDocumentsForSignOut } from "../../src/policy/document-access";
@@ -13,7 +14,9 @@ import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine, type SyncTransport } from "../../src/sync";
 import { base64url, readFrames } from "../../src/sync/catalog";
 import { uuid7 } from "../../src/sync/outbox";
+import { fakeProjection, selection } from "../database/fixture";
 import { refuse } from "../document/edit/fake-server";
+import { rowFrames, schema } from "../document/edit/row-fixture";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 /**
@@ -947,4 +950,80 @@ describe("signing out with unsent typing under Home", () => {
         homeNote.id,
       ]);
     });
+});
+
+describe("typing on a database row the catalog does not list", () => {
+  const rowId = "unlisted-row";
+  const database = (workspaceId: string) => page(selection.databaseId, workspaceId, { kind: "database" });
+  const listedRow = (workspaceId: string) => page(rowId, workspaceId, { kind: "row", parentId: selection.databaseId, tree: null });
+
+  /** One iPad that follows a database of the space, whose projection lists the row. */
+  async function rowIpad(workspaceId: string, owned = [starter.id, studio.id], listed = false) {
+    const cloud = server([...member, database(workspaceId), ...(listed ? [listedRow(workspaceId)] : [])]);
+    cloud.state.owned = new Set(owned);
+    const device = await ipad(cloud);
+    const model = new DatabaseReplica(device.replica, { ...fakeProjection([schema, ...rowFrames([rowId])]).transport, session: async () => session });
+    await model.follow(selection);
+    expect(await model.refresh(selection)).toBe("current");
+    return { cloud, device };
+  }
+  const origins = (device: Ipad) => device.replica.read<{ workspace_id: string }>("SELECT workspace_id FROM document_personal_origins WHERE page_id = ?", [rowId]);
+
+  it.each([
+    { how: "only its database's projection lists it", listed: false },
+    { how: "it dropped out of the recents after the typing", listed: true },
+  ])("is the person's own in the starter space, exported alone at sign-out: $how", async ({ listed }) => {
+    const { cloud, device } = await rowIpad(starter.id, undefined, listed);
+    const original = await device.type(rowId, "Row words");
+    if (listed) cloud.publish([...member, database(starter.id)], { delta: true });
+    await device.sync(2);
+    expect(await origins(device)).toEqual([{ workspace_id: starter.id }]);
+    expect(await device.locked()).toEqual([]);
+    expect(await device.readable(rowId)).toMatchObject([{ operationId: original.operationId, typed: "Row words" }]);
+
+    const { recovery, share, shared } = await signOut(device);
+    expect(await recovery.export(share, String)).toBe(true);
+    expect(shared()).toEqual([{ pageId: rowId, text: "Row words" }]);
+    expect(share.mock.calls.join()).not.toContain(SERVER_TEXT);
+    expect(await recovery.getIntent()).toBeNull();
+  });
+
+  it.each([
+    { where: "a team space", workspaceId: team.id, owned: [starter.id, studio.id], listed: false },
+    { where: "a team space, the row dropped from the recents after the typing", workspaceId: team.id, owned: [starter.id, studio.id], listed: true },
+    { where: "a space its policy does not confirm", workspaceId: starter.id, owned: [], listed: false },
+  ])("never becomes personal in $where, and stays locked byte for byte at sign-out", async ({ workspaceId, owned, listed }) => {
+    const { cloud, device } = await rowIpad(workspaceId, owned, listed);
+    const original = await device.type(rowId, "Team row words");
+    if (listed) cloud.publish([...member, database(workspaceId)], { delta: true });
+    await device.sync(2);
+    expect(await origins(device)).toEqual([]);
+    // Still authorized through its database, the row is sent as any other.
+    expect(await device.locked()).toEqual([]);
+    expect(await device.readable(rowId)).toHaveLength(1);
+
+    const { finished, recovery, share } = await signOut(device);
+    expect(finished).toBe(false);
+    expect(await recovery.export(share, String)).toBe(false);
+    expect(share).not.toHaveBeenCalled();
+    expect(await recovery.getIntent()).toMatchObject({ phase: "choice", locked: true });
+    expect(await device.locked()).toEqual([rowId]);
+    expect(await device.stored(rowId)).toEqual([{ operation_id: original.operationId, bytes: original.update, typed: "Team row words" }]);
+    expect(await device.recoveryBytes(rowId)).toEqual([]);
+  });
+
+  it("is locked when its database moves to a team space, and is not the person's to export there", async () => {
+    const { cloud, device } = await rowIpad(starter.id);
+    const original = await device.type(rowId, "Row words");
+    // The row is still there: the server gives its place in the moved database.
+    cloud.state.proof = () => proofOf(listedRow(team.id));
+    cloud.publish([...member, database(team.id)]);
+    await device.sync(2);
+    expect(await device.locked()).toEqual([rowId]);
+    const { recovery, share } = await signOut(device);
+    expect(await recovery.export(share, String)).toBe(false);
+    expect(share).not.toHaveBeenCalled();
+    expect(await device.locked()).toEqual([rowId]);
+    expect(await device.stored(rowId)).toEqual([{ operation_id: original.operationId, bytes: original.update, typed: "Row words" }]);
+  });
 });

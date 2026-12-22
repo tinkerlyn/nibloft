@@ -47,6 +47,28 @@ export function* readHeldDocuments(tx: ReadTransaction): Task<HeldDocument[]> {
   return yield* tx.all<HeldDocument>(`SELECT page_id, workspace_id, database_id, generation FROM ${documentEditHolds} ORDER BY page_id`);
 }
 
+/**
+ * The workspace the stored catalog shows a page in, while this account may edit it there; NULL otherwise. The page's own
+ * frame decides. A database row the catalog does not list itself is in its database's workspace: the database whose
+ * current source projection lists it (as `readableRows` in downloads/store.ts reads it, which imports this module), or,
+ * while no projection lists it yet, the one its draft creates it in. Databases that disagree say nothing.
+ */
+const editableWorkspace = (page: string) => `CASE
+  WHEN EXISTS (SELECT 1 FROM sync_frames WHERE key = 'page:' || ${page})
+    THEN (SELECT frame->>'workspaceId' FROM sync_frames WHERE key = 'page:' || ${page} AND frame->>'role' IN ('full', 'editor'))
+  WHEN EXISTS (${listingDatabases(page)})
+    THEN (SELECT CASE WHEN count(DISTINCT workspace_id) = 1 AND min(editable) = 1 THEN min(workspace_id) END FROM (${listingDatabases(page)}))
+  ELSE (SELECT db.frame->>'workspaceId' FROM document_drafts d JOIN sync_outbox q ON q.id = d.create_id AND q.state <> 'not_sent'
+    JOIN sync_frames db ON db.key = 'page:' || d.database_id AND db.frame->>'kind' = 'database' AND db.frame->>'role' IN ('full', 'editor')
+    WHERE d.page_id = ${page} AND d.retired = 0)
+END`;
+const listingDatabases = (page: string) => `
+  SELECT db.frame->>'workspaceId' AS workspace_id, coalesce(db.frame->>'role' IN ('full', 'editor'), 0) AS editable
+  FROM database_selections s JOIN sync_catalog c ON c.singleton = 1 AND c.reset IS NULL AND c.session = s.session AND c.watermark->>'incarnation' = s.generation
+  JOIN sync_frames db ON db.key = 'page:' || s.database_id AND db.frame->>'kind' = 'database'
+  CROSS JOIN database_frames r ON r.selection = s.key AND r.kind = 'row' AND r.source = s.database_id
+  WHERE s.state IS NOT NULL AND s.owner_page IS NULL AND s.row_scope IS NULL AND r.subject = ${page}`;
+
 type PersonalOrigin = { page_id: string; workspace_id: string; session: string; generation: string };
 
 /**
@@ -79,10 +101,7 @@ export function* recordPersonalDocumentOrigin(
 ): Task<boolean> {
   if (!(yield* supportsDocumentHolds(tx))) return false;
   const [origin] = yield* tx.all<PersonalOrigin>("SELECT * FROM document_personal_origins WHERE page_id = ?", [pageId]);
-  const [target] = yield* tx.all<{ workspace_id: string }>(
-    "SELECT frame->>'workspaceId' AS workspace_id FROM sync_frames WHERE key = 'page:' || ? AND frame->>'role' IN ('full', 'editor')",
-    [pageId],
-  );
+  const [target] = yield* tx.all<{ workspace_id: string | null }>(`SELECT ${editableWorkspace("?1")} AS workspace_id`, [pageId]);
   const workspaceId = target?.workspace_id;
   const verified = !!workspaceId && (yield* personalWorkspaceCheck(tx, replica, session, generation, workspaceId))();
   if (verified && origin?.workspace_id === workspaceId && origin.session === session && origin.generation === generation) return true;
@@ -113,8 +132,7 @@ export function* confirmsPersonalOrigin(
   if (!(yield* supportsDocumentHolds(tx))) return false;
   const [origin] = yield* tx.all<{ workspace_id: string }>(
     `SELECT o.workspace_id FROM document_personal_origins o
-     JOIN sync_frames p ON p.key = 'page:' || o.page_id AND p.frame->>'workspaceId' = o.workspace_id
-     WHERE o.page_id = ? AND o.session = ? AND o.generation = ? AND p.frame->>'role' IN ('full', 'editor')`,
+     WHERE o.page_id = ? AND o.session = ? AND o.generation = ? AND o.workspace_id = ${editableWorkspace("o.page_id")}`,
     [pageId, session, generation],
   );
   return !!origin && (yield* personalWorkspaceCheck(tx, replica, session, generation, origin.workspace_id))();
@@ -160,8 +178,7 @@ export function* personalDocumentsForSignOut(
   const origins = yield* tx.all<PersonalOrigin & { listed: number }>(
     `SELECT o.*, EXISTS (SELECT 1 FROM sync_frames s WHERE s.key = 'space:' || o.workspace_id) AS listed
      FROM document_personal_origins o
-     JOIN sync_frames p ON p.key = 'page:' || o.page_id AND p.frame->>'workspaceId' = o.workspace_id
-     WHERE o.session = ? AND o.generation = ? AND p.frame->>'role' IN ('full', 'editor') AND ${visibleDocumentEdits("o.page_id")}
+     WHERE o.session = ? AND o.generation = ? AND o.workspace_id = ${editableWorkspace("o.page_id")} AND ${visibleDocumentEdits("o.page_id")}
        AND NOT EXISTS (SELECT 1 FROM sync_detached_updates d WHERE d.page_id = o.page_id AND d.personal_recovery = 0)`,
     [session, generation],
   );
@@ -280,7 +297,9 @@ function* pendingTargets(tx: ReadTransaction, access: Authority): Task<Target[]>
   );
   return rows.map(({ page_id, database_id, workspace_id, trash_root, personal, creating, journal_count, journal_generation }) => {
     const page = access.pages.get(page_id);
-    const databaseId = database_id ?? (page?.kind === "row" ? page.parentId ?? undefined : undefined);
+    const parentId = page?.kind === "row" ? page.parentId ?? undefined : undefined;
+    // The database a listed row is in now, before one the replica recorded earlier: the row can have moved since.
+    const databaseId = parentId && access.pages.get(parentId)?.kind === "database" ? parentId : database_id ?? parentId;
     return {
       pageId: page_id,
       databaseId,
@@ -343,7 +362,9 @@ export function* fenceCatalogDocuments(
     const workspaceLost = priorSpace && (!liveSpace ||
       ((priorSpace.role === "owner" || priorSpace.role === "editor") && liveSpace.role !== "owner" && liveSpace.role !== "editor"));
     const pageGranted = page && canEdit(page) && (!workspaceId || workspaceId === page.workspaceId);
-    const rowMayRemain = !previous && !page && canEdit(database) && database?.workspaceId === workspaceId;
+    // A row the catalog listed itself (a favourite, one of the recents) follows its database once it is dropped from
+    // those lists. The same write then asks the database's projection whether the row is still there (`settleDroppedRows`).
+    const rowMayRemain = (!previous || previous.kind === "row") && !page && canEdit(database) && database?.workspaceId === workspaceId;
     const stillInTrash = !page && !!liveSpace && remainsInTrash(target, old, current);
     const draftMayRemain = target.awaitingCreate && !previous && !page && !target.databaseId && !!liveSpace &&
       (liveSpace.role === "owner" || liveSpace.role === "editor");

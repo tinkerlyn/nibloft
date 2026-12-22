@@ -945,6 +945,34 @@ export class MoveTracker {
     return this.risky.length > 0;
   }
 
+  /**
+   * Whether an own move that is not known to be on the server took text the server holds (`held`, or `server`): a
+   * split or a join of text other replicas could have moved too, which would then show twice. A move of own text the
+   * server never had, and own typing, need no read for this. Read only.
+   */
+  heldMoveUnsettled(server?: Y.Snapshot): boolean {
+    const holds = (client: number) => Math.max(this.held.get(client) ?? 0, server?.sv.get(client) ?? 0);
+    return this.moves.some((move) => move.end > holds(move.client) && move.pairs.some(({ source }) => source.clock < holds(source.client)));
+  }
+
+  /**
+   * The unit an own move copied the unit `copy` from, if the tracker inferred one: a split, a join, a repair's copy, an
+   * undo or redo that wrote text again. Undefined for own typing and for a copy it did not infer. Read only.
+   */
+  copiedFrom(copy: Y.ID): Y.ID | undefined {
+    const moves = this.moves;
+    const cached = this.sources;
+    if (!cached || cached.moves !== moves || cached.length !== moves.length || cached.first !== moves[0] || cached.last !== moves[moves.length - 1]) {
+      const map = new Map<string, Y.ID>();
+      for (const move of moves) for (const { source, copy: to } of move.pairs) map.set(keyOf(to.client, to.clock), source);
+      this.sources = { moves, length: moves.length, first: moves[0], last: moves[moves.length - 1], map };
+    }
+    return this.sources!.map.get(keyOf(copy.client, copy.clock));
+  }
+
+  /** `copiedFrom`'s lookup, rebuilt once the own moves changed. */
+  private sources?: { moves: Move[]; length: number; first?: Move; last?: Move; map: Map<string, Y.ID> };
+
   private observe(transaction: Y.Transaction) {
     if (transaction.doc !== this.doc) return;
     const replay = this.replaying;

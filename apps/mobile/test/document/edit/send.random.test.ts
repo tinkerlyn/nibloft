@@ -6,7 +6,7 @@ import { apiError, ConnectionError } from "../../../src/connection/errors";
 import { DocumentDrafts } from "../../../src/document/drafts";
 import { draftTexts, readRecoveredText } from "../../../src/document/edit/access";
 import { discardDocumentEdits, setHeadBlock } from "../../../src/document/edit/journal";
-import type { DocumentSnapshot, SendContext } from "../../../src/document/edit/send";
+import type { DocumentSnapshot, SendContext, StrictCounts } from "../../../src/document/edit/send";
 import { SidebarEdits } from "../../../src/sidebar/edits";
 import type { Replica } from "../../../src/storage";
 import { ReplicaManager } from "../../../src/storage/manager";
@@ -29,6 +29,11 @@ vi.mock("expo-crypto", () => ({
 const DAY = 86_400_000;
 const MINUTE = 60_000;
 const EDITORS = ["alpha", "beta"];
+/**
+ * NIBLOFT_SEND_STRICT=1: the server advertises strict updates and checks strict batches (the README, "Sending and
+ * refusals"); each seed prints what the senders did with them, fallbacks by reason included.
+ */
+const STRICT = process.env.NIBLOFT_SEND_STRICT === "1";
 const RESTORED = "c".repeat(32);
 const TOKEN = /[txd]\d+-\d+/g;
 /** Letters only someone else's web lines on the draft page use: a record holding one holds a fragment of their text. */
@@ -84,6 +89,21 @@ type Catalog = Parameters<typeof replaceCatalog>[3];
  * move a line (typing in the same save or not), save from a second pane on an older text, or were written by an earlier
  * build without their typed text.
  */
+/** Two senders' strict counts added up. */
+function addCounts(a: StrictCounts, b: StrictCounts): StrictCounts {
+  const fallbacks = { ...a.fallbacks };
+  for (const [reason, count] of Object.entries(b.fallbacks)) fallbacks[reason as keyof typeof fallbacks] += count;
+  return {
+    strict: a.strict + b.strict,
+    refusals: a.refusals + b.refusals,
+    rounds: a.rounds + b.rounds,
+    named: a.named + b.named,
+    recovered: a.recovered + b.recovered,
+    discovery: a.discovery + b.discovery,
+    fallbacks,
+  };
+}
+
 async function run(seed: number, steps: number) {
   const rng = random(seed);
   const root = makeTestTempDir("nibloft-journal-random-");
@@ -113,6 +133,8 @@ async function run(seed: number, steps: number) {
   const poison = new Set<string>();
   server.invalid = (bytes) => [...poison].some((marker) => bytes.includes(marker));
 
+  /** Every launch's sender, for the strict counts. */
+  const senders: DocumentDrafts["sender"][] = [];
   async function open(): Promise<Device> {
     const files = nodeFiles(root);
     const replica = await new ReplicaManager(nodeSql, files).open(identity);
@@ -127,6 +149,7 @@ async function run(seed: number, steps: number) {
       () => mono,
     );
     for (const pageId of EDITORS) drafts.sender.setRepair(pageId, repair(pageId));
+    senders.push(drafts.sender);
     return {
       replica,
       drafts,
@@ -224,7 +247,7 @@ async function run(seed: number, steps: number) {
   const endedIds = new Set<string>();
   const inFlight = new Set<string>();
 
-  function transport(device: Device, pageId: string, incarnation: string, updates: readonly { id: string; update: string }[]) {
+  function transport(device: Device, pageId: string, incarnation: string, updates: readonly { id: string; update: string }[], strict = false) {
     if (inFlight.has(pageId)) violate(`two requests in flight for ${pageId}`);
     for (const { id, update } of updates) {
       if ((carried.get(id) ?? update) !== update) violate(`ID ${id} was sent with other bytes`);
@@ -251,7 +274,7 @@ async function run(seed: number, steps: number) {
     }
     inFlight.add(pageId);
     try {
-      server.handle(pageId, incarnation, updates);
+      server.handle(pageId, incarnation, updates, strict);
     } catch (error) {
       const code = error instanceof ConnectionError ? (error.details.serverCode ?? error.code) : "unknown";
       count(code);
@@ -285,7 +308,7 @@ async function run(seed: number, steps: number) {
 
   const context = (device: Device): SendContext => ({
     wire: {
-      async send(pageId, incarnation, updates, beforeSend) {
+      async send(pageId, incarnation, updates, beforeSend, strict) {
         if (!device.alive()) throw new ConnectionError("cancelled");
         // Every request carries the head of the page's rows, in order, all of the generation it names.
         const pending = await device.replica.read<{ id: string; generation: string | null; session: string | null }>(
@@ -300,7 +323,8 @@ async function run(seed: number, steps: number) {
         if (head.some((row) => row.generation !== incarnation)) violate(`${pageId} sent a row of another generation`);
         if (head.some((row) => row.session !== deviceSession)) violate(`${pageId} sent a row of another session`);
         const guard = await beforeSend();
-        const start = async () => transport(device, pageId, incarnation, updates);
+        if (strict && !STRICT) violate(`${pageId} sent strict to a server that does not advertise it`);
+        const start = async () => transport(device, pageId, incarnation, updates, strict);
         return guard ? guard(start) : start();
       },
       snapshot: async (pageId, incarnation) => {
@@ -313,6 +337,7 @@ async function run(seed: number, steps: number) {
     refresh: async () => {
       if (device.alive() && rng.chance(0.6)) await publish(device.replica);
     },
+    strict: () => STRICT,
   });
 
   // The editing documents, and the server state the iPad received for each page. After a relaunch a document is
@@ -1245,7 +1270,8 @@ async function run(seed: number, steps: number) {
     await rebuild(device, pageId);
     stale.delete(pageId);
   }
-  return { server, device, docs, committed, lost, discarded, poisoned, recovered, dropped, rolledBack, webTokens, proof, log };
+  const strict = senders.map((sender) => sender.strictCounts()).reduce(addCounts);
+  return { server, device, docs, committed, lost, discarded, poisoned, recovered, dropped, rolledBack, webTokens, proof, log, strict };
 }
 
 // Each seed must bring more edits than this to the server. In a 40-seed run the fewest were 9 (seeds 1 and 36: access
@@ -1258,6 +1284,10 @@ const REACHED_FLOOR = 5;
 const SEEDS = process.env.NIBLOFT_SEND_SEED
   ? [Number(process.env.NIBLOFT_SEND_SEED)]
   : Array.from({ length: Number(process.env.NIBLOFT_SEND_SEEDS ?? 16) }, (_, i) => i + Number(process.env.NIBLOFT_SEND_SEED_FROM ?? 1));
+// "Generated every case" asserts over the default seeds, 1 to 16, taken together: another range can miss a rare case by
+// chance, which is no fault (strict seeds 17 to 32 reach no missing dependencies and no repair), so it prints what it
+// missed instead.
+const DEFAULT_SEEDS = SEEDS.length === 16 && SEEDS.every((seed, i) => seed === i + 1);
 
 it.each(SEEDS)(
   "seed %i: every committed edit reaches the server once, with stable IDs, while a failing page never holds up the others",
@@ -1267,7 +1297,9 @@ it.each(SEEDS)(
 );
 
 async function sendSeed(seed: number) {
-  const { server, device, docs, committed, lost, discarded, poisoned, recovered, dropped, rolledBack, webTokens, log } = await run(seed, 300);
+  const { server, device, docs, committed, lost, discarded, poisoned, recovered, dropped, rolledBack, webTokens, log, strict } = await run(seed, 300);
+  if (STRICT) console.log(`seed ${seed} strict: ${JSON.stringify(strict)}`);
+  else expect(strict.strict).toBe(0);
   const detail = log.slice(-30).join("\n");
   expect(await device.replica.read("SELECT operation_id FROM document_updates WHERE origin = 'local' AND acknowledged = 0"), detail).toEqual([]);
   expect(await device.replica.read("SELECT operation_id FROM document_edits"), detail).toEqual([]);
@@ -1343,8 +1375,7 @@ it.runIf(SEEDS.length >= 8)("generated every case the sender must handle", () =>
   ];
   // NIBLOFT_SEND_EVENTS=1 prints how often each case occurred.
   if (process.env.NIBLOFT_SEND_EVENTS) console.log(JSON.stringify(events, null, 1));
-  expect(
-    required.filter((event) => !events[event]),
-    JSON.stringify(events),
-  ).toEqual([]);
+  const missed = required.filter((event) => !events[event]);
+  if (DEFAULT_SEEDS) expect(missed, JSON.stringify(events)).toEqual([]);
+  else if (missed.length) console.log(`seeds ${SEEDS.join(", ")} did not reach: ${missed.join(", ")}`);
 });

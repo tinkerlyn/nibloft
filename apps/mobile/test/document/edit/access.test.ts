@@ -8,7 +8,7 @@ import { AccountRecovery, type RecoveryIntent } from "../../../src/account/recov
 import { apiError } from "../../../src/connection/errors";
 import { knownServerState, pendingDocumentEdits, reconcileDocumentRows, RECOVERED_TEXT, recordDraftText } from "../../../src/document/edit/access";
 import { appendDocumentEdit, markDispatched, mergeUndispatched } from "../../../src/document/edit/journal";
-import { releaseDocumentEdits } from "../../../src/policy/document-access";
+import { holdDocumentEdits, releaseDocumentEdits } from "../../../src/policy/document-access";
 import { finishSearchPurges } from "../../../src/search/indexing";
 import { searchReplica } from "../../../src/search/query";
 import { SidebarEdits } from "../../../src/sidebar/edits";
@@ -833,6 +833,31 @@ describe("access ends", () => {
     expect(d.server.accepted.map(({ id }) => id)).toEqual([other]);
   });
 
+  it.each([
+    ["deleted for good from the trash", []],
+    ["listed again", [page("p")]],
+    ["listed again as another page type", [{ ...page("p"), pageType: "board" } as ReturnType<typeof page>]],
+  ])("keeps locked edits of a page in the trash as they are when the page is then %s", async (_, frames) => {
+    const d = await device(undefined, { team: true });
+    await d.type(author().append("pending"), "pending");
+    await d.publish([], { trash: ["p"] });
+    expect((await journalState(d.replica)).trash).toEqual([{ page_id: "p", root: "p" }]);
+    await d.replica.write((tx) => holdDocumentEdits(tx, { pageId: "p", workspaceId: "w" }, generation));
+    const state = async () => {
+      // The head is this iPad's place in the server's copy, and goes with the cached copy of a locked page.
+      const { heads: _, ...work } = await journalState(d.replica);
+      return work;
+    };
+    const before = await state();
+    await d.publish(frames);
+    expect(await state()).toEqual(before);
+    expect(before.edits).toMatchObject([{ typed: "pending" }]);
+    expect(await d.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: "p" }]);
+    expect(await d.recovered()).toBeUndefined();
+    await d.flush();
+    expect(d.requests).toEqual([]);
+  });
+
   it("when the catalog removes the page, replaces editor rows and rows without a journal row by their typed text in the purge's write", async () => {
     const d = await device([page("p"), page("d")]);
     const { split, typed } = await withServerText(d);
@@ -1258,6 +1283,27 @@ describe("trash", () => {
     await d.publish([], { trash: ["someone-else"], more: true });
     expect(await d.rows()).toEqual([]);
     expect(await d.recovered()).toBe("typed");
+  });
+
+  it("never sends a draft's rows strict, though the server advertises strict updates; the editor's rows of the same account are", async () => {
+    const d = await device([], { strict: true, team: true });
+    const edits = new SidebarEdits(
+      SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
+    );
+    const id = randomUUID();
+    await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+    await d.drafts.save(id, "Typed in Note");
+    await d.publish([page(id), page("p")]);
+    await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
+    const ipad = author();
+    d.server.web("p", ipad.append("base"));
+    await d.type(ipad.append("one"), "one");
+    await d.flush();
+    expect(d.server.text(id)).toContain("Typed in Note");
+    expect(d.requests.map(({ pageId, strict }) => [pageId === id ? "draft" : "editor", strict ?? false]).sort()).toEqual([
+      ["draft", false],
+      ["editor", true],
+    ]);
   });
 
   it("keeps a trashed draft's rows in place and sends them when it is restored", async () => {

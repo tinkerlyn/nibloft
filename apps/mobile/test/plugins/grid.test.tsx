@@ -53,7 +53,7 @@ vi.mock("../../src/database/useDatabase", () => ({
   useDatabase: () => ({ model: { setRowPropertiesView, supportsPropertyCommands: () => false, cellDraft: () => undefined } }),
   useDatabaseRow,
 }));
-vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: "DocumentReader" }));
+vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: "DocumentReader", useDocumentEditable: () => false }));
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({ PluginPage: "PluginPage" }));
 
 const title = property("title", "title", "Name");
