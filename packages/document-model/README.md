@@ -327,6 +327,19 @@ inside a node this device moved is copied after the moved text; own typing the
 server does not hold yet, deleted with a node another device moved, follows
 that device's copy; and an own copy of text the server deleted meanwhile goes.
 Own text the server holds never follows, since another device could see it.
+
+An own copy does not always go. That the server deleted the source says another
+device moved the text or deleted it, not that its copy shows: written into a
+node already gone on the server, that copy is collected at once, and an update
+says of it only that so many units are gone. So once units of another device
+arrived collected since the server's last known state, a character of the copy
+goes only where the tracker sees it in what arrived since and the server shows:
+by the standard for another device's moves, or in a shared stretch of at least
+8 characters, each shown character standing for one. The rest stays for good,
+as text twice is better than text lost, and `leftUnseen(copy)` tells which
+units stayed for that reason. A mention or a hard break is never looked for, so
+its copy stays. `moves.settle.test.ts` pins the rule and names its limits.
+
 Each repair transaction stays within a journal row (96 KiB, estimated); text
 beyond that goes in the next transaction of the same repair.
 
@@ -334,7 +347,9 @@ beyond that goes in the next transaction of the same repair.
 that follows another or into a paragraph holding nothing the server holds, has
 not reached the server: a device that sends should read first then. Tell the
 tracker what the server holds: `serverHolds(stateVector, deleteSet)` once a
-build has applied it and before applying what a read returns, and
+build has applied it and before applying what a read returns (a build that
+replays a read after own rows calls it for the body first, or units the read
+brought collected look old), and
 `acknowledged(update)` for each row the server acknowledged or returned (its
 items and what it deletes are held: the server had them). Call `attach(doc)`
 when a rebuilt document replaces the tracked one, and `destroy()` at the end.

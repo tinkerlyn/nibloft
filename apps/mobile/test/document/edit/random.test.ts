@@ -1080,6 +1080,11 @@ type MoveTotals = Record<
   | "webDeletes"
   | "restores"
   | "removedKept"
+  | "keptUnseen"
+  | "keptTwice"
+  | "keptBack"
+  | "hiddenCopies"
+  | "ipadRemoved"
   | "restoredOverUnsent"
   | "restoredAndCopied"
   | "otherDoubled"
@@ -1116,6 +1121,11 @@ const moveZero = (): MoveTotals => ({
   webDeletes: 0,
   restores: 0,
   removedKept: 0,
+  keptUnseen: 0,
+  keptTwice: 0,
+  keptBack: 0,
+  hiddenCopies: 0,
+  ipadRemoved: 0,
   restoredOverUnsent: 0,
   restoredAndCopied: 0,
   otherDoubled: 0,
@@ -1179,8 +1189,15 @@ function restoreVersion(doc: Y.Doc, version: readonly string[]) {
  * that brought them back aside. It fails no seed: the iPad's rows the server did not have when it deleted them (its own
  * typing, or a copy an Enter or a join made, which a settle the tracker is unsure of leaves) write them again, as on
  * `main`, where every such row does. That a repair never writes such a token again is checked after every read.
+ *
+ * A copy the tracker reports it left, since its text may be shown nowhere else (`MoveTracker.leftUnseen`), may show a
+ * token once more than once, or bring one back: as many times more as it reported copies of it, and nowhere else. The
+ * walk counts those copies (`keptUnseen`), the tokens doubled so at the end (`keptTwice`) and those of `removedKept`
+ * (`keptBack`). What they are left for is checked too: a token the browser moved into a paragraph that was gone on the
+ * server, which collected it there and shows it nowhere (`hiddenCopies`), is never deleted on the iPad by a repair.
+ * With `removing`, the iPad also empties paragraphs and removes them, so that the browser meets such a paragraph often.
  */
-function moveRun(seed: number, steps: number, fresh: boolean, extended = false): MoveTotals {
+function moveRun(seed: number, steps: number, fresh: boolean, extended = false, removing = false): MoveTotals {
   const rnd = random(seed);
   const totals = moveZero();
   let next = 0;
@@ -1220,7 +1237,8 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
   const removedParagraphs = new Set<string>();
   const inRemovedParagraph = new Set<string>();
   // Browser typing the iPad never showed, in a paragraph whose every token the iPad showed is gone too: the iPad moved
-  // that text into a paragraph the browser removed, so nothing is left to carry the typing.
+  // that text into a paragraph the browser removed, so nothing is left to carry the typing. The tokens it showed there
+  // last count: an Enter or a join moved others elsewhere before.
   const shownOnIpad = new Set<string>();
   const seenIn = new Map<string, Set<string>>();
   const removed = new Set<string>();
@@ -1232,6 +1250,11 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
   const unsentAtRestore = new Set<string>();
   const copiedAtRestore = new Set<string>();
   const versions: string[][] = [];
+  // Own copies the tracker left as their text may be shown nowhere else, by the character they show.
+  const leftUnseen = new Map<string, Set<string>>();
+  const mayShow = (char: string) => 1 + (leftUnseen.get(char)?.size ?? 0);
+  // Tokens the browser wrote into nodes gone on the server, which it has shown nowhere since.
+  const hiddenOnServer = new Set<string>();
   const token = (writer: "ipad" | "web" | "base") => {
     const char = String.fromCodePoint(0x4e00 + next++);
     writers.set(char, writer);
@@ -1287,6 +1310,11 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
     if (origin !== SERVER) unsent.push(update);
   });
   let known = Y.snapshot(server);
+  server.on("afterTransaction", () => {
+    if (!hiddenOnServer.size) return;
+    const stored = textOf(server);
+    for (const char of hiddenOnServer) if (occurrences(stored, char)) hiddenOnServer.delete(char);
+  });
 
   const browser = new Y.Doc();
   browser.clientID = 2_000_000 + seed;
@@ -1355,8 +1383,20 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
     }
     return ids;
   };
+  /** Records what each paragraph of the iPad holds, before a read or an edit changes it. */
+  const noteShown = (paragraphOfEach: ReadonlyMap<string, string | undefined>) => {
+    const showing = new Map<string, Set<string>>();
+    for (const [char, key] of paragraphOfEach) {
+      if (!key) continue;
+      shownOnIpad.add(char);
+      if (!showing.has(key)) showing.set(key, new Set());
+      showing.get(key)!.add(char);
+    }
+    for (const [key, chars] of showing) seenIn.set(key, chars);
+  };
   /** Records the tokens an iPad edit copied elsewhere, and those the browser had moved too since the iPad's last read. */
   const ipadMoves = (edit: () => void) => {
+    noteShown(new Map([...writers.keys()].map((char) => [char, paragraphOf(device(), char)])));
     const before = holders(device());
     try {
       edit();
@@ -1367,6 +1407,19 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
         if (webCopied.has(char)) movedByBoth.add(char);
       }
     }
+  };
+  /** Records the copies the tracker reports it left, by what they show: `fillers` as the text other than tokens. */
+  const noteLeftUnseen = () => {
+    for (const [client, structs] of device().store.clients)
+      for (const item of structs) {
+        if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString)) continue;
+        [...item.content.str].forEach((char, offset) => {
+          const id = Y.createID(client, item.id.clock + offset);
+          if (!tracker.leftUnseen(id)) return;
+          if (!leftUnseen.has(char)) leftUnseen.set(char, new Set());
+          leftUnseen.get(char)!.add(`${id.client}:${id.clock}`);
+        });
+      }
   };
   /** Each paragraph's text on the server, as a version the history keeps. */
   const versionOf = (doc: Y.Doc) =>
@@ -1386,12 +1439,7 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
     totals.reads++;
     const shownBeforeRead = textOf(device());
     const paragraphBefore = new Map([...writers.keys()].map((char) => [char, paragraphOf(device(), char)]));
-    for (const [char, key] of paragraphBefore) {
-      if (!key) continue;
-      shownOnIpad.add(char);
-      if (!seenIn.has(key)) seenIn.set(key, new Set());
-      seenIn.get(key)!.add(char);
-    }
+    noteShown(paragraphBefore);
     const removedHeld = [...removed].filter((char) => !removedUnsent.has(char) && !unsentOnIpad(char));
     // What the server holds, as the session notes it before applying a read; the repair notes its deletions after.
     tracker.serverHolds(Y.snapshot(server).sv);
@@ -1404,15 +1452,32 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
     const shownAfter = textOf(device());
     for (const char of writers.keys()) if (occurrences(shownBefore, char) && !occurrences(shownAfter, char)) lostToRepair.add(char);
     for (const char of writers.keys()) if (occurrences(shownAfter, char)) lostToRepair.delete(char);
-    // A repair never shows a token twice that the read showed once or not at all.
+    // The browser's copy is hidden on the server: the iPad's stays.
+    for (const char of hiddenOnServer) {
+      if (!occurrences(shownBefore, char)) continue;
+      totals.hiddenCopies++;
+      if (MOVE_REPAIRED)
+        expect(
+          occurrences(shownAfter, char),
+          `${char} (${writers.get(char)}), which the browser moved where the server shows nothing, after a repair`,
+        ).toBeGreaterThan(0);
+    }
+    noteLeftUnseen();
+    // A repair never shows a token twice that the read showed once or not at all, but beside a copy the tracker left.
     for (const char of writers.keys()) {
       if (occurrences(shownAfter, char) < 2 || occurrences(shownAfter, char) <= occurrences(shownBefore, char)) continue;
       totals.repairDoubled++;
-      if (fresh) expect(occurrences(shownAfter, char), `${char} (${writers.get(char)}) shown twice after a repair`).toBeLessThanOrEqual(occurrences(shownBefore, char));
+      if (fresh)
+        expect(occurrences(shownAfter, char), `${char} (${writers.get(char)}) shown twice after a repair`).toBeLessThanOrEqual(
+          Math.max(occurrences(shownBefore, char), mayShow(char)),
+        );
     }
     // What another device deleted stays deleted: a repair writes none of it again.
     for (const char of removedHeld)
-      expect(occurrences(shownAfter, char) > occurrences(shownBefore, char), `${char} (${writers.get(char)}), removed on the server, written again by a repair`).toBe(false);
+      expect(
+        occurrences(shownAfter, char) > occurrences(shownBefore, char),
+        `${char} (${writers.get(char)}), removed on the server, written again by a repair`,
+      ).toBe(false);
     for (const char of writers.keys()) {
       if (!occurrences(shownBeforeRead, char) || occurrences(shownAfter, char) || lostToRepair.has(char)) continue;
       if (movedUnread.has(char) || movedUnreadFrom.has(paragraphBefore.get(char) ?? "")) collectedUnread.add(char);
@@ -1451,8 +1516,20 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
     }
   };
   const browserSave = () => {
-    for (const update of browserUnsent.splice(0)) Y.applyUpdate(server, update);
+    const updates = browserUnsent.splice(0);
+    for (const update of updates) Y.applyUpdate(server, update);
     const stored = textOf(server);
+    // What the browser wrote and shows, while the server collected those very units with the node they were written in.
+    for (const update of updates)
+      for (const struct of Y.decodeUpdate(update).structs) {
+        if (!(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentString)) continue;
+        [...struct.content.str].forEach((char, offset) => {
+          if (!writers.has(char) || occurrences(stored, char)) return;
+          const id = Y.createID(struct.id.client, struct.id.clock + offset);
+          const drawn = Y.getItem(browser.store, id);
+          if (drawn instanceof Y.Item && !drawn.deleted && Y.getItem(server.store, id) instanceof Y.GC) hiddenOnServer.add(char);
+        });
+      }
     removedOnServer([...webRemovedUnsaved].filter((char) => !occurrences(stored, char)));
     webRemovedUnsaved.clear();
   };
@@ -1510,6 +1587,21 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
   const ipadEdit = () => {
     const blocks = ipadBlocks();
     if (!blocks.length) return;
+    if (removing && blocks.length > 2 && rnd.chance(0.15)) {
+      // Select a paragraph's text, delete it, and Backspace: what went is missing at the end on purpose.
+      const block = blocks[1 + rnd.int(blocks.length - 1)];
+      const before = textOf(device());
+      const text = blockText(block);
+      const { length } = text;
+      if (length) send([{ type: "delete", range: { from: point(block.ref, 0), to: point(block.ref, length) } }]);
+      const [ack] = send([{ type: "joinBackward", at: point(block.ref, 0) }]);
+      if (ack.status === "applied") totals.ipadRemoved++;
+      const after = textOf(device());
+      for (const char of writers.keys()) if (occurrences(before, char) && !occurrences(after, char)) undone.add(char);
+      deletingOther(text);
+      verifyPane();
+      return;
+    }
     const roll = rnd.next();
     if (roll < 0.5) {
       const block = rnd.pick(blocks);
@@ -1685,7 +1777,7 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
       if (fresh) {
         const text = textOf(server);
         for (const char of writers.keys())
-          if (!copiedAtRestore.has(char)) expect(occurrences(text, char), `${char} (${writers.get(char)}) on the server`).toBeLessThanOrEqual(1);
+          if (!copiedAtRestore.has(char)) expect(occurrences(text, char), `${char} (${writers.get(char)}) on the server`).toBeLessThanOrEqual(mayShow(char));
       }
       if (extended) versions.splice(0, Math.max(0, versions.length - 7), versionOf(server));
       if (heldTokens && !anyToken(server)) {
@@ -1719,13 +1811,20 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
     const count = occurrences(serverText, char);
     if (count === 0 && undone.has(char)) continue;
     if (count === 0 && removedEver.has(char)) continue;
-    if (count > 0 && removedEver.has(char)) totals.removedKept++;
+    if (count > 0 && removedEver.has(char)) {
+      totals.removedKept++;
+      if (leftUnseen.has(char)) totals.keptBack++;
+    }
     if (count === 0 && unsentAtRestore.has(char)) {
       totals.restoredOverUnsent++;
       continue;
     }
     if (count > 1 && copiedAtRestore.has(char)) {
       totals.restoredAndCopied++;
+      continue;
+    }
+    if (count > 1 && count <= mayShow(char)) {
+      totals.keptTwice++;
       continue;
     }
     const paragraph = typedInto.get(char) ?? "";
@@ -1762,7 +1861,8 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
     if (count > 1) totals.duplicated++;
     if (count === 0) tokensLost++;
     if (count > 1) tokensDoubled++;
-    if (count !== 1) failures.push(`${char} (${writer}) on the server at the end${lostToRepair.has(char) ? ", removed by a repair" : ""}: expected ${count} to be 1`);
+    if (count !== 1)
+      failures.push(`${char} (${writer}) on the server at the end${lostToRepair.has(char) ? ", removed by a repair" : ""}: expected ${count} to be 1`);
   }
   // Text other than tokens, against what the tokens' fillers allow.
   const plainText = versionOf(server).join("");
@@ -1775,11 +1875,17 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
       expected.set(other, (expected.get(other) ?? 0) + times);
     }
   }
+  for (const [char, copies] of leftUnseen) {
+    totals.keptUnseen += copies.size;
+    if (allowed.has(char)) allowed.set(char, allowed.get(char)! + copies.size);
+  }
   for (const other of otherIn(plainText)) shownOther.set(other, (shownOther.get(other) ?? 0) + 1);
   for (const [other, shown] of shownOther) {
     if (shown <= (allowed.get(other) ?? 0)) continue;
     totals.otherDoubled += shown - (allowed.get(other) ?? 0);
-    failures.push(`${JSON.stringify(other)} (other text) on the server at the end ${shown} times, more than the ${allowed.get(other) ?? 0} its tokens' fillers allow`);
+    failures.push(
+      `${JSON.stringify(other)} (other text) on the server at the end ${shown} times, more than the ${allowed.get(other) ?? 0} its tokens' fillers allow`,
+    );
   }
   for (const [other, times] of expected) totals.otherLost += Math.max(0, times - (deletedOther.get(other) ?? 0) - (shownOther.get(other) ?? 0));
   const wholePage = writers.size > 0 && [...tokensShown.values()].every((times) => times === 0) && tokensLost > 0;
@@ -1795,18 +1901,20 @@ function moveRun(seed: number, steps: number, fresh: boolean, extended = false):
 const moveSeeds = Array.from({ length: MOVE_SEEDS }, (_, index) => MOVE_FIRST + index);
 
 test.each([
-  ["a browser that reads before each edit", true, false],
-  ["a browser that edits on what it last read", false, false],
-  ["a browser that reads before each edit, deletes text, restores versions and types shared stretches", true, true],
-  ["a browser that edits on what it last read, deletes text, restores versions and types shared stretches", false, true],
+  ["a browser that reads before each edit", true, false, false],
+  ["a browser that edits on what it last read", false, false, false],
+  ["a browser that reads before each edit, deletes text, restores versions and types shared stretches", true, true, false],
+  ["a browser that edits on what it last read, deletes text, restores versions and types shared stretches", false, true, false],
+  ["a browser that edits on what it last read, the iPad removing paragraphs", false, false, true],
+  ["a browser that edits on what it last read, deletes text, restores versions and types shared stretches, the iPad removing paragraphs", false, true, true],
 ] as const)(
   `structural edits from the iPad and %s: every replica converges and the iPad's repairs keep each token (${MOVE_SEEDS} seeds × ${MOVE_STEPS} steps)`,
-  (_, fresh, extended) => {
+  (_, fresh, extended, removing) => {
     const totals = moveZero();
     const failing: string[] = [];
     for (const seed of moveSeeds) {
       try {
-        const counts = moveRun(seed, MOVE_STEPS, fresh, extended);
+        const counts = moveRun(seed, MOVE_STEPS, fresh, extended, removing);
         for (const key of Object.keys(totals) as (keyof MoveTotals)[]) totals[key] += counts[key];
       } catch (error) {
         failing.push(`Seed ${seed}: ${error instanceof Error ? error.message : String(error)}`);
@@ -1815,13 +1923,22 @@ test.each([
         for (const release of cleanup.splice(0)) release();
       }
     }
-    if (MOVE_REPORT) console.log(`Structural run (${fresh ? "fresh" : "stale"} browser${extended ? ", extended" : ""}): ${moveSeeds.length} seeds × ${MOVE_STEPS} steps`, totals, failing);
+    const run = `Structural run (${fresh ? "fresh" : "stale"} browser${extended ? ", extended" : ""}${removing ? ", the iPad removing paragraphs" : ""}): ${moveSeeds.length} seeds × ${MOVE_STEPS} steps`;
+    if (MOVE_REPORT) console.log(run, totals, failing);
+    // What the bar lets through is always said: the copies the tracker left, and what shows twice or again by them.
+    else
+      console.log(
+        `${run}: ${totals.keptUnseen} copies left unseen, ${totals.keptTwice} tokens twice and ${totals.keptBack} deleted ones back by them; ${totals.hiddenCopies} hidden copies met`,
+      );
     expect(failing).toEqual([]);
     expect(totals.ipadJoin + totals.ipadEnter).toBeGreaterThan(0);
     expect(totals.webJoin + totals.webSplit).toBeGreaterThan(0);
     if (MOVE_TRACKED) expect(totals.readsBeforeSend).toBeGreaterThan(0);
     if (extended) expect(totals.webDeletes * totals.restores).toBeGreaterThan(0);
     if (fresh) expect(totals.lost + totals.duplicated + totals.otherDoubled).toBe(0);
+    // A browser that reads before each edit never writes into a paragraph the server has not; the others do.
+    if (fresh) expect(totals.hiddenCopies).toBe(0);
+    if (removing && MOVE_FIRST === 1 && MOVE_SEEDS >= 40) expect(totals.hiddenCopies).toBeGreaterThan(0);
   },
   600_000,
 );
