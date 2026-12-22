@@ -36,6 +36,13 @@ type End = { client: number; end: number };
 type Pair = { source: Y.ID; copy: Y.ID; settles: boolean; cause?: End };
 type Move = { client: number; end: number; pairs: Pair[] };
 
+/** The clock after the last copy of some pairs. */
+function copiesEnd(pairs: readonly Pair[]): number {
+  let end = 0;
+  for (const { copy } of pairs) if (copy.clock + 1 > end) end = copy.clock + 1;
+  return end;
+}
+
 /** Own transactions: the fewest units two runs share in one stretch that count as a moved piece (a whole run counts at any length). */
 const MIN_PARTIAL = 4;
 /** Another replica's transactions: the fewest units in one stretch of a copy, a whole run aside. */
@@ -50,6 +57,13 @@ const MAX_WORK = 4_000_000;
 const MAX_NEAR = 250_000;
 const MAX_CHAIN = 32;
 const MAX_MOVES = 2_000;
+/**
+ * Pairs the own moves keep, about 160 bytes each: past it the oldest moves are forgotten whole, never the newest. A
+ * forgotten move settles nothing, needs no read and names no copy (`copiedFrom`): what happens without the tracker.
+ */
+const MAX_PAIRS = 100_000;
+/** Ranges of another replica's copies kept (`otherCopies`), the oldest forgotten first. */
+const MAX_OTHER_COPY_RANGES = 100_000;
 const MAX_DELETED_NODES = 20_000;
 /** The repair rounds of one read: a rescue can anchor at a copy that the round before wrote. */
 const REPAIR_ROUNDS = 4;
@@ -772,6 +786,67 @@ class IdSet {
   }
 }
 
+/**
+ * A set of item IDs kept as ranges per client, in the order they were added, holding at most `limit` ranges: past it
+ * the oldest are forgotten. A range added right after the last one, same client and next clock, extends it.
+ */
+export class RangeBudget {
+  private entries: { client: number; clock: number; len: number }[] = [];
+  private head = 0;
+  private readonly byClient = new Map<number, { clock: number; len: number }[]>();
+  private readonly unsorted = new Set<number>();
+
+  constructor(private readonly limit: number) {}
+
+  /** Ranges kept. */
+  get size() {
+    return this.entries.length - this.head;
+  }
+
+  add(client: number, clock: number, len: number) {
+    const last = this.size ? this.entries[this.entries.length - 1]! : undefined;
+    if (last && last.client === client && last.clock + last.len === clock) {
+      last.len += len;
+      return;
+    }
+    const entry = { client, clock, len };
+    this.entries.push(entry);
+    let list = this.byClient.get(client);
+    if (!list) this.byClient.set(client, (list = []));
+    if (list.length && list[list.length - 1]!.clock > clock) this.unsorted.add(client);
+    list.push(entry);
+    if (this.size > this.limit) this.forgetOldest();
+  }
+
+  has(id: Y.ID) {
+    const list = this.byClient.get(id.client);
+    if (!list) return false;
+    if (this.unsorted.delete(id.client)) list.sort((a, b) => a.clock - b.clock);
+    let low = 0;
+    let high = list.length - 1;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      const entry = list[mid]!;
+      if (id.clock < entry.clock) high = mid - 1;
+      else if (id.clock >= entry.clock + entry.len) low = mid + 1;
+      else return true;
+    }
+    return false;
+  }
+
+  private forgetOldest() {
+    while (this.size > this.limit) this.entries[this.head++]!.len = 0;
+    if (this.head * 2 < this.entries.length) return;
+    this.entries = this.entries.slice(this.head);
+    this.head = 0;
+    for (const [client, list] of this.byClient) {
+      const kept = list.filter((entry) => entry.len > 0);
+      if (kept.length) this.byClient.set(client, kept);
+      else this.byClient.delete(client);
+    }
+  }
+}
+
 export interface MoveTrackerOptions {
   /** Client IDs whose items are this replica's own besides the document's current one (earlier builds, its rows). */
   own?: Iterable<number>;
@@ -784,8 +859,9 @@ export interface MoveTrackerOptions {
 export class MoveTracker {
   private doc!: Y.Doc;
   private readonly own = new Set<number>();
-  /** Own moves, oldest first. */
+  /** Own moves, oldest first, and the pairs they hold (`MAX_PAIRS`). */
   private moves: Move[] = [];
+  private pairCount = 0;
   private readonly ownIndex = new MappingIndex();
   private readonly otherIndex = new MappingIndex();
   /** Items deleted together with a node that may need a copy: rescue (another replica's) or follow (own). */
@@ -801,8 +877,11 @@ export class MoveTracker {
   private readonly replayed: DeleteSet[] = [];
   /** Nodes own moves deleted, by item ID, with where each move's insertions end. */
   private readonly deletedBy = new Map<string, End>();
-  /** Units another replica's moves copied. */
-  private readonly otherCopies = new IdSet();
+  /**
+   * Units another replica's moves copied, as ranges, the oldest forgotten first (`MAX_OTHER_COPY_RANGES`). A piece
+   * whose copy is forgotten counts as typing: its paragraph is not made again (`rescueAnchor`), as without the tracker.
+   */
+  private readonly otherCopies = new RangeBudget(MAX_OTHER_COPY_RANGES);
   /** Text nodes own changes deleted (an undo of typing that made one). */
   private readonly ownDeletedTexts = new IdSet();
   /**
@@ -855,8 +934,9 @@ export class MoveTracker {
     const exists = (id: Y.ID) => id.clock < state(id.client);
     this.moves = this.moves.flatMap((move) => {
       const pairs = move.pairs.filter(({ copy }) => exists(copy));
-      return pairs.length ? [{ ...move, pairs, end: Math.max(...pairs.map(({ copy }) => copy.clock)) + 1 }] : [];
+      return pairs.length ? [{ ...move, pairs, end: copiesEnd(pairs) }] : [];
     });
+    this.pairCount = this.moves.reduce((sum, move) => sum + move.pairs.length, 0);
     this.ownIndex.retain(state);
     this.otherIndex.retain(state);
     this.risky = this.risky.filter(exists);
@@ -1060,11 +1140,22 @@ export class MoveTracker {
     if (!own) for (const { copy } of ids) this.otherCopies.add(copy.client, copy.clock, 1);
     if (own) {
       this.changes++;
-      for (const byClient of groupBy(ids, ({ copy }) => copy.client)) {
-        this.moves.push({ client: byClient[0]!.copy.client, end: Math.max(...byClient.map(({ copy }) => copy.clock)) + 1, pairs: byClient });
-      }
-      if (this.moves.length > MAX_MOVES) this.moves.splice(0, this.moves.length - MAX_MOVES);
+      this.addMoves(ids);
     }
+  }
+
+  /** Adds own moves, one per copies' client, and forgets the oldest past `MAX_MOVES` or `MAX_PAIRS`, never the newest. */
+  private addMoves(pairs: readonly Pair[]) {
+    for (const byClient of groupBy(pairs, ({ copy }) => copy.client)) {
+      this.moves.push({ client: byClient[0]!.copy.client, end: copiesEnd(byClient), pairs: byClient });
+      this.pairCount += byClient.length;
+    }
+    let drop = 0;
+    let dropped = 0;
+    while (this.moves.length - drop > 1 && (this.moves.length - drop > MAX_MOVES || this.pairCount - dropped > MAX_PAIRS)) dropped += this.moves[drop++]!.pairs.length;
+    if (!drop) return;
+    this.moves.splice(0, drop);
+    this.pairCount -= dropped;
   }
 
   /**
@@ -1273,10 +1364,7 @@ export class MoveTracker {
     if (!pairs.length) return;
     for (const { source, copy } of pairs) this.ownIndex.add(source, copy);
     this.changes++;
-    for (const byClient of groupBy(pairs, ({ copy }) => copy.client)) {
-      this.moves.push({ client: byClient[0]!.copy.client, end: Math.max(...byClient.map(({ copy }) => copy.clock)) + 1, pairs: byClient });
-    }
-    if (this.moves.length > MAX_MOVES) this.moves.splice(0, this.moves.length - MAX_MOVES);
+    this.addMoves(pairs);
   }
 
   /**

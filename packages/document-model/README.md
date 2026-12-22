@@ -339,9 +339,14 @@ build has applied it and before applying what a read returns, and
 items and what it deletes are held: the server had them). Call `attach(doc)`
 when a rebuilt document replaces the tracked one, and `destroy()` at the end.
 Every pass has a bound on its work (units per transaction, units compared,
-chain steps, rounds). The web does not use the tracker; its tests use the
-model with it. The iPad's editor README, "Edits that move text", gives the
-rules, what they cost, what they cover and what remains.
+chain steps, rounds), and so has most of what it keeps over a session (own
+moves and the unit pairs they hold, another device's copies), the oldest
+forgotten first. The indexes from a copied unit to its copy, and from what an
+undo or redo wrote again to what it replaced, keep an entry per range of copied
+units for the whole session, as the document keeps its deleted content. The
+web does not use the tracker; its tests use the model with it. The iPad's
+editor README, "Edits that move text", gives the rules, what they cost, what
+they cover and what remains.
 
 ## Coverage and extending the model
 
