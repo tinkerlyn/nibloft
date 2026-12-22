@@ -883,7 +883,9 @@ export class DocumentSession {
     const epoch = this.epoch;
     const pageId = this.pageId;
     const found = await this.registry.options.replica.readSnapshot((tx) => readAuthority(tx, pageId));
-    if (epoch !== this.epoch || !found) return;
+    if (epoch !== this.epoch) return;
+    // The catalog no longer lists the page, a database row its database's projection still shows: the reload decides.
+    if (!found) return this.rebuild(epoch);
     // The rows this build stands on became recovery text or were renumbered (see `headHeld`): rebuild from the replica.
     if (!found.head && !this.registry.options.replica.restoredFromBackup) return this.rebuild(epoch);
     this.writable = found.writable;

@@ -924,15 +924,39 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   page's hold, released in that write, once it does; never with the purge of a catalog page, which would clear the
   database's projections.
 
-  **The exception: a row the catalog lists itself.** The catalog lists a row as a page of its own when it is shared
-  with the account directly, a favourite, one of the twelve recents, the home page or the capture target
-  (`visible_pages` in `apps/server/src/mobile/catalog/projection.ts`). Such a row is the catalog's, and follows the
-  catalog-page rule, as on `main` and in v0.2.0: when the catalog stops listing it, its access ends (`purgePage`: the
-  typing becomes recovery text, offered once; the draft retires; nothing is sent), unless the catalog's trash shows
-  it, which holds it only until the trash no longer shows it; and that purge clears its database's projection until
-  the database's next batch. So a row with unsent work that drops out of the recents while its database still lists
-  it ends, by inference. Not yet supported (below); `row-hold-table.test.ts` keeps three such cases as four expected
-  failures, the first one's ended access and cleared projection each in a test of its own.
+  **A row the catalog lists itself.** The catalog lists a row as a page of its own when it is shared with the account
+  directly, a favourite, one of the twelve recents, the home page or the capture target (`visible_pages` in
+  `apps/server/src/mobile/catalog/projection.ts`). While it does, the row is the catalog's page: its own frame lets it
+  be read, whatever its database's projection says, and the batches leave it alone. When the catalog stops listing such
+  a row with unsent work, the row rule takes over: being dropped from those lists ends nothing by itself. In the purge
+  of the catalog's own pages (`replaceCatalog`, `applyChanges`), `dropRowPage` (`sync/catalog.ts`) removes only what the
+  catalog kept of the page (its library entry, saved searches, sidebar revisions, personal page, outbox receipts and
+  proofs, and the database projections that list it, except its database's source selection), its ink, and its title in
+  the search index. Its body, rows, download and its database's source projection stay, and its database is recorded
+  (`document_row_sources`). Once the write has saved the catalog's state, `settleDroppedRows` (`rows.ts`) decides:
+  readable through its database's source projection, nothing more happens; otherwise it is held in that write
+  (`holdRowBody`), as a batch that leaves it out would hold it. From then on the same facts hold, release and end it as
+  any row with unsent work, and what the catalog's trash shows plays no part; a catalog of another restore generation
+  that drops it deletes its old generation's body and acknowledged rows as any row body's (`endRowBodyGeneration`), and
+  a delta catalog (`applyChanges`) drops it as a whole one does. Its database is its parent in the catalog that listed
+  it; with no parent there (shared directly, its database not listed), the database the replica recorded (`rowDatabase`:
+  `document_row_sources`, the draft's `database_id`, a projection frame that lists the row); and with none of these, the
+  row itself. A hold under the row's own id is released by a catalog that lists the row again, and ends only by the
+  facts that name the row: this iPad deleting the row for good, its last unsent work going, Discard and the scrub. While
+  the catalog lists the row with no parent, this iPad deleting its recorded database for good ends it
+  (`endDeletedRowBodies`), as it would once the row is held. A row page without unsent work, and a page that is no row
+  or no Document (an ink row keeps `suspendRowInk`), keep the catalog-page rule (`purgePage`). An editing session open
+  on such a row reloads when the catalog drops it (`refreshAuthority`): `unsupported` while its database's projection
+  lists it, as any row reached only through its database, its rows kept and sent; `ended` once it is held
+  (`row-session.test.ts`).
+
+  Builds before this one gave such a row, when the trash showed it, a catalog page's hold that records no database
+  (`database_id` NULL), and ended its access once the trash no longer showed it. `settleTrash` turns such a hold into a
+  row hold when the replica knows the row's database (`knownRowDatabase`: `document_row_sources`, or the draft's
+  `database_id`); with neither, the hold keeps the catalog page's rule. A catalog that lists a page as no row (a row
+  moved out of its database on the web) forgets the database recorded for it (`forgetListedPageSources`), so its hold
+  keeps the catalog page's rule, and this iPad deleting its former database ends nothing (`row-hold-table.test.ts`, "a
+  row moved out of its database…").
 
   The hold ends only by a fact:
   - the row is readable again, and its rows are sent once under their IDs. Three writes release it: the batch that
@@ -991,7 +1015,7 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   | This iPad deletes its database for good | Access ends | Access ends | Access ends |
   | This iPad deletes the page above its database for good | Access ends | Access ends | Nothing changes (where its database is now is unknown) |
   | This iPad deletes its space | Access ends | Access ends | Nothing changes (as above) |
-  | The catalog lists the row itself (a favourite or one of the recents), then drops it while it still lists its database | Access ends‡ | Access ends‡ | Access ends‡ |
+  | The catalog lists the row itself (a favourite or one of the recents), then drops it while it still lists its database | Nothing changes‡ | Held, its database listed‡ | Held, its database listed‡ |
   | Discard | Discarded | Discarded | Discarded |
   | Its last unsent row acknowledged by a late reply while its draft stays | Nothing changes | Nothing changes | Nothing changes |
   | Its last unsent editor row acknowledged by a late reply, with no draft | Nothing changes | The hold goes | The hold goes |
@@ -1000,13 +1024,49 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   \* A draft of an earlier session waits for its row to be listed again, and the sender then sends its rows once under
   new IDs (`reconcileDocumentRows`); rows of another restore generation are never sent, and the reader offers their
   typing with `documentReader.draft.generation`. † The scrub's later step purges every downloaded body
-  (`purgeReplicaDerivedData`), a readable row's too. ‡ The exception above: the catalog-page rule, as on `main` and in
-  v0.2.0. Not yet supported.
+  (`purgeReplicaDerivedData`), a readable row's too. ‡ Listed itself, the row is the catalog's page, and a held row is
+  released; dropped again, its database decides (the second table below): readable through its projection, nothing
+  happens to it; otherwise it is held.
 
   "Released": the hold goes in that write, and the unsent rows are sent under their IDs once. "Access ends": unsent
   editor rows and the draft's typing become recovery text, offered once in the recovery list, the reader and the
   account recovery export; the draft retires, and the row's source is forgotten. "Discarded": as the person asked,
   nothing of the typing is kept or offered. "The hold goes": nothing is left to keep or send.
+
+  Every state and event of a row body with unsent work while the catalog lists the row itself, as the second table of
+  `row-hold-table.test.ts` runs it. "Readable": the catalog lists the row under its database, whose projection lists
+  it. "Left": the same, but a batch left the row out, so only its own frame lets it be read. "Alone": the catalog lists
+  the row with no parent (shared directly, its database not listed), and the replica knows its database. "Unnamed": as
+  alone, with unsent editor rows, no draft and no recorded database, so a hold records the row itself. "Still listed":
+  the catalog still lists the row, which stays readable through its own frame, nothing held or ended.
+
+  | Event | Readable | Left | Alone | Unnamed |
+  | --- | --- | --- | --- | --- |
+  | A batch lists it, as a Document or another page type, or leaves it out; its database's projection refused; a batch while the catalog awaits a grant check | Still listed | Still listed | Still listed | Still listed |
+  | A catalog lists it and its database; a catalog drops its database and still lists the row, its trash showing the database or nothing | Still listed | Still listed | Still listed | Still listed |
+  | A catalog of another restore generation, or of a new session, which lists it | Still listed | Still listed | Still listed | Still listed |
+  | The catalog drops it (out of the recents, no longer a favourite), its trash showing nothing, showing it, or past its first 50, or with edit access only | Nothing changes | Held, its database listed | Held, its database not listed | Held under its own id |
+  | The catalog drops it and its database, its trash showing the database or nothing | Held, its database not listed | Held, its database not listed | Held, its database not listed | Held under its own id |
+  | The catalog drops it and another row of its database that it listed, without unsent work | Held, its database listed§ | Held, its database listed | Held, its database not listed | Held under its own id |
+  | A catalog of another restore generation, or of a new session, which no longer lists it | Held, its database listed | Held, its database listed | Held, its database not listed | Held under its own id |
+  | This iPad leaves its space, and the next catalog lists neither the space nor anything in it | Held, its database not listed | Held, its database not listed | Held, its database not listed | Held under its own id |
+  | A catalog lists it as another page type | Access ends | Access ends | Access ends | Access ends |
+  | This iPad deletes the row for good | Access ends | Access ends | Access ends | Access ends |
+  | This iPad deletes its database for good | Access ends | Access ends | Access ends | Still listed |
+  | This iPad deletes the page above its database for good | Access ends | Access ends | Still listed | Still listed |
+  | This iPad deletes its space | Access ends | Access ends | Access ends | Access ends |
+  | Discard | Discarded | Discarded | Discarded | (no draft) |
+  | Its last unsent row acknowledged by a late reply, with or without its draft | Still listed | Still listed | Still listed | Still listed |
+  | The account recovery scrub | Access ends† | Access ends† | Access ends† | Access ends† |
+
+  § Row `r2` has no unsent work, so its drop follows the catalog-page rule, which clears its database's projection
+  (`purgeDatabasePage`): the row with unsent work can no longer be read through it, and is held, not ended, until the
+  database's next batch lists it. "Held under its own id": released by a catalog that lists the row again, and ended
+  only by the facts that name the row. Every held cell checks the hold's purge: nothing of the server's text is left in
+  the replica, and only the person's own typing stays. A row shared directly whose database this iPad never saw,
+  with editor rows (`row-hold-table.test.ts`, "a row shared directly…"), is held under its own id when the catalog
+  drops it, stays held through a catalog whose trash is past its first 50, and is released and sent once when a catalog
+  lists it again.
 
   After every cell the test checks four invariants: the typing is still sendable or offered once (or the server has
   it, or the person discarded it); nothing is sent twice; nothing of other people's text is readable for a row its
@@ -2645,27 +2705,41 @@ search, for one, now fails 10 of the model's tests.
     included, its unsent rows and a draft's acknowledged rows stay on the iPad as they are, shown nowhere. A bound on
     how long they stay would need that server answer, or a time limit tied to how long the server keeps pages in the
     trash; neither is in this change;
-  - a row the catalog lists itself (shared directly, a favourite, one of the recents, the home page or the capture
-    target) follows the catalog-page rule: dropping out of those lists while its database still lists it ends its
-    access by inference and clears the database's projection until its next batch, as on `main` and in v0.2.0. The
-    row rule for it would take: in the purge of the catalog's own pages (`replaceCatalog`, `applyChanges`), a row page
-    with unsent work whose database is still listed skipping the access end, the database projection purge and the
-    body purge of `purgePage` while its catalog bookkeeping (library, saved searches, personal pages, outbox receipts)
-    still goes, so `purgePage` would be split; the row rule deciding after the frames are written (readable: nothing;
-    otherwise held or ended), which `endRowBodies` cannot do without a batch today; and a hold the catalog's trash gave
-    such a row recording its database, so `settleTrash` stops ending it when the trash no longer shows it.
+  - a row the catalog lists itself, shared directly, whose database the replica cannot name (no frame of it kept, no
+    draft) is held under its own id when the catalog drops it: only a catalog that lists it again releases it, and
+    only the facts that name the row end it. Deleting its database or a page above it here ends nothing;
+  - a hold an earlier build gave a row the catalog listed itself, when the trash showed it, keeps the catalog page's
+    rule when the replica cannot name the row's database (no `document_row_sources`, no draft): its access ends once
+    the trash no longer shows it, as before;
+  - another row of the same database without unsent work, dropped from the catalog in the same write, clears the
+    database's projection (the catalog-page rule): the row with unsent work is then held, not ended, until the
+    database's next batch lists it again (the second state table, §).
 - A row body that stops being a Document while the row stays in its database keeps its Document rows until its access
   ends otherwise, unless the row is held: a held row listed as another page type ends.
 - Before a database row's body becomes editable on the iPad:
   - rows written in a race after their frame was deleted (an editor row saved as the batch that drops the row
     commits) are not recorded in `document_row_sources`, so no later write ends their access;
-  - unsent editor rows of a held row body are listed nowhere while held, and a hold no fact ends keeps them until the
-    account recovery scrub;
+  - **must be fixed before the editor is switched on:** unsent editor rows of a held row body are listed nowhere
+    while held (not in the sidebar's recovery list, not by the reader), and a hold no fact ends keeps them until the
+    account recovery scrub: the typing is held where the person cannot see it. A row the catalog listed itself, open in
+    the editor and dropped from the recents with its database's projection not listing it, gets there. Pinned as a
+    failing test in `row-hold-table.test.ts` ("FAULT: the typing held in its unsent editor rows shows in the sidebar's
+    recovery list");
   - no test pins down which catalog's watermark a hold records. A catalog write that holds a row passes its own
     (`endRowBodies` in `replaceCatalog` and `applyChanges`); two mutants that leave it out, so that the hold takes the
     stored catalog's, the one before it, pass every test. With that, an editor row's `gone` block could lift one
-    catalog early on a readable row, and a second `404` would block it again until Retry. Harmless today, because a
-    held row is never writable and row bodies have no editor rows.
+    catalog early on a readable row, and a second `404` would block it again until Retry. Harmless while the editor is
+    switched off, because a held row is never writable and row bodies then have no editor rows. A row the catalog
+    listed itself, open in the editor, can have them once it is held: the hold `endUnlistedRowBodies` gives it when the
+    catalog that drops it does not list its database takes the stored catalog's watermark (`settleDroppedRows` passes
+    the write's own);
+  - a row created on this iPad (its draft records its database), moved out of the database on the web while its draft
+    lasts, then trashed as a page with unsent work, is taken for a row by `settleTrash` (`knownRowDatabase` reads the
+    draft): it stays held until a fact ends it (listed again, Discard, the scrub, this iPad deleting it or that
+    database) instead of ending once the trash no longer shows it. Nothing is lost; the hold can last longer. A
+    catalog page's hold records no page type, so `settleTrash` cannot tell it from a hold an earlier build gave a row.
+    A row moved out whose database the replica recorded from a frame keeps the catalog page's rule: the catalog
+    listing it as a page forgets that record (`forgetListedPageSources`).
 - Three things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on,
   found in the second review and not built:
   - **A kill between a read and the settle it leads to.** When the app is killed after a read is stored and before

@@ -37,6 +37,10 @@ import { endDocumentAccess, endDraftAccess, holdTrashedDocument, releaseTrashHol
  *
  * A row deleted for good on the web, or by another device, stays held until one of those: its typing is listed in the
  * recovery list and offered in the reader with Discard.
+ *
+ * A row page the catalog lists itself (shared directly, a favourite, one of the recents, the home page or the capture
+ * target) is the catalog's while it does. Dropped with unsent work, it becomes a row body like any other: the catalog
+ * removes only its own bookkeeping (`dropRowPage` in sync/catalog.ts), and `settleDroppedRows` decides in that write.
  */
 
 type RowSource = { page_id: string; database_id: string };
@@ -165,8 +169,9 @@ function* listedOtherType(tx: ReadTransaction, selection: string, pageId: string
  * (`endAbsentRow`). A row it lists is released from its hold once the stored catalog lets it be read; until then (the
  * catalog that lists its database again comes after this batch) it stays held. A row it lists as another page type has
  * no Document to send its rows to, which is a fact: access ends, as `settleTrash` decides for a page. A row the catalog
- * lists is the catalog's (`purgePage`). A row created on this iPad that no projection has listed yet keeps its draft
- * through a batch: its create command may still be on its way.
+ * lists is the catalog's while it does (`purgePage`, or `dropRowPage` once it drops it with unsent work). A row created
+ * on this iPad that no projection has listed yet keeps its draft through a batch: its create command may still be on
+ * its way.
  */
 export function* endRowBodies(
   tx: WriteTransaction,
@@ -210,6 +215,79 @@ export function* settleHeldRow(tx: WriteTransaction, pageId: string): Task<void>
 }
 
 /**
+ * In each catalog write: pages it lists as something other than a row (a row moved out of its database on the web, say)
+ * belong to no database any more, and the database recorded for them is forgotten. Otherwise a later hold of such a page
+ * would be taken for a row's (`knownRowDatabase` in `settleTrash`), and this iPad deleting its former database would end
+ * it while the catalog lists it (`endDeletedRowBodies`).
+ */
+export function* forgetListedPageSources(tx: WriteTransaction): Task<void> {
+  if (!(yield* rowSources(tx))) return;
+  yield* tx.run(
+    { table: "document_row_sources" },
+    `DELETE FROM document_row_sources WHERE EXISTS (SELECT 1 FROM sync_frames f
+       WHERE f.key = 'page:' || document_row_sources.page_id AND coalesce(f.frame->>'kind', 'page') <> 'row')`,
+  );
+}
+
+/** A row page the catalog listed itself and stopped listing in a catalog write, with unsent work, and its database. */
+export type DroppedRow = { page: string; database: string };
+
+/**
+ * The database of row `pageId` as this replica recorded it: from a frame of it that a projection dropped
+ * (`document_row_sources`), or from its draft. Undefined when it recorded neither.
+ */
+export function* knownRowDatabase(tx: ReadTransaction, pageId: string): Task<string | undefined> {
+  if (!(yield* rowSources(tx))) return;
+  const [source] = yield* tx.all<{ database_id: string }>("SELECT database_id FROM document_row_sources WHERE page_id = ?", [pageId]);
+  if (source) return source.database_id;
+  const [draft] = yield* tx.all<{ database_id: string }>("SELECT database_id FROM document_drafts WHERE page_id = ? AND database_id IS NOT NULL", [pageId]);
+  return draft?.database_id;
+}
+
+/**
+ * The database of row page `pageId` when the catalog that drops it does not name it (no parent: shared directly, its
+ * database not listed): as recorded (`knownRowDatabase`), else the source of a row frame of it that a projection holds,
+ * else the row itself. A hold that records the row as its database is released when the row can be read again, by the
+ * catalog listing it or a projection listing it as a Document, and ends by this iPad deleting the row for good, Discard,
+ * its last unsent work going, or the account recovery scrub: never by deleting a database, which this iPad cannot name.
+ */
+export function* rowDatabase(tx: ReadTransaction, pageId: string): Task<string> {
+  const known = yield* knownRowDatabase(tx, pageId);
+  if (known !== undefined) return known;
+  const [frame] = yield* tx.all<{ source: string }>(
+    "SELECT source FROM database_frames WHERE kind = 'row' AND subject = ? AND source IS NOT NULL ORDER BY selection LIMIT 1",
+    [pageId],
+  );
+  return frame?.source ?? pageId;
+}
+
+/** Row `pageId` belongs to `databaseId`, as a catalog that drops it says: what decides its access from now on. */
+export function* recordRowSource(tx: WriteTransaction, pageId: string, databaseId: string): Task<void> {
+  if (!(yield* rowSources(tx))) return;
+  yield* tx.run({ table: "document_row_sources", key: pageId }, "INSERT OR REPLACE INTO document_row_sources(page_id, database_id) VALUES (?, ?)", [
+    pageId,
+    databaseId,
+  ]);
+}
+
+/**
+ * In the catalog write that stopped listing them, once its state is saved (`watermark`, its own): row pages the catalog
+ * listed itself (a favourite, one of the recents, shared directly, the home page or the capture target) that have
+ * unsent work. From this write on their database decides, as for any row with unsent work: a row its database's current
+ * source projection lists as a Document is read through it, and nothing happens to it; any other is held
+ * (`holdRowBody`), whatever the catalog's trash shows. A row this write held already (its database left the catalog in
+ * it, `endRowBodies` or `endUnlistedRowBodies`) stays as it is.
+ */
+export function* settleDroppedRows(tx: WriteTransaction, now: number, rows: readonly DroppedRow[], watermark: MobileCatalogWatermark): Task<void> {
+  if (!rows.length || !(yield* rowSources(tx))) return;
+  for (const { page, database } of rows) {
+    const held = yield* tx.all("SELECT 1 FROM document_trash WHERE page_id = ?", [page]);
+    if (held.length || (yield* readableRow(tx, page))) continue;
+    yield* endAbsentRow(tx, { page_id: page, database_id: database, held: 0 }, now, rows.length > 1, watermark);
+  }
+}
+
+/**
  * In each catalog write, after its holds are settled: a row body of a database the catalog does not list, which the
  * trash does not hold, ends as the write that stopped listing the database ended those without unsent work
  * (`endAbsentRow`). Such a body is left when its hold is released by its last unsent work going: the
@@ -235,6 +313,10 @@ export function* endUnlistedRowBodies(tx: WriteTransaction, now: number): Task<v
  * database is one of them: its typing is offered once, as for any end of access. A database the catalog lists under
  * the deleted page or in the deleted space is among `pages`. A database the catalog does not list may have moved since
  * it was last listed, and where it is now is unknown: its held rows stay held, as missing a fact only keeps them longer.
+ * A row the catalog lists under its database is the catalog's, which the walk reaches. One it lists with no parent
+ * (shared directly, its database not listed) is reached only through the database the replica recorded for it: it ends
+ * here when it has unsent work, which the catalog's drop would otherwise hold (`settleDroppedRows`); one without keeps
+ * the catalog's rule, and so does a page the catalog lists as no row.
  */
 export function* endDeletedRowBodies(tx: WriteTransaction, now: number, pages: readonly string[]): Task<void> {
   if (!(yield* rowSources(tx))) return;
@@ -245,7 +327,10 @@ export function* endDeletedRowBodies(tx: WriteTransaction, now: number, pages: r
        UNION SELECT page_id, database_id FROM document_trash WHERE database_id IS NOT NULL
        UNION SELECT page_id, database_id FROM document_drafts WHERE retired = 0 AND database_id IS NOT NULL
      ) c
-     WHERE NOT EXISTS (SELECT 1 FROM sync_frames f WHERE f.key = 'page:' || c.page_id)
+     WHERE NOT EXISTS (SELECT 1 FROM sync_frames f WHERE f.key = 'page:' || c.page_id AND (f.frame->>'parentId' IS NOT NULL
+         OR coalesce(f.frame->>'kind', 'page') <> 'row' OR NOT (
+         EXISTS (SELECT 1 FROM document_updates u WHERE u.page_id = c.page_id AND u.origin = 'local' AND u.acknowledged = 0)
+         OR EXISTS (SELECT 1 FROM document_drafts d WHERE d.page_id = c.page_id AND d.retired = 0))))
        AND (c.page_id IN (SELECT value FROM json_each(?)) OR c.database_id IN (SELECT value FROM json_each(?)))
      ORDER BY c.page_id`,
     [deleted, deleted],
