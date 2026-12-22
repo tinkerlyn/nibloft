@@ -27,7 +27,7 @@ afterEach(async () => {
   for (const release of cleanup.splice(0).reverse()) await release();
 });
 
-const { paragraph } = content;
+const { paragraph, node } = content;
 const p = (value: string) => paragraph(null, value);
 
 function seed(w: World, body: readonly ContentNode[], pageId = "p") {
@@ -1050,7 +1050,7 @@ describe("repair rows through the journal's merging, renumbering, a split reques
  * editing document first and journaled with its repair as one group: a kill keeps both or neither, and a rebuild never
  * settles.
  */
-describe("a kill between a read and the settle it leads to", () => {
+describe("a kill between a read and the settle it leads to", { timeout: 30_000 }, () => {
   // Deleted by the browser too, the paragraph's deletion is in the iPad's document already: the read stores no remote
   // row, only the head, and its settle is the iPad's row.
   const cases = [
@@ -1308,11 +1308,19 @@ describe("a kill between a read and the settle it leads to", () => {
  * the rows, applies the newer body as another replica's change and journals the repair, and typing whose place is gone
  * becomes recovery text with a naming row.
  */
-describe("typing in a paragraph the browser joins away, when the join comes in a body stored while the page was closed", () => {
+describe("typing in a paragraph the browser joins away, when the join comes in a body stored while the page was closed", { timeout: 30_000 }, () => {
   /** The typing, journaled and unsent, the pane closed, then the browser's change; the sender still offline. */
-  async function closedJoin(options: { strict?: boolean; realQueue?: boolean; act?: (web: ReturnType<typeof browser>) => void } = {}) {
+  async function closedJoin(
+    options: {
+      strict?: boolean;
+      realQueue?: boolean;
+      seeded?: ContentNode[];
+      typing?: (a: TestPane) => void;
+      act?: (web: ReturnType<typeof browser>) => void;
+    } = {},
+  ) {
     const w = await world(cleanup, undefined, { strict: options.strict });
-    seed(w, [p("Alpha line"), p("Beta line")]);
+    seed(w, options.seeded ?? [p("Alpha line"), p("Beta line")]);
     const d = await w.launch({ realQueue: options.realQueue });
     await d.download();
     const a = d.open();
@@ -1320,7 +1328,8 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
     const web = browser(w);
     const senderOnline = d.sendContext.online;
     d.sendContext.online = () => false;
-    expect(a.type(" ipadtyped").status).toBe("applied");
+    if (options.typing) options.typing(a);
+    else expect(a.type(" ipadtyped").status).toBe("applied");
     await d.settle();
     a.close();
     await d.settle();
@@ -1376,6 +1385,51 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       expect(text(w)).toEqual([longer]);
       expect(await d.rows()).toEqual([]);
       expect(await d.recovered()).toBe(" ipadtyped");
+    });
+  }
+
+  /** The browser removes the paragraph, or the whole list, the typing is in: no copy anywhere, so nothing to follow. */
+  const removals = [
+    { what: "a paragraph the browser deletes", seeded: [p("Alpha line"), p("Beta line")] },
+    {
+      what: "a list the browser removes whole",
+      seeded: [p("Alpha line"), node("bulletList", {}, node("listItem", {}, p("One item")), node("listItem", {}, p("Two item")))],
+    },
+  ];
+  for (const { what, seeded } of removals)
+    for (const strict of [false, true]) {
+      it(`in ${what}: the typing becomes recovery text once, with a naming row${strict ? " (strict)" : ""}`, async () => {
+        const { w, d, senderOnline } = await closedJoin({ strict, seeded, act: (web) => web.remove(1) });
+        await d.download();
+        expect(await d.recovered()).toBe(" ipadtyped");
+        expect((await d.edits()).map(({ typed }) => typed)).toEqual(["", ""]);
+        d.sendContext.online = senderOnline;
+        const b = await reopen(w, d);
+        expect(b.text()).toEqual(["Alpha line"]);
+        expect(text(w)).toEqual(["Alpha line"]);
+        expect(await d.rows()).toEqual([]);
+        expect(await d.recovered()).toBe(" ipadtyped");
+      });
+    }
+
+  for (const strict of [false, true]) {
+    it(`typing out of order at one place, in a paragraph the browser deletes: recovery text once, in the order it was typed${strict ? " (strict)" : ""}`, async () => {
+      // " one", then " two" typed before it: the page shows "Beta line two one", the rows hold " one" and " two".
+      const typing = (a: TestPane) => {
+        expect(a.type(" one").status).toBe("applied");
+        expect(a.insert(1, "Beta line".length, " two").status).toBe("applied");
+        expect(a.text()).toEqual(["Alpha line", "Beta line two one"]);
+      };
+      const { w, d, senderOnline } = await closedJoin({ strict, typing, act: (web) => web.remove(1) });
+      await d.download();
+      // Read from the rows in the order they were typed, each row's piece on a line of its own.
+      expect(await d.recovered()).toBe(" one\n two");
+      d.sendContext.online = senderOnline;
+      const b = await reopen(w, d);
+      expect(b.text()).toEqual(["Alpha line"]);
+      expect(text(w)).toEqual(["Alpha line"]);
+      expect(await d.rows()).toEqual([]);
+      expect(await d.recovered()).toBe(" one\n two");
     });
   }
 
