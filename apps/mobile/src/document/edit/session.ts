@@ -956,7 +956,14 @@ export class DocumentSession {
    * its sequence, in one write; then applies it with the session's remote origin (calling `applied`), notes it as server
    * state and repairs this iPad's moves against it. Returns whether it applied.
    */
-  private async storeServerState(epoch: number, edited: Target, snapshot: DocumentSnapshot | RemoteSnapshot, whole: boolean, applied?: () => void) {
+  private async storeServerState(
+    epoch: number,
+    edited: Target,
+    snapshot: DocumentSnapshot | RemoteSnapshot,
+    whole: boolean,
+    applied?: () => void,
+    follow?: boolean,
+  ) {
     const { replica, available, newId } = this.registry.options;
     const built = () => !this.closed && epoch === this.epoch && sameTarget(this.edited, edited);
     const target = this.context;
@@ -1000,7 +1007,7 @@ export class DocumentSession {
     applied?.();
     // What the server lost becomes a local row that the sender owns from now on: it is not compared again.
     if (server && this.known) this.known = lost ? server : union(this.known, server);
-    this.repairMoves(epoch, edited);
+    this.repairMoves(epoch, edited, follow);
     if (lost && server) await this.restoreLost(epoch, edited, server, snapshot.stateVector);
     return true;
   }
@@ -1044,14 +1051,16 @@ export class DocumentSession {
    * Repairs this iPad's moves against what the server is known to hold, in one transaction the journal records like
    * any other change (`released`): what another replica saved into a part this iPad moved is copied after the moved
    * text, own typing a browser moved away follows the browser's copy, and an own copy of text the server deleted
-   * meanwhile goes. A read-only or incomplete build repairs nothing.
+   * meanwhile goes. A read-only or incomplete build repairs nothing. Own typing follows a browser's Enter only where
+   * the page's sends are strict (`follow`, as the sender passes it, or as it would send the page now): a plain send of
+   * the follow would leave the typing hidden if the browser joined the new paragraph back before it saw it.
    */
-  private repairMoves(epoch: number, edited: Target) {
+  private repairMoves(epoch: number, edited: Target, follow?: boolean) {
     const { tracker, known, context } = this;
     if (!tracker || !known || !context || this.closed || epoch !== this.epoch || !sameTarget(this.edited, edited)) return;
     if (this.incomplete || this.readOnlyReason() !== null) return;
     try {
-      tracker.repair(known);
+      tracker.repair(known, { follow: !this.draft && (follow ?? this.registry.options.drafts.sender.strictNow(this.pageId)) });
     } catch {
       // Nothing is lost by a repair that did not run: the next read or build tries again.
     }
@@ -1080,7 +1089,7 @@ export class DocumentSession {
     // Only what the server holds beyond the editing document: the reply is stored as what the document lacks of it.
     const vector = this.context && Y.encodeStateVector(this.context.doc);
     const snapshot = await read(edited.generation, !options.full && vector && vector.length <= VECTOR_LIMIT ? vector : undefined);
-    if (!(await this.storeServerState(epoch, edited, snapshot, true))) return undefined;
+    if (!(await this.storeServerState(epoch, edited, snapshot, true, undefined, options.follow ?? false))) return undefined;
     this.movesRead = { version: tracker.version, at: sender.mono() };
     await this.registry.options.drafts.journal.settled();
     return snapshot;

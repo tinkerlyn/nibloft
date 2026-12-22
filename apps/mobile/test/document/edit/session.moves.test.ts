@@ -35,8 +35,8 @@ function seed(w: World, body: readonly ContentNode[], pageId = "p") {
 }
 
 /** A browser on the page: it starts from the server's copy and saves each change through the server. */
-function browser(w: World, pageId = "p") {
-  const web = author();
+function browser(w: World, pageId = "p", clientID?: number) {
+  const web = author(clientID);
   cleanup.push(async () => web.destroy());
   web.receive(w.server.snapshot(pageId).update);
   return {
@@ -59,6 +59,20 @@ function browser(w: World, pageId = "p") {
       w.server.web(pageId, Y.encodeStateAsUpdate(web.doc, before));
     },
     append: (value: string) => w.server.web(pageId, web.append(value)),
+    /** y-tiptap's Enter at `offset` in the paragraph at `index`: the tail is deleted and written into a new paragraph. */
+    enter: (index: number, offset: number) => {
+      const before = Y.encodeStateVector(web.doc);
+      const fragment = web.doc.getXmlFragment(DOCUMENT_FIELD);
+      web.doc.transact(() => {
+        const kept = (fragment.get(index) as Y.XmlElement).get(0) as Y.XmlText;
+        const tail = kept.toString().slice(offset);
+        kept.delete(offset, kept.length - offset);
+        const paragraph = new Y.XmlElement("paragraph");
+        paragraph.insert(0, [new Y.XmlText(tail)]);
+        fragment.insert(index + 1, [paragraph]);
+      });
+      w.server.web(pageId, Y.encodeStateAsUpdate(web.doc, before));
+    },
     receive: () => web.receive(Y.encodeStateAsUpdate(w.server.doc(pageId), Y.encodeStateVector(web.doc))),
     text: () => paragraphs(web.doc),
   };
@@ -1075,4 +1089,126 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
     expect(b.text()).toEqual(["Alpha lineBeta line ipadtyped"]);
     expect(text(w)).toEqual(["Alpha lineBeta line ipadtyped"]);
   });
+});
+
+describe("the browser's Enter before the iPad's unsent typing, then its Backspace joins the new paragraph back before the iPad's send lands", () => {
+  // The typing follows the text it was typed after only where the page's sends are strict: a browser that has not
+  // seen the follow can join the new paragraph back, and a plain send would leave the typing in the paragraph it
+  // removed. The strict send is refused and its round repairs; with plain sends the typing stays where Yjs puts it,
+  // and the join takes it along, as between two browsers and as before the follow. There the join's text and the
+  // typing are written at the same place, and Yjs orders them by client ID: the browser's is the lower one here.
+  for (const strict of [false, true]) {
+    for (const relaunch of [false, true]) {
+      const mode = `${strict ? "strict" : "plain"} sends${relaunch ? ", the app killed after its read" : ""}`;
+      it(`${mode}: the typing reaches every side once, at the end of the joined paragraph`, async () => {
+        const w = await world(cleanup, undefined, { strict });
+        seed(w, [p("Alpha"), p("Gamma first second"), p("Omega")]);
+        const { d, a } = await opened(undefined, w);
+        // The sends fail until the live read has brought the Enter: the typing waits unsent.
+        w.fault.send = () => refuse(500, "internal");
+        expect(a.type(" late", 1).status).toBe("applied");
+        await d.settle();
+        const web = browser(w, "p", 7);
+        web.enter(1, 5);
+        await w.time.advance(PROBE_INTERVAL);
+        await d.settle();
+        expect(a.text()).toEqual(strict ? ["Alpha", "Gamma", " first second late", "Omega"] : ["Alpha", "Gamma late", " first second", "Omega"]);
+        if (relaunch) d.kill();
+        let joined = false;
+        w.fault.send = () => {
+          if (!joined) {
+            joined = true;
+            web.join(2);
+          }
+          return undefined;
+        };
+        const next = relaunch ? await w.launch() : d;
+        for (let k = 0; k < 6; k++) {
+          await w.time.advance(PROBE_INTERVAL * 3);
+          await next.settle();
+          await next.send();
+          await next.settle();
+        }
+        expect(joined).toBe(true);
+        web.receive();
+        expect(text(w)).toEqual(["Alpha", "Gamma first second late", "Omega"]);
+        expect(web.text()).toEqual(["Alpha", "Gamma first second late", "Omega"]);
+        if (!relaunch) expect(a.text()).toEqual(["Alpha", "Gamma first second late", "Omega"]);
+        expect(await next.recovered()).toBeUndefined();
+        expect(await next.rows()).toEqual([]);
+        // Strict: the send of the follow was refused, and the round repaired before the rows went again.
+        expect(next.strictCounts().refusals).toBe(strict ? 1 : 0);
+      });
+    }
+  }
+});
+
+describe("a follow journaled while the sends were strict, whose batch then goes plain (the README, \"What a fallback can lose\")", () => {
+  // The server stops taking the strict field (`invalid_input`): the same rows go plain at once, after a read by the plain
+  // rule, which a read just before counts as (`MOVE_READ_FRESH_MS`). The browser, which has not seen the follow, joins
+  // the new paragraph back or removes it, either before that read or between the read and the plain send.
+  const cases = [
+    { edit: "join", at: "read", ends: ["Alpha", "Gamma first second late", "Omega"] },
+    { edit: "join", at: "send", ends: ["Alpha", "Gamma first second", "Omega"] },
+    { edit: "remove", at: "read", ends: ["Alpha", "Gamma", "Omega"] },
+    { edit: "remove", at: "send", ends: ["Alpha", "Gamma", "Omega"] },
+  ] as const;
+  for (const { edit, at, ends } of cases) {
+    const when = at === "read" ? "is on the server at the fallback's read" : "lands between the fallback's read and its send";
+    const name =
+      ends.length === 3 && ends[1].endsWith("late")
+        ? `the browser's join ${when}: the read's repair brings the typing to the end of the joined paragraph`
+        : `decided: the browser's ${edit === "join" ? "join" : "removal of the new paragraph"} ${when}: the typing the follow moved there is lost, as an own copy in a paragraph someone removed is with plain sends`;
+    it(name, async () => {
+      const w = await world(cleanup, undefined, { strict: true });
+      seed(w, [p("Alpha"), p("Gamma first second"), p("Omega")]);
+      const { d, a } = await opened(undefined, w);
+      w.fault.send = () => refuse(500, "internal");
+      expect(a.type(" late", 1).status).toBe("applied");
+      await d.settle();
+      const web = browser(w, "p", 7);
+      web.enter(1, 5);
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      expect(a.text()).toEqual(["Alpha", "Gamma", " first second late", "Omega"]);
+      w.server.strictUpdates = false;
+      let done = false;
+      const change = () => {
+        if (done) return;
+        done = true;
+        if (edit === "join") web.join(2);
+        else web.remove(2);
+      };
+      const steps: string[] = [];
+      const server = w.server as unknown as { snapshotAt: (...args: unknown[]) => unknown };
+      const original = server.snapshotAt.bind(server);
+      server.snapshotAt = (...args: unknown[]) => {
+        if (at === "read") change();
+        steps.push("read");
+        return original(...args);
+      };
+      w.fault.send = (_pageId, _updates, strict) => {
+        steps.push(strict ? "strict" : "plain");
+        if (at === "send" && !strict) change();
+        return undefined;
+      };
+      for (let k = 0; k < 4; k++) {
+        await w.time.advance(PROBE_INTERVAL * 3);
+        await d.settle();
+        await d.send();
+        await d.settle();
+      }
+      expect(done).toBe(true);
+      // The read before the strict request (rows sent and never acknowledged read by the plain rule), the refusal, and the
+      // plain request with no read of its own.
+      expect(steps.slice(0, 3)).toEqual(["read", "strict", "plain"]);
+      expect(d.strictCounts().discovery).toBe(1);
+      web.receive();
+      expect(text(w)).toEqual(ends);
+      expect(web.text()).toEqual(ends);
+      expect(a.text()).toEqual(ends);
+      expect(await d.recovered()).toBeUndefined();
+      expect(await d.rows()).toEqual([]);
+    });
+  }
 });

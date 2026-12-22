@@ -1,8 +1,9 @@
 import { type Node as PMNode } from "@tiptap/pm/model";
 import { type EditorState } from "@tiptap/pm/state";
+import { undo, yUndoPlugin, yUndoPluginKey } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import { describe, expect, test, vi } from "vitest";
-import { MoveTracker } from "../../../packages/document-model/src/index";
+import { MoveTracker, type RepairOptions } from "../../../packages/document-model/src/index";
 import { apply, bindDocument, clone, enter, schema, serialized, webPeer, type FakeView } from "./documentModelHarness";
 
 vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } }));
@@ -31,10 +32,10 @@ type Ipad = ReturnType<typeof ipadOf>;
 
 /** What `to` lacks of `from`, applied. */
 const send = (from: Y.Doc, to: Y.Doc) => Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)));
-/** The iPad reads the server and repairs against what it read. */
-function read(ipad: Ipad, server: Y.Doc) {
+/** The iPad reads the server and repairs against what it read; plain sends unless `options` asks for more. */
+function read(ipad: Ipad, server: Y.Doc, options: RepairOptions = {}) {
   send(server, ipad.doc);
-  ipad.tracker.repair(Y.snapshot(server));
+  ipad.tracker.repair(Y.snapshot(server), options);
 }
 const textOf = (doc: Y.Doc) =>
   doc
@@ -186,7 +187,8 @@ describe("typing on the iPad into a text node the browser merges away", () => {
 
 describe("Enter in the browser before the iPad's unsent typing", () => {
   // y-tiptap's Enter keeps the paragraph and its text node, deletes the characters after the caret from it and writes
-  // them into a new paragraph. The iPad's typing follows the text it was typed after while the server does not hold it.
+  // them into a new paragraph. Where the page's sends are strict, the iPad's typing follows the text it was typed after
+  // while the server does not hold it; with plain sends it stays where Yjs puts it, as between two browsers.
   const cases = [
     {
       label: "typing at the end",
@@ -200,9 +202,18 @@ describe("Enter in the browser before the iPad's unsent typing", () => {
     { label: "typing before the caret", at: 5, typed: "Q", caret: 5, read: ["GammaQ", " first second"], sent: ["GammaQ", " first second"] },
   ];
   for (const { label, at, typed, caret, read: afterRead, sent } of cases) {
-    for (const readFirst of [true, false]) {
-      const expected = readFirst ? afterRead : sent;
-      test(`${label}, ${readFirst ? "read before the send" : "sent before the read (held where the server put it, as between two browsers)"}: ${JSON.stringify(expected)}`, () => {
+    for (const [readFirst, strict] of [
+      [true, true],
+      [false, true],
+      [true, false],
+    ] as const) {
+      const expected = readFirst && strict ? afterRead : sent;
+      const when = !strict
+        ? "plain sends, read before the send (stays where Yjs puts it)"
+        : readFirst
+          ? "strict sends, read before the send"
+          : "strict sends, sent before the read (held where the server put it, as between two browsers)";
+      test(`${label}, ${when}: ${JSON.stringify(expected)}`, () => {
         const base = serialized(docOf(p("Gamma first second")), 1);
         const server = clone(base, 2);
         const webDoc = clone(base, 3);
@@ -213,9 +224,10 @@ describe("Enter in the browser before the iPad's unsent typing", () => {
         expect(apply(ipad.model, { type: "replaceText", range: { from: where, to: where }, text: typed })).toMatchObject({ ok: true });
         view.dispatch(enter(view.state, 1 + caret)!);
         send(webDoc, server);
-        if (readFirst) read(ipad, server);
+        const options = { follow: strict };
+        if (readFirst) read(ipad, server, options);
         send(ipad.doc, server);
-        read(ipad, server);
+        read(ipad, server, options);
         send(ipad.doc, server);
         send(server, webDoc);
         expect(agree(view, server, ipad)).toEqual(expected);
@@ -223,4 +235,71 @@ describe("Enter in the browser before the iPad's unsent typing", () => {
       });
     }
   }
+});
+
+describe("the browser undoes its Enter (y-tiptap's undo) after the iPad's typing followed it", () => {
+  // Not yet supported (the editor README): the undo writes the moved text back into the first paragraph as new
+  // characters and deletes its own copy, and y-tiptap's undo keeps a paragraph that holds another device's text. Nothing
+  // is lost; the typing stays in that paragraph, where `main` has it at the end of the restored one.
+  function setup() {
+    const base = serialized(docOf(p("Gamma first second")), 1);
+    const server = clone(base, 2);
+    const webDoc = clone(base, 3);
+    const view = webPeer(webDoc, [yUndoPlugin()]);
+    const ipad = ipadOf(base);
+    const [block] = ipad.model.project().blocks;
+    const where = { block: block!.ref, offset: 18 };
+    expect(apply(ipad.model, { type: "replaceText", range: { from: where, to: where }, text: " ilateenter" })).toMatchObject({ ok: true });
+    view.dispatch(enter(view.state, 6)!);
+    send(webDoc, server);
+    return { server, webDoc, view, ipad };
+  }
+  const undoEnter = (view: FakeView) => {
+    // A new undo step, as after y-tiptap's capture time.
+    yUndoPluginKey.getState(view.state)!.undoManager.stopCapturing();
+    expect(undo(view.state)).toBe(true);
+  };
+
+  test("the follow sent and seen by the browser, then undone there: the typing ends in a paragraph of its own", () => {
+    const { server, webDoc, view, ipad } = setup();
+    read(ipad, server, { follow: true });
+    expect(textOf(ipad.doc)).toEqual(["Gamma", " first second ilateenter"]);
+    send(ipad.doc, server);
+    send(server, webDoc);
+    expect(blocksOf(view.state)).toEqual(["Gamma", " first second ilateenter"]);
+    undoEnter(view);
+    send(webDoc, server);
+    read(ipad, server, { follow: true });
+    send(ipad.doc, server);
+    send(server, webDoc);
+    expect(agree(view, server, ipad)).toEqual(["Gamma first second", " ilateenter"]);
+    view.destroy();
+  });
+
+  test("plain sends: the typing stayed where Yjs put it, and the undo leaves it at the end of the restored paragraph", () => {
+    const { server, webDoc, view, ipad } = setup();
+    read(ipad, server);
+    expect(textOf(ipad.doc)).toEqual(["Gamma ilateenter", " first second"]);
+    send(ipad.doc, server);
+    send(server, webDoc);
+    undoEnter(view);
+    send(webDoc, server);
+    read(ipad, server);
+    send(ipad.doc, server);
+    send(server, webDoc);
+    expect(agree(view, server, ipad)).toEqual(["Gamma first second ilateenter"]);
+    view.destroy();
+  });
+
+  test("undone before the browser saw the follow, still unsent: the typing follows the undo's copy back to the end", () => {
+    const { server, webDoc, view, ipad } = setup();
+    read(ipad, server, { follow: true });
+    undoEnter(view);
+    send(webDoc, server);
+    read(ipad, server, { follow: true });
+    send(ipad.doc, server);
+    send(server, webDoc);
+    expect(agree(view, server, ipad)).toEqual(["Gamma first second ilateenter"]);
+    view.destroy();
+  });
 });

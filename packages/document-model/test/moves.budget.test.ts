@@ -249,13 +249,13 @@ describe("a read that settles the iPad's copy of text the browser moved into a p
 });
 
 describe("what the tracker keeps on a long session", () => {
-  /** Three paragraphs of 40,000 characters, each joined into the short one before it: three moves of 40,000 pairs. */
-  function threeJoins() {
-    const long = (character: string) => character.repeat(40_000);
+  /** Paragraphs of `lengths` characters, each joined into the short one before it: one move of that many pairs each. */
+  function joins(lengths: readonly number[]) {
+    const values = lengths.flatMap((length, k) => [String.fromCharCode(65 + 2 * k), String.fromCharCode(98 + 2 * k).repeat(length)]);
     const start = origin((fragment) => {
       fragment.insert(
         0,
-        ["A", long("b"), "C", long("d"), "E", long("f")].map((value) => {
+        values.map((value) => {
           const paragraph = new Y.XmlElement("paragraph");
           const text = new Y.XmlText();
           text.insert(0, value);
@@ -271,7 +271,7 @@ describe("what the tracker keeps on a long session", () => {
     tracker.serverHolds(Y.snapshot(server).sv);
     const model = bindDocument(doc.getXmlFragment(field));
     const copies: Y.ID[] = [];
-    for (const block of [0, 1, 2]) {
+    for (const block of lengths.keys()) {
       const blocksNow = model.project().blocks;
       const before = Y.getState(doc.store, doc.clientID);
       expect(apply(model, { type: "joinBlocks", block: blocksNow[block]!.ref, next: blocksNow[block + 1]!.ref })).toMatchObject({ ok: true });
@@ -279,6 +279,16 @@ describe("what the tracker keeps on a long session", () => {
     }
     return { server, web, doc, tracker, copies };
   }
+
+  /** Three paragraphs of 40,000 characters: three moves of 40,000 pairs. */
+  const threeJoins = () => joins([40_000, 40_000, 40_000]);
+
+  test("own moves of 100,000 pairs exactly are all kept", () => {
+    const { tracker, copies } = joins([50_000, 50_000]);
+    expect(tracker.copiedFrom(copies[0]!)).toBeDefined();
+    expect(tracker.copiedFrom(copies[1]!)).toBeDefined();
+    tracker.destroy();
+  }, 120_000);
 
   test("own moves past 100,000 pairs: the oldest is forgotten whole, the newest kept", () => {
     const { tracker, copies } = threeJoins();

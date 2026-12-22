@@ -566,7 +566,15 @@ sends always. The server then hides what a plain send hides:
 - this iPad's own typing in a node someone removed, when the plan did not find it in its row's typed text;
 - an own copy whose source the server still had, which the batch deletes;
 - after a fallback for `refusals`, `units`, `read`, `size`, `invalid` or `guard`, whatever the batch hides, the plan
-  not having run or not being trusted.
+  not having run or not being trusted;
+- own typing that followed another device's Enter while the sends were strict
+  ([Typing after text another device's Enter moved](#as-built)), when its batch goes plain: a browser that had not seen
+  the follow and joins the new paragraph back or removes it between the fallback's read and its send hides the typing
+  in that paragraph, and so does a removal already on the server at that read, as for any own copy in a paragraph
+  someone removed. `main`, which never moves the typing, keeps it in the first paragraph. A join already on the server
+  at the read is repaired there: the typing follows the join's copy to the end of the joined paragraph. Pinned in
+  `session.moves.test.ts`, "a follow journaled while the sends were strict, whose batch then goes plain", the losses as
+  "decided:" (the fallback after `invalid_input`; the read just before the strict request counts as the fallback's).
 
 Typing a round already moved into the recovery text stays there. Each fallback is counted by its reason.
 
@@ -2280,8 +2288,8 @@ a guess about what another device saw.
     by then. Chains of copies are followed for 32 steps (`MAX_CHAIN`); 20,000 deleted nodes (`MAX_DELETED_NODES`) are
     kept; one repair writes at most four rounds (`REPAIR_ROUNDS`), as a rescue can anchor at a copy the round before
     wrote.
-  - *What a long session keeps.* Each record the tracker keeps across reads is bounded, and the oldest goes first,
-    since the newest are the ones a read is still to settle. What it forgot works as without the tracker:
+  - *What a long session keeps.* The records below are bounded, and the oldest goes first, since the newest are the
+    ones a read is still to settle. What it forgot works as without the tracker:
     - Own moves: at most 2,000 (`MAX_MOVES`), holding at most 100,000 pairs of a unit and its copy between them
       (`MAX_PAIRS`, about 160 bytes a pair). The oldest moves are forgotten whole, never the newest however many pairs
       it holds. A forgotten move settles nothing, calls for no read, and its copies count as the iPad's typing: under
@@ -2294,13 +2302,25 @@ a guess about what another device saw.
       ("another device's text moved into a paragraph an own move removed", in `moves.rules.test.ts`), and the piece
       goes with the paragraph, as on `main`.
     - Another device's moves of characters within a paragraph waiting for the next repair: at most 256
-      (`MAX_CHAR_MOVES`); a repair takes them all.
+      (`MAX_CHAR_MOVES`); a repair takes them all. Pinned: 257 Enters read before one repair leave the first one's
+      typing where it is.
+
+    Not bounded: the indexes from a copied unit to its copy, the iPad's own (`ownIndex`) and another device's
+    (`otherIndex`), and from what an own undo or redo wrote again to what it replaced (`rewrittenFrom`). Each keeps an
+    entry per range of consecutive units copied to consecutive units, so at most one per unit copied, and drops entries
+    only when a rebuilt document is attached (`forgetMissing`). They grow with the session, as the editing document
+    does, which keeps deleted content.
 
     Measured as the heap after a collection (Node, `--expose-gc`, one run each, an editing document that keeps deleted
-    content): 2,000 cycles of Enter and Backspace on 400-character paragraphs take the heap from 26 to 46 MB, against
-    29 MB without the tracker and 85 MB with it before the budget on pairs; a join that keeps copying a growing
-    paragraph, 500 times, from 14 to 45 MB, against 28 MB without the tracker and 2,155 MB before, when it kept 12.5
-    million pairs. The tracker then holds 100,000 pairs in 500 moves, and in 5.
+    content, Vitest's module cache off): 2,000 cycles of Enter and Backspace on 400-character paragraphs take the heap
+    from 26 to 48 MB, against 29 MB without the tracker and 85 MB with it before the budget on pairs, and leave 4,000
+    entries in `ownIndex`; a join that keeps copying a growing paragraph, 500 times, from 15 to 45 MB, against 29 MB
+    without the tracker and 2,155 MB before, when it kept 12.5 million pairs, with 1,500 entries. The tracker then holds
+    100,000 pairs in 500 moves, and in 5. The same 2,000 cycles on paragraphs typed backwards one character at a time,
+    whose units make no range, leave 202,000 entries and the heap at 232 MB, against 197 MB without the tracker: about
+    19 MB of entries (some 95 bytes each) beside the 100,000 pairs. 2,000 cycles of the browser's Enter and Backspace,
+    each read and repaired on its own, leave 4,000 entries in `otherIndex` and 2,000 ranges of its copies (42 MB, against
+    40); 2,000 rounds of typing, undo and redo, 2,000 entries in `rewrittenFrom` (19 MB, against 18).
 - **Held text.** Own text is held from the moment the server acknowledges its row (`acknowledged`: in the live session,
   and when a build replays acknowledged rows) or a read shows it (`serverHolds`, called before a read's or a newer
   body's state is applied). A build holds what every row of server state deletes as well, since the server had it: own
@@ -2326,9 +2346,19 @@ a guess about what another device saw.
     deletion with no copy (Backspace over a whole paragraph) counts as such a move.
 - **Typing after text another device's Enter moved** (`liveFollows`). The browser's Enter keeps the paragraph and moves
   the characters after the caret (or, keeping the right half, those before it) into a new paragraph, so the iPad's
-  unsent typing after them is in no deleted node and nothing above follows it. At the next repair, the iPad's typing
-  that the server does not hold, still in that text node, follows the copy of the unit it was typed after: written
-  after that copy and deleted where it was, a move of the iPad's own in the repair's row. Typed after means the unit
+  unsent typing after them is in no deleted node and nothing above follows it. It follows only where the page's sends
+  are strict (`RepairOptions.follow`): the session's repair after a pull or a build asks for it when the sender would
+  send the page strict now (`DocumentSender.strictNow`: the server advertises strict updates, the sender has not stopped
+  asking since it was attached, no fallback covers the page's next rows, and the page was not created on this iPad),
+  and the read before a send, the strict round and `repairStored` when their request would be. A browser that has not
+  seen the follow can join the new paragraph back, or remove it, before the follow reaches the server: a strict send
+  is refused then, and its round repairs; a plain send would leave the typing in the paragraph the browser removed,
+  where `main` never puts it. With plain sends the typing stays where Yjs puts it, after the deleted characters, as
+  between two browsers and on `main`, and the repair forgets the move. Where it follows, at the next repair, the iPad's
+  typing that the server does not hold, still in that text node, follows the copy of the unit it was typed after:
+  written after that copy and deleted where it was, a move of the iPad's own in the repair's row, with the formatting it
+  showed (the formatting marks the Enter deleted with the text count, `CharMove.formats`: typing inside bold arrives
+  bold). Typed after means the unit
   before it in its item, or the unit its item was written after (Yjs's `origin`), through other such typing. It
   follows only when the unit it was typed after is one the move took, and was typed before the move reached the iPad,
   by the move's record of how far each own client had written: a build applies a stored read before the unsent rows
@@ -2341,10 +2371,18 @@ a guess about what another device saw.
   - a moved tail of one character (no move, above), or a copy covering no more than half of what moved;
   - a unit typed after whose copy is gone (the browser cleared the half that moved), and the iPad's own copies (a join's
     or an undo's), which are no typing, and units the same repair settles;
-  - typing larger than one repair row (`MAX_REPAIR_BYTES`), which stays whole.
+  - moved text the same read writes more than once (the Enter's copy and a paste of the same text, in either order, or
+    a cut pasted twice): which copy is the move's is not known (`unsureMatches`). A change that deletes no node pairs
+    such a stretch with nothing, as before the rule;
+  - typing larger than one repair row (`MAX_REPAIR_BYTES`), which stays whole;
+  - a move whose text node a rebuilt document replaced before the repair (`attach`): it names the old document's node.
 
-  Pinned in `moves.rules.test.ts`, "the browser's Enter moves the end of a paragraph ...", and with the web's binding
-  in `documentModelMoves.test.ts`, "Enter in the browser before the iPad's unsent typing".
+  Pinned in `moves.rules.test.ts`, "the browser's Enter moves the end of a paragraph ..." and "the moved text written
+  twice in one read ..."; with the web's binding in `documentModelMoves.test.ts`, "Enter in the browser before the
+  iPad's unsent typing" (strict and plain sends); and through the session, the sender and the fake server in
+  `session.moves.test.ts`, "the browser's Enter before the iPad's unsent typing, then its Backspace joins the new
+  paragraph back ...": with plain and strict sends, live and with the app killed after its read, the typing ends once
+  at the end of the joined paragraph, as on `main`.
 - **Node copies.** A node a repair copies (`cloneVisible`) holds what the node showed and nothing else: its live items,
   or for another device's node what the server shows; never the source of a move, whose text is in its copy already.
   A repair row decodes to no deleted content (`moves.rules.test.ts`, "a node copy holds what the node showed, once").
@@ -2486,34 +2524,40 @@ browser's Backspace with `NIBLOFT_SESSION_JOINS=1`.
 
 **The walk.** Seeds that fail with a fresh browser, 80 steps each. *Before the tracker* is the same walk run on the
 `main` of the time in review, without `extended`; *before* is the tracker before the change that bounded its memory and
-made typing follow the browser's Enter, *now* the tracker with it. A failure is a token lost at the end (the iPad's
-typing, the browser's, or the page's original text) or a token on the server twice after a step.
+made typing follow the browser's Enter, *now* the tracker with it, both run at once with Vitest's module cache off. The
+walk's server takes every update, as plain sends do, so its repairs ask for no follow after the browser's Enter
+(`RepairOptions.follow`). A failure is a token lost at the end (the iPad's typing, the browser's, or the page's original
+text) or a token on the server twice after a step.
 
 | Seeds | Before the tracker | Before | Now | Lost now: iPad's, browser's, original; twice | With `extended`: before | Now | Lost now: iPad's, browser's, original; twice |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 1-40 | 40 | 0 | 0 | | 0 | 0 | |
-| 1001-1400 | 391 (384 in the second review) | 10 | 9 | 6, 2, 1 | 16 | 16 | 12, 4, 0 |
-| 2001-2400 | 390 | 7 | 6 | 4, 1, 1 | 19 | 18 | 12, 4, 2 |
+| 1001-1400 | 391 (384 in the second review) | 10 | 10 | 6, 2, 2 | 16 | 16 | 12, 4, 0 |
+| 2001-2400 | 390 | 7 | 6 | 4, 1, 1 | 19 | 17 | 11, 4, 2 |
+| 3001-3400 | | 10 | 10 | 4, 4, 2 | 18 | 16 | 7, 7, 2 |
+| 4001-4400 | | 11 | 11 | 5, 3, 3 | 11 | 11 | 5, 2, 3; 1 |
 | 5001-5400 | 391 | 12 | 12 | 6, 2, 4 | 14 | 13 | 10, 2, 1 |
-| 6001-6400 | | 12 | 11 | 8, 0, 3 | 21 | 20 | 7, 9, 2; 2 |
+| 6001-6400 | | 12 | 12 | 9, 0, 3 | 21 | 20 | 7, 9, 2; 2 |
 | 7001-7400 | | 5 | 5 | 1, 3, 1 | 16 | 16 | 10, 3, 3 |
+| 8001-8400 | | 12 | 12 | 4, 4, 1; 3 | 18 | 16 | 9, 6, 0; 1 |
 | 9001-9400 | | 10 | 10 | 6, 1, 2; 1 | 18 | 17 | 9, 6, 1; 1 |
 
-Against *before*, seeds 1117, 2078 and 6180 pass now, and 2039, 2193, 5271, 6077 and 9324 with `extended`; 1117 and
-6180 because the iPad's typing follows the browser's Enter (with that follow taken out they fail again). One seed fails
-now that passed: 2189 with `extended`, where that follow puts the iPad's typing into the browser's new paragraph, the
-browser joins that paragraph into the one before and removes it in the same read, and the typing goes with it. That is
-delete wins, as for any paragraph the browser removed, but the walk names only a paragraph removed directly; a variant
-of the walk that also names a paragraph joined into a removed one passes 2189, and 39 of the 104 seeds that failed
-before with `extended` (none without it).
+Against *before*, seed 2078 passes now, and 2039, 2193, 3002, 3255, 5271, 6077, 8100, 8252 and 9324 with `extended`;
+no seed fails now that passed before, in any of the ten ranges or the four kinds of walk. Seeds 1117 and 6180, which
+the follow after the browser's Enter passes, fail as before, and 2189 (`extended`), where the follow put the iPad's
+typing into the browser's new paragraph and the browser then joined that paragraph away, passes: the case the
+follow is kept to strict sends for. With the follow asked for at every read (the tracker as first proposed), 1117 and
+6180 passed, 2189 failed, and a variant of the walk that also names a paragraph joined into a removed one passed 2189
+and 39 of the 104 seeds that failed before with `extended` (none without it).
 
 No repair removed text and no repair showed a token twice: the walk checks both after every read. Text twice shows in
-four seeds of these ranges, each at a send and each as with the tracker off: 6038 and 6320 (`extended`), where the
-tracker keeps a copy it is unsure of and `main`'s double follows, and 9062 and 9206, a Yjs merge double after a read,
-before any repair; outside them, see [What remains](#what-remains). No seed doubles other text. A send that left the
-page with no token, the whole page gone, happened only with `extended`: in 14 of the failing seeds, and 34 times in
-seeds that pass (15 and 35 before), where every token that went is one of `main`'s losses the walk names (the iPad's join into a paragraph
-the browser had removed, for one). With a stale browser every seed converges. Most of `main`'s failures are text twice
+nine seeds of these ranges, each at a send and each *before* too: 6038 and 6320 (`extended`), where the tracker keeps a
+copy it is unsure of and `main`'s double follows, and 9062 and 9206, a Yjs merge double after a read, before any
+repair, each as with the tracker off; and 4280 (`extended`), 8186, 8263, 8346 and 8196 (`extended`) in the ranges the
+review added, not traced; outside them, see [What remains](#what-remains). No seed doubles other text. A send that left
+the page with no token, the whole page gone, happened only with `extended`: 61 times in the ten ranges, as before, in
+20 of the failing seeds (21 before), where every token that went is one of `main`'s losses the walk names (the iPad's
+join into a paragraph the browser had removed, for one). With a stale browser every seed converges. Most of `main`'s failures are text twice
 after an Enter (315 of the 391 in 1001-1400), the fault the longer half kept in place removes. On this change's model,
 with `EDITOR_MOVES_TRACKER=0`, 439 of the 1,640 seeds fail, and 434 with `extended`.
 
@@ -2627,7 +2671,8 @@ Four mutations survive, and two of the rules are gone:
   the rule as stated.
 
 The rows from *characters moved within a paragraph* on are the rules of the change that bounded the tracker's memory
-and made typing follow the browser's Enter, run on its code, with 1001-1400 against its 9 and 16. Four survive:
+and made typing follow the browser's Enter, run on its code as first proposed, with the follow asked for at every read,
+and 1001-1400 against its 9 and 16 then. Four survive:
 
 - *Units the same repair settles follow*: a settle deletes own copies, which the follow leaves out already as no
   typing (`copiedFrom`); the check covers a copy whose move the budget on pairs forgot.
@@ -2641,6 +2686,47 @@ and made typing follow the browser's Enter, run on its code, with 1001-1400 agai
 A first version also sent typing written after typing that had followed already to where that went; taken out, the
 walk ran the same in every measured range, and it could take typing written after the Enter, which Yjs anchors after
 the deleted original, into the other paragraph at a later Enter.
+
+**The review of that change.** Its 27 mutants of the tracker and five more for its corrections, run on the final code
+against the model's tests (257) with Vitest's module cache off. The rows it asked about, with the five:
+
+| Mutation | Caught by (model tests failing) |
+| --- | --- |
+| The follow made whatever the sends (`follow` ignored) | model 1, web 3, session 2 (plain, live and killed) |
+| No moved text counts as written twice in its read (`unsureMatches` off) | model 4 |
+| Every moved text counts as written twice | model 12, web 3, session 6 |
+| The formatting marks the Enter deleted not counted | model 1 |
+| No follow to a copy's final copy (H) | model 1 |
+| Typing larger than one row follows (L) | model 1 |
+| The unit before unsent typing in a partly held item taken from the item's origin (G) | model 1 |
+| The follow recorded as no move of the iPad's own (K) | model 1 |
+| Character moves kept when a rebuilt document is attached (T) | model 1 |
+| The budget on pairs reached at 100,000, not past it (U) | model 1 |
+| No cap on character moves waiting for a repair (V) | model 1 |
+| Character moves noted in a text node no longer shown (B) | survives, equivalent |
+| The chain of typing through a unit in another text node (F) | survives, equivalent |
+| A node made and deleted in one change counts as made (O) | survives, equivalent |
+| Characters deleted in a text node no longer shown start the comparison (S) | survives, equivalent |
+| Pairs of a stretch written twice kept, in a change that deletes no node | survives |
+
+- *B*: `liveFollows` skips a text node whose paragraph is deleted, so noting one costs memory and writes nothing else.
+- *F*: in Yjs an item's origin is in its own parent, so the chain never reaches another text node; the check guards a
+  damaged document.
+- *O*: the server collects garbage, and so does the browser's document: a node another device made and deleted before
+  the iPad read reaches it as deleted content, never as a node. `moves.rules.test.ts` pins that such a read (an Enter
+  and the Backspace that joins it back) compares nothing.
+- *S*: deleting a text node deletes its characters in Yjs, and characters that arrive in a deleted one are deleted on
+  arrival, so characters newly deleted in a text node no longer shown come only with a node the same change deletes,
+  which starts the comparison anyway. Pinned the same way (an Enter in a paragraph the iPad removed).
+- *Pairs of a stretch written twice*: they would only reach another device's copies (`otherIndex`), where a rescue
+  could anchor; leaving them out keeps such a change as before the rule. No test makes a rescue anchor there.
+
+The review's other survivors are rows above: *units the same repair settles follow* (E), *the newest move forgotten
+too* (R), *another device's copies never forgotten* (X) and *the iPad's own copies follow like typing* (AB, walk seed
+1008). Taking how far the iPad had written after the change instead of before it (AC) is equivalent: another device's
+change adds no unit of the iPad's. A repair that keeps the character moves it looked at (M) looks at them again at the
+next read; typing written since fails the check of how far the iPad had written, and no test makes a copy that was gone
+shown again.
 
 **The second review's mutations.** Its 24 mutants, run again on the final code with its scripts, and two more for the
 corrected settle check: thresholds and coverage, the bounds, the settle check, the read before sending, the
@@ -2705,7 +2791,8 @@ search, for one, now fails 10 of the model's tests.
   (above). Walk seed 1117: an Enter moved a one-character left half into a new paragraph, the browser joined that
   paragraph away, and the iPad's unsent join into it went with it. With Enter keeping the left half, as on `main`, that
   seed passed; four fresh-browser seeds failed only with the longer half kept (1117, 1271, 1327, 5391), against eight
-  that failed only without it. 1117 passes since the iPad's typing follows the browser's Enter.
+  that failed only without it. 1117 passes where the iPad's typing follows the browser's Enter, with strict sends; the
+  walk's sends are plain, and it fails.
 - **Text moved between two reads.** Text another device types and moves between two reads of the iPad reaches the iPad
   only as the copy (the server collected the original), so nothing beside it can follow it; where that typing is most
   of what moved, the copy is no move, and the iPad's typing in the paragraph goes with it, as on `main`.
@@ -2717,13 +2804,15 @@ search, for one, now fails 10 of the model's tests.
   twice or go. The walk's stale browser only checks that every side converges.
 - **Seeds that still fail** in the walk with a fresh browser (the table above). Each is a token lost at the end that the
   walk could not count as one of `main`'s losses it names (dropped on arrival, gone with its paragraph, moved by both),
-  or text twice at a send as with the tracker off; none is text a repair removed or doubled. Without `extended`: the
-  iPad's typing in 1005, 1204, 1241, 1269, 1271, 1362, 2144, 2338, 2356, 2393, 5204, 5208, 5335, 5340, 5350, 5394, 6041,
-  6113, 6144, 6148, 6169, 6204, 6234, 6399, 7197, 9056, 9139, 9310, 9314, 9341 and 9382; the browser's in 1301, 1359,
-  2069, 5242, 5391, 7276, 7336, 7347 and 9086; the page's original text in 1327, 2163, 5001, 5051, 5073, 5322, 6010,
-  6093, 6346, 7034, 9035 and 9272; text twice in 9062. With `extended`, 60 lose the iPad's typing, 28 the browser's and 9
-  original text, and 3 show text twice (6038, 6320, 9206). Reduced, one per kind of token: 1117 (the threshold above,
-  before typing followed the browser's Enter); 1204, where the browser joins two paragraphs into the one before, the second just split off from a
+  or text twice at a send as on *before*; none is text a repair removed or doubled. Without `extended`: the iPad's
+  typing in 1005, 1204, 1241, 1269, 1271, 1362, 2144, 2338, 2356, 2393, 3116, 3153, 3283, 3372, 4212, 4233, 4275, 4286,
+  4379, 5204, 5208, 5335, 5340, 5350, 5394, 6041, 6113, 6144, 6148, 6169, 6180, 6204, 6234, 6399, 7197, 8112, 8208, 8302,
+  8323, 9056, 9139, 9310, 9314, 9341 and 9382; the browser's in 1301, 1359, 2069, 3163, 3210, 3251, 3347, 4105, 4315,
+  4328, 5242, 5391, 7276, 7336, 7347, 8058, 8081, 8188, 8316 and 9086; the page's original text in 1117, 1327, 2163,
+  3024, 3213, 4319, 4354, 4371, 5001, 5051, 5073, 5322, 6010, 6093, 6346, 7034, 8001, 9035 and 9272; text twice in 8186,
+  8263, 8346 and 9062. With `extended`, 80 lose the iPad's typing, 43 the browser's and 14 original text, and 5 show text
+  twice (4280, 6038, 6320, 8196, 9206). Reduced, one per kind of token: 1117 (the threshold above, where the typing does
+  not follow the browser's Enter); 1204, where the browser joins two paragraphs into the one before, the second just split off from a
   longer one, and the iPad reads both joins at once: Yjs merges the two copies into one item, the second copy's original
   stayed in a live text node (the split kept it in place) and cannot be compared, so the first match covers half the
   item and is no move, and the iPad's typing in that paragraph goes with it; 1301, where the browser types into a
@@ -2771,12 +2860,23 @@ search, for one, now fails 10 of the model's tests.
   moved, and Yjs puts it after that character's deleted original, at the end of the half that stayed: "Gamma" and
   " first second" with the typing after "Gamma". Two browsers end the same way, and once it is acknowledged the tracker
   holds it where the server put it. A read before every send of typing would close it, at the cost of halving the send
-  rate against the request budget; it was not taken. When the iPad reads the Enter first, the typing follows the moved
-  half ([Typing after text another device's Enter moved](#as-built)). The acceptance harness's `faults` keeps the case
-  pinned with this reason.
+  rate against the request budget; it was not taken. When the iPad reads the Enter first and the page's sends are
+  strict, the typing follows the moved half ([Typing after text another device's Enter moved](#as-built)); with plain
+  sends it stays after "Gamma" then too. The acceptance harness's `faults` keeps the case pinned with this reason, and
+  its plain counterpart, the Enter read first with plain sends, ending as on `main`.
 
 ## Not yet supported
 
+- Following the browser's undo of its Enter after the iPad's typing followed it. y-tiptap's undo writes the moved text
+  back into the first paragraph as new characters and deletes its own copy; its undo keeps a paragraph that holds
+  another device's text, so the paragraph stays with the iPad's typing alone: "Gamma first second" and " ilateenter",
+  where `main`, which never moved the typing, ends with "Gamma first second ilateenter". Nothing is lost. By then the
+  typing is acknowledged: the browser undid a follow it had seen, so it was sent. Following the undo would take two
+  things the rules exclude: comparing characters moved between text nodes that stay, with no node made (the undo makes
+  none), and moving own text the server holds, which another device saw where it is. Undone before the browser saw the
+  follow, the typing is unsent and the undo deletes the paragraph: the rescue already follows the undo's copy back.
+  Pinned in `documentModelMoves.test.ts`, "the browser undoes its Enter (y-tiptap's undo) after the iPad's typing
+  followed it".
 - **Repair rows across a restore lose text: to fix before the Document editor is switched on.** A naming row and a
   settle row are worked out against the server's state of one restore generation. When a restore to a new generation
   brings back the source of a copy one of them names, the iPad's move deletes the source again and the row deletes the

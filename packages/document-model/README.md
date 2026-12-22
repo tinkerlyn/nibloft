@@ -324,10 +324,13 @@ move, and delete wins.
 `repair(server)` then writes, in `DOCUMENT_REPAIR_ORIGIN`, what the server's
 known state (`Y.snapshot` of it) calls for: another device's content added
 inside a node this device moved is copied after the moved text; own typing the
-server does not hold yet, deleted with a node another device moved, or typed
-after characters another device moved out of a paragraph it kept (the
-browser's Enter), follows that device's copy; and an own copy of text the
-server deleted meanwhile goes.
+server does not hold yet, deleted with a node another device moved, follows
+that device's copy; and an own copy of text the server deleted meanwhile goes.
+With `repair(server, { follow: true })`, for a device whose sends the server
+checks for hidden text (strict updates), own typing after characters another
+device moved out of a paragraph it kept (the browser's Enter) follows their
+copy too, with its formatting; a plain send of that follow could hide it, so
+without the option the typing stays where Yjs puts it.
 Own text the server holds never follows, since another device could see it.
 Each repair transaction stays within a journal row (96 KiB, estimated); text
 beyond that goes in the next transaction of the same repair.
@@ -341,9 +344,12 @@ build has applied it and before applying what a read returns, and
 items and what it deletes are held: the server had them). Call `attach(doc)`
 when a rebuilt document replaces the tracked one, and `destroy()` at the end.
 Every pass has a bound on its work (units per transaction, units compared,
-chain steps, rounds), and so has what it keeps over a session (own moves and
-the unit pairs they hold, another device's copies, character moves waiting for
-a repair), the oldest forgotten first. The web does not use the tracker; its tests use the
+chain steps, rounds), and so has most of what it keeps over a session (own
+moves and the unit pairs they hold, another device's copies, character moves
+waiting for a repair), the oldest forgotten first. The indexes from a copied
+unit to its copy, and from what an undo or redo wrote again to what it
+replaced, keep an entry per range of copied units for the whole session, as
+the document keeps its deleted content. The web does not use the tracker; its tests use the
 model with it. The iPad's editor README, "Edits that move text", gives the
 rules, what they cost, what they cover and what remains.
 

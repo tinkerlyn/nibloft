@@ -130,9 +130,11 @@ export type MoveRepair = (
 /**
  * `strict`: the page's next request is strict, so the read is only for an own move of text the server holds
  * (`MoveTracker.heldMoveUnsettled`): strict mode refuses the rest. `full`: a strict send was refused; the server's full
- * state is read whatever the moves, stored and repaired against, and returned.
+ * state is read whatever the moves, stored and repaired against, and returned. `follow`: the page's sends are strict
+ * (`DocumentSender.strictNow`), so the repair lets own typing follow text another device's Enter moved
+ * (`RepairOptions.follow`); a strict send's refusal covers what a plain one would hide.
  */
-export type MoveRepairOptions = { strict?: boolean; full?: boolean };
+export type MoveRepairOptions = { strict?: boolean; full?: boolean; follow?: boolean };
 
 /** Why a batch went without `strict` (`DocumentSender.strictCounts`). */
 export type StrictFallback = "refusals" | "units" | "unaccounted" | "guard" | "size" | "read" | "invalid";
@@ -580,6 +582,19 @@ export class DocumentSender {
     return this.unsupported.get(pageId);
   }
 
+  /**
+   * Whether the page's rows go strict when sent now, as far as known without reading its plan (`strictFor`): the
+   * server advertises strict updates, the sender did not stop asking since it was attached, and no fallback covers the
+   * page's next rows. A page created on this iPad never goes strict; the caller knows whether the page is one.
+   */
+  strictNow(pageId: string): boolean {
+    return this.strictNext(this.pages.get(pageId), this.attached?.context);
+  }
+
+  private strictNext(state: PageState | undefined, context: SendContext | undefined): boolean {
+    return !!context?.strict?.() && !this.strictOff && !state?.plainThrough;
+  }
+
   /** What the sender did with strict sends since it started: a copy. */
   strictCounts(): StrictCounts {
     return { ...this.counts, fallbacks: { ...this.counts.fallbacks } };
@@ -1000,10 +1015,11 @@ export class DocumentSender {
     // before and never acknowledged (a lost reply, a failed request) may be on the server without the tracker knowing:
     // the plain rule reads for it.
     const unconfirmed = async () => (await this.replica.readSnapshot((tx) => readPendingRows(tx, id))).some((row) => row.edit && row.dispatched);
-    const strict = !!context.strict?.() && !this.strictOff && !state.plainThrough && !(await unconfirmed());
+    const follow = this.strictNext(state, context);
+    const strict = follow && !(await unconfirmed());
     try {
       const repair = this.moveRepairs.get(id);
-      await (repair ? repair(id, read, { strict }) : this.repairStored(id, read, { strict }));
+      await (repair ? repair(id, read, { strict, follow }) : this.repairStored(id, read, { strict, follow }));
     } catch (error) {
       if (waiting) return "done";
       if (error instanceof ContextChanged) throw error;
@@ -1019,7 +1035,7 @@ export class DocumentSender {
    */
   private async repairStored(id: string, read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>, options: MoveRepairOptions = {}) {
     const { policy, newId, available } = this.options;
-    const { strict = false, full = false } = options;
+    const { strict = false, full = false, follow = false } = options;
     const found = await this.replica.readSnapshot(function* (tx) {
       const plan = yield* readPlan(tx, id, policy);
       if (!plan?.sendable.length || plan.draft || !plan.writable || isBlocked(plan)) return;
@@ -1052,7 +1068,7 @@ export class DocumentSender {
       };
       doc.on("update", record);
       try {
-        tracker.repair(server);
+        tracker.repair(server, { follow });
       } finally {
         doc.off("update", record);
       }
@@ -1464,8 +1480,9 @@ export class DocumentSender {
     const read = async (generation: string) => (snapshot ??= await route(id, generation));
     const session = this.moveRepairs.get(id);
     let applied: DocumentSnapshot | void = undefined;
+    const follow = this.strictNext(state, context);
     try {
-      applied = await (session ? session(id, read, { full: true }) : this.repairStored(id, read, { full: true }));
+      applied = await (session ? session(id, read, { full: true, follow }) : this.repairStored(id, read, { full: true, follow }));
     } catch (error) {
       // A failed read ends the pass with the round still due; a repair that failed only leaves less to name.
       if (error instanceof ConnectionError || error instanceof ContextChanged) throw error;

@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import { bindDocument, DOCUMENT_EDIT_ORIGIN, DOCUMENT_REPAIR_ORIGIN, MoveTracker, type DocumentBinding } from "../src/index";
-import { agree, apply, base, blocks, count, endOf, field, ipad, pull, ref, replica, send, textOf, typeAt } from "./moves-fixture";
+import { agree, apply, base, blocks, count, endOf, field, ipad, pull, ref, replica, send, strict, textOf, typeAt } from "./moves-fixture";
 
 /**
  * The rules a repair rests on, each with the case that broke it in review and the thresholds on both sides:
@@ -1064,7 +1064,7 @@ function webEnter(web: Y.Doc, block: number, offset: number, to = offset) {
   });
 }
 
-describe("the browser's Enter moves the end of a paragraph: the iPad's unsent typing follows the text it was typed after", () => {
+describe("the browser's Enter moves the end of a paragraph: where the sends are strict, the iPad's unsent typing follows the text it was typed after", () => {
   const start = (value: string) => {
     const origin = base(value);
     const server = replica(origin);
@@ -1083,7 +1083,7 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
     expect(insertAt(device.model, 0, 18, " ilateenter")).toMatchObject({ ok: true });
     webEnter(web, 0, 5);
     send(web, server);
-    expect(pull(device, server)).toBe(true);
+    expect(pull(device, server, strict)).toBe(true);
     expect(blocks(device.doc)).toEqual(["Gamma", " first second ilateenter"]);
     expect(finish()).toEqual(["Gamma", " first second ilateenter"]);
   });
@@ -1108,7 +1108,7 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
     expect(insertAt(device.model, 0, 11, " XX")).toMatchObject({ ok: true });
     webEnter(web, 0, 5);
     send(web, server);
-    expect(pull(device, server)).toBe(true);
+    expect(pull(device, server, strict)).toBe(true);
     expect(finish()).toEqual(["Gamma", " first XX second"]);
   });
 
@@ -1119,7 +1119,7 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
     expect(insertAt(device.model, 0, 11, " XX")).toMatchObject({ ok: true });
     webEnter(web, 0, 5);
     send(web, server);
-    expect(pull(device, server)).toBe(true);
+    expect(pull(device, server, strict)).toBe(true);
     expect(finish()).toEqual(["Gamma", " first XX second abcd"]);
   });
 
@@ -1133,7 +1133,7 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
     device.doc.on("update", (bytes: Uint8Array, origin: unknown) => {
       if (origin === DOCUMENT_REPAIR_ORIGIN) repairs.push(bytes);
     });
-    expect(pull(device, server)).toBe(true);
+    expect(pull(device, server, strict)).toBe(true);
     const { ds } = Y.decodeUpdate(Y.mergeUpdates(repairs));
     const deletedHere = Y.createDeleteSetFromStructStore(device.doc.store);
     for (const struct of typed) {
@@ -1150,10 +1150,10 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
     insertAt(device.model, 0, 18, " late");
     webEnter(web, 0, 5);
     send(web, server);
-    expect(pull(device, server)).toBe(true);
-    expect(pull(device, server)).toBe(false);
+    expect(pull(device, server, strict)).toBe(true);
+    expect(pull(device, server, strict)).toBe(false);
     send(device.doc, server);
-    expect(pull(device, server)).toBe(false);
+    expect(pull(device, server, strict)).toBe(false);
     expect(finish()).toEqual(["Gamma", " first second late"]);
   });
 
@@ -1162,7 +1162,7 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
     insertAt(device.model, 0, 5, "Q");
     webEnter(web, 0, 5);
     send(web, server);
-    expect(pull(device, server)).toBe(false);
+    expect(pull(device, server, strict)).toBe(false);
     expect(finish()).toEqual(["GammaQ", " first second"]);
   });
 
@@ -1171,7 +1171,7 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
     insertAt(device.model, 0, 0, "Q");
     webEnter(web, 0, 5);
     send(web, server);
-    expect(pull(device, server)).toBe(false);
+    expect(pull(device, server, strict)).toBe(false);
     expect(finish()).toEqual(["QGamma", " first second"]);
   });
 
@@ -1183,7 +1183,7 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
     // The iPad's typing reaches the server after the Enter, which put it after the deleted characters.
     send(device.doc, server);
     expect(blocks(server)).toEqual(["Gamma late", " first second"]);
-    expect(pull(device, server)).toBe(false);
+    expect(pull(device, server, strict)).toBe(false);
     expect(finish()).toEqual(["Gamma late", " first second"]);
   });
 
@@ -1191,12 +1191,12 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
     const { server, web, device, finish } = start("Gamma first second");
     webEnter(web, 0, 5);
     send(web, server);
-    expect(pull(device, server)).toBe(false);
+    expect(pull(device, server, strict)).toBe(false);
     expect(insertAt(device.model, 0, 5, " after")).toMatchObject({ ok: true });
-    expect(pull(device, server)).toBe(false);
+    expect(pull(device, server, strict)).toBe(false);
     webEnter(web, 1, 6);
     send(web, server);
-    expect(pull(device, server)).toBe(false);
+    expect(pull(device, server, strict)).toBe(false);
     expect(finish()).toEqual(["Gamma after", " first", " second"]);
   });
 
@@ -1205,13 +1205,13 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
     webEnter(web, 0, 5);
     send(web, server);
     const read = Y.encodeStateAsUpdate(server, Y.encodeStateVector(device.doc));
-    expect(pull(device, server)).toBe(false);
+    expect(pull(device, server, strict)).toBe(false);
     expect(insertAt(device.model, 0, 5, " after")).toMatchObject({ ok: true });
     // The app is killed before the typing is sent. The build applies the body and the stored read, then the unsent row.
     const rebuilt = ipad(origin, [device.doc.clientID]);
     Y.applyUpdate(rebuilt.doc, read);
     for (const row of device.written) rebuilt.tracker.replay(row, () => Y.applyUpdate(rebuilt.doc, row));
-    expect(rebuilt.tracker.repair(Y.snapshot(server))).toBe(false);
+    expect(rebuilt.tracker.repair(Y.snapshot(server), strict)).toBe(false);
     expect(blocks(rebuilt.doc)).toEqual(["Gamma after", " first second"]);
     send(rebuilt.doc, server);
     send(server, web);
@@ -1227,7 +1227,7 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
       insertAt(device.model, 0, 18, " late");
       webEnter(web, 0, at);
       send(web, server);
-      pull(device, server);
+      pull(device, server, strict);
       expect(finish()).toEqual(expected);
     }
   });
@@ -1237,7 +1237,7 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
     insertAt(device.model, 0, 11, "X");
     webEnter(web, 0, 5, 11);
     send(web, server);
-    expect(pull(device, server)).toBe(false);
+    expect(pull(device, server, strict)).toBe(false);
     expect(finish()).toEqual(["GammaX", " second"]);
   });
 
@@ -1247,8 +1247,240 @@ describe("the browser's Enter moves the end of a paragraph: the iPad's unsent ty
     webEnter(web, 0, 5);
     ((web.getXmlFragment(field).get(1) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 13);
     send(web, server);
-    expect(pull(device, server)).toBe(false);
+    expect(pull(device, server, strict)).toBe(false);
     expect(finish()).toEqual(["Gamma late", ""]);
+  });
+
+  test("plain sends, no follow asked: the typing stays where Yjs puts it, as on main, and the move is forgotten", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    insertAt(device.model, 0, 18, " ilateenter");
+    webEnter(web, 0, 5);
+    send(web, server);
+    expect(pull(device, server)).toBe(false);
+    expect(blocks(device.doc)).toEqual(["Gamma ilateenter", " first second"]);
+    // A later repair that would follow has no move left to follow.
+    expect(device.tracker.repair(Y.snapshot(server), strict)).toBe(false);
+    expect(finish()).toEqual(["Gamma ilateenter", " first second"]);
+  });
+
+  test("the follow is an own move: it names its source, and until the server holds it the plain rule reads before a send", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    insertAt(device.model, 0, 18, " late");
+    webEnter(web, 0, 5);
+    send(web, server);
+    const before = Y.getState(device.doc.store, device.doc.clientID);
+    expect(pull(device, server, strict)).toBe(true);
+    expect(device.tracker.copiedFrom(Y.createID(device.doc.clientID, before))).toBeDefined();
+    expect(device.tracker.unsettled(Y.snapshot(server))).toBe(true);
+    expect(finish()).toEqual(["Gamma", " first second late"]);
+    expect(device.tracker.unsettled(Y.snapshot(server))).toBe(false);
+  });
+
+  test("two Enters in two reads before one repair (a build replays both): the typing follows the copy of the copy", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    insertAt(device.model, 0, 18, " late");
+    webEnter(web, 0, 5);
+    send(web, server);
+    // The first read is stored and applied; its repair does not run.
+    device.tracker.serverHolds(Y.snapshot(server).sv);
+    send(server, device.doc);
+    webEnter(web, 1, 6);
+    send(web, server);
+    expect(pull(device, server, strict)).toBe(true);
+    expect(finish()).toEqual(["Gamma", " first", " second late"]);
+  });
+
+  test("typing continued after own text the server holds, in one Yjs item: it follows after the copy of that text, in order", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    insertAt(device.model, 0, 18, " la");
+    send(device.doc, server);
+    pull(device, server, strict);
+    send(server, web);
+    // Typed at the caret after the sent text, into the same Yjs item; the Enter deletes the held part and splits it.
+    insertAt(device.model, 0, 21, "te!");
+    webEnter(web, 0, 5);
+    send(web, server);
+    expect(pull(device, server, strict)).toBe(true);
+    expect(finish()).toEqual(["Gamma", " first second late!"]);
+  });
+
+  test("typing continued after own text the server took before the browser's Enter, which the browser had not seen: it stays whole after that text", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    insertAt(device.model, 0, 18, " la");
+    send(device.doc, server);
+    pull(device, server, strict);
+    // One Yjs item, its first three units held; the browser presses Enter without them, so they stay where they are.
+    insertAt(device.model, 0, 21, "te!");
+    webEnter(web, 0, 5);
+    send(web, server);
+    expect(pull(device, server, strict)).toBe(false);
+    expect(blocks(device.doc)).toEqual(["Gamma late!", " first second"]);
+    expect(finish()).toEqual(["Gamma late!", " first second"]);
+  });
+
+  test("typing larger than one repair row stays where it is, whole", () => {
+    const { server, web, device, finish } = start("Gamma first second");
+    // 38,501 characters: past `MAX_REPAIR_BYTES` at three bytes each.
+    const long = ` ${"long words ".repeat(3_500)}`;
+    insertAt(device.model, 0, 18, long);
+    webEnter(web, 0, 5);
+    send(web, server);
+    expect(pull(device, server, strict)).toBe(false);
+    expect(finish()).toEqual([`Gamma${long}`, " first second"]);
+  });
+
+  test("typing inside bold text follows with its formatting: the marks the Enter deleted with the text count", () => {
+    const doc = new Y.Doc();
+    doc.clientID = 1;
+    const node = new Y.XmlElement("paragraph");
+    const text = new Y.XmlText();
+    node.insert(0, [text]);
+    doc.getXmlFragment(field).insert(0, [node]);
+    text.insert(0, "Gamma ");
+    text.insert(6, "bold words", { bold: {} });
+    text.insert(16, " tail", {});
+    const origin = Y.encodeStateAsUpdate(doc);
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    expect(insertAt(device.model, 0, 11, "XX")).toMatchObject({ ok: true });
+    const textAt = (on: Y.Doc, block: number) => (on.getXmlFragment(field).get(block) as Y.XmlElement).get(0) as Y.XmlText;
+    expect(textAt(device.doc, 0).toDelta()).toEqual([{ insert: "Gamma " }, { insert: "bold XXwords", attributes: { bold: {} } }, { insert: " tail" }]);
+    // y-prosemirror's Enter at 5: the formatted tail is deleted, with its marks, and written into a new paragraph.
+    web.transact(() => {
+      const kept = textAt(web, 0);
+      const delta = kept.toDelta() as { insert: string; attributes?: Record<string, unknown> }[];
+      kept.delete(5, kept.length - 5);
+      const moved = new Y.XmlText();
+      const next = new Y.XmlElement("paragraph");
+      next.insert(0, [moved]);
+      web.getXmlFragment(field).insert(1, [next]);
+      let at = 0;
+      let position = 0;
+      for (const { insert, attributes } of delta) {
+        const from = Math.max(0, 5 - position);
+        if (from < insert.length) {
+          moved.insert(at, insert.slice(from), attributes ?? {});
+          at += insert.length - from;
+        }
+        position += insert.length;
+      }
+    });
+    send(web, server);
+    expect(pull(device, server, strict)).toBe(true);
+    send(device.doc, server);
+    send(server, web);
+    expect(agree(server, web, device.doc)).toEqual(["Gamma", " bold XXwords tail"]);
+    for (const shown of [server, web, device.doc])
+      expect(textAt(shown, 1).toDelta()).toEqual([{ insert: " " }, { insert: "bold XXwords", attributes: { bold: {} } }, { insert: " tail" }]);
+  });
+
+  test("a rebuilt document attached between the Enter's read and its repair: the move named the old document's text, and the typing stays, as on main", () => {
+    const { server, web, device } = start("Gamma first second");
+    insertAt(device.model, 0, 18, " late");
+    webEnter(web, 0, 5);
+    send(web, server);
+    device.tracker.serverHolds(Y.snapshot(server).sv);
+    send(server, device.doc);
+    const rebuilt = replica(Y.encodeStateAsUpdate(device.doc), false);
+    device.tracker.attach(rebuilt);
+    expect(device.tracker.repair(Y.snapshot(server), strict)).toBe(false);
+    expect(blocks(rebuilt)).toEqual(["Gamma late", " first second"]);
+  });
+
+  test("past 256 moves of characters waiting for one repair, the oldest are forgotten: their typing stays, the newest follows", () => {
+    const count = 257;
+    const texts = Array.from({ length: count }, (_, k) => `P${k} first second`);
+    const origin = base(...texts);
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    texts.forEach((value, k) => insertAt(device.model, k, value.length, " late"));
+    // One Enter per read, each stored and applied without its repair, the last paragraph's first.
+    for (let k = count - 1; k >= 0; k--) {
+      webEnter(web, k, `P${k}`.length);
+      send(web, server);
+      device.tracker.serverHolds(Y.snapshot(server).sv);
+      send(server, device.doc);
+    }
+    expect(pull(device, server, strict)).toBe(true);
+    send(device.doc, server);
+    send(server, web);
+    const shown = agree(server, web, device.doc);
+    expect(shown.slice(0, 2)).toEqual(["P0", " first second late"]);
+    expect(shown.slice(-2)).toEqual([`P${count - 1} late`, " first second"]);
+  });
+});
+
+describe("the moved text written twice in one read (the Enter's copy and a paste, or a cut pasted twice): not sure, the typing stays", () => {
+  const start = (...values: string[]) => {
+    const origin = base(...values);
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    const finish = () => {
+      expect(pull(device, server, strict)).toBe(false);
+      send(device.doc, server);
+      send(server, web);
+      return agree(server, web, device.doc);
+    };
+    return { server, web, device, finish };
+  };
+  const paste = (web: Y.Doc, index: number, value: string) => web.transact(() => web.getXmlFragment(field).insert(index, [paragraph(value)]));
+  const cut = (web: Y.Doc, block: number, from: number, length: number) =>
+    web.transact(() => ((web.getXmlFragment(field).get(block) as Y.XmlElement).get(0) as Y.XmlText).delete(from, length));
+
+  test("Enter, then a paste of the moved half as a paragraph elsewhere", () => {
+    const { server, web, device, finish } = start("Gamma first second", "Omega");
+    insertAt(device.model, 0, 18, " END");
+    webEnter(web, 0, 5);
+    paste(web, 3, " first second");
+    send(web, server);
+    expect(finish()).toEqual(["Gamma END", " first second", "Omega", " first second"]);
+  });
+
+  test("a paste of the half first, then Enter", () => {
+    const { server, web, device, finish } = start("Gamma first second", "Omega");
+    insertAt(device.model, 0, 18, " END");
+    paste(web, 2, " first second");
+    webEnter(web, 0, 5);
+    send(web, server);
+    expect(finish()).toEqual(["Gamma END", " first second", "Omega", " first second"]);
+  });
+
+  test("a cut pasted as a paragraph twice", () => {
+    const { server, web, device, finish } = start("Gamma first second", "Omega");
+    insertAt(device.model, 0, 11, "X");
+    cut(web, 0, 5, 6);
+    paste(web, 2, " first");
+    paste(web, 1, " first");
+    send(web, server);
+    expect(finish()).toEqual(["GammaX second", " first", "Omega", " first"]);
+  });
+
+  test("a copy pasted first, then the cut pasted", () => {
+    const { server, web, device, finish } = start("Gamma first second", "Omega");
+    insertAt(device.model, 0, 11, "X");
+    paste(web, 1, " first");
+    cut(web, 0, 5, 6);
+    paste(web, 3, " first");
+    send(web, server);
+    expect(finish()).toEqual(["GammaX second", " first", "Omega", " first"]);
+  });
+
+  test("a cut pasted once has one copy: the typing follows it", () => {
+    const origin = base("Gamma first second", "Omega");
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    insertAt(device.model, 0, 11, "X");
+    cut(web, 0, 5, 6);
+    paste(web, 2, " first");
+    send(web, server);
+    expect(pull(device, server, strict)).toBe(true);
+    send(device.doc, server);
+    send(server, web);
+    expect(agree(server, web, device.doc)).toEqual(["Gamma second", "Omega", " firstX"]);
   });
 });
 
@@ -1279,12 +1511,51 @@ describe("the check for characters moved within a paragraph runs only for a chan
       infer.mockRestore();
     }
   });
+
+  test("an Enter and the Backspace that joins it back in one read make no node that stays: compared with nothing", () => {
+    const origin = base("Gamma first second");
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    insertAt(device.model, 0, 18, " late");
+    const infer = vi.spyOn(MoveTracker.prototype as unknown as { inferMoves: () => void }, "inferMoves");
+    try {
+      webEnter(web, 0, 5);
+      webJoin(web, 1);
+      send(web, server);
+      pull(device, server, strict);
+      expect(infer).toHaveBeenCalledTimes(0);
+    } finally {
+      infer.mockRestore();
+    }
+    send(device.doc, server);
+    send(server, web);
+    expect(agree(server, web, device.doc)).toHaveLength(1);
+  });
+
+  test("an Enter in a paragraph the iPad removed: characters out of a text node no longer shown, compared with nothing", () => {
+    const origin = base("Alpha", "Gamma first second");
+    const server = replica(origin);
+    const web = replica(origin);
+    const device = readIpad(origin, server);
+    expect(apply(device.model, { type: "deleteBlock", block: ref(device, 1) })).toMatchObject({ ok: true });
+    const infer = vi.spyOn(MoveTracker.prototype as unknown as { inferMoves: () => void }, "inferMoves");
+    try {
+      webEnter(web, 1, 5);
+      send(web, server);
+      pull(device, server, strict);
+      expect(infer).toHaveBeenCalledTimes(0);
+    } finally {
+      infer.mockRestore();
+    }
+  });
 });
 
 // To fix before the Document editor is switched on (the editor README, "Not yet supported"): a settle takes the server's
 // deletion of the source for the other device's move, though its copy may be where nothing shows it.
 describe("a settle needs to see where the other device's copy of the text went", () => {
-  test.fails("FAULT: the iPad's removal of a paragraph reached the server before the browser joined text into it: the browser's copy arrives collected, and the iPad's settle leaves the text nowhere", () => {
+  /** The iPad removes "ab" and sends it, then joins "XYZ" into "Alpha"; the browser, not knowing, joins "XYZ" into "ab". */
+  function collectedCopy() {
     const origin = base("Alpha", "ab", "XYZ");
     const server = replica(origin);
     const web = replica(origin);
@@ -1296,8 +1567,17 @@ describe("a settle needs to see where the other device's copy of the text went",
     expect(blocks(device.doc)).toEqual(["AlphaXYZ"]);
     webJoin(web, 2);
     send(web, server);
-    // The server collected the browser's copy with the paragraph the iPad removed: it shows XYZ nowhere.
+    return { server, web, device };
+  }
+
+  test("the fault's setup: the server collected the browser's copy with the paragraph the iPad removed, and shows XYZ nowhere", () => {
+    const { server, device } = collectedCopy();
     expect(blocks(server)).toEqual(["Alpha"]);
+    expect(blocks(device.doc)).toEqual(["AlphaXYZ"]);
+  });
+
+  test.fails("FAULT: the iPad's removal of a paragraph reached the server before the browser joined text into it: the browser's copy arrives collected, and the iPad's settle leaves the text nowhere", () => {
+    const { server, web, device } = collectedCopy();
     pull(device, server);
     expect(blocks(device.doc)).toEqual(["AlphaXYZ"]);
     send(device.doc, server);
