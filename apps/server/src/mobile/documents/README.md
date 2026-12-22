@@ -31,6 +31,153 @@ Receipts reuse the S06 table, lineage, generation, retention cutoff and 30-day w
 
 The authoritative data is Yjs. The server projects JSON for existing features and encodes the snapshot directly from Yjs, preserving unfamiliar XML nodes, marks and attributes as Yjs items. Deletions and conflicts use the regular Yjs rules. A browser history restore deletes the existing body items and inserts the restored version into the same room. When an offline device returns, inserts at surviving parent items can merge alongside restored content. Edits inside a deleted block can be hidden by that deletion. The browser and the device converge on the same resulting body.
 
+## Strict updates (design, not yet implemented)
+
+> **Not yet implemented.** This is the design for review. Nothing in this section is live, and discovery does not
+> advertise it, until this note is removed.
+
+Yjs has no move and no conflict: an update always applies. Two outcomes are acknowledged as `applied` although the
+device's intent is lost:
+
+- **Content that arrives deleted.** The device typed into a paragraph or text node that another client has since
+  deleted or moved (a move is a delete and a copy: the browser's Backspace join deletes the second paragraph, and
+  y-tiptap deletes a paragraph's second text node when it merges it into the first). The characters integrate as
+  deleted items and show nowhere.
+- **Content deleted unseen.** The device deletes a node (its join deletes the second paragraph and copies its text into
+  the first) that another client has typed into since the device last read. The deletion takes the other client's
+  characters with it, and the server collects them.
+
+A device that asks for strict updates has such a batch refused, with nothing committed, unless the batch's own delete
+sets name that content. Naming content says the device has seen it: it read the server's state and copied the content
+elsewhere (a repair) or decided to drop it. A refused device reads, repairs and sends again.
+
+### Request and discovery
+
+Discovery advertises `operations.documents.strictUpdates: true`. Only then send `"strict": true` in the update
+request, `{ id, incarnation, strict, updates }`; an older server refuses the unknown field with `400 invalid_input`.
+Without the field, or with `false`, the route is unchanged: the server attaches no check and decodes nothing more. An
+accepted strict batch gets the ordinary reply.
+
+### The rule
+
+While staging, the server collects for each fresh update:
+
+- **arrives deleted**: content units the update inserts that are deleted when its transaction ends;
+- **deletes**: content units that existed before the update's transaction and that the transaction deletes, whether the
+  update's delete set names them or they go with a node it deletes.
+
+A **content unit** is a sequence item (not a map entry) holding text (`ContentString`), an embed (`ContentEmbed`) or a
+node (`ContentType`): characters, inline embeds, paragraphs, text nodes, list items, hard breaks and other atoms.
+Formatting marks (`ContentFormat`), attributes (map entries, whatever their value) and deleted placeholders are not
+content.
+
+The batch is refused when a collected unit is not in the union of the delete sets of the request's fresh updates. The
+rule in one sentence: a strict batch is taken only if it names everything it deletes and everything of its own that is
+deleted on arrival.
+
+- **Per batch.** A unit may be named by any fresh update of the request, before or after the one that deletes or
+  inserts it. Updates taken earlier under their IDs add nothing: their delete sets are applied already, so they cannot
+  name anything a fresh update deletes or brings in.
+- **Names refer to what the server holds.** A delete set naming an item the server lacks leaves the update pending, as
+  today (`409 document_dependencies_missing`). An edit and the repair naming its content therefore travel in one
+  request, the edit first.
+
+### Refusal
+
+| Response | Meaning or action |
+| --- | --- |
+| `409 document_update_hides_content` | The body adds `id`, the first fresh update in input order with unnamed content, and `reason`: `arrives_deleted` (content it inserts arrives deleted) or `deletes_unnamed` (it deletes content the batch does not name); `deletes_unnamed` when one update does both. Read the difference from the state the updates were made on, repair, and send the same IDs and bytes again followed by the repair, in one request. |
+
+The check runs inside the immediate transaction after staging and before the projection, so the body, receipts,
+history, search text, Document head, changes journal, delivery intent and room stay as they were. The write is charged
+like any batch with fresh IDs, since the server staged the Document. The refusal lists no items and carries no server
+state: the device needs the snapshot difference to repair anyway, and the rule is deterministic over the state it reads,
+so a device can check its repair before sending it. The message is user-visible text in all five languages
+(`error.documentUpdateHidesContent`).
+
+### Where the line is drawn
+
+- **Attributes are not content.** Map entries lose last-writer-wins conflicts all the time: the web stamps `editedBy`,
+  `editedByName` and `editedAt` on every edited block, and both sides write block attributes. Yjs deletes the losing
+  value on arrival, and deletes a node's attributes with the node. Counting them would refuse ordinary concurrent
+  editing. y-tiptap 3.3.1 and the document model write attributes with `setAttribute` and plain values (`ContentAny`);
+  neither writes a Yjs type as an attribute value.
+- **Formatting marks are not content** (decided). Yjs's own cleanup deletes redundant marks after remote edits, and a
+  concurrent mark on moved text stays on the deleted original on the web too. A mark lost with a joined paragraph loses
+  formatting, not text.
+- **Everything else in a body is text or a node**: the projection accepts only elements, text nodes and strings.
+
+### What the check relies on in Yjs 13.6.33
+
+- `cleanupTransactions` emits `beforeObserverCalls` after sorting and merging `transaction.deleteSet` and before its
+  `finally` collects garbage (`tryGcDeleteSet`). At that point the delete set lists every item the transaction deleted:
+  those the update's delete set names (`readAndApplyDeleteSet`, `Item.delete`), the live children and attributes of a
+  deleted node (`ContentType.delete`), items integrated under a deleted parent and map values that lost
+  (`Item.integrate`). Each still has its content, `parent` and `parentSub`. `transaction.beforeState` tells which
+  existed before.
+- An item whose neighbour or parent the server has collected integrates as a `GC` struct (`Item.getMissing` leaves it
+  without a parent and `Item.integrate` writes a `GC`) and never enters a delete set. So "arrives deleted" is read from
+  the update's own structs, decoded once while its encoding is checked, against the staging store after the
+  transaction: a range is deleted when the store holds a deleted item or a `GC` there.
+- The decoder drops `parentSub` when an item has an origin, but the item's info byte keeps bit 6 for a map entry
+  (`Item.write`). The decoder subclass that `assertUpdateEncoding` already uses records the info bytes.
+- Only the update's own transaction counts (`Y.applyUpdate` marks it non-local). The formatting cleanup
+  (`cleanupYTextAfterTransaction`) runs in later local transactions and deletes only marks.
+
+A test pins each of these, so a Yjs upgrade that changes one fails the suite.
+
+### Replays
+
+A request whose updates were all taken earlier returns the saved receipts, strict or not, without staging. A request
+that mixes taken and fresh updates stages and checks the fresh ones; when they are refused, nothing is committed and no
+receipt is returned, the taken ones' included. Receipts bind the page and the bytes, not the mode: a batch refused in
+strict mode can be sent without it and is then taken as today.
+
+### Cost
+
+The check reads only what the batch touches: the fresh updates' structs, and the staging store's items in the ranges
+each transaction deletes (one binary search per range). It does not walk the Document. In the spike (staging only,
+346 KB Document of 1,500 paragraphs, median of 15 runs), 16 typing updates took 2.84 ms without the check and 2.57 ms
+with it (noise), and one update deleting 500 paragraphs 3.09 ms and 3.43 ms. Route measurements come with the
+implementation. No migration and no new storage; the charge is unchanged.
+
+### Liveness
+
+Each round costs the device a send, a snapshot difference and the resend. A resend is refused again only if another
+client adds content to what the batch deletes, or deletes what it types into, between the device's read and the server
+staging the resend. A browser typing steadily into a paragraph the device joins can refuse it several times, but only
+while each keystroke lands in that window: the first pause longer than a read and a send ends it. The spike pins it: a
+browser typing after each of four reads refuses four rounds, and the fifth send is taken, in nine requests. With 30
+requests a minute shared by the three routes, a device affords about ten rounds a minute; it should stop after a few in
+a row and fall back.
+
+### What strict mode does not catch
+
+- **Edits that do not pass through this route.** A browser that moves a paragraph before it has received the device's
+  typing deletes that typing afterwards, in its own update through the room. Browser typing still on its way when a
+  device's join is taken arrives deleted through the room. Strict mode protects what the server holds when it stages
+  the batch.
+- **Typing left behind.** When another client moves the text around the device's typing without deleting its node, the
+  typing stays where that text was. The browser's Enter after `Alpha` in `Alpha line`, with the device typing ` ipad`
+  after `line`, gives `Alpha ipad` and ` line`.
+- **Text twice.** Two clients that move the same text both write a copy; nothing unnamed is deleted.
+- **Marks and attributes**, as above.
+- **What a name means.** The server cannot tell a device that looked from one that names everything; naming is the
+  device's statement.
+
+### What a device must guarantee
+
+- Send `strict` only where discovery advertises `strictUpdates`.
+- After a refusal, read, then resend the refused updates unchanged (same IDs and bytes) followed by the repair, in one
+  request.
+- Name every content unit a repair accounts for: the characters it copies and also nodes. The iPad's move repairs
+  (`MoveTracker`) name the characters a rescue or follow copies, which passes for typing and joins. A hard break, or a
+  list item the iPad made, inside a node another client deleted is neither followed nor named, so it is refused again.
+- Name content no repair can place, for example once it is kept as recovery text; otherwise the batch is refused every
+  time.
+- Stop after a few rounds in a row and fall back: send without `strict` (today's behaviour) or keep the edit as recovery
+  text.
+
 ## Refusals and limits
 
 | Response | Meaning or action |
