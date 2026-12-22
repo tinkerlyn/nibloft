@@ -163,7 +163,7 @@ export type Fault = {
   /** The sender's read before a send (`MoveRepair`), which `snapshot` does not see. */
   senderSnapshot?: (pageId: string) => Error | "lose" | undefined;
   changes?: () => Error | undefined;
-  send?: (pageId: string, updates: readonly { id: string; update: string }[]) => Error | "lose" | undefined;
+  send?: (pageId: string, updates: readonly { id: string; update: string }[], strict: boolean) => Error | "lose" | undefined;
 };
 
 /**
@@ -176,17 +176,21 @@ export type Fault = {
  * learns as this iPad's own. Yjs orders concurrent inserts by client ID, so a run that should repeat exactly draws them
  * from its seed.
  */
-export async function world(cleanup: (() => Promise<unknown>)[], pages: PageFrame[] = [page("p")], options: { clientIds?: () => number } = {}) {
+/**
+ * `strict`: the server's discovery advertises strict updates, and the sender sends them (the README, "Sending and
+ * refusals"); a launch can say otherwise.
+ */
+export async function world(cleanup: (() => Promise<unknown>)[], pages: PageFrame[] = [page("p")], options: { clientIds?: () => number; strict?: boolean } = {}) {
   const time = manualTime();
   const server = new FakeServer(() => time.real());
   cleanup.push(async () => server.destroy());
   const newId = () => uuid7(randomBytes(16), time.real());
   /** Another iPad of the same account, with its own replica, catalog, faults and request log, on the same server. */
-  const device = () => ipad(cleanup, time, server, newId, pages, options.clientIds);
+  const device = () => ipad(cleanup, time, server, newId, pages, options.clientIds, options.strict ?? false);
   return { time, server, newId, device, ...device() };
 }
 
-function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: FakeServer, newId: () => string, pages: PageFrame[], clientIds?: () => number) {
+function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: FakeServer, newId: () => string, pages: PageFrame[], clientIds: (() => number) | undefined, strictDefault: boolean) {
   const seeded = new WeakSet<Y.Doc>();
   const root = makeTestTempDir("nibloft-session-");
   cleanup.push(() => removeTestTempDir(root));
@@ -209,9 +213,10 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
   /**
    * `realQueue`: the session holds the page through a real `DownloadQueue`, which downloads a missing body itself
    * (a held page is selected like an open reader) and serves `readDocument`; otherwise a stand-in hold, and bodies come
-   * only from `download`.
+   * only from `download`. `staleDiscovery`: reading discovery again leaves it as it was, as a server whose discovery
+   * still advertises strict updates while its update route refuses the field does.
    */
-  async function launch(options: { online?: () => boolean; realQueue?: boolean } = {}) {
+  async function launch(options: { online?: () => boolean; realQueue?: boolean; strict?: boolean; staleDiscovery?: boolean } = {}) {
     const files = nodeFiles(root);
     const manager = new ReplicaManager(nodeSql, files);
     manager.registerUnsentWork(pendingSyncWork);
@@ -223,17 +228,19 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
     const available = () => alive;
     const drafts = new DocumentDrafts(replica, available, newId, () => true, time.real, time.now);
     let refreshes = 0;
+    let discoveryReads = 0;
+    let strict = options.strict ?? strictDefault;
     const sendContext: SendContext = {
       wire: {
-        send: async (pageId, wireGeneration, updates, beforeSend) => {
+        send: async (pageId, wireGeneration, updates, beforeSend, strictRequest = false) => {
           const guard = await beforeSend();
           const start = async () => {
             log.push({ kind: "send", pageId, at: time.now() });
-            const failure = fault.send?.(pageId, updates);
+            const failure = fault.send?.(pageId, updates, strictRequest);
             if (failure instanceof Error) throw failure;
             // The device session this iPad signed in with: the server binds its receipts to it.
             server.session = catalog.session;
-            server.handle(pageId, wireGeneration, updates);
+            server.handle(pageId, wireGeneration, updates, strictRequest);
             for (const { id, update } of updates)
               sent.push({ at: time.now(), order: Number(server.sequence(pageId)), id, update: Buffer.from(update, "base64url") });
             if (failure === "lose") throw new ConnectionError("timeout", { delivery: "unknown" });
@@ -254,6 +261,11 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
       online: () => alive && online(),
       refresh: async () => {
         refreshes++;
+      },
+      strict: () => strict,
+      refreshDiscovery: async () => {
+        discoveryReads++;
+        if (!options.staleDiscovery) strict = server.strictUpdates;
       },
     };
     const detachSender = drafts.sender.attach(sendContext, time.timers);
@@ -473,6 +485,10 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
       documents,
       sendContext,
       refreshes: () => refreshes,
+      /** How often the sender read the server's discovery again. */
+      discoveryReads: () => discoveryReads,
+      /** What the sender did with strict sends. */
+      strictCounts: () => drafts.sender.strictCounts(),
       publish,
       open,
       setOnline(value: () => boolean) {

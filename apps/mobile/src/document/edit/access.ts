@@ -250,20 +250,21 @@ export function* readRecoveredText(tx: ReadTransaction, pageId: string): Task<st
 }
 
 /**
- * `text` after the text recovered before, on a new line. Line breaks at the start of `text` are dropped: rows that
- * pressed Enter at the end of a line give text that starts with one, which reads as an empty first line. Breaks
- * between rows stay. Undefined when there is no text at all.
+ * `text` after the text recovered before, on a new line. Line breaks at the start of `text` are dropped, unless `exact`:
+ * rows that pressed Enter at the end of a line give text that starts with one, which reads as an empty first line.
+ * Breaks between rows stay. Text a strict round moves out of its rows' typed text (`exact`) is kept as it was, each
+ * character once. Undefined when there is no text at all.
  */
-function withRecovered(earlier: string | undefined, text: string): string | undefined {
-  const added = text.replace(/^\n+/, "");
+function withRecovered(earlier: string | undefined, text: string, exact = false): string | undefined {
+  const added = exact ? text : text.replace(/^\n+/, "");
   if (!added) return earlier;
   return earlier === undefined ? added : `${earlier}\n${added}`;
 }
 
 /** Adds text to the page's one recovery update, after any text recovered before, as new paragraphs. */
-function* addRecoveredText(tx: WriteTransaction, pageId: string, text: string): Task<boolean> {
+function* addRecoveredText(tx: WriteTransaction, pageId: string, text: string, exact = false): Task<boolean> {
   const earlier = yield* readRecoveredText(tx, pageId);
-  const combined = withRecovered(earlier, text);
+  const combined = withRecovered(earlier, text, exact);
   if (combined === earlier) return false;
   yield* tx.run(
     { table: "sync_detached_updates", key: pageId },
@@ -272,6 +273,18 @@ function* addRecoveredText(tx: WriteTransaction, pageId: string, text: string): 
     [pageId, RECOVERED_TEXT, recoveryUpdate(combined!)],
   );
   return true;
+}
+
+/**
+ * Moves typing out of editor rows into the page's recovery update, for a strict send whose batch hid it
+ * (strict.ts, `planNames`): each row's typed text becomes `typed`'s, without the text that now is recovery text, so that
+ * the text is there once whatever happens to the rows later (sent, merged, or recovered when access ends).
+ */
+export function* moveTypedToRecovery(tx: WriteTransaction, pageId: string, typed: ReadonlyMap<string, string>, text: string): Task<void> {
+  for (const [operationId, value] of typed) {
+    yield* tx.run({ table: "document_edits", key: pageId }, "UPDATE document_edits SET typed = ? WHERE page_id = ? AND operation_id = ?", [value, pageId, operationId]);
+  }
+  if (text) yield* addRecoveredText(tx, pageId, text, true);
 }
 
 /** Deletes rows and their journal rows; for the caller's reconciliation or recovery. */

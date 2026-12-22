@@ -331,18 +331,19 @@ a few refused rounds in a row and fall back before it reaches the session's 30 r
 ### What a device must guarantee
 
 - Send `strict` only where discovery advertises `strictUpdates`. On `400 invalid_input` for a strict send (an older
-  server, or one downgraded after the device read discovery), refresh discovery and send again without the field;
-  today's iPad treats that reply as a rejected page.
+  server, or one downgraded after the device read discovery), refresh discovery and send again without the field, as
+  the iPad does.
 - After a refusal, read, then resend the refused updates unchanged (same IDs and bytes) followed by the repair, in one
   request.
 - Name every content unit a repair accounts for: the characters it copies, and the nodes and text nodes too. The iPad's
   move repairs (`MoveTracker`) name the characters a rescue or follow copies, which passes for typing and joins. A hard
-  break, or a list item the iPad made, inside a node another client deleted is neither followed nor named, so it is
-  refused again until the device names it (Examples).
+  break, or a list item the iPad made, inside a node another client deleted is neither followed nor named by them; the
+  iPad names them in a naming row after the round (Examples).
 - Name content no repair can place, for example once it is kept as recovery text; otherwise the batch is refused every
   time.
 - Stop after a few refused rounds in a row and fall back before the session's 30 requests a minute: send without
-  `strict` (the behaviour without strict mode) or keep the edit as recovery text.
+  `strict` (the behaviour without strict mode) or keep the edit as recovery text. The iPad's rounds, its naming rule and
+  its fallback are in `apps/mobile/src/document/edit/README.md`, "Strict updates".
 
 ## Refusals and limits
 
@@ -356,6 +357,7 @@ a few refused rounds in a row and fall back before it reaches the session's 30 r
 | `400 invalid_input` | Correct the envelope or base64url encoding. Use a canonical Yjs vector with its generation. |
 | `400 invalid_document_update` | The update is malformed or the resulting Document cannot be projected. |
 | `409 document_dependencies_missing` | Send the missing predecessor updates before this batch. Refresh the snapshot if necessary. |
+| `409 document_update_hides_content` | Only for a request with `"strict": true`: the batch would hide content its delete sets do not name, and nothing was committed. Read, repair, and send the same IDs and bytes again followed by the repair in one request, or send without `strict` ([Strict updates](#strict-updates)). |
 | `409 document_update_id_reused` | A saved update ID belongs to different bytes or a different page. |
 | `409 document_update_expired` | The update is outside the S06 replay window. Reconcile it against the current body. |
 | `409 document_clock_skew` | Correct the device clock before retrying. |
@@ -364,7 +366,7 @@ a few refused rounds in a row and fall back before it reaches the session's 30 r
 | `429 too_many_requests` | Wait for the `Retry-After` delay. |
 | `503 catalog_checkpoint_unavailable` | Retry after five seconds. Reuse the same IDs and bytes. |
 
-A request with `"strict": true` can also be refused with `409 document_update_hides_content`, described in [Strict updates](#strict-updates); a device that does not send the field never gets it.
+A device that does not send `"strict": true` never gets `409 document_update_hides_content`.
 
 The three routes share 30 requests per minute per device session, in addition to the general admission budget. Send one to 16 updates, up to 128 KiB per decoded update and 256 KiB combined. The update route caps JSON at 351,574 bytes. Change probes cap JSON at 16 KiB. Snapshot requests accept state vectors up to 4 KiB decoded. Replies allow up to 4 MiB of decoded update and state-vector bytes combined. The server processes full Yjs states up to 16 MiB and accepts updates to Documents nested at most 256 levels in the projection. Validation and access refusals leave the body, history and receipts unchanged.
 

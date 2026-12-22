@@ -87,7 +87,8 @@ export const trashed = (id: string) => ({ id, workspaceId: "w", pageType: null, 
  * restore generation, pages and trash list. `register: false` leaves out the app's unsent-work registrations, as the
  * storage layer's own tests do.
  */
-export async function device(pages: PageFrame[] = [page("p")], options: { register?: boolean } = {}) {
+/** `strict`: discovery advertises strict updates, so the sender may send them; each request notes whether it was strict. */
+export async function device(pages: PageFrame[] = [page("p")], options: { register?: boolean; strict?: boolean } = {}) {
   const root = makeTestTempDir("nibloft-access-");
   cleanup.push(() => removeTestTempDir(root));
   const manager = new ReplicaManager(nodeSql, nodeFiles(root));
@@ -133,7 +134,7 @@ export async function device(pages: PageFrame[] = [page("p")], options: { regist
     () => real,
     () => mono,
   );
-  const requests: { pageId: string; generation: string; ids: string[] }[] = [];
+  const requests: { pageId: string; generation: string; ids: string[]; strict?: true }[] = [];
   /** The pages whose snapshot was asked for, in order. */
   const snapshots: string[] = [];
   let lost = 0;
@@ -142,13 +143,13 @@ export async function device(pages: PageFrame[] = [page("p")], options: { regist
   let snapshotFailure: (pageId: string) => Error | undefined = () => undefined;
   const context: SendContext = {
     wire: {
-      send: async (pageId, wireGeneration, updates, beforeSend) => {
+      send: async (pageId, wireGeneration, updates, beforeSend, strict = false) => {
         const guard = await beforeSend();
         const start = async () => {
-          requests.push({ pageId, generation: wireGeneration, ids: updates.map(({ id }) => id) });
+          requests.push({ pageId, generation: wireGeneration, ids: updates.map(({ id }) => id), ...(strict ? { strict: true as const } : {}) });
           const refusal = refuse(pageId);
           if (refusal) throw refusal;
-          server.handle(pageId, wireGeneration, updates);
+          server.handle(pageId, wireGeneration, updates, strict);
           if (lost > 0) {
             lost--;
             throw new ConnectionError("timeout", { delivery: "unknown" });
@@ -165,6 +166,7 @@ export async function device(pages: PageFrame[] = [page("p")], options: { regist
     },
     online: () => true,
     refresh: () => refresh(),
+    strict: () => options.strict === true,
   };
   return {
     root,

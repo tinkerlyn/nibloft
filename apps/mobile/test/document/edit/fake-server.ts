@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector } from "yjs";
 import { apiError } from "../../../src/connection/errors";
 import { uuidTime } from "../../../src/document/edit/send";
+import { hiddenContent, type HiddenReason } from "../../../src/document/edit/strict";
 import { generation as firstGeneration } from "../../downloads/fixtures";
 
 const DAY = 86_400_000;
@@ -15,6 +16,11 @@ export type Access = "hidden" | "locked" | "forbidden";
  * with other bytes is refused, a replay is skipped) and the clock skew for fresh IDs; then one atomic apply that
  * refuses missing dependencies. Receipts bind the device session, restore generation, page, ID and bytes. A fresh ID
  * for bytes the body already holds is recorded as a new receipt without changing the body, as on the server.
+ *
+ * A strict request (the server's README, "Strict updates") is refused as `invalid_input` by a server without strict
+ * updates (`strictUpdates`), and otherwise checked after the apply, before anything is committed. The check is the
+ * iPad's own copy of the server's (strict.ts, `hiddenContent`): these tests drive the sender's state machine, and the
+ * real-server tests compare that copy with the server.
  */
 export class FakeServer {
   docs = new Map<string, Doc>();
@@ -29,6 +35,12 @@ export class FakeServer {
   access = new Map<string, Access>();
   /** Updates the server cannot decode or apply, refused with `invalid_document_update`. */
   invalid: (bytes: Buffer) => boolean = () => false;
+  /** Whether the server takes `strict`, as its discovery advertises. */
+  strictUpdates = true;
+  /** The strict check itself fails: the server answers `invalid_document_update`, as for bytes it cannot apply. */
+  strictFails = false;
+  /** Every strict request that reached the check, with its verdict. */
+  strictChecks: { pageId: string; ids: string[]; refused?: { id: string; reason: HiddenReason } }[] = [];
   /** The Document clock: each change to a body moves its page's head to the next position. */
   private clockValue = 0n;
   private heads = new Map<string, bigint>();
@@ -44,7 +56,9 @@ export class FakeServer {
     return doc;
   }
 
-  handle(pageId: string, incarnation: string, updates: readonly { id: string; update: string }[]) {
+  handle(pageId: string, incarnation: string, updates: readonly { id: string; update: string }[], strict = false) {
+    // The envelope is checked before anything else: an older server does not know the field.
+    if (strict && !this.strictUpdates) throw refuse(400, "invalid_input");
     if (incarnation !== this.generation) throw refuse(409, "mobile_generation_changed");
     const access = this.access.get(pageId);
     if (access === "hidden") throw refuse(404, "not_found");
@@ -77,6 +91,16 @@ export class FakeServer {
       for (const { update } of fresh) {
         applyUpdate(doc, Buffer.from(update, "base64url"));
         if (doc.store.pendingStructs || doc.store.pendingDs) throw refuse(409, "document_dependencies_missing");
+      }
+      if (strict) {
+        if (this.strictFails) throw refuse(400, "invalid_document_update");
+        const { refusal } = hiddenContent(
+          encodeStateAsUpdate(this.doc(pageId)),
+          fresh.map(({ update }) => Buffer.from(update, "base64url")),
+        );
+        const refused = refusal && { id: fresh[refusal.index]!.id, reason: refusal.reason };
+        this.strictChecks.push({ pageId, ids: fresh.map(({ id }) => id), refused });
+        if (refused) throw apiError(409, { error: "document_update_hides_content", ...refused });
       }
     } catch (error) {
       doc.destroy();

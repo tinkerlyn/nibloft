@@ -17,7 +17,8 @@ import {
   renumberDocumentEdit,
 } from "../../../src/document/edit/journal";
 import { DocumentJournal } from "../../../src/document/edit/journal";
-import { readRecoveredText, serverColumn } from "../../../src/document/edit/access";
+import { moveTypedToRecovery, readRecoveredText, serverColumn } from "../../../src/document/edit/access";
+import { namingUpdate } from "../../../src/document/edit/strict";
 import { documentDraftBodyMigration, documentRowSourceMigration, documentServerStateMigration } from "../../../src/document/edit/migration";
 import { logScrubMigration } from "../../../src/storage/base/migrations";
 import { DocumentSender, SESSION_REQUESTS, UPDATE_REFUSALS, type DraftPolicy, type DraftState, type SendContext } from "../../../src/document/edit/send";
@@ -252,6 +253,37 @@ describe("merging", () => {
     expect(text(...merged.map(({ bytes }) => bytes))).toBe(e.doc.getXmlFragment("default").toString());
   });
 
+  it("never merges a row it is told to keep, and merges the rows on either side of it only among themselves", async () => {
+    const replica = await setup();
+    const e = editor();
+    // A row with deletions only between two rows of one client is merged with them, unless it is kept: the sender keeps
+    // the naming row a round ends at, and the last row of a fallback.
+    const naming = namingUpdate([{ client: e.doc.clientID, clock: 0, len: 1 }]);
+    const [first, second, kept, third, fourth] = await append(
+      replica,
+      entry(e.edit("one"), "one"),
+      entry(e.edit("two"), "two"),
+      entry(naming),
+      entry(e.edit("three"), "three"),
+      entry(e.edit("four"), "four"),
+    );
+    const merged = [newId(), newId()];
+    expect(await replica.write((tx) => mergeUndispatched(tx, "p", () => merged.shift()!, undefined, new Set([kept!])))).toBe(2);
+    const after = await rows(replica);
+    expect(after.map(({ typed }) => typed)).toEqual(["onetwo", "", "threefour"]);
+    expect(after[1]!.operationId).toBe(kept);
+    expect(after.map(({ operationId }) => operationId)).not.toContain(first);
+    expect(after.map(({ operationId }) => operationId)).not.toContain(second);
+    expect(after.map(({ operationId }) => operationId)).not.toContain(third);
+    expect(after.map(({ operationId }) => operationId)).not.toContain(fourth);
+    // Without it, all five are one row.
+    const replica2 = await setup();
+    const f = editor();
+    await append(replica2, entry(f.edit("one")), entry(f.edit("two")), entry(namingUpdate([{ client: f.doc.clientID, clock: 0, len: 1 }])), entry(f.edit("three")));
+    expect(await replica2.write((tx) => mergeUndispatched(tx, "p", newId))).toBe(1);
+    expect(await rows(replica2)).toHaveLength(1);
+  });
+
   it("refuses to replace rows that are no longer adjacent pending rows", async () => {
     const replica = await setup();
     const e = editor();
@@ -262,6 +294,18 @@ describe("merging", () => {
     await replica.write((tx) => acknowledgeDocumentEdits(tx, "p", [a!]));
     await expect(replace([a!, b!])).rejects.toThrow("no longer adjacent");
     expect((await rows(replica)).map(({ operationId }) => operationId)).toEqual([b, c]);
+  });
+});
+
+describe("text a strict round moves into the recovery text", () => {
+  it("is kept as it was, a line break at its start included, after the text recovered before", async () => {
+    const replica = await setup();
+    const [row] = await append(replica, entry(editor().edit("x"), "\nthree"));
+    await replica.write((tx) => moveTypedToRecovery(tx, "p", new Map([[row!, ""]]), "\nthree"));
+    expect(await replica.readSnapshot((tx) => readRecoveredText(tx, "p"))).toBe("\nthree");
+    await replica.write((tx) => moveTypedToRecovery(tx, "p", new Map(), "\nfour"));
+    expect(await replica.readSnapshot((tx) => readRecoveredText(tx, "p"))).toBe("\nthree\n\nfour");
+    expect((await rows(replica)).map(({ typed }) => typed)).toEqual([""]);
   });
 });
 
@@ -515,7 +559,7 @@ describe("sender", () => {
    * A sender with a wall clock (`real` plus this iPad's skew) and a monotonic clock. `advance` lets time pass on both;
    * `skew` changes only the wall clock, as a clock correction does.
    */
-  async function sender(options: { unitsPerMinute?: number; pages?: string[]; supported?: () => boolean } = {}) {
+  async function sender(options: { unitsPerMinute?: number; pages?: string[]; supported?: () => boolean; strict?: boolean } = {}) {
     const replica = await setup(options.pages);
     // Counts the sender's replica reads, so a test can tell that no pass ran; `afterRead` runs once a read resolves,
     // before the reader goes on.
@@ -548,20 +592,21 @@ describe("sender", () => {
       unitsPerMinute: options.unitsPerMinute,
     });
     const journal = new DocumentJournal(replica, { newId: ids });
-    const requests: { pageId: string; ids: string[] }[] = [];
+    const requests: { pageId: string; ids: string[]; strict?: boolean }[] = [];
     let reply: Reply = () => {};
     const context: SendContext = {
       wire: {
-        send: async (pageId, _generation, updates, beforeSend) => {
+        send: async (pageId, _generation, updates, beforeSend, strict) => {
           const guard = await beforeSend();
           const start = async () => {
-            requests.push({ pageId, ids: updates.map(({ id }) => id) });
+            requests.push({ pageId, ids: updates.map(({ id }) => id), ...(strict ? { strict } : {}) });
             reply(updates, pageId);
           };
           await (guard ? guard(start) : start());
         },
       },
       online: () => true,
+      ...(options.strict ? { strict: () => true } : {}),
     };
     const timers = new Set<{ run: () => void; at: number }>();
     let fired = 0;
@@ -667,6 +712,17 @@ describe("sender", () => {
     const ids = await dispatched(s, 20);
     await s.flush();
     expect(s.requests.map(({ ids }) => ids.length)).toEqual([16, 4]);
+    expect(s.requests.flatMap(({ ids }) => ids)).toEqual(ids);
+  });
+
+  it("splits a backlog into strict requests of at most 14 rows, so that a round's repair and naming rows fit beside them", async () => {
+    const s = await sender({ strict: true });
+    const ids = await dispatched(s, 20);
+    await s.flush();
+    expect(s.requests.map(({ ids, strict }) => [ids.length, strict])).toEqual([
+      [14, true],
+      [6, true],
+    ]);
     expect(s.requests.flatMap(({ ids }) => ids)).toEqual(ids);
   });
 
@@ -1097,7 +1153,7 @@ describe("sender", () => {
       const readme = readFileSync(new URL("../../../../server/src/mobile/documents/README.md", import.meta.url), "utf8");
       const table = readme.slice(readme.indexOf("## Refusals and limits"), readme.indexOf("## Shared save effects"));
       const listed = [...table.matchAll(/^\| `(\d{3} [a-z_]+)` \|/gm)].map(([, key]) => key);
-      expect(listed).toHaveLength(15);
+      expect(listed).toHaveLength(16);
       expect(Object.keys(UPDATE_REFUSALS)).toEqual(listed);
     });
 

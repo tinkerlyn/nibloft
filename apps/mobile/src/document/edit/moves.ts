@@ -69,6 +69,32 @@ export function openTracked(body: Uint8Array | undefined, rows: readonly StoredR
   return opened;
 }
 
+/**
+ * The page as a strict send's naming plan reads it (strict.ts, `planNames`): the body, then every stored row in sequence
+ * order, the order in which this iPad wrote or stored them, this iPad's own rows applied as its own transactions as in
+ * `openTracked`. Unlike there, a read stored after this iPad's rows comes after them, so the tracker infers the moves
+ * those rows made on the document as it was when they were made: a read applied first can leave nothing to pair.
+ */
+export function openInOrder(body: Uint8Array | undefined, rows: readonly StoredRow[]): TrackedDocument {
+  const doc = new Y.Doc({ gc: false });
+  doc.getXmlFragment(DOCUMENT_FIELD);
+  const tracker = new MoveTracker(doc);
+  const opened: TrackedDocument = { doc, tracker, broken: false };
+  try {
+    if (body) Y.applyUpdate(doc, body);
+    opened.body = Y.snapshot(doc);
+    tracker.serverHolds(opened.body.sv, opened.body.ds);
+    for (const { bytes, origin, acknowledged, server } of rows) {
+      if (acknowledged) tracker.acknowledged(bytes);
+      if (origin === "local" && !(server && !acknowledged)) tracker.replay(bytes, () => Y.applyUpdate(doc, bytes));
+      else Y.applyUpdate(doc, bytes);
+    }
+  } catch {
+    opened.broken = true;
+  }
+  return opened;
+}
+
 /** What the server holds after a snapshot reply: its state vector, and the full delete set every reply carries. */
 export function serverSnapshot(update: Uint8Array, stateVector: Uint8Array): Y.Snapshot {
   return Y.createSnapshot(Y.decodeUpdate(update).ds, Y.decodeStateVector(stateVector));
@@ -77,12 +103,13 @@ export function serverSnapshot(update: Uint8Array, stateVector: Uint8Array): Y.S
 /**
  * Whether an own row may hold a move or typing that needs a read before it leaves: it inserts a node (a split, a new
  * paragraph or text node), or it both deletes and inserts (a join, a replacement). A row that only types or only
- * deletes moves nothing.
+ * deletes moves nothing. With `strict`, only a row that both deletes and inserts: before a strict send, the read is for
+ * moves of text the server holds, and a row that inserts a node without deleting moves no text.
  */
-export function mayMove(update: Uint8Array): boolean {
+export function mayMove(update: Uint8Array, strict = false): boolean {
   try {
     const { structs, ds } = Y.decodeUpdate(update);
-    if (structs.some((struct) => struct instanceof Y.Item && struct.content instanceof Y.ContentType)) return true;
+    if (!strict && structs.some((struct) => struct instanceof Y.Item && struct.content instanceof Y.ContentType)) return true;
     return structs.some((struct) => struct instanceof Y.Item) && ds.clients.size > 0;
   } catch {
     return true;
