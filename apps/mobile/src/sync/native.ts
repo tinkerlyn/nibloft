@@ -147,6 +147,9 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       online: documentsOnline(identity, slot),
       backgroundOnline: documentsOnline(identity, slot, true),
       refresh: async () => slot.engine?.syncTaskChanges(),
+      strict: () => connection.getSnapshot().profiles.some(({ profile }) => profileKey(profile) === profileKey(identity) &&
+        profile.descriptor.operations.documents?.strictUpdates === true),
+      refreshDiscovery: () => connection.checkServerProfile(identity),
     });
     slot.database = new DatabaseModel(replica, {
       accountId: identity.userId,

@@ -1212,6 +1212,27 @@ describe("trash", () => {
     expect(await d.recovered()).toBe("typed");
   });
 
+  it("never sends a draft's rows strict, though the server advertises strict updates; the editor's rows of the same account are", async () => {
+    const d = await device([], { strict: true });
+    const edits = new SidebarEdits(
+      SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
+    );
+    const id = randomUUID();
+    await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+    await d.drafts.save(id, "Typed in Note");
+    await d.publish([page(id), page("p")]);
+    await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
+    const ipad = author();
+    d.server.web("p", ipad.append("base"));
+    await d.type(ipad.append("one"), "one");
+    await d.flush();
+    expect(d.server.text(id)).toContain("Typed in Note");
+    expect(d.requests.map(({ pageId, strict }) => [pageId === id ? "draft" : "editor", strict ?? false]).sort()).toEqual([
+      ["draft", false],
+      ["editor", true],
+    ]);
+  });
+
   it("keeps a trashed draft's rows in place and sends them when it is restored", async () => {
     const d = await device([]);
     const edits = new SidebarEdits(

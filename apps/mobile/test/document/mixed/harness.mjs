@@ -161,7 +161,7 @@ export async function mixedWorld() {
       }
       if (network.holdUpdates) throw new ConnectionError("offline", { delivery: "unsent" });
       const body = JSON.parse(request.body);
-      const entry = { kind, pageId: body.id, incarnation: body.incarnation, updates: body.updates, status: "not sent" };
+      const entry = { kind, pageId: body.id, incarnation: body.incarnation, updates: body.updates, strict: body.strict === true, status: "not sent" };
       requests.push(entry);
       const fault = await network.onUpdate?.(entry);
       if (fault === "lose") {
@@ -226,9 +226,11 @@ export async function mixedWorld() {
    * a relaunch does.
    *
    * `describer` replaces the controller's describer for a document (the golden files' describer, which shows dates as
-   * stored); by default the editing's own describer runs, with the labels the screen sets.
+   * stored); by default the editing's own describer runs, with the labels the screen sets. `strict`: the sender sends
+   * strict updates while discovery advertises them, as `sync/native.ts` wires it; MIXED_STRICT=1 makes it the default,
+   * to run every suite strict.
    */
-  async function device(directory = join(root, "ipad"), { describer } = {}) {
+  async function device(directory = join(root, "ipad"), { describer, strict = process.env.MIXED_STRICT === "1" } = {}) {
     const files = nodeFiles(directory);
     const manager = new ReplicaManager(nodeSql, files);
     // As sync/native.ts registers them: they keep a replica holding unsent rows or recovery text from deletion.
@@ -245,6 +247,8 @@ export async function mixedWorld() {
     // `documentsOnline`: the account online, the app in the foreground (or not, for a send while it moves there).
     const online = () => canRead() && foreground && network.online;
     const backgroundOnline = () => canRead() && network.online;
+    /** The sender's own reads (before a send, after a refusal), which the session's pulls do not count in. */
+    let senderReads = 0;
     const engine = SyncEngine.open(replica, {
       transport: connectionTransport(client, identity),
       randomBytes,
@@ -274,6 +278,7 @@ export async function mixedWorld() {
         },
         snapshot: (...args) => {
           if (!alive) throw new ConnectionError("cancelled");
+          senderReads++;
           return updateWire.snapshot(...args);
         },
       },
@@ -282,6 +287,13 @@ export async function mixedWorld() {
       refresh: async () => {
         if (online()) await engine.syncTaskChanges();
       },
+      ...(strict && {
+        strict: () =>
+          client
+            .getSnapshot()
+            .profiles.some(({ profile }) => profileKey(profile) === profileKey(identity) && profile.descriptor.operations.documents?.strictUpdates === true),
+        refreshDiscovery: () => client.checkServerProfile(identity),
+      }),
     };
     const queue = new DownloadQueue(replica, {
       wire: downloadWire(client, identity),
@@ -513,6 +525,7 @@ export async function mixedWorld() {
       ending: () => ending,
       /** The editing session's state for the page. */
       state: (pageId) => sessions.session(pageId)?.state,
+      senderReads: () => senderReads,
       /** The editing document's plain text, as the iPad's model holds it. */
       modelText: (pageId) => plainText(documents.get(pageId)().getXmlFragment("default")),
       /** Waits for queued rows, then sends at once, as on pane close or connection return. */

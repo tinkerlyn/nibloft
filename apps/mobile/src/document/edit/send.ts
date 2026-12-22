@@ -1,4 +1,4 @@
-import { applyUpdate, diffUpdate, Doc, encodeStateVector, mergeUpdates } from "yjs";
+import { applyUpdate, decodeUpdate, diffUpdate, Doc, encodeStateVector, mergeUpdates } from "yjs";
 import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../connection/client";
 import { ConnectionError, isTerminal } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
@@ -9,7 +9,17 @@ import { appendDocumentUpdate, renumberLocalDocumentUpdate, type ReadTransaction
 import { guardCommit } from "../../storage/transaction";
 import { base64url, readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
-import { endDocumentBody, knownServerState, reconcileDocumentRows, reconcilingRecovers, recoverUnplaceableRows, renumberDraftText, serverStateFirst, storedBeyond } from "./access";
+import {
+  endDocumentBody,
+  knownServerState,
+  moveTypedToRecovery,
+  reconcileDocumentRows,
+  reconcilingRecovers,
+  recoverUnplaceableRows,
+  renumberDraftText,
+  serverStateFirst,
+  storedBeyond,
+} from "./access";
 import {
   acknowledgeDocumentEdits,
   appendDocumentEdit,
@@ -27,7 +37,8 @@ import {
   type JournalEntry,
   type PendingRow,
 } from "./journal";
-import { adds, mayMove, openTracked, pending, readStoredRows, serverSnapshot } from "./moves";
+import { adds, mayMove, openInOrder, openTracked, pending, readStoredRows, serverSnapshot } from "./moves";
+import { namingGuard, planNames, type BatchRow, type NamingPlan } from "./strict";
 
 /** Server limits: 16 updates and 256 KiB of decoded updates per request. */
 const ROWS_PER_REQUEST = 16;
@@ -53,6 +64,15 @@ const EDIT_DELAY = 2_000;
 const OLDEST_DELAY = 10_000;
 const CHECKPOINT_DELAY = 5_000;
 const DEPENDENCY_ATTEMPTS = 3;
+/**
+ * Strict sends (the README, "Sending and refusals"): the third refusal for hidden content in a row falls back to a plain
+ * send, and so does a round whose resend would take the page's refused strict requests past 12 write units, half the
+ * sender's 24. A strict request carries at most 14 rows, so that the round's repair row and naming row fit beside them
+ * in the resend, which may carry the server's 16.
+ */
+const STRICT_REFUSALS = 3;
+const STRICT_UNITS = 12;
+const STRICT_ROWS = ROWS_PER_REQUEST - 2;
 /** A row refused for clock skew is sent again after 30 seconds, doubling up to 5 minutes. */
 const CLOCK_DELAY = 30_000;
 const CLOCK_MAX = 5 * MINUTE;
@@ -62,11 +82,13 @@ const CLOCK_CHANGE = 2_000;
 /** Milliseconds from a clock that never moves back, for waits, schedules and budgets. */
 export const monotonic = () => performance.now();
 
+/** `strict`: the server refuses the batch if it would hide content it does not name (the server's README, "Strict updates"). */
 export type SendUpdates = (
   id: string,
   generation: string,
   updates: readonly { id: string; update: string }[],
   beforeSend: NonNullable<RequestOptions["beforeSend"]>,
+  strict?: boolean,
 ) => Promise<void>;
 export type DocumentSnapshot = { update: Uint8Array; stateVector: Uint8Array };
 export type DocumentUpdateWire = {
@@ -85,6 +107,10 @@ export type SendContext = {
   refresh?: () => Promise<unknown>;
   /** Replaces `online` for the send that runs when the app moves to the background. */
   backgroundOnline?: () => boolean;
+  /** Whether the server's discovery, as last read, advertises strict Document updates. */
+  strict?: () => boolean;
+  /** Reads the server's discovery again, after it refused a strict request's field as `invalid_input`. */
+  refreshDiscovery?: () => Promise<unknown>;
 };
 /**
  * Supplied by the editing session: the server state its document holds that `server` lacks (remote items only),
@@ -97,7 +123,45 @@ export type DependencyRepair = (pageId: string, server: DocumentSnapshot) => Pro
  * README, "Edits that move text"), stores it, repairs against it and resolves once the repair's row is journaled.
  * `read` rejects when the request budget makes the page wait; the hook lets that and transport errors through.
  */
-export type MoveRepair = (pageId: string, read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>) => Promise<void>;
+export type MoveRepair = (
+  pageId: string,
+  read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>,
+  options?: MoveRepairOptions,
+) => Promise<DocumentSnapshot | void>;
+/**
+ * `strict`: the page's next request is strict, so the read is only for an own move of text the server holds
+ * (`MoveTracker.heldMoveUnsettled`): strict mode refuses the rest. `full`: a strict send was refused; the server's full
+ * state is read whatever the moves, stored and repaired against, and returned.
+ */
+export type MoveRepairOptions = { strict?: boolean; full?: boolean };
+
+/** Why a batch went without `strict` (`DocumentSender.strictCounts`). */
+export type StrictFallback = "refusals" | "units" | "unaccounted" | "guard" | "size" | "read" | "invalid";
+/** What the sender did with strict sends since it started, for tests and measurements. */
+export type StrictCounts = {
+  /** Strict requests sent. */
+  strict: number;
+  /** `409 document_update_hides_content` answers. */
+  refusals: number;
+  /** Reads, repairs and naming plans after a refusal. */
+  rounds: number;
+  /** Rounds that journaled a naming row, and rounds that moved typing to the recovery text. */
+  named: number;
+  recovered: number;
+  /** Strict requests the server refused as `invalid_input`: strict mode ended until the sender is attached again. */
+  discovery: number;
+  /** Batches sent without `strict`, by reason. */
+  fallbacks: Record<StrictFallback, number>;
+};
+const noCounts = (): StrictCounts => ({
+  strict: 0,
+  refusals: 0,
+  rounds: 0,
+  named: 0,
+  recovered: 0,
+  discovery: 0,
+  fallbacks: { refusals: 0, units: 0, unaccounted: 0, guard: 0, size: 0, read: 0, invalid: 0 },
+});
 
 /** A page created on this iPad keeps its refusal in `document_drafts`; `DocumentDrafts` supplies these rules. */
 export type DraftState = { session: string; generation: string; writable: boolean; blocked: Block | null; blockedCatalog: string | null };
@@ -144,7 +208,7 @@ type Timers = { setTimeout: (run: () => void, ms: number) => unknown; clearTimeo
 type Mode = "now" | "scheduled";
 /** `failed`: the page's own request failed in transport (5xx, timeout, lost reply). `stop`: the pass ends. */
 type Outcome = "again" | "done" | "failed" | "stop";
-type Prepared = { wait: number } | { plan: Plan; rows: PendingRow[]; units: number };
+type Prepared = { wait: number } | { plan: Plan; rows: PendingRow[]; units: number; strict: boolean };
 
 type Plan = {
   draft?: DraftState;
@@ -186,6 +250,17 @@ type PageState = {
   replans: number;
   /** The head row whose `gone` block a newer catalog cleared. A second `404` for it keeps the block until Retry. */
   goneRetried?: string;
+  /** Strict requests refused for hidden content in a row, and the write units they took. */
+  hidden: number;
+  hiddenUnits: number;
+  /** The rows of the last refused strict request, while a round for it is to come or under way. */
+  refused?: string[];
+  /** The round waits for the request budget, or its read failed: it runs before the page's next request. */
+  roundDue: boolean;
+  /** The last row a round planned for: the next strict request carries every row through it, or the batch falls back. */
+  through?: string;
+  /** Rows through this one go without `strict`: a fallback, or the plain retry after `invalid_document_update`. */
+  plainThrough?: string;
 };
 
 class ContextChanged extends Error {
@@ -224,6 +299,8 @@ const authority = new Set([
  * - `unsupported`: the page is no longer a Document. Access ends for editor rows; a draft blocks as `rejected`.
  * - `generation`: wait 5 seconds, doubling, and refresh the catalog; the rows wait for the restore step.
  * - `invalid`, `id-reused`, `clock`: resend the rows one at a time from the head, then act on the one refused row.
+ * - `hidden`: a strict request would hide content; read, repair, name what the iPad accounts for and send again (see
+ *   `hides`), or fall back to a plain send.
  * - `expired`, `dependencies`: compare with a snapshot (see `expired` and `dependencies`).
  * - `split`: halve the rows per request; one row that is still too large blocks as `too-large`.
  * - `smaller`: halve the rows per request; one row is retried with backoff and never blocks.
@@ -246,6 +323,7 @@ type Action =
   | "clock"
   | "expired"
   | "dependencies"
+  | "hidden"
   | "split"
   | "smaller"
   | "throttled"
@@ -275,6 +353,7 @@ export const UPDATE_REFUSALS: Readonly<Record<string, Action>> = {
   "400 invalid_input": "rejected",
   "400 invalid_document_update": "invalid",
   "409 document_dependencies_missing": "dependencies",
+  "409 document_update_hides_content": "hidden",
   "409 document_update_id_reused": "id-reused",
   "409 document_update_expired": "expired",
   "409 document_clock_skew": "clock",
@@ -414,6 +493,9 @@ export class DocumentSender {
   private last?: string;
   /** Pages the server refused as no Document (`409 unsupported_page_type`), with the catalog they were refused in. */
   private unsupported = new Map<string, string>();
+  /** The server refused a strict request's field as `invalid_input`: no strict request until the sender is attached again. */
+  private strictOff = false;
+  private counts = noCounts();
 
   constructor(
     private replica: Replica,
@@ -463,6 +545,9 @@ export class DocumentSender {
         due: Infinity,
         edits: 0,
         replans: 0,
+        hidden: 0,
+        hiddenUnits: 0,
+        roundDue: false,
       };
       this.pages.set(id, state);
     }
@@ -473,6 +558,7 @@ export class DocumentSender {
   attach(context: SendContext, timers: Timers = { setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: (handle) => clearTimeout(handle as never) }) {
     this.attached = { context, timers };
     this.discover = true;
+    this.strictOff = false;
     this.arm();
     return () => {
       if (this.attached?.context !== context) return;
@@ -488,6 +574,11 @@ export class DocumentSender {
    */
   unsupportedIn(pageId: string): string | undefined {
     return this.unsupported.get(pageId);
+  }
+
+  /** What the sender did with strict sends since it started: a copy. */
+  strictCounts(): StrictCounts {
+    return { ...this.counts, fallbacks: { ...this.counts.fallbacks } };
   }
 
   /** The session supplies the server state that the server lost, for `document_dependencies_missing`. */
@@ -732,8 +823,13 @@ export class DocumentSender {
     if (moved) return moved;
     for (let round = 0; round < 64; round++) {
       if (!this.ready(context)) return "stop";
+      if (state.roundDue) {
+        // A round after a refusal waited for the request budget, or its read failed.
+        const outcome = await this.strictRound(id, state, context);
+        if (outcome !== "again") return outcome;
+      }
       const edits = state.edits;
-      const prepared = await this.prepare(id, state);
+      const prepared = await this.prepare(id, state, context);
       if (!prepared) {
         settled(edits);
         return "done";
@@ -742,7 +838,12 @@ export class DocumentSender {
         state.due = state.budgetUntil = prepared.wait;
         return "done";
       }
-      const { plan, rows, units } = prepared;
+      const { plan, rows, units, strict } = prepared;
+      // A round's rows and its naming row travel in one request, or the batch goes without `strict`.
+      if (strict && state.through && !rows.some(({ operationId }) => operationId === state.through) && plan.sendable.some(({ operationId }) => operationId === state.through)) {
+        await this.fallBack(id, state, "size", state.through);
+        continue;
+      }
       const operationIds = rows.map(({ operationId }) => operationId);
       this.last = id;
       try {
@@ -757,12 +858,14 @@ export class DocumentSender {
               guard(() => {
                 this.requests.take();
                 this.spent.push({ at: this.mono(), units });
+                if (strict) this.counts.strict++;
                 return start();
               });
           },
+          strict,
         );
       } catch (error) {
-        const outcome = await this.refused(id, state, plan, rows, error, context);
+        const outcome = await this.refused(id, state, plan, rows, error, context, strict, units);
         if (outcome === "again") continue;
         return outcome;
       }
@@ -779,6 +882,13 @@ export class DocumentSender {
       state.generation = 0;
       state.clock = 0;
       state.clockUntil = 0;
+      state.refused = undefined;
+      if (strict || (state.plainThrough && operationIds.includes(state.plainThrough))) {
+        state.hidden = 0;
+        state.hiddenUnits = 0;
+      }
+      if (state.through && operationIds.includes(state.through)) state.through = undefined;
+      if (state.plainThrough && operationIds.includes(state.plainThrough)) state.plainThrough = undefined;
       if (state.isolate) state.isolate--;
       if (rows.length === plan.sendable.length) {
         // Rows journaled after the plan keep the send their edit scheduled.
@@ -876,9 +986,11 @@ export class DocumentSender {
       }
       return snapshot(id, generation, stateVector);
     };
+    // Before a strict request the read is only for own moves of text the server holds (`MoveRepairOptions`).
+    const strict = !!context.strict?.() && !this.strictOff && !state.plainThrough;
     try {
       const repair = this.moveRepairs.get(id);
-      await (repair ? repair(id, read) : this.repairStored(id, read));
+      await (repair ? repair(id, read, { strict }) : this.repairStored(id, read, { strict }));
     } catch (error) {
       if (waiting) return "done";
       if (error instanceof ContextChanged) throw error;
@@ -892,14 +1004,15 @@ export class DocumentSender {
    * remote row and an editor row with no typed text, provided the page's rows did not change meanwhile and no session
    * opened the page. A page created on this iPad has no other replica's edits until it is sent, so it is left out.
    */
-  private async repairStored(id: string, read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>) {
+  private async repairStored(id: string, read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>, options: MoveRepairOptions = {}) {
     const { policy, newId, available } = this.options;
+    const { strict = false, full = false } = options;
     const found = await this.replica.readSnapshot(function* (tx) {
       const plan = yield* readPlan(tx, id, policy);
       if (!plan?.sendable.length || plan.draft || !plan.writable || isBlocked(plan)) return;
       const rows = yield* readStoredRows(tx, id);
       // Decided from the rows first: the document is built only when an unsent row may move text or need a read.
-      if (!rows.some((row) => row.origin === "local" && !row.acknowledged && !row.server && mayMove(row.bytes))) return;
+      if (!full && !rows.some((row) => row.origin === "local" && !row.acknowledged && !row.server && mayMove(row.bytes, strict))) return;
       const [downloaded] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [id]);
       if (!downloaded) return;
       return { plan, body: downloaded.body, rows };
@@ -908,9 +1021,10 @@ export class DocumentSender {
     const { plan, rows } = found;
     const { doc, tracker, known, broken } = openTracked(found.body, rows);
     try {
-      if (broken || !known || pending(doc) || !tracker.unsettled(known)) return;
+      if (broken || !known || pending(doc)) return;
+      if (!full && !(strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
       const vector = encodeStateVector(doc);
-      const snapshot = await read(plan.generation, vector.length <= VECTOR_LIMIT ? vector : undefined);
+      const snapshot = await read(plan.generation, !full && vector.length <= VECTOR_LIMIT ? vector : undefined);
       // Stored as what the document lacks of the reply, whether the server answered with all it holds or the rest.
       const update = diffUpdate(snapshot.update, vector);
       const server = serverSnapshot(update, snapshot.stateVector);
@@ -981,21 +1095,25 @@ export class DocumentSender {
    * dispatched, the choice is made again in one write that does all of it; draft rows and rows already marked only
    * need a read.
    */
-  private async prepare(id: string, state: PageState): Promise<Prepared | undefined> {
+  private async prepare(id: string, state: PageState, context: SendContext): Promise<Prepared | undefined> {
     const { policy, newId, available } = this.options;
     const now = this.mono();
     const wait = (units: number) => Math.max(this.unitWait(units), this.requestWait());
     const choose = (plan: Plan) => {
+      const strict = this.strictFor(plan, state, context);
       // A page waiting on the clock sends its head row alone, so that a refusal names that row.
-      const limit = state.isolate || plan.blocked === "clock" ? 1 : Math.min(state.split, state.slowRows);
+      const rowLimit = strict && !state.through ? STRICT_ROWS : ROWS_PER_REQUEST;
+      const limit = state.isolate || plan.blocked === "clock" ? 1 : Math.min(state.split, state.slowRows, rowLimit);
       const rows: PendingRow[] = [];
       let size = 0;
       for (const row of plan.sendable) {
         if (rows.length >= limit || (rows.length && size + row.bytes.length > Math.min(BATCH_LIMIT, state.slowBytes))) break;
         rows.push(row);
         size += row.bytes.length;
+        // A fallback covers its batch only: the rows after it are strict again.
+        if (!strict && row.operationId === state.plainThrough) break;
       }
-      return { rows, units: Math.min(MAX_UNITS, Math.max(1, Math.ceil(plan.size / UNIT_BYTES))) };
+      return { rows, units: Math.min(MAX_UNITS, Math.max(1, Math.ceil(plan.size / UNIT_BYTES))), strict };
     };
     const read = await this.replica.readSnapshot(function* (tx): Task<Prepared | "write" | undefined> {
       const plan = yield* readPlan(tx, id, policy);
@@ -1027,14 +1145,25 @@ export class DocumentSender {
         if (!available()) throw new ConnectionError("cancelled");
       });
       if (!state.isolate && (yield* mergeUndispatched(tx, id, newId, Math.min(UPDATE_LIMIT, state.slowBytes)))) plan = (yield* readPlan(tx, id, policy))!;
-      const { rows, units } = choose(plan);
+      const { rows, units, strict } = choose(plan);
       yield* markDispatched(
         tx,
         id,
         rows.filter((row) => row.edit && !row.dispatched).map(({ operationId }) => operationId),
       );
-      return { plan, rows, units };
+      return { plan, rows, units, strict };
     });
+  }
+
+  /**
+   * Whether the page's next request is strict: the server advertises strict updates and did not refuse the field since
+   * the sender was attached, the page is an editor page, and no fallback covers its next rows.
+   */
+  private strictFor(plan: Plan, state: PageState, context: SendContext): boolean {
+    if (plan.draft || this.strictOff || !context.strict?.()) return false;
+    if (state.plainThrough && plan.sendable.some(({ operationId }) => operationId === state.plainThrough)) return false;
+    state.plainThrough = undefined;
+    return true;
   }
 
   private dispatchCheck(id: string, plan: Plan, operationIds: readonly string[], context: SendContext) {
@@ -1121,7 +1250,7 @@ export class DocumentSender {
     return true;
   }
 
-  private async refused(id: string, state: PageState, plan: Plan, rows: PendingRow[], error: unknown, context: SendContext): Promise<Outcome> {
+  private async refused(id: string, state: PageState, plan: Plan, rows: PendingRow[], error: unknown, context: SendContext, strict = false, units = 1): Promise<Outcome> {
     if (error instanceof ContextChanged) {
       if (++state.replans <= 3) return "again";
       this.backoff(state);
@@ -1136,9 +1265,29 @@ export class DocumentSender {
     const now = this.mono();
     const [head] = rows;
     const action = classifyRefusal(error);
+    if (strict && action === "rejected" && (error.details.serverCode ?? error.code) === "invalid_input") {
+      // A server that advertised strict updates and does not take the field: plain requests until the sender is
+      // attached again (a relaunch or an account switch), and discovery is read again. The same rows go at once.
+      this.strictOff = true;
+      this.counts.discovery++;
+      await context.refreshDiscovery?.().catch(() => undefined);
+      return "again";
+    }
+    if (strict && action === "invalid") {
+      // The server answers a failure of its strict check like bytes it cannot apply: the same rows go once without
+      // `strict`. Bytes that are broken are refused again and take the usual path, without `strict` too.
+      this.counts.fallbacks.invalid++;
+      state.plainThrough = rows[rows.length - 1]!.operationId;
+      return "again";
+    }
     // An editor page counts refusals for missing dependencies in a row (`dependencies`): another refusal starts the
     // count again, a wait or a transport error leaves it. A draft keeps its count.
     if (action !== "dependencies" && !plan.draft && !KEEPS_DEPENDENCY_COUNT.has(action)) state.dependencies = 0;
+    // Strict refusals for hidden content count the same way.
+    if (action !== "hidden" && !KEEPS_DEPENDENCY_COUNT.has(action)) {
+      state.hidden = 0;
+      state.hiddenUnits = 0;
+    }
     switch (action) {
       case "stop":
         return "stop";
@@ -1212,6 +1361,13 @@ export class DocumentSender {
         return this.expired(id, state, plan, rows, context);
       case "dependencies":
         return this.dependencies(id, state, plan, context);
+      case "hidden":
+        // Only a strict request can be refused for hidden content.
+        if (!strict) {
+          this.backoff(state);
+          return "failed";
+        }
+        return this.hides(id, state, rows, units, context);
       case "split":
         if (rows.length > 1) {
           state.split = Math.max(1, Math.floor(rows.length / 2));
@@ -1226,6 +1382,123 @@ export class DocumentSender {
         this.backoff(state);
         return "done";
     }
+  }
+
+  /**
+   * `409 document_update_hides_content`: the batch would hide content its delete sets do not name. Nothing was
+   * committed. The third refusal in a row, or a round whose resend would take the refused strict requests past
+   * `STRICT_UNITS` write units, falls back (`fallBack`); otherwise a round reads, repairs and names (`strictRound`).
+   */
+  private async hides(id: string, state: PageState, rows: readonly PendingRow[], units: number, context: SendContext): Promise<Outcome> {
+    this.counts.refusals++;
+    state.hidden++;
+    state.hiddenUnits += units;
+    state.refused = rows.map(({ operationId }) => operationId);
+    if (state.hidden >= STRICT_REFUSALS) return this.fallBack(id, state, "refusals");
+    if (state.hiddenUnits + units > STRICT_UNITS) return this.fallBack(id, state, "units");
+    if (!context.wire.snapshot) return this.fallBack(id, state, "read");
+    return this.strictRound(id, state, context);
+  }
+
+  /**
+   * The page's rows through `last` (by default, every row journaled now) go without `strict`, as before strict mode:
+   * what nothing accounted for is lost there, as on a server without strict updates. Counted by reason.
+   */
+  private async fallBack(id: string, state: PageState, reason: StrictFallback, last?: string): Promise<Outcome> {
+    this.counts.fallbacks[reason]++;
+    state.roundDue = false;
+    state.refused = undefined;
+    state.through = undefined;
+    state.plainThrough = last ?? (await this.replica.readSnapshot((tx) => readPendingRows(tx, id))).at(-1)?.operationId;
+    return "again";
+  }
+
+  /**
+   * A round after a strict refusal (the README, "Sending and refusals"). The server's full state is read once; the open
+   * session stores and applies it and journals the tracker's repair (`MoveRepair` with `full`), or `repairStored` does
+   * both on the replica. Then the naming plan (strict.ts, `planNames`) runs on every row the page now has to send, in a
+   * document built from the replica in sequence order (`openInOrder`), and one write (`amend`, which ends the round if
+   * the refused rows are no longer the head or the page's context changed) moves the typing it recovers out of its rows
+   * into the recovery text and journals the naming row. The rows go again at once, the naming row last, unchanged
+   * otherwise; or, when the plan leaves a unit unaccounted or its guard refuses, without `strict`.
+   */
+  private async strictRound(id: string, state: PageState, context: SendContext): Promise<Outcome> {
+    const route = context.wire.snapshot;
+    const refused = state.refused;
+    if (!route || !refused) {
+      state.roundDue = false;
+      return "again";
+    }
+    state.roundDue = true;
+    if (!this.snapshotAllowed(state)) return "done";
+    this.counts.rounds++;
+    const { policy, newId } = this.options;
+    const start = await this.replica.readSnapshot((tx) => readPlan(tx, id, policy));
+    if (!start || start.draft || refused.some((operationId, i) => start.sendable[i]?.operationId !== operationId)) {
+      state.roundDue = false;
+      state.refused = undefined;
+      return "done";
+    }
+    let snapshot: DocumentSnapshot | undefined;
+    const read = async (generation: string) => (snapshot ??= await route(id, generation));
+    try {
+      const session = this.moveRepairs.get(id);
+      await (session ? session(id, read, { full: true }) : this.repairStored(id, read, { full: true }));
+    } catch (error) {
+      // A failed read ends the pass with the round still due; a repair that failed only leaves less to name.
+      if (error instanceof ConnectionError || error instanceof ContextChanged) throw error;
+    }
+    const server = snapshot ?? (await read(start.generation));
+    state.roundDue = false;
+    const found = await this.replica.readSnapshot(function* (tx) {
+      const plan = yield* readPlan(tx, id, policy);
+      if (!sameContext(plan, start) || plan.draft || !plan.writable || refused.some((operationId, i) => plan.sendable[i]?.operationId !== operationId)) return;
+      const [downloaded] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [id]);
+      return { plan, stored: yield* readStoredRows(tx, id), body: downloaded?.body };
+    });
+    if (!found) {
+      state.refused = undefined;
+      return "done";
+    }
+    const { plan } = found;
+    const batch: BatchRow[] = plan.sendable.map(({ operationId, bytes, typed, edit, server: carries }) => ({ operationId, bytes, typed, own: edit && !carries }));
+    // This iPad's Yjs clients: those of its own rows, never of rows that carry server state.
+    const own = new Set<number>();
+    for (const row of found.stored) {
+      if (row.origin !== "local" || row.server) continue;
+      for (const struct of decodeUpdate(row.bytes).structs) own.add(struct.id.client);
+    }
+    let naming: NamingPlan | undefined;
+    const { doc, tracker, broken } = openInOrder(found.body, found.stored);
+    try {
+      if (!broken) naming = planNames({ server: server.update, rows: batch, doc, copiedFrom: (unit) => tracker.copiedFrom(unit), own });
+    } catch {
+      naming = undefined;
+    } finally {
+      tracker.destroy();
+      doc.destroy();
+    }
+    if (!naming) return this.fallBack(id, state, "unaccounted");
+    // The guard, again on the rows as they go: a naming row may name only this iPad's units the server's state with the
+    // batch shows deleted. Otherwise nothing is written.
+    if (naming.guard || namingGuard({ server: server.update, rows: batch, named: naming.named, own })) return this.fallBack(id, state, "guard");
+    const plannedNames = naming;
+    const nameId = naming.names ? newId() : undefined;
+    if (nameId || naming.recovered || naming.typed.size) {
+      await this.amend(id, plan, plan.sendable, function* (tx) {
+        yield* moveTypedToRecovery(tx, id, plannedNames.typed, plannedNames.recovered);
+        if (nameId) {
+          yield* appendDocumentEdit(tx, { pageId: id, session: plan.session, generation: plan.generation, update: plannedNames.names!, typed: "", operationId: nameId });
+        }
+      });
+      if (nameId) this.counts.named++;
+      if (naming.recovered) this.counts.recovered++;
+    }
+    const last = nameId ?? plan.sendable[plan.sendable.length - 1]?.operationId;
+    // Rows that need what the read lacks go strict all the same: the server answers for missing dependencies first.
+    if (!naming.pending && (naming.unaccounted.length || !naming.taken)) return this.fallBack(id, state, "unaccounted", last);
+    state.through = last;
+    return "again";
   }
 
   /** Sends the refused request's rows one at a time from the head, so the refusal names one row. */
@@ -1418,9 +1691,10 @@ function clears(plan: Plan): boolean {
 /** The Document update route of the mobile API, with its receipt checks. */
 export function documentUpdateWire(connection: Pick<ConnectionClient, "pinAccount">, identity: AccountIdentity): DocumentUpdateWire {
   return {
-    async send(id, incarnation, updates, beforeSend) {
+    async send(id, incarnation, updates, beforeSend, strict) {
       const account = await connection.pinAccount(identity);
-      const response = await account.request(`${mobileApiPrefix}/documents/updates`, { method: "POST", body: { id, incarnation, updates }, beforeSend });
+      const body = strict ? { id, incarnation, strict: true, updates } : { id, incarnation, updates };
+      const response = await account.request(`${mobileApiPrefix}/documents/updates`, { method: "POST", body, beforeSend });
       const data = mobileDocumentUpdatesResultSchema.parse(response.notModified ? null : response.data);
       if (data.incarnation !== incarnation || data.outcomes.length !== updates.length || data.outcomes.some(({ id }, index) => id !== updates[index]?.id)) {
         throw new Error("Invalid Document receipt.");

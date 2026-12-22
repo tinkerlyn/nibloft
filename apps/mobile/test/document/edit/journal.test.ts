@@ -1097,7 +1097,7 @@ describe("sender", () => {
       const readme = readFileSync(new URL("../../../../server/src/mobile/documents/README.md", import.meta.url), "utf8");
       const table = readme.slice(readme.indexOf("## Refusals and limits"), readme.indexOf("## Shared save effects"));
       const listed = [...table.matchAll(/^\| `(\d{3} [a-z_]+)` \|/gm)].map(([, key]) => key);
-      expect(listed).toHaveLength(15);
+      expect(listed).toHaveLength(16);
       expect(Object.keys(UPDATE_REFUSALS)).toEqual(listed);
     });
 

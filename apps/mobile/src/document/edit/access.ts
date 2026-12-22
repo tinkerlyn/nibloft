@@ -274,6 +274,18 @@ function* addRecoveredText(tx: WriteTransaction, pageId: string, text: string): 
   return true;
 }
 
+/**
+ * Moves typing out of editor rows into the page's recovery update, for a strict send whose batch hid it
+ * (strict.ts, `planNames`): each row's typed text becomes `typed`'s, without the text that now is recovery text, so that
+ * the text is there once whatever happens to the rows later (sent, merged, or recovered when access ends).
+ */
+export function* moveTypedToRecovery(tx: WriteTransaction, pageId: string, typed: ReadonlyMap<string, string>, text: string): Task<void> {
+  for (const [operationId, value] of typed) {
+    yield* tx.run({ table: "document_edits", key: pageId }, "UPDATE document_edits SET typed = ? WHERE page_id = ? AND operation_id = ?", [value, pageId, operationId]);
+  }
+  if (text) yield* addRecoveredText(tx, pageId, text);
+}
+
 /** Deletes rows and their journal rows; for the caller's reconciliation or recovery. */
 function* deleteRows(tx: WriteTransaction, pageId: string, operationIds: readonly string[]): Task<void> {
   if (!operationIds.length) return;

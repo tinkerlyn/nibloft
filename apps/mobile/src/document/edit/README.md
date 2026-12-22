@@ -459,8 +459,9 @@ dispatch.
 | `423 locked` | Block as `locked`, make the editor read-only, retry the same IDs once the catalog shows the page unlocked. |
 | `409 unsupported_page_type` | The body is no longer a Document: access ends for the editor, and the page stays read-only until the catalog changes. |
 | `409 mobile_generation_changed` | Stop and follow [restore generation](#restore-generation). |
-| `400 invalid_input` | Block as `rejected`. Offer Copy and Discard. |
-| `400 invalid_document_update` | Send the batch's rows one at a time to find the first refused row, then block as `rejected` from that row on. Offer Copy and Discard. |
+| `400 invalid_input` | Block as `rejected`. Offer Copy and Discard. To a strict request, see [Strict updates](#strict-updates) instead. |
+| `400 invalid_document_update` | Send the batch's rows one at a time to find the first refused row, then block as `rejected` from that row on. Offer Copy and Discard. A strict request first goes once more without `strict` ([Strict updates](#strict-updates)). |
+| `409 document_update_hides_content` | Only to a strict request: a round that reads, repairs and names, then the same rows again; or the rows without `strict`. See [Strict updates](#strict-updates). |
 | `409 document_dependencies_missing` | Fetch a full snapshot in every round. If the iPad's stored copy (with the editor open, also the bodies the editing build replaced) holds server state the server now lacks, journal the difference as a new row ahead of the pending rows and send it first. Server-state rows never dispatched that the snapshot and that row hold are deleted in the same write, and the others move ahead of the person's rows. Every round waits before the rows go again; a wait, a timeout or a `5xx` between the refusals leaves their count. At the third refusal in a row, each row is tried in order on the snapshot, that row and the rows placed before it: a typed row that cannot be placed becomes recovery text, a server-state row that cannot be placed is deleted, and the others are sent with their IDs. When every row places, block as `dependencies`. A page created on this iPad blocks at the third refusal. |
 | `409 document_update_id_reused` | Give that row a new UUIDv7 in a committed write and send again. A second refusal blocks as `rejected`. |
 | `409 document_update_expired` | Fetch a snapshot. If the server already contains the row's items and deletions, acknowledge it; otherwise give it a new UUIDv7 and send again. |
@@ -473,6 +474,103 @@ dispatch.
 A refused batch changes nothing on the server, and Yjs ignores items it already has, so a row given a new ID after a
 refusal cannot duplicate content. Discard deletes the page's unacknowledged rows and rebuilds the editing document
 from the body.
+
+#### Strict updates
+
+A server that advertises `documents.strictUpdates` refuses, with nothing committed, a batch that would hide content
+its delete sets do not name: content that existed and that the batch deletes (`deletes_unnamed`), or content the batch
+inserts that arrives deleted (`arrives_deleted`), as the server's README describes under "Strict updates". The iPad uses
+it so that its typing no longer lands silently in a place someone else removed, and so that it no longer reads before
+every send to make that unlikely.
+
+**What goes strict.** Every request of an editor page while the cached discovery advertises `strictUpdates`
+(`SendContext.strict`, wired in `sync/native.ts`), at most 14 rows, so that the round's repair row and naming row fit
+beside them in the resend, which may carry the server's 16. Never a
+page created on this iPad while its draft lasts. A strict request answered `400 invalid_input` comes from a server that
+does not know the field: discovery is read again (`refreshDiscovery`), strict sends stop until the sender is attached
+again (the next launch or account opening), and the same rows go at once without the field. A strict request answered
+`400 invalid_document_update` goes once more without `strict`; a plain refusal then follows the table above. The rows of
+a fallback (below) go without `strict` until they are acknowledged; the next batch is strict again.
+
+**The round after `409 document_update_hides_content`.** Nothing was committed. The sender (`strictRound` in
+`send.ts`):
+
+1. Reads the server's full state once. With the editor open the session stores it as a remote row, applies it and
+   journals the tracker's repair (rescues, follows and settles, which name what they account for through
+   `markCopied`); with the editor closed `repairStored` does the same in the replica, in one write.
+2. Builds the page from the replica in sequence order (`openInOrder` in `moves.ts`) and runs the naming plan
+   (`planNames` in `strict.ts`) on every row it now has to send: the refused rows, unchanged, then the repair. The plan
+   uses the iPad's own copy of the server's check (`hiddenContent`), on the server's state with those rows applied, and
+   decides each unit still unnamed by the table below.
+3. Checks the naming row before writing it (`namingGuard`): every range it names must belong to one of this iPad's own
+   Yjs clients (those of its local rows that carry no server state), and every unit must be deleted in the server's
+   state as read with the batch applied. Otherwise nothing is written and the rows fall back (`guard`).
+4. Writes, in one transaction (`amend`, which writes nothing when the refused rows are no longer the head of the
+   page's rows or its context changed): the typed characters the plan recovers move out of their rows' typed text into
+   the page's recovery text, each character once, and the naming row, an editor row holding deletions only with no
+   typed text, is journaled after the others. The recovery list above the editor shows that text at once: the drafts'
+   subscription fires on the write.
+5. Sends at once, strict: the refused rows with the same IDs and bytes, the repair, then the naming row, in one request.
+
+When the plan leaves a unit unaccounted, or the iPad's check says the server would refuse the batch still, the rows
+through the naming row go without `strict` (`unaccounted`). The third refusal in a row (`refusals`), a resend that
+would take the strict requests of these rounds past 12 write units (`units`), a page without the snapshot route
+(`read`) and rows through the naming row that no longer fit one request (`size`) fall back too. Three refusals in a row
+take six requests: three strict sends, two reads and the plain send.
+
+| Unit still unnamed after the repair | Decision |
+| --- | --- |
+| Another person's unit inside a node the batch deletes (`deletes_unnamed`) | Never named by the naming row. Unaccounted: the rows fall back. Only the tracker's rescue may account for it. |
+| A unit of another Yjs client, or inserted by a row that carries server state | Unaccounted. |
+| Own text an own move copied, whose source the server had deleted before the batch | Named: another device moved the source, so its copy shows the text, or deleted it knowingly. Delete wins, as for a settle. |
+| Own text an own move copied from a source the server still has, which the batch deletes | Unaccounted: the text would be nowhere. |
+| A copy of a copy | Decided by the first unit in its chain the server had (`MoveTracker.copiedFrom`, at most 32 steps). |
+| Own typing, found in its row's typed text | Moved into the recovery text, then named. Each hidden run is found once, from the end of its row's typed text as the plan has left it: a word typed into a live and a dead place in one row leaves once and stays once, and a word split over two rows is found in each. |
+| Own typing not found in its row's typed text (an undo's rewrite) | Unaccounted. |
+| An own node (paragraph, list item, text node, hard break) | Named when everything inside it is named, accounted for, or not hidden. A hard break in a paragraph someone joined away is named and lost (decided; see [Not yet supported](#not-yet-supported)). |
+| More than 50,000 units to decide | Unaccounted. |
+
+**What strict mode guarantees on the iPad.** A batch the server takes strict hides nothing this iPad did not account
+for. Every unit it hides is named by the batch itself (a deletion the person made, a rescue or settle of the tracker)
+or by the naming row. The naming row names only this iPad's own units, only units the server's state with the batch
+shows deleted, and only after the typed characters among them are in the recovery text, in the same write. Another
+person's text is never named away. The round is journaled before it is sent: a kill before its write leaves the round
+to the next launch; a kill after it sends the rows and the naming row at the next launch; a lost reply sends the same
+IDs and bytes again, and the server's receipts keep anything from applying twice.
+
+**What a fallback can lose.** The fallback sends those rows as every request went before strict mode, and as `main`
+sends always. The server then hides what a plain send hides:
+
+- another person's text inside a node this iPad deleted, joined or moved, when no rescue kept it: delete wins, as
+  between two browsers (the iPad deleting a paragraph the browser typed into meanwhile, with no move, is pinned as
+  "decided:");
+- this iPad's own typing in a node someone removed, when the plan did not find it in its row's typed text;
+- an own copy whose source the server still had, which the batch deletes;
+- after a fallback for `refusals`, `units`, `read`, `size`, `invalid` or `guard`, whatever the batch hides, the plan
+  not having run or not being trusted.
+
+Typing a round already moved into the recovery text stays there. Each fallback is counted by its reason.
+
+**Counts.** `DocumentSender.strictCounts()` gives the strict requests, the refusals, the rounds, the naming rows, the
+rounds that recovered typing, the discovery reads after `invalid_input`, and the fallbacks by reason (`refusals`,
+`units`, `unaccounted`, `guard`, `size`, `read`, `invalid`). The walks print them with `NIBLOFT_SEND_STRICT=1` and
+`NIBLOFT_SESSION_STRICT=1`, and the harness with its strict devices (`MIXED_STRICT=1` makes every device strict).
+
+**The read before a send, strict.** Only while an own move that has not reached the server takes text the server holds
+(`MoveTracker.heldMoveUnsettled`): two devices moving the same text, which only a settle keeps from showing twice, or
+another device having deleted the source. With the editor closed the cheap check on the rows becomes "a row that both
+deletes and inserts". Everything else the read was for, the server now refuses. Plain sends keep the rule under
+[Edits that move text](#edits-that-move-text). So Enter at the end of a paragraph, or inside typing not yet sent,
+reads nothing; Enter in the middle of text the server holds (its own earlier typing included) reads first.
+
+**Tests.** `strict.test.ts` (the iPad's check gives the server's verdicts on the shared fixtures, collected and not;
+each rule of the table; repeated strings, a string over two rows, characters outside the basic plane and composed ones;
+the guard), `send.strict.test.ts` and `send.strict.guard.test.ts` (what goes strict, the round with the editor open and
+closed, kills before the read, after the write and after the resend, a lost reply, access ending during the round and
+after the write, a restore during the round, the refusal cap, the guard, the read rule), `access.test.ts` (a draft is
+never strict), `strict.real-server.test.mjs` (the iPad's prediction against the real server on the fixtures and on 300
+generated batches per seed, both ways), `strict.mixed.mjs` in the harness, and the model's
+`moves.accessors.test.ts`.
 
 #### As built
 
@@ -618,8 +716,9 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   typed characters of the recovered rows are offered once, in order, in the sidebar's recovery list and in the reader
   with Copy and Discard (`documentReader.draft.dependencies`, see Recovery text). Nothing else of those rows comes back:
   deletions, Enter and formatting made in them are undone without notice, and the message says only that the edits
-  depend on content the server is missing (see [Not yet supported](#not-yet-supported)). The typed text loses its place
-  in the document too, because the text it was typed into is gone from the server and from the iPad. When another
+  could not be placed because the part of the page they were made in is no longer there (see
+  [Not yet supported](#not-yet-supported)). The typed text loses its place in the document too, because the text it
+  was typed into is gone from the server and from the iPad. When another
   replica sends that text back after the third refusal, the typing stays recovery text, offered once, and is not sent.
   When the page blocks, the editor turns read-only with the `dependencies` block, shown before `incomplete`, with Retry,
   which sends the same rows again and counts from zero, and Discard. With the editor closed the same happens without it,
@@ -1804,6 +1903,11 @@ Actions is off for this repository). A change to the editor session, the journal
 | Killed between the join and its repair | The relaunched iPad's sender reads and repairs before it sends; every text once. | `moves` | Pass |
 | The repair runs after two reads and meets undo | Every text once, on every side. | `moves` | Pass |
 | An Enter every three seconds for two minutes, the page open | A read before each send of a move; no request refused; at most 25 requests in any minute; every word once on the server. | `moves` | Pass |
+| Strict updates: own typing in a paragraph the browser joins away | Refused once; the round's read and the tracker's follow; taken strict, no fallback; the typing once, in the joined paragraph. | `strict` | Pass |
+| Strict updates: an item typed into a list the browser deletes | The item becomes recovery text once and is named; the page is the browser's. | `strict` | Pass |
+| Strict updates: the iPad deletes a paragraph the browser typed into, no move | Delete wins, through the counted fallback (decided). | `strict` | Pass |
+| Strict updates: a hard break typed into a paragraph the browser joins away | Named and lost; the text once (decided). | `strict` | Pass |
+| Strict updates: an Enter every three seconds for two minutes, inside the typing just made, in the middle of a paragraph the server holds, and both without strict | Every update strict and none refused; reads before a send only for Enter in text the server holds; at most 30 requests in any minute. | `strict` | Pass |
 | The faults in the table below | The correct behaviour, as stated there. | `faults`, `families.web`, `parity`, `endings` | Pinned |
 
 **Fixtures per block family.** Web-authored fixtures are the model's own (`test/document/fixtures/editor-families.json`,
@@ -2126,7 +2230,9 @@ a guess about what another device saw.
   the sender's 20 of the 30 a minute that the server allows each device session across the snapshot, updates and changes
   routes. When the budget is full the page waits and its send waits with it; the read is never skipped. The session
   skips a read when it read within 10 seconds and recorded nothing of the kind since (`MOVE_READ_FRESH_MS`). A read that
-  fails lets the rows go as before; the update route's answer decides.
+  fails lets the rows go as before; the update route's answer decides. Before a strict request only an own move that
+  takes text the server holds calls for the read ([Strict updates](#strict-updates)): the server refuses what the other
+  reads were for.
 - **Model edits.** Enter keeps the longer half in place, the left one when both are as long, and the web's choice for a
   paragraph with inline atoms. Keeping the right half, the text nodes before the caret lose their characters and stay
   (`trimStart`); keeping the left, the text nodes after it do (`truncate`). `convertToList` joins the list right before
@@ -2185,6 +2291,19 @@ ten seconds:
 
 Every snapshot sent the state vector; the real server refused none (its limit is 30 a minute). After an acknowledged
 send the session reads its page without a probe, which is why the real server saw one probe.
+
+With [strict updates](#strict-updates), measured on `main` and on the change that added them, the editor pressing Enter
+every three seconds:
+
+| Run | `main` | Strict |
+| --- | --- | --- |
+| Session test, after typing at the end, three minutes: sends, reads before a send, longest gap | 29, 33, 36 s | 60, 0, 3 s |
+| The real server, Enter inside the typing just made, two minutes (`moves.mixed.mjs`): updates, snapshots, busiest minute | 20, 30, 25 | 21, 21, 22 |
+| The real server, Enter in the middle of a paragraph the server holds, two minutes (`strict.mixed.mjs`): updates, snapshots, busiest minute | 20, 30, 25 | 20, 30, 25 |
+
+The session test now sends every three seconds. On the real server half the sends still read first: the harness's
+timing sends the typing in one request and its Enter in the next, so that Enter moves text the server holds, which the
+rule reads for. Enter in the middle of a paragraph the server holds reads before every send, strict or not.
 
 **Tests.** The model's `test/moves.test.ts` (plain Yjs replicas, each delivery order named), `test/moves.rules.test.ts`
 (each rule and each threshold on both sides), `test/moves.budget.test.ts` and `test/edits.test.ts`;
@@ -2348,9 +2467,9 @@ search, for one, now fails 10 of the model's tests.
 - **Typing sent into a node the server had deleted.** The iPad's typing that reaches the server after another device
   removed its paragraph or text node is deleted there on arrival. Once acknowledged it is held, so it does not follow
   the other device's copy, and it is no longer the iPad's to keep: lost, as on `main`. The walk counts these as
-  "dropped on arrival". Three things would let the iPad keep it, none built: the update route reporting which
-  content arrived deleted; the tracker following exactly that content and nothing else; and dropped typing that has
-  nowhere to go becoming recovery text.
+  "dropped on arrival". On a server with [strict updates](#strict-updates) such a batch is refused instead: the
+  tracker follows the typing into the other device's copy, or it becomes recovery text. A plain send (a server
+  without them, or a fallback) still loses it.
 - **The window.** Typing another device adds inside a node the iPad moved is rescued if the iPad reads it before the
   server applies the move: always for a move made offline, and online unless it reaches the server in the one round
   trip between the read and the send. The web has the same window for its own joins.
@@ -2456,6 +2575,19 @@ search, for one, now fails 10 of the model's tests.
 
 ## Not yet supported
 
+- **Repair rows across a restore lose text: to fix before the Document editor is switched on.** A naming row and a
+  settle row are worked out against the server's state of one restore generation. When a restore to a new generation
+  brings back the source of a copy one of them names, the iPad's move deletes the source again and the row deletes the
+  copy, so the text is nowhere: the iPad joins "Beta" into "Alpha" while the browser deletes both, the backup the
+  server is restored from still has them, and the page ends as "Alpha". Settle rows had this before strict updates;
+  naming rows add to it. The cure is a marker that drops such rows when they are placed in a new generation, and the
+  rule for dropping them; it may need replica migration 608. Pinned in `send.strict.test.ts`, "FAULT: a copy the
+  naming row named ..." and "FAULT: a copy the tracker's settle row deleted ...".
+- **A hard break in a paragraph someone else joins away or deletes is lost** (decided). Under [strict
+  updates](#strict-updates) the naming row names a hard break, and other structure with no text in it, that the iPad
+  added in a node another device joined away or deleted, together with the copy the break made: the text stays once,
+  the line break goes. The cure is the tracker carrying such a break into the other device's copy, as it carries text.
+  Pinned in `strict.test.ts` and `strict.mixed.mjs`, "decided: a hard break ...".
 - Selection, replacement, paste and deletion across several blocks; moving blocks; undo kept across remote edits;
   live reads, presence and remote carets.
 - Editing callouts, toggles and code blocks; inserting link chips, cards and mentions; jumps to headings and contents.
@@ -2510,11 +2642,12 @@ search, for one, now fails 10 of the model's tests.
     the copies a settle kept (`keptCopies`) are not stored. Replaying the rows in their stored order would fix the
     first (the review's patch did, in its probe); that assumes the stored order is the order the edits happened in,
     which has to be checked against `prependLocalDocumentUpdate` and the journal's row moves and merging first.
-  - **Slower sends while typing.** The read before a send counts against the same request budget as the sends, so a
-    page edited all the time sends about half as often: an Enter every three seconds for three minutes made 28 sends,
-    the longest gap 36 seconds, against 60 sends three seconds apart on `main`. Nothing is lost; other people see the
-    edits later. The cure is on the server, as described under [What remains](#what-remains): the update route saying
-    which content arrived deleted, or refusing a move made on an old state. Fewer reads would bring the losses back.
+  - **Slower sends while typing, against a server without strict updates.** The read before a send counts against the
+    same request budget as the sends, so a page edited all the time sends about half as often: an Enter every three
+    seconds for three minutes made 29 sends, the longest gap 36 seconds. With [strict updates](#strict-updates) the
+    same run makes 60 sends three seconds apart, with no read before them; Enter in the middle of text the server holds
+    still reads before each send. A server without strict updates keeps the slower rate; fewer reads there would bring
+    the losses back.
   - **Memory on a long editing session.** `MAX_MOVES` bounds the number of moves kept, not the character pairs they
     hold, and an acknowledgment drops none of them. 2,000 cycles of Enter and Backspace on 400-character paragraphs
     took the heap from 24 to 97 MB (26 MB on `main`), and a join that keeps copying a growing paragraph reached 12.45
@@ -2562,7 +2695,8 @@ search, for one, now fails 10 of the model's tests.
   the typing as recovery text), which belongs to the editor screen.
 - Saying what recovery text leaves out. When rows nothing can place become recovery text, only their typed characters
   are offered; deletions, Enter and formatting made in those rows are undone without notice, and
-  `documentReader.draft.dependencies` says only that the edits depend on content the server is missing. The message must
+  `documentReader.draft.dependencies` says only that the part of the page the edits were made in is no longer there. It
+  no longer says the server is missing content, since the usual cause is that someone deleted that part. The message must
   say that the other changes in those edits were not kept. That is new text in five languages, and it belongs to the
   editor screen.
 - Keeping what only replaced bodies hold past the end of a build. A build keeps the bodies it replaced in memory only,

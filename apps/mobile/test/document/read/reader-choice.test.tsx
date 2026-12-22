@@ -213,6 +213,21 @@ it("offers typing that became recovery text above the editor, saying only its ch
   expect(h.discard).toHaveBeenCalledWith("p");
 });
 
+it("shows typing that leaves the open page as recovery text above the editor at once, without a reopen", async () => {
+  // A strict round moves typing the server cannot place out of the open page into the recovery text; the drafts'
+  // subscription fires on that write, and the screen reads again.
+  await show(checkBuild);
+  expect(recorded("editor")).toHaveLength(1);
+  expect(recorded("text").map((node) => String(node.children))).not.toContain("lost words");
+  h.read.mockResolvedValue({ text: "lost words", issue: "dependencies", recovered: true });
+  await act(async () => h.changed!());
+  expect(recorded("editor")).toEqual([expect.objectContaining({ pageId: "p", editing })]);
+  const message = recorded("text").map((node) => String(node.children));
+  expect(message).toContain("mobileDocumentEditor.recovered.dependencies mobileDocumentEditor.recoveredNote");
+  expect(message).toContain("lost words");
+  expect(h.openEditing).toHaveBeenCalledTimes(1);
+});
+
 it("names a reason for recovered typing the screen does not know in neutral words", async () => {
   h.read.mockResolvedValue({ text: "lost words", issue: "something new", recovered: true });
   await show(checkBuild);

@@ -4,7 +4,7 @@ import * as Y from "yjs";
 import { normalizeBlock } from "../../../src/document/edit/adapter";
 import { CARD_REFRESH_MS } from "../../../src/document/edit/controller";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
-import { UPDATE_REFUSALS } from "../../../src/document/edit/send";
+import { UPDATE_REFUSALS, type StrictCounts } from "../../../src/document/edit/send";
 import { blockText, type Block } from "../../../src/document/input/protocol";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { finishSearchPurges } from "../../../src/search/indexing";
@@ -156,7 +156,7 @@ async function run(seed: number, steps: number) {
   const ids = random(seed + 1_000_003);
   const clientId = () => 1 + ids.below(2 ** 31);
   const losses = random(seed + 2_000_003);
-  const w: World = await world(cleanup, undefined, { clientIds: clientId });
+  const w: World = await world(cleanup, undefined, { clientIds: clientId, strict: STRICT });
   const { server, time } = w;
   const log: string[] = [];
   const violations: string[] = [];
@@ -302,8 +302,11 @@ async function run(seed: number, steps: number) {
   };
   const live = (ipad: IPad) => ipad.launch!.documents.get("p")!();
 
+  /** What each launch's sender did with strict sends. */
+  const strictCounts: (() => StrictCounts)[] = [];
   async function launch(ipad: IPad) {
     ipad.launch = await ipad.device.launch({ online: () => ipad.online, realQueue });
+    strictCounts.push(ipad.launch.strictCounts);
     ipad.panes = [];
     open(ipad);
     await ipad.launch.settle();
@@ -1214,6 +1217,23 @@ async function run(seed: number, steps: number) {
     rewritten,
     carriedAway,
     sentIntoJoined,
+    strict: strictCounts.map((counts) => counts()).reduce(addCounts),
+  };
+}
+
+/** Two senders' strict counts added up. */
+function addCounts(a: StrictCounts, b: StrictCounts): StrictCounts {
+  const fallbacks = { ...a.fallbacks };
+  for (const [reason, count] of Object.entries(b.fallbacks)) fallbacks[reason as keyof typeof fallbacks] += count;
+  const sum = (key: Exclude<keyof StrictCounts, "fallbacks">) => a[key] + b[key];
+  return {
+    strict: sum("strict"),
+    refusals: sum("refusals"),
+    rounds: sum("rounds"),
+    named: sum("named"),
+    recovered: sum("recovered"),
+    discovery: sum("discovery"),
+    fallbacks,
   };
 }
 
@@ -1228,6 +1248,9 @@ const SEEDS = process.env.NIBLOFT_SESSION_SEED
 const STEPS = Number(process.env.NIBLOFT_SESSION_STEPS ?? 160);
 // NIBLOFT_SESSION_JOINS=1 adds the browser's Backspace at the start of a paragraph (see `web`).
 const JOINS = process.env.NIBLOFT_SESSION_JOINS === "1";
+// NIBLOFT_SESSION_STRICT=1: the server advertises strict updates and checks strict batches; each seed prints what the
+// senders did with them, fallbacks by reason included.
+const STRICT = process.env.NIBLOFT_SESSION_STRICT === "1";
 
 it.each(SEEDS)(
   "seed %i: sessions on three iPads and a browser converge, each journaled token reaches the server once",
@@ -1256,7 +1279,10 @@ async function sessionSeed(seed: number) {
     rewritten,
     carriedAway,
     sentIntoJoined,
+    strict,
   } = await run(seed, STEPS);
+  if (STRICT) console.log(`seed ${seed} strict: ${JSON.stringify(strict)}`);
+  else expect(strict.strict).toBe(0);
   const detail = `${log.slice(-25).join("\n")}\n${states.join("\n")}`;
   expect(violations, detail).toEqual([]);
   expect(converged, detail).toBe(true);
