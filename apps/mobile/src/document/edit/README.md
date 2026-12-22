@@ -3467,6 +3467,13 @@ kill between a read and the settle it leads to"; `session.test.ts`, "keeps neith
 pull's row across a kill"; `send.strict.test.ts`, "writes nothing when the write of its read fails"). The strict
 round's own writes (the naming row, the recovery text) follow the stored read as before.
 
+A build applies the server's rows before this iPad's unsent ones (`openTracked`): an own move whose source another
+device deleted or moved is replayed after that source is gone, so the tracker pairs nothing of it and has nothing to
+settle. Settle decisions are made only where another device's change is applied after the own move: a session's read,
+the sender's read before a send, and the body write (below), each stored with its read. Checked by logging every settle
+the tracker made through the editor's session, sender, access, rebuild and body tests and the session walk with joins
+(seeds 401-410, plain and strict): all came at reads, none at a build.
+
 #### A body stored under unsent rows
 
 The server collects what is deleted, so a paragraph another device joined away reaches the iPad in a newer body as a
