@@ -18,6 +18,8 @@ import { insertFilePageRecord } from "../src/file-pages.js";
 import { fileStore } from "../src/files.js";
 import { expireCoverDrafts, MAX_COVER_DRAFTS_PER_DEVICE } from "../src/mobile/assets/covers.js";
 import { wakeCommandEffects } from "../src/mobile/commands/effects.js";
+import { patchPolicy } from "../src/policy.js";
+import { storageUsage } from "../src/storage-quota.js";
 import { Client, setupAdmin } from "./helpers.js";
 import { catalogSpace } from "./fixtures/mobile-catalog.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -84,6 +86,16 @@ const served = async (url: string) => (await admin.get(url)).statusCode;
 const imageDoc = (...urls: string[]) => ({ type: "doc", content: urls.map((src) => ({ type: "image", attrs: { src } })) });
 const doc = (...urls: string[]) => JSON.stringify(imageDoc(...urls));
 const fileId = (url: string) => url.split("/").at(-1)!;
+
+it("rejects a cover draft above the storage ceiling without charging the failed image", async () => {
+  const id = await page("Quota cover");
+  const scope = { kind: "instance" } as const;
+  patchPolicy(app.db, scope, 0, { limits: { storageBytes: png.length - 1 } });
+  const denied = await requestUpload(id);
+  expect(denied.statusCode, denied.body).toBe(413);
+  expect(denied.json().error).toBe("storage_limit");
+  expect(storageUsage(app.db, scope)).toEqual({ usedBytes: 0, reservedBytes: 0 });
+});
 
 async function deviceCoverThenReplace(id: string, before?: (url: string) => void) {
   const cover = await upload(id);

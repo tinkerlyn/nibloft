@@ -12,6 +12,7 @@ import {
   mobileCommandRevisionSchema,
   mobileCommandRevisionsBatchSchema,
   MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES,
+  MOBILE_STORAGE_LIMITED_COMMANDS_HEADER,
 } from "../reuse/contracts";
 import type { ConnectionClient, RequestOptions } from "../connection/client";
 import { mobileApiPrefix } from "../connection/client";
@@ -47,6 +48,10 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     const current = operations();
     return current !== unverified && current?.commands?.exactCellBases === true;
   };
+  const supportsFileCellUpload = () => {
+    const current = operations();
+    return current !== unverified && current?.assets?.fileCellUpload === true;
+  };
 
   async function commands(
     input: { incarnation: string; commands: MobileDeviceCommand[] },
@@ -55,26 +60,54 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
   ) {
     // Discovery may refresh while the connection waits for credentials.
     const exact = input.commands.some((command) => command.type === "row.setCells" && command.payload.exactBases);
+    const fileUpload = input.commands.some((command) => command.type === "row.setCells" && command.payload.fileUploadId);
     const beforeSend = () => {
-      if (exact && !supportsExactCellBases()) throw new ConnectionError("update_server", { delivery: "unsent" });
+      if ((exact && !supportsExactCellBases()) || (fileUpload && !supportsFileCellUpload())) {
+        throw new ConnectionError("update_server", { delivery: "unsent" });
+      }
       return guard?.beforeSend?.();
     };
-    const result = await request(pinned(session), "/commands", { ...guard, method: "POST", body: input, beforeSend });
-    if (input.commands[0]?.type !== "gallery.create" && input.commands[0]?.type !== "inbox.capture") return mobileCommandResultsSchema.parse(result);
+    let storageLimited: string | undefined;
+    const result = await request(pinned(session), "/commands", {
+      ...guard,
+      method: "POST",
+      body: input,
+      beforeSend,
+      ...(fileUpload && {
+        observeResponseHeaders: (headers) => {
+          storageLimited = headers[MOBILE_STORAGE_LIMITED_COMMANDS_HEADER];
+        },
+      }),
+    });
+    if (input.commands[0]?.type !== "gallery.create" && input.commands[0]?.type !== "inbox.capture") {
+      const body = mobileCommandResultsSchema.parse(result);
+      return storageLimited ? { ...body, storageLimitedCommandIds: new Set(storageLimited.split(",").map((id) => id.trim())) } : body;
+    }
     const parsed = mobileCommandResultsSchema.safeParse(result);
     if (!parsed.success) throw new ConnectionError("malformed");
     return parsed.data;
   }
 
   return {
+    timerLogAccountId: identity.userId,
     captureCommand: commands,
+    policyClock: connection.policyClock,
+    bearerRevision: typeof connection.bearerRevision === "function" ? () => connection.bearerRevision(identity) : undefined,
+    clientPolicy: (session, workspaceId, signal, observeOfflineDeadline) =>
+      request(pinned(session), workspaceId === undefined ? "/account/policy" : "/workspaces/" + encodeURIComponent(workspaceId) + "/policy", {
+        signal,
+        observeOfflineDeadline,
+        retryRead: false,
+        timeoutMs: 3_000,
+        maxResponseBytes: 16 * 1024,
+      }),
     async fileCreationEnabled(session, signal) {
       const result = await pinned(session).request("/api/capabilities", { signal });
       const types = record(record(result.notModified ? undefined : result.data).pageTypes).creatable;
       if (!Array.isArray(types)) throw new ConnectionError("malformed");
       return types.includes("file");
     },
-    sendFilePage: (session, id, fields, file, signal) => pinned(session).postFilePage(id, fields, file, signal),
+    sendFilePage: (session, id, fields, file, signal, check) => pinned(session).postFilePage(id, fields, file, signal, check),
     libraryMetadata: () => operations()?.catalog?.libraryMetadata === true,
     libraryLinks: {
       supported: () => operations()?.library?.pageLinks === true,
@@ -113,16 +146,17 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     supportsPageAction: (capability) => operations()?.commands?.[capability] === true,
     lifecycleRevisions: () => operations()?.catalog?.lifecycleRevisions === true,
     coverRevisions: () => operations()?.catalog?.coverRevisions === true,
-    prepareCover: (id, context, draft, file, signal, operationId) => coverPreparation(
+    prepareCover: (id, context, draft, file, signal, operationId, beforeSend) => coverPreparation(
       pinned(context.session),
       operations()?.assets?.coverUpload === true,
       operations()?.assets?.coverGallery === true,
       operations()?.assets?.coverReplay === true,
-    )(id, context, draft, file, signal, operationId),
+    )(id, context, draft, file, signal, operationId, beforeSend),
     supportsSidebarCommands: () => operations()?.commands?.sidebar === true,
     supportsPropertyCommands: () => operations()?.commands?.properties === true,
     supportsExactCellDependencies: () => operations()?.commands?.exactCellDependencies === true,
     supportsExactCellBases,
+    supportsFileCellUpload,
     async revalidateCellSupport() {
       try {
         await connection.checkServerProfile(identity);
@@ -158,6 +192,7 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
           timerSync: personal && personal.timerSync === true,
           timerTracking: personal?.timerSync === true && personal.timerTracking === true,
           timerLogRenewal: personal?.timerLogRenewal === true,
+          timerLogDestination: personal?.timerLogDestination === true,
         };
       },
       () => connection.checkServerProfile(identity),
@@ -190,9 +225,22 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     },
     commands,
     sidebarCommands: commands,
-    async timerCommand(input, session) {
+    async timerCommand(input, session, guard) {
       const operation = timerRoutes[input.command.type];
-      return mobileCommandResultsSchema.parse(await request(pinned(session), "/personal/timer/" + operation, { method: "POST", body: input }));
+      const bound = input.command.type === "timer.log" && input.command.payload.input.destination !== undefined;
+      const verifyCapability = () => {
+        if (bound && operations()?.personal?.timerLogDestination !== true) throw new ConnectionError("update_server", { delivery: "unsent" });
+      };
+      const beforeSend = Object.assign(() => {
+        verifyCapability();
+        return guard?.beforeSend?.();
+      }, {
+        checkAtDispatch: () => {
+          verifyCapability();
+          guard?.beforeSend?.checkAtDispatch?.();
+        },
+      });
+      return mobileCommandResultsSchema.parse(await request(pinned(session), "/personal/timer/" + operation, { method: "POST", body: input, beforeSend }));
     },
     supportsRevisionsBatch: () => operations()?.commands?.revisionsBatch === true,
     async revisionsBatch(ids, session) {

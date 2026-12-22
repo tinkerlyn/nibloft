@@ -15,6 +15,7 @@ import {
   rejectedGesture,
   sameEpoch,
   sortedItems,
+  storageRefused,
   type Gesture,
   type Manifest,
   type PageState,
@@ -25,6 +26,8 @@ import { confirmsEffect, hasExactRecovery, reapplyGesture, recoveryDifference } 
 import { CoordinationLost, type Guard, type SurfaceStorage } from "./storage";
 import { SurfaceHttpError, type SurfaceTransport } from "./transport";
 import { randomId } from "../../lib/browser";
+import type { RecoveryScope } from "../../team-draft-recovery/client";
+import { isolatedInk } from "../../team-draft-recovery/ink-journal";
 
 type Failure = CommitFailure["result"];
 const rejected = (error: string): Failure => ({ outcome: "rejected", error });
@@ -45,6 +48,7 @@ export interface SyncOptions {
   transport: SurfaceTransport;
   storage: SurfaceStorage;
   active?: () => boolean;
+  inkRecovery?: { begin(): RecoveryScope | undefined; accepts(scope: RecoveryScope): boolean };
   sessionStamp?: () => string | undefined;
   sessionChanging?: () => boolean;
   stableSession?: (work: () => Promise<void>, signal: AbortSignal) => Promise<void>;
@@ -184,10 +188,18 @@ export class SyncedSurfaceStore implements SurfaceStore {
     void this.update(unchanged, false).then(() => this.run());
   };
 
-  getRecovery = () => (this.paused ? [] : [...this.state.journal.values()].filter((entry) => entry.phase === "recovery"));
+  getRecovery = () =>
+    this.authorizedLocally() && !this.state.unavailable
+      ? [...this.state.journal.values()].filter((entry) => entry.phase === "recovery" && !entry.heldForAccess && !storageRefused(entry))
+      : [];
 
   recoveryExport = (includePending = false) => {
-    const source = this.authorizedLocally() ? [...this.state.journal.values()].filter((g) => g.phase === "recovery" || (includePending && outstanding(g))) : [];
+    const source =
+      this.authorizedLocally() && !this.state.unavailable
+        ? [...this.state.journal.values()].filter(
+            (g) => !g.heldForAccess && ((g.phase === "recovery" && !storageRefused(g)) || (includePending && outstanding(g))),
+          )
+        : [];
     return {
       format: "nibloft-surface-recovery",
       version: 1,
@@ -229,7 +241,14 @@ export class SyncedSurfaceStore implements SurfaceStore {
 
   private recoverableMutation(id: string) {
     const entry = this.state.journal.get(id);
-    return this.issueEdit() && !this.reviewNeedsPull && entry?.phase === "recovery" && this.compareRecovery(entry) !== "same" ? entry : undefined;
+    return this.issueEdit() &&
+      !this.reviewNeedsPull &&
+      entry?.phase === "recovery" &&
+      !entry.heldForAccess &&
+      !storageRefused(entry) &&
+      this.compareRecovery(entry) !== "same"
+      ? entry
+      : undefined;
   }
 
   canReapply = (id: string) => {
@@ -342,6 +361,7 @@ export class SyncedSurfaceStore implements SurfaceStore {
 
   private removeRecovery(id: string) {
     return this.update((state) => {
+      if (!this.authorizedLocally() || state.unavailable || state.journal.get(id)?.heldForAccess) return state;
       const journal = new Map(state.journal);
       journal.delete(id);
       return { ...state, journal };
@@ -350,10 +370,87 @@ export class SyncedSurfaceStore implements SurfaceStore {
 
   discardRecovery = async () => {
     if (!this.authorizedLocally()) return;
-    await this.update((state) => ({
-      ...state,
-      journal: new Map([...state.journal].filter(([, entry]) => entry.phase !== "recovery")),
-    }));
+    await this.update((state) => {
+      if (!this.authorizedLocally() || state.unavailable) return state;
+      const journal = new Map([...state.journal].filter(([, entry]) => entry.phase !== "recovery" || entry.heldForAccess || storageRefused(entry)));
+      return journal.size < state.journal.size ? { ...state, journal } : state;
+    });
+  };
+
+  private canManageStorageRefusals() {
+    return this.started && this.isReady() && this.issueEdit() && !this.options.sessionChanging?.();
+  }
+
+  private canRetryStorageEntry(state: PageState, entry: Gesture) {
+    const manifest = state.manifest;
+    return (
+      !!manifest &&
+      "actions" in manifest &&
+      manifest.actions.edit &&
+      !state.frozen &&
+      sameEpoch(manifest.epoch, entry.operation) &&
+      entry.touched.every((id) => {
+        const scope = manifest.scopes.find((scope) => scope.id === id);
+        const effect = entry.scopes.find(({ after }) => after.id === id);
+        // A scope created by this gesture may still be absent. For a restore, it must still be in the trash.
+        return effect && !effect.before ? !scope : !!scope && !!scope.deletedAt === !!effect?.before?.deletedAt;
+      })
+    );
+  }
+
+  retryStorageRefusals = async () => {
+    if (!this.canManageStorageRefusals() || this.disconnected) return;
+    const refused = new Map([...this.state.journal].filter(([, entry]) => storageRefused(entry)));
+    if (!refused.size) return;
+    const generation = this.authGeneration;
+    const stamp = this.options.sessionStamp?.();
+    // Recheck the page before requeueing. A deferred or unsuccessful pull leaves the drafts parked.
+    await this.refresh();
+    let queued = false;
+    await this.update((state) => {
+      if (
+        !this.canManageStorageRefusals() ||
+        this.needsPull ||
+        this.reviewNeedsPull ||
+        this.disconnected ||
+        this.error ||
+        this.authGeneration !== generation ||
+        this.verifiedStamp !== stamp ||
+        this.options.sessionStamp?.() !== stamp
+      )
+        return state;
+      const journal = new Map(state.journal);
+      for (const [id, original] of refused) {
+        const current = journal.get(id);
+        if (
+          !current ||
+          current.heldForAccess ||
+          !storageRefused(current) ||
+          current.attempts !== original.attempts ||
+          !this.canRetryStorageEntry(state, current)
+        )
+          continue;
+        // A refusal is definitive. Keep the operation ID and preconditions for exactly-once delivery.
+        journal.set(id, { ...current, phase: "queued", failure: undefined, uncertain: false });
+        queued = true;
+      }
+      return queued ? { ...state, journal } : state;
+    });
+    if (queued) await this.run();
+  };
+
+  discardStorageRefusals = async () => {
+    if (!this.canManageStorageRefusals()) return;
+    const refused = new Map([...this.state.journal].filter(([, entry]) => storageRefused(entry)));
+    await this.update((state) => {
+      if (!this.canManageStorageRefusals() || !state.manifest || !("actions" in state.manifest) || !state.manifest.actions.edit) return state;
+      const journal = new Map(state.journal);
+      for (const [id, original] of refused) {
+        const current = journal.get(id);
+        if (current && !current.heldForAccess && storageRefused(current) && current.attempts === original.attempts) journal.delete(id);
+      }
+      return journal.size < state.journal.size ? { ...state, journal } : state;
+    });
   };
 
   private authorizedLocally() {
@@ -376,7 +473,8 @@ export class SyncedSurfaceStore implements SurfaceStore {
 
   private publish() {
     const previous = this.view;
-    const visible = this.authorizedLocally() && this.isReady();
+    const hasLocalAccess = this.authorizedLocally() && !this.state.unavailable;
+    const visible = hasLocalAccess && this.isReady();
     this.view = project(visible ? this.state : emptyPage(), visible ? this.provisional : []);
     const scopes = [...this.view.scopes.values()].sort(compareByOrder);
     const scopesChanged = scopes.length !== this.scopeList.length || scopes.some((scope, index) => scope !== this.scopeList[index]);
@@ -404,20 +502,23 @@ export class SyncedSurfaceStore implements SurfaceStore {
     const actions = manifest && "actions" in manifest ? manifest.actions : undefined;
     const reason = !this.account ? "public" : (this.readOnly ?? (actions && !actions.edit ? actions.reason : undefined));
     // A gesture shown on screen but not yet in the journal is not kept anywhere yet: it is "saving", even offline.
-    const unsaved = this.provisional.filter((g) => !this.state.journal.has(g.operation.opId)).length;
-    const pending = unsaved + [...this.state.journal.values()].filter(outstanding).length;
+    const unsaved = hasLocalAccess ? this.provisional.filter((g) => !this.state.journal.has(g.operation.opId)).length : 0;
+    const pending = hasLocalAccess ? unsaved + [...this.state.journal.values()].filter(outstanding).length : 0;
     const recovery = this.getRecovery().length;
+    const refused = this.canManageStorageRefusals() ? [...this.state.journal.values()].filter((entry) => !entry.heldForAccess && storageRefused(entry)) : [];
     const error =
       this.error ??
       this.state.unavailable ??
       (this.state.frozen || (manifest && this.options.instanceFence?.read() === manifest.epoch.incarnation) ? "rollback" : undefined);
     const status: SurfaceStatus = {
-      state: reason ? "readOnly" : unsaved ? "saving" : this.disconnected ? "offline" : recovery ? "conflict" : pending ? "saving" : "saved",
+      state: reason ? "readOnly" : unsaved ? "saving" : this.disconnected ? "offline" : recovery || refused.length ? "conflict" : pending ? "saving" : "saved",
       pending,
       ready: visible,
       disconnected: this.disconnected,
       recovery,
       recoveryVersion: recovery ? this.recoveryVersion : undefined,
+      storageRefused: refused.length > 0,
+      canRetryStorage: !this.disconnected && refused.some((entry) => this.canRetryStorageEntry(this.state, entry)),
       durable: this.options.storage.durable,
       canEdit: this.isReady() && this.issueEdit(),
       readOnlyReason: reason,
@@ -445,7 +546,7 @@ export class SyncedSurfaceStore implements SurfaceStore {
         if (entry.phase === "acknowledged" && entry.receipt) this.settle(id, entry.receipt);
         if (entry.phase === "recovery" && entry.failure && was?.phase !== "recovery") {
           this.settle(id, entry.failure);
-          for (const listener of this.failures) listener({ mutations: entry.operation.mutations, result: entry.failure });
+          if (!entry.heldForAccess) for (const listener of this.failures) listener({ mutations: entry.operation.mutations, result: entry.failure });
         }
       }
     });
@@ -463,7 +564,9 @@ export class SyncedSurfaceStore implements SurfaceStore {
     return Promise.resolve(result);
   }
 
-  commit = async (input: SurfaceMutation[], intent?: SurfaceIntent): Promise<CommitResult> => {
+  beginInkRecovery = () => this.issueEdit() ? this.options.inkRecovery?.begin() : undefined;
+
+  commit = async (input: SurfaceMutation[], intent?: SurfaceIntent, freshInk?: RecoveryScope): Promise<CommitResult> => {
     const mutations = structuredClone(input);
     if (!this.isReady() || !this.issueEdit()) return this.refuse(mutations, rejected("read_only"));
     const manifest = this.state.manifest!;
@@ -550,6 +653,9 @@ export class SyncedSurfaceStore implements SurfaceStore {
         return entry;
       }
       if (intent) entry.intent = structuredClone(intent);
+      if (freshInk && this.account && this.options.storage.durable && this.options.inkRecovery?.accepts(freshInk) && isolatedInk(entry, this.account)) {
+        entry.teamDraft = { ...freshInk, draftRef: randomId() };
+      }
       entries.push(entry);
       if (groups.length > 1) view = project(this.state, [...this.provisional, ...entries]);
     }
@@ -777,7 +883,9 @@ export class SyncedSurfaceStore implements SurfaceStore {
         for (const id of entry.touched) if (!entry.covered?.includes(id)) wanted.add(id);
     }
     // Recovery is compared with, and copied against, the current server state of the sheets it touches.
-    for (const entry of this.getRecovery()) for (const id of entry.touched) wanted.add(id);
+    for (const entry of this.state.journal.values()) {
+      if (entry.phase === "recovery" && !entry.heldForAccess) for (const id of entry.touched) wanted.add(id);
+    }
     if (manifest.pageType === "whiteboard") for (const scope of openScopes(manifest)) wanted.add(scope.id);
 
     for (const scope of openScopes(manifest)) {
@@ -822,7 +930,7 @@ export class SyncedSurfaceStore implements SurfaceStore {
     const expiredBefore = Date.now() - ACKNOWLEDGED_RETENTION;
     const eligible = (state: PageState, entry: Gesture) =>
       entry.phase === "recovery"
-        ? hasExactRecovery(entry, state)
+        ? !entry.heldForAccess && !storageRefused(entry) && hasExactRecovery(entry, state)
         : this.options.storage.durable &&
           entry.phase === "acknowledged" &&
           !entry.uncertain &&
@@ -891,6 +999,10 @@ export class SyncedSurfaceStore implements SurfaceStore {
       }
       let journal = next.journal;
       for (const [id, entry] of journal) {
+        if (entry.heldForAccess && "actions" in manifest && manifest.actions.edit) {
+          if (journal === next.journal) journal = new Map(journal);
+          journal.set(id, { ...entry, heldForAccess: undefined });
+        }
         if (entry.phase !== "acknowledged" || entry.covered?.length === entry.touched.length) continue;
         const covered = [...new Set([...(entry.covered ?? []), ...entry.touched.filter((scopeId) => !present.has(scopeId))])];
         if (covered.length === (entry.covered?.length ?? 0)) continue;

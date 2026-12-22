@@ -14,6 +14,7 @@ import { InputPolicy } from "../ink/policy";
 import { readTools, saveTools, widthsOf, type ToolSettings } from "../ink/tools";
 import { keyAfter, keyBetweenLoose } from "../order";
 import { liveSheets, sameSheets, useSurfaceScopes, useSurfaceStatus, type CommitFailure, type SurfaceStore } from "../store";
+import { StorageLimitNotice } from "../StorageLimitNotice";
 import type { Bounds, NewItem, SurfaceItem, SurfaceMutation, SurfaceScope } from "../types";
 import { columnLayout, currentSheet, nearSheets, scaleFor, SHEET_HEADER, clampScale, zoomStep, sheetHeight, type ZoomMode } from "./layout";
 import { DEFAULT_PAPER, paperOf, SHEET_SIZES, SHEET_WIDTH, type PaperKind } from "./paper";
@@ -39,7 +40,7 @@ export interface NotebookSurfaceProps {
 }
 
 type Gesture =
-  | { kind: "ink"; handle: SheetHandle; samples: InkSample[]; style: StrokeStyle; t0: number; stroke: Omit<Stroke, "points"> }
+  | { kind: "ink"; handle: SheetHandle; samples: InkSample[]; style: StrokeStyle; t0: number; stroke: Omit<Stroke, "points">; recovery?: ReturnType<NonNullable<SurfaceStore["beginInkRecovery"]>> }
   | {
       kind: "erase";
       handle: SheetHandle;
@@ -145,7 +146,15 @@ export default function NotebookSurface({ pageId, store, canEdit, toolbarSlot, p
   const [darkPaperPref, setDarkPaperPref] = useState(() => readFlag(DARK_PAPER_KEY) ?? false);
   const dark = darkTheme && darkPaperPref;
   const [notice, setNotice] = useState<Notice | null>(null);
-  const history = useMemo(() => new UndoHistory({ onDropped: (result) => setNotice({ text: failureText(result, true) }) }), []);
+  const history = useMemo(
+    () =>
+      new UndoHistory({
+        onDropped: (result) => {
+          if (result.error !== "storage_limit") setNotice({ text: failureText(result, true) });
+        },
+      }),
+    [],
+  );
   const canUndo = useSyncExternalStore(
     (n) => history.subscribe(n),
     () => history.canUndo,
@@ -219,7 +228,7 @@ export default function NotebookSurface({ pageId, store, canEdit, toolbarSlot, p
 
   useEffect(() => {
     const off = store.onFailure((failure) => {
-      if (failure.result.error !== "closed") setNotice({ text: failureText(failure.result) });
+      if (failure.result.error !== "closed" && failure.result.error !== "storage_limit") setNotice({ text: failureText(failure.result) });
     });
     return off;
   }, [store]);
@@ -516,7 +525,7 @@ export default function NotebookSurface({ pageId, store, canEdit, toolbarSlot, p
         };
         handle.live.setViewport(handle.region, handle.pixelsPerUnit);
         handle.live.begin(stroke, dark);
-        const g: Gesture = { kind: "ink", handle, samples: [point], style, t0, stroke };
+        const g: Gesture = { kind: "ink", handle, samples: [point], style, t0, stroke, recovery: store.beginInkRecovery?.() };
         gesture.current = g;
         const preview = finishStroke(g.samples, style, { tolerance: 0, t0 });
         if (preview) handle.live.draw(preview.points);
@@ -585,7 +594,7 @@ export default function NotebookSurface({ pageId, store, canEdit, toolbarSlot, p
           setNotice({ text: t("ink.notSaved") });
           return live.release();
         }
-        void history.record(store, [{ op: "create", item }], itemsEntry([], [{ item, rev: 1 }]));
+        void history.record(store, [{ op: "create", item }], itemsEntry([], [{ item, rev: 1 }]), undefined, g.recovery);
         layer.setItems(store.getItems(scopeId));
         layer.whenRendered(() => {
           if (gesture.current?.handle.live !== live || gesture.current.kind !== "ink") live.release();
@@ -794,6 +803,7 @@ export default function NotebookSurface({ pageId, store, canEdit, toolbarSlot, p
   return (
     <div ref={rootRef} className="relative flex h-full min-h-0 w-full flex-col bg-neutral-100 dark:bg-neutral-950" data-notebook={pageId}>
       {toolbarSlot === undefined ? toolbar : toolbarSlot ? createPortal(toolbar, toolbarSlot) : null}
+      {editable && <StorageLimitNotice store={store} status={status} />}
       <div className="relative flex min-h-0 flex-1">
         {stripOpen && sheets.length > 0 && (
           <SheetStrip

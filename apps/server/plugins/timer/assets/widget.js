@@ -42,7 +42,7 @@ export function timerComponents(React, nibloft, model, ui, Pickers, Account, Dur
 
   function TabTitle({ state }) {
     const time = useClock();
-    React.useEffect(() => {
+    React.useLayoutEffect(() => {
       if (state.status !== "running") return;
       const prefix = `${time} ${icon(state)} · `;
       const apply = () => {
@@ -222,8 +222,9 @@ export function timerComponents(React, nibloft, model, ui, Pickers, Account, Dur
     const [discarding, setDiscarding] = React.useState(false);
     const tracker = trackers.find(({ id }) => id === state.trackerId);
     const idle = state.status === "idle";
-    const columns = useResource(tracker ? `/databases/${tracker.databaseId}/columns` : null, 0, trackers);
-    const totals = useResource(tracker ? `/trackers/${tracker.id}/totals?now=${localTime(Date.now()).slice(0, 10)}T00:00` : null, 0, logVersion);
+    const showTracker = tracker && !view.selectionLocked;
+    const columns = useResource(showTracker ? `/databases/${tracker.databaseId}/columns` : null, 0, trackers);
+    const totals = useResource(showTracker ? `/trackers/${tracker.id}/totals?now=${localTime(Date.now()).slice(0, 10)}T00:00` : null, 0, logVersion);
     const context = useResource(
       idle && trackers.length && currentPage?.kind === "row" && currentPage.databaseId ? `/context/${encodeURIComponent(currentPage.databaseId)}` : null,
       0,
@@ -241,7 +242,10 @@ export function timerComponents(React, nibloft, model, ui, Pickers, Account, Dur
         .catch(() => null);
       const option = selected?.options.find(({ id }) => id === currentPage.id);
       if (!option) return;
-      await model.command("track", { id: match.trackerId, fields: { ...option.fills, [match.propertyId]: [currentPage.id] }, start: true });
+      await model.command("track", {
+        id: match.trackerId, databaseId: currentPage.databaseId,
+        fields: { ...option.fills, [match.propertyId]: [currentPage.id] }, start: true,
+      });
     }
 
     return h(
@@ -284,7 +288,7 @@ export function timerComponents(React, nibloft, model, ui, Pickers, Account, Dur
         { className: "timer-row timer-center" },
         h(Button, { tone: "primary", "data-timer-autofocus": "", onClick: () => model.command("toggle") }, t(toggle)),
         !idle && h(Button, { onClick: () => model.command("stop") }, t("stop")),
-        !idle && tracker && h(Button, { tone: "quiet", onClick: () => setDiscarding(true) }, t("discard")),
+        !idle && showTracker && h(Button, { tone: "quiet", onClick: () => setDiscarding(true) }, t("discard")),
         !idle && state.mode === "pomodoro" && h(Icon, { label: t("skip"), glyph: "skip", onClick: () => model.command("skip") }),
       ),
       h(
@@ -304,7 +308,7 @@ export function timerComponents(React, nibloft, model, ui, Pickers, Account, Dur
             h("option", { value: "_new" }, t("newTracker")),
           ),
         ),
-        tracker &&
+        showTracker &&
           h(
             React.Fragment,
             null,
@@ -334,6 +338,7 @@ export function timerComponents(React, nibloft, model, ui, Pickers, Account, Dur
         context.data?.match &&
           h(Button, { tone: "quiet", onClick: trackPage }, h(Glyph, { name: "resume" }), t("trackPage", { title: currentPage.title || t("untitled") })),
       ),
+      view.queue.filter(({ locked }) => locked).map((item) => h(LockedDraft, { key: item.id, item })),
       view.hiddenReview &&
         view.queue.some(({ review, entry }) => review && entry.entryId === view.hiddenReview) &&
         h(Button, { onClick: () => model.dismissReview(null) }, t("review")),
@@ -347,6 +352,32 @@ export function timerComponents(React, nibloft, model, ui, Pickers, Account, Dur
             void model.command("discard");
           },
         }),
+    );
+  }
+
+  function LockedDraft({ item }) {
+    const [busy, setBusy] = React.useState(false);
+    async function act(action) {
+      setBusy(true);
+      try {
+        await model.recover(item.id, action, (duration) => {
+          const url = URL.createObjectURL(new Blob([duration + "\n"], { type: "text/plain" }));
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = "nibloft-timer-duration.txt";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        });
+      } finally {
+        setBusy(false);
+      }
+    }
+    return h("div", { className: "timer-stack timer-separator" },
+      h("p", { className: "timer-caption" }, t(item.reason)),
+      item.recoverable && h("div", { className: "timer-actions" },
+        h(Button, { disabled: busy, onClick: () => void act("request") }, t("draftRequest")),
+        h(Button, { disabled: busy, onClick: () => void act("recover") }, t("draftRecover")),
+      ),
     );
   }
 
@@ -591,7 +622,7 @@ export function timerComponents(React, nibloft, model, ui, Pickers, Account, Dur
     const view = useView();
     const currentPage = nibloft.useCurrentPage();
     React.useEffect(() => model.mount(), []);
-    const tracker = view.trackers.find(({ id }) => id === view.state.trackerId);
+    const tracker = !view.selectionLocked && view.trackers.find(({ id }) => id === view.state.trackerId);
     const review = view.queue.find(({ review, held }) => review && held == null);
     const reviewId = review && view.hiddenReview !== review.entry.entryId ? review.entry.entryId : null;
     const awayId = view.away && view.hiddenAway !== view.away.at ? view.away.at : null;

@@ -20,6 +20,9 @@ import { InvalidDatabaseCell } from "../../databases.js";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { HttpError } from "../../http.js";
+import { publishFileCellUpload } from "../../file-cell-uploads.js";
+import { deviceFileCellUpload, checkDeviceFileCell } from "../assets/file-cell.js";
+import { checkWorkspaceStorageCapacity } from "../../storage-quota.js";
 import { assertUnlocked } from "../../locks.js";
 import { assertJsonPageType, insertPage, requireNewPageDestination } from "../../page-creation.js";
 import { checkPageMove, writePageEdit, writePageMove } from "../../page-editing.js";
@@ -155,7 +158,7 @@ const handlers: Handlers = {
   },
   "row.setCells": (ctx, command) => {
     const { tx, actor, revisions } = ctx;
-    const { id, databaseId, values } = command.payload;
+    const { id, databaseId, values, fileUploadId } = command.payload;
     const directProof = Object.fromEntries(Object.entries(command.base).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
     revisions.currentPage(tx, id, "editor", directProof);
     const { page: row } = requireRow(tx, actor.userId, databaseId, id, "editor");
@@ -163,9 +166,26 @@ const handlers: Handlers = {
     assertUnlocked(row);
     const fields = Object.keys(values).map((key) => `p:${key}`);
     if (fields.length === 0) throw invalidCommand("Supply at least one cell to edit.");
+    let writeValues = values;
+    const before = rowSnapshot(tx, databaseId, id);
+    if (fileUploadId) {
+      const upload = deviceFileCellUpload(tx, actor, fileUploadId);
+      if (!upload) throw new HttpError(409, "file_upload_unavailable", t("error.fileNotFound"));
+      const { propertyId, workspaceId, attachmentId, filename } = upload;
+      if (upload.rowId !== id || fields.length !== 1 || fields[0] !== `p:${propertyId}`) throw invalidCommand(t("error.invalidInput"));
+      checkDeviceFileCell(tx, actor.userId, { kind: "fileCell", databaseId, rowId: id, propertyId, workspaceId });
+      const submitted = values[propertyId];
+      if (!Array.isArray(submitted) || !submitted.some((file) => file?.id === attachmentId)) throw invalidCommand(t("error.invalidInput"));
+      if (upload.committed) return revisions.snapshot(tx, id, fields);
+      const current = before?.[propertyId];
+      if (upload.size > 0) checkWorkspaceStorageCapacity(tx, workspaceId);
+      publishFileCellUpload(tx, upload);
+      enqueueEffect(tx, actor, command.id, { type: "row_copy_files" });
+      writeValues = { [propertyId]: [...(Array.isArray(current) ? current : []), { id: attachmentId, name: filename }] };
+    }
     const edit = (() => {
       try {
-        return prepareRowEdit(tx, actor.userId, databaseId, id, { values }, true);
+        return prepareRowEdit(tx, actor.userId, databaseId, id, { values: writeValues }, true);
       } catch (error) {
         if (error instanceof InvalidDatabaseCell) throw new InvalidCommandCell(error.message, id, error.propertyId);
         throw error;
@@ -176,7 +196,6 @@ const handlers: Handlers = {
     revisions.compareCellTypes(tx, databaseId, id, base, fields);
     const reciprocalFields = resolveRelationBases(ctx, command, edit, base);
     const stamp = revisions.compare(tx, command, base, fields, reciprocalFields);
-    const before = rowSnapshot(tx, databaseId, id);
     const record = trackRelationBases(ctx, edit, before);
     writeRowEdit(tx, actor.userId, databaseId, id, edit);
     stamp();

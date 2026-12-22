@@ -1,4 +1,6 @@
 import { useFilePages } from "../file/useFilePages";
+import { inferenceScope, inferenceTestEnabled } from "../ai/entry";
+import { PageInferenceSheet } from "../ai/PageInferenceSheet";
 import { FileCellRefusals } from "../database/files/FileCellRefusals";
 import { withoutHeldFileEdits, writesFileCell } from "../database/files/refusals";
 import { useFileCellRuntime, useFileCellsSupported, useHeldFileEdits, useRefusedFiles } from "../database/files/useFileCells";
@@ -178,6 +180,7 @@ import { historyEntries, useRowTitles } from "./useRowTitles";
 export { useShell } from "./context";
 
 const smokeWidth = smokeShellWidth();
+const testInference = inferenceTestEnabled(typeof __DEV__ !== "undefined" && __DEV__ === true, process.env.EXPO_PUBLIC_NIBLOFT_TEST_TEXT_INFERENCE);
 
 type Props = {
   account: AccountConnection;
@@ -316,6 +319,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     };
   }, [account.identity, replica.held]);
   const page = selected.type === "page" ? catalog.pages.get(selected.id) : undefined;
+  const selectedWorkspace = page?.workspaceId;
+  useEffect(() => {
+    if (selectedWorkspace) replica.engine?.selectWorkspace?.(selectedWorkspace);
+  }, [replica.engine, selectedWorkspace]);
   const paneLayout = side && paneArrangement(size.pageWidth, size.pageHeight);
   const visiblePanes = displayedPanes(navigation, !!paneLayout && layoutClass !== "compact");
   const showingBoth = visiblePanes.length === 2;
@@ -435,6 +442,29 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   );
   const coverPage = coverPageId && catalog.pages.get(coverPageId);
   const iconPage = iconPageId ? catalog.pages.get(iconPageId) : undefined;
+  const isFocused = useIsFocused();
+  const [openInference, setOpenInference] = useState<string>();
+  const aiScope = inferenceScope(
+    sceneKey,
+    replica.authorization,
+    page,
+    page && catalog.spaces.get(page.workspaceId)?.role,
+    testInference &&
+      isFocused &&
+      catalogReady &&
+      !replica.sidebarGuest &&
+      !replica.tree.grantsPending &&
+      !replica.error &&
+      !account.recoveryPending &&
+      !account.deletionIntent &&
+      (account.state === "online" || account.state === "offline" || account.state === "connecting") &&
+      !!page &&
+      !documentRecovery.has(page.id),
+  );
+  const inferenceAction = aiScope && replica.canPrefetch ? "inference:" + aiScope : undefined;
+  useLayoutEffect(() => {
+    if (openInference && openInference !== aiScope) setOpenInference(undefined);
+  }, [openInference, aiScope]);
   const loadTrash = useCallback(
     async (cursor: Parameters<NonNullable<typeof replica.engine>["loadTrash"]>[0]) => replica.engine?.loadTrash(cursor),
     [replica.engine],
@@ -456,6 +486,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         pageEdits ? operations : undefined,
       ).filter(({ id }) => visiblePageAction(id, replica.offline))
     : [];
+  if (inferenceAction) titleMenu.push({ id: inferenceAction, title: t("inference.title"), group: 1 });
   const sharing = supportsSharing(server?.descriptor.operations);
   const sharingPage = sharing && sharingId ? catalog.pages.get(sharingId) : undefined;
   const shareClient = useMemo(() => sharingClient(connection.forAccount(account.identity).request), [account.identity]);
@@ -702,7 +733,6 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
 
   const handlers = useRef({ go, openBeside, back, setSidebar, showInspector, swap, focusOther, pin });
   const notificationTarget = useNotificationTarget();
-  const isFocused = useIsFocused();
   const mainStatus = usePaneStatus(visiblePanes.includes("main") ? main : undefined);
   const sideStatus = usePaneStatus(visiblePanes.includes("side") ? side : undefined);
   const offlinePage = usePageDownload({
@@ -836,6 +866,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
   }
 
   function changeSpace(id: string, collapsed: boolean) {
+    if (!collapsed && id.startsWith("space:")) replica.engine?.selectWorkspace?.(id.slice("space:".length));
     setSpaceCollapsed(sceneKey, id, collapsed);
     setClosed((previous) => {
       if (previous.has(id) === collapsed) return previous;
@@ -1134,6 +1165,10 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (action.startsWith("title:")) {
       const id = action.slice(6);
       if (!page || !offersPageAction(titleMenu, id)) return;
+      if (id === inferenceAction) {
+        if (replica.grantsCurrent()) setOpenInference(aiScope);
+        return;
+      }
       if (id === "importFiles" || id === "importCsv") return openImport(id, page.workspaceId, page.id);
       if (id === "rename")
         return Alert.prompt(
@@ -1856,7 +1891,9 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                 {copyText &&
                   button(
                     t(copyLabel ?? (command.type === "timer.log" ? "common.copy" : write ? "mobileDiscussion.copyCommentText" : "mobileDiscussion.copyText")),
-                    () => void copyShellText(copyText).catch(editError),
+                    () => void replica.engine?.canCopyNotSent?.(command.id).then((allowed) => {
+                      if (allowed) return copyShellText(copyText);
+                    }).catch(editError),
                   )}
                 {existingTimerEntry && button(t("mobileTracker.reviewEntry"), () => selectTimerReview?.(command.id))}
                 {existingTimerEntry && !existingTimerEntry.trashed && button(t("mobileTracker.openSavedEntry"), () =>
@@ -2307,6 +2344,17 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
         <ImportSheet entry={importEntry} identity={account.identity} imports={imports} close={() => setImportEntry(undefined)} />
       )}
       <TimerSheet open={timerOpen} onClose={() => setTimerOpen(false)} openSavedEntry={openDatabaseRow} />
+      {page && aiScope && openInference === aiScope && (
+        <PageInferenceSheet
+          key={aiScope}
+          identity={account.identity}
+          pageId={page.id}
+          pageTitle={pageTitle(page, t)}
+          online={replica.canPrefetch}
+          grantsCurrent={replica.grantsCurrent}
+          close={() => setOpenInference(undefined)}
+        />
+      )}
       {!timerOpen && <TimerFeedback />}
       {sharingPage && canReadShares(sharingPage.role) && replica.engine && (
         <SharingSheet

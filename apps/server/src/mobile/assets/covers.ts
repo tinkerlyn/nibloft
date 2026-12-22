@@ -20,12 +20,13 @@ import {
 import { cleanDeletedAttachments, insertAttachment } from "../../attachments.js";
 import { coverMaxBytes, discardCoverAttachment, pickPhoto } from "../../covers.js";
 import type { Db, DbLike } from "../../db/index.js";
-import { fileStore, holdFiles, streamToTemp } from "../../files.js";
+import { fileStore, streamToTemp } from "../../files.js";
 import { HttpError, notFound, parseBody } from "../../http.js";
 import { canonicalPayloadHash } from "../../page-creation.js";
 import { assertUnlocked } from "../../locks.js";
 import { requirePageRole } from "../../permissions.js";
 import { sha256OfFile } from "../../pdf.js";
+import { writeStoredAttachment } from "../../storage-quota.js";
 import { recheckMobileAccess, type MobileRouteScope } from "../access.js";
 import { assertMobileGeneration } from "../changes/assert-generation.js";
 import { commandTime } from "../commands/revisions.js";
@@ -60,7 +61,7 @@ function editor(db: DbLike, req: FastifyRequest, pageId: string, incarnation: st
   const { page } = requirePageRole(db, user.id, pageId, "editor");
   if (page.kind === "block") throw notFound();
   assertUnlocked(page);
-  return { userId: user.id, sessionId, createdAt: page.createdAt.getTime() };
+  return { userId: user.id, sessionId, workspaceId: page.workspaceId, createdAt: page.createdAt.getTime() };
 }
 
 /** A pending upload of this session with the operation ID `except` is the one being replayed and keeps its slot. */
@@ -118,35 +119,28 @@ function coverDraft(app: FastifyInstance, req: FastifyRequest, pageId: string, i
   ) => {
     const id = randomUUID();
     const url = `/api/attachments/${id}`;
-    let replayed: CoverPick | undefined;
     assertDraftCapacity(db, original.sessionId, named?.id);
-    await holdFiles([id], async () => {
-      try {
-        await put(id);
-        db.transaction(
-          (tx) => {
-            const current = editor(tx, req, pageId, incarnation);
-            if (current.createdAt !== original.createdAt) throw notFound();
-            // A concurrent request with the same operation may have committed while this one stored its bytes.
-            replayed = named && replay(tx, req, pageId, named);
-            if (replayed) return;
-            assertDraftCapacity(tx, current.sessionId);
-            insertAttachment(tx, { id, pageId, ...file, createdBy: current.userId });
-            const result = named ? JSON.stringify({ cover: url, credit, copied: true } satisfies CoverPick) : null;
-            tx.run(sql`INSERT INTO mobile_cover_drafts(attachment_id, session_id, expires_at, operation_id, operation_hash, operation_result)
-              VALUES (${id}, ${current.sessionId}, ${Date.now() + MOBILE_COMMAND_RETENTION_MS}, ${named?.id ?? null}, ${named?.hash ?? null}, ${result})`);
-          },
-          { behavior: "immediate" },
-        );
-      } catch (error) {
-        await store.remove(id).catch((err) => app.log.warn({ err }, "Could not discard cover upload"));
-        throw error;
-      }
-      if (replayed) await store.remove(id).catch((err) => app.log.warn({ err }, "Could not discard cover upload"));
-    });
-    if (replayed) return replayed.cover;
-    app.extractor.wake();
-    return url;
+    const result = await writeStoredAttachment(
+      db,
+      store,
+      { id, workspaceId: original.workspaceId, bytes: file.size },
+      () => put(id),
+      (tx) => {
+        const current = editor(tx, req, pageId, incarnation);
+        if (current.createdAt !== original.createdAt) throw notFound();
+        const replayed = named && replay(tx, req, pageId, named);
+        if (replayed) return { value: { cover: replayed.cover, created: false } };
+        assertDraftCapacity(tx, current.sessionId);
+        insertAttachment(tx, { id, pageId, ...file, createdBy: current.userId });
+        const receipt = named ? JSON.stringify({ cover: url, credit, copied: true } satisfies CoverPick) : null;
+        tx.run(sql`INSERT INTO mobile_cover_drafts(attachment_id, session_id, expires_at, operation_id, operation_hash, operation_result)
+          VALUES (${id}, ${current.sessionId}, ${Date.now() + MOBILE_COMMAND_RETENTION_MS}, ${named?.id ?? null}, ${named?.hash ?? null}, ${receipt})`);
+        return { value: { cover: url, created: true }, workspaceId: current.workspaceId };
+      },
+      (err) => app.log.warn({ err }, "Could not discard cover upload"),
+    );
+    if (result.created) app.extractor.wake();
+    return result.cover;
   };
 }
 

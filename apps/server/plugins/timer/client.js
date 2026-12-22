@@ -12,14 +12,16 @@ export function activate(nibloft) {
   let current;
   function account() {
     const user = nibloft.user();
-    if (!user) return null;
-    if (current?.model.user.id !== user.id) {
-      const model = createTimer(nibloft, user);
+    const session = nibloft.accountSession ? nibloft.accountSession() : user?.id;
+    if (!user || !session) return null;
+    if (current?.session !== session) {
+      const mayUse = () => nibloft.user()?.id === user.id && (!nibloft.accountSession || nibloft.accountSession() === session);
+      const model = createTimer(nibloft, user, mayUse);
       const components = ui(React, model);
       const { Pickers } = pickerComponents(React, components, model);
       const { Account, DurationFields } = settingsComponents(React, components, model);
       const timer = timerComponents(React, nibloft, model, components, Pickers, Account, DurationFields);
-      current = { model, Account, ...timer };
+      current = { session, model, Account, ...timer };
     }
     return current;
   }

@@ -11,6 +11,7 @@ import { requestLocale, withLocale } from "../i18n.js";
 import { assertUnlocked } from "../locks.js";
 import { getPageMeta } from "../pages.js";
 import { getChain, getWorkspaceRole, isTrashed, roleFromChain } from "../permissions.js";
+import { activeTeamRole } from "../team-workspaces.js";
 import { readScope, surfaceHead } from "../surface-store.js";
 import { authorizeMobileOperation, mobileOperations } from "./access/operations.js";
 import { requireStepUp } from "./parity/account-admin/step-up.js";
@@ -91,6 +92,15 @@ export function admitMobileRequest(req: FastifyRequest, reply: FastifyReply, con
 
 /** Use in preHandler and again inside a transaction after any asynchronous staging of a protected operation. */
 export function recheckMobileAccess(db: DbLike, req: FastifyRequest): MobileGrant {
+  return checkMobileAccess(db, req).grant;
+}
+
+export function recheckMobileAccessExpiry(db: DbLike, req: FastifyRequest): number {
+  const { accessExpiresAt, expiresAt, absoluteExpiresAt } = checkMobileAccess(db, req).session;
+  return Math.min(accessExpiresAt, expiresAt, absoluteExpiresAt);
+}
+
+function checkMobileAccess(db: DbLike, req: FastifyRequest) {
   if (!req.mobilePrincipal) throw unauthorized();
   const entry = scopeFor(req);
   const scope = devicePolicy(entry);
@@ -109,7 +119,7 @@ export function recheckMobileAccess(db: DbLike, req: FastifyRequest): MobileGran
       if (stepUp && !isOperatorRequest(req) && (!exceptSelfDevice || target !== found.principal.sessionId)) requireStepUp(db, found.principal, stepUp);
     }
     if (scope.kind === "account" && scope.stepUp) requireStepUp(db, found.principal, scope.stepUp);
-    return grant;
+    return { grant, session: found.session };
   });
 }
 
@@ -140,6 +150,10 @@ function authorizeScope(db: DbLike, principal: MobilePrincipal, scope: DeviceRou
     if (!valid) throw accessError("invalid_input", t("error.invalidInput"));
   }
   if (scope.kind === "instance") return { access: "viewer" };
+  if (scope.kind === "team") {
+    if (!activeTeamRole(db, params[scope.param] ?? "", user.id)) throw notFound();
+    return { access: "viewer" };
+  }
   if (scope.kind === "account") {
     const { target } = scope;
     if (target !== "self") {

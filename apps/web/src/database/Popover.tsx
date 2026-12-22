@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+const OVERLAYS = ".nt-pop, .nt-plugin-dialog:not([hidden])";
+
 /** Floating panel anchored under an element. Closes on outside click and Escape. */
 export function Popover({
   anchor,
@@ -40,13 +42,12 @@ export function Popover({
   }, [anchor, width, align]);
 
   useEffect(() => {
-    // A popover opened from this one (a menu inside a filter) sits later in the page: it is not "outside",
-    // and it closes first on Escape.
+    // Menus and plugin pickers opened from a popover sit later in the page and close first on Escape.
     const openedLater = (el: Element | null) =>
       !!el && !!ref.current && el !== ref.current && !!(ref.current.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (target instanceof Element && openedLater(target.closest(".nt-pop"))) return;
+      if (target instanceof Element && openedLater(target.closest(OVERLAYS))) return;
       if (ref.current && !ref.current.contains(target) && !anchor?.contains(target)) onClose();
     };
     // A press that a canvas takes for itself (an ink surface cancels pointerdown) is followed by no mousedown.
@@ -55,7 +56,7 @@ export function Popover({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      const pops = document.querySelectorAll(".nt-pop");
+      const pops = document.querySelectorAll(OVERLAYS);
       if (openedLater(pops[pops.length - 1] ?? null)) return;
       // Only this popover closes, not a dialog it sits in.
       e.preventDefault();

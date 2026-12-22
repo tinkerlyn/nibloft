@@ -1,16 +1,25 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { currentLocale, FormulaError, t, registerFormulaFunction, type ClientPluginInfo, type Locale } from "@nibloft/shared";
-import { api, ApiError } from "../lib/api";
+import { apiWithSource, ApiError, beginApiOperation } from "../lib/api";
+import {
+  acceptPluginList, personalPluginRefusal, pluginPolicy, pluginPolicySession, refreshWorkspacePluginDecision, subscribeClientPolicy,
+  waitForAccountPolicy, workspacePluginDecision, workspacePluginRefusal, workspacePluginVersion,
+} from "../lib/client-policy";
+import { sessionStamp, subscribeToSessionChange } from "../lib/session-change";
+import { authorizedPageWorkspace, hasPageAccessLoss, subscribeAuthorization, subscribeAuthorizationFence, workspaceAuthorization } from "../lib/offline-authorization";
 import type { SelectionPanel } from "../editor/selectionPanel";
 import type { JSONContent } from "@tiptap/core";
 import { Button, Modal } from "../components/ui";
 import type { UploadedFile } from "../editor/upload";
 import type { Action } from "../lib/actions";
-import { navigateFocusedPane } from "../lib/panes";
-import { getSessionUser } from "../lib/session";
+import { getFocusedPanePath, navigateFocusedPane, subscribeToPanePath } from "../lib/panes";
+import { getSessionUser, useSession } from "../lib/session";
 import { currentPage, useCurrentPage } from "./currentPage";
+import { captureContentAccess } from "../lib/content-access";
+import { readPluginResourceWorkspace } from "./resourceScope";
+import { timerDestinationAccess, timerRecovery, timerRecoveryScope, verifyTimerDestination, type TimerDestination } from "./timerAccess";
 
 /** What a plugin block's component receives. */
 export interface PluginBlockProps {
@@ -36,7 +45,15 @@ export interface PluginPropertyCellProps {
   variant: "table" | "panel";
 }
 
-/** Somewhere else files can come from (a cloud drive…): offered next to "upload" in pages and "File" columns. */
+export interface PluginFileCellContext {
+  databaseId: string;
+  rowId: string;
+  propertyId: string;
+  multiple: boolean;
+  signal: AbortSignal;
+}
+
+/** Somewhere else files can come from (a cloud drive…). */
 export interface PluginFileSource {
   /** Shown as "From <label>" and as a "/" command. */
   label: string;
@@ -46,6 +63,8 @@ export interface PluginFileSource {
   keywords?: string;
   /** Lets the user pick files and attaches copies of them to the page; resolves with nothing when cancelled. */
   pick: (ctx: { pageId: string; multiple: boolean }) => Promise<UploadedFile[] | undefined | null>;
+  /** Optional Files-cell picker. Return raw files so Nibloft can stage and commit them to this cell. */
+  pickForCell?: (ctx: PluginFileCellContext) => Promise<File[] | undefined | null>;
 }
 
 /** What an entry of the selection menu receives when it is chosen. */
@@ -128,6 +147,7 @@ export interface PluginPageInfo {
   title: string;
   icon: string | null;
   kind: "page" | "database" | "row";
+  workspaceId: string;
   databaseId: string | null;
 }
 
@@ -142,7 +162,7 @@ export interface ClientPluginApi {
    * Calls one of the plugin's server routes and hands over the answer as it arrives (for a route that returns
    * `nibloft.stream(…)`): read `response.body`. Throws, like `api`, when the route answers with an error.
    */
-  fetch: (path: string, init?: { method?: string; body?: unknown; signal?: AbortSignal }) => Promise<Response>;
+  fetch: (path: string, init?: PluginFetchOptions) => Promise<Response>;
   /** Adds entries to the menu shown on a selection (one menu per plugin: a second call replaces the first). */
   registerSelectionMenu: (menu: PluginSelectionMenu) => void;
   /** Adds a round button at the bottom right of pages, opening a panel beside the page (one per plugin). */
@@ -158,6 +178,17 @@ export interface ClientPluginApi {
   currentPage: () => PluginPageInfo | null;
   useCurrentPage: () => PluginPageInfo | null;
   user: () => { id: string; name: string; role: string } | null;
+  /** Changes when the signed-in plugin session or its access changes. */
+  accountSession: () => object | undefined;
+  waitForAccountPolicy: () => Promise<void>;
+  timerDrafts?: {
+    destination: (databaseId: string, workspaceId: string | undefined, signal: AbortSignal) => Promise<TimerDestination>;
+    mayUse: (destination: TimerDestination) => boolean;
+    accessLost: (destination: TimerDestination) => boolean;
+    scope: typeof timerRecoveryScope;
+    recovery: typeof timerRecovery;
+    subscribe: (listener: () => void) => () => void;
+  };
   onLive: (handler: (data: unknown) => void) => () => void;
   /** Renders a block declared in the manifest. */
   registerBlock: (blockId: string, component: React.ComponentType<PluginBlockProps>) => void;
@@ -174,21 +205,47 @@ export interface ClientPluginApi {
     /** A button: { variant: "primary" | "ghost" | "danger", ...button props }. */
     Button: typeof Button;
     /** Shows what `render` draws above the page, until it calls `close(value)`; resolves with that value. */
-    showDialog: <T>(render: (close: (value?: T) => void) => React.ReactNode) => Promise<T | undefined>;
+    showDialog: <T>(render: (close: (value?: T) => void) => React.ReactNode, signal?: AbortSignal) => Promise<T | undefined>;
   };
 }
 
 /** Draws a dialog in a root of its own, outside the page's content (whose styles it must not inherit). */
-function showDialog<T>(render: (close: (value?: T) => void) => React.ReactNode): Promise<T | undefined> {
+function showDialog<T>(render: (close: (value?: T) => void) => React.ReactNode, signal: AbortSignal | undefined, access: () => boolean): Promise<T | undefined> {
+  if (signal?.aborted || !access()) return Promise.resolve(undefined);
   return new Promise((resolve) => {
     const host = document.createElement("div");
+    host.className = "nt-plugin-dialog";
     document.body.appendChild(host);
     const root = createRoot(host);
+    let closed = false;
+    let fenced = false;
     const close = (value?: T) => {
+      if (closed) return;
+      closed = true;
+      stop();
+      stopNavigation();
+      stopPlugins();
+      stopSession();
+      signal?.removeEventListener("abort", fence);
       root.unmount();
       host.remove();
-      resolve(value);
+      resolve(fenced || !access() ? undefined : value);
     };
+    const fence = () => {
+      // Plugin pickers have their own root outside the app's authorization-keyed routes.
+      fenced = true;
+      host.hidden = true;
+      queueMicrotask(() => close());
+    };
+    const stop = subscribeAuthorizationFence(fence);
+    const check = () => { if (!access()) fence(); };
+    const stopPlugins = subscribeToAppPlugins(check);
+    const stopSession = subscribeToSessionChange(check);
+    const path = getFocusedPanePath();
+    const stopNavigation = subscribeToPanePath(() => {
+      if (path !== getFocusedPanePath()) fence();
+    });
+    signal?.addEventListener("abort", fence, { once: true });
     root.render(React.createElement(React.Fragment, null, render(close)));
   });
 }
@@ -196,7 +253,12 @@ function showDialog<T>(render: (close: (value?: T) => void) => React.ReactNode):
 const renderers = new Map<string, React.ComponentType<PluginBlockProps>>();
 const loaded = new Map<string, Promise<void>>();
 const formulaStubs = new Map<string, () => void>();
+const formulaPlugins = new Map<string, string>();
 const enabled = new Set<string>();
+const enabledVersions = new Map<string, object>();
+let catalogueAccount: string | undefined;
+let catalogueSession: ReturnType<typeof pluginPolicySession>;
+let catalogueGeneration = 0;
 const sources = new Map<string, PluginFileSource>();
 const cells = new Map<string, React.ComponentType<PluginPropertyCellProps>>();
 const selectionMenuList = new Map<string, PluginSelectionMenu>();
@@ -206,6 +268,17 @@ const sidebarItems = new Map<string, PluginSidebarItem>();
 const commandLists = new Map<string, PluginCommand[]>();
 const accountSections = new Map<string, PluginAccountSection>();
 const liveHandlers = new Map<string, Set<(data: unknown) => void>>();
+let pickerAccess: (() => boolean) | undefined;
+
+function openScopedPicker<T>(access: () => boolean, open: () => T): T {
+  const previous = pickerAccess;
+  pickerAccess = access;
+  try {
+    return open();
+  } finally {
+    pickerAccess = previous;
+  }
+}
 
 let revision = 0;
 const appListeners = new Set<() => void>();
@@ -213,22 +286,52 @@ function appPluginsChanged() {
   revision++;
   appListeners.forEach((listener) => listener());
 }
+subscribeClientPolicy(appPluginsChanged);
+subscribeAuthorizationFence(appPluginsChanged);
 
-function subscribeToAppPlugins(listener: () => void) {
+function pluginAvailable(id: string) {
+  const policy = pluginPolicy();
+  return !policy?.denied && catalogueSession === pluginPolicySession() && catalogueAccount === policy?.accountId && getSessionUser()?.id === policy?.accountId && enabled.has(id);
+}
+
+export function subscribeToAppPlugins(listener: () => void) {
   appListeners.add(listener);
   return () => appListeners.delete(listener);
 }
 
+export function pluginAvailableInWorkspace(id: string, workspaceId?: string | null, pageId?: string) {
+  return !!workspaceId && pluginAvailable(id) && workspacePluginDecision(workspaceId, id) === "allowed" &&
+    (!pageId || (!hasPageAccessLoss(pageId) && (authorizedPageWorkspace(pageId) ?? workspaceId) === workspaceId));
+}
+
+export function capturePluginAccess(id: string, workspaceId?: string | null, pageId?: string) {
+  const policy = pluginPolicy();
+  const version = workspaceId ? workspacePluginVersion(workspaceId) : undefined;
+  const enabledVersion = enabledVersions.get(id);
+  const content = captureContentAccess(pageId, workspaceId ?? undefined);
+  const current = () => policy === pluginPolicy() && enabledVersion === enabledVersions.get(id) && (
+    workspaceId === undefined
+      ? pluginAvailable(id)
+      : !!workspaceId && content() && version === workspacePluginVersion(workspaceId) && pluginAvailableInWorkspace(id, workspaceId, pageId)
+  );
+  return current() ? current : () => false;
+}
+
+export function formulaPluginId(name: string) {
+  return formulaPlugins.get(name.toLowerCase());
+}
+
 /** Updates the app when contributions arrive, are replaced, or are turned off. */
 export const useAppPluginsVersion = () => React.useSyncExternalStore(subscribeToAppPlugins, () => revision);
-export const appWidgets = () => [...widgets].filter(([id]) => enabled.has(id));
-export const pluginSidebarItems = () => [...sidebarItems].filter(([id]) => enabled.has(id));
-export const pluginAccountSections = () => [...accountSections].filter(([id]) => enabled.has(id));
+export const appWidgets = () => [...widgets].filter(([id]) => pluginAvailable(id));
+export const pluginSidebarItems = () => [...sidebarItems].filter(([id]) => pluginAvailable(id));
+export const pluginAccountSections = () => [...accountSections].filter(([id]) => pluginAvailable(id));
 
 export function pluginActions(): Action[] {
   const actions: Action[] = [];
   for (const [id, commands] of commandLists) {
-    if (!enabled.has(id)) continue;
+    if (!pluginAvailable(id)) continue;
+    const policy = pluginPolicy();
     for (const command of commands) {
       try {
         if (command.when && !command.when()) continue;
@@ -241,7 +344,7 @@ export function pluginActions(): Action[] {
           shortcut: command.shortcut,
           section: "go",
           run: async () => {
-            if (enabled.has(id)) await command.run();
+            if (pluginPolicy() === policy && pluginAvailable(id)) await command.run();
           },
         });
       } catch (error) {
@@ -253,7 +356,7 @@ export function pluginActions(): Action[] {
 }
 
 export function dispatchPluginLive(pluginId: string, data: unknown) {
-  if (!enabled.has(pluginId)) return;
+  if (!pluginAvailable(pluginId)) return;
   const report = (error: unknown) => console.warn(`Plugin ${pluginId}: could not handle a live message`, error);
   for (const handler of [...(liveHandlers.get(pluginId) ?? [])]) {
     try {
@@ -265,20 +368,95 @@ export function dispatchPluginLive(pluginId: string, data: unknown) {
 }
 
 /** Page panels of enabled plugins, those that want to be shown now. */
-export const pagePanels = () =>
-  [...pagePanelList.entries()].filter(([id, p]) => enabled.has(id) && (p.visible?.() ?? true)).map(([id, panel]) => ({ id, panel }));
+export const pagePanels = (workspaceId: string | null, pageId: string) =>
+  [...pagePanelList.entries()].filter(([id, p]) => pluginAvailableInWorkspace(id, workspaceId, pageId) && (p.visible?.() ?? true)).map(([id, panel]) => ({ id, panel }));
 
 /** Selection menus of enabled plugins, those that want to be shown now. */
-export const selectionMenus = () =>
-  [...selectionMenuList.entries()].filter(([id, m]) => enabled.has(id) && m.actions.length && (m.visible?.() ?? true)).map(([id, menu]) => ({ id, menu }));
+export const selectionMenus = (workspaceId: string | null, pageId: string) =>
+  [...selectionMenuList.entries()].filter(([id, m]) => pluginAvailableInWorkspace(id, workspaceId, pageId) && m.actions.length && (m.visible?.() ?? true))
+    .map(([id, menu]) => ({ id, menu, current: capturePluginAccess(id, workspaceId, pageId) }));
+
+interface PluginFetchOptions {
+  method?: string;
+  body?: unknown;
+  signal?: AbortSignal;
+  /** A caller that reconciles conflicting data can read the original 409 response. */
+  acceptConflict?: boolean;
+}
+
+function pluginOffline() {
+  return new ApiError(0, "offline", t("offline.unavailable"));
+}
+
+function pluginDenied() {
+  return new ApiError(403, "plugins_off", t("policy.pluginsOff"));
+}
+
+function checkPluginSession(policy: ReturnType<typeof pluginPolicy>, stamp = sessionStamp()) {
+  if (policy !== pluginPolicy() || stamp !== sessionStamp()) {
+    throw new DOMException("Plugin session changed", "AbortError");
+  }
+  if (policy?.denied) throw pluginDenied();
+}
+
+async function pluginRequestWorkspace(pluginId: string, path: string, init: PluginFetchOptions): Promise<string | undefined> {
+  if (!["timer", "nextcloud", "assistant"].includes(pluginId)) return;
+  const body = init.body as { pageId?: unknown; rowId?: unknown; databaseId?: unknown; workspaceId?: unknown; trackerId?: unknown; destination?: TimerDestination } | undefined;
+  const timerLog = pluginId === "timer" && (path === "/log/bound" || (path === "/log" && typeof body?.trackerId === "string"));
+  if (timerLog) {
+    const destination = body?.destination;
+    if (!destination || destination.accountId !== pluginPolicy()?.accountId || !destination.databaseId || !destination.workspaceId) {
+      throw new ApiError(403, "offline_access_locked", t("offline.unavailable"));
+    }
+    return destination.workspaceId;
+  }
+  const timerDatabase = pluginId === "timer" && /^\/(?:databases|context)\/([^/?#]+)/.exec(path);
+  const resource = body?.rowId ?? body?.pageId ?? body?.databaseId ?? (timerDatabase ? decodeURIComponent(timerDatabase[1]!) : undefined);
+  if (typeof resource === "string") {
+    const workspace = authorizedPageWorkspace(resource) ?? await readPluginResourceWorkspace(resource, init.signal);
+    if (!workspace) throw pluginOffline();
+    return workspace;
+  }
+  return typeof body?.workspaceId === "string" ? body.workspaceId : undefined;
+}
 
 /** A plugin route, its answer handed over as it arrives. */
-async function pluginFetch(pluginId: string, path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<Response> {
+async function pluginFetch(pluginId: string, path: string, init: PluginFetchOptions = {}): Promise<Response> {
+  const policy = pluginPolicy();
+  const stamp = sessionStamp();
+  checkPluginSession(policy, stamp);
+  if (!navigator.onLine) throw pluginOffline();
+  const route = `/plugins/${pluginId}${path}`;
+  const method = init.method ?? (init.body === undefined ? "GET" : "POST");
+  // These Timer operations touch only personal plugin data. Tracker operations that use a
+  // database can also be denied by that workspace's policy.
+  const personal = pluginId === "timer" && (path === "/state" || path === "/prefs" || (path === "/trackers" && method === "GET"));
+  const workspaceId = personal ? undefined : await pluginRequestWorkspace(pluginId, path, init);
+  checkPluginSession(policy, stamp);
+  if (pluginId === "timer" && path === "/log/bound" && workspaceId) {
+    const { destination } = init.body as { destination: TimerDestination };
+    await verifyTimerDestination(destination.accountId, destination.databaseId, workspaceId, init.signal ?? AbortSignal.timeout(8000));
+    checkPluginSession(policy, stamp);
+  } else if (workspaceId) {
+    const decision = await refreshWorkspacePluginDecision(workspaceId, pluginId);
+    checkPluginSession(policy, stamp);
+    if (pluginId === "timer" && (path === "/log" || path === "/log/bound") && workspaceAuthorization(workspaceId) === "unavailable") {
+      throw new ApiError(404, "timer_destination_unavailable", t("error.notFound"));
+    }
+    if (decision === "denied") throw pluginDenied();
+    if (decision !== "allowed") throw pluginOffline();
+  }
+  init.signal?.throwIfAborted();
+  const scopeCurrent = workspaceId ? capturePluginAccess(pluginId, workspaceId) : undefined;
+  const workspaceRefusal = workspaceId ? workspacePluginRefusal(workspaceId, pluginId) : undefined;
+  const deny = personal ? personalPluginRefusal() : undefined;
+  const onError = beginApiOperation(route, method);
   let res: Response;
   try {
-    res = await fetch(`/api/plugins/${pluginId}${path}`, {
-      method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+    res = await fetch(`/api${route}`, {
+      method,
       credentials: "same-origin",
+      cache: "no-store",
       headers: init.body === undefined ? {} : { "content-type": "application/json" },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
       signal: init.signal,
@@ -287,71 +465,195 @@ async function pluginFetch(pluginId: string, path: string, init: { method?: stri
     if (init.signal?.aborted) throw e;
     throw new ApiError(0, "offline", t("offline.unavailable"));
   }
-  if (!res.ok) {
+  checkPluginSession(policy, stamp);
+  if (res.headers.has("x-nibloft-offline")) throw pluginOffline();
+  if (!res.ok && !(init.acceptConflict && res.status === 409)) {
     const data = res.headers.get("content-type")?.includes("application/json") ? await res.json().catch(() => null) : null;
-    throw new ApiError(res.status, data?.error ?? "error", data?.message ?? t("common.errorStatus", { status: res.status }));
+    checkPluginSession(policy, stamp);
+    if (res.status === 403 && data?.error === "plugins_off") {
+      deny?.();
+      workspaceRefusal?.();
+    }
+    throw onError(res.status, data, res.headers.get("retry-after"));
+  }
+  // An accepted Timer entry has a durable receipt and needs to be acknowledged in the personal queue.
+  if (scopeCurrent && !(pluginId === "timer" && (path === "/log" || path === "/log/bound")) && !scopeCurrent()) {
+    void res.body?.cancel().catch(() => {});
+    throw new DOMException("Plugin context changed", "AbortError");
   }
   return res;
 }
 
 /** Places to pick files from, of enabled plugins. */
-export const fileSources = () => [...sources.entries()].filter(([id]) => enabled.has(id)).map(([, s]) => s);
+export const fileSources = (workspaceId?: string | null, pageId?: string) =>
+  [...sources.entries()].flatMap(([id, source]) => {
+    const access = capturePluginAccess(id, workspaceId, pageId);
+    const current = () => sources.get(id) === source && access();
+    if (!current()) return [];
+    return [{
+      ...source,
+      current,
+      async pick(ctx: Parameters<PluginFileSource["pick"]>[0]) {
+        if (!current()) return [];
+        // Existing plugins open the standalone picker synchronously before awaiting the selected files.
+        const files = await openScopedPicker(current, () => source.pick(ctx));
+        return current() ? files : [];
+      },
+    }];
+  });
+
+/** Only sources with a private Files-cell picker participate in cell uploads. */
+export const fileCellSources = (workspaceId?: string | null, databaseId?: string) =>
+  [...sources.entries()].flatMap(([id, source]) => {
+    const pick = source.pickForCell;
+    const access = capturePluginAccess(id, workspaceId, databaseId);
+    const current = () => sources.get(id) === source && access();
+    if (typeof pick !== "function" || !current()) return [];
+    return [
+      {
+        id,
+        label: source.label,
+        icon: source.icon,
+        async pick(ctx: PluginFileCellContext) {
+          if (ctx.signal.aborted || !current()) return [];
+          const controller = new AbortController();
+          const signal = AbortSignal.any([ctx.signal, controller.signal]);
+          const fence = () => {
+            if (!current()) controller.abort();
+          };
+          const stop = [subscribeToAppPlugins(fence), subscribeToSessionChange(fence)];
+          let cancel!: () => void;
+          const cancelled = new Promise<undefined>((resolve) => {
+            cancel = () => resolve(undefined);
+            signal.addEventListener("abort", cancel, { once: true });
+          });
+          try {
+            const files = await Promise.race([openScopedPicker(current, () => pick.call(source, { ...ctx, signal })), cancelled]);
+            if (signal.aborted || !current() || files == null) return [];
+            if (!Array.isArray(files) || !files.every((file) => file instanceof File)) throw new ApiError(502, "internal", t("error.internal"));
+            return files;
+          } catch (error) {
+            if (signal.aborted || !current()) return [];
+            throw error;
+          } finally {
+            signal.removeEventListener("abort", cancel);
+            stop.forEach((unsubscribe) => unsubscribe());
+          }
+        },
+      },
+    ];
+  });
 
 /** The cell component of a plugin's column type, when the plugin is on. */
-export const propertyCell = (pluginId: string, typeId: string) => (enabled.has(pluginId) ? cells.get(`${pluginId}.${typeId}`) : undefined);
+export const propertyCell = (pluginId: string, typeId: string, workspaceId: string | null, databaseId?: string) =>
+  pluginAvailableInWorkspace(pluginId, workspaceId, databaseId) ? cells.get(`${pluginId}.${typeId}`) : undefined;
 
-export const blockRenderer = (pluginId: string, blockId: string) => (enabled.has(pluginId) ? renderers.get(`${pluginId}.${blockId}`) : undefined);
+export const blockRenderer = (pluginId: string, blockId: string, workspaceId: string | null, pageId?: string) =>
+  pluginAvailableInWorkspace(pluginId, workspaceId, pageId) ? renderers.get(`${pluginId}.${blockId}`) : undefined;
 
-async function loadClient(p: ClientPluginInfo) {
-  try {
-    const mod = await import(/* @vite-ignore */ p.clientUrl!);
-    const activate = mod.activate ?? mod.default;
-    if (typeof activate === "function") await activateClient(p, activate);
-  } catch (e) {
-    // One broken plugin must not break the editor: its blocks show a placeholder.
-    console.warn(`Plugin ${p.id}: could not load its browser code`, e);
-  }
+async function loadClient(p: ClientPluginInfo, generation: number) {
+  const mod = await import(/* @vite-ignore */ p.clientUrl!);
+  const activate = mod.activate ?? mod.default;
+  if (catalogueGeneration === generation && typeof activate === "function") await activateClient(p, activate);
 }
 
 /** Runs a plugin's browser code with the object it receives (apart from loading, which tests skip). */
 export async function activateClient(p: Pick<ClientPluginInfo, "id">, activate: (sdk: ClientPluginApi) => unknown) {
+  const generation = catalogueGeneration;
+  const activationSession = pluginPolicySession();
+  const ownsRegistration = () => generation === catalogueGeneration && activationSession === pluginPolicySession();
+  const checkSession = (policy: ReturnType<typeof pluginPolicy>, stamp?: string) => {
+    if (!ownsRegistration() || catalogueAccount !== policy?.accountId) throw new DOMException("Plugin session changed", "AbortError");
+    checkPluginSession(policy, stamp);
+    if (!enabled.has(p.id)) throw pluginDenied();
+  };
+  const scopedPage = (page: PluginPageInfo | null) =>
+    ownsRegistration() && page && pluginAvailableInWorkspace(p.id, page.workspaceId, page.id) ? page : null;
   const sdk: ClientPluginApi = {
     id: p.id,
     React,
     locale: currentLocale(),
-    api: (path, init) => api(`/plugins/${p.id}${path}`, init),
-    fetch: (path, init) => pluginFetch(p.id, path, init),
+    api: async <T>(path: string, init?: { method?: string; body?: unknown }) => {
+      const policy = pluginPolicy();
+      const stamp = sessionStamp();
+      checkSession(policy, stamp);
+      const response = await pluginFetch(p.id, path, init);
+      const data = response.headers.get("content-type")?.includes("application/json") ? await response.json() as T : null as T;
+      checkSession(policy, stamp);
+      return data;
+    },
+    fetch: async (path, init) => {
+      checkSession(pluginPolicy());
+      return pluginFetch(p.id, path, init);
+    },
     registerSelectionMenu: (menu) => {
+      if (!ownsRegistration()) return;
       selectionMenuList.set(p.id, menu);
+      appPluginsChanged();
     },
     registerPagePanel: (panel) => {
+      if (!ownsRegistration()) return;
       pagePanelList.set(p.id, panel);
+      appPluginsChanged();
     },
     registerAppWidget: (component) => {
+      if (!ownsRegistration()) return;
       widgets.set(p.id, component);
       appPluginsChanged();
     },
     registerSidebarItem: (item) => {
+      if (!ownsRegistration()) return;
       sidebarItems.set(p.id, item);
       appPluginsChanged();
     },
     registerAccountSection: (section) => {
+      if (!ownsRegistration()) return;
       accountSections.set(p.id, section);
       appPluginsChanged();
     },
     // The palette reads the commands each time it opens: changing them re-renders nothing, so a plugin may
     // register them again as its state changes.
     registerCommands: (commands) => {
+      if (!ownsRegistration()) return;
       commandLists.set(p.id, commands);
     },
-    navigate: navigateFocusedPane,
-    currentPage,
-    useCurrentPage,
+    navigate: (path) => { if (ownsRegistration()) navigateFocusedPane(path); },
+    currentPage: () => scopedPage(currentPage()),
+    useCurrentPage: () => {
+      useAppPluginsVersion();
+      return scopedPage(useCurrentPage());
+    },
     user: () => {
       const user = getSessionUser();
-      return user ? { id: user.id, name: user.name, role: user.role } : null;
+      const policy = pluginPolicy();
+      return ownsRegistration() && user && catalogueAccount === user.id && policy?.accountId === user.id && !policy.denied
+        ? { id: user.id, name: user.name, role: user.role }
+        : null;
     },
+    accountSession: () => (ownsRegistration() && pluginAvailable(p.id) ? pluginPolicy() : undefined),
+    waitForAccountPolicy,
+    ...(p.id === "timer" && {
+      timerDrafts: {
+        async destination(databaseId, workspaceId, signal) {
+          const policy = pluginPolicy();
+          const stamp = sessionStamp();
+          checkSession(policy, stamp);
+          const destination = await verifyTimerDestination(policy!.accountId, databaseId, workspaceId, signal);
+          checkSession(policy, stamp);
+          return destination;
+        },
+        mayUse: (destination) => ownsRegistration() && pluginAvailable(p.id) && destination.accountId === pluginPolicy()?.accountId && timerDestinationAccess(destination),
+        accessLost: (destination) => workspaceAuthorization(destination.workspaceId) === "unavailable",
+        scope: timerRecoveryScope,
+        recovery: timerRecovery,
+        subscribe(listener) {
+          const stop = [subscribeAuthorization(listener), subscribeClientPolicy(listener)];
+          return () => stop.forEach((unsubscribe) => unsubscribe());
+        },
+      } satisfies NonNullable<ClientPluginApi["timerDrafts"]>,
+    }),
     onLive: (handler) => {
+      if (!ownsRegistration()) return () => {};
       const handlers = liveHandlers.get(p.id) ?? new Set();
       handlers.add(handler);
       liveHandlers.set(p.id, handlers);
@@ -361,64 +663,156 @@ export async function activateClient(p: Pick<ClientPluginInfo, "id">, activate: 
       };
     },
     registerBlock: (blockId, component) => {
+      if (!ownsRegistration()) return;
       renderers.set(`${p.id}.${blockId}`, component);
     },
     registerPropertyType: (typeId, spec) => {
+      if (!ownsRegistration()) return;
       cells.set(`${p.id}.${typeId}`, spec.Cell);
     },
     registerFileSource: (source) => {
+      if (!ownsRegistration()) return;
       sources.set(p.id, source);
+      appPluginsChanged();
     },
-    ui: { Modal, Button, showDialog },
+    ui: { Modal, Button, showDialog: (render, signal) => {
+      const ownerPage = currentPage();
+      const scope = pickerAccess ?? (ownerPage
+        ? capturePluginAccess(p.id, ownerPage.workspaceId, ownerPage.id)
+        : capturePluginAccess(p.id));
+      return showDialog(render, signal, () => ownsRegistration() && scope());
+    } },
   };
   await activate(sdk);
 }
 
 /** The plugins turned on; the app's frame is drawn again when they change. */
 export function setEnabledPlugins(ids: readonly string[]) {
-  if (ids.length === enabled.size && ids.every((id) => enabled.has(id))) return;
+  const accountId = pluginPolicy()?.accountId;
+  const principal = pluginPolicySession();
+  if (catalogueSession === principal && ids.length === enabled.size && ids.every((id) => enabled.has(id))) return;
+  if (catalogueSession !== principal) {
+    catalogueGeneration++;
+    // An activation can keep account data in its closures. Activate again for the next account.
+    for (const contributions of [
+      loaded,
+      renderers,
+      sources,
+      cells,
+      selectionMenuList,
+      pagePanelList,
+      widgets,
+      sidebarItems,
+      commandLists,
+      accountSections,
+      liveHandlers,
+    ]) {
+      contributions.clear();
+    }
+    for (const remove of formulaStubs.values()) remove();
+    formulaStubs.clear();
+    formulaPlugins.clear();
+    enabledVersions.clear();
+  }
+  catalogueAccount = accountId;
+  catalogueSession = principal;
+  const next = new Set(ids);
+  for (const id of enabled) if (!next.has(id)) enabledVersions.delete(id);
+  for (const id of next) if (!enabledVersions.has(id)) enabledVersions.set(id, {});
   enabled.clear();
   for (const id of ids) enabled.add(id);
   appPluginsChanged();
 }
 
-async function loadPlugins(): Promise<ClientPluginInfo[]> {
-  const { plugins } = await api<{ plugins: ClientPluginInfo[] }>("/plugins");
+export async function loadPlugins(signal?: AbortSignal): Promise<ClientPluginInfo[]> {
+  const policy = pluginPolicy();
+  const principal = pluginPolicySession();
+  const {
+    data: { plugins },
+    fromOffline,
+  } = await apiWithSource<{ plugins: ClientPluginInfo[] }>("/plugins", signal);
+  const checkSession = () => {
+    signal?.throwIfAborted();
+    if (principal !== pluginPolicySession()) throw new DOMException("Plugin session changed", "AbortError");
+  };
+  checkSession();
+  if (!fromOffline && plugins.some((p) => p.enabled)) acceptPluginList(policy);
   setEnabledPlugins(plugins.filter((p) => p.enabled).map((p) => p.id));
+  const generation = catalogueGeneration;
   await Promise.all(
     plugins
       .filter((p) => p.enabled && p.clientUrl)
       .map((p) => {
         let promise = loaded.get(p.clientUrl!);
-        if (!promise) loaded.set(p.clientUrl!, (promise = loadClient(p)));
+        if (!promise) {
+          const url = p.clientUrl!;
+          promise = loadClient(p, generation).catch((error) => {
+            // A failed import must not permanently suppress later activation.
+            if (catalogueGeneration === generation) loaded.delete(url);
+            console.warn(`Plugin ${p.id}: could not load its browser code`, error);
+          });
+          loaded.set(url, promise);
+        }
         return promise;
       }),
   );
+  checkSession();
   // Formula functions of plugins are computed by the server; the editor only needs to know them.
   const names = new Set<string>();
-  for (const f of plugins.flatMap((p) => p.formulaFunctions)) {
+  formulaPlugins.clear();
+  for (const p of plugins) for (const f of p.formulaFunctions) {
     names.add(f.name);
-    if (formulaStubs.has(f.name)) continue;
+    if (formulaStubs.has(f.name)) {
+      formulaPlugins.set(f.name.toLowerCase(), p.id);
+      continue;
+    }
     try {
       const run = () => {
         throw new FormulaError(t("formula.error.serverOnly", { name: f.name }));
       };
       formulaStubs.set(f.name, registerFormulaFunction(f.name, { min: f.min, max: f.max, help: f.help, run }));
+      formulaPlugins.set(f.name.toLowerCase(), p.id);
     } catch {
       // Same name as a built-in function: the server refused it too.
     }
   }
   for (const [name, remove] of formulaStubs) if (!names.has(name)) (remove(), formulaStubs.delete(name));
+  appPluginsChanged();
   return plugins;
 }
 
 /** Column types that enabled plugins add to databases. */
-export function usePluginPropertyTypes() {
+export function usePluginPropertyTypes(workspaceId: string | null, databaseId: string) {
+  useAppPluginsVersion();
   const plugins = usePlugins().data ?? [];
-  return plugins.filter((p) => p.enabled).flatMap((p) => p.propertyTypes.map((type) => ({ pluginId: p.id, ...type })));
+  return plugins.filter((p) => pluginAvailableInWorkspace(p.id, workspaceId, databaseId)).flatMap((p) => p.propertyTypes.map((type) => ({
+    pluginId: p.id, ...type, current: capturePluginAccess(p.id, workspaceId, databaseId),
+  })));
 }
 
 /** Installed plugins, with the browser code of the enabled ones loaded. Pages wait for it: their content may hold plugin blocks. */
 export function usePlugins() {
-  return useQuery({ queryKey: ["plugins"], queryFn: loadPlugins, staleTime: Infinity, retry: 5 });
+  const policy = React.useSyncExternalStore(subscribeClientPolicy, pluginPolicy);
+  const { user, loading } = useSession();
+  const qc = useQueryClient();
+  const accountId = user?.id;
+  const key = ["plugins", accountId] as const;
+  return useQuery({
+    queryKey: key,
+    queryFn: async ({ signal }) => {
+      try {
+        return await loadPlugins(signal);
+      } catch (error) {
+        const previous = qc.getQueryData<ClientPluginInfo[]>(key);
+        // Keep the editor's existing block schema during a failed background refresh.
+        if (previous && error instanceof ApiError && error.status === 0) return previous;
+        throw error;
+      }
+    },
+    enabled: !loading && accountId === policy?.accountId,
+    staleTime: Infinity,
+    refetchOnWindowFocus: "always",
+    refetchOnReconnect: "always",
+    retry: (count, error) => error.name !== "AbortError" && count < 5,
+  });
 }

@@ -35,7 +35,9 @@ export function AnnotationPopover({
   editable,
   focusComment,
   onColor,
+  onDraft,
   onComment,
+  canRead,
   onDelete,
   onQuote,
   onClose,
@@ -46,19 +48,20 @@ export function AnnotationPopover({
   editable: boolean;
   focusComment: boolean;
   onColor: (c: AnnotationColor) => void;
-  onComment: (comment: string | null) => void;
+  onDraft: (comment: string | null) => boolean;
+  onComment: (previous: FileAnnotation, comment: string | null) => void;
+  canRead: () => boolean;
   onDelete: () => void;
   onQuote: () => void;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(a.comment ?? "");
   const field = useRef<HTMLTextAreaElement>(null);
-  const saved = useRef(a.comment ?? "");
+  const base = useRef<FileAnnotation | null>(null);
   // Someone else's change arrives while the field isn't being typed in.
   useEffect(() => {
     if (document.activeElement !== field.current) {
       setDraft(a.comment ?? "");
-      saved.current = a.comment ?? "";
     }
   }, [a.comment]);
   useEffect(() => {
@@ -76,11 +79,14 @@ export function AnnotationPopover({
   }, [draft]);
 
   const save = () => {
-    const value = draft.trim();
-    if (value === saved.current.trim()) return;
-    saved.current = value;
-    onComment(value || null);
+    const previous = base.current;
+    if (!previous) return;
+    base.current = null;
+    onComment(previous, draft.trim() || null);
   };
+  const saveOnClose = useRef(save);
+  saveOnClose.current = save;
+  useLayoutEffect(() => () => saveOnClose.current(), []);
   const quote = (a.anchor as TextAnchor).text?.quote ?? null;
   const mine = a.createdBy === me.id;
   const avatar = useAvatar(a.createdBy);
@@ -101,7 +107,12 @@ export function AnnotationPopover({
           ref={field}
           rows={1}
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => {
+            const value = e.target.value;
+            if (!onDraft(value.trim() || null)) return;
+            base.current ??= a;
+            setDraft(value);
+          }}
           onBlur={save}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
@@ -127,7 +138,9 @@ export function AnnotationPopover({
           <button
             type="button"
             className={btn}
-            onClick={() => void copyText(quote).then((ok) => ok && toast({ text: t("common.copied") }))}
+            onClick={() => {
+              if (canRead()) void copyText(quote).then((ok) => ok && toast({ text: t("common.copied") }));
+            }}
             title={t("common.copy")}
             aria-label={t("common.copy")}
           >

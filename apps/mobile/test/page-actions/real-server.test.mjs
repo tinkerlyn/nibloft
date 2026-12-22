@@ -423,7 +423,7 @@ it("keeps an unrelated offline favourite when an earlier favourite is refused", 
   expect(await client.engine.readNotSent()).toMatchObject([{ command: { payload: { id: gone } }, reason: "no_permission" }]);
 });
 
-it("reports access denied when a queued copy loses its source grant", async () => {
+it("keeps a queued copy private when its source grant is lost", async () => {
   const { app, owner, space, open } = await fixture();
   const member = await catalogMember(app, owner, "Member");
   const memberId = await member.id();
@@ -440,8 +440,9 @@ it("reports access denied when a queued copy loses its source grant", async () =
   const catalog = indexCatalog(await client.engine.readPageTree());
   expect(catalog.pages.has(copyId)).toBe(false);
   expect((await owner.get(api(copyId))).statusCode).toBe(404);
-  expect(held).toMatchObject([{ reason: "no_permission" }]);
-  expect(describeNotSent(held[0], catalog, t).message).toBe(t("error.forbidden"));
+  expect(held).toEqual([]);
+  expect(await client.replica.read("SELECT command->>'$.payload.newId' AS copy FROM sync_outbox WHERE command->>'type' = 'page.duplicate'")).toHaveLength(1);
+  expect(client.dispatches).toEqual([]);
 });
 
 it("does not copy again after losing a duplicate reply and signing in with a new lineage", async () => {
@@ -460,7 +461,7 @@ it("does not copy again after losing a duplicate reply and signing in with a new
   expect(database.prepare("SELECT count(*) FROM pages WHERE workspace_id = ? AND id != ?").pluck().get(space, source)).toBe(1);
 });
 
-it("rolls back Trash when full access is reduced to editor before replay", async () => {
+it("hides a retained Trash edit when full access is reduced to editor before replay", async () => {
   const { app, owner, space, open } = await fixture();
   const member = await catalogMember(app, owner, "Sharee");
   const id = await owner.createPage(space, "Shared");
@@ -475,7 +476,9 @@ it("rolls back Trash when full access is reduced to editor before replay", async
   expect(await client.engine.sync()).toEqual({ phase: "idle" });
   expect(indexCatalog(await client.engine.readPageTree()).pages.get(id)?.role).toBe("editor");
   expect((await owner.get(api(id))).statusCode).toBe(200);
-  expect(await client.engine.readNotSent()).toMatchObject([{ reason: "no_permission" }]);
+  expect(await client.engine.readNotSent()).toEqual([]);
+  expect(await client.replica.read("SELECT command->>'$.payload.id' AS target FROM sync_outbox WHERE state <> 'applied'")).toEqual([{ target: id }]);
+  expect(client.dispatches).toEqual([]);
 });
 
 it("reports unconfirmed delivery if support is withdrawn after a lost Trash receipt", async () => {
@@ -953,7 +956,7 @@ async function syncCovers(client) {
   return state;
 }
 
-it("retains a pending permanent deletion and local bytes until an exact replay of the applied receipt", async () => {
+it("retains an uncertain permanent deletion and local bytes when the target grant cannot be verified", async () => {
   const { app, owner, space, open, database } = await fixture();
   ok(await owner.put("/api/admin/settings", { pageTypes: { file: true, notebook: true, whiteboard: true } }));
   const root = await owner.createPage(space, "Trashed tree");
@@ -992,11 +995,13 @@ it("retains a pending permanent deletion and local bytes until an exact replay o
   await client.reopen();
   client.reconnect();
   expect(await client.engine.sync()).toEqual({ phase: "idle" });
-  expect(client.dispatches).toHaveLength(2);
-  expect(client.dispatches[1]).toEqual(client.dispatches[0]);
-  expect(client.replies[1]).toEqual(client.replies[0]);
+  expect(client.dispatches).toHaveLength(1);
+  const [pending] = await client.replica.read("SELECT id, wire_command FROM sync_outbox WHERE state <> 'applied'");
+  expect(JSON.parse(pending.wire_command).payload.id).toBe(root);
+  expect(await client.engine.discardNotSent(pending.id)).toBe(false);
+  expect(await client.engine.readNotSent()).toEqual([]);
   expect(database.prepare("SELECT count(*) FROM audit_events WHERE target_id = ? AND action = 'page.deleted'").pluck().get(root)).toBe(1);
-  expect(await client.replica.originalPath(hash)).toBeNull();
+  expect(await client.replica.originalPath(hash)).not.toBeNull();
   expect(await trash(client.engine)).toEqual([]);
   expect((await client.engine.readPageTree()).deletingTrash).toBeUndefined();
 });
@@ -1330,7 +1335,9 @@ it("refuses cancellation after a permanent delete has a wire form and preserves 
   expect(await client.replica.originalPath(coverHash(bytes))).not.toBeNull();
   delete hooks.commandReply;
   expect(await client.engine.sync()).toEqual({ phase: "idle" });
-  expect(await client.replica.originalPath(coverHash(bytes))).toBeNull();
+  expect(client.dispatches).toHaveLength(1);
+  expect(await client.replica.read("SELECT wire_command FROM sync_outbox WHERE state <> 'applied'")).toMatchObject([{ wire_command: expect.any(String) }]);
+  expect(await client.replica.originalPath(coverHash(bytes))).not.toBeNull();
 });
 
 it("holds an exact permanent delete issued before a restore and re-trash elsewhere", async () => {

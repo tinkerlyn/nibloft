@@ -27,7 +27,7 @@ export function useRefusedMarks(identity: AccountIdentity) {
           );
         };
         detach = replica.subscribe(({ changes }) => {
-          if (changes.some(({ table }) => table === "file_ink_commands" || table === "ink_recovery")) refresh();
+          if (changes.some(({ table }) => table === "file_ink_commands" || table === "ink_recovery" || table === "ink_access")) refresh();
         });
         refresh();
       },

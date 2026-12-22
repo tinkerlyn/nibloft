@@ -14,6 +14,7 @@ import { getChain, getPageRole, isTrashed } from "../permissions.js";
 import { inlineSyncedBlocks } from "../synced-blocks.js";
 import { attachmentAddresses, type AttachmentAddress } from "../attachment-addresses.js";
 import { secretKey } from "../secrets.js";
+import { featureSetting, noStoreWhileManaged, publicLinkUnavailable } from "../sharing-policy.js";
 import { sendSurfaceManifest, surfaceItemsPage, surfaceManifest, surfaceRateLimit } from "../surface-reads.js";
 import { surfaceHead } from "../surface-store.js";
 import { getPageMeta, listDescendants, treePages, toSummary } from "../pages.js";
@@ -34,17 +35,29 @@ import {
 export const publicRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
 
-  const find = (token: string) => {
+  const markManaged = noStoreWhileManaged(app);
+
+  const find = (req: FastifyRequest, reply: FastifyReply, token: string) => {
     const link = db.select().from(publicLinks).where(eq(publicLinks.token, token)).get();
     if (!link) throw notFound();
     const chain = getChain(db, link.pageId);
     if (!chain.length || isTrashed(chain) || chain.some((entry) => entry.template)) throw notFound();
+    // Turned off by the owner of the page's space (also for links made before): the same answer as for a link taken down,
+    // for the page, its files, its databases and its surfaces alike. Once a policy speaks of public links at all, what
+    // was shown before is not kept by browsers either, so that a later "off" takes effect at once.
+    const workspaceId = chain[0]!.workspaceId;
+    const setting = featureSetting(db, workspaceId, "publicLinks");
+    if (setting !== undefined) {
+      reply.header("cache-control", "private, no-store");
+      markManaged(req);
+    }
+    if (setting === false) throw publicLinkUnavailable();
     return link;
   };
 
   /** The link, once it is known to be open to this visitor: not expired, and its password typed if it has one. */
   const resolve = (req: FastifyRequest<{ Params: { token: string } }>, reply: FastifyReply) => {
-    const link = find(req.params.token);
+    const link = find(req, reply, req.params.token);
     requireOpen(app, req, reply, "page", link);
     return link;
   };
@@ -53,7 +66,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
   // The visitor types the link's password; the right one is remembered by a cookie for this link only.
   app.post<{ Params: { token: string } }>("/:token/unlock", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {
-    const link = find(req.params.token);
+    const link = find(req, reply, req.params.token);
     const { password } = parseBody(publicLinkUnlockInput, req.body);
     if (isExpired(link)) return requireOpen(app, req, reply, "page", link);
     if (!link.passwordHash) return { ok: true };

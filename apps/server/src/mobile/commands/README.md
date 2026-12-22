@@ -190,6 +190,18 @@ On first delivery, a two-way relation edit requires the exact revision even when
 
 When discovery advertises `operations.commands.exactCellBases`, a `row.setCells` command can set `payload.exactBases` to true to require an exact comparison for every supplied cell. The iPad requests this check for signed bases left after skipping matching cells, for edits that depend on a skipped cell’s signed revision, and for direct signed edits to a two-way relation. A concurrent change then conflicts even if the device clock is ahead.
 
+With `operations.assets.fileCellUpload`, a `row.setCells` command for one Files cell can also supply
+`payload.fileUploadId` from a [private device preparation](../assets/README.md#files-cells). Include the
+receipt's attachment ID in the cell value. The server appends the prepared file and preserves the other
+files in the cell. The normal row authorization, revisions, field validation and automation rules apply.
+
+If the storage limit falls before publication, the prepared file stays private and the command returns a
+`refused:validation` outcome with a localized message. The optional `Nibloft-Storage-Limited-Commands` response
+header lists only the UUIDs of commands that received this storage refusal, separated by commas. Use the header
+with the matching outcomes. Other commands in the batch can succeed. An exact replay preserves the refusal and
+header. Once capacity is available, submit a new command ID and current revision using the same preparation
+if it is still available. Servers that recorded the refusal before introducing the header replay its original body.
+
 For a two-way relation, a write through the reciprocal property can advance a previously edited cell. The server keeps one private `relation:` record per directly edited cell in the device session and generation. It starts at the direct command's signed revision and expires with that command. Each reciprocal write must start at the tracked revision and produce the expected link change. Its update commits with the write, including when a request commits a prefix for file preparation. Replaying a receipt leaves the record alone.
 
 When the first edit is on the reciprocal property, there may be no direct receipt. Within one transaction the server can follow an exact signed base through those reciprocal writes. It checks the revision before and after each change and requires the direct draft to preserve every tracked addition and removal. A direct write ends this chain. These signed observations expire at the end of the transaction.

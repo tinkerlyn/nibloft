@@ -2,32 +2,33 @@ import { useEffect, useState } from "react";
 import { useEditorState, type Editor } from "@tiptap/react";
 import { X } from "lucide-react";
 import { t } from "@nibloft/shared";
-import { pagePanels, type PagePanelContext } from "./registry";
+import { capturePluginAccess, pagePanels, useAppPluginsVersion, type PagePanelContext } from "./registry";
 import { insertIntoPage } from "../editor/selectionPanel";
 
 /**
  * Round buttons at the bottom right of a page, one per plugin page panel (the AI assistant's chat…), and the panel
  * the open one shows beside the page: a column on wide screens, a sheet over the page on phones.
  */
-export function PagePanels({ editor, pageId, title, canEdit, touch }: { editor: Editor; pageId: string; title: string; canEdit: boolean; touch: boolean }) {
-  const [open, setOpen] = useState<string | null>(null);
+export function PagePanels({ editor, pageId, workspaceId, title, canEdit, touch }: { editor: Editor; pageId: string; workspaceId: string; title: string; canEdit: boolean; touch: boolean }) {
+  useAppPluginsVersion();
+  const [open, setOpen] = useState<{ id: string; pageId: string; allowed: () => boolean } | null>(null);
   // On a phone, the editing bar takes the bottom of the screen while typing: the buttons step aside.
   const typing = useEditorState({ editor, selector: ({ editor: e }) => e.isFocused });
   const hidden = touch && canEdit && typing;
   // Another page: the panel closes (what it said was about the page left).
-  useEffect(() => setOpen(null), [pageId]);
-  const panels = pagePanels();
-  const current = panels.find((p) => p.id === open);
+  useEffect(() => setOpen(null), [pageId, workspaceId]);
+  const panels = pagePanels(workspaceId, pageId);
+  const current = open?.pageId === pageId && open.allowed() ? panels.find((p) => p.id === open.id) : undefined;
   if (!panels.length) return null;
 
   const ctx: PagePanelContext | null = current
     ? {
         pageId,
-        title: () => title,
-        text: () => editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n\n", " ").trim(),
+        title: () => open?.allowed() && !editor.isDestroyed ? title : "",
+        text: () => open?.allowed() && !editor.isDestroyed ? editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n\n", " ").trim() : "",
         canEdit,
         insert: (content) => {
-          if (canEdit) insertIntoPage(editor, content);
+          if (canEdit && editor.isEditable && open?.allowed()) insertIntoPage(editor, content);
         },
         close: () => setOpen(null),
       }
@@ -37,19 +38,21 @@ export function PagePanels({ editor, pageId, title, canEdit, touch }: { editor: 
     <>
       {!current && !hidden && (
         <div className="fixed right-5 bottom-5 z-30 flex flex-col gap-2 pb-[env(safe-area-inset-bottom)] print:hidden">
-          {panels.map(({ id, panel }) => (
+          {panels.map(({ id, panel }) => {
+            const allowed = capturePluginAccess(id, workspaceId, pageId);
+            return (
             <button
               key={id}
               type="button"
               title={panel.label}
               aria-label={panel.label}
               data-page-panel={id}
-              onClick={() => setOpen(id)}
+              onClick={() => { if (!editor.isDestroyed && allowed()) setOpen({ id, pageId, allowed }); }}
               className="flex h-12 w-12 items-center justify-center rounded-full border border-neutral-200 bg-white text-xl shadow-lg transition hover:scale-105 hover:shadow-xl dark:border-neutral-700 dark:bg-neutral-800"
             >
               {panel.icon ?? "🧩"}
             </button>
-          ))}
+          ); })}
         </div>
       )}
       {current && ctx && (

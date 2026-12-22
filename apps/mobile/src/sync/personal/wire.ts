@@ -37,6 +37,7 @@ export interface PersonalTransport {
     timerSync?: boolean;
     timerTracking?: boolean;
     timerLogRenewal?: boolean;
+    timerLogDestination?: boolean;
     savedSearches?: boolean;
   };
   savedSearchOrder?(session: string): Promise<string>;
@@ -55,7 +56,7 @@ export interface PersonalTransport {
     beforeSend?: RequestOptions["beforeSend"],
     signal?: AbortSignal,
   ): Promise<ReturnType<typeof mobilePersonalCommentPageResult.parse>>;
-  commands(input: { incarnation: string; commands: MobilePersonalCommand[] }, session: string): Promise<ReturnType<typeof mobileCommandResultsSchema.parse>>;
+  commands(input: { incarnation: string; commands: MobilePersonalCommand[] }, session: string, guard?: Pick<RequestOptions, "beforeSend">): Promise<ReturnType<typeof mobileCommandResultsSchema.parse>>;
   /** The browser's @ directory for one page's tasks, the same people, groups and guest rules. */
   taskAssignees?(pageId: string, session: string, signal?: AbortSignal): Promise<MobileTaskAssigneeDirectory>;
 }
@@ -65,7 +66,6 @@ export function personalTransport(
   support: PersonalTransport["support"],
   revalidateTimer?: PersonalTransport["revalidateTimer"],
 ): PersonalTransport {
-  const post = (session: string, route: string, body: unknown) => request(session, "/personal" + route, { method: "POST", body });
   async function stream(route: string, body: StreamRequest, session: string): Promise<PersonalStreamPage> {
     let timerClock: TimerObservation | undefined;
     const response = await request(session, "/personal" + route, {
@@ -100,8 +100,8 @@ export function personalTransport(
     async taskAssignees(pageId, session, signal) {
       return mobileTaskAssigneeDirectorySchema.parse(await request(session, "/personal/tasks/assignees?pageId=" + encodeURIComponent(pageId), { signal }));
     },
-    async commands(input, session) {
-      const response = mobileCommandResultsSchema.parse(await post(session, "/commands", input));
+    async commands(input, session, guard) {
+      const response = mobileCommandResultsSchema.parse(await request(session, "/personal/commands", { method: "POST", body: input, ...guard }));
       for (const [index, outcome] of response.outcomes.entries()) {
         const command = input.commands[index];
         if (

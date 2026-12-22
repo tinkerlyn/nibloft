@@ -28,6 +28,7 @@ const native = vi.hoisted(() => ({
   authorize: vi.fn(),
   alert: vi.fn<(...args: [string, string?, { onPress?: () => void }[]?]) => void>(),
 }));
+const inferenceChecks = vi.hoisted(() => [] as { development: boolean; optIn: string | undefined; enabled: boolean }[]);
 vi.mock("react", async () => {
   const { createRequire } = await import("node:module");
   return createRequire(new URL("../../../web/package.json", import.meta.url))("react");
@@ -46,6 +47,18 @@ vi.mock("react-native", () => ({
   TextInput: () => null,
 }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: () => null }));
+vi.mock(import("../../src/ai/entry"), async (actual) => {
+  vi.stubEnv("EXPO_PUBLIC_NIBLOFT_TEST_TEXT_INFERENCE", "1");
+  const entry = await actual();
+  return {
+    ...entry,
+    inferenceTestEnabled(development: boolean, optIn: string | undefined) {
+      const enabled = entry.inferenceTestEnabled(development, optIn);
+      inferenceChecks.push({ development, optIn, enabled });
+      return enabled;
+    },
+  };
+});
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("../../modules/shell", () => ({ NativeShell: native.shell, NativeTabControl: () => null, smokeShellWidth: () => 0, collapsedSpaces: () => [] }));
 vi.mock("../../modules/controls", () => ({ SearchField: () => null }));
@@ -236,6 +249,14 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
   await render();
   return { f, account, event, props, config, restore, pins, role, manage, release, render, reviewGallery };
 }
+
+it("loads the shell with inference disabled when the runtime omits __DEV__, even with the test opt-in", () => {
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  expect(typeof __DEV__).toBe("undefined");
+  expect(inferenceChecks).toEqual([{ development: false, optIn: "1", enabled: false }]);
+});
 
 it("opens a confirmed gallery page only in the focused pane and waits for an explicit pin", async () => {
   const created = { ...member, id: "created", title: "Meeting notes" };

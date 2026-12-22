@@ -128,7 +128,17 @@ export type SyncState =
   | { phase: "paused"; reason: string }
   | { phase: "retry"; reason: string; retryAt: number };
 
+export type CommandResults = {
+  incarnation: string;
+  outcomes: MobileCommandOutcome[];
+  storageLimitedCommandIds?: ReadonlySet<string>;
+};
+
 export interface SyncTransport {
+  clientPolicy?: import("../policy/device").ReadDevicePolicy;
+  policyClock?: import("../policy/deadline").PolicyClock;
+  bearerRevision?: () => number;
+  timerLogAccountId?: string;
   fileCreationEnabled?: (session: string, signal: AbortSignal) => Promise<boolean>;
   sendFilePage?: SendFilePage;
   personal?: PersonalTransport;
@@ -142,7 +152,7 @@ export interface SyncTransport {
     input: { incarnation: string; commands: (MobileCommand | MobileSidebarCommand | MobilePageCommand | MobileGalleryCommand | PropertyCommand | ViewCommand)[] },
     session?: string,
     guard?: Pick<RequestOptions, "beforeSend">,
-  ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
+  ): Promise<CommandResults>;
   captureCommand?(
     input: { incarnation: string; commands: [MobileCaptureCommand] },
     session: string,
@@ -156,6 +166,7 @@ export interface SyncTransport {
   timerCommand?(
     input: { incarnation: string; command: TimerCommand; retry?: true },
     session: string,
+    guard?: Pick<RequestOptions, "beforeSend">,
   ): Promise<{ incarnation: string; outcomes: MobileCommandOutcome[] }>;
   sidebarProjection?(): boolean;
   libraryMetadata?(): boolean;
@@ -168,6 +179,7 @@ export interface SyncTransport {
   supportsPropertyCommands?(): boolean;
   supportsExactCellDependencies?(): boolean;
   supportsExactCellBases?(): boolean;
+  supportsFileCellUpload?(): boolean;
   revalidateCellSupport?(): Promise<unknown>;
   propertyRevision?(databaseId: string, id: string, session: string, signal?: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileCommandTarget & { incarnation: string }>;
   supportsViewCommands?(): boolean;
@@ -185,6 +197,7 @@ export type SyncServices = {
   transport: SyncTransport;
   digest: (text: string) => Promise<Uint8Array>;
   randomBytes: (length: number) => Uint8Array;
+  timerRecoveryRef?: () => string;
   now?: () => number;
   jitter?: () => number;
   discussionNetwork?: () => { available: boolean };

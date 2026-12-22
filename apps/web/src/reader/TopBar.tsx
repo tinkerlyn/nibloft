@@ -24,6 +24,8 @@ import { MenuButton } from "../components/SidebarLayout";
 import { Popover } from "../database/Popover";
 import { PageGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
+import { captureContentAccess, contentLinkEvents } from "../lib/content-access";
+import { attachmentAccessId } from "../lib/resource-authorization";
 import { hasSplitRoom, openInSidePane } from "../lib/panes";
 import { isMac } from "../components/QuickCapture";
 import { ColorDot } from "../components/AnnotationColors";
@@ -81,6 +83,7 @@ export function TopBar({
   const [zoomMenu, setZoomMenu] = useState<HTMLElement | null>(null);
   const [penMenu, setPenMenu] = useState<HTMLElement | null>(null);
   const ready = page !== undefined && pageCount !== undefined;
+  const downloadEvents = contentLinkEvents(captureContentAccess(attachmentAccessId(info.file.id), info.workspace.id));
   const canAnnotate = info.permissions.canAnnotate;
   const mod = isMac() ? "⌘" : "Ctrl+";
 
@@ -261,10 +264,10 @@ export function TopBar({
                 <div className="my-1 h-px bg-neutral-100 dark:bg-neutral-800" />
               </>
             )}
-            <a role="menuitem" className={menuRow} href={`${info.file.url}?download`} download={info.file.filename}>
+            <a role="menuitem" className={menuRow} href={`${info.file.url}?download`} download={info.file.filename} {...downloadEvents}>
               <Download size={15} className="text-neutral-500" /> {t("reader.download")}
             </a>
-            <a role="menuitem" className={menuRow} href={info.file.url} target="_blank" rel="noopener">
+            <a role="menuitem" className={menuRow} href={info.file.url} target="_blank" rel="noopener" {...downloadEvents}>
               <ExternalLink size={15} className="text-neutral-500" /> {t("reader.openOriginal")}
             </a>
             {!embedded && hasSplitRoom() && (

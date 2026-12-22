@@ -15,7 +15,8 @@ import {
   type MessageKey,
 } from "@nibloft/shared";
 import { Popover } from "../database/Popover";
-import { pickFiles, uploadFile } from "../editor/upload";
+import { pickFiles } from "../editor/upload";
+import { UploadRecoveryActions, useUploadRecovery, useUploadState } from "../editor/UploadRecovery";
 import { api, useOnline } from "../lib/api";
 
 const GRADIENTS: Record<(typeof COVER_GRADIENTS)[number], string> = {
@@ -179,7 +180,7 @@ export function PageCover({
           {credit && <CoverCreditLine credit={credit} className="opacity-40 transition hover:opacity-100 group-hover:opacity-90" />}
         </div>
       )}
-      {picker && <CoverPicker anchor={picker} pageId={pageId} hasCover onClose={() => setPicker(null)} onChange={onChange} />}
+      {picker && editable && <CoverPicker anchor={picker} pageId={pageId} cover={cover} onClose={() => setPicker(null)} onChange={onChange} />}
     </div>
   );
 }
@@ -196,7 +197,7 @@ export function AddCoverButton({ pageId, onChange }: { pageId: string; onChange:
       >
         <ImagePlus size={16} /> {t("cover.add")}
       </button>
-      {picker && <CoverPicker anchor={picker} pageId={pageId} hasCover={false} onClose={() => setPicker(null)} onChange={onChange} />}
+      {picker && <CoverPicker anchor={picker} pageId={pageId} onClose={() => setPicker(null)} onChange={onChange} />}
     </>
   );
 }
@@ -206,19 +207,21 @@ type Tab = "gallery" | CoverSource;
 function CoverPicker({
   anchor,
   pageId,
-  hasCover,
+  cover,
   onClose,
   onChange,
 }: {
   anchor: HTMLElement;
   pageId: string;
-  hasCover: boolean;
+  cover?: string;
   onClose: () => void;
   onChange: (patch: CoverPatch) => void;
 }) {
   const [tab, setTab] = useState<Tab>("gallery");
   const [link, setLink] = useState("");
-  const [busy, setBusy] = useState<"upload" | "link" | null>(null);
+  const [addingLink, setAddingLink] = useState(false);
+  const recovery = useUploadRecovery(pageId, true, cover);
+  const { busy: uploading, count: refused } = useUploadState(recovery);
   const online = useOnline();
   // Libraries administrators turned on; none offline.
   const sources = useQuery({
@@ -229,26 +232,24 @@ function CoverPicker({
   });
   const libraries = online ? (sources.data ?? []) : [];
   const pick = (cover: string | null, credit: CoverCredit | null = null) => {
+    recovery?.reset();
     onChange({ cover, coverPosition: 50, coverCredit: credit });
     onClose();
   };
 
-  async function upload() {
-    const [file] = await pickFiles("image/*");
-    if (!file) return;
-    setBusy("upload");
-    try {
-      pick((await uploadFile(pageId, file)).url);
-    } catch (err) {
-      alert(t("editor.uploadFailed", { name: file.name, error: err instanceof Error ? err.message : String(err) }));
-      setBusy(null);
-    }
+  function upload() {
+    void recovery?.start(() => pickFiles("image/*", false), {
+      apply: ([file]) => {
+        if (file) pick(file.url);
+      },
+    });
   }
 
   // A pasted link is copied into the page's files, so that it shows offline; kept as a link when it can't be.
   async function addLink(url: string) {
+    recovery?.reset();
     if (!online) return pick(url);
-    setBusy("link");
+    setAddingLink(true);
     try {
       pick((await api<CoverPick>(`/pages/${pageId}/cover/import`, { method: "POST", body: { url } })).cover);
     } catch {
@@ -287,14 +288,14 @@ function CoverPicker({
               />
             ))}
           </div>
-          <button className={item} onClick={upload} disabled={!!busy}>
-            {busy === "upload" ? t("common.uploading") : t("cover.upload")}
+          <button className={item} onClick={upload} disabled={!recovery || addingLink || uploading || !!refused}>
+            {uploading ? t("common.uploading") : t("cover.upload")}
           </button>
           <form
             className="flex gap-1 px-2 py-1.5"
             onSubmit={(e) => {
               e.preventDefault();
-              if (/^https?:\/\/\S+$/.test(link.trim())) void addLink(link.trim());
+              if (!addingLink && !uploading && /^https?:\/\/\S+$/.test(link.trim())) void addLink(link.trim());
             }}
           >
             <input
@@ -305,11 +306,15 @@ function CoverPicker({
               aria-label={t("cover.link")}
               className="min-w-0 flex-1 rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm dark:border-neutral-700"
             />
-            <button type="submit" disabled={!!busy} className="rounded bg-blue-600 px-2 py-1 text-sm text-white hover:bg-blue-700 disabled:opacity-60">
-              {busy === "link" ? <Loader2 size={14} className="animate-spin" /> : t("common.add")}
+            <button
+              type="submit"
+              disabled={addingLink || uploading}
+              className="rounded bg-blue-600 px-2 py-1 text-sm text-white hover:bg-blue-700 disabled:opacity-60"
+            >
+              {addingLink ? <Loader2 size={14} className="animate-spin" /> : t("common.add")}
             </button>
           </form>
-          {hasCover && (
+          {cover && (
             <button className={`${item} text-red-600`} onClick={() => pick(null)}>
               {t("cover.remove")}
             </button>
@@ -318,6 +323,7 @@ function CoverPicker({
       ) : (
         <PhotoSearch key={tab} source={tab} pageId={pageId} onPick={pick} />
       )}
+      <UploadRecoveryActions recovery={recovery} />
     </Popover>
   );
 }

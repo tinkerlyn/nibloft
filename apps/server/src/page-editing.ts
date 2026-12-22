@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm";
 import type { z } from "zod";
 import type { DbLike } from "./db/index.js";
 import { attachments, pages } from "./db/schema.js";
-import { HttpError, notFound } from "./http.js";
+import { forbidden, HttpError, notFound } from "./http.js";
 import { assertMayHaveChildren } from "./page-types.js";
 import { getPageMeta, pageMeta, placeAmongSiblings, type PageMeta } from "./pages.js";
 import { CAN_CREATE_ROOT_PAGES, getWorkspaceRole, requirePageRole, requireWorkspaceRole } from "./permissions.js";
@@ -11,6 +11,8 @@ import { moveSubtreeToSpace, subtreeIds } from "./spaces-move.js";
 import { isAccountSpace } from "./own-space.js";
 import { assertNotBlock } from "./sidebar-actions.js";
 import { users } from "./db/schema.js";
+import { checkStorageTransfer } from "./storage-quota.js";
+import { grantRestrictedTeam } from "./team-workspaces.js";
 
 /** The user's home page: it stays in the account space. */
 function isAccountPage(db: DbLike, userId: string, pageId: string) {
@@ -53,6 +55,8 @@ export function checkPageMove(db: DbLike, userId: string, page: PageMeta, input:
       throw new HttpError(403, "space_move_source", t("error.moveSpaceSource"));
     }
     requireWorkspaceRole(db, userId, to, CAN_CREATE_ROOT_PAGES);
+    // Moving carries shares, links and history. Keep that operation within its current team boundary.
+    if (grantRestrictedTeam(db, from) !== grantRestrictedTeam(db, to)) throw forbidden();
   }
   if (input.parentId) {
     const { page: parent, chain } = requirePageRole(db, userId, input.parentId, "editor");
@@ -71,7 +75,10 @@ export function checkPageMove(db: DbLike, userId: string, page: PageMeta, input:
 }
 
 export function writePageMove(tx: DbLike, { page, to, crossing, ids }: ReturnType<typeof checkPageMove>, input: Move) {
-  if (crossing) moveSubtreeToSpace(tx, ids, to);
+  if (crossing) {
+    checkStorageTransfer(tx, ids, to);
+    moveSubtreeToSpace(tx, ids, to);
+  }
   tx.update(pages).set({ parentId: input.parentId }).where(eq(pages.id, page.id)).run();
   const moved = getPageMeta(tx, page.id)!;
   placeAmongSiblings(tx, moved, input.index);

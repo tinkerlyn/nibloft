@@ -17,6 +17,7 @@ if (info) {
   const desktop: NibloftDesktopBridge = {
     platform: info.platform,
     appVersion: info.appVersion,
+    externalAccountManagement: info.externalAccountManagement,
     getUpdateState: () => ipcRenderer.invoke(IPC.updateGetState),
     onUpdateState(listener) {
       const forward = (_event: IpcRendererEvent, state: DesktopUpdateState) => listener(state);

@@ -22,15 +22,18 @@ export function PersonChooser({
   placeholder,
   excluded,
   groups,
+  lookup = "/users/lookup",
 }: {
-  candidates: UserDirectoryEntry[];
+  candidates: (Pick<UserDirectoryEntry, "id" | "name"> & { email?: string })[];
   value: string;
   onChange: (userId: string) => void;
   placeholder: string;
   /** People who can't be picked (already there). */
   excluded?: Set<string>;
   /** Groups that can be picked. */
-  groups?: GroupSummary[];
+  groups?: (Pick<GroupSummary, "id" | "name"> & { memberCount?: number })[];
+  /** Scope exact email lookup to the resource, or pass null to offer only listed people. */
+  lookup?: string | null;
 }) {
   const [found, setFound] = useState<UserDirectoryEntry[]>([]);
   const [typing, setTyping] = useState(false);
@@ -40,11 +43,11 @@ export function PersonChooser({
   const options = [...candidates, ...found.filter((f) => !candidates.some((c) => c.id === f.id))].filter((u) => !excluded?.has(u.id));
 
   async function find() {
-    if (!email.trim() || busy) return;
+    if (!lookup || !email.trim() || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const { user } = await api<{ user: UserDirectoryEntry }>(`/users/lookup?email=${encodeURIComponent(email.trim())}`);
+      const { user } = await api<{ user: UserDirectoryEntry }>(`${lookup}?email=${encodeURIComponent(email.trim())}`);
       if (excluded?.has(user.id)) throw new Error(t("error.unknownEmail"));
       setFound((list) => [...list.filter((u) => u.id !== user.id), user]);
       onChange(user.id);
@@ -57,7 +60,7 @@ export function PersonChooser({
     }
   }
 
-  if (typing) {
+  if (typing && lookup) {
     return (
       <div className="min-w-0 flex-1">
         <div className="flex gap-2">
@@ -105,15 +108,15 @@ export function PersonChooser({
           <optgroup label={t("editor.people")}>
             {options.map((u) => (
               <option key={u.id} value={u.id}>
-                {u.name} ({u.email})
+                {u.email ? `${u.name} (${u.email})` : u.name}
               </option>
             ))}
-            <option value={BY_EMAIL}>{t("share.byEmail")}</option>
+            {lookup && <option value={BY_EMAIL}>{t("share.byEmail")}</option>}
           </optgroup>
           <optgroup label={t("group.label")}>
             {groups.map((g) => (
               <option key={g.id} value={GROUP_PREFIX + g.id}>
-                {g.name} ({t("group.memberCount", { count: g.memberCount })})
+                {g.memberCount === undefined ? g.name : `${g.name} (${t("group.memberCount", { count: g.memberCount })})`}
               </option>
             ))}
           </optgroup>
@@ -122,10 +125,10 @@ export function PersonChooser({
         <>
           {options.map((u) => (
             <option key={u.id} value={u.id}>
-              {u.name} ({u.email})
+              {u.email ? `${u.name} (${u.email})` : u.name}
             </option>
           ))}
-          <option value={BY_EMAIL}>{t("share.byEmail")}</option>
+          {lookup && <option value={BY_EMAIL}>{t("share.byEmail")}</option>}
         </>
       )}
     </Select>

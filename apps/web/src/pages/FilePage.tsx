@@ -4,6 +4,9 @@ import { Download, ExternalLink, FileText } from "lucide-react";
 import { intlLocale, t, type FileInfo } from "@nibloft/shared";
 import { isPdfFile, useFileInfo } from "../lib/reader";
 import { ApiError } from "../lib/api";
+import { blockContentAction, captureContentAccess, contentLinkEvents } from "../lib/content-access";
+import { attachmentAccessId } from "../lib/resource-authorization";
+import { useWorkspacePolicy } from "../lib/client-policy";
 import { MenuButton } from "../components/SidebarLayout";
 import { PageGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
@@ -16,6 +19,7 @@ const Reader = lazy(() => import("../reader/Reader"));
 export function FilePage() {
   const { attachmentId = "" } = useParams();
   const info = useFileInfo(attachmentId);
+  useWorkspacePolicy(info.isError ? undefined : info.data?.workspace.id);
   const location = useLocation();
   if (info.isError) {
     const missing = info.error instanceof ApiError && (info.error.status === 404 || info.error.status === 403);
@@ -48,10 +52,13 @@ function ReaderFallback() {
 /** A file the reader can't show: what it is, where it belongs, and how to get it. */
 function FileCard({ info }: { info: FileInfo }) {
   const { file } = info;
+  const allowed = captureContentAccess(attachmentAccessId(file.id), info.workspace.id);
+  const guard = (event: React.SyntheticEvent) => blockContentAction(allowed, event);
+  const links = contentLinkEvents(allowed);
   const image = /^image\/(png|jpeg|gif|webp|avif)$/.test(file.mimeType);
   const date = new Intl.DateTimeFormat(intlLocale(), { dateStyle: "medium" }).format(new Date(file.createdAt));
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full flex-col" onCopyCapture={guard} onCutCapture={guard} onDragStartCapture={guard} onContextMenuCapture={guard}>
       <header className="flex h-11 shrink-0 items-center gap-1 border-b border-neutral-200 px-(--nt-bar-gutter) text-sm text-neutral-500 dark:border-neutral-800">
         <MenuButton />
         <Link to={`/page/${info.page.id}`} className="truncate rounded px-1 hover:bg-neutral-100 dark:hover:bg-neutral-800">
@@ -78,6 +85,7 @@ function FileCard({ info }: { info: FileInfo }) {
             <a
               href={`${file.url}?download`}
               download={file.filename}
+              {...links}
               className="inline-flex items-center gap-2 rounded-md bg-neutral-900 px-3 py-2 text-sm font-medium text-white hover:bg-neutral-700 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
             >
               <Download size={15} /> {t("reader.download")}
@@ -86,6 +94,7 @@ function FileCard({ info }: { info: FileInfo }) {
               href={file.url}
               target="_blank"
               rel="noopener"
+              {...links}
               className="inline-flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
             >
               <ExternalLink size={15} /> {t("reader.openOriginal")}

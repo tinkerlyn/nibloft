@@ -44,6 +44,7 @@ export const mobileAssetManifestResponse = mobileAssetGenerationQuery.extend({
 const target = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("attachment"), pageId }),
   z.strictObject({ kind: z.literal("filePage"), destination: filePageInput }),
+  z.strictObject({ kind: z.literal("fileCell"), workspaceId: pageId, databaseId: pageId, rowId: pageId, propertyId: pageId }),
 ]);
 export const mobileAssetStageInput = mobileAssetGenerationQuery.extend({
   requestId,
@@ -65,6 +66,14 @@ export const mobileAssetFinalizeInput = mobileAssetStageQuery.extend({ requestId
 export const mobileAssetStageResponse = z.object({ stageId, offset: size, size, expiresAt: size, maxChunkBytes: size });
 export const mobileAssetFinalizeResponse = z.object({ pageId, asset: mobileAssetSchema });
 export const mobileAssetStartResponse = z.union([mobileAssetStageResponse, z.object({ status: z.literal("complete"), result: mobileAssetFinalizeResponse })]);
+export const mobileFileCellFinalizeResponse = z.strictObject({
+  pageId,
+  fileUpload: z.strictObject({ id: requestId, attachmentId: stageId }),
+});
+export const mobileFileCellStartResponse = z.union([
+  mobileAssetStageResponse,
+  z.strictObject({ status: z.literal("complete"), result: mobileFileCellFinalizeResponse }),
+]);
 
 /** The server's custom page icons, as a device lists them: the same library the browser's icon picker shows. */
 export const mobileCustomIconMediaTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
@@ -85,6 +94,8 @@ export type MobileAssetStage = z.infer<typeof mobileAssetStageResponse>;
 export type MobileAssetStart = z.infer<typeof mobileAssetStartResponse>;
 export type MobileAssetFinalizeInput = z.infer<typeof mobileAssetFinalizeInput>;
 export type MobileAssetFinalized = z.infer<typeof mobileAssetFinalizeResponse>;
+export type MobileFileCellFinalized = z.infer<typeof mobileFileCellFinalizeResponse>;
+export type MobileFileCellStart = z.infer<typeof mobileFileCellStartResponse>;
 export type MobileCustomIcon = z.infer<typeof mobileCustomIconSchema>;
 export type MobileCustomIconEntry = z.infer<typeof mobileCustomIconEntrySchema>;
 export type MobileCustomIconList = z.infer<typeof mobileCustomIconList>;

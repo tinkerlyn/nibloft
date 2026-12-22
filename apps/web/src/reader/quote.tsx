@@ -26,7 +26,7 @@ import { usePageSummaries } from "../components/TabBar";
  * the page open in the other pane of the split view when there is one (and the settings say so), otherwise into a page
  * chosen in a small list.
  */
-export function useQuoteToPage(info: FileInfo, settings: ReaderSettings) {
+export function useQuoteToPage(info: FileInfo, settings: ReaderSettings, canRead: () => boolean) {
   const side = useSidePane();
   const qc = useQueryClient();
   const pages = usePageSummaries();
@@ -40,6 +40,7 @@ export function useQuoteToPage(info: FileInfo, settings: ReaderSettings) {
 
   /** Into a page: its open editor when it has one (the quote shows at once), through the server otherwise. */
   async function quoteInto(pageId: string, attrs: FileQuoteAttrs) {
+    if (!canRead()) return;
     const block = { type: FILE_QUOTE_NODE, attrs };
     const editor = findEditor(pageId, side.pane === "side" ? "main" : "side");
     try {
@@ -53,23 +54,25 @@ export function useQuoteToPage(info: FileInfo, settings: ReaderSettings) {
   }
 
   function quote(attrs: FileQuoteAttrs) {
+    if (!canRead()) return;
     const beside = settings.quoteTarget === "side-pane" ? side.otherPageId : null;
     if (beside && findEditor(beside, side.pane === "side" ? "main" : "side")) return void quoteInto(beside, attrs);
     setAsking(attrs);
   }
 
-  const dialog = asking ? (
-    <QuotePageDialog
-      info={info}
-      pages={pages}
-      onPick={(id) => {
-        const attrs = asking;
-        setAsking(null);
-        void quoteInto(id, attrs);
-      }}
-      onClose={() => setAsking(null)}
-    />
-  ) : null;
+  const dialog =
+    asking && canRead() ? (
+      <QuotePageDialog
+        info={info}
+        pages={pages}
+        onPick={(id) => {
+          const attrs = asking;
+          setAsking(null);
+          void quoteInto(id, attrs);
+        }}
+        onClose={() => setAsking(null)}
+      />
+    ) : null;
 
   return { quote, dialog };
 }

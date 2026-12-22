@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import type { ServerResponse } from "node:http";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
@@ -15,6 +16,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 // @ts-expect-error The built-in plugin ships as plain JavaScript with no build step.
 import { defaults, initialState, MINUTE, pause, resume, start } from "../plugins/timer/assets/engine.js";
 import { advanceCommandRetention } from "../src/mobile/commands/store.js";
+import { patchPolicy } from "../src/policy.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { edit, fingerprint, prefix, uuidAt } from "./mobile-personal-test-helpers.js";
 import { bearer, PATH, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
@@ -594,21 +596,90 @@ it("advertises Timer sync additively and withdraws its frame and write access wh
   const token = await device();
   const { page, timer, incarnation } = await snapshot(token);
   const reply = json(await anon.get(discovery));
-  expect(mobileDiscoverySchema.parse(reply).operations.personal).toMatchObject({ timer: true, timerSync: true });
+  expect(mobileDiscoverySchema.parse(reply).operations.personal).toMatchObject({ timer: true, timerSync: true, timerLogDestination: true });
   delete reply.operations.personal.timerSync;
+  delete reply.operations.personal.timerLogDestination;
   expect(mobileDiscoverySchema.parse(reply).operations.personal).toMatchObject({ timer: true });
   expect(mobileDiscoverySchema.parse(reply).operations.personal?.timerSync).toBeUndefined();
+  expect(mobileDiscoverySchema.parse(reply).operations.personal?.timerLogDestination).toBeUndefined();
   const command = prefs(timer, { sound: false });
   expect(await send(token, incarnation, command)).toMatchObject({ outcome: "applied" });
   const staged = await changes(token, page, { includeTimer: true, limit: 1 });
   expect(staged.more).toBe(true);
   expect(json(await post(token, "/changes", { cursor: staged.cursor, includeTimer: true }), 400).error).toBe("invalid_input");
   json(await admin.patch("/api/admin/plugins/timer", { enabled: false }));
-  expect(json(await anon.get(discovery)).operations.personal).toMatchObject({ timer: false, timerSync: false });
+  expect(json(await anon.get(discovery)).operations.personal).toMatchObject({ timer: false, timerSync: false, timerLogDestination: false });
   expect(json(await post(token, "/changes", { cursor: staged.cursor }), 409)).toMatchObject({ error: "personal_reset", reason: "access_changed" });
   expect((await changes(token, page)).changes).toEqual([{ op: "remove", mask: "AQ" }]);
   expect(await send(token, incarnation, command)).toMatchObject({ outcome: "refused", reason: "no_permission" });
   expect(await send(token, incarnation, pauseCommand(0, 100))).toMatchObject({ outcome: "refused", reason: "no_permission" });
   json(await admin.patch("/api/admin/plugins/timer", { enabled: true }));
   expect((await snapshot(token)).timer.value.prefs.sound).toBe(false);
+});
+
+it.each(["account", "instance"] as const)("enforces a live %s Timer switch through revocation, sync and reconnect", async (kind) => {
+  const member = await inviteUser(app, admin, { name: "Timer member", email: "timer-member@example.test", password: "passphrase" });
+  const memberId = await member.id();
+  const scope = kind === "account" ? { kind, id: memberId } : { kind };
+  const token = await device(member);
+  const other = await device(admin);
+  const running = await browserStart(member);
+  const { timer, incarnation } = await snapshot(token);
+  const applied = prefs(timer, { sound: false });
+  const receipt = await send(token, incarnation, applied);
+  expect(receipt.outcome).toBe("applied");
+  const stale = pauseCommand(running.rev - 1, 200);
+  const conflict = await send(token, incarnation, stale);
+  expect(conflict).toMatchObject({ outcome: "conflicted", current: { fields: { state: { value: running } } } });
+  const search = edit("savedSearch.create", { id: randomUUID(), name: "Personal search", query: "", filters: {} });
+  expect(json(await post(token, "/commands", { incarnation, commands: [search] })).outcomes[0].outcome).toBe("applied");
+  const flags = { includeTimer: true, includeSavedSearches: true } as const;
+  const cached = mobilePersonalPageSchema.parse(json(await post(token, "/snapshot", flags)));
+  const frames = cached.changes.flatMap((change) => (change.op === "upsert" ? [change.frame] : []));
+  expect(frames.map(({ kind }) => kind)).toEqual(["timer", "savedSearch"]);
+  const next = prefs(timerFrame(cached), { notify: false });
+  const nextReceipt = await send(token, incarnation, next);
+  expect(nextReceipt.outcome).toBe("applied");
+  const fresh = prefs(timerFrame(await changes(token, cached, flags)), { idleMinutes: 45 });
+  const delta = await changes(token, cached, { ...flags, limit: 1 });
+  expect(delta.more).toBe(true);
+  const second = await device(member);
+  const staged = json(await post(second, "/snapshot", { ...flags, limit: 1 }));
+  expect(staged.more).toBe(true);
+
+  patchPolicy(app.db, scope, 0, { features: { plugins: false } });
+  for (const [connection, route, cursor] of [[token, "/changes", delta.cursor], [second, "/snapshot", staged.cursor]] as const) {
+    expect(json(await post(connection, route, { cursor }), 409)).toMatchObject({ error: "personal_reset", reason: "access_changed" });
+  }
+  const removed = await changes(token, cached, flags);
+  expect(removed.changes).toEqual([{ op: "remove", mask: "AQ" }]);
+  // The account-scoped protocol starts from the same instance capabilities for every account.
+  expect(json(await anon.get(discovery)).operations.personal.timerSync).toBe(kind === "account");
+  expect((await read(other)).statusCode).toBe(kind === "account" ? 200 : 403);
+  const reconnected = await device(member);
+  const denied = await post(reconnected, "/snapshot", flags);
+  expect(denied.headers["cache-control"]).toBe("private, no-store");
+  expect(json(denied).changes).toMatchObject([{ op: "upsert", frame: { kind: "savedSearch", id: search.payload.id } }]);
+  for (const response of [
+    await read(token),
+    await read(reconnected),
+    await member.get(web + "/state"),
+    await member.get(web + "/prefs"),
+    await anon.request("GET", prefix + "/timer/trackers", undefined, bearer(reconnected.access_token)),
+    await sendRaw(token, incarnation, applied),
+    await sendRaw(reconnected, incarnation, next),
+    await sendRaw(token, incarnation, fresh),
+    await sendRaw(token, incarnation, stale),
+  ]) {
+    expect(json(response, 403)).toMatchObject({ error: "plugins_off" });
+    expect(response.headers["cache-control"]).toBe("private, no-store");
+  }
+
+  patchPolicy(app.db, scope, 1, { features: { plugins: null } });
+  const recovered = json(await post(token, "/changes", { ...flags, cursor: removed.cursor, baseline: fingerprint([frames[1]!]) }));
+  expect(timerFrame(recovered).value).toMatchObject({ state: running, prefs: { sound: false, notify: false } });
+  expect(await send(token, incarnation, applied)).toEqual(receipt);
+  expect(await send(token, incarnation, stale)).toEqual(conflict);
+  expect(await send(reconnected, incarnation, next)).toMatchObject({ outcome: "applied", target: { fields: { prefs: { value: { notify: false } } } } });
+  expect(await send(token, incarnation, fresh)).toMatchObject({ outcome: "applied", target: { fields: { prefs: { value: { idleMinutes: 45 } } } } });
 });

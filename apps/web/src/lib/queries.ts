@@ -1,7 +1,9 @@
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { atLeast } from "@nibloft/shared";
 import type { GroupSummary, PageDetail, PageSummary, UserDirectoryEntry, WorkspaceSummary } from "@nibloft/shared";
-import { api } from "./api";
-import { useOfflineQueue, withQueuedPage, withQueuedPages } from "./offline";
+import { api, apiWithSource } from "./api";
+import { canCacheSavedPage, isQueuedAccessRefusal, observeQueuedPageAccess, useOfflineQueue, withQueuedPage, withQueuedPages } from "./offline";
+import { sessionStamp } from "./session-change";
 
 export const keys = {
   workspaces: ["workspaces"] as const,
@@ -26,7 +28,7 @@ export function useWorkspacePages(workspaceId: string) {
   return useQuery({
     queryKey: keys.pages(workspaceId),
     queryFn: () => fetchWorkspacePages(workspaceId),
-    select: pending ? withQueuedPages : undefined,
+    select: pending ? (pages) => withQueuedPages(pages) : undefined,
   });
 }
 
@@ -35,7 +37,7 @@ export function useSharedPages() {
   return useQuery({
     queryKey: keys.shared,
     queryFn: async () => (await api<{ pages: (PageSummary & { shared: boolean })[] }>("/pages/shared")).pages,
-    select: pending ? withQueuedPages : undefined,
+    select: pending ? (pages) => withQueuedPages(pages) : undefined,
   });
 }
 
@@ -55,10 +57,12 @@ export function cachedPageTitle(qc: QueryClient, id: string) {
  * Only the page itself is touched, not the queries nested under its key (a file's body).
  */
 export async function showSavedPage(qc: QueryClient, id: string, patch: Partial<PageDetail>) {
+  if (!canCacheSavedPage(id)) return;
+  const stamp = sessionStamp();
   const page = { queryKey: keys.page(id), exact: true };
   const reloading = qc.isFetching(page) > 0;
   await qc.cancelQueries(page);
-  qc.setQueryData<PageDetail>(keys.page(id), (current) => current && { ...current, ...patch });
+  if (stamp === sessionStamp() && canCacheSavedPage(id)) qc.setQueryData<PageDetail>(keys.page(id), (current) => current && { ...current, ...patch });
   if (reloading) void qc.invalidateQueries(page);
 }
 
@@ -70,9 +74,19 @@ export function usePage(id: string, enabled = true, meta?: typeof PAGE_VIEW) {
   const { pending } = useOfflineQueue();
   return useQuery({
     queryKey: keys.page(id),
-    queryFn: async () => (await api<{ page: PageDetail }>(`/pages/${id}`)).page,
+    queryFn: async () => {
+      const hold = observeQueuedPageAccess(id);
+      try {
+        const { data, fromOffline } = await apiWithSource<{ page: PageDetail }>(`/pages/${id}`);
+        if (!fromOffline && !atLeast(data.page.role, "editor")) hold();
+        return data.page;
+      } catch (error) {
+        if (isQueuedAccessRefusal(error)) hold();
+        throw error;
+      }
+    },
     // Title or icon changed offline shows until the server has it.
-    select: pending ? withQueuedPage : undefined,
+    select: pending ? (page) => withQueuedPage(page) : undefined,
     enabled: !!id && enabled,
     meta,
   });

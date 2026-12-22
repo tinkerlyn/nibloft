@@ -477,6 +477,111 @@
       "when": 1797794782941,
       "tag": "0069_native_feedback",
       "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "6",
+      "when": 1797864777600,
+      "tag": "0070_phase_one_policy",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "6",
+      "when": 1797865095543,
+      "tag": "0071_history_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "6",
+      "when": 1797865968655,
+      "tag": "0072_local_image_storage",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "6",
+      "when": 1797866966072,
+      "tag": "0073_storage_counters",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "6",
+      "when": 1797872336150,
+      "tag": "0074_sso_identity_bindings",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "6",
+      "when": 1797878525770,
+      "tag": "0075_team_access_revocations",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "6",
+      "when": 1797879720613,
+      "tag": "0076_team_draft_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "6",
+      "when": 1797880896058,
+      "tag": "0077_team_membership_invitations",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "6",
+      "when": 1797881888023,
+      "tag": "0078_team_workspace_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "6",
+      "when": 1797882885428,
+      "tag": "0079_team_groups",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "6",
+      "when": 1797886228648,
+      "tag": "0080_ai_provider_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "6",
+      "when": 1797887713049,
+      "tag": "0081_machine_backup_jobs",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "6",
+      "when": 1797892018631,
+      "tag": "0082_staged_member_provisioning",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "6",
+      "when": 1797893498610,
+      "tag": "0083_file_cell_uploads",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "6",
+      "when": 1797898329440,
+      "tag": "0084_team_plugin_allowlist",
+      "breakpoints": true
     }
   ]
 }

@@ -9,13 +9,15 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import yauzl from "yauzl";
 import yazl from "yazl";
-import { FILE_INTERCHANGE_MANIFEST, type DatabaseRow, type FileInterchangeEntry } from "@nibloft/shared";
+import { FILE_INTERCHANGE_MANIFEST, tIn, type DatabaseRow, type FileInterchangeEntry } from "@nibloft/shared";
 import { fullBackupZip } from "../src/backups.js";
 import { buildApp } from "../src/app.js";
 import { openDb } from "../src/db/index.js";
 import { attachments, fileAnnotations, filePageBodies, pages } from "../src/db/schema.js";
 import { createFilePage } from "../src/file-pages.js";
 import { fileStore } from "../src/files.js";
+import { patchPolicy } from "../src/policy.js";
+import { storageUsage } from "../src/storage-quota.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { fakeS3Env, startFakeS3 } from "./s3-fake.js";
 
@@ -254,6 +256,32 @@ describe("File page copies", () => {
 });
 
 describe("File page ZIP interchange", () => {
+  it("reserves the entire PDF import batch before copying any file", async () => {
+    const source = await makeDb("Sources");
+    const target = await makeDb("Copies");
+    await makeFile("First", { parentId: source, kind: "row" });
+    await makeFile("Second", { parentId: source, kind: "row" });
+    const scope = { kind: "instance" } as const;
+    patchPolicy(app.db, scope, 0, { limits: { storageBytes: pdf.length * 3 } });
+    const originalObjects = await storedIds();
+    const exported = await admin.get(`${pageApi(source)}/export`);
+    expect(exported.statusCode).toBe(200);
+    ok(await upload(exported.rawPayload, target));
+    expect(await finished()).toMatchObject({ status: "failed", errorCode: "storage_limit", error: tIn("fr", "policy.storageLimit") });
+    expect(ok(await admin.get(databaseApi(target))).database.rows).toHaveLength(0);
+    expect(await storedIds()).toEqual(originalObjects);
+    expect(storageUsage(app.db, scope)).toEqual({ usedBytes: pdf.length * 2, reservedBytes: 0 });
+
+    patchPolicy(app.db, scope, 1, { limits: { storageBytes: pdf.length * 4 } });
+    ok(await upload(exported.rawPayload, target));
+    expect(await finished()).toMatchObject({ status: "done", error: null, report: { rows: 2, files: 2 } });
+    expect(ok(await admin.get(databaseApi(target))).database.rows).toHaveLength(2);
+    const after = await storedIds();
+    expect(after).toEqual(expect.arrayContaining(originalObjects));
+    expect(after).toHaveLength(4);
+    expect(storageUsage(app.db, scope)).toEqual({ usedBytes: pdf.length * 4, reservedBytes: 0 });
+  });
+
   it("round-trips Unicode and same-named PDFs, maps compatible cells and reports the others", async () => {
     const source = await makeDb("Révisions, études");
     const target = await makeDb("Nouvelles notes");

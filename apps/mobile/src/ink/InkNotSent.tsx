@@ -1,3 +1,4 @@
+import { inkReviewPermission } from "../policy/pending";
 import { useEffect, useState, type ReactNode } from "react";
 import { Alert, Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
 import type { AccountIdentity } from "../connection/types";
@@ -34,14 +35,19 @@ export function useRefusedInk(identity: AccountIdentity) {
           const mine = ++version;
           void replica.readSnapshot(function* (tx) {
             const ink = yield* readRefusedInk(tx);
-            return mergeRefusedInk(ink, ink.length ? yield* readTextRefusals(tx) : []);
+            const allowed = new Set<string>();
+            for (const id of new Set(ink.map(({ pageId }) => pageId))) {
+              if ((yield* inkReviewPermission(tx, replica, id))()) allowed.add(id);
+            }
+            return mergeRefusedInk(ink.filter(({ pageId }) => allowed.has(pageId)),
+              allowed.size ? (yield* readTextRefusals(tx)).filter(({ pageId }) => allowed.has(pageId)) : []);
           }).then(
             (entries) => current && mine === version && setState({ replica, entries }),
             () => current && mine === version && setState({ replica, entries: [] }),
           );
         };
         detach = replica.subscribe(({ changes }) => {
-          if (changes.some(({ table }) => table === "surface_ink_ops" || table === "ink_recovery")) refresh();
+          if (changes.some(({ table }) => table === "surface_ink_ops" || table === "ink_recovery" || table === "ink_access")) refresh();
         });
         refresh();
       },

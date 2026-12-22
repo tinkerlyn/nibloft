@@ -53,3 +53,12 @@ export interface SsoInfo {
   label: string;
   passwordLogin: boolean;
 }
+
+/** The current provider and any pending proof for this browser's own local account. */
+export interface SsoLinkStatus {
+  provider: { label: string; issuer: string; revision: string };
+  linked: boolean;
+  localSession: boolean;
+  twoFactor: boolean;
+  review: { confirmation: string; issuer: string; subject: string; email: string | null; expiresAt: number } | null;
+}

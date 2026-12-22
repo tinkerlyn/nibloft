@@ -10,18 +10,20 @@ import type { RequestOptions, RequestResult } from "../connection/client";
 import { ConnectionError, record } from "../connection/errors";
 import { validUserId } from "../connection/types";
 import type { MobileDiscovery } from "../reuse/contracts";
+import { assertDirectorySession, parseShareTeam, readTeamDirectory, type ShareTeam } from "../teams/directory";
 
-export type Membership = { members: WorkspaceMember[]; groups: WorkspaceGroupMember[] };
+export type Membership = { members: WorkspaceMember[]; groups: WorkspaceGroupMember[]; team?: ShareTeam };
 export type MembershipSnapshot = Membership & { readAt: number };
 export type Candidate = { id: string; name: string };
 export type GrantChange<R> = { id: string; expectedRole: R | null; role: R | null };
 
 export type SpaceChange =
-  | { kind: "create"; name: string; icon: string | null }
+  | { kind: "create"; name: string; icon: string | null; teamId?: undefined }
+  | { kind: "create"; name: string; icon: null; teamId: string }
   | { kind: "identity"; space: string; name?: string; icon?: string | null }
   | { kind: "delete"; space: string }
-  | { kind: "member"; space: string; grant: GrantChange<WorkspaceRole> }
-  | { kind: "group"; space: string; grant: GrantChange<GroupWorkspaceRole> };
+  | { kind: "member"; space: string; grant: GrantChange<WorkspaceRole>; pickerTeam?: ShareTeam }
+  | { kind: "group"; space: string; grant: GrantChange<GroupWorkspaceRole>; pickerTeam?: ShareTeam };
 
 export type SpaceAttempt = {
   key: string;
@@ -68,8 +70,10 @@ function person({ id, name }: Record<string, unknown>): Candidate {
 }
 
 export function parseMembership(value: unknown): Membership {
-  const { members, groups } = record(value);
+  const { members, groups, team } = record(value);
+  const hint = parseShareTeam(team);
   return {
+    ...(hint && { team: hint }),
     members: list(members, ({ userId, name, email, role }) => {
       if (!validUserId(userId) || typeof name !== "string" || typeof email !== "string" || !workspaceRole(role)) throw malformed();
       return { userId, name, email, role };
@@ -102,7 +106,10 @@ export function isLastOwner(membership: Membership | undefined, role: WorkspaceR
 }
 
 function requestFor(change: SpaceChange): [path: string, method: RequestOptions["method"], body?: object] {
-  if (change.kind === "create") return ["/api/workspaces", "POST", { name: change.name }];
+  if (change.kind === "create") {
+    const path = change.teamId === undefined ? "/api/workspaces" : "/api/teams/" + encodeURIComponent(change.teamId) + "/workspaces";
+    return [path, "POST", { name: change.name }];
+  }
   const path = workspacePath(change.space);
   if (change.kind === "delete") return [path, "DELETE"];
   if (change.kind === "identity") return [path, "PATCH", { name: change.name, icon: change.icon }];
@@ -119,12 +126,14 @@ export function spaceAdminClient(request: <T>(path: string, options?: RequestOpt
     return response.data;
   }
   return {
+    assertSession: (session: string, signal: AbortSignal) => assertDirectorySession(request, session, signal),
     async read(space: string, signal: AbortSignal) {
       return parseMembership(await json(workspacePath(space) + "/members", { signal }));
     },
     async groups(signal: AbortSignal) {
       return list(record(await json("/api/groups", { signal })).groups, person);
     },
+    directory: (team: ShareTeam, signal: AbortSignal) => readTeamDirectory(request, team, signal),
     async lookup(space: string, email: string, signal: AbortSignal) {
       const result = await json(workspacePath(space) + "/member-lookup?email=" + encodeURIComponent(email), { signal, retryRead: false });
       const user = record(record(result).user);
@@ -135,8 +144,10 @@ export function spaceAdminClient(request: <T>(path: string, options?: RequestOpt
       const [path, method, body] = requestFor(attempt.change);
       const result = record(await json(path, { method, body, signal, beforeSend, idempotencyKey: attempt.key, generation: attempt.generation }));
       if (attempt.change.kind === "create") {
-        const { id, kind, role } = record(result.workspace);
+        const { id, kind, role, name, icon } = record(result.workspace);
         if (!validUserId(id)) throw malformed();
+        if (attempt.change.teamId !== undefined && (result.teamId !== attempt.change.teamId || name !== attempt.change.name || icon !== null))
+          throw malformed();
         if (result.accessLost === true) return { id, accessLost: true as const };
         if (kind !== "shared" || role !== "owner") throw malformed();
         return { id, accessLost: false as const };

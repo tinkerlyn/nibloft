@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { Alert } from "react-native";
 import { connectionKeychain } from "../../modules/connection-keychain";
 import { ConnectionError } from "../connection/errors";
@@ -20,6 +20,15 @@ export function useFilePages(
 ) {
   const opening = useRef(new Map<string, PaneId>());
   const shown = useRef(new Set<string>());
+  const active = useRef<SyncEngine>(undefined);
+  useLayoutEffect(() => {
+    active.current = engine;
+    return () => {
+      active.current = undefined;
+      opening.current.clear();
+      shown.current.clear();
+    };
+  }, [engine]);
   useEffect(
     () =>
       engine?.filePages.subscribe((key, id) => {
@@ -37,9 +46,12 @@ export function useFilePages(
         .catch(() => Alert.alert(t("mobileSidebar.editFailed")));
   }
 
-  function show(item: PendingFile) {
-    const { id, title, failure } = item;
-    if (!failure && item.pageId) return open({ id: item.pageId, pane });
+  async function show(item: PendingFile) {
+    const current = await engine?.filePages.visible(item.id);
+    if (!current || active.current !== engine) return;
+    const { id, failure } = current;
+    const title = t("pageType.file");
+    if (!failure && current.pageId) return open({ id: current.pageId, pane });
     if (!failure || !engine) {
       opening.current.set(id, pane);
       send();
@@ -47,6 +59,7 @@ export function useFilePages(
       return;
     }
     function review(action: "discard" | "retry") {
+      if (active.current !== engine) return;
       shown.current.delete(id);
       if (action === "discard") opening.current.delete(id);
       else opening.current.set(id, pane);
@@ -68,7 +81,7 @@ export function useFilePages(
     for (const item of pending ?? []) {
       if (item.failure && opening.current.has(item.id) && !shown.current.has(item.id)) {
         shown.current.add(item.id);
-        show(item);
+        void show(item).catch(() => Alert.alert(t("mobileSidebar.editFailed")));
       }
     }
   }, [pending]);
@@ -85,7 +98,7 @@ export function useFilePages(
         }
         return picked;
       }, pageId);
-      if (!id) return;
+      if (!id || active.current !== engine || !(await engine.filePages.visible(id)) || active.current !== engine) return;
       opening.current.set(id, pane);
       expand("space:" + destination.workspaceId);
       const parent = destination.databaseId ?? destination.parentId;
@@ -93,11 +106,12 @@ export function useFilePages(
       if (pageId) open({ id: pageId, pane });
       send();
     } catch (error) {
+      if (active.current !== engine) return;
       if (error instanceof ConnectionError && error.code === "cancelled") return;
       const message = error instanceof ConnectionError && error.code === "invalid_request" ? "typedCreate.invalidPdf" : fileFailure(error)?.message;
       Alert.alert(t(message ?? "mobileImport.pickFailed"));
     }
   }
 
-  return { pick, show };
+  return { pick, show: (item: PendingFile) => void show(item).catch(() => Alert.alert(t("mobileSidebar.editFailed"))) };
 }

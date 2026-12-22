@@ -19,6 +19,35 @@ import { makeApp, setupAdmin } from "./helpers.js";
 const discovery = "/api/mobile/discovery";
 const oauthMetadata = "/.well-known/oauth-authorization-server";
 
+const legacyAssetOperations = {
+  manifest: true,
+  resumableUpload: true,
+  coverUpload: true,
+  coverGallery: true,
+  customIcons: true,
+  coverReplay: true,
+  coverUploadMaxBytes: 50 * 1024 * 1024,
+};
+
+// Keep the pre-extension fields explicit so a new field cannot leak into this client fixture.
+const legacyDiscoverySchema = mobileDiscoverySchema.safeExtend({
+  branding: mobileDiscoverySchema.shape.branding.pick({ name: true, logoUrl: true }),
+  operations: mobileDiscoverySchema.shape.operations.extend({
+    assets: mobileDiscoverySchema.shape.operations.shape.assets
+      .unwrap()
+      .pick({
+        manifest: true,
+        resumableUpload: true,
+        coverUpload: true,
+        coverGallery: true,
+        customIcons: true,
+        coverReplay: true,
+        coverUploadMaxBytes: true,
+      })
+      .optional(),
+  }),
+});
+
 async function close(app: FastifyInstance) {
   await app.close();
   app.db.$client.close();
@@ -109,7 +138,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
           galleryCreate: true, galleryPlacement: true, galleryBlueprintVersion: 1, offlineNotebook: true, offlineFile: true,
         },
         documents: { snapshot: true, updates: true, changes: true, liveRead: true, presence: true, livePath: "/collab?device=1" },
-        assets: { manifest: true, resumableUpload: true, coverUpload: true, coverGallery: true, customIcons: true, coverReplay: true, coverUploadMaxBytes: 50 * 1024 * 1024 },
+        assets: { ...legacyAssetOperations, fileCellUpload: true },
         annotations: { reconcile: true },
         database: { projection: true, deltas: true, people: true, membership: true },
         surfaces: { read: true, commands: true },
@@ -129,6 +158,7 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
           timerTracking: true,
           timerLogRenewal: true,
           timerLogReuseNotice: true,
+          timerLogDestination: true,
           reminderBadge: true,
         },
         contentAdmin: { history: true, templates: true, import: true, export: true },
@@ -205,6 +235,50 @@ it("agrees with legacy discovery and revalidates changes to branding and instanc
       manifestOnly.mockRestore();
     }
     expect(auditCount()).toBe(before);
+  } finally {
+    await close(app);
+  }
+});
+
+it("keeps private Files uploads and sign-in branding additive within contract 2", async () => {
+  const app = await makeApp();
+  try {
+    const admin = await setupAdmin(app);
+    const branding = { accentColor: "#2458a6", signInMessage: "Welcome <Studio>" };
+    expect((await admin.put("/api/admin/settings", branding)).statusCode).toBe(200);
+    const response = await app.inject(discovery);
+    expect(response.statusCode).toBe(200);
+    const current = response.json();
+    const range = { contractVersion: 2, minContractVersion: 2 };
+    expect(current).toMatchObject({
+      ...range,
+      branding: { name: "Nibloft", logoUrl: null, ...branding },
+      operations: { assets: { ...legacyAssetOperations, fileCellUpload: true }, commands: { rows: true } },
+    });
+
+    // An older contract 2 decoder strips the additions and keeps its existing assets and branding.
+    const legacy = legacyDiscoverySchema.parse(current);
+    expect(legacy.branding).toEqual({ name: "Nibloft", logoUrl: null });
+    expect(legacy.operations.assets).toEqual(legacyAssetOperations);
+    expect(negotiateMobileContract(current, range)).toMatchObject({
+      state: "compatible",
+      version: 2,
+      descriptor: { branding, operations: { assets: { fileCellUpload: true } } },
+    });
+
+    // The pre-extension descriptor is also the wire shape served to newer clients by an older server.
+    expect(negotiateMobileContract(legacy, range)).toEqual({ state: "compatible", version: 2, descriptor: legacy });
+    const disabled = { ...legacy, operations: { ...legacy.operations, assets: { ...legacyAssetOperations, fileCellUpload: false } } };
+    expect(negotiateMobileContract(disabled, range)).toEqual({ state: "compatible", version: 2, descriptor: disabled });
+    const malformed = { ...legacy, operations: { ...legacy.operations, assets: { ...legacyAssetOperations, fileCellUpload: "true" } } };
+    expect(negotiateMobileContract(malformed, range)).toEqual({ state: "malformed" });
+
+    const invalidMessage = { ...current, branding: { ...current.branding, signInMessage: "Welcome\nStudio" } };
+    expect(negotiateMobileContract(invalidMessage, range)).toMatchObject({
+      state: "compatible",
+      version: 2,
+      descriptor: { branding: { name: "Nibloft", logoUrl: null, accentColor: branding.accentColor, signInMessage: undefined } },
+    });
   } finally {
     await close(app);
   }

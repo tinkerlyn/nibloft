@@ -7,6 +7,8 @@ import { bearer, signInDevice, VERIFIER } from "./mobile-session-helpers.js";
 
 const routes = vi.hoisted(() => new Map<string, { method: HTTPMethods; url: string }>());
 const probe = "x-test-admission-probe";
+const link = "/api/auth/sso/link";
+const identityRoutes = new Set([link, `${link}/start`, `${link}/confirm`, "/api/machine/v1/accounts/:accountId/identity-check"]);
 
 vi.mock("fastify", async (importOriginal) => {
   const fastify = await importOriginal<typeof import("fastify")>();
@@ -16,6 +18,8 @@ vi.mock("fastify", async (importOriginal) => {
       const app = fastify.default(options);
       app.addHook("onRoute", (route) => {
         for (const method of [route.method].flat()) routes.set(`${method} ${route.url}`, { method, url: route.url });
+        // These handlers enforce credential rules of their own. Exercise them past the global hooks.
+        if (identityRoutes.has(route.url)) return;
         const handler = route.handler;
         route.handler = function (req, reply) {
           if (req.headers[probe]) {
@@ -32,6 +36,7 @@ vi.mock("fastify", async (importOriginal) => {
 });
 
 let app: FastifyInstance;
+let browser: Client;
 afterAll(async () => {
   await app.close();
   app.db.$client.close();
@@ -74,7 +79,7 @@ const group = (table: Map<string, string[]>, verdict: string, route: string) => 
 beforeAll(async () => {
   routes.clear();
   app = await makeApp();
-  const browser = new Client(app);
+  browser = new Client(app);
   expect((await browser.post("/api/setup", ADMIN)).statusCode).toBe(200);
   const anon = new Client(app);
   const space = await browser.personalWorkspace();
@@ -101,7 +106,7 @@ beforeAll(async () => {
     const response = await app.inject({ method, url, headers: { ...headers, [probe]: "1" } });
     expect(response.statusCode, `${method} ${url.split("?")[0]}`).toBeLessThan(500);
     if (response.headers[probe]) return response.headers[probe];
-    const body = response.headers["content-type"]?.startsWith("application/json") && response.body ? response.json().error : undefined;
+    const body = response.headers["content-type"]?.startsWith("application/json") && response.body ? response.json()?.error : undefined;
     return `${response.statusCode}${body ? ":" + body : ""}`;
   };
   const limit = Number(process.env.API_RATE_LIMIT ?? 300);
@@ -137,4 +142,23 @@ it("snapshots device admission and every registered declaration", () => {
   const scopes: ReadonlyMap<string, RegisteredMobileScope> = app.mobileScopes;
   expect(scopes.size).toBeGreaterThan(0);
   expect(Object.fromEntries([...scopes.keys()].sort().map((key) => [key, scopes.get(key)]))).toMatchSnapshot("declared scope");
+});
+
+it("requires instance account-write authority for staged creation and activation", async () => {
+  const accountId = await browser.id();
+  const anon = new Client(app);
+  for (const { scope, action, status, error } of [
+    { scope: { kind: "instance" }, action: "accounts:read", status: 403, error: "machine_action_not_allowed" },
+    { scope: { kind: "account", id: accountId }, action: "policy:read", status: 404, error: "not_found" },
+    { scope: { kind: "instance" }, action: "accounts:write", status: 428, error: "idempotency_key_required" },
+  ]) {
+    const issued = await browser.post("/api/admin/machine-keys", { name: "Admission fixture", scope, actions: [action] });
+    expect(issued.statusCode, issued.body).toBe(200);
+    const key = bearer(issued.json().secret);
+    for (const path of ["staged", `${accountId}/activate`]) {
+      const response = await anon.post(`/api/machine/v1/accounts/${path}`, {}, key);
+      expect(response.statusCode, response.body).toBe(status);
+      expect(response.json().error).toBe(error);
+    }
+  }
 });

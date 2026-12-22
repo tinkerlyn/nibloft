@@ -38,8 +38,8 @@ In Administration > Single sign-on (SSO):
 Then:
 
 - **New accounts**: who gets an account the first time they sign in.
-  - *Only existing accounts and invited people* (the default). Existing accounts can link by verified e-mail
-    address. People can also use an invitation link and choose **Sign in with Microsoft**.
+  - *Only existing accounts and invited people* (the default). Existing accounts follow the instance's linking
+    settings. Invited people can use their invitation link and choose **Sign in with Microsoft**.
   - *Anyone with an address in these domains*, e.g. `contoso.com`.
   - *Anyone who can sign in at the provider*: with "Assignment required" in Entra, that is the people and groups
     assigned to the app.
@@ -68,7 +68,12 @@ Save, then click **Try signing in**.
 ### Linking existing accounts
 
 When **Link existing accounts by their e-mail address** is on, a first SSO sign-in can link an account after both
-Nibloft and the provider verify the same address. Later sign-ins recognise the account by the provider's ID.
+Nibloft and the provider verify the same address. This applies to local accounts with no current or legacy SSO link.
+Later sign-ins use the verified issuer and its exact, case-sensitive subject (`iss` and `sub`). With the
+tenant-specific Microsoft Entra v2 issuer shown above, they use its tenant UUID and the directory object UUID
+(`tid` and `oid`). The tenant in the token must match the issuer. A change to the user's e-mail address
+does not affect a confirmed link. [OpenID Connect identifier stability](https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability),
+[Microsoft Entra ID token claims](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference).
 
 - **In Nibloft**, accepting an invitation using the link sent to the mailbox verifies the address. Copyable
   invitation links can create accounts with unverified addresses. In **My account**, users can confirm their
@@ -82,8 +87,86 @@ Nibloft and the provider verify the same address. Later sign-ins recognise the a
   control. Review the claims for guest and external accounts before enabling it. An explicit
   `email_verified: false` still blocks first-time sign-in.
 
-On upgrade, Nibloft treats existing account addresses as verified so address matching continues to work.
-This includes addresses that were changed before confirmation was required.
+#### Require a confirmed identity for existing accounts
+
+Set `SSO_STRICT_LINKING=true` in the server process environment to enforce this policy. For Docker Compose,
+pass it through to the Nibloft service environment. It takes precedence over the administration setting
+and defaults to `false`. With strict linking on, a matching address alone cannot link an existing account,
+including an administrator or a SCIM-provisioned account. Confirmed bindings can still sign in. The existing
+invitation and sign-up rules can still create new local accounts after local administrator setup.
+Administrators retain local password recovery.
+
+#### Link your local account
+
+1. Sign in to the instance in a browser using your local Nibloft credentials. Open **My account > Sign-in and security >
+   Single sign-on**.
+2. Enter your current Nibloft password and, if enabled, an authenticator or recovery code. Continue to the
+   provider shown on that page and sign in again.
+3. Back in the same browser session, check the provider identity and choose **Confirm link**. You have five
+   minutes from the password check to finish. You can then sign in with SSO, keeping the same Nibloft account.
+
+The password and any second factor prove control of the local account. The provider has to support fresh
+authentication with `max_age=0` and return a current `auth_time`. Keep the instance and provider clocks in
+sync. Nibloft uses the identity returned in the signed token. The e-mail address shown during review is for
+reference. A settings save, a sign-out, or a server restart can end an unfinished request. When using several
+server processes, send the browser's link requests and provider callback to the same process.
+
+An account with a confirmed identity keeps its binding. To plan a provider change, contact the instance
+administrator before switching. If password sign-in is off, members without a local browser session need
+password sign-in enabled during their migration window. Linking requires a known password. A passkey or an
+SSO session alone cannot substitute for it. Keep a working local administrator password throughout the upgrade.
+
+#### Upgrade existing links
+
+Older releases stored only the subject on the local user. They did not record which issuer or client originally
+established the link. Migration 0074 keeps those values and the original local accounts in place, with an empty
+table for confirmed bindings. Sign-in cannot adopt a legacy subject or attach a new identity to that account
+by matching its e-mail address. The same rule applies if the current settings still show the original provider.
+Browser sign-in attempts started before the upgrade or a settings save need to be restarted.
+
+Anyone with a working local password and any configured second factor can follow the browser linking steps.
+For legacy SSO-only users, an operator with database access can restore an identity after independently
+verifying, per account, that the historical provider identity belongs to that specific local account.
+Use authoritative records that connect the original account to the exact issuer and subject issued to the
+registered OIDC application. Ordinary OIDC subjects are case-sensitive and can be specific to the client.
+Use the exact issuer advertised by discovery, including a trailing slash when present. For Entra, use the canonical tenant v2 issuer
+(`https://login.microsoftonline.com/<lowercase tid>/v2.0`) and lowercase `oid` verified for that same historical
+account. An active provider configuration, a matching address, a SCIM external ID, or a bare legacy subject
+cannot establish that provenance. Leave unresolved links unbound.
+
+1. Apply migration 0074 by starting the upgraded release, then stop Nibloft and make a SQLite backup.
+2. In a private JSON file, list each independently verified mapping. `legacySubject` checks the current
+   local row against the reviewed record. Supply `subject` separately from the verified provider identity.
+
+```json
+[
+  {
+    "userId": "example-local-user-id",
+    "legacySubject": "subject-stored-by-the-old-server",
+    "issuer": "https://id.example.test",
+    "subject": "verified-provider-subject"
+  }
+]
+```
+
+3. On the stopped server's database, run the dry run. The paths inside a standard Docker deployment use
+   `/data/nibloft.db`. Make the mapping file available to the one-off container, preferably read-only. For example,
+   using the same Compose service and data volume as the stopped instance:
+
+   ```sh
+   docker compose run --rm --no-deps --entrypoint node \
+     -v "$PWD/sso-mappings.json:/sso-mappings.json:ro" nibloft \
+     dist/sso-migrate.js /data/nibloft.db /sso-mappings.json
+   ```
+
+   With a source checkout, use `pnpm --filter @nibloft/server exec tsx src/sso-migrate.ts /path/to/nibloft.db /path/to/sso-mappings.json`.
+4. Review the mappings against the independent records, then repeat the command with `--apply <dry-run digest>`
+   at the end. Use the same database and mappings. The command checks all rows again and inserts the batch in
+   one transaction. Duplicate identities, accounts with an existing binding, disabled accounts, and mismatched
+   legacy records reject the batch. The command connects only to SQLite.
+5. Restart the upgraded server and test the restored sign-in with the configured provider. The local user ID,
+   roles, content and legacy subject are kept. Use the upgraded release for OIDC because older servers still
+   read the bare subjects.
 
 ### Other providers
 
@@ -105,11 +188,27 @@ Notes:
 - Nibloft asks the provider for its settings at `<issuer>/.well-known/openid-configuration`, then checks every
   sign-in with the provider's keys: the Nibloft server must be able to reach `login.microsoftonline.com` over
   HTTPS. People's browsers go there anyway.
-- Use the tenant ID in the issuer, not `common` or `organizations`: only accounts of your organization can then
-  sign in.
-- Accounts are recognised by the provider's id after the first sign-in: someone whose address changes keeps their
-  account.
+- Use the Entra directory tenant ID in the issuer. Entra's shared authority endpoints are rejected.
 - Accounts made through SSO have no password. "Forgot password" sends nothing to them while passwords are off.
+
+### Integrating a separate identity provider
+
+Register each instance as an OIDC web client with its own client ID, secret and exact
+`https://<instance>/api/auth/sso/callback` redirect URI. Configure the instance through Administration or
+the authenticated administrator endpoint `PUT /api/admin/sso`. The provider supplies discovery, authorization,
+token and JWKS endpoints. Nibloft starts sign-in at `GET /api/auth/sso/start` and uses authorization code flow
+with PKCE S256 and nonce. The token endpoint accepts the client credentials in the form body
+(`client_secret_post`). The signed ID token needs the advertised issuer, the instance's client ID as its
+audience, a stable nonempty subject, issue and expiry times, and the request nonce. New account creation needs
+a verified address under the instance's policy. Fresh sign-in requests use `max_age=0` and need `auth_time`.
+
+The provider must keep issuer and subject stable across e-mail changes. Nibloft owns the local account, role,
+cookie and device approval. Web and phone PWA users can link in **My account > Sign-in and security**. If the PWA returns
+from the provider in a different browser session, start and finish linking in the system browser. Direct desktop
+shows the account settings address to copy into the system browser. On iPad, link in a browser first. Desktop
+and iPad can then sign in using their existing browser approval flows. Native iPhone and Android would need
+their own registered browser approval clients. Test provider sign-in and return on each supported client
+before rollout. The instance uses one configured provider.
 
 ## 3. Disable people who leave, and keep groups: SCIM
 

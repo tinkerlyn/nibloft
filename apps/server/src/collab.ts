@@ -10,7 +10,9 @@ import type { Db, DbLike } from "./db/index.js";
 import { pages, pageSnapshots } from "./db/schema.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
 import { guestsAllowed, isGuest } from "./guests.js";
-import { getPageRole } from "./permissions.js";
+import { getPageRole, getWorkspaceRole } from "./permissions.js";
+import { workspaceScope, type PolicyScope } from "./policy.js";
+import { guestBarrier } from "./sharing-policy.js";
 import { recordSnapshot } from "./history.js";
 import { syncReminders } from "./reminders.js";
 import { preserveMentionExcerpts } from "./mentions.js";
@@ -246,6 +248,12 @@ export function createCollab(db: Db) {
 
     async connected({ context, documentName, connection }) {
       if (!context.device) {
+        const role = getPageRole(db, context.userId, documentName);
+        if (!atLeast(role, "viewer") || (!connection.readOnly && (!atLeast(role, "editor") || isLocked(db, documentName)))) {
+          connection.readOnly = true;
+          connection.webSocket.close(4000, "revalidate");
+          return;
+        }
         startEditingRoom(connection.document, documentName);
         return;
       }
@@ -338,12 +346,61 @@ export function createCollab(db: Db) {
         }
       }
     },
-    /**
-   * Rechecks device readers and resets browser sockets so they reconnect with their current rights.
-     */
+    /** Rechecks device readers and resets browser sockets so they reconnect with their current rights. */
     revalidateAll() {
       mobileAccess.revalidate();
       for (const socket of sockets.keys()) socket.close(4000, "revalidate");
+    },
+    /** Recheck this user's rooms after team removal commits, leaving other editors connected. */
+    revalidateUser(userId: string) {
+      mobileAccess.revalidateUser(userId);
+      const carrying = new Set<WebSocketLike>();
+      for (const [pageId, room] of hocuspocus.documents) {
+        const connections = room.getConnections().filter(({ webSocket }) => sockets.get(webSocket)?.userId === userId);
+        if (!connections.length) continue;
+        const role = getPageRole(db, userId, pageId);
+        if (atLeast(role, "editor")) continue;
+        for (const connection of connections) {
+          if (connection.readOnly && atLeast(role, "viewer")) continue;
+          connection.readOnly = true;
+          carrying.add(connection.webSocket);
+        }
+      }
+      for (const socket of carrying) socket.close(4000, "revalidate");
+    },
+    /** Revoke browser guests in the changed scope. Device readers follow the committed policy journal. */
+    revalidateGuestPolicy(scope: PolicyScope) {
+      if (!sockets.size) return;
+      const users = new Set([...sockets.values()].map(({ userId }) => userId));
+      const barrier = guestBarrier(db, users);
+      if (![...users].some(barrier.isGuest)) return;
+
+      const affected = new Set<WebSocketLike>();
+      const workspaces = new Map<string, boolean>();
+      for (const [pageId, room] of hocuspocus.documents) {
+        const guests = room.getConnections().filter(({ webSocket }) => {
+          const user = sockets.get(webSocket);
+          return user && barrier.isGuest(user.userId);
+        });
+        if (!guests.length) continue;
+        const page = db.select({ workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, pageId)).get();
+        if (!page) continue;
+        const { workspaceId } = page;
+        let inScope = workspaces.get(workspaceId);
+        if (inScope === undefined) {
+          const owner = scope.kind === "instance" ? scope : workspaceScope(db, workspaceId);
+          inScope = scope.kind === "instance" || (owner.kind !== "instance" && owner.kind === scope.kind && owner.id === scope.id);
+          workspaces.set(workspaceId, inScope);
+        }
+        if (!inScope) continue;
+        for (const connection of guests) {
+          const { userId } = sockets.get(connection.webSocket)!;
+          if (!barrier.refused(userId, workspaceId) || getWorkspaceRole(db, userId, workspaceId)) continue;
+          connection.readOnly = true;
+          affected.add(connection.webSocket);
+        }
+      }
+      for (const socket of affected) socket.close(4000, "revalidate");
     },
     /**
      * Ends the live editing sessions of these pages and of all their subpages (moved, put in the trash, deleted):
@@ -436,8 +493,11 @@ export async function editContent(collab: Collab, db: Db, pageId: string, change
   if (row) assertDocumentBody(row);
   if (collab.documents.has(pageId)) {
     const connection = await collab.openDirectConnection(pageId);
-    await connection.transact(change);
-    await connection.disconnect();
+    try {
+      await connection.transact(change);
+    } finally {
+      await connection.disconnect();
+    }
     return;
   }
   const json = editStoredContent(db, pageId, row?.state ?? null, change);
@@ -465,13 +525,19 @@ export function writeInitialContent(tx: DbLike, pageId: string, content: ProseMi
 }
 
 /** Replaces a page's content. */
-export async function writeContent(collab: Collab, db: Db, pageId: string, doc: ProseMirrorNode) {
-  await editContent(collab, db, pageId, (d) => setProsemirrorJSON(d, doc));
+export async function writeContent(collab: Collab, db: Db, pageId: string, doc: ProseMirrorNode, authorize?: () => void) {
+  await editContent(collab, db, pageId, (d) => {
+    authorize?.();
+    setProsemirrorJSON(d, doc);
+  });
 }
 
 /** Adds blocks at the end of a page. */
-export async function appendContent(collab: Collab, db: Db, pageId: string, nodes: ProseMirrorNode[]) {
-  await editContent(collab, db, pageId, (d) => d.transact(() => fillY(d.getXmlFragment(CONTENT_FIELD), nodes)));
+export async function appendContent(collab: Collab, db: Db, pageId: string, nodes: ProseMirrorNode[], authorize?: () => void) {
+  await editContent(collab, db, pageId, (d) => {
+    authorize?.();
+    d.transact(() => fillY(d.getXmlFragment(CONTENT_FIELD), nodes));
+  });
 }
 
 /**

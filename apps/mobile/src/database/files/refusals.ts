@@ -3,6 +3,7 @@ import { fileCellLimit, type FileCellReason, type KeptFile } from "./uploads";
 
 const messages = {
   too_large: "mobileDatabase.fileRefusedTooLarge",
+  storage_limit: "policy.storageLimit",
   no_permission: "mobileDatabase.fileRefusedNoPermission",
   row_unavailable: "mobileDatabase.fileRefusedRowUnavailable",
   property_unavailable: "mobileDatabase.fileRefusedPropertyUnavailable",
@@ -17,16 +18,21 @@ export const canRetryFile = (reason: FileCellReason) => reason !== "too_large" &
 
 /** How Changes not sent names a file whose cell edit the server refused. Add again adds it to the cell as it is now. */
 export function describeHeldFile(file: KeptFile, t: Translate) {
+  const reason = file.heldReason;
+  const storageLimited = reason === "storage_limit";
   return {
     title: file.rowTitle || t("common.untitled"),
     label: t("mobileDatabase.fileRefusedLabel", { name: file.filename, property: file.propertyName }),
     message: t(
-      file.heldReason === "conflicted"
-        ? "mobileDatabase.fileCellChanged"
-        : file.heldReason === "locked"
-          ? "error.pageLocked"
-          : "mobileDatabase.fileCellRefused",
+      storageLimited
+        ? messages.storage_limit
+        : reason === "conflicted"
+          ? "mobileDatabase.fileCellChanged"
+          : reason === "locked"
+            ? messages.locked
+            : "mobileDatabase.fileCellRefused",
     ),
+    retryLabel: t(storageLimited ? "surfaceSync.retry" : "mobileDatabase.addAgain"),
   };
 }
 

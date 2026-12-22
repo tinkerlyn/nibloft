@@ -287,7 +287,7 @@ export function fakeNotion() {
     };
     if (url.pathname === "/files/pic.png") {
       res.writeHead(200, { "content-type": "image/png" });
-      return res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]));
+      return res.end(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, url.searchParams.has("replacement") ? 1 : 0]));
     }
     if (url.pathname === "/files/redirect.png") return res.writeHead(302, { location: `${base}/files/local.png` }).end();
     if (url.pathname === "/files/cover.png") return res.writeHead(302, { location: "/files/pic.png" }).end();

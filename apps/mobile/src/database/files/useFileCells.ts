@@ -6,7 +6,7 @@ import { replicaStorage } from "../../storage/expo";
 import { openFileCellUploads, type FileCellRuntime } from "./native";
 import { addHeldFileAgain, discardHeldFile, readHeldFiles, type KeptFile } from "./uploads";
 
-/** Adding files needs the server's resumable upload routes. An older server keeps today's list without Add. */
+/** Adding files requires private preparation and publication through the Files cell command. */
 export function useFileCellsSupported(identity: AccountIdentity | undefined) {
   const read = useCallback(
     () =>
@@ -15,7 +15,7 @@ export function useFileCellsSupported(identity: AccountIdentity | undefined) {
         .getSnapshot()
         .profiles.some(
           ({ profile }) =>
-            profile.issuer === identity.issuer && profile.instanceId === identity.instanceId && profile.descriptor.operations.assets?.resumableUpload === true,
+            profile.issuer === identity.issuer && profile.instanceId === identity.instanceId && profile.descriptor.operations.assets?.fileCellUpload === true,
         ),
     [identity],
   );

@@ -1,3 +1,4 @@
+import { visibleCommand } from "../../policy/pending";
 import type { CellValue, DatabaseProperty, DatabaseRow } from "../../reuse/database";
 import type { ReadTransaction, Task } from "../../storage";
 import { decodeOutbox, type Entry } from "../../sync/outbox";
@@ -14,7 +15,7 @@ export function* rowCommands(tx: ReadTransaction, database: string, state: Proje
      AND (? IS NULL OR json_extract(command, '$.payload.id') IN (SELECT value FROM json_each(?)))
      AND generation = ? AND session = ?
      AND (state IN ('queued', 'sent') OR receipt_visible = 1)
-     AND id NOT IN (SELECT receipt FROM database_receipt_coverage WHERE selection = ?) ORDER BY sequence`,
+     AND ${visibleCommand} AND id NOT IN (SELECT receipt FROM database_receipt_coverage WHERE selection = ?) ORDER BY sequence`,
     [database, ids ? JSON.stringify(ids) : null, ids ? JSON.stringify(ids) : null, state.generation, state.session, state.key],
   );
   const byRow = new Map<string, Entry[]>();

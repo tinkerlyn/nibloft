@@ -10,6 +10,7 @@ type Pinned = Awaited<ReturnType<ConnectionClient["pinAccount"]>>;
 function surfaceError(error: unknown): never {
   if (error instanceof ConnectionError) {
     if (error.code === "gone" && error.details.serverCode === "resync_required") throw new ResyncRequired("resync_required");
+    if (["forbidden", "not_found", "guest_forbidden"].includes(error.details.serverCode ?? "")) throw error;
     if (error.code === "forbidden" || error.code === "locked") throw new SurfaceUnavailable("read_only");
     // The body is stored in a newer version than this app speaks (archive issue 96): never written to.
     if (error.details.status === 409 && error.details.serverCode === "unsupported_surface_version") throw new SurfaceUnavailable("unsupported");

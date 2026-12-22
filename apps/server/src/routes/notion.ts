@@ -62,6 +62,8 @@ export const notionRoutes: FastifyPluginAsync = async (app) => {
       if (e instanceof NotionError && (e.status === 401 || e.status === 403)) throw new HttpError(400, "notion_token", t("error.notionTokenRefused"));
       throw new HttpError(502, "notion_unreachable", t("error.notionUnreachable"));
     }
+    // Two requests can both start validating a token before either has registered a job.
+    if (jobs.get(input.workspaceId)?.status === "running") throw new HttpError(409, "import_running", t("error.importRunning"));
     db.insert(notionConnections)
       .values({ workspaceId: input.workspaceId, token: encryptSecret(key, token), createdBy: user.id })
       .onConflictDoUpdate({ target: notionConnections.workspaceId, set: { token: encryptSecret(key, token) } })
@@ -105,6 +107,7 @@ export const notionRoutes: FastifyPluginAsync = async (app) => {
         req.log.error(e, "Notion import failed");
         job.status = "failed";
         job.error = e instanceof NotionError ? `Notion: ${e.message}` : e instanceof Error ? e.message : String(e);
+        if (e instanceof HttpError && e.code === "storage_limit") job.errorCode = e.code;
       });
     return { job: publicJob(job) };
   });

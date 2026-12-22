@@ -5,6 +5,8 @@ import { requireUser, unauthorized } from "./http.js";
 import { getChain, getPageRole, isTrashed, roleFromChain, type ChainEntry } from "./permissions.js";
 import { requestCredential, resolveCredential } from "./request-credentials.js";
 import { guestsAllowed, isGuest } from "./guests.js";
+import { guestPolicyJournalScope, installGuestPolicyJournal } from "./guest-policy-sql.js";
+import { guestBarrier } from "./sharing-policy.js";
 import { withTokenScope, withoutTokenScope, type TokenScope } from "./api-tokens.js";
 
 /** Open event streams one person may hold, across tabs, devices and tokens. */
@@ -99,8 +101,13 @@ export function createLiveEvents(db: Db) {
     for (const id of renamed) for (const { userId } of members.all(id) as { userId: string }[]) changedUsers.add(userId);
     const users = [...changedUsers];
     changedUsers.clear();
-    for (const workspaceId of spaces) {
-      for (const { userId } of audience.all(workspaceId, workspaceId) as { userId: string }[]) send(userId, { type: "pages", workspaceId });
+    if (spaces.length) {
+      const barrier = guestBarrier(db, clients.keys());
+      for (const workspaceId of spaces) {
+        for (const { userId } of audience.all(workspaceId, workspaceId) as { userId: string }[]) {
+          if (clients.has(userId) && !barrier.refused(userId, workspaceId)) send(userId, { type: "pages", workspaceId });
+        }
+      }
     }
     // The trigger fires before commit. Send a hint only if the new page survived the transaction.
     // A new page has no share of its own yet: whoever can read one of the pages added under a parent can read them all,
@@ -195,10 +202,14 @@ export function createLiveEvents(db: Db) {
     return null;
   };
   sqlite.function("nibloft_changed", { deterministic: false, varargs: false }, changed);
+  installGuestPolicyJournal(db);
 
   // Temporary triggers: they live with this connection, and need no migration.
   const tree = "title, icon, parent_id, position, deleted_at, workspace_id, kind";
   sqlite.exec(`
+    CREATE TEMP TRIGGER IF NOT EXISTS live_guest_policy AFTER INSERT ON main.mobile_catalog_changes
+      WHEN NEW.entity = 'user_grants' AND NEW.scope_id = '${guestPolicyJournalScope}'
+      BEGIN SELECT nibloft_changed('user', NEW.entity_id); END;
     CREATE TEMP TRIGGER IF NOT EXISTS live_page_insert AFTER INSERT ON main.pages WHEN NEW.kind NOT IN ('row', 'block')
       BEGIN SELECT nibloft_changed(
         CASE WHEN NEW.page_type IS NOT NULL AND NEW.page_type <> 'document' THEN 'file-page' ELSE 'new-page' END,
@@ -320,6 +331,7 @@ export function createLiveEvents(db: Db) {
 
   return {
     connect, send, stop, flush, routeRowCreationSeparately, routePageCreationSeparately,
+    accessChanged: (userId: string) => changed("user", userId),
     rowCreated: (id: string) => changed("row", id),
     pageCreated: (workspaceId: string) => changed("space", workspaceId),
   };

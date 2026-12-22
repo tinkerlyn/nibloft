@@ -546,7 +546,9 @@ export function splitFrontMatter(markdown: string): { data: Record<string, strin
     const kv = /^("(?:[^"\\]|\\.)*"|[^:#\s][^:]*?)\s*:(?:\s+(.*))?$/.exec(line);
     if (!kv) continue;
     const key = unquote(kv[1]!);
-    const value = (kv[2] ?? "").replace(/\s+#.*$/, "").trim();
+    const raw = kv[2] ?? "";
+    const quoted = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')(?:\s+#.*)?\s*$/.exec(raw);
+    const value = quoted?.[1] ?? raw.replace(/\s+#.*$/, "").trim();
     listKey = null;
     if (!value) {
       listKey = key;

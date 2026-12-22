@@ -25,7 +25,7 @@ import { t } from "@nibloft/shared";
 import { TextColorPanel } from "./TextColorMenu";
 import { AlignIcon, AlignPanel } from "./FormatControls";
 import { selectionColors } from "./textColors";
-import { selectionMenus } from "../plugins/registry";
+import { selectionMenus, useAppPluginsVersion } from "../plugins/registry";
 import { runSelectionAction, SelectionMenuEntries } from "../plugins/SelectionMenus";
 import { openLinkEditor } from "./LinkEditor";
 
@@ -91,7 +91,8 @@ function useKeyboardInset() {
  * Editing bar for touch screens, shown above the keyboard while the page is being edited:
  * the "/" menu, formatting, lists, indentation, moving blocks, undo.
  */
-export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: string }) {
+export function MobileToolbar({ editor, pageId, workspaceId }: { editor: Editor; pageId?: string; workspaceId?: string }) {
+  useAppPluginsVersion();
   const inset = useKeyboardInset();
   const state = useEditorState({
     editor,
@@ -116,7 +117,7 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
   const [colors, setColors] = useState(false);
   const [aligning, setAligning] = useState(false);
   // The open plugin menu (the AI assistant…), shown above the bar like the colours.
-  const [menuOpen, setMenuOpen] = useState<string | null>(null);
+  const [menuOpen, setMenuOpen] = useState<{ id: string; current: () => boolean } | null>(null);
   useEffect(() => {
     let timer: number | undefined;
     const onFocus = () => {
@@ -145,8 +146,8 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
   if (!focused) return null;
 
   const listItem = editor.isActive("taskItem") ? "taskItem" : "listItem";
-  const menus = pageId ? selectionMenus() : [];
-  const openMenu = menus.find((m) => m.id === menuOpen);
+  const menus = pageId && workspaceId ? selectionMenus(workspaceId, pageId) : [];
+  const openMenu = menuOpen?.current() ? menus.find((m) => m.id === menuOpen.id) : undefined;
   const run = (fn: () => unknown) => () => void fn();
   return (
     <div
@@ -183,7 +184,7 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
             menu={openMenu.menu}
             onPick={(a) => {
               setMenuOpen(null);
-              runSelectionAction(editor, pageId, openMenu.menu, a);
+              runSelectionAction(editor, pageId, openMenu.menu, a, openMenu.current);
             }}
           />
         </div>
@@ -213,14 +214,14 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
       </ToolButton>
       {/* Plugins' selection menus, once some text is selected. */}
       {state.selected &&
-        menus.map(({ id, menu }) => (
+        menus.map(({ id, menu, current }) => (
           <ToolButton
             key={id}
             label={menu.label}
-            active={menuOpen === id}
+            active={openMenu?.id === id}
             onClick={() => {
               setColors(false);
-              setMenuOpen((o) => (o === id ? null : id));
+              setMenuOpen(openMenu?.id === id ? null : { id, current });
             }}
           >
             <span className="text-lg leading-none">{menu.icon ?? "🧩"}</span>

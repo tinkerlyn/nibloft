@@ -336,6 +336,33 @@ describe("offline creation", () => {
     expect(await f.replica.read("SELECT page_id, acknowledged FROM document_updates")).toEqual([{ page_id: id, acknowledged: 0 }]);
   });
 
+  it("retires the open local PDF reader when the File queue locks its workspace", async () => {
+    const { f } = await checkout();
+    const blob = Buffer.from("%PDF-1.7\nLocal");
+    const sha256 = hash(blob);
+    const queue = new FilePageQueue(f.replica, () => true, Date.now);
+    const id = randomUUID();
+    const stage = (await queue.pick({ workspaceId: "w", parentId: null }, async (path) => {
+      await f.files.append(path, blob);
+      return { filename: "Notes.pdf", hash: sha256, size: blob.length, contentType: "application/pdf" };
+    }, id))!;
+    const ink: AnnotationTransport = {
+      incarnation: async () => generation,
+      read: async () => { throw new Error("No server read for a local PDF"); },
+      write: async () => { throw new Error("No server write for a local PDF"); },
+    };
+    const reader = new FileInkSync(f.replica, id, ink);
+    await reader.load();
+    expect(reader.getSnapshot().file).toEqual({ id, sha256 });
+
+    await queue.lockAccess(["w"], "session");
+    expect(reader.access.retired).toBe(true);
+    expect(reader.getSnapshot().file).toBeNull();
+    expect(await queue.visible(stage)).toBeUndefined();
+    await queue.review(stage, "discard");
+    expect(await f.replica.originalPath(sha256)).toBeTruthy();
+  });
+
   it("keeps a picked PDF and pending annotation across restart and adopts its confirmed attachment", async () => {
     const { f, root } = await checkout();
     const parentId = randomUUID();
@@ -388,7 +415,7 @@ describe("offline creation", () => {
     expect(beforeBinding).not.toHaveBeenCalled();
     expect(reopened.getSnapshot().pending).toBe(1);
     beforeBinding.mockRestore();
-    await current.reconcile(await current.confirmed());
+    await current.reconcile(await current.confirmed(), "session");
     ink.read = async () => ({ status: "page", incarnation: generation, mode: "full", file: { id: attachmentId, sha256 },
       annotations: [], deleted: [], cursor: "1", next: null });
     ink.write = async (_id, _generation, file, commands) => {

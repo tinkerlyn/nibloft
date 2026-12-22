@@ -421,7 +421,8 @@ it("replays the persisted create after relaunch and applies the icon exactly onc
 });
 
 it("adds by exact email, replays a lost membership reply once, confirms a concurrent role, then removes people and groups", async () => {
-  const { device, browsers, db, groupId, targetId } = fixture;
+  // Keep the membership replay within a fresh owner's catalog snapshot budget.
+  const { device, browsers, db, groupId, targetId } = await startFixture();
   const ipad = await device("owner", "manage-members");
   const services = adminServices(ipad);
   const space = await catalogSpace(browsers.owner, "Native membership");
@@ -780,9 +781,11 @@ describe("Space settings cancellation", () => {
       expect(ipad.wire.writes).toEqual([]);
       expect(await ipad.engine.spaceAdmin.attempts()).toEqual([]);
       ui.decide(1);
-      await ui.wait(() => expect(ipad.wire.writes).toHaveLength(1));
-      expect(ui.control("common.cancel")).toBeUndefined();
-      expect(ui.control("sheet")).toMatchObject({ dirty: false, leading: "close" });
+      await ui.wait(() => {
+        expect(ipad.wire.writes).toHaveLength(1);
+        expect(ui.control("common.cancel")).toBeUndefined();
+        expect(ui.control("sheet")).toMatchObject({ dirty: false, leading: "close" });
+      });
       stale(0);
       expect(ui.control("workspace.name").value).toBe("Accepted rename");
       reply.resolve();

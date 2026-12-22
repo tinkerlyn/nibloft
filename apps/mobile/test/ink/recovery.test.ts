@@ -106,7 +106,7 @@ it.each([false, true])("exports exact journal rows once, before deletion and at 
   });
   expect(await recovery.exportBeforeDeletion(share, String)).toBe(true);
   if (!parked) expect(await replica.read("SELECT * FROM surface_ink_items")).toHaveLength(1);
-  await recovery.begin("session_revoked", parked ? undefined : replica);
+  await recovery.begin("sign_out", parked ? undefined : replica);
   expect(await recovery.finish()).toBe(false);
   expect(await recovery.export(share, String)).toBe(true);
   expect(share).toHaveBeenCalledTimes(2);
@@ -236,7 +236,7 @@ it("never purges a parked journal after sharing only a coexisting active replica
   expect(recovered.featureWork.Annotations?.file_ink_commands?.rows).toEqual(original.fileInkCommands);
 });
 
-it("keeps the journals locked through expiry and honors the existing confirmed account deletion path", async () => {
+it("keeps held journals through expiry and attempted account cleanup", async () => {
   const { replica, recovery, files, directory } = await fixture();
   await seed(replica);
   const original = await journals(replica);
@@ -248,6 +248,7 @@ it("keeps the journals locked through expiry and honors the existing confirmed a
   expect(await replica.read("SELECT * FROM file_ink_annotations")).toHaveLength(1);
   expect(await journals(replica)).toEqual(original);
   await recovery.begin("account_deleted");
-  expect(await recovery.finish()).toBe(true);
-  expect(await files.exists(directory)).toBe(false);
+  expect(await recovery.finish()).toBe(false);
+  expect(await files.exists(directory)).toBe(true);
+  expect(await journals(replica)).toEqual(original);
 });

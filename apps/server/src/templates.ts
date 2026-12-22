@@ -15,6 +15,7 @@ import { notFound } from "./http.js";
 import { assertUnlocked } from "./locks.js";
 import { CAN_CREATE_ROOT_PAGES, pageReader, requirePageRole, requireWorkspaceRole } from "./permissions.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
+import { beginStorageWrites, consumeStorage, pageStorageWorkspace } from "./storage-quota.js";
 
 export interface CopyTarget {
   workspaceId: string;
@@ -317,10 +318,12 @@ export async function copyTree(
       for (const f of ordinaryFiles) {
         const id = ids.get(f.id)!;
         if (!copied.has(f.id)) continue;
+        const pageId = ids.get(f.pageId)!;
+        consumeStorage(tx, { id, workspaceId: pageStorageWorkspace(tx, pageId), bytes: f.size });
         tx.insert(attachments)
           .values({
             id,
-            pageId: ids.get(f.pageId)!,
+            pageId,
             filename: f.filename,
             mimeType: f.mimeType,
             size: f.size,
@@ -331,6 +334,11 @@ export async function copyTree(
           .run();
       }
       for (const body of bodies) body.commit(tx);
+      for (const f of files) {
+        if (owned.has(f.id)) {
+          consumeStorage(tx, { id: ids.get(f.id)!, workspaceId: pageStorageWorkspace(tx, ids.get(f.pageId)!), bytes: f.size });
+        }
+      }
       if (into) {
         tx.update(pages)
           .set({
@@ -359,12 +367,19 @@ export async function copyTree(
         hasTypedRows: typedSources.some((page) => page.kind === "row"),
       });
     }
-    db.transaction(write, target.beforeCommit || target.onCreate || typedSources.length ? { behavior: "immediate" } : undefined);
+    db.transaction(write, target.beforeCommit || target.onCreate || typedSources.length || files.length ? { behavior: "immediate" } : undefined);
     return true;
   };
 
   let committed = true;
   await holdFiles(newFileIds, async () => {
+    const reservation = files.length
+      ? beginStorageWrites(
+          db,
+          target.workspaceId,
+          files.map((f) => ({ id: ids.get(f.id)!, bytes: f.size })),
+        )
+      : undefined;
     const attempted = new Set<string>();
     try {
       for (const body of bodies) {
@@ -381,6 +396,8 @@ export async function copyTree(
     } catch (error) {
       await Promise.allSettled([...attempted].map((id) => store.remove(id)));
       throw error;
+    } finally {
+      reservation?.close();
     }
     target.afterCommit?.();
   });

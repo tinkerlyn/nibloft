@@ -189,7 +189,7 @@ export function LoginPage({ afterSignIn, ssoReturn, approvalContext, approvalCan
   }
 
   return (
-    <AuthCard title={t("login.title")}>
+    <AuthCard title={t("login.title")} showSignInBranding>
       {approvalContext}
       {hasExpiredOfflineSession() && (
         <p className="text-sm text-neutral-500" role="status">

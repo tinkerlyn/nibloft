@@ -7,8 +7,8 @@ export function pendingFileRows(tree: PageTree, t: Translate, append: (row: Pick
   for (const file of tree.fileCreates ?? []) {
     const { workspaceId, parentId, databaseId } = file.destination;
     const parent = databaseId ?? parentId;
-    // A revoked or restored destination might no longer have a sidebar row.
-    const unavailable = file.failure?.message === "typedCreate.noAccess" || file.failure?.message === "mobilePageActions.unconfirmed";
+    // An uncertain upload from before a restore still needs review.
+    const unavailable = file.failure?.message === "mobilePageActions.unconfirmed";
     const key = unavailable ? undefined : parent && parent !== tree.sidebar?.homePageId ? "page:" + parent : "space:" + workspaceId;
     const list = files.get(key) ?? [];
     list.push(file);

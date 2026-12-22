@@ -1,4 +1,5 @@
-import { HocuspocusProvider } from "@hocuspocus/provider";
+import { HocuspocusProvider, HocuspocusProviderWebsocket } from "@hocuspocus/provider";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import * as Y from "yjs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -87,6 +88,8 @@ describe("the editor's connection, from the start", () => {
 
   it("shows offline a page opened while the server can't be reached, even if its socket failed before", async () => {
     vi.useRealTimers();
+    // Use the workspace server's ws implementation, which emits close after a refused connection on Node 22.
+    const WebSocketPolyfill = createRequire(new URL("../../server/package.json", import.meta.url))("ws");
     // A port nothing listens on: the first attempt fails at once, like a browser without network.
     const port = await new Promise<number>((resolve) => {
       const server = createServer().listen(0, "127.0.0.1", () => {
@@ -94,16 +97,30 @@ describe("the editor's connection, from the start", () => {
         server.close(() => resolve(port));
       });
     });
-    const real = new HocuspocusProvider({ url: `ws://127.0.0.1:${port}/collab`, name: "page", document: new Y.Doc(), token: "session" });
+    const document = new Y.Doc();
+    let disconnected!: () => void;
+    const failed = new Promise<void>((resolve) => (disconnected = resolve));
+    const websocketProvider = new HocuspocusProviderWebsocket({
+      url: `ws://127.0.0.1:${port}/collab`,
+      WebSocketPolyfill,
+      onStatus: ({ status }) => {
+        if (status === "disconnected") disconnected();
+      },
+    });
+    const real = new HocuspocusProvider({ websocketProvider, name: "page", document, token: "session" });
+    real.attach();
     try {
-      await vi.waitFor(() => expect(real.configuration.websocketProvider.status).toBe("disconnected"), { timeout: 3000 });
+      await failed;
+      expect(real.configuration.websocketProvider.status).toBe("disconnected");
       const late = watchCollab(real);
       expect(late.get()).toMatchObject({ connected: false, loaded: false });
       late.stop();
     } finally {
       real.destroy();
+      websocketProvider.destroy();
+      document.destroy();
     }
-  });
+  }, 3000);
 });
 
 describe("the editor's connection", () => {

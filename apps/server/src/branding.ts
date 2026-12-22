@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_APP_NAME, type Branding } from "@nibloft/shared";
 import type { Db } from "./db/index.js";
@@ -32,7 +31,15 @@ export const logoUrl = (logo: string | null) => (logo ? `/api/branding/logo?v=${
 
 export function getBranding(db: Db): Branding {
   const s = getInstanceSettings(db);
-  return { name: s.appName || DEFAULT_APP_NAME, customName: !!s.appName, logoUrl: logoUrl(s.logo), weekStart: s.weekStart, peertubeOrigins: s.peertubeOrigins };
+  return {
+    name: s.appName || DEFAULT_APP_NAME,
+    customName: !!s.appName,
+    logoUrl: logoUrl(s.logo),
+    ...(s.accentColor && { accentColor: s.accentColor }),
+    ...(s.signInMessage && { signInMessage: s.signInMessage }),
+    weekStart: s.weekStart,
+    peertubeOrigins: s.peertubeOrigins,
+  };
 }
 
 const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -52,7 +59,7 @@ export function brandIndexHtml(html: string, branding: Branding, logoType: strin
     out = out.replace(/(<link rel="apple-touch-icon" href=")[^"]*(")/, `$1${url}$2`);
   }
   const meta = `<meta name="nibloft-branding" content="${escapeHtml(JSON.stringify(branding))}" />`;
-  return out.replace("</head>", `  ${meta}\n  </head>`);
+  return out.replace("</head>", () => `  ${meta}\n  </head>`);
 }
 
 /** The installable app's manifest with the instance's name and logo. */
@@ -72,10 +79,3 @@ export function brandManifest(manifest: Record<string, unknown>, branding: Brand
 
 /** The type of the custom logo, for the page's favicon link and the manifest; null without one. */
 export const logoType = (logo: string | null) => (logo ? (LOGO_MIME[path.extname(logo)] ?? null) : null);
-
-/** Removes logos that are no longer the current one. */
-export function removeOldLogos(dataDir: string, keep: string | null) {
-  const dir = brandingDir(dataDir);
-  if (!fs.existsSync(dir)) return;
-  for (const name of fs.readdirSync(dir)) if (name.startsWith("logo-") && name !== keep) fs.rmSync(path.join(dir, name), { force: true });
-}

@@ -45,13 +45,17 @@ vi.mock("../../src/account/preferences/SettingsUI", () => ({
   SettingsText: () => null,
 }));
 vi.mock("../../src/security/SecurityUI", () => ({ useDestructiveConfirmation: () => vi.fn() }));
-vi.mock("../../src/connection/runtime", () => ({ onConnectionPathChanged: () => ({ remove() {} }) }));
-vi.mock("../../src/connection", async () => ({
-  ...(await import("../../src/connection/types")),
+vi.mock("../../src/connection/runtime", () => ({
+  onConnectionPathChanged: () => ({ remove() {} }),
   connection: {
     getSnapshot: () => ui.client.getSnapshot(),
     pinAccount: (identity) => ui.client.pinAccount(identity),
+    subscribeAuthorization: (listener) => ui.client.subscribeAuthorization(listener),
   },
+}));
+vi.mock("../../src/connection", async () => ({
+  ...(await import("../../src/connection/types")),
+  connection: (await import("../../src/connection/runtime")).connection,
 }));
 
 export function mountSettings(ipad, space) {

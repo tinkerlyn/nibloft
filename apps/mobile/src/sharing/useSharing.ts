@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ConnectionError } from "../connection/errors";
-import type { ShareSnapshot, SharingCache } from "./cache";
+import { sameSharingScope, type ShareSnapshot, type SharingCache } from "./cache";
+import { directoryRefused, sameShareTeam, type DirectoryEntry } from "../teams/directory";
 import type { InvitationResult, SharingClient } from "./client";
 import { SharingFlight } from "./flight";
 import { canManageShares, type GroupChoice, type ShareChange, type SharingPermission } from "./model";
@@ -27,25 +28,35 @@ export function useSharing(
   const operation = useMemo(() => createSharingOperation(client, cache, pageId, guest, options), [client, cache, pageId, guest, options]);
   const [read, setRead] = useState<ReadState>({});
   const [write, setWrite] = useState<WriteState>({});
-  const [groupChoices, setGroupChoices] = useState<{ groups?: GroupChoice[]; failure?: SharingFailure }>({});
-  const [groupVersion, reloadGroups] = useState(0);
+  const [picker, setPicker] = useState<{
+    snapshot?: ShareSnapshot;
+    groups?: GroupChoice[];
+    members?: DirectoryEntry[];
+    failure?: SharingFailure;
+  }>({});
   const [readVersion, reloadRead] = useState(0);
   const [busy, setBusy] = useState(false);
   const [manageDenied, denyManage] = useState(false);
   const writing = useMemo(() => new SharingFlight(), [operation]);
   const currentPermission = useRef(permission);
-  useEffect(() => {
+  const liveSnapshot = useRef<ShareSnapshot | undefined>(read.live ? read.snapshot : undefined);
+  const readSequence = useRef(0);
+  useLayoutEffect(() => {
     currentPermission.current = permission;
   }, [permission]);
 
   const refresh = useCallback(
     async (signal: AbortSignal, readOnly = false) => {
+      const sequence = ++readSequence.current;
       try {
         const snapshot = await operation.refresh(signal, readOnly);
-        if (!signal.aborted) setRead({ snapshot, live: true });
+        if (signal.aborted || sequence !== readSequence.current) return false;
+        liveSnapshot.current = snapshot;
+        setRead({ snapshot, live: true });
         return true;
       } catch (error) {
-        if (!signal.aborted) {
+        if (!signal.aborted && sequence === readSequence.current) {
+          liveSnapshot.current = undefined;
           const failure = sharingFailure(error);
           setRead((previous) => ({ snapshot: failure.hide ? undefined : previous.snapshot, failure }));
         }
@@ -55,9 +66,10 @@ export function useSharing(
     [operation],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    setRead((previous) => (previous.live ? { snapshot: previous.snapshot } : previous));
     if (online) {
       void refresh(signal, manageDenied);
     } else {
@@ -70,7 +82,29 @@ export function useSharing(
         },
       );
     }
+    let access = cache.context(pageId);
     const unsubscribe = cache.subscribe(pageId, () => {
+      const previousAccess = access;
+      access = cache.context(pageId);
+      void Promise.all([previousAccess, access]).then(
+        ([before, after]) => {
+          if (signal.aborted || !online || (!before && !after)) return;
+          if (
+            before &&
+            after &&
+            before.reset === after.reset &&
+            sameSharingScope(before, after) &&
+            (!liveSnapshot.current?.list.team || before.catalogSeq === after.catalogSeq)
+          )
+            return;
+          readSequence.current++;
+          liveSnapshot.current = undefined;
+          setRead({});
+          reloadRead((value) => value + 1);
+          if (!after || after.reset) options?.refreshTeamDiscovery?.();
+        },
+        () => undefined,
+      );
       void cache.read(pageId).then(
         (snapshot) => {
           if (signal.aborted) return;
@@ -81,26 +115,68 @@ export function useSharing(
         },
       );
     });
+    const stopAuthorization = options?.subscribeAuthorization?.(() => {
+      controller.abort();
+      writing.cancel();
+      liveSnapshot.current = undefined;
+      denyManage(false);
+      setBusy(false);
+      setRead({});
+      setWrite({});
+      setPicker({});
+      reloadRead((value) => value + 1);
+    });
     return () => {
+      liveSnapshot.current = undefined;
       controller.abort();
       unsubscribe();
+      stopAuthorization?.();
     };
-  }, [online, cache, pageId, role, refresh, readVersion, manageDenied]);
+  }, [online, cache, pageId, role, refresh, readVersion, manageDenied, options, writing]);
 
   const manage = canManageShares(permission) && !manageDenied;
+  const active = online && manage && read.live ? read.snapshot : undefined;
+  const groupChoices = active && picker.snapshot === active ? picker : {};
   useEffect(() => {
-    if (!online || !manage) return;
+    setPicker({});
+    if (!active) return;
     const controller = new AbortController();
-    void client.groups(controller.signal).then(
-      (groups) => {
-        if (!controller.signal.aborted) setGroupChoices({ groups });
+    const signal = controller.signal;
+    void operation.picker(active, signal).then(
+      (choices) => {
+        if (!signal.aborted && liveSnapshot.current === active) setPicker({ snapshot: active, ...choices });
       },
-      (error) => {
-        if (!controller.signal.aborted) setGroupChoices({ groups: [], failure: sharingFailure(error) });
+      async (error) => {
+        if (signal.aborted) return;
+        if (active.list.team && (directoryRefused(error) || (error instanceof ConnectionError && error.details.serverCode === "share_team_changed"))) {
+          options?.refreshTeamDiscovery?.();
+          try {
+            const checked = await operation.refresh(signal);
+            if (signal.aborted || liveSnapshot.current !== active) return;
+            if (!sameShareTeam(checked.list.team, active.list.team)) {
+              liveSnapshot.current = checked;
+              setRead({ snapshot: checked, live: true });
+              return;
+            }
+          } catch (refusal) {
+            if (signal.aborted || liveSnapshot.current !== active) return;
+            liveSnapshot.current = undefined;
+            setRead({ failure: sharingFailure(refusal) });
+            void sync().catch(() => undefined);
+            return;
+          }
+        }
+        if (!signal.aborted && liveSnapshot.current === active) {
+          const failure = sharingFailure(error);
+          setPicker({
+            snapshot: active,
+            failure: active.list.team ? { ...failure, message: "mobileSharing.teamDirectoryUnavailable", retry: "read" } : failure,
+          });
+        }
       },
     );
     return () => controller.abort();
-  }, [client, online, manage, groupVersion]);
+  }, [active, operation, sync, options]);
 
   useEffect(() => () => writing.cancel(), [writing]);
 
@@ -122,7 +198,9 @@ export function useSharing(
   async function send(change: ShareChange, attempt?: ShareAttempt) {
     const snapshot = read.snapshot;
     const replay = !!attempt?.receipt && attempt.dispatched === true;
-    const controller = writing.start(online && manage && (replay || (!!snapshot && !!read.live && (!waiting || !!attempt))));
+    const controller = writing.start(
+      currentPermission.current.online && manage && (replay || (!!snapshot && liveSnapshot.current === snapshot && (!waiting || !!attempt))),
+    );
     if (!controller) return false;
     const { signal } = controller;
     const retrying = attempt !== undefined;
@@ -130,9 +208,10 @@ export function useSharing(
     setWrite({});
     try {
       const groups = groupChoices.groups ?? [];
-      attempt ??= await operation.prepare(change, snapshot!, groups, permission);
+      attempt ??= await operation.prepare(change, snapshot!, groups, permission, groupChoices.members);
       const { result } = await operation.send(attempt, groups, currentPermission.current.online, signal, retrying);
       if (signal.aborted) return false;
+      if (attempt.team) options?.refreshTeamDiscovery?.();
       const confirmed = await refresh(signal);
       if (!signal.aborted) {
         const context = await cache.context(pageId);
@@ -146,18 +225,26 @@ export function useSharing(
       if (signal.aborted || (error instanceof ConnectionError && error.code === "cancelled")) return false;
       const failure = attempt?.failure ?? sharingFailure(error, !attempt, change);
       if (error instanceof SharingConflict) {
+        liveSnapshot.current = error.snapshot;
         setRead({ snapshot: error.snapshot, live: true });
         setWrite({ failure, person: error.person });
       } else {
         setWrite({ failure, attempt: failure.retry === "write" ? attempt : undefined });
         if (failure.hide) {
+          liveSnapshot.current = undefined;
           setRead({});
           void sync().catch(() => undefined);
         } else if (failure.message === "mobileSharing.manageDenied") {
           denyManage(true);
           void sync().catch(() => undefined);
-        } else if (failure.message === "mobileSharing.writeUncertain" || failure.message === "mobileSharing.changedMeanwhile") {
-          await refresh(signal);
+        } else if (
+          failure.message === "mobileSharing.writeUncertain" ||
+          failure.message === "mobileSharing.changedMeanwhile" ||
+          failure.message === "mobileSharing.teamDirectoryUnavailable" ||
+          (attempt?.team && error instanceof ConnectionError && error.details.status === 404)
+        ) {
+          const confirmed = await refresh(signal);
+          if (!confirmed || failure.message === "mobileSharing.teamDirectoryUnavailable") void sync().catch(() => undefined);
         }
       }
       return false;
@@ -175,6 +262,7 @@ export function useSharing(
       if (!operation.discard(waiting)) return;
       setBusy(true);
       setWrite({});
+      liveSnapshot.current = undefined;
       setRead((previous) => ({ ...previous, live: false }));
       if (online) {
         await refresh(controller.signal);
@@ -199,7 +287,6 @@ export function useSharing(
       );
     } else {
       reloadRead((value) => value + 1);
-      reloadGroups((value) => value + 1);
     }
   };
 
@@ -212,7 +299,10 @@ export function useSharing(
     waiting,
     groupChoices,
     retry,
-    reloadGroups: () => reloadGroups((value) => value + 1),
+    reloadGroups: () => {
+      setPicker({});
+      reloadRead((value) => value + 1);
+    },
     busy,
     send,
     discard,

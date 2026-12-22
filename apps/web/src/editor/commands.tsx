@@ -65,7 +65,8 @@ import { pageTitle } from "../lib/tree";
 import { item } from "./suggestion";
 import { Avatar } from "../components/Avatar";
 import { insertFiles, insertUploaded, pickFiles } from "./upload";
-import { fileSources } from "../plugins/registry";
+import { capturePluginAccess, fileSources } from "../plugins/registry";
+import { authorizedPageWorkspace } from "../lib/offline-authorization";
 import { t } from "@nibloft/shared";
 import { PageGlyph } from "../lib/icons";
 import { openLinkEditor } from "./LinkEditor";
@@ -79,6 +80,8 @@ export interface CommandContext {
   linkablePages: () => PageSummary[];
   /** Installed plugins: enabled ones add their blocks to the "/" menu. */
   plugins: ClientPluginInfo[];
+  /** Plugin actions that write document content need a live editor connection. */
+  pluginCanWrite?: () => boolean;
   /** The user editing, who receives the reminders they set. */
   userId: string | null;
   /** People who can be mentioned with "@". */
@@ -148,7 +151,7 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       <ImageIcon size={16} />,
       async (e, r) => {
         del(e, r).run();
-        await insertFiles(e, ctx.pageId, await pickFiles("image/*"));
+        await insertFiles(e, ctx.pageId, () => pickFiles("image/*"));
       },
       "photo picture img",
     ),
@@ -158,7 +161,7 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       <Paperclip size={16} />,
       async (e, r) => {
         del(e, r).run();
-        await insertFiles(e, ctx.pageId, await pickFiles("*/*"));
+        await insertFiles(e, ctx.pageId, () => pickFiles("*/*"));
       },
       "pdf attachment upload",
     ),
@@ -317,45 +320,59 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       "widget carrousel diaporama slideshow gallery images",
     ),
     item("Link to page", t("command.link"), <Link2 size={16} />, (e, r) => del(e, r).insertContent("@").run(), "mention"),
-    // Other places to pick files from (cloud drives…), from plugins (before their blocks: "/nextcloud" picks files, "/nextcloud link" a link block).
-    ...fileSources().map((source) =>
-      item(
-        source.label,
-        t("command.fileFrom", { source: source.label }),
-        <span className="w-4 text-center text-base leading-none">{source.icon ?? "📁"}</span>,
-        async (e, r) => {
-          del(e, r).run();
-          for (const up of (await source.pick({ pageId: ctx.pageId, multiple: true })) ?? []) insertUploaded(e, up);
-        },
-        `${source.keywords ?? ""} file image fichier`,
-      ),
-    ),
-    // Blocks of enabled plugins.
-    ...ctx.plugins
-      .filter((p) => p.enabled)
-      .flatMap((p) =>
-        p.blocks.map((b) =>
-          item(
-            b.title,
-            b.description,
-            <span className="w-4 text-center text-base leading-none">{b.icon}</span>,
-            (e, r) =>
-              del(e, r)
-                .insertContent({ type: pluginNodeName(p.id, b.id), attrs: { data: JSON.stringify(b.defaultData) } })
-                .run(),
-            `${b.keywords} ${p.name}`,
-          ),
+  ];
+  const contributions = () => {
+    if (ctx.pluginCanWrite && !ctx.pluginCanWrite()) return [];
+    const workspace = ctx.workspaceId || authorizedPageWorkspace(ctx.pageId) || null;
+    return [
+      // Other places to pick files from (cloud drives…), from plugins (before their blocks: "/nextcloud" picks files, "/nextcloud link" a link block).
+      ...fileSources(workspace, ctx.pageId).map((source) =>
+        item(
+          source.label,
+          t("command.fileFrom", { source: source.label }),
+          <span className="w-4 text-center text-base leading-none">{source.icon ?? "📁"}</span>,
+          async (e, r) => {
+            if (!source.current() || e.isDestroyed || !e.isEditable || ctx.pluginCanWrite?.() === false) return;
+            del(e, r).run();
+            const files = await source.pick({ pageId: ctx.pageId, multiple: true });
+            if (source.current() && !e.isDestroyed && e.isEditable) {
+              for (const up of files ?? []) insertUploaded(e, up);
+            }
+          },
+          `${source.keywords ?? ""} file image fichier`,
         ),
       ),
-  ].filter((i) => !omit.has(i.title));
+      // Blocks of enabled plugins.
+      ...ctx.plugins
+        .filter((p) => p.enabled)
+        .flatMap((p) => {
+          const current = capturePluginAccess(p.id, workspace, ctx.pageId);
+          if (!current()) return [];
+          return p.blocks.map((b) =>
+            item(
+              b.title,
+              b.description,
+              <span className="w-4 text-center text-base leading-none">{b.icon}</span>,
+              (e, r) => {
+                if (!current() || e.isDestroyed || !e.isEditable || ctx.pluginCanWrite?.() === false) return;
+                del(e, r)
+                  .insertContent({ type: pluginNodeName(p.id, b.id), attrs: { data: JSON.stringify(b.defaultData) } })
+                  .run();
+              },
+              `${b.keywords} ${p.name}`,
+            ),
+          );
+        }),
+    ];
+  };
   return ({ query }: { query: string }) => {
     const q = norm(query).trim();
     // Typing on past a non-matching command closes the menu.
     if (q.length > 25) return [];
     // Searched in English and in the user's language. "/heading1" and "/heading 1" both match "Heading 1".
     const compact = q.replace(/[\s-]/g, "");
-    const found = all.filter(
-      (i) => norm(`${i.title} ${i.hint} ${i.keywords}`).includes(q) || norm(`${i.title}|${i.hint}`).replace(/[\s-]/g, "").includes(compact),
+    const found = [...all, ...contributions()].filter(
+      (i) => !omit.has(i.title) && (norm(`${i.title} ${i.hint} ${i.keywords}`).includes(q) || norm(`${i.title}|${i.hint}`).replace(/[\s-]/g, "").includes(compact)),
     );
     // Names starting with what was typed come first: "/2 col" puts "2 columns" before "Toggle heading 2".
     const starts = (i: (typeof all)[number]) => norm(i.title).startsWith(q) || norm(i.hint ?? "").startsWith(q);

@@ -1,0 +1,212 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
+import { drizzle } from "drizzle-orm/better-sqlite3";
+import { migrate } from "drizzle-orm/better-sqlite3/migrator";
+import { expect, it } from "vitest";
+import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
+
+const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
+
+function withMigrationPrefix(lastTag: string, run: (sqlite: Database.Database, upgrade: () => void) => void) {
+  const dir = makeTestTempDir("team-access-migration-");
+  const sqlite = new Database(":memory:");
+  try {
+    sqlite.pragma("foreign_keys = ON");
+    const journal = JSON.parse(fs.readFileSync(path.join(migrations, "meta/_journal.json"), "utf8")) as { entries: { idx: number; tag: string }[] };
+    const last = journal.entries.findIndex(({ tag }) => tag === lastTag);
+    expect(last).toBeGreaterThanOrEqual(0);
+    const entries = journal.entries.slice(0, last + 1);
+    fs.mkdirSync(path.join(dir, "meta"));
+    fs.writeFileSync(path.join(dir, "meta/_journal.json"), JSON.stringify({ ...journal, entries }));
+    for (const { tag } of entries) fs.symlinkSync(path.join(migrations, `${tag}.sql`), path.join(dir, `${tag}.sql`));
+
+    const db = drizzle(sqlite);
+    migrate(db, { migrationsFolder: dir });
+    run(sqlite, () => migrate(db, { migrationsFolder: migrations }));
+  } finally {
+    sqlite.close();
+    removeTestTempDirSync(dir);
+  }
+}
+
+it("preserves 0077 grants and requires team membership on newly restricted spaces", () => {
+  withMigrationPrefix("0077_team_membership_invitations", (sqlite, upgrade) => {
+    sqlite.exec(`
+      INSERT INTO users (id, name, email, password_hash, role) VALUES
+        ('member', 'Member', 'member@example.test', 'unused', 'member'),
+        ('guest', 'Guest', 'guest@example.test', 'unused', 'guest');
+      INSERT INTO teams (id, name) VALUES ('team', 'Team');
+      INSERT INTO workspaces (id, name, kind) VALUES ('legacy', 'Legacy', 'shared'), ('new', 'New', 'shared');
+      INSERT INTO workspace_ownership (workspace_id, team_id) VALUES ('legacy', 'team');
+      INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('legacy', 'member', 'owner');
+      INSERT INTO pages (id, workspace_id) VALUES ('legacy-page', 'legacy'), ('new-page', 'new');
+      INSERT INTO page_permissions (page_id, user_id, role) VALUES ('legacy-page', 'member', 'editor');
+    `);
+    upgrade();
+    expect(sqlite.prepare("SELECT team_grants_only FROM workspace_ownership WHERE workspace_id = 'legacy'").pluck().get()).toBe(0);
+    sqlite.exec(`
+      INSERT INTO workspace_ownership (workspace_id, team_id, team_grants_only) VALUES ('new', 'team', 1);
+      INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('new', 'member', 'owner'), ('new', 'guest', 'viewer');
+      INSERT INTO page_permissions (page_id, user_id, role) VALUES ('new-page', 'member', 'editor'), ('new-page', 'guest', 'viewer');
+    `);
+    const workspaceGrants = () => sqlite.prepare("SELECT workspace_id FROM effective_workspace_members ORDER BY workspace_id").pluck().all();
+    const pageGrants = () => sqlite.prepare("SELECT page_id || ':' || user_id FROM effective_page_permissions ORDER BY page_id, user_id").pluck().all();
+    expect(workspaceGrants()).toEqual(["legacy"]);
+    expect(pageGrants()).toEqual(["legacy-page:member", "new-page:guest"]);
+    sqlite.exec("INSERT INTO team_members (team_id, user_id, role) VALUES ('team', 'member', 'member')");
+    expect(workspaceGrants()).toEqual(["legacy", "new"]);
+    expect(pageGrants()).toEqual(["legacy-page:member", "new-page:guest", "new-page:member"]);
+    sqlite.exec("UPDATE users SET disabled = 1 WHERE id = 'member'");
+    expect(workspaceGrants()).toEqual(["legacy"]);
+    expect(pageGrants()).toEqual(["legacy-page:member", "new-page:guest"]);
+    expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+  });
+});
+
+it("upgrades from 0074, keeping existing grants and enforcing team-scoped group revocation", () => {
+  withMigrationPrefix("0074_sso_identity_bindings", (sqlite, upgrade) => {
+    sqlite.exec(`
+      INSERT INTO users (id, name, email, password_hash) VALUES ('member', 'Member', 'member@example.test', 'unused');
+      INSERT INTO teams (id, name) VALUES ('team', 'Team');
+      INSERT INTO workspaces (id, name, kind) VALUES ('team-space', 'Team', 'shared'), ('independent', 'Independent', 'shared');
+      INSERT INTO workspace_ownership (workspace_id, team_id) VALUES ('team-space', 'team');
+      INSERT INTO pages (id, workspace_id) VALUES ('team-page', 'team-space'), ('independent-page', 'independent');
+      INSERT INTO groups (id, name) VALUES ('group', 'Readers');
+      INSERT INTO group_members (group_id, user_id) VALUES ('group', 'member');
+      INSERT INTO workspace_group_members (workspace_id, group_id, role) VALUES ('team-space', 'group', 'viewer'), ('independent', 'group', 'viewer');
+      INSERT INTO page_group_permissions (page_id, group_id, role) VALUES ('team-page', 'group', 'viewer'), ('independent-page', 'group', 'viewer');
+    `);
+    const rows = () => ({
+      workspaces: sqlite.prepare("SELECT workspace_id FROM effective_workspace_members ORDER BY workspace_id").pluck().all(),
+      pages: sqlite.prepare("SELECT page_id FROM effective_page_permissions ORDER BY page_id").pluck().all(),
+    });
+    const before = rows();
+    expect(before).toEqual({ workspaces: ["independent", "team-space"], pages: ["independent-page", "team-page"] });
+    upgrade();
+    expect(rows()).toEqual(before);
+    sqlite.exec("INSERT INTO team_access_revocations (team_id, user_id) VALUES ('team', 'member')");
+    expect(rows()).toEqual({ workspaces: ["independent"], pages: ["independent-page"] });
+    sqlite.exec("INSERT INTO page_permissions (page_id, user_id, role) VALUES ('team-page', 'member', 'editor')");
+    expect(rows()).toEqual({ workspaces: ["independent"], pages: ["independent-page", "team-page"] });
+    expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+  });
+});
+
+it("upgrades active accounts and 0075 revocations without inventing draft recovery authorization", () => {
+  withMigrationPrefix("0075_team_access_revocations", (sqlite, upgrade) => {
+    sqlite.exec(`
+      INSERT INTO users (id, name, email, password_hash) VALUES
+        ('former', 'Former', 'former@example.test', 'unused'),
+        ('current', 'Current', 'current@example.test', 'unused');
+      INSERT INTO teams (id, name) VALUES ('team', 'Team');
+      INSERT INTO team_members (team_id, user_id, role) VALUES ('team', 'current', 'member');
+      INSERT INTO workspaces (id, name, kind) VALUES ('space', 'Team', 'shared'), ('personal', 'Personal', 'shared');
+      INSERT INTO workspace_ownership (workspace_id, team_id) VALUES ('space', 'team');
+      INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('space', 'current', 'editor'), ('personal', 'former', 'owner');
+      INSERT INTO team_access_revocations VALUES ('team', 'former');
+    `);
+    upgrade();
+    expect(sqlite.prepare("SELECT team_id, user_id, recovery_generation FROM team_access_revocations").all()).toEqual([
+      { team_id: "team", user_id: "former", recovery_generation: null },
+    ]);
+    expect(sqlite.prepare("SELECT * FROM team_draft_recovery_scopes").all()).toEqual([]);
+    expect(sqlite.prepare("SELECT * FROM team_draft_recovery_requests").all()).toEqual([]);
+    expect(sqlite.prepare("SELECT * FROM effective_workspace_members ORDER BY workspace_id").all()).toEqual([
+      { workspace_id: "personal", user_id: "former", role: "owner" },
+      { workspace_id: "space", user_id: "current", role: "editor" },
+    ]);
+    expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+  });
+});
+
+it("backfills live episodes and bounded invitations from 0076 without treating a legacy flag as mailbox proof", () => {
+  withMigrationPrefix("0076_team_draft_recovery", (sqlite, upgrade) => {
+    sqlite.exec(`
+      INSERT INTO users (id, name, email, password_hash, email_verified) VALUES ('member', 'Member', 'member@example.test', 'unused', 1);
+      INSERT INTO teams (id, name) VALUES ('team', 'Team'), ('other', 'Other');
+      INSERT INTO team_members (team_id, user_id, role, created_at) VALUES ('team', 'member', 'member', 1000);
+      INSERT INTO team_invitations (id, team_id, email, role, status, created_at) VALUES
+        ('old', 'team', 'member@example.test', 'member', 'pending', 1000),
+        ('used', 'team', 'member@example.test', 'member', 'accepted', 1000);
+      INSERT INTO team_invitations (id, team_id, email, role) VALUES
+        ('current', 'team', 'member@example.test', 'member'),
+        ('duplicate', 'team', 'MEMBER@example.test', 'admin'),
+        ('other-invite', 'other', 'member@example.test', 'admin');
+    `);
+    upgrade();
+    const closedEpisodes = sqlite.prepare("SELECT id, joined_at, removed_at FROM team_membership_episodes WHERE team_id = 'team' ORDER BY removed_at, id");
+    const original = closedEpisodes.get() as { id: string; joined_at: number; removed_at: number | null };
+    expect(original).toEqual({ id: expect.any(String), joined_at: 1000, removed_at: null });
+    const revision = (teamId: string) => sqlite.prepare("SELECT revision FROM team_revisions WHERE team_id = ?").pluck().get(teamId);
+    const first = revision("team");
+    const other = revision("other");
+    expect(first).not.toBe(other);
+    expect(sqlite.prepare("SELECT * FROM account_mailboxes").all()).toEqual([]);
+    expect(sqlite.prepare("SELECT id, status, expires_at - created_at AS lifetime FROM team_invitations ORDER BY id").all()).toEqual([
+      { id: "current", status: "pending", lifetime: 604800000 },
+      { id: "duplicate", status: "revoked", lifetime: 604800000 },
+      { id: "old", status: "expired", lifetime: 604800000 },
+      { id: "other-invite", status: "pending", lifetime: 604800000 },
+      { id: "used", status: "accepted", lifetime: 604800000 },
+    ]);
+    sqlite.exec(`
+      DELETE FROM team_members WHERE team_id = 'team' AND user_id = 'member';
+      INSERT INTO team_members (team_id, user_id, role, created_at) VALUES ('team', 'member', 'member', 1000);
+    `);
+    expect(revision("team")).not.toBe(first);
+    expect(revision("other")).toBe(other);
+    expect(closedEpisodes.all()).toEqual([
+      { id: expect.not.stringMatching(original.id), joined_at: 1000, removed_at: null },
+      { ...original, removed_at: expect.any(Number) },
+    ]);
+    sqlite.exec("DELETE FROM users WHERE id = 'member'");
+    expect(sqlite.prepare("SELECT count(*) FROM team_membership_episodes WHERE removed_at IS NOT NULL").pluck().get()).toBe(2);
+    sqlite.exec("DELETE FROM teams WHERE id = 'team'");
+    expect(closedEpisodes.all()).toEqual([]);
+    expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+  });
+});
+
+it("upgrades 0078 without changing instance group access and drops team assignments when a membership ends", () => {
+  withMigrationPrefix("0078_team_workspace_grants", (sqlite, upgrade) => {
+    sqlite.exec(`
+      INSERT INTO users (id, name, email, password_hash) VALUES ('member', 'Member', 'member@example.test', 'unused');
+      INSERT INTO teams (id, name) VALUES ('a', 'A'), ('b', 'B');
+      INSERT INTO team_members (team_id, user_id, role) VALUES ('a', 'member', 'member'), ('b', 'member', 'member');
+      INSERT INTO workspaces (id, name, kind) VALUES ('a-space', 'A', 'shared'), ('b-space', 'B', 'shared'), ('personal', 'Personal', 'shared');
+      INSERT INTO workspace_ownership (workspace_id, team_id, team_grants_only) VALUES ('a-space', 'a', 1), ('b-space', 'b', 1);
+      INSERT INTO pages (id, workspace_id) VALUES ('a-page', 'a-space'), ('b-page', 'b-space'), ('personal-page', 'personal');
+      INSERT INTO groups (id, name) VALUES ('legacy', 'Readers');
+      INSERT INTO group_members (group_id, user_id) VALUES ('legacy', 'member');
+      INSERT INTO workspace_group_members (workspace_id, group_id, role) VALUES ('personal', 'legacy', 'viewer'), ('a-space', 'legacy', 'viewer');
+      INSERT INTO page_group_permissions (page_id, group_id, role) VALUES ('personal-page', 'legacy', 'viewer'), ('a-page', 'legacy', 'viewer');
+    `);
+    const workspaces = () => sqlite.prepare("SELECT workspace_id FROM effective_workspace_members ORDER BY workspace_id").pluck().all();
+    const pages = () => sqlite.prepare("SELECT page_id FROM effective_page_permissions ORDER BY page_id").pluck().all();
+    expect(workspaces()).toEqual(["personal"]);
+    expect(pages()).toEqual(["personal-page"]);
+    upgrade();
+    expect(workspaces()).toEqual(["personal"]);
+    expect(pages()).toEqual(["personal-page"]);
+    sqlite.exec(`
+      INSERT INTO groups (id, name, team_id) VALUES ('a-group', 'Readers', 'a'), ('b-group', 'Readers', 'b');
+      INSERT INTO group_members (group_id, user_id) VALUES ('a-group', 'member'), ('b-group', 'member');
+      INSERT INTO workspace_group_members (workspace_id, group_id, role) VALUES ('a-space', 'a-group', 'viewer'), ('b-space', 'b-group', 'viewer');
+      INSERT INTO page_group_permissions (page_id, group_id, role) VALUES ('a-page', 'a-group', 'viewer'), ('b-page', 'b-group', 'viewer');
+      INSERT INTO workspace_group_members (workspace_id, group_id, role) VALUES ('b-space', 'a-group', 'editor'), ('personal', 'a-group', 'editor');
+      INSERT INTO page_group_permissions (page_id, group_id, role) VALUES ('b-page', 'a-group', 'editor'), ('personal-page', 'a-group', 'editor');
+    `);
+    expect(workspaces()).toEqual(["a-space", "b-space", "personal"]);
+    expect(pages()).toEqual(["a-page", "b-page", "personal-page"]);
+    sqlite.exec("UPDATE pages SET workspace_id = 'personal' WHERE id = 'a-page'; UPDATE pages SET workspace_id = 'a-space' WHERE id = 'a-page'");
+    expect(pages()).toEqual(["b-page", "personal-page"]);
+    sqlite.exec("DELETE FROM team_members WHERE team_id = 'a' AND user_id = 'member'");
+    expect(() => sqlite.exec("INSERT INTO group_members (group_id, user_id) VALUES ('a-group', 'member')")).toThrow("inactive team group member");
+    sqlite.exec("INSERT INTO team_members (team_id, user_id, role) VALUES ('a', 'member', 'member')");
+    expect(workspaces()).toEqual(["b-space", "personal"]);
+    expect(sqlite.prepare("SELECT group_id FROM group_members ORDER BY group_id").pluck().all()).toEqual(["b-group", "legacy"]);
+    expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+  });
+});

@@ -57,6 +57,7 @@ import {
 import { containsUrl, pinnedUrl, requestAddress } from "./urls";
 import { gateForVault, type WithLock } from "./gate";
 import { SessionRevocations } from "./revocations";
+import type { DeadlineHeaders } from "../policy/deadline";
 
 export const mobileApiPrefix = "/api/mobile/v1";
 const profileLifetime = 60_000;
@@ -91,7 +92,10 @@ export type RequestOptions = {
   /** An async check can guard the last step from its snapshot to transport dispatch. */
   beforeSend?: (() => void | Promise<void | DispatchGuard>) & { checkAtDispatch?: () => void };
   retryRead?: boolean;
+  /** Read headers from the final successful response. */
+  observeResponseHeaders?: (headers: Readonly<Record<string, string>>) => void;
   observeServerClock?: (date: number, reading: ClockReading) => void;
+  observeOfflineDeadline?: (headers: DeadlineHeaders) => void;
 };
 
 type InternalRequestOptions = RequestOptions & { pushWire?: { body?: string; signature?: string } };
@@ -153,6 +157,8 @@ export class ConnectionClient {
   private readonly revocations: SessionRevocations;
   private readonly refreshes = new Map<string, Promise<Credentials>>();
   private readonly accessExpiry = new Map<string, { token: string; elapsed: number }>();
+  private readonly bearerRevisions = new Map<string, number>();
+  private readonly bearerListeners = new Set<(identity: AccountIdentity) => void>();
   private readonly revisions = new Map<string, number>();
   private readonly discovery: Discovery;
   private readonly authorization: Authorization;
@@ -194,6 +200,14 @@ export class ConnectionClient {
     this.authorizationListeners.add(listener);
     return () => this.authorizationListeners.delete(listener);
   };
+
+  policyClock = () => this.deps.clock();
+  bearerRevision = (identity: AccountIdentity) => this.bearerRevisions.get(accountKey(identity)) ?? 0;
+
+  subscribeBearerRenewal(listener: (identity: AccountIdentity) => void) {
+    this.bearerListeners.add(listener);
+    return () => this.bearerListeners.delete(listener);
+  }
 
   configureAccountRecovery(beforeAccountEnds: BeforeAccountEnds) {
     this.beforeAccountEnds = beforeAccountEnds;
@@ -575,19 +589,19 @@ export class ConnectionClient {
     const revision = this.revisions.get(accountKey(account)) ?? 0;
     return {
       request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options, undefined, revision),
-      postFilePage: (idempotencyKey: string, fields: Record<string, string>, file: StagedUpload, signal: AbortSignal) =>
+      postFilePage: (idempotencyKey: string, fields: Record<string, string>, file: StagedUpload, signal: AbortSignal, check?: () => void) =>
         this.request<unknown>(
           account,
           "/api/file-pages",
-          { method: "POST", idempotencyKey, timeoutMs: coverUploadTimeoutMs(file.size), signal },
+          { method: "POST", idempotencyKey, timeoutMs: coverUploadTimeoutMs(file.size), signal, beforeSend: check },
           { kind: "filePage", upload: file, fields },
           revision,
         ),
-      postCoverImage: (query: string, file: CoverUpload, signal?: AbortSignal) =>
+      postCoverImage: (query: string, file: CoverUpload, signal?: AbortSignal, beforeSend?: RequestOptions["beforeSend"]) =>
         this.request<unknown>(
           account,
           mobileApiPrefix + "/covers/upload" + query,
-          { method: "POST", timeoutMs: coverUploadTimeoutMs(file.size), singleAttempt: true, signal },
+          { method: "POST", timeoutMs: coverUploadTimeoutMs(file.size), singleAttempt: true, signal, beforeSend },
           { kind: "cover", upload: file },
           revision,
         ),
@@ -631,11 +645,11 @@ export class ConnectionClient {
         return result.data;
       },
       /** Appends one slice of a kept file to a resumable upload stage. Resending the same slice is harmless. */
-      sendUploadChunk: (query: string, upload: { path: string; offset: number; length: number }, signal?: AbortSignal) =>
+      sendUploadChunk: (query: string, upload: { path: string; offset: number; length: number }, signal?: AbortSignal, beforeSend?: RequestOptions["beforeSend"]) =>
         this.request<unknown>(
           account,
           `${mobileApiPrefix}/assets/uploads?${query}`,
-          { method: "PATCH", timeoutMs: 120_000, signal },
+          { method: "PATCH", timeoutMs: 120_000, signal, beforeSend },
           { kind: "chunk", upload },
           revision,
         ),
@@ -895,7 +909,18 @@ export class ConnectionClient {
     if (response.status === 304) return { status: 304, etag, notModified: true };
     const data =
       asset?.kind === "binary" ? (response.asset as T) : method === "HEAD" || response.status === 204 || !response.body ? undefined : (json(response) as T);
+    options.observeResponseHeaders?.(response.headers);
     if (options.observeServerClock) options.observeServerClock(Date.parse(response.headers.date ?? ""), this.deps.clock());
+    if (options.observeOfflineDeadline) {
+      assertActive(options.signal);
+      this.assertRevision(key, revision);
+      const current = this.accessExpiry.get(key);
+      if (current && current.token !== credentials.accessToken) throw new ConnectionError("cancelled");
+      options.observeOfflineDeadline({
+        serverTime: response.headers["nibloft-server-time"],
+        authorizedUntil: response.headers["nibloft-offline-authorized-until"],
+      });
+    }
     return { status: response.status, etag, data, notModified: false };
   }
 
@@ -1072,6 +1097,8 @@ export class ConnectionClient {
           if (stored.pendingRefresh?.requestId !== requestId || stored.refreshToken !== credentials.refreshToken) throw new ConnectionError("cancelled");
           await this.deps.vault.write(key, successor);
           this.accessExpiry.set(key, { token: successor.accessToken, elapsed: issued + tokens.expiresIn * 1000 });
+          this.bearerRevisions.set(key, this.bearerRevision(identity) + 1);
+          for (const listener of this.bearerListeners) listener(identity);
           return successor;
         });
       } catch (error) {
@@ -1217,6 +1244,7 @@ export class ConnectionClient {
   private bump(key: string) {
     this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1);
     this.accessExpiry.delete(key);
+    this.bearerRevisions.set(key, (this.bearerRevisions.get(key) ?? 0) + 1);
     this.freshRejections.delete(key);
   }
 

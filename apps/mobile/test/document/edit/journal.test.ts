@@ -26,6 +26,7 @@ import { ReplicaManager } from "../../../src/storage/manager";
 import { replicaMigrations } from "../../../src/storage/migrations";
 import { readCatalogState } from "../../../src/sync/catalog";
 import { uuid7 } from "../../../src/sync/outbox";
+import { teamInkDraftMigration } from "../../../src/teams/recovery/migration";
 import { catalog, generation, identity, page, space } from "../../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { FakeServer } from "./fake-server";
@@ -326,8 +327,14 @@ describe("journal rows", () => {
 
   it("journals and reads rows on a replica opened before the mark's migration, and they stay unmarked after it", async () => {
     const before = replicaMigrations.slice(0, replicaMigrations.indexOf(documentServerStateMigration));
-    // The upgrade runs the mark's migration and the three after it, which touch no editor row.
-    expect(replicaMigrations.slice(before.length)).toEqual([documentServerStateMigration, documentRowSourceMigration, logScrubMigration, documentDraftBodyMigration]);
+    // The full ordered upgrade must preserve existing editor rows and leave their server marks unset.
+    expect(replicaMigrations.slice(before.length)).toEqual([
+      documentServerStateMigration,
+      documentRowSourceMigration,
+      logScrubMigration,
+      documentDraftBodyMigration,
+      teamInkDraftMigration,
+    ]);
     const device = await legacyDevice(before);
     const e = editor();
     const [lost, typed, repair] = [newId(), newId(), newId()];

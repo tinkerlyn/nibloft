@@ -3,7 +3,6 @@ import { connectionKeychain } from "../../modules/connection-keychain";
 import { ConnectionError } from "../connection/errors";
 import { connection, partitionId } from "../connection/runtime";
 import { accountKey, type AccountIdentity } from "../connection/types";
-import { FILE_IMPORT_PAGE_EXTENSIONS } from "../reuse/fileImport";
 import { expoReplicaFiles } from "../storage/expo";
 import { child } from "../storage/layout";
 import type { SyncEngine } from "../sync";
@@ -11,10 +10,18 @@ import { importApi } from "./api";
 import { maxCsvBytes, readCsv } from "./csv";
 import { ImportJournal } from "./journal";
 import { ImportJobs, maxUploadBytes, maxUploadFiles, uuid7, type Source } from "./jobs";
+import { fileExtensions, fileSelectionError } from "./sources";
 
-export type PickError = "emptyCsv" | "csvTooLarge" | "tooManyRows" | "tooManyFiles" | "uploadTooLarge" | "unsupportedFile" | "pickFailed";
+export type PickError =
+  | "emptyCsv"
+  | "csvTooLarge"
+  | "tooManyRows"
+  | "tooManyFiles"
+  | "uploadTooLarge"
+  | "unsupportedFile"
+  | "pickFailed"
+  | NonNullable<ReturnType<typeof fileSelectionError>>;
 export type Picked = { id: string; files: Source[]; rows?: string[][] };
-const fileExtensions = [...FILE_IMPORT_PAGE_EXTENSIONS.map((extension) => extension.slice(1)), "csv", "zip", "pdf"];
 const csvExtensions = ["csv", "txt"];
 
 async function directory(identity: AccountIdentity) {
@@ -63,6 +70,8 @@ async function open(identity: AccountIdentity, engine: SyncEngine): Promise<Impo
         if (!picked) return null;
         if ("error" in picked) return { ...picked, error: csv && picked.error === "uploadTooLarge" ? "csvTooLarge" : picked.error };
         const { files } = picked;
+        const selectionError = !csv && fileSelectionError(files);
+        if (selectionError) return { error: selectionError };
         let rows: string[][] | undefined;
         if (csv) {
           const result = readCsv(await read(id, files[0]!));

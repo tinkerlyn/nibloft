@@ -21,7 +21,9 @@ import { fileStore } from "./files.js";
 import { HttpError } from "./http.js";
 import { IMAGE_MIME, imageExtension } from "./images.js";
 import { outboundRequest, PrivateAddressError } from "./net.js";
+import { requirePageRole } from "./permissions.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
+import { writeStoredAttachment } from "./storage-quota.js";
 
 /** Largest cover copied from a library or a link, in bytes. */
 export const coverMaxBytes = (maxUploadMb: number) => Math.min(maxUploadMb, 25) * 1024 * 1024;
@@ -340,11 +342,20 @@ export async function attachImage(
   input: { pageId: string; userId: string; filename: string; data: Buffer; mime: string },
 ): Promise<string> {
   const id = randomUUID();
-  await fileStore(dataDir).putBuffer(id, input.data, input.mime);
-  db.insert(attachments)
-    .values({ id, pageId: input.pageId, filename: input.filename, mimeType: input.mime, size: input.data.length, createdBy: input.userId })
-    .run();
-  return `/api/attachments/${id}`;
+  const { pageId, userId, data, mime, filename } = input;
+  const { workspaceId } = requirePageRole(db, userId, pageId, "editor").page;
+  const store = fileStore(dataDir);
+  return writeStoredAttachment(
+    db,
+    store,
+    { id, workspaceId, bytes: data.length },
+    () => store.putBuffer(id, data, mime),
+    (tx) => {
+      const { page } = requirePageRole(tx, userId, pageId, "editor");
+      tx.insert(attachments).values({ id, pageId, filename, mimeType: mime, size: data.length, createdBy: userId }).run();
+      return { value: `/api/attachments/${id}`, workspaceId: page.workspaceId };
+    },
+  );
 }
 
 /** Chooses a photo of a library for a page: copied into its files, or linked (see COPIED_COVER_SOURCES). */

@@ -2,6 +2,7 @@ import { ConnectionError, canRetry } from "../connection/errors";
 import type { FileImportJob } from "../reuse/fileImport";
 import { maxCsvBytes } from "./csv";
 import type { Destination } from "./destinations";
+import { fileSelectionError } from "./sources";
 
 export const maxUploadFiles = 1_000;
 export const maxUploadMb = 500;
@@ -60,6 +61,7 @@ export type ImportRecord = {
   retries?: number;
   retryPaused?: boolean;
   limitMessage?: string;
+  errorCode?: string;
 };
 
 class JournalError extends Error {}
@@ -87,8 +89,12 @@ type Operations = {
   id(): string;
 };
 
+export function importedContent(job: FileImportJob) {
+  return job.report.pages + job.report.databases + job.report.rows > 0;
+}
+
 export function fileUndoAvailable(job: FileImportJob | undefined) {
-  return !!job && job.status !== "running" && !job.undone && job.report.pages + job.report.databases > 0;
+  return !!job && job.status !== "running" && !job.undone && importedContent(job);
 }
 
 export function unfinishedImport(row: ImportRecord) {
@@ -185,6 +191,7 @@ export class ImportJobs {
     return this.withJob(id, async (signal) => {
       await this.load();
       if (sourceLimit(files, !!destination.databaseId)) throw new Error("The files exceed the import limits.");
+      if (!destination.databaseId && fileSelectionError(files)) throw new Error("The file selection is not supported.");
       if (!this.online || signal.aborted || this.records.has(id)) return;
       const context = await this.api.context();
       if (!context) throw new Error("The catalog is unavailable.");
@@ -362,7 +369,7 @@ export class ImportJobs {
         : fault?.details.status === 403 || fault?.details.status === 404 || fault?.details.status === 423
           ? "permission"
           : "failed";
-    return this.finish({ ...record, state: "failed", reason, limitMessage: fault?.details.importLimitMessage });
+    return this.finish({ ...record, state: "failed", reason, errorCode: code, limitMessage: fault?.details.importLimitMessage });
   }
 
   retry(id: string) {

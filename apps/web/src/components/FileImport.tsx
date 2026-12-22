@@ -2,50 +2,30 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileUp, Undo2, X } from "lucide-react";
 import { FILE_IMPORT_ACCEPT, t, type FileImportJob, type FileImportStatus, type MessageKey } from "@nibloft/shared";
-import { api, ApiError } from "../lib/api";
+import { refreshClientPolicy, useWorkspacePolicy } from "../lib/client-policy";
+import { api } from "../lib/api";
+import { fileImportErrorMessage, fileImportSelectionError, pollImportFiles, uploadImportFiles } from "../lib/file-import";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { formatSize } from "../editor/nodes";
 import { Button, ErrorText, Modal, Select } from "./ui";
 
 const COUNTS = ["pages", "databases", "rows", "files", "links"] as const;
-
-/** Sends the files as a form, following the upload's progress. */
-function upload(fields: Record<string, string>, files: File[], onProgress: (percent: number) => void): Promise<{ job: FileImportJob }> {
-  const form = new FormData();
-  // Fields first: the server checks where the import goes before receiving the files.
-  for (const [k, v] of Object.entries(fields)) form.append(k, v);
-  for (const f of files) form.append("files", f, f.name);
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/import/files");
-    xhr.withCredentials = true;
-    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100));
-    xhr.onload = () => {
-      let data: { job?: FileImportJob; error?: string; message?: string } | null = null;
-      try {
-        data = JSON.parse(xhr.responseText);
-      } catch {
-        // Not JSON: a proxy's page (413 when the files are larger than it allows).
-      }
-      if (xhr.status >= 200 && xhr.status < 300 && data?.job) resolve({ job: data.job });
-      else reject(new ApiError(xhr.status, data?.error ?? "error", data?.message ?? t("common.errorStatus", { status: xhr.status })));
-    };
-    xhr.onerror = () => reject(new ApiError(0, "offline", t("common.errorStatus", { status: 0 })));
-    xhr.send(form);
-  });
-}
+const createdCount = (report: FileImportJob["report"]) => report.pages + report.databases + report.rows;
 
 /**
- * Import from files: Markdown, HTML, Word, text, CSV, or a zip of them. In "My account" the space is chosen; from a
- * space's header or a page's menu, the import goes there.
+ * Import ordinary files, a Notebook or Whiteboard export, or a workspace ZIP. The account page lets the user choose
+ * the space. The space and page menus already specify the destination.
  */
 export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: { workspaceId?: string; parentId?: string; parentTitle?: string }) {
   const workspaces = useWorkspaces();
   const editable = (workspaces.data ?? []).filter((w) => w.role === "owner" || w.role === "editor");
   const [chosen, setChosen] = useState("");
   const workspaceId = fixedSpace ?? (chosen || editable[0]?.id || "");
+  useWorkspacePolicy(workspaceId);
+  const [submitted, setSubmitted] = useState<{ workspaceId: string; jobId: string }>();
   const [files, setFiles] = useState<File[]>([]);
+  const selectionError = fileImportSelectionError(files);
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const input = useRef<HTMLInputElement>(null);
@@ -55,7 +35,7 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
 
   const status = useQuery({
     queryKey: key,
-    queryFn: () => api<FileImportStatus>(`/import/files?workspaceId=${workspaceId}`),
+    queryFn: ({ signal }) => pollImportFiles(workspaceId, signal),
     enabled: !!workspaceId,
     refetchInterval: (q) => (q.state.data?.job?.status === "running" ? 1000 : false),
   });
@@ -64,13 +44,19 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
 
   // The sidebar shows the imported pages once the job is over.
   useEffect(() => {
-    if (job && job.status !== "running") void refreshPages();
-  }, [job?.status, job?.id, job?.undone]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!job || job.status === "running") return;
+    void refreshPages();
+    if (job.errorCode === "storage_limit" && !job.undone) void refreshClientPolicy();
+    if (submitted?.jobId === job.id && job.errorCode !== "storage_limit") {
+      setFiles([]);
+      setSubmitted(undefined);
+    }
+  }, [job?.status, job?.id, job?.undone, job?.errorCode, submitted]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const start = useMutation({
-    mutationFn: () => upload({ workspaceId, ...(parentId ? { parentId } : {}) }, files, setProgress),
+    mutationFn: () => uploadImportFiles({ workspaceId, parentId }, files, setProgress),
     onSuccess: ({ job }) => {
-      setFiles([]);
+      setSubmitted({ workspaceId, jobId: job.id });
       qc.setQueryData<FileImportStatus>(key, { job });
       return qc.invalidateQueries({ queryKey: key });
     },
@@ -85,10 +71,12 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
   if (!fixedSpace && editable.length === 0) return <p className="text-neutral-500">{t("notion.noSpace")}</p>;
 
   const add = (list: FileList | null) => {
-    if (!list?.length) return;
-    const names = new Set(files.map((f) => f.name + f.size));
-    setFiles([...files, ...Array.from(list).filter((f) => !names.has(f.name + f.size))]);
+    if (!list?.length || running || start.isPending) return;
+    const next = new Map([...files, ...Array.from(list)].map((file) => [fileKey(file), file]));
+    setFiles([...next.values()]);
+    start.reset();
   };
+  const partial = submitted?.jobId === job?.id && job?.status === "failed" && !job.undone && createdCount(job.report) > 0;
   const total = files.reduce((s, f) => s + f.size, 0);
   const [before, after] = t("fileImport.drop", { choose: "\u0000" }).split("\u0000");
 
@@ -97,7 +85,15 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
       {!fixedSpace && (
         <label className="block text-sm">
           <span className="mb-1 block font-medium">{t("fileImport.space")}</span>
-          <Select value={workspaceId} onChange={(e) => setChosen(e.target.value)} disabled={running || start.isPending}>
+          <Select
+            value={workspaceId}
+            onChange={(e) => {
+              setChosen(e.target.value);
+              setSubmitted(undefined);
+              start.reset();
+            }}
+            disabled={running || start.isPending || (!!submitted && files.length > 0)}
+          >
             {editable.map((w) => (
               <option key={w.id} value={w.id}>
                 {w.name}
@@ -126,7 +122,12 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
         <FileUp size={22} className="text-neutral-400" />
         <p className="text-neutral-600 dark:text-neutral-400">
           {before}
-          <button type="button" className="text-blue-600 hover:underline dark:text-blue-400" onClick={() => input.current?.click()}>
+          <button
+            type="button"
+            className="text-blue-600 hover:underline dark:text-blue-400 disabled:opacity-50"
+            onClick={() => input.current?.click()}
+            disabled={running || start.isPending}
+          >
             {t("fileImport.choose")}
           </button>
           {after}
@@ -142,6 +143,7 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
             e.target.value = "";
           }}
         />
+        <p className="text-xs text-neutral-500 dark:text-neutral-400">{t("fileImport.surfaceHelp")}</p>
       </div>
 
       {files.length > 0 && (
@@ -149,7 +151,7 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
           <p className="text-sm font-medium">{t("fileImport.chosen", { count: files.length, size: formatSize(total) })}</p>
           <ul className="max-h-40 space-y-0.5 overflow-y-auto text-sm text-neutral-600 dark:text-neutral-400">
             {files.map((f) => (
-              <li key={f.name + f.size} className="flex items-center gap-2">
+              <li key={fileKey(f)} className="flex items-center gap-2">
                 <span className="min-w-0 flex-1 truncate">{f.name}</span>
                 <span className="shrink-0 text-xs text-neutral-500">{formatSize(f.size)}</span>
                 <button
@@ -157,8 +159,11 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
                   className="shrink-0 rounded p-0.5 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700 dark:hover:bg-neutral-800"
                   title={t("fileImport.clear")}
                   aria-label={t("fileImport.clear")}
-                  onClick={() => setFiles(files.filter((x) => x !== f))}
-                  disabled={start.isPending}
+                  onClick={() => {
+                    setFiles(files.filter((x) => x !== f));
+                    start.reset();
+                  }}
+                  disabled={running || start.isPending}
                 >
                   <X size={13} />
                 </button>
@@ -169,11 +174,21 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
       )}
 
       <div className="flex items-center gap-3">
-        <Button onClick={() => start.mutate()} disabled={!files.length || running || start.isPending || !workspaceId}>
-          {t("fileImport.start")}
+        <Button
+          onClick={() => start.mutate()}
+          disabled={
+            !files.length || !!selectionError || running || start.isPending || !workspaceId || partial || (!!submitted && submitted.workspaceId !== workspaceId)
+          }
+        >
+          {start.error || (submitted?.jobId === job?.id && job?.status === "failed" && !job.undone) ? t("surfaceSync.retry") : t("fileImport.start")}
         </Button>
         {progress !== null && <span className="text-sm text-neutral-500">{t("fileImport.uploading", { percent: progress })}</span>}
       </div>
+      {selectionError && (
+        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+          {t(selectionError)}
+        </p>
+      )}
       <ErrorText error={start.error ?? undo.error ?? status.error} />
 
       {job && !start.isPending && <JobView job={job} onUndo={() => confirm(t("fileImport.confirmUndo")) && undo.mutate(job.id)} undoing={undo.isPending} />}
@@ -181,9 +196,11 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
   );
 }
 
+const fileKey = (file: File) => JSON.stringify([file.name, file.size, file.lastModified]);
+
 function JobView({ job, onUndo, undoing }: { job: FileImportJob; onUndo: () => void; undoing: boolean }) {
   const r = job.report;
-  const counts = COUNTS.filter((k) => r[k] > 0 || k === "pages");
+  const counts = COUNTS.filter((k) => r[k] > 0);
   const notes = Object.entries(r.notes);
   return (
     <section className="space-y-3 rounded-lg border border-neutral-200 p-4 dark:border-neutral-800" aria-live="polite" data-file-import-job>
@@ -199,14 +216,16 @@ function JobView({ job, onUndo, undoing }: { job: FileImportJob; onUndo: () => v
           </div>
           <p className="text-xs text-neutral-500">{t("fileImport.running")}</p>
         </div>
-      ) : job.status === "failed" ? (
-        <p className="text-sm text-red-600 dark:text-red-400">{t("fileImport.failed", { error: job.error ?? "" })}</p>
       ) : job.undone ? (
         <p className="text-sm font-medium">{t("fileImport.undone")}</p>
+      ) : job.status === "failed" ? (
+        <p className="text-sm text-red-600 dark:text-red-400">{t("fileImport.failed", { error: fileImportErrorMessage(job.errorCode, job.error ?? "") })}</p>
       ) : (
-        <p className="text-sm font-medium">{r.pages + r.databases === 0 ? t("fileImport.nothing") : t("fileImport.done")}</p>
+        <p className="text-sm font-medium">{createdCount(r) === 0 ? t("fileImport.nothing") : t("fileImport.done")}</p>
       )}
-      <p className="text-sm text-neutral-600 dark:text-neutral-400">{counts.map((k) => t(`fileImport.count.${k}`, { count: r[k] })).join(" · ")}</p>
+      {counts.length > 0 && (
+        <p className="text-sm text-neutral-600 dark:text-neutral-400">{counts.map((k) => t(`fileImport.count.${k}`, { count: r[k] })).join(" · ")}</p>
+      )}
       {notes.length > 0 && job.status !== "running" && (
         <div>
           <h3 className="mb-1 text-sm font-semibold">{t("fileImport.notesTitle")}</h3>
@@ -240,7 +259,7 @@ function JobView({ job, onUndo, undoing }: { job: FileImportJob; onUndo: () => v
           </ul>
         </div>
       )}
-      {job.status !== "running" && !job.undone && r.pages + r.databases > 0 && (
+      {job.status !== "running" && !job.undone && createdCount(r) > 0 && (
         <Button variant="ghost" onClick={onUndo} disabled={undoing} className="inline-flex items-center gap-1.5">
           <Undo2 size={14} /> {t("fileImport.undo")}
         </Button>

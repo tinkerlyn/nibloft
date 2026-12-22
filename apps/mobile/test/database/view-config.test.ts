@@ -309,10 +309,12 @@ it("clears unshared view details on grant loss while retaining local intent", as
   const id = randomUUID();
   await f.model.changeView(selection, { kind: "create", id, type: "table", name: "My copy", duplicateOf: base.id });
   await f.catalog([host]);
-  const [entry] = await f.outbox();
+  const [entry] = await f.replica.readSnapshot((tx) => readOutbox(tx, true, undefined, true));
   expect(entry!.effect.view?.created?.config).toEqual({});
   expect(await f.plan()).toEqual([]);
-  expect(await f.sync.readNotSent()).toMatchObject([{ reason: "access_changed", command: { payload: { name: "My copy" } } }]);
+  expect(entry!.command).toMatchObject({ payload: { name: "My copy" } });
+  expect(await f.sync.readNotSent()).toEqual([]);
+  expect(await f.sync.discardNotSent(entry!.id)).toBe(false);
 });
 
 it("keeps the explicit refusal when discovery no longer advertises view commands", async () => {

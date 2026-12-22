@@ -15,7 +15,10 @@ vi.mock("../src/lib/branding", () => ({
   BrandLogo: () => null,
   useBranding: () => ({ name: "Nibloft", customName: false, logoUrl: null }),
 }));
-vi.mock("../src/lib/capabilities", () => ({ useCapabilities: () => ({ creatable: [] }) }));
+vi.mock("../src/lib/capabilities", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/lib/capabilities")>(),
+  useCapabilities: () => ({ creatable: [] }),
+}));
 vi.mock("../src/lib/tabs", async (importOriginal) => {
   const tabs = await importOriginal<typeof import("../src/lib/tabs")>();
   return { ...tabs, useTabs: () => tabs.EMPTY };

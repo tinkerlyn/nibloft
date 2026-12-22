@@ -1,12 +1,16 @@
+import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
-import type { DatabaseData, DatabaseProperty } from "@nibloft/shared";
+import { tIn, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
-import { databaseProperties, pages } from "../src/db/schema.js";
+import { attachments, customIcons, databaseProperties, pages, teams, workspaceOwnership } from "../src/db/schema.js";
 import type { ProseMirrorNode } from "../src/collab.js";
 import { NotionClient } from "../src/notion/api.js";
+import { patchPolicy, type PolicyScope } from "../src/policy.js";
+import { iconsDir } from "../src/routes/icons.js";
+import { storageUsage } from "../src/storage-quota.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { fakeNotion, IDS, NOTION_FILE_ORIGIN } from "./notion-fake.js";
 
@@ -55,8 +59,121 @@ const content = (id: string) => app.db.select({ c: pages.contentJson }).from(pag
 const types = (n: ProseMirrorNode): string[] => [n.type, ...(n.content ?? []).flatMap(types)];
 const getDb = async (id: string): Promise<DatabaseData> => (await boris.get(`/api/databases/${id}`)).json().database;
 const prop = (d: DatabaseData, name: string) => d.properties.find((p) => p.name === name) as DatabaseProperty;
+const instance = { kind: "instance" } as const;
+const fixtureImageBytes = 12;
+const storageError = { errorCode: "storage_limit", error: tIn("fr", "policy.storageLimit") };
+const expectUsed = (scope: PolicyScope, usedBytes: number) => expect(storageUsage(app.db, scope)).toEqual({ usedBytes, reservedBytes: 0 });
+const getPage = (title: string) => app.db.select().from(pages).where(eq(pages.title, title)).get()!;
 
 describe("Notion import", () => {
+  it("charges imported icons to their uploader and the instance, and reuses published assets after rejection", async () => {
+    ws = (await boris.post("/api/workspaces", { name: "Shared import" })).json().workspace.id;
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.test", password: "fixture-password" });
+    const uploader = { kind: "account", id: await alice.id() } as const;
+    const owner = { kind: "account", id: await boris.id() } as const;
+    expect((await boris.put(`/api/workspaces/${ws}/members`, { userId: uploader.id, role: "editor" })).statusCode).toBe(200);
+    const boundary = "import-icon-fixture";
+    const upload = await alice.post(
+      "/api/icons",
+      Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="existing.gif"\r\nContent-Type: image/gif\r\n\r\n`),
+        Buffer.from("GIF89a000000"),
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]),
+      { "content-type": `multipart/form-data; boundary=${boundary}` },
+    );
+    expect(upload.statusCode, upload.body).toBe(200);
+    const existing = app.db.select().from(customIcons).get()!;
+    const bytes = fixtureImageBytes;
+    patchPolicy(app.db, uploader, 0, { limits: { storageBytes: bytes } });
+    patchPolicy(app.db, owner, 0, { limits: { storageBytes: bytes * 2 } });
+    patchPolicy(app.db, instance, 0, { limits: { storageBytes: bytes * 3 } });
+    notion.setNotesIcon(`${NOTION_FILE_ORIGIN}/files/pic.png?notes=1`);
+
+    const rejected = await runImport(undefined, "failed", alice);
+    expect(rejected).toMatchObject({ lastImportAt: null, job: storageError });
+    expect(getPage("Notes").icon).toBeNull();
+    expect(getPage("Projects").icon).toBeNull();
+    expect(app.db.select().from(customIcons).all()).toEqual([existing]);
+    expect(fs.readdirSync(iconsDir(app.config.dataDir))).toEqual([existing.file]);
+    const cover = getPage("Home").cover!;
+    expect((await alice.get(cover)).rawPayload).toHaveLength(bytes);
+    expectUsed(uploader, bytes);
+    expectUsed(owner, bytes);
+    expectUsed(instance, bytes * 2);
+
+    patchPolicy(app.db, uploader, 1, { limits: { storageBytes: bytes * 2 } });
+    const ceiling = await runImport({}, "failed", alice);
+    expect(ceiling.job).toMatchObject(storageError);
+    expect(ceiling.job.report.files).toBe(0);
+    const icon = app.db.select().from(customIcons).where(eq(customIcons.name, "Notes")).get()!;
+    expect(icon).toMatchObject({ createdBy: uploader.id, bytes });
+    expect(getPage("Notes").icon).toBe(`icon:${icon.id}`);
+    expect(getPage("Projects").icon).toBe(`icon:${icon.id}`);
+    expect((await alice.get(`/api/icons/${icon.id}/image`)).rawPayload).toHaveLength(bytes);
+    expect(app.db.select().from(attachments).all()).toHaveLength(1);
+    expectUsed(uploader, bytes * 2);
+    expectUsed(owner, bytes);
+    expectUsed(instance, bytes * 3);
+
+    patchPolicy(app.db, instance, 1, { limits: { storageBytes: bytes * 4 } });
+    expect((await runImport({}, "done", alice)).job.report.files).toBe(1);
+    expect(getPage("Home").cover).toBe(cover);
+    expect((await runImport({ refresh: true }, "done", alice)).job.report.files).toBe(0);
+    expect(getPage("Home").cover).toBe(cover);
+    expect(getPage("Projects").icon).toBe(`icon:${icon.id}`);
+    expect(app.db.select().from(attachments).all()).toHaveLength(2);
+    expect(app.db.select().from(customIcons).all()).toHaveLength(2);
+    expectUsed(uploader, bytes * 2);
+    expectUsed(owner, bytes * 2);
+    expectUsed(instance, bytes * 4);
+  });
+
+  it("reserves files against an imported page's current space when the page moved after a rejection", async () => {
+    const personal = ws;
+    ws = (await boris.post("/api/workspaces", { name: "Team import" })).json().workspace.id;
+    const team = { kind: "team", id: "import-team" } as const;
+    const account = { kind: "account", id: await boris.id() } as const;
+    app.db.insert(teams).values({ id: team.id, name: "Import team" }).run();
+    app.db
+      .insert(workspaceOwnership)
+      .values({ workspaceId: ws, teamId: team.id })
+      .onConflictDoUpdate({ target: workspaceOwnership.workspaceId, set: { teamId: team.id, accountId: null } })
+      .run();
+    patchPolicy(app.db, team, 0, { limits: { storageBytes: 0 } });
+    expect((await runImport(undefined, "failed")).job).toMatchObject(storageError);
+    const home = getPage("Home");
+    const moved = await boris.post(`/api/pages/${home.id}/move`, { workspaceId: personal, parentId: null });
+    expect(moved.statusCode, moved.body).toBe(200);
+    const repaired = await runImport({});
+    expect(repaired.job.report.files).toBe(2);
+    expect(getPage("Home")).toMatchObject({ id: home.id, workspaceId: personal, cover: expect.stringMatching(/^\/api\/attachments\//) });
+    expectUsed(team, 0);
+    expectUsed(account, fixtureImageBytes * 3);
+    expectUsed(instance, fixtureImageBytes * 3);
+  });
+
+  it("keeps a published icon if a refresh exceeds quota and resumes the refresh on an ordinary retry", async () => {
+    notion.setNotesIcon(`${NOTION_FILE_ORIGIN}/files/pic.png`);
+    const initial = await runImport();
+    const oldIcon = getPage("Notes").icon;
+    expect(oldIcon).toMatch(/^icon:/);
+    patchPolicy(app.db, instance, 0, { limits: { storageBytes: fixtureImageBytes * 3 } });
+    notion.setNotesIcon(`${NOTION_FILE_ORIGIN}/files/pic.png?replacement=1`);
+
+    expect(await runImport({ refresh: true }, "failed")).toMatchObject({ lastImportAt: initial.lastImportAt, job: storageError });
+    expect(getPage("Notes").icon).toBe(oldIcon);
+    expect(fs.readdirSync(iconsDir(app.config.dataDir))).toHaveLength(1);
+    expectUsed(instance, fixtureImageBytes * 3);
+
+    patchPolicy(app.db, instance, 1, { limits: { storageBytes: fixtureImageBytes * 4 } });
+    await runImport({});
+    expect(getPage("Notes").icon).toMatch(/^icon:/);
+    expect(getPage("Notes").icon).not.toBe(oldIcon);
+    expect(getPage("Projects").icon).toBe(oldIcon);
+    expectUsed(instance, fixtureImageBytes * 4);
+  });
+
   it("skips an icon when the file host redirects to a local address", async () => {
     notion.setNotesIcon(`${NOTION_FILE_ORIGIN}/files/redirect.png`);
     const { job } = await runImport();

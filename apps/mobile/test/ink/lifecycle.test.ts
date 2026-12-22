@@ -273,10 +273,13 @@ it.each(["scheduled", "offline retry", "late receipt", "recovery before dispatch
       }
       const fresh = engines(replica, writes);
       await fresh.sync();
-      expect(fresh.pdf.getSnapshot()).toMatchObject({ pending: 0, failed: 1 });
-      expect(fresh.book.getSnapshot()).toMatchObject({ pending: 0, failed: 1 });
+      // Publishing catalog frames alone leaves retired work hidden until access is rechecked.
+      const failed = retire ? 0 : 1;
+      expect(fresh.pdf.getSnapshot()).toMatchObject({ pending: 0, failed });
+      expect(fresh.book.getSnapshot()).toMatchObject({ pending: 0, failed });
       expect(dispatched).toHaveBeenCalledTimes(afterDispatch ? 3 : 1);
       expect(await journals(replica)).toEqual(before);
+      expect(await replica.read("SELECT * FROM ink_recovery ORDER BY kind, sequence")).toEqual(recovery);
     } finally {
       resume.resolve();
       await sends;

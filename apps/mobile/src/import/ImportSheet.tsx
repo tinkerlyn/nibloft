@@ -19,13 +19,14 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { SettingsButton } from "../account/preferences/SettingsUI";
 import { connection } from "../connection/runtime";
-import type { AccountIdentity } from "../connection/types";
+import { accountKey, type AccountIdentity } from "../connection/types";
 import { colors, radius, space, typography } from "../design/tokens";
 import { CATALOGUES, dateTimeFormat, intlLocale, type MessageKey } from "../reuse/i18n";
 import { databaseSchema, type SchemaPreview } from "./api";
 import { mapCsv, maxCsvBytes, maxCsvRows, type Mapping } from "./csv";
 import { sameDestination, type Destination, type ImportOption } from "./destinations";
-import { fileUndoAvailable, maxUploadFiles, maxUploadMb, type ImportJobs, type ImportRecord } from "./jobs";
+import { fileUndoAvailable, importedContent, maxUploadFiles, maxUploadMb, type ImportJobs, type ImportRecord } from "./jobs";
+import { importErrorKey } from "./messages";
 import { TimerSymbol as SystemSymbol } from "../plugins/timer/core/native";
 import { ImportSheetBar } from "./SheetBar";
 import type { Picked, PickError } from "./native";
@@ -58,6 +59,7 @@ export function ImportSheet({
       <SafeAreaView style={[styles.sheet, { backgroundColor: colors.background[scheme] }]}>
         {imports.runtime ? (
           <ImportFlow
+            key={accountKey(identity)}
             entry={entry}
             dismiss={dismiss}
             close={closeSheet}
@@ -195,6 +197,9 @@ function ImportFlow({
 
   function pickError(error: PickError, name?: string) {
     switch (error) {
+      case "fileImport.error.json":
+      case "fileImport.error.surfaceBatch":
+        return t(error);
       case "emptyCsv":
         return t("error.emptyCsv");
       case "tooManyRows":
@@ -418,7 +423,12 @@ function ImportFlow({
             ListHeaderComponent={
               <View style={styles.list}>
                 {destination && <Copy>{t("fileImport.into", { title: pageName(destination) })}</Copy>}
-                {!csv && <Copy>{t("fileImport.intro")}</Copy>}
+                {!csv && (
+                  <>
+                    <Copy>{t("fileImport.intro")}</Copy>
+                    <Copy>{t("fileImport.surfaceHelp")}</Copy>
+                  </>
+                )}
                 <ImportButton label={t(csv ? "mobileImport.chooseCsv" : "mobileImport.chooseFiles")} disabled={busy || !online} onPress={() => void pick()} />
                 {picked && (
                   <Copy>
@@ -600,7 +610,7 @@ function jobState(row: ImportRecord, t: Translate) {
     case "processing":
       return t("fileImport.running");
     case "done":
-      return t(row.job && row.job.report.pages + row.job.report.databases === 0 ? "fileImport.nothing" : "fileImport.done");
+      return t(row.job && !importedContent(row.job) ? "fileImport.nothing" : "fileImport.done");
     case "review":
       return t("mobileImport.review");
     case "unknown":
@@ -634,6 +644,8 @@ function JobDetails({
   const state = sending && percent === 100 ? t("fileImport.running") : jobState(row, t);
   const announce = processing && Object.hasOwn(CATALOGUES.en, phaseKey) ? t(phaseKey as MessageKey) : state;
   const canRetry = options.some((option) => sameDestination(option, row.destination));
+  const errorKey = row.state === "failed" ? importErrorKey(job?.errorCode ?? row.errorCode, job?.error) : undefined;
+  const detail = row.limitMessage || (errorKey ? t(errorKey) : row.reason ? t(reasons[row.reason]) : "");
   useEffect(() => {
     AccessibilityInfo.announceForAccessibility(announce);
   }, [announce]);
@@ -663,7 +675,7 @@ function JobDetails({
           {sending && percent !== undefined && percent < 100 && <Copy>{t("fileImport.uploading", { percent })}</Copy>}
         </>
       )}
-      {row.reason && (!row.retryPaused || row.reason === "diskFull") && <Copy>{row.limitMessage || t(reasons[row.reason])}</Copy>}
+      {detail && (!row.retryPaused || row.reason === "diskFull") && <Copy>{detail}</Copy>}
       {row.undoCounts && (
         <>
           <Copy>{t("mobileImport.undoTrashed", { count: row.undoCounts.trashed })}</Copy>

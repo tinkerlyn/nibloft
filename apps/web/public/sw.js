@@ -1,13 +1,20 @@
 // Nibloft service worker: makes the app installable and usable offline.
-// The app's code is cached as it loads. Answers of the API are always asked to the server first;
-// the last one of each address is kept so the pages already seen still open without network.
+// The app's code is cached as it loads. Eligible API answers are kept so the pages already seen
+// still open without network.
 // Live editing (/collab) always goes to the server: page contents are kept by the editor itself.
 
 const CACHE = "nibloft-shell-v1";
 const API_CACHE = "nibloft-api";
 const SESSION_CACHE = "nibloft-session";
+const HELD_SESSION = "/.nibloft/session-held";
 const PENDING_SIGN_OUT = "/.nibloft/sign-out-pending";
 const ME = "/api/auth/me";
+// Machine credentials and metadata, policies, and public content must be checked live. A public
+// link that was cacheable before a policy was set may have since been disabled.
+const LIVE_API_ROOT = /^\/api\/(?:machine|admin\/machine-keys|public|forms)(?:\/|$)/;
+const LIVE_POLICY = /^\/api\/(?:auth\/(?:me|workspaces\/[^/]+)|mobile\/v1\/(?:account|workspaces\/[^/]+))\/policy\/?$/;
+const LIVE_PUBLIC_LINK = /^\/api\/pages\/[^/]+\/public-link\/?$/;
+const LIVE_TEAM_INVITATIONS = /^\/api\/auth\/team-invitations(?:\/|$)/;
 // Downloads, answers that depend on what is typed, and the live event stream are never kept.
 const NOT_KEPT = /^\/api\/(health|events|search|feedback(?:\/|$)|covers\/search|auth\/(?!me$)|admin\/backup|import\/)|\/export(\/|$|\?)/;
 const SHELL = "/index.html";
@@ -17,6 +24,14 @@ const SCRIPTS = ["script", "worker", "sharedworker", "serviceworker"];
 const FILES = [...SCRIPTS, "style", "font", "image", "manifest", "audio", "video", "track"];
 
 const isHtml = (res) => /^\s*(text\/html|application\/xhtml\+xml)\b/i.test(res.headers.get("content-type") || "");
+const noStore = (res) => /(?:^|,)\s*no-store\s*(?:,|$)/i.test(res.headers.get("cache-control") || "");
+
+function liveApi({ pathname }) {
+  try {
+    pathname = decodeURI(pathname);
+  } catch {}
+  return LIVE_API_ROOT.test(pathname) || LIVE_POLICY.test(pathname) || LIVE_PUBLIC_LINK.test(pathname) || LIVE_TEAM_INVITATIONS.test(pathname);
+}
 
 function kindOf(req, pathname) {
   if (req.destination) return req.destination;
@@ -81,8 +96,21 @@ async function dropMisfits() {
   if (!(await caches.has(CACHE))) return;
   const cache = await caches.open(CACHE);
   for (const req of await cache.keys()) {
+    if (liveApi(new URL(req.url))) {
+      await cache.delete(req, { ignoreVary: true });
+      continue;
+    }
     const res = await cache.match(req);
     if (!fits(req, res)) await cache.delete(req);
+  }
+}
+
+// Keep the signed-in offline pages and session, but discard old copies of live-only API reads.
+async function dropLiveApiCopies() {
+  if (!(await caches.has(API_CACHE))) return;
+  const cache = await caches.open(API_CACHE);
+  for (const req of await cache.keys()) {
+    if (liveApi(new URL(req.url))) await cache.delete(req, { ignoreVary: true });
   }
 }
 
@@ -95,7 +123,7 @@ self.addEventListener("activate", (event) => {
       .then((names) =>
         Promise.all(names.filter((n) => n.startsWith("nibloft-") && ![CACHE, API_CACHE, SESSION_CACHE].includes(n)).map((n) => caches.delete(n))),
       )
-      .then(() => dropMisfits().catch(() => {}))
+      .then(() => Promise.allSettled([dropMisfits(), dropLiveApiCopies()]))
       .then(() => self.clients.claim()),
   );
 });
@@ -116,7 +144,13 @@ function endSession() {
   return updateSession(() => caches.delete(API_CACHE));
 }
 
+function holdSession() {
+  apiVersion++;
+  return updateSession(async () => (await caches.open(SESSION_CACHE)).put(HELD_SESSION, new Response()));
+}
+
 self.addEventListener("message", (event) => {
+  if (event.data?.type === "nibloft:session-held") event.waitUntil(holdSession());
   if (event.data?.type === "nibloft:session-ended") event.waitUntil(endSession());
 });
 
@@ -134,13 +168,14 @@ async function rememberSession(copy, version) {
       await caches.delete(API_CACHE);
     }
     await (await caches.open(API_CACHE)).put(ME, copy);
+    if (await caches.has(SESSION_CACHE)) await (await caches.open(SESSION_CACHE)).delete(HELD_SESSION);
     return version === apiVersion;
   });
 }
 
 async function rememberApiResponse(req, res, version) {
   // Don't keep answers marked no-store or partial responses such as PDF ranges.
-  const keep = !(res.headers.get("cache-control") || "").includes("no-store");
+  const keep = !noStore(res);
   const copy = res.ok && keep && res.status !== 206 ? res.clone() : null;
   if (!copy && keep && ![401, 403, 404, 410].includes(res.status)) return;
   const cache = await updateSession(async () => ((await caches.has(API_CACHE)) ? caches.open(API_CACHE) : null));
@@ -153,30 +188,72 @@ async function rememberApiResponse(req, res, version) {
 async function cachedApiResponse(req, version) {
   await sessionUpdates;
   const hit = await caches.match(req, { cacheName: API_CACHE });
-  if (!hit || (await signOutPending()) || version !== apiVersion) return Response.error();
+  if (!hit || noStore(hit) || (await signOutPending()) || (await caches.match(HELD_SESSION, { cacheName: SESSION_CACHE })) || version !== apiVersion) return Response.error();
   // Tells the app this answer comes from the offline copy.
   const headers = new Headers(hit.headers);
   headers.set("x-nibloft-offline", "1");
   return new Response(hit.body, { status: hit.status, statusText: hit.statusText, headers });
 }
 
+// Workers can stop while a page stays open. Ask the initiating tab about this cache owner on each asset fallback.
+async function mayServeCachedAsset(clientId, pathname) {
+  if (!clientId) return false;
+  const client = await self.clients.get(clientId);
+  const cachedSession = await caches.match(ME, { cacheName: API_CACHE });
+  const accountId = (await cachedSession?.json())?.user?.id;
+  if (!client || !accountId) return false;
+  const { port1, port2 } = new MessageChannel();
+  return new Promise((resolve) => {
+    const finish = (allowed) => {
+      clearTimeout(timer);
+      port1.close();
+      resolve(allowed);
+    };
+    const timer = setTimeout(() => finish(false), 1000);
+    port1.onmessage = ({ data }) => finish(data === true);
+    try {
+      client.postMessage({ type: "nibloft:offline-asset", accountId, path: pathname.slice("/api".length) }, [port2]);
+    } catch {
+      port2.close();
+      finish(false);
+    }
+  });
+}
+
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   const url = new URL(req.url);
-  if (req.method !== "GET" || url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin) return;
+  if (liveApi(url) || (url.pathname.startsWith("/api/") && (url.searchParams.get("upload-access") === "1" || url.searchParams.get("offline-access") === "1"))) {
+    if (req.method === "GET" || req.method === "HEAD") event.respondWith(fetch(req, { cache: "no-store" }));
+    return;
+  }
+  if (req.method !== "GET") return;
   if (url.pathname.startsWith("/collab")) return;
 
   if (url.pathname.startsWith("/api/")) {
-    if (NOT_KEPT.test(url.pathname) || /^\/api\/(?:public\/[^/]+\/)?pages\/[^/]+\/surface(?:\/|$)/.test(url.pathname)) return;
+    if (NOT_KEPT.test(url.pathname) || /^\/api\/pages\/[^/]+\/surface(?:\/|$)/.test(url.pathname)) return;
     const version = apiVersion;
     // Keep API copies under the worker's control, including files opened in a new tab.
     const network = fetch(req, { cache: "no-store" });
-    const offline = () => cachedApiResponse(req, version).catch(() => Response.error());
+    const offline = async () => {
+      // Only guarded JSON reads and a verified legacy tab can consume private cached API data.
+      // Direct navigations, downloads and asset requests cannot use a managed tab's cached bytes.
+      const guardedRead = req.headers?.get("x-nibloft-app-read") === "1" && req.mode !== "navigate";
+      try {
+        if (guardedRead || (await mayServeCachedAsset(event.clientId, url.pathname))) {
+          return await cachedApiResponse(req, version);
+        }
+      } catch {
+        // A missing session or client cannot authorize a private fallback.
+      }
+      return Response.error();
+    };
     if (url.pathname === ME) {
       event.respondWith(
         network.then(async (res) => {
           if (version !== apiVersion) return Response.error();
-          if (res.status === 401) await endSession().catch(() => {});
+          if (res.status === 401) await holdSession().catch(() => {});
           if (res.ok && !(await rememberSession(res.clone(), version).catch(() => true))) return Response.error();
           return res;
         }, offline),

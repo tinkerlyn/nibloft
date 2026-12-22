@@ -106,9 +106,9 @@ function Target({ e }: { e: AuditEvent }) {
   const target = e.target;
   if (!target) return null;
   if (target.type === "settings") {
-    const [section, id] = (target.label ?? "").split(":");
+    const [section, ...id] = (target.label ?? "").split(":");
     const key = `audit.section.${section}` as MessageKey;
-    const text = t(key, { id: id ?? "" });
+    const text = t(key, { id: id.join(":") });
     return <span>{text === key ? target.label : text}</span>;
   }
   const label = target.label || (target.type === "page" || target.type === "form" ? t("common.untitled") : "—");

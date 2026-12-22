@@ -8,6 +8,8 @@ import {
   type MobileAssetStage,
   type MobileAssetStageInput,
   type MobileAssetStart,
+  type MobileFileCellFinalized,
+  type MobileFileCellStart,
 } from "@nibloft/shared";
 import { sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -18,14 +20,17 @@ import type { DbLike } from "../../db/index.js";
 import { checkFileDestination, insertFilePage, type StoredPdf } from "../../file-pages.js";
 import { fileStore, keepFiles } from "../../files.js";
 import { HttpError, notFound } from "../../http.js";
+import { fileCellUploadExpiry } from "../../file-cell-uploads.js";
 import { assertPageTypeCreatable } from "../../page-types.js";
 import { sha256OfFile, validateFilePagePdf } from "../../pdf.js";
 import { requirePageRole } from "../../permissions.js";
+import { consumeStorage, reconcileStorageReservations, refreshMobileStorageReservation, reserveStorage } from "../../storage-quota.js";
 import { mobileGeneration } from "../commands/generation.js";
 import { enqueueEffect } from "../commands/effects.js";
 import type { Actor } from "../commands/revisions.js";
 import { assetEntry, unavailableAsset } from "./manifest.js";
 import { asHttpError, assetActor, assetReceipt, completeAssetStart, savedError } from "./receipts.js";
+import { checkDeviceFileCell, deviceFileCellFilename, expireOldDeviceFileCells, findPreparedDeviceFileCell, isFileCellInput, recordDeviceFileCell, replayDeviceFileCell } from "./file-cell.js";
 
 export const STAGE_LIFETIME = 24 * 60 * 60_000;
 export const MAX_STAGES = 4;
@@ -35,19 +40,27 @@ const CLEANUP_INTERVAL = 60_000;
 type Stage = { id: string; input: string; size: number; offset: number; expiresAt: number };
 type Target = MobileAssetStageInput["target"];
 type StageQuery = { stageId: string; incarnation: string };
+type Finalized = MobileAssetFinalized | MobileFileCellFinalized;
 type FinalizeState =
-  { stage: Stage } | { result: { value: MobileAssetFinalized } | { error: ReturnType<typeof savedError> }; committed: boolean; discarded?: boolean };
+  { stage: Stage } | { result: { value: Finalized } | { error: ReturnType<typeof savedError> }; committed: boolean; discarded?: boolean };
 
 const mismatch = () => new HttpError(422, "asset_upload_mismatch", t("error.assetUploadMismatch"));
 const offsetMismatch = (offset: number) => new HttpError(409, "asset_upload_offset", t("error.assetUploadOffset"), { offset });
 const incomplete = (offset: number) => new HttpError(409, "asset_upload_incomplete", t("error.assetUploadIncomplete"), { offset });
 const unsupportedPdf = () => new HttpError(415, "unsupported_file_type", t("error.filePageOnlyPdf"));
 const spoolUnavailable = () => new HttpError(409, "asset_stage_unavailable", t("error.assetStageUnavailable"));
+const busy = () => new HttpError(409, "asset_upload_busy", t("error.surfaceBusy"));
 
 function checkTarget(db: DbLike, userId: string, target: Target) {
-  if (target.kind === "attachment") return requirePageRole(db, userId, target.pageId, "editor").page;
+  if (target.kind === "fileCell") return checkDeviceFileCell(db, userId, target);
+  if (target.kind === "attachment") {
+    const { page } = requirePageRole(db, userId, target.pageId, "editor");
+    // Older native Files pickers send a plain row attachment and have no association proof.
+    if (page.kind === "row") throw new HttpError(400, "file_cell_target_required", t("error.invalidInput"));
+    return page.workspaceId;
+  }
   assertPageTypeCreatable(db, "file");
-  checkFileDestination(db, { ...target.destination, userId });
+  return checkFileDestination(db, { ...target.destination, userId });
 }
 
 export function createAssetStages(app: FastifyInstance) {
@@ -56,11 +69,12 @@ export function createAssetStages(app: FastifyInstance) {
   const dir = path.join(config.dataDir, ".mobile-stages");
   const maxBytes = config.maxUploadMb * 1024 * 1024;
   const active = new Set<string>();
+  let cleanedIncarnation: string | undefined;
   const spool = (id: string) => path.join(dir, `${id}.part`);
   const transaction = <T>(run: (tx: DbLike) => T) => db.transaction(run, { behavior: "immediate" });
 
   function lockStage(id: string) {
-    if (active.has(id)) throw new HttpError(409, "asset_upload_busy", t("error.surfaceBusy"));
+    if (active.has(id)) throw busy();
     active.add(id);
     return () => active.delete(id);
   }
@@ -74,19 +88,26 @@ export function createAssetStages(app: FastifyInstance) {
   }
 
   function cleanup(now = Date.now()) {
-    transaction((tx) => {
-      tx.run(sql`DELETE FROM mobile_asset_stages WHERE expires_at <= ${now} OR incarnation <> ${mobileGeneration(tx)}
+    const cleanupResult = transaction((tx) => {
+      const incarnation = mobileGeneration(tx);
+      tx.run(sql`DELETE FROM mobile_asset_stages WHERE expires_at <= ${now} OR incarnation <> ${incarnation}
         OR session_id IN (SELECT id FROM mobile_device_sessions WHERE revoked_at IS NOT NULL OR expires_at <= ${now} OR absolute_expires_at <= ${now})`);
+      if (incarnation !== cleanedIncarnation) expireOldDeviceFileCells(tx, incarnation);
+      const abandoned = reconcileStorageReservations(tx, now, "mobile");
       for (const name of fs.readdirSync(dir)) {
         const id = /^([a-f0-9-]{36})\.part$/.exec(name)?.[1];
         if (id && !active.has(id) && !tx.get(sql`SELECT 1 FROM mobile_asset_stages WHERE id = ${id}`)) remove(spool(id));
       }
+      return { abandoned, incarnation };
     });
+    cleanedIncarnation = cleanupResult.incarnation;
+    return cleanupResult.abandoned;
   }
 
   function cleanupSafely() {
     try {
-      cleanup();
+      const abandoned = cleanup();
+      if (abandoned) app.log.info({ count: abandoned }, "Released expired or abandoned mobile storage reservations");
     } catch (error) {
       app.log.warn({ err: error }, "Could not expire mobile asset stages");
     }
@@ -124,10 +145,15 @@ export function createAssetStages(app: FastifyInstance) {
     return transaction((tx) => {
       const now = Date.now();
       const actor = assetActor(tx, req, input.incarnation);
-      const receipt = assetReceipt<MobileAssetStart>(tx, actor, "start", input, now);
+      const receipt = assetReceipt<MobileAssetStart | MobileFileCellStart>(tx, actor, "start", input, now);
       const previous = receipt.result && "value" in receipt.result ? receipt.result.value : undefined;
-      if (previous && "status" in previous) return previous;
-      checkTarget(tx, actor.userId, input.target);
+      if (previous && "status" in previous && !isFileCellInput(input)) return previous;
+      const workspaceId = checkTarget(tx, actor.userId, input.target);
+      if (isFileCellInput(input)) {
+        const result = findPreparedDeviceFileCell(tx, actor, input);
+        if (result) return { status: "complete" as const, result };
+        if (previous && "status" in previous) throw new HttpError(409, "asset_stage_unavailable", t("error.assetStageUnavailable"));
+      }
       if (previous) return previous;
       if (input.size > maxBytes) {
         throw new HttpError(413, "file_too_large", t("error.fileTooLarge", { max: config.maxUploadMb }), { maxBytes });
@@ -141,7 +167,9 @@ export function createAssetStages(app: FastifyInstance) {
         const retryAfter = Math.max(1, Math.ceil(((quota.oldest ?? now) - now) / 1000));
         throw new HttpError(429, "too_many_requests", t("error.tooManyRequests"), { retryAfter });
       }
-      const stage = { id: randomUUID(), input: JSON.stringify(input), size: input.size, offset: 0, expiresAt: now + STAGE_LIFETIME };
+      const expiresAt = Math.min(now + STAGE_LIFETIME, isFileCellInput(input) ? fileCellUploadExpiry(input.requestId) : Infinity);
+      const stage = { id: randomUUID(), input: JSON.stringify(input), size: input.size, offset: 0, expiresAt };
+      reserveStorage(tx, { id: stage.id, workspaceId, bytes: stage.size }, "mobile", stage.expiresAt);
       fs.writeFileSync(spool(stage.id), Buffer.alloc(0), { mode: 0o600, flag: "wx" });
       tx.run(sql`
         INSERT INTO mobile_asset_stages (id, user_id, session_id, incarnation, input, size, expires_at)
@@ -206,26 +234,37 @@ export function createAssetStages(app: FastifyInstance) {
     }
   }
 
-  function finalizeState(req: FastifyRequest, input: MobileAssetFinalizeInput, write?: (tx: DbLike, actor: Actor) => MobileAssetFinalized): FinalizeState {
+  function finalizeState(req: FastifyRequest, input: MobileAssetFinalizeInput, write?: (tx: DbLike, actor: Actor) => Finalized): FinalizeState {
     return transaction((tx) => {
       const now = Date.now();
       const actor = assetActor(tx, req, input.incarnation);
-      const receipt = assetReceipt<MobileAssetFinalized>(tx, actor, "finalize", input, now);
+      const receipt = assetReceipt<Finalized>(tx, actor, "finalize", input, now);
       if (receipt.result) {
-        if ("value" in receipt.result) requirePageRole(tx, actor.userId, receipt.result.value.pageId, "viewer");
+        if ("value" in receipt.result) {
+          const value = receipt.result.value;
+          if ("fileUpload" in value) replayDeviceFileCell(tx, actor, value);
+          else requirePageRole(tx, actor.userId, value.pageId, "viewer");
+        }
         return { result: receipt.result, committed: false };
       }
       const stage = readStage(tx, actor, input.stageId, now);
+      if (!write && active.has(stage.id)) throw busy();
       const { target, requestId } = JSON.parse(stage.input) as MobileAssetStageInput;
       let value;
       try {
-        checkTarget(tx, actor.userId, target);
+        const workspaceId = checkTarget(tx, actor.userId, target);
         if (stage.offset !== stage.size) throw incomplete(stage.offset);
+        const reservation = { id: stage.id, workspaceId, bytes: stage.size };
+        refreshMobileStorageReservation(tx, reservation, stage.expiresAt);
         if (!write) return { stage };
-        value = tx.transaction((savepoint) => write(savepoint, actor));
+        value = tx.transaction((savepoint) => {
+          consumeStorage(savepoint, reservation);
+          return write(savepoint, actor);
+        });
       } catch (error) {
         if (!(error instanceof HttpError) || error.statusCode >= 500 || error.code === "asset_upload_incomplete") throw error;
         tx.run(sql`DELETE FROM mobile_asset_stages WHERE id = ${stage.id}`);
+        tx.run(sql`DELETE FROM storage_reservations WHERE id = ${stage.id} AND kind = 'mobile'`);
         return { result: receipt.save({ error: savedError(error) }), committed: false, discarded: true };
       }
       tx.run(sql`DELETE FROM mobile_asset_stages WHERE id = ${stage.id}`);
@@ -245,7 +284,7 @@ export function createAssetStages(app: FastifyInstance) {
     const stage = initial.stage;
     const metadata = JSON.parse(stage.input) as MobileAssetStageInput;
     const { target, sha256, size, mediaType } = metadata;
-    const filename = Buffer.from(metadata.filename.replace(/[\\/\u0000-\u001f\u007f]/g, "_")).toString();
+    const filename = deviceFileCellFilename(metadata.filename);
     const id = randomUUID();
     const temp = store.tempPath(id);
     const unlock = lockStage(stage.id);
@@ -272,6 +311,7 @@ export function createAssetStages(app: FastifyInstance) {
       }
       const settled = finalizeState(req, input, (tx, actor) => {
         if (rejected) throw rejected;
+        if (isFileCellInput(metadata)) return recordDeviceFileCell(tx, actor, metadata, id);
         const { userId, incarnation } = actor;
         const fields = { id, filename, size, mimeType: mediaType, sha256 };
         let page;
@@ -293,23 +333,26 @@ export function createAssetStages(app: FastifyInstance) {
               closePages: false,
             });
           }
-        } else {
+        } else if (target.kind === "attachment") {
           page = requirePageRole(tx, userId, target.pageId, "editor").page;
           file = insertAttachment(tx, { ...fields, pageId: page.id, createdBy: userId });
+        } else {
+          throw new Error("Missing file-cell preparation");
         }
         return { pageId: page.id, asset: assetEntry(file, { id, size, sha256, mediaType }, incarnation) };
       });
       if (!("result" in settled)) throw new Error("Missing mobile asset finalization result");
-      committed = settled.committed;
       if (settled.discarded) remove(spool(stage.id));
       if ("error" in settled.result) throw asHttpError(settled.result.error);
-      if (committed) {
+      const result = settled.result.value;
+      committed = settled.committed && (!("fileUpload" in result) || result.fileUpload.attachmentId === id);
+      if (committed && "asset" in result) {
         app.extractor.wake();
         if (target.kind === "filePage" && target.destination.databaseId) {
           void app.automations.drainRowCreations().catch((err) => req.log.warn({ err }, "Could not dispatch a row creation"));
         }
       }
-      return settled.result.value;
+      return result;
     } finally {
       unlock();
       remove(temp);

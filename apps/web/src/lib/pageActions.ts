@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { PageSummary } from "@nibloft/shared";
 import { api } from "./api";
 import { copyText } from "./browser";
+import { captureContentAccess } from "./content-access";
 import { keys, useFavorites, useRefreshPages } from "./queries";
 
 /**
@@ -15,6 +16,7 @@ export function usePageActions(page: PageSummary) {
   const refresh = useRefreshPages();
   const favorites = useFavorites();
   const starred = !!favorites.data?.some((p) => p.id === page.id);
+  const allowed = captureContentAccess(page.id, page.workspaceId);
 
   return {
     starred,
@@ -26,13 +28,16 @@ export function usePageActions(page: PageSummary) {
       await qc.invalidateQueries({ queryKey: keys.favorites });
     },
     async duplicate() {
+      if (!allowed()) return;
       const { page: copy } = await api<{ page: PageSummary }>(`/pages/${page.id}/duplicate`, { method: "POST" });
+      if (!allowed()) return;
       await refresh();
       navigate(`/page/${copy.id}`);
     },
-    copyLink: () => copyText(`${location.origin}/page/${page.id}`),
+    copyLink: () => copyText(`${location.origin}/page/${page.id}`, allowed),
     openInNewTab: () => void window.open(`/page/${page.id}`, "_blank", "noopener"),
     exportMarkdown() {
+      if (!allowed()) return;
       const a = document.createElement("a");
       a.href = `/api/pages/${page.id}/export`;
       a.download = "";

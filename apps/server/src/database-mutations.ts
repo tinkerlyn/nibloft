@@ -25,6 +25,8 @@ import { assignUniqueIds, checkFormula, convertColumn, defaultConfig, findView, 
 import { HttpError, notFound } from "./http.js";
 import { assertUnlocked } from "./locks.js";
 import { requirePageRole } from "./permissions.js";
+import { requirePluginRequestPage, requirePlugins } from "./plugin-policy.js";
+import { workspaceScope } from "./policy.js";
 import { requireDatabase } from "./row-creation.js";
 import { roleTwin } from "./subitems.js";
 
@@ -53,6 +55,7 @@ function checkRollupConfig(db: DbLike, properties: DatabaseProperty[], config: P
   const relation = properties.find((p) => p.id === config.relationPropertyId);
   if (relation?.type !== "relation") throw new HttpError(400, "bad_rollup", t("error.rollupRelation"));
   if (config.targetPropertyId) {
+    requirePluginRequestPage(db, relation.config.databaseId!);
     const target = listProperties(db, relation.config.databaseId!).find((p) => p.id === config.targetPropertyId);
     if (!target || target.type === "rollup" || target.type === "relation") {
       throw new HttpError(400, "bad_rollup", t("error.rollupProperty"));
@@ -89,6 +92,7 @@ export function createDatabaseProperty(
   }
   if (input.type === "plugin") {
     if (!config.plugin || !pluginType(config.plugin.id, config.plugin.type)) throw new HttpError(400, "plugin_type", t("error.pluginType"));
+    requirePlugins(db, workspaceScope(db, database.workspaceId), config.plugin.id);
   } else {
     delete config.plugin;
   }
@@ -244,11 +248,13 @@ export function deleteDatabaseProperty(db: DbLike, userId: string, databaseId: s
     // The other side of a two-way relation stays, as a one-way relation.
     else if (prop.type === "relation" && prop.config.twinPropertyId) {
       const twin = tx.select().from(databaseProperties).where(eq(databaseProperties.id, prop.config.twinPropertyId)).get();
-      if (twin)
+      if (twin) {
+        requirePluginRequestPage(tx, twin.databaseId);
         tx.update(databaseProperties)
           .set({ config: { ...twin.config, twinPropertyId: null } })
           .where(eq(databaseProperties.id, twin.id))
           .run();
+      }
     }
   });
   return { ok: true };

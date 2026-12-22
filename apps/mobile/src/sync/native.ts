@@ -118,6 +118,8 @@ export async function openAccountSync(identity: AccountIdentity): Promise<SyncEn
     throw new Error("Finish account recovery before opening sync.");
   const engine = await accountEngine(identity, slot);
   if (slot.ending) throw new Error("Finish account recovery before opening sync.");
+  await engine.checkPolicyDeadlines();
+  if (slot.ending) throw new Error("Finish account recovery before opening sync.");
   void engine.resumeSearch().catch(() => undefined);
   return engine;
 }
@@ -129,6 +131,7 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
       transport: connectionTransport(connection, identity),
       digest: async (value) => new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, new TextEncoder().encode(value))),
       randomBytes: (length) => getRandomValues(new Uint8Array(length)),
+      timerRecoveryRef: randomUUID,
       discussionNetwork: () => ({ available: foreground && available && !slot.ending && slot.state === "online" }),
       coverPreparationAllowed: () => foreground && available && !slot.ending && slot.coverUsers > 0,
       coverPreparationFinished: () => updateAccount(identity, slot.state ?? "online"),
@@ -299,7 +302,7 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
         slot.ending = true;
         slot.engine?.freeze();
         await slot.engine?.drain();
-        if (intent.phase === "reauth") {
+        if (intent.phase === "reauth" || intent.phase === "choice") {
           notice(identity, intent);
           if (state !== "signed_out" && state !== "needs_sign_in" && state !== "server_identity_changed" && foreground && available) {
             const engine = await accountEngine(identity, slot);
@@ -313,7 +316,8 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
               return;
             }
           }
-        } else {
+        }
+        if (intent.phase !== "reauth") {
           // Recover a restart before the credential was retired, but keep a session signed in since.
           if (await recovery.credentialToRetire(state)) await connection.signOut(identity);
           if (await recovery.finish()) {
@@ -370,6 +374,10 @@ export function startAccountSync() {
       const slot = slots.get(key);
       if (slot) {
         slot.state = state;
+        if (old !== state) {
+          if (state === "server_identity_changed") void slot.engine?.losePolicyAccess().catch(() => undefined);
+          else slot.engine?.invalidatePolicy();
+        }
         if (!changedOnly || state === "online") {
           slot.probeAt = 0;
           slot.probeDelay = 5_000;
@@ -382,11 +390,20 @@ export function startAccountSync() {
     previous = current;
   };
   const unsubscribe = connection.subscribe(() => check(true));
-  const authorize = connection.subscribeAuthorization((identity) => updateAccount(identity, "online", true));
+  const authorize = connection.subscribeAuthorization((identity) => {
+    slotFor(identity).engine?.endPolicySession();
+    updateAccount(identity, "online", true);
+  });
+  const renewed = connection.subscribeBearerRenewal((identity) => updateAccount(identity, slotFor(identity).state ?? "online"));
   const app = AppState.addEventListener("change", (state) => {
+    const wasForeground = foreground;
     foreground = state === "active";
     if (!foreground) for (const slot of slots.values()) slot.engine?.libraryLinks?.stop();
     if (foreground) {
+      if (!wasForeground) for (const slot of slots.values()) {
+        slot.engine?.invalidatePolicy();
+        void slot.engine?.checkPolicyDeadlines().catch(() => undefined);
+      }
       void replicaStorage.initialize().catch(() => undefined);
       // Document sends that were backing off, or waiting for the clocks to agree, are tried again at once.
       for (const slot of slots.values()) slot.documents?.sender.resume();
@@ -399,6 +416,7 @@ export function startAccountSync() {
       }
   });
   const network = onConnectionPathChanged((connected) => {
+    if (available !== connected) for (const slot of slots.values()) slot.engine?.invalidatePolicy();
     available = connected;
     if (connected) {
       for (const slot of slots.values()) slot.documents?.sender.resume();
@@ -420,6 +438,7 @@ export function startAccountSync() {
   return () => {
     unsubscribe();
     authorize();
+    renewed();
     app.remove();
     network.remove();
     for (const slot of slots.values()) {

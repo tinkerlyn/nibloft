@@ -11,7 +11,7 @@ import type { SurfaceProps } from "./registry";
 
 export default function NotebookSurface({ page }: SurfaceProps) {
   const { user } = useSession();
-  const store = useSurfaceStore(page.id, { type: "notebook", accountId: user?.id });
+  const store = useSurfaceStore(page.id, { type: "notebook", accountId: user?.id, workspaceId: page.workspaceId, readOnly: !atLeast(page.role, "editor") || page.locked });
   return store ? (
     <NotebookPage key={`${user?.id}:${page.id}`} page={page} store={store} />
   ) : (
@@ -104,7 +104,9 @@ export function NotebookRecovery({ store }: { store: SyncedSurfaceStore }) {
   const exportPending = status.durable === false && status.pending > 0;
   if (!status.recovery && !exportPending) return null;
   function download() {
-    const blob = new Blob([JSON.stringify(store.recoveryExport(exportPending), null, 2)], { type: "application/json" });
+    const recovery = store.recoveryExport(exportPending);
+    if (!recovery.gestures.length) return;
+    const blob = new Blob([JSON.stringify(recovery, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;

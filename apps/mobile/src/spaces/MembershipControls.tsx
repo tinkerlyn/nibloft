@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import { SettingsButton, SettingsText } from "../account/preferences/SettingsUI";
-import { connection, type AccountIdentity } from "../connection";
+import { accountKey, connection, type AccountIdentity } from "../connection";
 import { ConnectionError } from "../connection/errors";
 import { SettingsCell, SettingsRow, SettingsSection } from "../design/SettingsList";
 import { collator, dateTimeFormat, intlLocale } from "../reuse/i18n";
 import { useDestructiveConfirmation } from "../security/SecurityUI";
 import type { SyncEngine } from "../sync";
+import { refreshTeams } from "../teams/discovery";
 import { isLastOwner, spaceAdminClient, type MembershipSnapshot, type SpaceChange } from "./admin";
 import { GrantForm, grantDraft, type GrantDraft } from "./GrantForm";
 import type { SpaceScope } from "./store";
@@ -34,18 +35,25 @@ export function MembershipControls({ identity, scope, engine, online, canWrite, 
   const [live, setLive] = useState<number>();
   const [loadError, setLoadError] = useState<SpaceFailure>();
   const [refresh, setRefresh] = useState(0);
+  const restricted = useRef(false);
   const { space, role, generation, session } = scope;
   const owner = role === "owner";
   const self = snapshot?.members.find(({ userId }) => userId === identity.userId);
   const alone = isLastOwner(snapshot, self?.role ?? null);
   const disabled = !online || !canWrite || blocked || live !== revision || !!loadError;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     setLive(undefined);
     setLoadError(undefined);
     const key = { space, role, generation, session };
+    const invalidate = () => {
+      controller.abort();
+      setLive(undefined);
+      setSnapshot(undefined);
+      setRefresh((value) => value + 1);
+    };
     void (async () => {
       try {
         const saved = await engine.spaceAdmin.read(key);
@@ -53,7 +61,17 @@ export function MembershipControls({ identity, scope, engine, online, canWrite, 
         if (!online || signal.aborted) return;
         const remote = await connection.pinAccount(identity);
         if (signal.aborted) return;
-        const membership = await spaceAdminClient(remote.request).read(space, signal);
+        const client = spaceAdminClient(remote.request);
+        const membership = await client.read(space, signal);
+        if (membership.team) await client.assertSession(session, signal);
+        if (signal.aborted) return;
+        if (membership.team?.grantsOnly) restricted.current = true;
+        if (restricted.current && !membership.team) {
+          setSnapshot(undefined);
+          setLoadError({ message: "mobileSharing.teamDirectoryUnavailable" });
+          void refreshTeams(identity, true);
+          return;
+        }
         const next = { ...membership, readAt: Date.now() };
         const written = await engine.spaceAdmin.save(key, next, signal);
         if (!signal.aborted && !written) setLoadError({ message: "mobileSpaces.membersReadFailed" });
@@ -70,7 +88,20 @@ export function MembershipControls({ identity, scope, engine, online, canWrite, 
         if (!signal.aborted) setLoadError(spaceFailure(error, "mobileSpaces.membersReadFailed"));
       }
     })();
-    return () => controller.abort();
+    const unsubscribe = connection.subscribeAuthorization((account) => {
+      if (accountKey(account) !== accountKey(identity)) return;
+      invalidate();
+    });
+    const stop = engine.spaceAdmin.watchMembership(key, () => {
+      if (signal.aborted) return;
+      invalidate();
+      if (restricted.current) void refreshTeams(identity, true);
+    });
+    return () => {
+      controller.abort();
+      unsubscribe();
+      stop();
+    };
   }, [engine, generation, identity, online, refresh, revision, role, session, space]);
 
   // Only a direct owner can change grants. The catalog role can be inherited or stale.
@@ -87,12 +118,20 @@ export function MembershipControls({ identity, scope, engine, online, canWrite, 
         key={draft.kind}
         identity={identity}
         space={space}
+        session={session}
+        lookup={lookup}
         snapshot={snapshot}
         draft={draft}
-        disabled={disabled || (draft.kind === "member" && !draft.expectedRole && !lookup)}
+        disabled={disabled || (draft.kind === "member" && !draft.expectedRole && !lookup && !snapshot.team)}
         update={edit}
         cancel={cancel}
         run={run}
+        invalidate={() => {
+          setLive(undefined);
+          setSnapshot(undefined);
+          setRefresh((value) => value + 1);
+          void refreshTeams(identity, true);
+        }}
       />
     </SettingsCell>
   );
@@ -127,7 +166,7 @@ export function MembershipControls({ identity, scope, engine, online, canWrite, 
         )}
         {manage &&
           !(draft?.kind === "member" && !draft.expectedRole) &&
-          (lookup ? (
+          (lookup || snapshot?.team ? (
             <SettingsRow
               scheme={scheme}
               label={t("workspace.addPerson")}

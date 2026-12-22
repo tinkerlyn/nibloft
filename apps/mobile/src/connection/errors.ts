@@ -120,7 +120,7 @@ const apiCodes: Record<string, ConnectionErrorCode> = {
 };
 
 export function apiError(status: number, body: unknown, retryAfterMs?: number, oauth = false): ConnectionError {
-  const { error, error_reason: reason, actionClass: requestedClass, reason: resetReason, retryAfter, message, spaces, maxBytes } = record(body);
+  const { error, error_reason: reason, actionClass: requestedClass, reason: resetReason, retryAfter, retryAfterSeconds, message, spaces, maxBytes } = record(body);
   const actionClass = status === 403 && error === "step_up_required" ? mobileStepUpActionClass.safeParse(requestedClass).data : undefined;
   const sharingConflict = status === 409 && error === "sharing_role_conflict" ? mobileSharingConflictSchema.safeParse(body).data : undefined;
   const { currentRole } = record(body);
@@ -162,6 +162,9 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
       }),
     retryAfterMs:
       retryAfterMs ??
+      (status === 429 && typeof retryAfterSeconds === "number" && Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds >= 0
+        ? Math.min(Number.MAX_SAFE_INTEGER, retryAfterSeconds * 1000)
+        : undefined) ??
       (status === 409 &&
       error === "catalog_snapshot_only" &&
       Number.isSafeInteger(retryAfter) &&

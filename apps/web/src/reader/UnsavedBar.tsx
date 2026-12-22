@@ -4,11 +4,24 @@ import type { AnnotationStore, UnsavedAnnotation } from "./annotations";
 
 /**
  * Shown while annotations are on screen that the server didn't take: what happened, and what can be done with them.
- * They exist on this screen only, which the text says.
  */
-export function UnsavedBar({ items, store }: { items: UnsavedAnnotation[]; store: AnnotationStore }) {
-  if (!items.length) return null;
-  const busy = items.some((u) => u.busy);
+export function UnsavedBar({
+  items,
+  store,
+  temporary,
+  heldOffline,
+  waiting,
+  checking,
+}: {
+  items: UnsavedAnnotation[];
+  store: AnnotationStore;
+  temporary: boolean;
+  heldOffline: boolean;
+  waiting: boolean;
+  checking: boolean;
+}) {
+  if (!items.length && !temporary && !heldOffline && !waiting) return null;
+  const busy = checking || items.some((u) => u.busy);
   const reasons = [...new Set(items.map((u) => u.message).filter(Boolean))];
   return (
     <div
@@ -17,33 +30,52 @@ export function UnsavedBar({ items, store }: { items: UnsavedAnnotation[]; store
     >
       <TriangleAlert size={16} className="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
       <div role="alert" className="min-w-0 flex-1 basis-64">
-        <p className="font-medium">{t("reader.unsavedTitle", { count: items.length })}</p>
-        <p className="text-xs opacity-80">
-          {reasons.length > 0 && <>{reasons.join(" ")} </>}
-          {t("reader.unsavedHint")}
-        </p>
+        {waiting && <p>{t("reader.draftChecking")}</p>}
+        {heldOffline && <p>{t("reader.draftLockedOffline")}</p>}
+        {temporary && <p>{t("reader.draftStorageUnavailable")}</p>}
+        {items.length > 0 && (
+          <>
+            <p className="font-medium">{t("reader.unsavedTitle", { count: items.length })}</p>
+            <p className="text-xs opacity-80">
+              {reasons.length > 0 && <>{reasons.join(" ")} </>}
+              {t("reader.unsavedHint")}
+            </p>
+          </>
+        )}
       </div>
-      <div className="flex shrink-0 items-center gap-2">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => items.forEach((u) => store.retry(u.id))}
-          className="rounded-md bg-amber-600 px-2.5 py-1 text-xs font-medium text-white outline-none hover:bg-amber-700 focus-visible:ring-2 focus-visible:ring-amber-500/60 disabled:opacity-60"
-          data-unsaved-retry
-        >
-          {busy ? t("reader.saving") : t("reader.saveAgain")}
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => items.forEach((u) => store.discard(u.id))}
-          className="rounded-md px-2.5 py-1 text-xs outline-none hover:bg-amber-100 focus-visible:ring-2 focus-visible:ring-amber-500/60 disabled:opacity-60 dark:hover:bg-amber-900/40"
-          data-unsaved-discard
-        >
-          {/* Every one at once: the button says how many, so that several aren't thrown away by a slip. */}
-          {t("reader.discardUnsaved", { count: items.length })}
-        </button>
-      </div>
+      {items.length > 0 && (
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void store.review(
+                items.map((u) => u.id),
+                "retry",
+              )
+            }
+            className="rounded-md bg-amber-600 px-2.5 py-1 text-xs font-medium text-white outline-none hover:bg-amber-700 focus-visible:ring-2 focus-visible:ring-amber-500/60 disabled:opacity-60"
+            data-unsaved-retry
+          >
+            {busy ? t("reader.saving") : t("reader.saveAgain")}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void store.review(
+                items.map((u) => u.id),
+                "discard",
+              )
+            }
+            className="rounded-md px-2.5 py-1 text-xs outline-none hover:bg-amber-100 focus-visible:ring-2 focus-visible:ring-amber-500/60 disabled:opacity-60 dark:hover:bg-amber-900/40"
+            data-unsaved-discard
+          >
+            {/* Every one at once: the button says how many, so that several aren't thrown away by a slip. */}
+            {t("reader.discardUnsaved", { count: items.length })}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

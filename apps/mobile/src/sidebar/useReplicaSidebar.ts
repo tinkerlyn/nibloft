@@ -8,8 +8,9 @@ import type { NotSent, PageTree, SyncEngine } from "../sync";
 import { openAccountSync, retainCoverPreparation, wakeAccountSync } from "../sync/native";
 import { sidebarOffline } from "./connectivity";
 import { SidebarEdits } from "./edits";
-import { emptyTree } from "./model";
+import { emptyTree, type SidebarTree } from "./model";
 import { projectSidebarTree } from "./projection";
+import { useSidebarTeamContext } from "./useSidebarTeamContext";
 
 type ReplicaSidebar = {
   current(): boolean;
@@ -117,6 +118,8 @@ export function useReplicaSidebar(account: AccountConnection, prefetchProfile = 
   const guest = signedGuest ?? catalogGuest === true;
   const grantsCurrent = () => replica.current() && isCurrentAccountProfile(identity, signed);
   const sidebarGuest = guest || (!profile && !replica.tree.sidebar);
+  const workspaceContext = useSidebarTeamContext(account, { ...replica, authorization, sidebarGuest, offline });
+  const sidebarTree = useMemo<SidebarTree>(() => (workspaceContext ? { ...replica.tree, workspaceContext } : replica.tree), [replica.tree, workspaceContext]);
   const loaded = snapshot?.lifetime === lifetime || error;
   useEffect(() => {
     if (!canPrefetch || !loaded) return;
@@ -147,6 +150,7 @@ export function useReplicaSidebar(account: AccountConnection, prefetchProfile = 
 
   return {
     ...replica,
+    tree: sidebarTree,
     engine,
     edits,
     profile,

@@ -3,8 +3,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ImageUp } from "lucide-react";
 import {
   APP_NAME_MAX,
+  accentColorInput,
   DEFAULT_APP_NAME,
   LOGO_MAX_BYTES,
+  SIGN_IN_MESSAGE_MAX,
+  signInMessageInput,
   WEEK_STARTS,
   intlLocale,
   t,
@@ -19,12 +22,13 @@ import { pickFiles } from "../editor/upload";
 import { BrandMark } from "../components/SidebarBrand";
 import { SidebarAccountLabel } from "../components/SidebarFooter";
 import { Button, ErrorText } from "../components/ui";
+import { SignInBranding } from "../components/SignInBranding";
 
 const settingsKey = ["admin", "settings"];
 const input =
   "w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900";
 
-/** The instance's own name and logo, in place of Nibloft's. */
+/** The instance's own name, logo and sign-in appearance. */
 export function BrandingAdmin() {
   const qc = useQueryClient();
   const branding = useBranding();
@@ -48,7 +52,7 @@ export function BrandingAdmin() {
     try {
       const res = await api<{ settings: InstanceSettings }>("/admin/settings", { method: "PUT", body: { appName: name } });
       qc.setQueryData(settingsKey, res.settings);
-      setBranding({ ...branding, name: res.settings.appName || DEFAULT_APP_NAME, customName: !!res.settings.appName });
+      setBranding((current) => ({ ...current, name: res.settings.appName || DEFAULT_APP_NAME, customName: !!res.settings.appName }));
       setSaved(true);
     } catch (err) {
       setError(err);
@@ -61,7 +65,7 @@ export function BrandingAdmin() {
     try {
       const res = await api<{ settings: InstanceSettings }>("/admin/settings", { method: "PUT", body: { weekStart } });
       qc.setQueryData(settingsKey, res.settings);
-      setBranding({ ...branding, weekStart: res.settings.weekStart });
+      setBranding((current) => ({ ...current, weekStart: res.settings.weekStart }));
     } catch (err) {
       setError(err);
     }
@@ -94,6 +98,43 @@ export function BrandingAdmin() {
       setBranding((await api<{ branding: Branding }>("/admin/branding/logo", { method: "DELETE" })).branding);
     } catch (err) {
       setError(err);
+    }
+  }
+
+  const [signInDraft, setSignInDraft] = useState<{ accentColor: string; signInMessage: string } | null>(null);
+  const [savingSignIn, setSavingSignIn] = useState(false);
+  const savedAccent = settings.data?.accentColor;
+  const savedMessage = settings.data?.signInMessage;
+  const signInSupported = savedAccent !== undefined && savedMessage !== undefined;
+  const signIn = signInDraft ?? { accentColor: savedAccent ?? "", signInMessage: savedMessage ?? "" };
+  const accent = signIn.accentColor.trim();
+  const parsedAccent = accentColorInput.safeParse(accent);
+  const parsedMessage = signInMessageInput.safeParse(signIn.signInMessage);
+  const valid = (!accent || parsedAccent.success) && parsedMessage.success;
+  const changed = (parsedAccent.data ?? null) !== savedAccent || (parsedMessage.data || null) !== savedMessage;
+
+  async function saveSignIn(reset = false) {
+    if (!signInSupported || savingSignIn || (!reset && (!valid || !changed))) return;
+    setError(null);
+    setSaved(false);
+    setSavingSignIn(true);
+    try {
+      const { settings: updated } = await api<{ settings: InstanceSettings }>("/admin/settings", {
+        method: "PUT",
+        body: { accentColor: reset ? null : (parsedAccent.data ?? null), signInMessage: reset ? null : parsedMessage.data || null },
+      });
+      qc.setQueryData(settingsKey, updated);
+      setBranding((current) => ({
+        ...current,
+        accentColor: updated.accentColor ?? undefined,
+        signInMessage: updated.signInMessage ?? undefined,
+      }));
+      setSignInDraft(null);
+      setSaved(true);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setSavingSignIn(false);
     }
   }
 
@@ -142,6 +183,71 @@ export function BrandingAdmin() {
             </div>
             <span className="mt-1 block text-neutral-500">{t("branding.logoHelp")}</span>
           </div>
+          {signInSupported && (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveSignIn();
+              }}
+            >
+              <fieldset disabled={savingSignIn} className="space-y-2 text-sm">
+                <legend className="mb-1 font-medium">{t("branding.signIn")}</legend>
+                <label className="block">
+                  <span className="mb-1 block">{t("branding.accentColor")}</span>
+                  <input
+                    className={input}
+                    value={signIn.accentColor}
+                    maxLength={7}
+                    placeholder="#2458A6"
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    aria-describedby="branding-accent-help"
+                    aria-invalid={!!accent && !parsedAccent.success}
+                    onChange={(event) => {
+                      setSignInDraft({ ...signIn, accentColor: event.target.value });
+                      setSaved(false);
+                    }}
+                  />
+                </label>
+                <p id="branding-accent-help" className="text-neutral-600 dark:text-neutral-400">
+                  {t("branding.accentHelp")}
+                </p>
+                <label className="block">
+                  <span className="mb-1 block">{t("branding.signInMessage")}</span>
+                  <input
+                    className={input}
+                    value={signIn.signInMessage}
+                    maxLength={SIGN_IN_MESSAGE_MAX}
+                    aria-describedby="branding-sign-in-help"
+                    aria-invalid={!parsedMessage.success}
+                    onChange={(event) => {
+                      setSignInDraft({ ...signIn, signInMessage: event.target.value });
+                      setSaved(false);
+                    }}
+                  />
+                </label>
+                <p id="branding-sign-in-help" className="text-neutral-600 dark:text-neutral-400">
+                  {t("branding.signInHelp", { max: SIGN_IN_MESSAGE_MAX })}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="submit" disabled={!valid || !changed}>
+                    {t("branding.saveSignIn")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={!savedAccent && !savedMessage && !signInDraft}
+                    onClick={() => {
+                      if (savedAccent || savedMessage) void saveSignIn(true);
+                      else setSignInDraft(null);
+                    }}
+                  >
+                    {t("branding.resetSignIn")}
+                  </Button>
+                </div>
+              </fieldset>
+            </form>
+          )}
           <div className="text-sm">
             <span className="mb-1 block font-medium" id="week-start-label">
               {t("branding.weekStart")}
@@ -173,7 +279,7 @@ export function BrandingAdmin() {
             <span className="mt-1 block text-neutral-500">{t("branding.weekStartHelp")}</span>
           </div>
           {saved && (
-            <p className="flex items-center gap-1 text-sm text-green-600">
+            <p role="status" className="flex items-center gap-1 text-sm text-green-600">
               <Check size={14} /> {t("branding.saved")}
             </p>
           )}
@@ -194,6 +300,9 @@ export function BrandingAdmin() {
             <div className="flex flex-col items-center gap-2 border-t border-neutral-200 px-3 py-5 dark:border-neutral-800" data-branding-sign-in>
               <BrandLogo className="h-10 w-10" />
               <span className="max-w-full text-center text-sm font-semibold wrap-anywhere">{previewName}</span>
+              <div className="w-full text-center">
+                <SignInBranding accentColor={parsedAccent.data} signInMessage={parsedMessage.data} />
+              </div>
               <span className="h-2 w-32 rounded bg-neutral-200 dark:bg-neutral-800" />
               <span className="h-2 w-24 rounded bg-neutral-200 dark:bg-neutral-800" />
               <span className="mt-1 text-[11px] text-neutral-400">{t("branding.poweredBy")}</span>

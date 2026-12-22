@@ -82,7 +82,7 @@ Finalize checks permissions again after storing the verified bytes and before
 publication. A bad size or digest gets `422 asset_upload_mismatch`. A lost grant,
 invalid PDF or mismatch discards the stage. A PDF inspection that could not finish
 returns `503 pdf_validation_unavailable` with `Retry-After`. The stage stays open.
-Retry finalize with the same request ID after the delay. A successful response is
+Retry finalize with the same request ID after the delay. A successful attachment or File page response is
 `{ pageId, asset }`. The attachment or File page and receipt commit in one SQLite
 transaction. A retry while the resulting page remains readable returns the saved
 result. A retry of a terminal refusal returns the saved error. The S06 receipt table
@@ -110,7 +110,7 @@ server returns `409 asset_stage_unavailable`. Start another upload in that case.
 Every route checks the catalog `incarnation`. A stale one gets
 `409 mobile_generation_changed`. Start a new catalog snapshot and reconcile pending
 uploads. Attachment inserts and deletes advance the S05 journal. Manifests, downloads
-and successful finalizations publish that journal's durable watermark before replying.
+and finalizations that publish an attachment or File page publish that journal's durable watermark before replying.
 This lets the restore check detect a database rollback past an asset the device saw.
 File page creation follows the catalog's normal page and row projection rules.
 Existing catalog frames carry structural metadata. Refresh the
@@ -120,6 +120,33 @@ the manifests and cached asset references derived from that page. Keep shared by
 only while another authorized manifest still references the asset. A fresh manifest
 may omit a removed or inaccessible attachment. A download made after revocation is
 refused even if the device has the earlier URL or ETag.
+
+## Files cells
+
+Discovery advertises `operations.assets.fileCellUpload: true` when the server supports private preparation and publication
+through `row.setCells`. Use the same resumable upload routes with
+`target: { kind: "fileCell", workspaceId, databaseId, rowId, propertyId }`. The actor needs current editor access
+to the unlocked row at each upload step. The property must be a Files column in the named database.
+
+Finalize returns `{ pageId, fileUpload: { id, attachmentId } }`. The `id` is the UUIDv7 of the start request.
+The receipt reserves storage for the prepared original. It provides no download URL. Readers, manifests, shares,
+exports and backups receive the file only after publication. If the finalize reply is lost, retry finalize with
+the same request ID, or repeat start to recover the preparation. A newly signed-in device for the same account
+can recover the same preparation with the original start request ID and matching input in the same incarnation.
+An unfinished chunk stage still belongs to the original device session.
+
+Publish with [`row.setCells`](../commands/README.md), setting `payload.fileUploadId` to the preparation ID and
+including the attachment ID in the one Files cell being written. Use the usual field base and dependencies.
+After checking the account, workspace, row, column and current grant, the server appends the file to the cell
+and publishes the attachment in the same transaction. An already committed preparation cannot append the
+file again, including after a restore that kept the commit. Uncommitted preparations may only be published in their
+original incarnation. Preparations expire 30 days after the start request ID's timestamp.
+
+Require the capability before starting an upload and the private receipt before queuing publication. If the flag
+is missing or false, keep existing Files cells readable and leave mobile additions disabled. A server with the
+capability rejects an older client's plain device `attachment` upload to a database row with
+`400 file_cell_target_required`. Published row attachments remain available through the usual manifest and
+download checks. Plain device uploads to other pages and the File page destination keep their existing responses.
 
 ## Cover images
 

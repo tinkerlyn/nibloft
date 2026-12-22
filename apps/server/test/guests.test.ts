@@ -1,5 +1,7 @@
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { pages } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -113,6 +115,28 @@ describe("inviting a guest from a page", () => {
 });
 
 describe("what a guest sees", () => {
+  it("keeps the legacy parent ID for a direct share in the same workspace", async ({ onTestFinished }) => {
+    onTestFinished(async () => {
+      await app.close();
+      app.db.$client.close();
+    });
+    const { page, sub } = await team();
+    const { gina } = await inviteGuest(sub, "viewer");
+    const detail = await gina.get(`/api/pages/${sub}`);
+    expect(detail.statusCode, detail.body).toBe(200);
+    expect(detail.json().page).toMatchObject({ parentId: page, breadcrumb: [] });
+    expect(detail.body).not.toContain("Projet client");
+    expect((await gina.get(`/api/pages/${page}`)).statusCode).toBe(404);
+
+    const outside = await alice.createPage(await alice.personalWorkspace(), "Private parent");
+    app.db.update(pages).set({ parentId: outside }).where(eq(pages.id, sub)).run();
+    const crossWorkspace = await gina.get(`/api/pages/${sub}`);
+    expect(crossWorkspace.statusCode, crossWorkspace.body).toBe(200);
+    expect(crossWorkspace.json().page).toMatchObject({ parentId: null, breadcrumb: [] });
+    expect(crossWorkspace.body).not.toContain(outside);
+    expect(crossWorkspace.body).not.toContain("Private parent");
+  });
+
   it("only the pages shared with them, with their subpages, and no space at all", async () => {
     const { page, sub, secret, ws } = await team();
     const { gina } = await inviteGuest(page, "editor");

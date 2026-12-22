@@ -1,7 +1,7 @@
 import type { ConnectionClient, RequestResult } from "../../connection/client";
 import { mobileApiPrefix } from "../../connection/client";
 import { ConnectionError } from "../../connection/errors";
-import { mobileAssetFinalizeResponse, mobileAssetStageResponse, mobileAssetStartResponse } from "../../reuse/contracts";
+import { mobileFileCellFinalizeResponse, mobileAssetStageResponse, mobileFileCellStartResponse } from "../../reuse/contracts";
 import type { AccountIdentity } from "../../connection/types";
 import type { UploadTransport } from "./uploads";
 
@@ -18,22 +18,22 @@ function parse<T>(schema: { safeParse(value: unknown): { success: true; data: T 
 export function uploadTransport(connection: Pick<ConnectionClient, "pinAccount">, identity: AccountIdentity): UploadTransport {
   const remote = () => connection.pinAccount(identity);
   return {
-    async start(input, signal) {
-      return parse(mobileAssetStartResponse, await (await remote()).request(uploads, { method: "POST", body: input, signal }));
+    async start(input, signal, beforeSend) {
+      return parse(mobileFileCellStartResponse, await (await remote()).request(uploads, { method: "POST", body: input, signal, beforeSend }));
     },
-    async status({ incarnation, stageId }, signal) {
+    async status({ incarnation, stageId }, signal, beforeSend) {
       const query = new URLSearchParams({ incarnation, stageId });
-      return parse(mobileAssetStageResponse, await (await remote()).request(uploads + "?" + query, { signal }));
+      return parse(mobileAssetStageResponse, await (await remote()).request(uploads + "?" + query, { signal, beforeSend }));
     },
-    async chunk({ incarnation, stageId, offset }, source, signal) {
+    async chunk({ incarnation, stageId, offset }, source, signal, beforeSend) {
       const query = new URLSearchParams({ incarnation, stageId, offset: String(offset) });
-      return parse(mobileAssetStageResponse, await (await remote()).sendUploadChunk(query.toString(), source, signal));
+      return parse(mobileAssetStageResponse, await (await remote()).sendUploadChunk(query.toString(), source, signal, beforeSend));
     },
-    async finalize(input, signal) {
+    async finalize(input, signal, beforeSend) {
       // Finalizing copies and hashes the whole file on the server before it answers.
       return parse(
-        mobileAssetFinalizeResponse,
-        await (await remote()).request(uploads + "/finalize", { method: "POST", body: input, signal, timeoutMs: 120_000 }),
+        mobileFileCellFinalizeResponse,
+        await (await remote()).request(uploads + "/finalize", { method: "POST", body: input, signal, beforeSend, timeoutMs: 120_000 }),
       );
     },
   };

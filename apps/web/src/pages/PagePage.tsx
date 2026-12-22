@@ -35,7 +35,12 @@ import {
   type PropertiesView,
 } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
-import { sendOrQueue } from "../lib/offline";
+import { subscribeAuthorizationFence } from "../lib/offline-authorization";
+import { offlineAccessMessage } from "../lib/offline-access-message";
+import { blockContentAction, captureContentAccess, contentLinkEvents } from "../lib/content-access";
+import { useWorkspacePolicy } from "../lib/client-policy";
+import { canUseOfflineOwner, parkPageEdit, sendOrQueue } from "../lib/offline";
+import { sessionStamp } from "../lib/session-change";
 import { keys, PAGE_VIEW, showSavedPage, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
 import { useRegisterActions } from "../lib/actions";
 import { usePageActions } from "../lib/pageActions";
@@ -73,16 +78,22 @@ import { DatabaseIntro } from "../components/DatabaseIntro";
 import { PageSkeleton } from "../components/Skeleton";
 import { hasSplitRoom, openInSidePane, usePane, usePaneNarrow } from "../lib/panes";
 import { useEditedText } from "../lib/editedText";
+import { usePageInference } from "../text-inference/usePageInference";
 
 /** A page, by the id in the address (or the one given, for the home page). */
 export function PagePage({ id: given }: { id?: string }) {
   const { id: param = "" } = useParams();
   const id = given ?? param;
   const page = usePage(id, true, PAGE_VIEW);
+  const unavailable = page.isError && page.error instanceof ApiError && [401, 403, 404].includes(page.error.status);
+  useWorkspacePolicy(unavailable ? undefined : page.data?.workspaceId);
   if (page.isLoading) return <PageSkeleton />;
+  if (page.error instanceof ApiError && page.error.code === "offline_access_locked") {
+    return <p className="p-6 text-sm text-neutral-500" role="status">{offlineAccessMessage()}</p>;
+  }
   // An open page put in the trash or no longer shared stops loading, and shows as one that can't be opened. One already
   // shown stays when only a refetch failed (the network).
-  if (!page.data || (page.isError && page.error instanceof ApiError && page.error.status === 404)) {
+  if (!page.data || unavailable) {
     return (
       <div className="mx-auto max-w-3xl px-(--nt-gutter) py-(--nt-gutter-y) text-neutral-500">
         <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100">{t("page.notFound")}</h1>
@@ -104,6 +115,14 @@ function greeting(name: string) {
 
 function PageView({ page }: { page: PageDetail }) {
   const { user } = useSession();
+  const canReleaseContent = captureContentAccess(page.id, page.workspaceId);
+  const guard = (event: React.SyntheticEvent) => blockContentAction(canReleaseContent, event);
+  const openShare = () => {
+    if (canReleaseContent()) setSharing(true);
+  };
+  const openPrint = () => {
+    if (canReleaseContent()) setPrinting(true);
+  };
   // Who can edit may lock the page; while it is locked, nobody changes its content, title, icon or cover.
   const canWrite = atLeast(page.role, "editor");
   const canEdit = canEditPageTitle(page);
@@ -119,8 +138,16 @@ function PageView({ page }: { page: PageDetail }) {
   const refresh = useRefreshPages();
   const navigate = useNavigate();
   const saveTimer = useRef<number | undefined>(undefined);
+  const pendingTitle = useRef<string | undefined>(undefined);
+  useEffect(() => subscribeAuthorizationFence(() => {
+    window.clearTimeout(saveTimer.current);
+    const title = pendingTitle.current;
+    pendingTitle.current = undefined;
+    if (user && title !== undefined) parkPageEdit(user.id, `/pages/${page.id}`, { title });
+  }), [page.id, user]);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const root = useRef<HTMLDivElement>(null);
+  const inference = usePageInference(page, menu, () => setMenu(null));
   const [empty, setEmpty] = useState(false);
   const [blank, setBlank] = useState(false);
   const reportEmpty = useCallback((empty: boolean, blank: boolean) => {
@@ -186,9 +213,9 @@ function PageView({ page }: { page: PageDetail }) {
     locked?: boolean;
   }) {
     // Kept for later when the server can't be reached.
-    await sendOrQueue(`/pages/${page.id}`, patch);
+    const saved = await sendOrQueue(`/pages/${page.id}`, patch);
     // On the page as it is now (it may have been refetched since this save started), and not undone by a stale reload.
-    await showSavedPage(qc, page.id, patch);
+    if (saved) await showSavedPage(qc, page.id, patch);
     await qc.invalidateQueries({ queryKey: ["pages"] });
     await qc.invalidateQueries({ queryKey: keys.shared });
     if (page.kind === "database") await qc.invalidateQueries({ queryKey: dbKey(page.id) });
@@ -197,16 +224,26 @@ function PageView({ page }: { page: PageDetail }) {
 
   function onTitleChange(value: string) {
     editTitle(value);
+    if (!user) return;
+    const owner = user.id;
+    const stamp = sessionStamp();
+    pendingTitle.current = value;
     window.clearTimeout(saveTimer.current);
     saveTimer.current = window.setTimeout(
-      () =>
+      () => {
+        pendingTitle.current = undefined;
+        if (stamp !== sessionStamp() || !canUseOfflineOwner(owner)) {
+          parkPageEdit(owner, `/pages/${page.id}`, { title: value });
+          return;
+        }
         void save({ title: value }).then(
           () => titleSettled(value, true),
           (err: unknown) => {
             titleSettled(value, false);
             throw err;
           },
-        ),
+        );
+      },
       400,
     );
   }
@@ -225,16 +262,16 @@ function PageView({ page }: { page: PageDetail }) {
 
   const creationDialog = usePalette(page, {
     lock: toggleLock,
-    share: () => setSharing(true),
+    share: openShare,
     history: () => setHistory(true),
     comments: () => setCommentsOpen(true),
     fullWidth: (on) => save({ fullWidth: on }),
     move: () => setMoving(true),
-    print: () => setPrinting(true),
+    print: openPrint,
   });
 
   return (
-    <div ref={root}>
+    <div ref={root} onCopyCapture={guard} onCutCapture={guard} onDragStartCapture={guard} onContextMenuCapture={guard}>
       {creationDialog}
       <header className="print:hidden flex items-center justify-between gap-2 px-(--nt-bar-gutter) py-1.5 text-sm max-md:sticky max-md:top-0 max-md:z-30 max-md:border-b max-md:border-neutral-200 max-md:bg-white/95 max-md:backdrop-blur sm:gap-4 md:py-2 dark:max-md:border-neutral-800 dark:max-md:bg-neutral-900/95">
         <nav className="flex min-w-0 items-center gap-1 text-neutral-500">
@@ -274,7 +311,16 @@ function PageView({ page }: { page: PageDetail }) {
             </Button>
           )}
           {!page.home && <FavoriteButton page={page} />}
-          <Button variant="ghost" onClick={(e) => setMenu(e.currentTarget)} title={t("page.options")} aria-label={t("page.options")}>
+          <Button
+            variant="ghost"
+            onPointerDown={() => inference.rememberSelection(root.current)}
+            onClick={(e) => {
+              if (e.detail === 0) inference.rememberSelection(root.current);
+              setMenu(e.currentTarget);
+            }}
+            title={t("page.options")}
+            aria-label={t("page.options")}
+          >
             <MoreHorizontal size={16} />
           </Button>
           {page.locked && (
@@ -300,7 +346,7 @@ function PageView({ page }: { page: PageDetail }) {
           )}
           {canManage && !page.home && (
             <>
-              <Button variant="ghost" onClick={() => setSharing(true)} aria-label={t("share.button")}>
+              <Button variant="ghost" onClick={openShare} aria-label={t("share.button")}>
                 <Share2 size={16} /> <span className={narrow ? "hidden" : "hidden sm:inline"}>{t("share.button")}</span>
               </Button>
               <Button variant="ghost" onClick={trash} title={t("page.trash")}>
@@ -397,6 +443,7 @@ function PageView({ page }: { page: PageDetail }) {
 
       {menu && (
         <Popover anchor={menu} onClose={() => setMenu(null)} width={290}>
+          {inference.item}
           {canWrite && !page.home && (
             <label
               className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
@@ -475,7 +522,7 @@ function PageView({ page }: { page: PageDetail }) {
           <a
             href={`/api/pages/${page.id}/export`}
             download
-            onClick={() => setMenu(null)}
+            {...contentLinkEvents(canReleaseContent, () => setMenu(null))}
             className="flex items-center gap-2 rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
           >
             {t("page.exportMarkdown")}
@@ -484,7 +531,7 @@ function PageView({ page }: { page: PageDetail }) {
             type="button"
             onClick={() => {
               setMenu(null);
-              setPrinting(true);
+              openPrint();
             }}
             className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800"
             data-print-page
@@ -511,10 +558,11 @@ function PageView({ page }: { page: PageDetail }) {
           }}
         />
       )}
-      {sharing && <ShareDialog page={page} onClose={() => setSharing(false)} />}
+      {sharing && canManage && <ShareDialog page={page} onClose={() => setSharing(false)} />}
       {documentBody && history && <HistoryDialog page={page} onClose={() => setHistory(false)} />}
       {moving && <PageMove page={page} onClose={() => setMoving(false)} />}
-      {printing && <PrintDialog onClose={() => setPrinting(false)} />}
+      {printing && <PrintDialog allowed={canReleaseContent} onClose={() => setPrinting(false)} />}
+      {inference.dialog}
     </div>
   );
 }

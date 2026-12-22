@@ -55,7 +55,7 @@ export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileA
       if (!discoveryAvailable) {
         return reply.code(503).header("cache-control", "no-store").send({ error: "mobile_unavailable", message: unavailableMessage });
       }
-      const { name, logoUrl } = getBranding(app.db);
+      const { name, logoUrl, accentColor, signInMessage } = getBranding(app.db);
       const { pageTypes } = pageTypeCapabilities(app.db);
       const advertisement = describe();
       const descriptor = validateMobileDiscovery({
@@ -66,7 +66,7 @@ export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileA
         instanceId,
         version: currentVersion(),
         sourceCodeUrl: app.config.sourceCodeUrl,
-        branding: { name, logoUrl },
+        branding: { name, logoUrl, accentColor, signInMessage },
         operations: {},
         operatorAdmission,
         ...advertisement,

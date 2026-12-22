@@ -2,10 +2,15 @@ import { Children, isValidElement, type ReactNode } from "react";
 import { expect, it, vi } from "vitest";
 import { recoveryMessages } from "../account/recovery/messages";
 import type { ServerProfile } from "../connection/types";
+import { colors, themed, type Scheme } from "../design/tokens";
+import { LOCALES, setLocaleResolver, tIn } from "../reuse/i18n";
+import { SignInLogo } from "./SignInLogo";
 import { AuthButton, SignInScreen } from "./SignInScreen";
 import type { AuthorizationFlow, AuthState } from "./authorization";
 
+const native = vi.hoisted(() => ({ scheme: "light" as Scheme }));
 vi.mock("./logo", () => ({ nibloftLogo: 1 }));
+vi.mock("../../modules/connection-keychain", () => ({ connectionKeychain: {} }));
 vi.mock("../setup/SetupEntry", () => ({ SetupEntry: "SetupEntry" }));
 vi.mock("../connection", () => import("../connection/types"));
 vi.mock("react-native", () => ({
@@ -18,7 +23,7 @@ vi.mock("react-native", () => ({
   StyleSheet: { create: (rules: unknown) => rules },
   Text: "Text",
   TextInput: "TextInput",
-  useColorScheme: () => "light",
+  useColorScheme: () => native.scheme,
   useWindowDimensions: () => ({ width: 820 }),
   View: "View",
 }));
@@ -81,11 +86,14 @@ type Props = {
   secureTextEntry?: boolean;
   accessibilityLabel?: string;
   value?: string;
+  url?: string;
+  style?: unknown;
+  importantForAccessibility?: string;
 };
 
-function nodes(node: ReactNode): { type: unknown; props: Props }[] {
+function nodes(node: ReactNode): { type: unknown; key: string | null; props: Props }[] {
   if (!isValidElement<Props>(node)) return [];
-  const own = { type: node.type, props: node.props };
+  const own = { type: node.type, key: node.key, props: node.props };
   // Render the small function components (Field, AuthLink) so their children are visible too.
   if (typeof node.type === "function" && node.type !== AuthButton) {
     return [own, ...nodes((node.type as (props: Props) => ReactNode)(node.props))];
@@ -114,7 +122,7 @@ it("gives the email and password fields AutoFill semantics, without writing text
     ["password", "current-password", true],
   ]);
   expect(fields.every(({ props }) => props.value === undefined)).toBe(true);
-  expect(all.map(({ props }) => props.children)).toContain("app.nibloft.com");
+  expect(all.map(({ props }) => props.children)).toContain("https://app.nibloft.com");
 
   fields[0]!.props.onChangeText?.("member@example.test");
   fields[1]!.props.onChangeText?.("secret");
@@ -151,4 +159,57 @@ it("offers exactly two ways in on the first screen", () => {
   expect(buttons.map(({ props }) => props.title)).toEqual(["Sign in with nibloft.com", "Connect custom server"]);
   buttons[0]!.props.onPress?.();
   expect(flow.start).toHaveBeenCalledWith(expect.objectContaining({ source: { address: "https://app.nibloft.com" } }));
+});
+
+const customProfile: ServerProfile = {
+  ...profile,
+  issuer: "https://notes.example:8443/team",
+  descriptor: {
+    ...profile.descriptor,
+    branding: { name: "Team Notes", logoUrl: "/api/branding/logo?v=abcd", accentColor: "#ffffff", signInMessage: "<b>Bienvenue & welcome</b>" },
+  },
+};
+
+it.each(LOCALES)("renders literal instance copy and localized sign-in controls in %s", (locale) => {
+  setLocaleResolver(() => locale);
+  try {
+    for (const scheme of ["light", "dark"] as const) {
+      native.scheme = scheme;
+      const { all } = renderForm({ kind: "credentials", profile: customProfile });
+      for (const content of [customProfile.issuer, customProfile.descriptor.branding.signInMessage]) {
+        expect(all.find(({ type, props }) => type === "Text" && props.children === content)?.props.style).toContainEqual({
+          color: themed(colors.labelSecondary, scheme),
+        });
+      }
+      expect(all.find(({ type, props }) => type === AuthButton && props.title === tIn(locale, "login.submit"))).toBeDefined();
+      expect(all.find(({ type, props }) => type === "TextInput" && props.accessibilityLabel === tIn(locale, "auth.password"))).toBeDefined();
+      expect(all.find(({ type }) => type === SignInLogo)?.props.url).toBe(customProfile.issuer + "/api/branding/logo?v=abcd&format=png");
+      expect(all.find(({ type, props }) => type === "View" && props.importantForAccessibility === "no")?.props.style).toContainEqual({
+        backgroundColor: customProfile.descriptor.branding.accentColor,
+      });
+      expect(all.find(({ type }) => type === "WebView")).toBeUndefined();
+    }
+  } finally {
+    native.scheme = "light";
+    setLocaleResolver(() => "en");
+  }
+});
+
+it("clears branding while connecting and remounts the logo for a replacement instance at the same address", () => {
+  const first = renderForm({ kind: "credentials", profile: customProfile }).all;
+  const connecting = renderForm({ kind: "busy", phase: "connecting" }).all;
+  const replacement = renderForm({
+    kind: "credentials",
+    profile: {
+      ...customProfile,
+      instanceId: "b".repeat(32),
+      descriptor: { ...customProfile.descriptor, branding: { name: "Another Team", logoUrl: "/api/branding/logo?v=abcd" } },
+    },
+  }).all;
+  expect(connecting.find(({ type }) => type === SignInLogo)?.props.url).toBeUndefined();
+  for (const current of [connecting, replacement]) {
+    expect(current.map(({ props }) => props.children)).not.toContain(customProfile.descriptor.branding.signInMessage);
+    expect(current.some(({ props }) => props.importantForAccessibility === "no")).toBe(false);
+    expect(current.find(({ type }) => type === SignInLogo)?.key).not.toBe(first.find(({ type }) => type === SignInLogo)?.key);
+  }
 });

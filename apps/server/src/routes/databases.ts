@@ -27,6 +27,7 @@ import { nextPosition } from "../pages.js";
 import { assertDocumentCreation, assertMayHaveChildren, assertPageTypeUnspecified } from "../page-types.js";
 import { createOfflineSurfaceRow, dispatchSurfaceRowCreation, offlineSurfaceCreate } from "../surface-creation.js";
 import { recheckRequest } from "../request-credentials.js";
+import { commitFileCellUploads, isFileCellCommit, prepareFileCellUpload } from "../file-cell-uploads.js";
 import { duplicateRow } from "../row-duplication.js";
 import { writeInitialContent, type ProseMirrorNode } from "../collab.js";
 import { recordAgentVersion } from "../history.js";
@@ -52,6 +53,7 @@ import { databaseCsv, databaseJson, safeName } from "../export.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport } from "../import.js";
 import { t } from "@nibloft/shared";
 import { fromAutomation, rowSnapshot } from "../automations.js";
+import { requirePluginRequestDescendants } from "../plugin-policy.js";
 import { assertUnlocked } from "../locks.js";
 import { dispatchStandardRowCreation, standardRowTemplate, withStandardRowCreation } from "../standard-row-creation.js";
 import {
@@ -305,6 +307,17 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
 
   app.patch<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId", async (req) => {
     const user = requireUser(req);
+    if (req.isMultipart()) return prepareFileCellUpload(req);
+    if (isFileCellCommit(req.body)) {
+      const change = await commitFileCellUploads(req);
+      if (change) {
+        app.extractor.wake();
+        const { before, after } = change;
+        if (before && after && !fromAutomation(req))
+          await app.automations.rowChanged({ databaseId: req.params.id, rowId: req.params.rowId, before, after });
+      }
+      return { ...rowResponse(db, user.id, req.params.id, req.params.rowId), fileUploadsCommitted: true };
+    }
     const input = parseBody(rowInput, req.body);
     const { page: row } = requireRow(db, user.id, req.params.id, req.params.rowId, "editor");
     // A row locked on its own keeps its cells too.
@@ -346,7 +359,10 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string } }>("/:id/rows/delete", async (req) => {
     const user = requireUser(req);
     const { ids } = parseBody(z.object({ ids: z.array(z.string()).min(1).max(1000) }), req.body);
-    for (const id of ids) requireRow(db, user.id, req.params.id, id, "editor");
+    for (const id of ids) {
+      requireRow(db, user.id, req.params.id, id, "editor");
+      requirePluginRequestDescendants(db, id);
+    }
     db.update(pages)
       .set({ deletedAt: new Date(), deletedBy: user.id })
       .where(and(inArray(pages.id, ids), eq(pages.parentId, req.params.id)))

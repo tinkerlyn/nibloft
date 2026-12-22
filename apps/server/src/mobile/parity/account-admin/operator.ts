@@ -67,7 +67,7 @@ function savedSettings(row: { config: string; secret: string | null; updated_at:
   return { ...config, secretDigest: secret ? createHash("sha256").update(secret).digest("hex") : null };
 }
 
-function relevantState(db: DbLike, request: OperatorRequest) {
+function relevantState(req: FastifyRequest, db: DbLike, request: OperatorRequest) {
   switch (request.route) {
     case "PUT /api/admin/mail":
       return savedSettings(db.get(sql`SELECT config, secret, updated_at FROM mail_settings WHERE id = 'default'`));
@@ -77,8 +77,10 @@ function relevantState(db: DbLike, request: OperatorRequest) {
     case "PUT /api/admin/sso":
     case "DELETE /api/admin/sso":
     case "POST /api/admin/sso/scim-token":
-    case "DELETE /api/admin/sso/scim-token":
-      return savedSettings(db.get(sql`SELECT config, secret, updated_at, scim_token_hash FROM sso_settings WHERE id = 'default'`));
+    case "DELETE /api/admin/sso/scim-token": {
+      const saved = savedSettings(db.get(sql`SELECT config, secret, updated_at, scim_token_hash FROM sso_settings WHERE id = 'default'`));
+      return request.route === "PUT /api/admin/sso" ? { saved, strictLinking: !!req.server.config.ssoStrictLinking } : saved;
+    }
     case "DELETE /api/admin/users/:id/2fa":
       return db.get(sql`SELECT email, name FROM users WHERE id = ${request.targetId}`) ?? null;
     case "PATCH /api/admin/plugins/:id":
@@ -90,7 +92,7 @@ function relevantState(db: DbLike, request: OperatorRequest) {
 
 function digest(req: FastifyRequest, db: DbLike, request: OperatorRequest) {
   return createHmac("sha256", secretKey(req.server.config.appSecret, "nibloft-mobile-operator-request-v1"))
-    .update(canonicalJson([request.route, request.targetId ?? null, request.body === undefined ? [] : [request.body], relevantState(db, request)]))
+    .update(canonicalJson([request.route, request.targetId ?? null, request.body === undefined ? [] : [request.body], relevantState(req, db, request)]))
     .digest("hex");
 }
 
@@ -108,8 +110,10 @@ export function describeOperatorRequest(req: FastifyRequest, db: DbLike, request
     switch (route) {
       case "PUT /api/admin/mail":
         return mailEffect(parseBody(mailSettingsInput, body), app.mailer.get());
-      case "PUT /api/admin/sso":
-        return ssoEffect(parseBody(ssoSettingsInput, body), app.sso.get());
+      case "PUT /api/admin/sso": {
+        const input = parseBody(ssoSettingsInput, body);
+        return ssoEffect({ ...input, linkByEmail: !app.config.ssoStrictLinking && input.linkByEmail }, app.sso.get());
+      }
       case "DELETE /api/admin/sso": {
         const settings = app.sso.get();
         return settings

@@ -4,6 +4,7 @@ import type { DbLike } from "./db/index.js";
 import { invitations, pagePermissions, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { getChain, isTrashed, roleFromChain } from "./permissions.js";
+import { featureAllowed, guestBarrier } from "./sharing-policy.js";
 import { getInstanceSettings } from "./settings.js";
 import type { UserRow } from "./users.js";
 
@@ -45,6 +46,12 @@ export function guestRefused(method: string, route: string | null): boolean {
   return GUEST_DENIED.some((d) => (d.methods === "*" || d.methods.includes(method)) && d.path.test(route));
 }
 
+/**
+ * Whether guests may be invited, and used, in the space: the administrator's switch for the whole instance, and what
+ * the policy of the space's owner says (sharing-policy.ts).
+ */
+export const guestsAllowedIn = (db: DbLike, workspaceId: string) => guestsAllowed(db) && featureAllowed(db, workspaceId, "guests");
+
 export const guestForbidden = () => new HttpError(403, "guest_forbidden", t("error.guestForbidden"));
 export const guestsOff = () => new HttpError(403, "guests_off", t("error.guestsOff"));
 
@@ -60,9 +67,13 @@ export function guestKnownUserIds(db: DbLike, guestId: string): Set<string> {
     .where(eq(pagePermissions.userId, guestId))
     .all();
   const pageIds = new Set<string>();
+  const barrier = guestBarrier(db, [guestId]);
   for (const g of grants) {
+    const chain = getChain(db, g.pageId);
+    // Where the owner has turned guests off, the guest knows no one.
+    if (chain[0] && barrier.refused(guestId, chain[0].workspaceId)) continue;
     if (g.grantedBy) known.add(g.grantedBy);
-    for (const c of getChain(db, g.pageId)) pageIds.add(c.id);
+    for (const c of chain) pageIds.add(c.id);
   }
   if (!pageIds.size) return known;
   const list = sql.join(
@@ -85,7 +96,7 @@ export function guestInvitationStatus(db: DbLike, inv: Invitation): "usable" | "
   if (!chain.length) return "unavailable";
   const inviter = db.select({ role: users.role, disabled: users.disabled }).from(users).where(eq(users.id, inv.createdBy)).get();
   if (!inviter || inviter.disabled || isGuest(inviter) || roleFromChain(db, inv.createdBy, chain) !== "full") return "inviter_lost_access";
-  return guestsAllowed(db) && !isTrashed(chain) ? "usable" : "unavailable";
+  return guestsAllowedIn(db, chain[0]!.workspaceId) && !isTrashed(chain) ? "usable" : "unavailable";
 }
 
 /** Once the guest's account exists: the page they were invited on is shared with them. */

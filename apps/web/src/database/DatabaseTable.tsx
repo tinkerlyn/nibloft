@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useContext, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ChevronDown, ChevronRight, GripVertical, Maximize2, Plus, Trash2 } from "lucide-react";
 import { SkeletonLines } from "../components/Skeleton";
@@ -52,6 +52,7 @@ import { useSession } from "../lib/session";
 import { pageTitle } from "../lib/tree";
 import { CREATABLE_TYPES } from "@nibloft/shared";
 import { usePluginPropertyTypes } from "../plugins/registry";
+import { DatabasePluginWorkspace, usePluginResourceWorkspace } from "../plugins/resourceScope";
 import { NewRowControl } from "./NewRowControl";
 import { isTypedBody, pageIcon, TypeGlyph } from "../lib/icons";
 import { RowMenu } from "./RowMenu";
@@ -67,9 +68,14 @@ const TITLE_WIDTH = 260;
 export function DatabaseTable({ id, compact, owner, chrome }: { id: string; compact?: boolean; owner?: ViewOwner | null; chrome?: Chrome }) {
   const db = useDatabase(id, owner);
   const actions = useDatabaseActions(id, owner);
+  const workspaceId = usePluginResourceWorkspace(id, true);
   if (db.isLoading) return <SkeletonLines count={5} className="py-4" />;
   if (db.isError || !db.data) return <div className="py-4 text-sm text-neutral-500">{t("database.notFound")}</div>;
-  return <DatabaseViews data={db.data} actions={actions} compact={compact} chrome={chrome} rowHref={(r) => `/page/${r.id}`} />;
+  return (
+    <DatabasePluginWorkspace.Provider value={workspaceId ?? null}>
+      <DatabaseViews data={db.data} actions={actions} compact={compact} chrome={chrome} rowHref={(r) => `/page/${r.id}`} />
+    </DatabasePluginWorkspace.Provider>
+  );
 }
 
 type Actions = ReturnType<typeof useDatabaseActions>;
@@ -175,7 +181,7 @@ export function TableView({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<{ propId: string; anchor: HTMLElement } | null>(null);
   const [adding, setAdding] = useState<HTMLElement | null>(null);
-  const pluginTypes = usePluginPropertyTypes();
+  const pluginTypes = usePluginPropertyTypes(useContext(DatabasePluginWorkspace), data.id);
   const [addingRelation, setAddingRelation] = useState(false);
   const [calcMenu, setCalcMenu] = useState<{ propId: string; anchor: HTMLElement } | null>(null);
   const [showHidden, setShowHidden] = useState<HTMLElement | null>(null);
@@ -418,7 +424,7 @@ export function TableView({
                         related={data.related}
                         rollupTarget={data.rollupTargets[c.prop.id]}
                         rowHref={(id) => rowHref({ id } as DatabaseRow)}
-                        onChange={(value: CellValue) => actions?.updateCell.mutate({ rowId: row.id, propId: c.prop.id, value })}
+                        onChange={(value: CellValue, pluginId) => actions?.updateCell.mutate({ rowId: row.id, propId: c.prop.id, value, pluginId })}
                         onCreateOption={structure ? createOption(c.prop) : undefined}
                       />
                       </div>
@@ -435,7 +441,7 @@ export function TableView({
                       related={data.related}
                       rollupTarget={data.rollupTargets[c.prop.id]}
                       rowHref={(id) => rowHref({ id } as DatabaseRow)}
-                      onChange={(value: CellValue) => actions?.updateCell.mutate({ rowId: row.id, propId: c.prop.id, value })}
+                      onChange={(value: CellValue, pluginId) => actions?.updateCell.mutate({ rowId: row.id, propId: c.prop.id, value, pluginId })}
                       onCreateOption={structure ? createOption(c.prop) : undefined}
                     />
                   )}
@@ -767,6 +773,7 @@ export function TableView({
                 data-plugin-type={`${pt.pluginId}.${pt.id}`}
                 onClick={async () => {
                   setAdding(null);
+                  if (!pt.current()) return;
                   await actions.addProperty.mutateAsync({ name: uniqueName(data, pt.name), type: "plugin", config: { plugin: { id: pt.pluginId, type: pt.id } } });
                 }}
                 className="flex w-full items-center gap-2 rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { DESKTOP_CLIENT_ID, t, type NibloftDesktopBridge } from "@nibloft/shared";
+import { DESKTOP_CLIENT_ID, t, type Branding, type NibloftDesktopBridge } from "@nibloft/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
@@ -8,9 +8,10 @@ import { browserSignInAvailable, browserSignInMessage, cancelBrowserSignIn, sign
 import { LoginPage } from "../src/pages/LoginPage";
 import { OauthAuthorizePage } from "../src/pages/OauthAuthorizePage";
 
+const branding = vi.hoisted(() => ({ current: { name: "Nibloft", customName: false, logoUrl: null } as Branding }));
 vi.mock("../src/lib/branding", () => ({
   BrandLogo: () => null,
-  useBranding: () => ({ name: "Nibloft", customName: false, logoUrl: null }),
+  useBranding: () => branding.current,
 }));
 vi.mock("../src/lib/session", () => ({ useSession: () => ({ user: { email: "owner@example.test" }, refresh: async () => {} }) }));
 vi.mock("../src/lib/session-actions", () => ({ signOut: vi.fn() }));
@@ -55,7 +56,35 @@ function bridge(extra: Partial<NibloftDesktopBridge> = {}): NibloftDesktopBridge
   } as unknown as NibloftDesktopBridge;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  branding.current = { name: "Nibloft", customName: false, logoUrl: null };
+});
+
+it.each([false, true])("shows the origin and literal sign-in message with a decorative accent (desktop: %s)", (desktop) => {
+  vi.stubGlobal("window", {
+    location: { origin: "https://notes.example.test" },
+    ...(desktop && { nibloftDesktop: bridge({ signInWithBrowser: vi.fn() }) }),
+  });
+  branding.current = { ...branding.current, name: "Studio", customName: true, accentColor: "#2458a6", signInMessage: "<b>Welcome</b> https://example.test/" };
+  const markup = render("/login", LoginPage, { mail: true, passkeys: null, sso: { label: "Provider", passwordLogin: true } });
+  expect(markup).toContain('style="background-color:#2458a6"');
+  expect(markup).toMatch(/aria-hidden="true" class="[^"]*forced-colors:hidden[^"]*"[^>]*data-sign-in-accent/);
+  expect(markup).toContain("https://notes.example.test");
+  expect(markup).toContain("&lt;b&gt;Welcome&lt;/b&gt; https://example.test/");
+  expect(markup).not.toContain('href="https://example.test/');
+  expect(markup).toContain('type="password"');
+  expect(markup).toContain('href="/forgot"');
+  expect(markup).toContain(t("branding.poweredBy"));
+  expect(markup).toContain(desktop ? "data-sso-browser" : 'href="/api/auth/sso/start?next=%2F"');
+});
+
+it("keeps the existing sign-in appearance when the optional metadata is missing or invalid", () => {
+  vi.stubGlobal("window", {});
+  expect(render("/login", LoginPage)).not.toContain("data-sign-in-branding");
+  branding.current = { ...branding.current, accentColor: "url(https://example.test/)", signInMessage: "hello\nworld" };
+  expect(render("/login", LoginPage)).not.toContain("data-sign-in-branding");
+});
 
 describe("the desktop app's approval page", () => {
   it("always asks, with the account, the computer and the warning", () => {

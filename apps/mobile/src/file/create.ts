@@ -46,6 +46,7 @@ export function fileFailure(error: unknown): FileFailure | undefined {
   if (!(error instanceof ConnectionError)) return;
   if (error.details.serverCode === "pdf_disk_full") return { message: "mobileDownloads.freeSpace", retry: true };
   const { status, serverCode, maxBytes } = error.details;
+  if (status === 413 && serverCode === "storage_limit") return { message: "policy.storageLimit", retry: true };
   if (status === 413 || error.code === "request_too_large")
     return maxBytes ? { message: "typedCreate.tooLargeWithLimit", limit: maxBytes / 1048576 } : { message: "typedCreate.tooLarge" };
   if (status === 415) return { message: "typedCreate.notPdf" };
@@ -57,6 +58,7 @@ export function fileFailure(error: unknown): FileFailure | undefined {
   if (serverCode === "mobile_route_not_allowed") return { message: "mobileAccount.updateNeeded", retry: true };
   if (serverCode === "pdf_copy_changed") return { message: "mobileImport.damagedCopy" };
   if (serverCode === "pdf_stage_failed") return { message: "mobileImport.pickFailed", retry: true };
-  if (status === 403 || status === 404 || status === 423) return { message: "typedCreate.noAccess", retry: true };
+  if (status === 403 || status === 404 || status === 410 || status === 423 ||
+    (status === undefined && (error.code === "forbidden" || error.code === "gone" || error.code === "locked"))) return { message: "typedCreate.noAccess" };
   if (status === 400 || status === 409) return { message: "typedCreate.invalidInput" };
 }

@@ -1,3 +1,4 @@
+import { holdEdit } from "../../policy/pending";
 import type { Change, Migration, ReadTransaction, Task, WriteTransaction } from "../../storage";
 import { storageTransaction } from "../../storage/transaction";
 
@@ -189,5 +190,10 @@ export function* purgeSourceInk(tx: WriteTransaction, databaseId?: string, selec
        AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM database_frames r WHERE selection = ? AND kind = 'row' AND subject = i.page_id))`,
     [databaseId ?? null, databaseId ?? null, rowId ?? null, rowId ?? null, selection ?? null, selection ?? null],
   );
-  for (const row of rows) yield* purgeInk(tx, row.page_id);
+  for (const { page_id } of rows) {
+    if (databaseId && (yield* tx.all(
+      "SELECT 1 FROM file_ink_commands WHERE page_id = ? UNION ALL SELECT 1 FROM surface_ink_ops WHERE page_id = ? LIMIT 1", [page_id, page_id],
+    )).length) yield* holdEdit(tx, "ink", page_id);
+    yield* purgeInk(tx, page_id);
+  }
 }

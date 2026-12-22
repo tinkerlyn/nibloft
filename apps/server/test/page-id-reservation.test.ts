@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { timeOrderedId } from "../src/audit.js";
 import { readContent } from "../src/collab.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -117,13 +117,15 @@ it.each(["browser", "device"])("keeps a surviving link dead after %s deletion an
     app.db.$client.prepare("DELETE FROM mobile_capture_receipts WHERE command_id = ?").run(command.id);
   }
   const occupied = attempts(hidden).map((command, i) => ({ ...command, id: reserved[i]!.id }));
-  if (by === "device") {
-    // Exercise the same response comparison on opposite sides of a real HTTP Date boundary.
-    await vi.waitFor(() => expect(new Date().toUTCString()).not.toBe(refused.headers.date), { timeout: 2000, interval: 25 });
-  }
   const taken = await submit(occupied, aliceAuth);
-  if (by === "device") expect(taken.headers.date).not.toBe(refused.headers.date);
   expectSameResponse(refused, taken);
+  if (by === "device") {
+    // Exercise the comparison with distinct HTTP Dates while keeping the real response bodies, statuses and other headers.
+    expectSameResponse(
+      { ...refused, headers: { ...refused.headers, date: "Thu, 01 Jan 2026 00:00:00 GMT" } },
+      { ...taken, headers: { ...taken.headers, date: "Thu, 01 Jan 2026 00:00:01 GMT" } },
+    );
+  }
   expect(ok(await owner.get(page(hidden))).page.title).toBe("Another secret");
   expect((await owner.get(page(id))).statusCode).toBe(404);
   expect(readContent(app.collab, app.db, source)).toMatchObject({ content: [{ content: [link] }] });

@@ -10,6 +10,7 @@ import { HttpError, notFound } from "./http.js";
 import { assertPageTypeUnspecified } from "./page-types.js";
 import { getPageMeta, listDescendants, pageMeta, placeAmongSiblings, sortPages, type PageMeta } from "./pages.js";
 import { CAN_CREATE_ROOT_PAGES, isTrashed, requirePageRole, requireWorkspaceRole } from "./permissions.js";
+import { requirePluginRequestDescendants } from "./plugin-policy.js";
 import { copyTree, type CopyTarget } from "./templates.js";
 
 /**
@@ -91,6 +92,7 @@ export function assertTrashablePage(db: DbLike, userId: string, id: string) {
 }
 
 export function trashPage(db: DbLike, userId: string, id: string) {
+  requirePluginRequestDescendants(db, id);
   writeLifecycle(db, id, { deletedAt: new Date(), deletedBy: userId });
 }
 

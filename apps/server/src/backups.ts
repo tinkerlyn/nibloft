@@ -11,17 +11,17 @@ import { backupScheduleInput, nextOccurrence, t, type BackupSchedule, type Backu
 import { HttpError } from "./http.js";
 import { backupSchedules } from "./db/schema.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
-import { fileStore } from "./files.js";
+import { fileStore, isFileId } from "./files.js";
 import { holdBackupFiles } from "./attachments.js";
-import { markMobileBackupForRestore } from "./mobile/changes/generation.js";
+import { prepareBackupDatabase } from "./backup-database.js";
 
 const ROW = "default";
 /** The copies this feature makes, and deletes when there are too many: nothing else in the folder is touched. */
 const COPY = /^nibloft-backup-\d{4}-\d{2}-\d{2}-\d{4}\.zip$/;
 
 /**
- * A full backup as a zip stream: a consistent copy of the database and every file of the data folder. Restoring =
- * unzipping into the data folder. `cleanup` removes the database copy once the zip is written.
+ * A full backup as a zip stream: a consistent database copy, its published originals, and the other data directories.
+ * Restoring = unzipping into the data folder. `cleanup` removes the database copy once the zip is written.
  */
 export async function fullBackupZip(app: FastifyInstance) {
   await app.collab.flushPendingStores();
@@ -37,15 +37,10 @@ export async function fullBackupZip(app: FastifyInstance) {
   try {
     await app.db.$client.backup(snapshot);
     const copy = new Database(snapshot);
+    let originals: string[];
     try {
-      copy.pragma("synchronous = FULL");
-      markMobileBackupForRestore(copy);
-      // A database restore requires fresh push consent. Erase leases, grants and handles from the copied pages.
-      copy.pragma("secure_delete = ON");
-      copy.exec("DELETE FROM mobile_push_events; DELETE FROM mobile_push_installations; DELETE FROM mobile_push_sender;");
-      // Restoring an older snapshot must not make an already spent operator approval usable.
-      copy.exec("DELETE FROM mobile_step_up_flows WHERE request_route IS NOT NULL; DELETE FROM mobile_step_up_grants WHERE request_route IS NOT NULL;");
-      copy.pragma("wal_checkpoint(TRUNCATE)");
+      prepareBackupDatabase(copy);
+      originals = copy.prepare<[], { id: string }>("SELECT id FROM attachments ORDER BY id").all().map(({ id }) => id).filter(isFileId);
     } finally {
       copy.close();
     }
@@ -61,9 +56,14 @@ export async function fullBackupZip(app: FastifyInstance) {
     };
     // Attached files kept in a bucket aren't copied: the bucket has its own copies (versioning, replication). A note says
     // where they are, so that a restore points the server at the same bucket.
-    const dirs =
-      files.kind === "s3" ? ["avatars", "icons", "branding", "plugins", "plugin-data"] : ["uploads", "avatars", "icons", "branding", "plugins", "plugin-data"];
-    for (const dir of dirs) addDir(path.join(dataDir, dir), dir);
+    for (const dir of ["avatars", "icons", "branding", "plugins", "plugin-data"]) addDir(path.join(dataDir, dir), dir);
+    if (files.kind === "folder") {
+      // Private stages and uploads that completed after the database snapshot have no entry in this copy.
+      for (const id of originals) {
+        const file = path.join(dataDir, "uploads", id);
+        if (fs.existsSync(file)) zip.addFile(file, `uploads/${id}`);
+      }
+    }
     if (files.kind === "s3") zip.addBuffer(Buffer.from(`${t("backup.s3MatchedRestore", { bucket: files.describe() })}\n`), "ATTACHED-FILES.txt");
     // The keys devices receive reminders with: without them, each device would have to turn notifications on again.
     if (fs.existsSync(path.join(dataDir, "vapid.json"))) zip.addFile(path.join(dataDir, "vapid.json"), "vapid.json");

@@ -12,10 +12,12 @@ import {
   type MessageKey,
 } from "@nibloft/shared";
 import { api } from "../lib/api";
+import { policyMessage, refreshClientPolicy, useWorkspacePolicy } from "../lib/client-policy";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { Button, ErrorText, Field, Rich, Select } from "./ui";
 
 const COUNTS = ["pages", "databases", "rows", "files", "updated", "unchanged"] as const;
+type ImportJob = NotionImportJob & { errorCode?: string };
 
 /** Import from Notion, in "My account". */
 export function NotionImport() {
@@ -23,6 +25,7 @@ export function NotionImport() {
   const editable = (workspaces.data ?? []).filter((w) => w.role === "owner" || w.role === "editor");
   const [chosen, setChosen] = useState("");
   const workspaceId = chosen || editable[0]?.id || "";
+  useWorkspacePolicy(workspaceId);
   const [token, setToken] = useState("");
   const [newToken, setNewToken] = useState(false);
   const [refresh, setRefresh] = useState(false);
@@ -31,7 +34,7 @@ export function NotionImport() {
 
   const status = useQuery({
     queryKey: ["notion-import", workspaceId],
-    queryFn: () => api<NotionImportStatus>(`/import/notion?workspaceId=${workspaceId}`),
+    queryFn: () => api<NotionImportStatus & { job: ImportJob | null }>(`/import/notion?workspaceId=${workspaceId}`),
     enabled: !!workspaceId,
     // Follows the job while it runs.
     refetchInterval: (q) => (q.state.data?.job?.status === "running" ? 1000 : false),
@@ -41,8 +44,11 @@ export function NotionImport() {
 
   // The sidebar shows the imported pages once the job is over.
   useEffect(() => {
-    if (job && job.status !== "running") void refreshPages();
-  }, [job?.status, job?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (job && job.status !== "running") {
+      void refreshPages();
+      if (job.errorCode === "storage_limit") void refreshClientPolicy();
+    }
+  }, [job?.status, job?.id, job?.errorCode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const start = useMutation({
     mutationFn: (withToken: boolean) =>
@@ -187,7 +193,7 @@ export function NotionImport() {
   );
 }
 
-function JobView({ job }: { job: NotionImportJob }) {
+function JobView({ job }: { job: ImportJob }) {
   const r = job.report;
   const counts = COUNTS.filter((k) => r[k] > 0 || k === "pages");
   const notes = Object.entries(r.notes);
@@ -207,7 +213,7 @@ function JobView({ job }: { job: NotionImportJob }) {
           <p className="text-xs text-neutral-500">{t("notion.running")}</p>
         </div>
       ) : job.status === "failed" ? (
-        <p className="text-sm text-red-600 dark:text-red-400">{t("notion.failed", { error: job.error ?? "" })}</p>
+        <p className="text-sm text-red-600 dark:text-red-400">{t("notion.failed", { error: (job.errorCode && policyMessage(job.errorCode)) || job.error || "" })}</p>
       ) : (
         <p className="text-sm font-medium">{r.pages + r.databases + r.unchanged === 0 ? t("notion.nothing") : t("notion.done")}</p>
       )}

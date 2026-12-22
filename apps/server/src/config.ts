@@ -1,7 +1,9 @@
+import { accountManagementDestination } from "@nibloft/shared";
 import { feedbackFromEnv, type FeedbackConfig } from "./feedback/config.js";
 import { mobileRedirectsFromEnv } from "./mobile/sessions/client.js";
 import path from "node:path";
 import { s3SettingsFromEnv, type S3Settings } from "./s3.js";
+import { aiProviderFromEnv, type AiProviderConfig } from "./ai/config.js";
 
 export interface Config {
   port: number;
@@ -15,6 +17,14 @@ export interface Config {
   maxUploadMb: number;
   /** Largest import from files (all the files sent together, archives included), in MB. */
   importMaxMb: number;
+  /** Days of notice before an owner can approve a history retention preview. */
+  historyRetentionGraceDays?: number;
+  /** Bounds browser offline access by the confirmed session expiry. Off by default. */
+  browserOfflineAuthorization?: boolean;
+  /** Optional external account management destination for signed-in browser clients. */
+  accountManagementUrl?: string;
+  /** Deployment policy that disallows SSO linking by email. Off by default. */
+  ssoStrictLinking?: boolean;
   /** Notion's API, for imports. Changed in tests only. */
   notionApiUrl: string;
   /** Pause between two requests to Notion (it allows about 3 per second). */
@@ -52,6 +62,7 @@ export interface Config {
   appleWebCredentialApps?: string[];
   mobilePushRelayOrigin?: string;
   feedback?: FeedbackConfig;
+  aiProvider?: AiProviderConfig;
 }
 
 /** The source code linked from the interface when SOURCE_CODE_URL isn't set. */
@@ -59,6 +70,16 @@ export const DEFAULT_SOURCE_CODE_URL = "https://github.com/tinkerlyn/nibloft";
 
 /** Proxies trusted by default: on the server itself or its private network (a public visitor can't pose as one). */
 export const DEFAULT_TRUST_PROXY = "loopback, linklocal, uniquelocal";
+export const DEFAULT_HISTORY_RETENTION_GRACE_DAYS = 90;
+
+function historyRetentionGraceDays(value: string | undefined) {
+  if (value === undefined) return DEFAULT_HISTORY_RETENTION_GRACE_DAYS;
+  const days = Number(value);
+  if (!/^\d+$/.test(value.trim()) || !Number.isSafeInteger(days) || days < 1 || !Number.isFinite(new Date(Date.now() + days * 86_400_000).getTime())) {
+    throw new Error("HISTORY_RETENTION_GRACE_DAYS must be a positive whole number of days within the supported date range.");
+  }
+  return days;
+}
 
 function trustProxy(value: string | undefined): boolean | string {
   const v = value?.trim();
@@ -87,17 +108,30 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const port = Number(env.PORT ?? 3000);
   const appUrl = (env.APP_URL ?? `http://localhost:${port}`).replace(/\/+$/, "");
+  const browserOfflineAuthorization = env.BROWSER_OFFLINE_AUTHORIZATION ?? "false";
+  if (browserOfflineAuthorization !== "true" && browserOfflineAuthorization !== "false") {
+    throw new Error("BROWSER_OFFLINE_AUTHORIZATION must be true or false.");
+  }
+  const ssoStrictLinking = env.SSO_STRICT_LINKING ?? "false";
+  if (ssoStrictLinking !== "true" && ssoStrictLinking !== "false") {
+    throw new Error("SSO_STRICT_LINKING must be true or false.");
+  }
   return {
     port,
     host: env.HOST ?? "0.0.0.0",
     dataDir: path.resolve(env.DATA_DIR ?? "./data"),
     appUrl,
     appSecret,
+    ssoStrictLinking: ssoStrictLinking === "true",
     feedback: feedbackFromEnv(env),
+    aiProvider: aiProviderFromEnv(env),
     webDir: env.WEB_DIR ? path.resolve(env.WEB_DIR) : null,
     isProduction,
     maxUploadMb: Number(env.MAX_UPLOAD_MB ?? 50),
     importMaxMb: Number(env.IMPORT_MAX_MB ?? 500),
+    historyRetentionGraceDays: historyRetentionGraceDays(env.HISTORY_RETENTION_GRACE_DAYS),
+    browserOfflineAuthorization: browserOfflineAuthorization === "true",
+    accountManagementUrl: accountManagementDestination(env.ACCOUNT_MANAGEMENT_URL, appUrl),
     notionRequestInterval: Number(env.NOTION_REQUEST_INTERVAL ?? 340),
     demoPage: env.DEMO_PAGE !== "false",
     // Off by default: Nibloft is deployed by its owner, who follows its releases.

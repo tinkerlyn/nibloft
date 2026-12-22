@@ -16,6 +16,8 @@ import { pull, snapshot } from "./fixtures/mobile-changes.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 import { fakeS3Env, startFakeS3 } from "./s3-fake.js";
+import { patchPolicy } from "../src/policy.js";
+import { storageUsage } from "../src/storage-quota.js";
 
 const PATH = "/api/mobile/v1/assets";
 const PDF = await fs.readFile(new URL("fixtures/rent.pdf", import.meta.url));
@@ -229,6 +231,20 @@ it("paginates a page without duplicates and caps manifest batch size and request
   problem(await f.anon.post(`${PATH}/manifest`, { junk: "x".repeat(4097) }, f.headers), 413, "payload_too_large");
 });
 
+it("reserves declared mobile upload bytes at start and converts them to committed usage once", async () => {
+  const f = await setup();
+  const scope = { kind: "instance" } as const;
+  patchPolicy(f.server.db, scope, 0, { limits: { storageBytes: PDF.length } });
+  const { stageId } = stage((await f.start(PDF)).response);
+  expect(storageUsage(f.server.db, scope)).toEqual({ usedBytes: 0, reservedBytes: PDF.length });
+  problem((await f.start(Buffer.of(0))).response, 413, "storage_limit");
+  ok(await f.chunk(stageId, 0, PDF));
+  const id = requestId();
+  const finalized = ok(await f.finalize(stageId, id));
+  expect(ok(await f.finalize(stageId, id))).toEqual(finalized);
+  expect(storageUsage(f.server.db, scope)).toEqual({ usedBytes: PDF.length, reservedBytes: 0 });
+});
+
 it.each(["folder", "s3"])("resumes verified uploads and downloads with the %s store and replays publication once", async (backend) => {
   const s3 = backend === "s3" ? await startFakeS3() : null;
   try {
@@ -310,6 +326,7 @@ it.each(["size", "digest"])("discards a stage on a %s mismatch and replays the r
   expect((await f.finalize(opened.stageId, id)).body).toBe(refused.body);
   problem(await f.status(opened.stageId), 404, "not_found");
   expect(f.server.db.select().from(attachments).all()).toEqual([]);
+  expect(storageUsage(f.server.db, { kind: "instance" })).toEqual({ usedBytes: 0, reservedBytes: 0 });
   expect(await fs.readdir(path.join(f.server.config.dataDir, ".mobile-stages"))).toEqual([]);
 });
 
@@ -844,7 +861,8 @@ it("HEAD uses the download headers and live authorization without opening a stor
   const f = await setup();
   const guest = await catalogGuest(f.server, f.owner, f.pageId);
   const headers = await f.device(guest);
-  const file = await f.seed(f.pageId, PDF, { sha256: sha(PDF) });
+  // This binary fixture is already classified so the background extractor cannot size it during HEAD.
+  const file = await f.seed(f.pageId, PDF, { sha256: sha(PDF), textStatus: "unsupported" });
   const url = `${PATH}/download?${f.query({ id: file.id })}`;
   const ranged = { ...headers, range: "bytes=0-4", "if-range": `"sha256-${sha(PDF)}"` };
   const get = await f.anon.request("GET", url, undefined, ranged);
@@ -872,6 +890,7 @@ it("HEAD uses the download headers and live authorization without opening a stor
   expect(revoked.statusCode).toBe(404);
   expect(revoked.headers.etag).toBeUndefined();
   expect(revokeDuringSize).toHaveBeenCalledOnce();
+  expect(revokeDuringSize).toHaveBeenCalledWith(file.id);
   expect(open).not.toHaveBeenCalled();
   expect((await f.anon.request("HEAD", url, undefined, ranged)).statusCode).toBe(404);
   expect((await f.owner.request("HEAD", url)).statusCode).toBe(401);

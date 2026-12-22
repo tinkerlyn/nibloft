@@ -2,6 +2,7 @@ import { journalTransaction, pendingPageKey, requestResult, signalOutbox } from 
 import { emptyPage, outstanding, type Gesture, type PageState } from "./model";
 import { hasForegroundLease } from "./page-presence";
 import { randomId } from "../../lib/browser";
+import { indexInkDraft, signalInkDraftChange } from "../../team-draft-recovery/ink-journal";
 
 type Change = (state: PageState) => PageState;
 export type Guard = () => Promise<void>;
@@ -147,7 +148,7 @@ export function browserStorage(key: string, background = false): SurfaceStorage 
             callbackFailed = true;
             throw error;
           }
-          if (next === freshest && !lost) return { state: next, version: meta?.version, revision: meta?.revision, pendingChanged: false };
+          if (next === freshest && !lost) return { state: next, version: meta?.version, revision: meta?.revision, pendingChanged: false, inkChanged: false };
           const base = lost ? emptyPage() : freshest;
           const save = (kind: string, before: Data, after: Data) => {
             const changed: string[] = [];
@@ -169,6 +170,10 @@ export function browserStorage(key: string, background = false): SurfaceStorage 
           const nextRevision = (meta?.revision ?? 0) + 1;
           const read = save("read", base.reads, reads);
           const gesture = save("gesture", base.journal, journal);
+          let inkChanged = false;
+          for (const id of gesture) {
+            if (indexInkDraft(store, key, id, base.journal.get(id), journal.get(id))) inkChanged = true;
+          }
           let pendingChanged = false;
           if (pendingKey && gesture.length) {
             const pending = [...journal.values()].some(outstanding);
@@ -179,12 +184,13 @@ export function browserStorage(key: string, background = false): SurfaceStorage 
           store.put({ from: meta?.version, version: nextVersion, read, gesture } satisfies Delta, [key, "delta", nextRevision]);
           if (nextRevision > DELTA_WINDOW) store.delete([key, "delta", nextRevision - DELTA_WINDOW]);
           store.put({ ...fields, version: nextVersion, revision: nextRevision } satisfies Meta, [key, "meta"]);
-          return { state: next, version: nextVersion, revision: nextRevision, pendingChanged };
+          return { state: next, version: nextVersion, revision: nextRevision, pendingChanged, inkChanged };
         });
         committed = saved.state;
         version = saved.version;
         revision = saved.revision;
         if (saved.pendingChanged) signalOutbox();
+        if (saved.inkChanged) signalInkDraftChange();
         return committed;
       } catch (error) {
         if (callbackFailed || error instanceof CoordinationLost) throw error;

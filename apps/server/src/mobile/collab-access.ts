@@ -3,6 +3,8 @@ import type { WebSocket } from "ws";
 import { hashToken } from "../auth/tokens.js";
 import type { Db } from "../db/index.js";
 import { guestsAllowed } from "../guests.js";
+import { guestPolicyJournalScope, guestWorkspaceAllowedSql } from "../guest-policy-sql.js";
+import { inheritedTeamShareAllowedSql } from "../team-access-sql.js";
 import { clientAddressBucket } from "../net.js";
 import { deviceSessionError, deviceTerminalError, MOBILE_ACCESS_PREFIX } from "./sessions/store.js";
 
@@ -132,24 +134,27 @@ export function createMobileCollabAccess(db: Db) {
   // This is the viewer threshold of getPageRole, using the same effective grant views and ancestor limit.
   // Prepared EXISTS queries avoid loading all grants or the page body on each permission pass.
   const readable = db.$client
-    .prepare<{ pageId: string; userId: string }, number>(
+    .prepare<{ pageId: string; userId: string; guest: number }, number>(
       `
-    WITH RECURSIVE chain(id, parent_id, deleted_at, depth) AS (
-      SELECT id, parent_id, deleted_at, 0 FROM pages WHERE id = @pageId
+    WITH RECURSIVE chain(id, parent_id, workspace_id, deleted_at, depth) AS (
+      SELECT id, parent_id, workspace_id, deleted_at, 0 FROM pages WHERE id = @pageId
       UNION ALL
-      SELECT p.id, p.parent_id, p.deleted_at, chain.depth + 1 FROM chain JOIN pages p ON p.id = chain.parent_id
+      SELECT p.id, p.parent_id, p.workspace_id, p.deleted_at, chain.depth + 1 FROM chain JOIN pages p ON p.id = chain.parent_id
       WHERE chain.depth < 1000
     )
     SELECT 1 FROM pages p WHERE p.id = @pageId AND p.kind IN ('page', 'row')
       AND (p.page_type IS NULL OR p.page_type = 'document')
       AND NOT EXISTS (SELECT 1 FROM chain WHERE deleted_at IS NOT NULL)
+      AND ${guestWorkspaceAllowedSql("p.workspace_id")}
       AND (
-        EXISTS (SELECT 1 FROM effective_workspace_members WHERE workspace_id = p.workspace_id AND user_id = @userId)
-        OR EXISTS (SELECT 1 FROM effective_page_permissions WHERE user_id = @userId AND page_id IN (SELECT id FROM chain))
+        (NOT @guest AND EXISTS (SELECT 1 FROM effective_workspace_members WHERE workspace_id = p.workspace_id AND user_id = @userId))
+        OR EXISTS (SELECT 1 FROM effective_page_permissions g JOIN chain c ON c.id = g.page_id WHERE g.user_id = @userId
+          AND ${inheritedTeamShareAllowedSql("p.workspace_id", "c.workspace_id", "@userId", "g.local_only")})
       )
   `,
     )
     .pluck();
+  const permitted = (pageId: string, userId: string, role: string) => !!readable.get({ pageId, userId, guest: Number(role === "guest") });
   const rooms = new Map<string, Room>();
   const accounts = new Map<string, Set<Admission>>();
   const pendingByAddress = new Map<string, number>();
@@ -184,12 +189,32 @@ export function createMobileCollabAccess(db: Db) {
       if (permissions) {
         const key = `${userId}:${pageId}`;
         let granted = grants.get(key);
-        if (granted === undefined) grants.set(key, (granted = !!readable.get({ pageId, userId })));
+        if (granted === undefined) grants.set(key, (granted = permitted(pageId, userId, found.row.role)));
         if (!granted) return device.end("document_unavailable");
       }
       setExpiry(found.deadline);
     };
   }
+
+  // The write connection publishes affected guest accounts in the policy transaction.
+  // Recheck after it finishes so a rolled-back denial leaves rooms admitted.
+  const changedGuestSessions = new Set<string>();
+  db.$client.function("nibloft_guest_policy_changed", (userId: string) => {
+    const admissions = accounts.get(userId);
+    if (!admissions?.size) return;
+    if (!changedGuestSessions.size) {
+      queueMicrotask(() => {
+        access.revalidate(true, changedGuestSessions);
+        changedGuestSessions.clear();
+      });
+    }
+    for (const { sessionId } of admissions) changedGuestSessions.add(sessionId);
+  });
+  db.$client.exec(`
+    CREATE TEMP TRIGGER IF NOT EXISTS mobile_collab_guest_policy AFTER INSERT ON main.mobile_catalog_changes
+    WHEN NEW.entity = 'user_grants' AND NEW.scope_id = '${guestPolicyJournalScope}'
+    BEGIN SELECT nibloft_guest_policy_changed(NEW.entity_id); END;
+  `);
 
   const access = {
     revalidate(permissions = true, sessionIds?: ReadonlySet<string>) {
@@ -200,6 +225,10 @@ export function createMobileCollabAccess(db: Db) {
       } catch {
         for (const room of rooms.values()) room.device.end("revalidate");
       }
+    },
+    revalidateUser(userId: string) {
+      const admissions = accounts.get(userId);
+      if (admissions?.size) access.revalidate(true, new Set([...admissions].map(({ sessionId }) => sessionId)));
     },
     deviceSessionsChanged(ids: Iterable<string>) {
       if (!rooms.size) return;
@@ -333,7 +362,7 @@ export function createMobileCollabAccess(db: Db) {
         if (!withinSession || !withinAccount) return deny(key, "retry_in_60");
         if (incarnation !== generation.get()) return deny(key, "mobile_generation_changed");
         const pageId = key.split("\0", 1)[0];
-        if (!readable.get({ pageId, userId })) return deny(key, "document_unavailable");
+        if (!permitted(pageId, userId, found.row.role)) return deny(key, "document_unavailable");
         const awarenessId = 2 ** 32 + Number.parseInt(hashToken(`${token}:${nonce}`).slice(0, 12), 16);
         const reservation = `${pageId}:${awarenessId}`;
         if (rooms.has(reservation)) return deny(key, "awareness_id_in_use");

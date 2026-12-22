@@ -163,26 +163,78 @@ export function activate(nibloft) {
   };
   const fail = (status, code, key, vars) => new nibloft.HttpError(status, code, text(key, vars));
 
-  // Requests of the day, per person: kept in a file so that a restart doesn't give everyone a fresh count.
+  // Requests of the day, per person. With the server's usage counters (nibloft.usage) a request is counted durably and
+  // before it is sent, so that parallel requests can't pass the cap, and the tokens the model reports are kept. Without
+  // them (an older server) the count is a file, kept so that a restart doesn't give everyone a fresh count.
+  const usage = nibloft.usage;
   const usageFile = path.join(nibloft.dataDir, "usage.json");
-  let usage = { day: "", counts: {} };
-  try {
-    usage = JSON.parse(fs.readFileSync(usageFile, "utf8"));
-  } catch {
-    // No file yet.
-  }
+  const savedUsage = (() => {
+    try {
+      const saved = JSON.parse(fs.readFileSync(usageFile, "utf8"));
+      if (typeof saved?.day === "string" && saved.counts && typeof saved.counts === "object" && !Array.isArray(saved.counts)) return saved;
+    } catch (e) {
+      if (e?.code !== "ENOENT") nibloft.log.warn("Could not read the assistant's saved counts.");
+    }
+    return { day: "", counts: {} };
+  })();
+  usage?.importLegacyMemberUsage?.(savedUsage.day, savedUsage.counts);
+  let fileDay = savedUsage.day;
+  const fileCounts = new Map(usage ? [] : Object.entries(savedUsage.counts).filter(([, n]) => Number.isSafeInteger(n) && n > 0));
+  const filePending = new Map();
   const today = () => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   };
-  const used = (userId) => (usage.day === today() ? (usage.counts[userId] ?? 0) : 0);
-  const count = (userId) => {
-    if (usage.day !== today()) usage = { day: today(), counts: {} };
-    usage.counts[userId] = (usage.counts[userId] ?? 0) + 1;
+  const fileUsed = (userId, day) => (fileDay === day ? (fileCounts.get(userId) ?? 0) : 0);
+  const used = (userId) => (usage ? usage.usedToday(userId) : fileUsed(userId, today()));
+  const count = (userId, day) => {
+    if (day !== today()) return;
+    if (fileDay !== day) {
+      fileDay = day;
+      fileCounts.clear();
+    }
+    fileCounts.set(userId, fileUsed(userId, day) + 1);
     try {
-      fs.writeFileSync(usageFile, JSON.stringify(usage));
+      fs.writeFileSync(usageFile, JSON.stringify({ day, counts: Object.fromEntries(fileCounts) }));
     } catch (e) {
       nibloft.log.warn(`usage not saved: ${e instanceof Error ? e.message : e}`);
+    }
+  };
+  /**
+   * Counts the request, or refuses it (the cap of the day, or the server's own limits and switch). The result is
+   * confirmed once the model took the request, released when it didn't, and settled with the tokens when it ends.
+   */
+  const reserve = (user, pageId) => {
+    if (!usage) {
+      const day = today();
+      const key = `${day}:${user.id}`;
+      const pending = filePending.get(key) ?? 0;
+      if (limit && fileUsed(user.id, day) + pending >= limit) throw fail(429, "daily_limit", "limit", { n: limit });
+      filePending.set(key, pending + 1);
+      const release = () => {
+        const remaining = filePending.get(key) - 1;
+        if (remaining > 0) filePending.set(key, remaining);
+        else filePending.delete(key);
+      };
+      return {
+        confirm: () => {
+          release();
+          count(user.id, day);
+        },
+        release,
+        settle() {},
+      };
+    }
+    try {
+      const reservation = usage.reserveAi({ userId: user.id, pageId, memberLimit: limit });
+      return { confirm() {}, release: () => reservation.release(), settle: (tokens) => reservation.settle(tokens) };
+    } catch (e) {
+      // The per-person cap retains its own text. The server's UTC policy uses its localized policy message.
+      if (e instanceof nibloft.HttpError && e.code === "daily_limit") {
+        if (e.data?.member) throw fail(429, "daily_limit", "limit", { n: limit });
+        throw new nibloft.HttpError(e.statusCode, e.code, e.message);
+      }
+      throw e;
     }
   };
 
@@ -216,15 +268,11 @@ export function activate(nibloft) {
     if (action === "translate" && !language) throw fail(400, "no_language", "noLanguage");
     if (action === "ask" && !question) throw fail(400, "no_question", "noQuestion");
     if (!configured) throw fail(409, "not_configured", "notConfigured");
-    if (limit && used(user.id) >= limit) throw fail(429, "daily_limit", "limit", { n: limit });
-
     const prompt = `<passage>\n${passage}\n</passage>\n\n${instructions(action, { language, question })}`;
     // The texts are picked now: the answer is read after the request's language is gone.
     const broken = text("unreachable", { detail: "\u0001" });
     const late = { declined: text("declined"), cut: text("cut"), broken: (detail) => broken.replace("\u0001", detail) };
-    const upstream = await send(SYSTEM, [{ role: "user", content: prompt }], late);
-    count(user.id);
-    return nibloft.stream(upstream);
+    return nibloft.stream(await ask(reserve(user, pageId), SYSTEM, [{ role: "user", content: prompt }], late));
   });
 
   // The chat of the floating button: questions about the page being read, the page sent with the first one.
@@ -245,14 +293,10 @@ export function activate(nibloft) {
     const page = typeof b.text === "string" ? b.text.trim() : "";
     if (page.length > MAX_TEXT) throw fail(400, "too_long", "pageTooLong", { max: MAX_TEXT.toLocaleString(nibloft.locale()) });
     if (!configured) throw fail(409, "not_configured", "notConfigured");
-    if (limit && used(user.id) >= limit) throw fail(429, "daily_limit", "limit", { n: limit });
-
     messages[0] = { role: "user", content: `<page title="${title.replace(/"/g, "'")}">\n${page || "(empty page)"}\n</page>\n\n${messages[0].content}` };
     const broken = text("unreachable", { detail: "\u0001" });
     const late = { declined: text("declined"), cut: text("cut"), broken: (detail) => broken.replace("\u0001", detail) };
-    const upstream = await send(CHAT_SYSTEM, messages, late);
-    count(user.id);
-    return nibloft.stream(upstream);
+    return nibloft.stream(await ask(reserve(user, pageId), CHAT_SYSTEM, messages, late));
   });
 
   // The answer as page blocks, when it is accepted.
@@ -262,8 +306,28 @@ export function activate(nibloft) {
     return { content: nibloft.markdown(markdown) };
   });
 
+  /** Sends a reserved request: released if the model is not reached, else settled with its tokens when the answer ends. */
+  async function ask(reservation, system, messages, late) {
+    const tokens = {};
+    let upstream;
+    try {
+      upstream = await send(system, messages, late, tokens);
+    } catch (e) {
+      reservation.release();
+      throw e;
+    }
+    reservation.confirm();
+    return (async function* () {
+      try {
+        yield* upstream;
+      } finally {
+        reservation.settle(tokens);
+      }
+    })();
+  }
+
   /** Starts the request; throws a readable error when the service refuses it, else returns the text as it comes. */
-  async function send(system, messages, late) {
+  async function send(system, messages, late, tokens) {
     let url;
     const headers = { "content-type": "application/json", accept: "text/event-stream, application/x-ndjson, application/json" };
     let payload;
@@ -293,6 +357,8 @@ export function activate(nibloft) {
         model,
         stream: true,
         messages: [{ role: "system", content: system }, ...messages],
+        // OpenAI sends the tokens used only when asked; other services may refuse what they don't know.
+        ...(providerId === "openai" && !custom && { stream_options: { include_usage: true } }),
       };
     }
     let res;
@@ -314,13 +380,15 @@ export function activate(nibloft) {
       const raw = await readAll(res.stream, 64 * 1024);
       throw fail(502, "provider_error", "refused", { detail: errorDetail(raw, res.status) });
     }
-    return answer(res.stream, providerId === "anthropic" ? "anthropic" : providerId === "ollama" ? "ollama" : "openai", late);
+    return answer(res.stream, providerId === "anthropic" ? "anthropic" : providerId === "ollama" ? "ollama" : "openai", late, tokens);
   }
 
   /** The text of the answer, read from the service's stream; an error after it began is sent after ERROR_MARK. */
-  async function* answer(stream, format, late) {
+  async function* answer(stream, format, late, tokens = {}) {
     try {
       for await (const event of events(stream, format)) {
+        // What the service reports, as it comes: kept for the counters, also when the answer is cut short.
+        if (event.usage) Object.assign(tokens, event.usage);
         if (event.text) yield event.text;
         if (event.error) {
           yield ERROR_MARK + event.error;
@@ -374,8 +442,8 @@ export function errorDetail(raw, status) {
 }
 
 /**
- * The events of a service's stream, as { text } (a piece of the answer), { stop } (why it ended) or { error }:
- * server-sent events for Anthropic and OpenAI-like services, one JSON object per line for Ollama.
+ * The events of a service's stream, as { text } (a piece of the answer), { stop } (why it ended), { usage } (the tokens
+ * it reports using, as { inputTokens, outputTokens }, whichever it knows) or { error }: server-sent events for Anthropic and OpenAI-like services, one JSON object per line for Ollama.
  */
 export async function* events(stream, format) {
   const decoder = new TextDecoder();
@@ -411,10 +479,16 @@ function parseLine(line, format) {
   }
   if (format === "anthropic") {
     switch (json.type) {
+      case "message_start":
+        return tokensOf(json.message?.usage) ? { usage: tokensOf(json.message.usage) } : null;
       case "content_block_delta":
         return json.delta?.type === "text_delta" ? { text: json.delta.text } : null;
-      case "message_delta":
-        return json.delta?.stop_reason ? { stop: json.delta.stop_reason } : null;
+      case "message_delta": {
+        const event = {};
+        if (json.delta?.stop_reason) event.stop = json.delta.stop_reason;
+        if (tokensOf(json.usage)) event.usage = tokensOf(json.usage);
+        return event.stop || event.usage ? event : null;
+      }
       case "message_stop":
         return "done";
       case "error":
@@ -428,13 +502,33 @@ function parseLine(line, format) {
     const event = {};
     if (json.message?.content) event.text = json.message.content;
     if (json.done && json.done_reason === "length") event.stop = "length";
-    return event.text || event.stop ? event : json.done ? "done" : null;
+    if (json.done) {
+      const usage = tokensOf({ prompt_eval_count: json.prompt_eval_count, eval_count: json.eval_count });
+      if (usage) event.usage = usage;
+    }
+    return event.text || event.stop || event.usage ? event : json.done ? "done" : null;
   }
   if (json.error) return { error: String(json.error.message ?? json.error) };
   const choice = json.choices?.[0];
-  if (!choice) return null;
   const event = {};
-  if (choice.delta?.content) event.text = choice.delta.content;
-  if (choice.finish_reason) event.stop = choice.finish_reason;
-  return event.text || event.stop ? event : null;
+  // The last chunk of a service that reports the tokens used has no choice in it.
+  const usage = tokensOf(json.usage);
+  if (usage) event.usage = usage;
+  if (choice?.delta?.content) event.text = choice.delta.content;
+  if (choice?.finish_reason) event.stop = choice.finish_reason;
+  return event.text || event.stop || event.usage ? event : null;
+}
+
+/** The tokens a service reports having read and written, as { inputTokens, outputTokens }, or null when it reports none. */
+function tokensOf(usage) {
+  if (!usage || typeof usage !== "object") return null;
+  const number = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : null);
+  // Anthropic splits what it read from a cache out of input_tokens.
+  const cached = (number(usage.cache_creation_input_tokens) ?? 0) + (number(usage.cache_read_input_tokens) ?? 0);
+  const input = number(usage.input_tokens) ?? number(usage.prompt_tokens) ?? number(usage.prompt_eval_count);
+  const output = number(usage.output_tokens) ?? number(usage.completion_tokens) ?? number(usage.eval_count);
+  const tokens = {};
+  if (input !== null) tokens.inputTokens = input + cached;
+  if (output !== null) tokens.outputTokens = output;
+  return Object.keys(tokens).length ? tokens : null;
 }

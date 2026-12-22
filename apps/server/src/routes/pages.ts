@@ -22,13 +22,25 @@ import {
 import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { hashToken, newToken } from "../auth/tokens.js";
-import { guestsAllowed, guestsOff, isGuest } from "../guests.js";
+import { guestsAllowedIn, guestsOff, isGuest } from "../guests.js";
+import { publicLinksOff, requireFeature } from "../sharing-policy.js";
 import { INVITATION_TTL_MS } from "./admin.js";
 import { protectionInfo, protectionUpdate } from "../public-access.js";
-import { effectivePagePermissions, groups, invitations, pageGroupPermissions, pagePermissions, pages, publicLinks, users } from "../db/schema.js";
-import { findGroup, memberCounts, requireGroup } from "../groups.js";
+import { groups, invitations, pageGroupPermissions, pagePermissions, pages, publicLinks, users } from "../db/schema.js";
+import { findGrantGroup, groupFitsWorkspace, memberCounts, requireGrantGroup } from "../groups.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { documentPageReader, getChain, getPageRole, isTrashed, memberWorkspaceIds, requirePageRole } from "../permissions.js";
+import {
+  documentPageReader,
+  getChain,
+  getPageRole,
+  grantedPageWorkspaceReader,
+  isTrashed,
+  memberWorkspaceIds,
+  pageGrantsOf,
+  pageReader,
+  requirePageRole,
+  requiresLocalPageShares,
+} from "../permissions.js";
 import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, sortPages, toSummary } from "../pages.js";
 import { t } from "@nibloft/shared";
 import type { DbLike } from "../db/index.js";
@@ -79,6 +91,7 @@ import {
 } from "../sidebar-actions.js";
 import { mobilePageTemplateReceipt, mobileTemplateApplication } from "../mobile/parity/content-admin/templates.js";
 import { expectSharingRole, sharingAudit, sharingLookupAndInviteLimit, sharingReceipt, sharingWrite } from "../mobile/parity/sharing/write.js";
+import { activeTeamRole, grantRestrictedTeam, groupScopeForWorkspace, requireTeamPageShareRecipient } from "../team-workspaces.js";
 
 const contentBody = z.object({ markdown: z.string().max(2_000_000).optional(), content: z.unknown().optional() }).passthrough();
 
@@ -146,8 +159,10 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     assertPageTypeUnspecified(req.body);
     assertUnlocked(page);
     const doc = contentInput(req.body, user.id)!;
-    recordSnapshot(db, page.id, { content: readContent(app.collab, db, page.id), force: true });
-    await writeContent(app.collab, db, page.id, doc);
+    await writeContent(app.collab, db, page.id, doc, () => {
+      recheckRequest(db, req, (userId) => assertUnlocked(requirePageRole(db, userId, page.id, "editor").page));
+      recordSnapshot(db, page.id, { content: readContent(app.collab, db, page.id), force: true });
+    });
     recordAgentVersion(db, page.id, readContent(app.collab, db, page.id), user.id);
     db.update(pages).set({ updatedAt: new Date(), updatedBy: user.id }).where(eq(pages.id, page.id)).run();
     return { ok: true };
@@ -161,7 +176,9 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     assertPageTypeUnspecified(req.body);
     assertUnlocked(page);
     const doc = contentInput(req.body, user.id)!;
-    await appendContent(app.collab, db, page.id, doc.content ?? []);
+    await appendContent(app.collab, db, page.id, doc.content ?? [], () => {
+      recheckRequest(db, req, (userId) => assertUnlocked(requirePageRole(db, userId, page.id, "editor").page));
+    });
     recordAgentVersion(db, page.id, readContent(app.collab, db, page.id), user.id);
     db.update(pages).set({ updatedAt: new Date(), updatedBy: user.id }).where(eq(pages.id, page.id)).run();
     return { ok: true };
@@ -175,29 +192,34 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     // Spaces and pages shared with one of the user's groups count as shared with them.
     const memberOf = new Set(memberWorkspaceIds(db, user.id));
-    const grants = db
-      .selectDistinct({ pageId: effectivePagePermissions.pageId, workspaceId: pages.workspaceId })
-      .from(effectivePagePermissions)
-      .innerJoin(pages, eq(pages.id, effectivePagePermissions.pageId))
-      .where(eq(effectivePagePermissions.userId, user.id))
-      .all()
-      .filter((g) => !memberOf.has(g.workspaceId));
-    const grantedIds = new Set(grants.map((g) => g.pageId));
+    const { canRead, inherits } = grantedPageWorkspaceReader(db, user.id, memberOf);
+    const granted = new Map(
+      pageGrantsOf(db, user.id)
+        .filter((g) => !memberOf.has(g.workspaceId))
+        .map((g) => [g.id, g]),
+    );
 
-    const roots: string[] = [];
-    for (const g of grants) {
-      const chain = getChain(db, g.pageId);
-      if (isTrashed(chain)) continue;
-      if (chain.slice(1).some((c) => grantedIds.has(c.id))) continue;
-      roots.push(g.pageId);
-    }
-    const result: (PageSummary & { shared: boolean })[] = [];
-    for (const id of roots) {
+    const result = new Map<string, PageSummary>();
+    for (const [id, grant] of granted) {
+      const chain = getChain(db, id);
       const root = getPageMeta(db, id)!;
-      result.push({ ...toSummary(root), parentId: null, shared: true });
-      for (const d of treePages(listDescendants(db, id))) result.push({ ...toSummary(d), shared: false });
+      const covered = chain.slice(1).some((c) => {
+        const ancestor = granted.get(c.id);
+        return ancestor && inherits(root.workspaceId, c.workspaceId, ancestor.localOnly) && (grant.localOnly || !ancestor.localOnly);
+      });
+      if (isTrashed(chain) || covered) continue;
+      if (!result.has(id) && canRead(root.workspaceId, root.workspaceId)) result.set(id, { ...toSummary(root), parentId: null });
+      // Each descendant has its own policy and team group grants stay in their source workspace.
+      for (const page of treePages(listDescendants(db, id))) {
+        if (canRead(page.workspaceId, root.workspaceId, grant.localOnly)) result.set(page.id, toSummary(page));
+      }
     }
-    return { pages: result };
+    return {
+      pages: [...result.values()].map((page) => {
+        const parentId = page.parentId && result.has(page.parentId) ? page.parentId : null;
+        return { ...page, parentId, shared: parentId === null };
+      }),
+    };
   });
 
   // Page templates the user can read, in all their spaces.
@@ -367,7 +389,14 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { id: string } }>("/:id/shares", async (req) => {
     const user = requireUser(req);
-    const { chain, role } = requirePageRole(db, user.id, req.params.id, "viewer");
+    const { page, chain: ancestry, role } = requirePageRole(db, user.id, req.params.id, "viewer");
+    const teamId = grantRestrictedTeam(db, page.workspaceId);
+    const foreign = new Set(ancestry.filter((entry) => entry.workspaceId !== page.workspaceId).map((entry) => entry.workspaceId));
+    const restricted = new Set([...foreign].filter((workspaceId) => requiresLocalPageShares(db, user.id, workspaceId)));
+    const canReadAncestor = pageReader(db, user.id, ancestry.filter((entry) => restricted.has(entry.workspaceId)).map((entry) => entry.id));
+    const chain = teamId
+      ? ancestry.filter((entry) => entry.workspaceId === page.workspaceId)
+      : ancestry.filter((entry) => !restricted.has(entry.workspaceId) || canReadAncestor(entry.id));
     const rows = db
       .select({ pageId: pagePermissions.pageId, userId: users.id, name: users.name, email: users.email, role: pagePermissions.role, userRole: users.role })
       .from(pagePermissions)
@@ -409,8 +438,9 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
             .map(toPendingGuest)
         : [];
     // Groups the page is shared with, the closest grant first as for people.
+    const scopes = new Map([...new Set(chain.map((entry) => entry.workspaceId))].map((id) => [id, groupScopeForWorkspace(db, id)]));
     const groupRows = db
-      .select({ pageId: pageGroupPermissions.pageId, groupId: groups.id, name: groups.name, role: pageGroupPermissions.role })
+      .select({ pageId: pageGroupPermissions.pageId, groupId: groups.id, name: groups.name, teamId: groups.teamId, role: pageGroupPermissions.role })
       .from(pageGroupPermissions)
       .innerJoin(groups, eq(groups.id, pageGroupPermissions.groupId))
       .where(
@@ -420,6 +450,10 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
         ),
       )
       .all()
+      .filter((group) => {
+        const source = chain[depth.get(group.pageId)!]!.workspaceId;
+        return (group.teamId === null || source === page.workspaceId) && groupFitsWorkspace(group, scopes.get(source)!);
+      })
       .sort((a, b) => depth.get(a.pageId)! - depth.get(b.pageId)!);
     const counts = memberCounts(
       db,
@@ -440,7 +474,11 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       });
     }
     // A guest sees who else is on the page, not the groups of the team.
-    return { shares, groupShares: isGuest(user) ? [] : groupShares, pendingGuests, guestsAllowed: guestsAllowed(db) };
+    const scope = scopes.get(page.workspaceId)!;
+    const team = role === "full" && scope.teamId && activeTeamRole(db, scope.teamId, user.id)
+      ? { id: scope.teamId, grantsOnly: scope.restricted }
+      : undefined;
+    return { shares, groupShares: isGuest(user) ? [] : groupShares, pendingGuests, guestsAllowed: guestsAllowedIn(db, page.workspaceId), ...(team && { team }) };
   });
 
   // Shares the page (and its subpages) with a group, or changes its access.
@@ -449,7 +487,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       const user = requireUser(req);
       const input = parseBody(sharePageGroupInput, req.body);
       const { page } = requirePageRole(db, user.id, req.params.id, "full");
-      const group = requireGroup(db, input.groupId);
+      const group = requireGrantGroup(db, page.workspaceId, input.groupId);
       const was = directGroupShareRole(db, page.id, input.groupId);
       expectSharingRole(req, () => was);
       if (was !== input.role)
@@ -466,13 +504,15 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     sharingWrite(req, reply, { pageId: req.params.id }, (db) => {
       const user = requireUser(req);
       const { page } = requirePageRole(db, user.id, req.params.id, "full");
-      expectSharingRole(req, () => directGroupShareRole(db, page.id, req.params.groupId));
+      const group = findGrantGroup(db, page.workspaceId, req.params.groupId);
+      expectSharingRole(req, () => group ? directGroupShareRole(db, page.id, req.params.groupId) : undefined);
+      if (!group) return { ok: true };
       const removed = db.delete(pageGroupPermissions).where(directGroupShare(page.id, req.params.groupId)).run().changes;
       if (removed)
         sharingAudit(db, req, {
           action: "page.unshared",
           target: pageTarget(page),
-          details: { group: findGroup(db, req.params.groupId)?.name ?? req.params.groupId },
+          details: { group: group.name },
         });
       return { ok: true };
     }),
@@ -484,8 +524,11 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       const input = parseBody(sharePageInput, req.body);
       const { page } = requirePageRole(db, user.id, req.params.id, "full");
       const target = db.select().from(users).where(eq(users.id, input.userId)).get();
+      requireTeamPageShareRecipient(db, page.workspaceId, target);
       if (!target || target.disabled) throw new HttpError(404, "user_not_found", t("error.userNotFound"));
       if (isGuest(target) && input.role === "full") throw new HttpError(400, "guest_role", t("error.guestRole"));
+      // A guest's access is the owner's to switch off: no new shares with guests where they did.
+      if (isGuest(target) && !guestsAllowedIn(db, page.workspaceId)) throw guestsOff();
       expectSharingRole(req, () => directShareRole(db, page.id, input.userId));
       db.insert(pagePermissions)
         .values({ pageId: req.params.id, userId: input.userId, role: input.role, grantedBy: user.id })
@@ -529,8 +572,10 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const input = parseBody(inviteGuestInput, req.body);
     type GuestResult = { shared: true } | { shared: false; invitation: Omit<PendingGuest, "email">; url: string; emailed: boolean };
+    // Guests may be off for the whole instance, or for the owner of this page's space (a policy).
     const check = (db: DbLike) => {
-      if (!guestsAllowed(db)) throw guestsOff();
+      const workspaceId = getChain(db, req.params.id)[0]?.workspaceId;
+      if (!workspaceId || !guestsAllowedIn(db, workspaceId)) throw guestsOff();
     };
     const auditInvitation = (db: DbLike, page: { id: string; title: string }) =>
       sharingAudit(db, req, { action: "page.guest_invited", target: pageTarget(page), details: { email: input.email, role: input.role } });
@@ -545,6 +590,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
         .get();
       if (existing) {
         if (existing.disabled || !existing.emailVerified) throw new HttpError(404, "user_not_found", t("error.userNotFound"));
+        requireTeamPageShareRecipient(db, page.workspaceId, existing);
         expectSharingRole(req, () => directShareRole(db, page.id, existing.id));
         db.insert(pagePermissions)
           .values({ pageId: page.id, userId: existing.id, role: input.role, grantedBy: user.id })
@@ -656,7 +702,10 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const input = parseBody(publicLinkInput, req.body);
     const { page } = requirePageRole(db, user.id, req.params.id, "full");
-    const receipt = sharingReceipt<{ link: PublicLinkInfo }>(req, reply, { pageId: req.params.id });
+    // Creating or changing a public link is refused where the owner of the page's space has turned them off. Taking one back is not.
+    const check = (db: DbLike) => requireFeature(db, page.workspaceId, "publicLinks", publicLinksOff);
+    check(db);
+    const receipt = sharingReceipt<{ link: PublicLinkInfo }>(req, reply, { pageId: req.params.id, check });
     const previous = receipt?.replay();
     if (previous) return previous;
     const protection = await protectionUpdate(input);

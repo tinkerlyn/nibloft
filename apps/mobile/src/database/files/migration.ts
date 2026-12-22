@@ -7,7 +7,7 @@ import type { Migration } from "../../storage/migrations";
  * - `start_request` and `finalize_request` are the UUIDv7 request IDs of the device upload routes. They are written
  *   with the row, before anything is sent, so a retry after a lost reply is recognised by the server as the same upload.
  * - `stage_id` is the server's upload stage, kept so an interrupted upload resumes at the server's offset.
- * - `attachment_id` is the attachment the server created at finalize.
+ * - `attachment_id` is the reserved attachment ID from private finalization.
  * - `command_id` is the queued `row.setCells` that adds the attachment to the cell. It is set in the transaction that
  *   queues the edit, at most once (UNIQUE, and only while it is NULL), so the attachment reaches the cell exactly once.
  *   When the edit leaves the outbox (accepted and settled, or discarded) the row goes with it and the bytes are released.

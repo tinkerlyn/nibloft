@@ -2,7 +2,8 @@ import type { NotionImportDetail } from "./notion.js";
 
 /** Extensions the import from files reads as pages, databases or archives; any other file is copied as an attached file. */
 export const FILE_IMPORT_PAGE_EXTENSIONS = [".md", ".markdown", ".txt", ".html", ".htm", ".docx"] as const;
-export const FILE_IMPORT_ACCEPT = [...FILE_IMPORT_PAGE_EXTENSIONS, ".csv", ".zip"].join(",");
+export const SURFACE_IMPORT_SUFFIX = ".nibloft-surface.json";
+export const FILE_IMPORT_ACCEPT = [...FILE_IMPORT_PAGE_EXTENSIONS, ".csv", ".zip", SURFACE_IMPORT_SUFFIX].join(",");
 
 /** What an import from files brought in, and what it imported differently. */
 export interface FileImportReport {

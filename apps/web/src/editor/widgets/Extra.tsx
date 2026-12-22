@@ -4,7 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, CloudSun, Flame, Grid3x3, ImagePlus, Images, MessageSquareQuote, Shuffle, Trash2, Upload } from "lucide-react";
 import { currentLocale, imageSrcSet, intlLocale, localDay, t } from "@nibloft/shared";
 import { pageTitle } from "../../lib/tree";
-import { pickFiles, uploadFile } from "../upload";
+import { pickFiles } from "../upload";
+import { UploadRecoveryActions, useUploadRecovery, useUploadState } from "../UploadRecovery";
 import { Widget, empty, isPublic } from "../HomeWidgets";
 import { DatabaseFields, Field, OPTION_HEX, field, useNow, useSettings, useViewRows } from "./shared";
 
@@ -410,14 +411,15 @@ export function QuoteView({ node, updateAttributes, editor, extension }: NodeVie
 
 /* ---------- Image carousel ---------- */
 
-export function CarouselView({ node, updateAttributes, editor, extension }: NodeViewProps) {
+export function CarouselView({ node, updateAttributes, editor, extension, getPos }: NodeViewProps) {
   const a = node.attrs as { images: string[]; interval: number; ratio: string };
   const pageId = extension.options.pageId as string | null;
   const editable = editor.isEditable && !isPublic(extension) && !!pageId;
   const settings = useSettings();
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const recovery = useUploadRecovery(pageId, editable);
+  const { busy, count: refused, locked, checking } = useUploadState(recovery);
   const [url, setUrl] = useState("");
   const count = a.images.length;
   const current = count ? ((index % count) + count) % count : 0;
@@ -429,18 +431,20 @@ export function CarouselView({ node, updateAttributes, editor, extension }: Node
     return () => window.clearInterval(timer);
   }, [a.interval, count, paused]);
 
-  const upload = async () => {
-    if (!pageId) return;
-    const files = await pickFiles("image/*");
-    setBusy(true);
-    try {
-      const added: string[] = [];
-      for (const file of files) added.push((await uploadFile(pageId, file)).url);
-      updateAttributes({ images: [...a.images, ...added] });
-    } finally {
-      setBusy(false);
-    }
+  const currentNode = () => {
+    if (editor.isDestroyed || !editor.isEditable) return null;
+    const pos = getPos();
+    const current = pos === undefined ? null : editor.state.doc.nodeAt(pos);
+    return current?.type === node.type ? current : null;
   };
+  const upload = () =>
+    void recovery?.start(() => pickFiles("image/*"), {
+      valid: () => !!currentNode(),
+      apply: (uploaded) => {
+        const current = currentNode();
+        if (current) updateAttributes({ images: [...(current.attrs.images as string[]), ...uploaded.map((file) => file.url)] });
+      },
+    });
   const remove = (i: number) => updateAttributes({ images: a.images.filter((_, j) => j !== i) });
   const move = (i: number, d: number) => {
     const list = [...a.images];
@@ -459,8 +463,8 @@ export function CarouselView({ node, updateAttributes, editor, extension }: Node
           {editable && (
             <button
               className="flex items-center gap-1 rounded bg-blue-600 px-2 py-1 text-xs text-white hover:bg-blue-700 disabled:opacity-60"
-              disabled={busy}
-              onClick={() => void upload()}
+              disabled={!recovery || busy || !!refused || locked || checking}
+              onClick={upload}
             >
               <Upload size={13} /> {busy ? t("common.loading") : t("widget.carouselAdd")}
             </button>
@@ -518,6 +522,7 @@ export function CarouselView({ node, updateAttributes, editor, extension }: Node
           )}
         </div>
       )}
+      {editable && <UploadRecoveryActions recovery={recovery} />}
       {settings.panel(
         <>
           <div className="grid grid-cols-4 gap-1.5">
@@ -548,8 +553,8 @@ export function CarouselView({ node, updateAttributes, editor, extension }: Node
               </div>
             ))}
             <button
-              onClick={() => void upload()}
-              disabled={busy}
+              onClick={upload}
+              disabled={!recovery || busy || !!refused || locked || checking}
               className="flex aspect-square items-center justify-center rounded border border-dashed border-neutral-300 text-neutral-400 hover:bg-neutral-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
               aria-label={t("widget.carouselAdd")}
             >

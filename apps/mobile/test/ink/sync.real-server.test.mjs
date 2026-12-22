@@ -86,8 +86,11 @@ async function fixture(driver = nodeSql) {
   };
   const client = new ConnectionClient(deps);
   const profile = await client.connectServer(instance.issuer);
-  const { handle, authorizeUrl } = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
-  const identity = await client.completeAuthorization(handle, await instance.approve(authorizeUrl));
+  const signIn = async () => {
+    const { handle, authorizeUrl } = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
+    return client.completeAuthorization(handle, await instance.approve(authorizeUrl));
+  };
+  const identity = await signIn();
   const root = await mkdtemp(join(tmpdir(), "nibloft-ink-sync-"));
   cleanup.push(() => removeTestTempDir(root));
   const manager = new ReplicaManager(driver, nodeFiles(root));
@@ -108,6 +111,7 @@ async function fixture(driver = nodeSql) {
     browser,
     client,
     identity,
+    signIn,
     manager,
     replicaIdentity,
     db,
@@ -445,22 +449,21 @@ async function canvases(f, browser = f.browser, workspaceId = f.workspaceId, dat
   }
   const { pageId, fileId } = await pdfPage({ ...f, workspaceId }, databaseId);
   ids.push(pageId);
-  const refresh = (replica = f.replica, list = ids, title = "Original", reauth = false) =>
+  const refresh = (replica = f.replica, list = ids, title = "Original") =>
     replaceCatalog(
       replica,
-      reauth ? "renewed" : "session",
+      "session",
       { incarnation: mobileGeneration(f.db), seq: "1", frameCount: list.length + 1, proof: "x".repeat(43) },
       [
         { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null },
         ...list.map((id) => ({ ...page(id, workspaceId), title, pageType: ["notebook", "whiteboard", "file"][ids.indexOf(id)] })),
       ],
       Date.now(),
-      reauth,
     );
-  const open = (replica = f.replica) => [
-    new SurfaceInkSync(replica, ids[0], f.transports.surfaces),
-    new SurfaceInkSync(replica, ids[1], f.transports.surfaces),
-    new FileInkSync(replica, ids[2], f.transports.annotations),
+  const open = (replica = f.replica, transports = f.transports) => [
+    new SurfaceInkSync(replica, ids[0], transports.surfaces),
+    new SurfaceInkSync(replica, ids[1], transports.surfaces),
+    new FileInkSync(replica, ids[2], transports.annotations),
   ];
   const draw = ([book, board, pdf]) => [
     book.commit(book.scopes()[0].id, [{ items: [stroke()] }]),
@@ -671,14 +674,24 @@ for (const mode of ["freeze", "close", "after surface insert", "after PDF insert
     const detached = mode === "revoke";
     const recovery = new AccountRecovery(f.manager, f.replicaIdentity, {});
     expect(await recovery.deletionCounts()).toMatchObject(detached ? { queued: 0, notSent: 3 } : { queued: 3, notSent: 0 });
+    let activeTransports = f.transports;
     if (detached) await c.refresh();
     if (mode === "freeze") {
       const locked = c.open();
       await syncAll(locked);
       expect(locked.map((r) => r.view())).toEqual([[], [], []]);
-      await c.refresh(f.replica, c.ids, "Updated", true);
+      expect((await rows(f.replica)).map((list) => list.length)).toEqual(stored);
+      const expired = await connectionTransport(f.client, f.identity).session();
+      const identity = await f.signIn();
+      const resumed = SyncEngine.open(f.replica, {
+        transport: connectionTransport(f.client, identity),
+        digest: async (value) => createHash("sha256").update(value).digest(),
+        randomBytes,
+      });
+      expect(await resumed.resumeExpiredSession(expired)).toEqual({ phase: "idle" });
+      activeTransports = inkTransports(f.client, identity, async () => mobileGeneration(f.db));
     }
-    const fresh = c.open();
+    const fresh = c.open(f.replica, activeTransports);
     await syncAll(fresh);
     expect(fresh.map((r) => r.view().length)).toEqual(detached ? [0, 0, 0] : [1, 1, 1]);
     expect((await rows(f.replica)).map((list) => list.length)).toEqual(detached ? [2, 1] : [0, 0]);
@@ -722,15 +735,9 @@ it("removes downloaded ink after real share loss and excludes it from recovery a
   }
   const recovery = new AccountRecovery(f.manager, f.replicaIdentity, {});
   expect(await recovery.deletionCounts()).toMatchObject({ queued: 0, notSent: 3 });
-  expect(
-    await recovery.exportBeforeDeletion(async (text) => {
-      for (const id of [...downloaded, c.fileId]) expect(text).not.toContain(id);
-      // The export keeps its column allowlist, which salvage also reads from older replicas.
-      const exported = before[1].map((row) => Object.fromEntries(pendingFileInk.salvage[0].columns.map((column) => [column, row[column]])));
-      expect(JSON.parse(text.split("\n\n")[1])).toMatchObject({ surfaceInkOps: before[0], fileInkCommands: exported });
-      return true;
-    }, String),
-  ).toBe(true);
+  const share = vi.fn(async () => true);
+  expect(await recovery.exportBeforeDeletion(share, String)).toBe(false);
+  expect(share).not.toHaveBeenCalled();
   await grant();
   expect(await engine().sync()).toEqual({ phase: "idle" });
   const fresh = c.open();
@@ -872,6 +879,12 @@ for (const mode of ["favorite removal", "leaving Recents", "other database revoc
     expect(await a.refresh()).toBe("current");
     f.setOffline(true);
     await f.relaunch();
+    const expired = a.open();
+    await Promise.all(expired.map((r) => r.load()));
+    expectHiddenInk(expired);
+    f.setOffline(false);
+    await catalogSync(f);
+    f.setOffline(true);
     const fresh = a.open();
     await Promise.all(fresh.map((r) => r.load()));
     expect(fresh.map((r) => r.view().map((item) => item.id))).toEqual(expected.map((id) => [id]));
@@ -1135,7 +1148,7 @@ test.each([
       await f.relaunch();
       const offline = c.open();
       await Promise.all(offline.map((r) => r.load()));
-      expect(ids(offline)).toEqual(expected);
+      expectHiddenInk(offline);
       f.setOffline(false);
     }
     await catalogSync(f, transport);

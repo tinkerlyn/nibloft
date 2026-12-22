@@ -10,6 +10,7 @@ import { sha256OfFile } from "../pdf.js";
 import { attachments } from "../db/schema.js";
 import { HttpError, notFound, requireUser } from "../http.js";
 import { requirePageRole } from "../permissions.js";
+import { writeStoredAttachment } from "../storage-quota.js";
 import { IMAGE_WIDTHS, t } from "@nibloft/shared";
 
 const CARD_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
@@ -35,7 +36,7 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
 
   app.post<{ Params: { id: string }; Querystring: { kind?: string } }>("/pages/:id/attachments", async (req) => {
     const user = requireUser(req);
-    requirePageRole(db, user.id, req.params.id, "editor");
+    const { workspaceId } = requirePageRole(db, user.id, req.params.id, "editor").page;
     const file = await req.file();
     if (!file) throw new HttpError(400, "no_file", t("error.noFile"));
     const id = randomUUID();
@@ -58,8 +59,23 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
       }
       // Hashed while it is still on the disk: the file reader's annotations remember which version they were made on.
       const sha256 = await sha256OfFile(source);
-      const size = await store.putFile(id, source, mimeType);
-      const row = insertAttachment(db, { id, pageId: req.params.id, filename, mimeType, size, sha256, createdBy: user.id });
+      const size = prepared?.png?.length ?? tmp.size;
+      const row = await writeStoredAttachment(
+        db,
+        store,
+        { id, workspaceId, bytes: size },
+        async () => {
+          if ((await store.putFile(id, source, mimeType)) !== size) throw notFound();
+        },
+        (tx) => {
+          const { page } = requirePageRole(tx, user.id, req.params.id, "editor");
+          return {
+            value: insertAttachment(tx, { id, pageId: page.id, filename, mimeType, size, sha256, createdBy: user.id }),
+            workspaceId: page.workspaceId,
+          };
+        },
+        (err) => req.log.warn({ err, attachmentId: id }, "Couldn't discard an attachment upload"),
+      );
       app.extractor.wake();
       return { attachment: { id: row.id, filename: row.filename, mimeType: row.mimeType, size: row.size, url: `/api/attachments/${row.id}` } };
     } finally {

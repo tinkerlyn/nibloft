@@ -9,14 +9,16 @@ interface PageTypes {
 export const capabilitiesKey = ["capabilities"] as const;
 const documentOnly: PageTypes = { supported: ["document"], creatable: ["document"] };
 
+export async function readCapabilities(): Promise<PageTypes> {
+  const { data, fromOffline } = await apiWithSource<{ pageTypes: PageTypes }>("/capabilities");
+  return fromOffline ? documentOnly : data.pageTypes;
+}
+
 /** The server's answer itself, for screens that wait for it (administration). */
 export function useCapabilitiesQuery(enabled = true) {
   return useQuery({
     queryKey: capabilitiesKey,
-    queryFn: async () => {
-      const { data, fromOffline } = await apiWithSource<{ pageTypes: PageTypes }>("/capabilities");
-      return fromOffline ? documentOnly : data.pageTypes;
-    },
+    queryFn: readCapabilities,
     enabled,
     refetchOnWindowFocus: "always",
     retry: false,

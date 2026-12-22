@@ -1,13 +1,16 @@
+import { holdEdit, visibleCommand } from "../../../policy/pending";
+import { workspacePluginCheck } from "../../../policy/file-access";
 import { mobileTimerLogReuseFieldsSchema, readTimerRunKey, timerLogNeedsReview, timerLogRangeInvalid, type TimerTracker } from "../../../reuse/timer";
-import type { ReadTransaction, Task, WriteTransaction } from "../../../storage";
+import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../../storage";
 import type { CommandContext, NotSent, PageFrame } from "../../../sync/types";
 import { listKey, readTrackingCache, type TrackerList } from "./cache";
 import type { TimerCommand, TimerEffect } from "../core/wire";
 import { isShortTimerLog, resolveLogCandidate, type LogCandidate } from "./model";
+import { timerDestinationGranted, type TrackedRun } from "./destination";
 
-export type TrackerAccess = { tracker?: TimerTracker; reason?: "timer_tracker_needs_refresh" | "target_deleted" | "no_permission" };
+export type TrackerAccess = { tracker?: TimerTracker; reason?: "timer_tracker_needs_refresh" | "target_deleted" | "no_permission" | "plugins_off" };
 
-export function* readTrackerAccess(tx: ReadTransaction, context: CommandContext, id: string): Task<TrackerAccess> {
+function* readTrackerTarget(tx: ReadTransaction, context: CommandContext, id: string): Task<TrackerAccess> {
   const cache = yield* readTrackingCache<TrackerList>(tx, context, listKey);
   if (!cache) return { reason: "timer_tracker_needs_refresh" };
   const tracker = cache.value.trackers.find((tracker) => tracker.id === id);
@@ -24,7 +27,48 @@ export function* readTrackerAccess(tx: ReadTransaction, context: CommandContext,
   return { tracker };
 }
 
+export function* readTrackerAccess(tx: ReadTransaction, replica: Replica, context: CommandContext, id: string): Task<TrackerAccess> {
+  const { tracker, reason } = yield* readTrackerTarget(tx, context, id);
+  if (!tracker) return { reason };
+  const workspace = yield* trackingWorkspace(tx, tracker.databaseId);
+  if (!workspace) return { reason: "no_permission" };
+  const unavailable = yield* trackingWorkspaceError(tx, replica, context, workspace);
+  return unavailable || reason ? { reason: unavailable ?? reason } : { tracker };
+}
+
+export function* trackingWorkspaceError(tx: ReadTransaction, replica: Replica, context: CommandContext, workspace: string) {
+  const allowed = yield* workspacePluginCheck(tx, replica, context.session, "timer");
+  if (!allowed(workspace)) return "plugins_off" as const;
+}
+
+export function* trackingWorkspace(tx: ReadTransaction, database: string) {
+  const [page] = yield* tx.all<{ workspace: string }>(
+    "SELECT frame->>'workspaceId' AS workspace FROM sync_frames WHERE key = ? AND frame->>'role' IN ('editor', 'full')",
+    ["page:" + database],
+  );
+  return page?.workspace;
+}
+
 export const trackerRefreshChange = "tracker-list-needed";
+
+export function* originalTimerGrant(tx: ReadTransaction, destination: TrackedRun["destination"], workspaceGrant?: boolean) {
+  const rows = yield* tx.all<{ key: string; frame: string }>("SELECT key, frame FROM sync_frames WHERE key IN (?, ?)", [
+    "page:" + destination.databaseId,
+    "space:" + destination.workspaceId,
+  ]);
+  const frames = new Map(rows.map(({ key, frame }) => [key, JSON.parse(frame)]));
+  return timerDestinationGranted(destination, workspaceGrant, frames.get("page:" + destination.databaseId), frames.get("space:" + destination.workspaceId));
+}
+
+export function* holdUnboundTimerLogs(tx: WriteTransaction) {
+  const rows = yield* tx.all<{ id: string }>(`SELECT id FROM sync_outbox WHERE state <> 'applied' AND command->>'type' = 'timer.log'
+    AND command->>'$.payload.input.destination' IS NULL AND coalesce(effect->>'$.timer.log.originUnverified', 0) = 0`);
+  for (const { id } of rows) {
+    yield* tx.run({ table: "sync_outbox" }, `UPDATE sync_outbox
+      SET effect = json_set(effect, '$.timer.log.originUnverified', json('true')) WHERE id = ?`, [id]);
+    yield* holdEdit(tx, "command", id);
+  }
+}
 
 type TimerLogEffect = NonNullable<TimerEffect["log"]>;
 type TimerLog = Extract<TimerCommand, { type: "timer.log" }>;
@@ -70,21 +114,23 @@ export function hasTimerLogRun(command: TimerLog) {
 
 /** Keep the observed clock data intact until the tracker determines the shape, limits and run key. */
 export function* prepareTimerLog(tx: WriteTransaction, context: CommandContext, candidate: LogCandidate, effect: TimerLogEffect) {
-  const { tracker, reason } = yield* readTrackerAccess(tx, context, candidate.state.trackerId);
-  if (!tracker) return { kind: "unresolved", reason: "timer_tracker_needs_refresh" } as const;
+  const { tracker, reason } = yield* readTrackerTarget(tx, context, candidate.state.trackerId);
+  const { run } = candidate;
+  if (!run && (!tracker || reason)) return { kind: "unresolved", reason: "timer_tracker_needs_refresh", databaseId: tracker?.databaseId } as const;
+  const definition = run ? { ...run.rules, databaseId: run.destination.databaseId } : tracker!;
 
-  const resolved = resolveLogCandidate(candidate, tracker);
-  if (!resolved) return { kind: "skip" } as const;
+  const resolved = resolveLogCandidate(candidate, definition);
+  if (!resolved) return { kind: "skip", databaseId: definition.databaseId } as const;
   const { durationMs: _duration, ...input } = resolved;
-  if (isShortTimerLog(input, tracker)) return { kind: "short", runKey: input.runKey } as const;
+  if (isShortTimerLog(input, definition)) return { kind: "short", runKey: input.runKey, databaseId: definition.databaseId } as const;
   const maxChecked = candidate.checkedPromptSession === candidate.state.sessionStart || effect.promptSession === candidate.state.sessionStart;
-  const review = effect.review || timerLogNeedsReview(resolved, candidate.askBeforeSaving, maxChecked ? undefined : tracker);
+  const review = effect.review || timerLogNeedsReview(resolved, candidate.askBeforeSaving, maxChecked ? undefined : definition);
   const { candidate: _candidate, ...rest } = effect;
   return {
     kind: "ready",
     input,
-    effect: { ...rest, trackerName: tracker.name, ...(review && { review: true }) },
-    reason: reason ?? (timerLogRangeInvalid(input) ? "timer_log_range" : review ? "timer_log_review" : null),
+    effect: { ...rest, trackerName: tracker?.databaseId === definition.databaseId ? tracker?.name : undefined, ...(review && { review: true }) },
+    reason: timerLogRangeInvalid(input) ? "timer_log_range" : review ? "timer_log_review" : null,
   } as const;
 }
 
@@ -105,7 +151,7 @@ export function* releaseTimerRun(tx: WriteTransaction, id: string): Task<void> {
 
 /** A refused state write disqualifies its logs before a corrected boundary can race in. */
 export function* resolveTimerPromptLogs(tx: WriteTransaction, generation: string, session: number, choice: "discard" | "keep" | "review"): Task<void> {
-  const match = "generation = ? AND wire_command IS NULL AND receipt IS NULL AND json_extract(effect, '$.timer.log.promptSession') = ?";
+  const match = `generation = ? AND wire_command IS NULL AND receipt IS NULL AND json_extract(effect, '$.timer.log.promptSession') = ? AND ${visibleCommand}`;
   if (choice === "discard") {
     // Keep the run claim so another observation cannot resurrect the discarded entry.
     yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE " + match, [generation, session]);
@@ -154,7 +200,7 @@ export function* holdLogsForFailedTimerWrites(tx: WriteTransaction, ids: string[
 export function* requeueTrackerLogs(tx: WriteTransaction, context: CommandContext, beforeFetch: number): Task<{ queued: boolean; shortLog?: string }> {
   const held = yield* tx.all<{ id: string; sequence: number; generation: string; command: string; effect: string; reason: string }>(
     `SELECT id, sequence, generation, command, effect, reason FROM sync_outbox
-     WHERE state = 'not_sent' AND wire_command IS NULL AND receipt IS NULL
+     WHERE state = 'not_sent' AND wire_command IS NULL AND receipt IS NULL AND ${visibleCommand}
        AND json_extract(effect, '$.timer.log.candidate') IS NOT NULL AND (
          (generation = ? AND reason IN ('timer_tracker_needs_refresh', 'target_deleted', 'timer_log_expired')) OR reason = 'timer_log_generation_changed'
        )
@@ -168,6 +214,8 @@ export function* requeueTrackerLogs(tx: WriteTransaction, context: CommandContex
     const { candidate } = timer.log;
     if (!candidate) continue;
     const generationChanged = row.generation !== context.generation;
+    const command: TimerLog = JSON.parse(row.command);
+    const databaseId = command.payload.input.databaseId;
     const prepared = yield* prepareTimerLog(tx, context, candidate, timer.log);
     if (prepared.kind === "unresolved") {
       // Only a list requested after recording the observation can confirm that the tracker is gone.
@@ -175,13 +223,13 @@ export function* requeueTrackerLogs(tx: WriteTransaction, context: CommandContex
         yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET reason = 'target_deleted' WHERE id = ? AND reason <> 'target_deleted'", [row.id]);
       continue;
     }
+    if (databaseId && (prepared.kind === "ready" ? prepared.input.databaseId : prepared.databaseId) !== databaseId) continue;
     if (prepared.kind !== "ready" || !(yield* reserveTimerRun(tx, row.generation, prepared.input.runKey, row.id, !generationChanged))) {
       yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE id = ?", [row.id]);
       if (prepared.kind === "short") shortLog = prepared.runKey;
       continue;
     }
 
-    const command: TimerLog = JSON.parse(row.command);
     command.payload.input = prepared.input;
     timer.log = prepared.effect;
     const reason = generationChanged ? "timer_log_generation_changed" : row.reason === "timer_log_expired" ? row.reason : prepared.reason;

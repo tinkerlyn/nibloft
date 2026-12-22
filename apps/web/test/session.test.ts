@@ -8,7 +8,9 @@ vi.mock("../src/lib/api", async (importOriginal) => ({
   api: vi.fn(),
 }));
 vi.mock("../src/lib/offline", () => ({
-  claimOfflineData: vi.fn().mockResolvedValue(undefined),
+  claimOfflineData: vi.fn().mockResolvedValue("activated"),
+  flush: vi.fn().mockResolvedValue(undefined),
+  PENDING_SIGN_OUT_KEY: "nibloft-sign-out-pending",
   clearOfflineData: vi.fn().mockResolvedValue(undefined),
   finishOfflineSignOut: vi.fn().mockResolvedValue(undefined),
   isOfflineDataPaused: vi.fn().mockReturnValue(false),
@@ -30,7 +32,7 @@ beforeEach(() => {
 });
 
 describe("session and offline data", () => {
-  it("clears the API cache on a 401 and keeps the editor documents and outbox locked", async () => {
+  it("locks cached data, editor documents and the outbox on a 401", async () => {
     vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: "unauthorized" }, { status: 401 }));
     await expect(readSession()).resolves.toBeNull();
     expect(clearOfflineData).toHaveBeenCalledWith({ keepEdits: true });
@@ -52,8 +54,12 @@ describe("session and offline data", () => {
 
     await expect(readSession()).resolves.toBeNull();
     expect(claimOfflineData).not.toHaveBeenCalled();
+    vi.mocked(claimOfflineData).mockImplementationOnce(async () => {
+      vi.mocked(isOfflineDataPaused).mockReturnValue(false);
+      return "activated";
+    });
     await expect(readSession()).resolves.toEqual(user);
-    expect(claimOfflineData).toHaveBeenCalledExactlyOnceWith("alice", expect.any(Function));
+    expect(claimOfflineData).toHaveBeenCalledExactlyOnceWith("alice", expect.any(Function), false);
   });
 
   it("keeps all local data when the user declines sign-out", async () => {
@@ -62,7 +68,7 @@ describe("session and offline data", () => {
     expect(api).not.toHaveBeenCalled();
   });
 
-  it("clears local data on offline sign-out and retries logout before reading the session", async () => {
+  it("holds pending work on offline sign-out and retries logout before reading the session", async () => {
     vi.stubGlobal("navigator", { onLine: false });
     await expect(signOut(() => true)).resolves.toBe(true);
     expect(clearOfflineData).toHaveBeenCalledWith({ pendingSignOut: true });

@@ -700,8 +700,11 @@ it.each(["dropped request", "lost reply", "clear", "during planning", "cached dr
     await old.replica.close();
     f.advertiseExactBases(true);
     const back = await f.open(credentials);
-    if (applied || cached) expect(await back.engine.resubmitNotSent(id)).toBe(id);
-    else await credentials.client.checkServerProfile(credentials.identity);
+    if (applied || cached) {
+      expect(await back.engine.readNotSent()).toEqual([]);
+      await back.engine.refreshSpaceCatalog(true);
+      expect(await back.engine.resubmitNotSent(id)).toBe(id);
+    } else await credentials.client.checkServerProfile(credentials.identity);
     expect(back.transport.supportsExactCellBases()).toBe(true);
     expect(await back.engine.sync()).toEqual({ phase: "idle" });
     expect(f.calls).toHaveLength(sent + rejected + 2);

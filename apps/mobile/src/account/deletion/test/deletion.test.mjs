@@ -683,13 +683,22 @@ it("authenticates an SSO account through a fresh browser sign-in and deletes it"
     ).status,
   ).toBe(200);
   const user = await f.server.user("SSO account");
-  f.server.db.prepare("UPDATE users SET sso_subject = ?, password_hash = '' WHERE id = ?").run(user.id, user.id);
+  expect(
+    (await f.server.send(`/api/admin/users/${user.id}`, { method: "PATCH", browser: admin, body: { email: user.email } })).status,
+  ).toBe(200);
+  f.server.db.prepare("UPDATE users SET password_hash = '' WHERE id = ?").run(user.id);
+  const subject = randomUUID();
   const login = async (_user, browser = new Map(), flow) => {
     const next = flow ? "/oauth/mobile-step-up?flow=" + flow + "&complete=1" : "/";
     const auth = await f.server.send("/api/auth/sso/start?next=" + encodeURIComponent(next), { method: "GET", browser });
     expect(auth.status).toBe(302);
     if (flow) expect(new URL(auth.headers.location).searchParams.get("max_age")).toBe("0");
-    const query = idp.authorize(auth.headers.location, { sub: user.id, auth_time: Math.floor(Date.now() / 1000) });
+    const query = idp.authorize(auth.headers.location, {
+      sub: subject,
+      email: user.email,
+      email_verified: true,
+      auth_time: Math.floor(Date.now() / 1000),
+    });
     const callback = await f.server.send("/api/auth/sso/callback?" + query, { method: "GET", browser });
     expect(callback.headers.location).toBe(next);
     return browser;

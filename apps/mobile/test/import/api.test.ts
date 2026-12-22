@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { ConnectionClient } from "../../src/connection/client";
+import { accountKey } from "../../src/connection/types";
 import { databaseSchema, importApi, importUploadTimeout } from "../../src/import/api";
 import type { ImportRecord } from "../../src/import/jobs";
 import type { FileImportJob } from "../../src/reuse/fileImport";
@@ -42,11 +43,11 @@ it("refuses an export preview for another database and one without a title prope
   await expect(databaseSchema(remote, "database", false, signal)).rejects.toMatchObject({ code: "malformed" });
 });
 
-const identity = { issuer: "https://example.test", instanceId: "instance", userId: "account" };
+const identity = { issuer: "https://example.test", instanceId: "a".repeat(32), userId: "account" };
 const attempt = { key: "attempt", session: "session", generation: "generation", startedAt: Date.now() };
 const baseRow: ImportRecord = {
   id: "local-job",
-  account: "account",
+  account: accountKey(identity),
   destination: { workspaceId: "space", parentId: "parent" },
   files: [{ name: "notes.md", size: 12 }],
   startedAt: Date.now(),
@@ -92,6 +93,16 @@ it("rejects a job for another workspace", async () => {
   const f = setup();
   f.postStagedImport.mockResolvedValueOnce(page({ job: { ...fileJob, workspaceId: "another" } }));
   await expect(f.api.submit(baseRow, signal, () => {})).rejects.toMatchObject({ code: "malformed" });
+});
+
+it.each([
+  { account: "another-account", code: "identity_mismatch" },
+  { files: [{ name: "notes.json", size: 12 }], code: "invalid_request" },
+])("refuses an unsafe staged record before using the device session %#", async ({ code, ...change }) => {
+  const f = setup();
+  await expect(f.api.submit({ ...baseRow, ...change }, signal, () => {})).rejects.toMatchObject({ code, details: { delivery: "unsent" } });
+  expect(f.request).not.toHaveBeenCalled();
+  expect(f.postStagedImport).not.toHaveBeenCalled();
 });
 
 const csvRow = { ...baseRow, destination: { ...baseRow.destination, databaseId: "db" } };

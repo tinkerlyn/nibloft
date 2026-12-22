@@ -12,6 +12,7 @@ import { audit } from "../../audit.js";
 import { rowSnapshot } from "../../automations.js";
 import { writeInitialContent } from "../../collab.js";
 import type { DbLike } from "../../db/index.js";
+import { deviceFileCellUpload, checkDeviceFileCell } from "../assets/file-cell.js";
 import { users, workspaces } from "../../db/schema.js";
 import { insertBuiltin, requireGalleryParent } from "../../gallery.js";
 import { builtinTemplate } from "../../gallery-builtins.js";
@@ -133,6 +134,12 @@ export function replayPageCommand(
   outcome: Extract<MobileCommandOutcome, { outcome: "applied" | "conflicted" }>,
   secret: string,
 ) {
+  if (command.type === "row.setCells" && command.payload.fileUploadId) {
+    const { id, databaseId, fileUploadId } = command.payload;
+    const upload = deviceFileCellUpload(tx, actor, fileUploadId);
+    if (!upload || upload.rowId !== id) throw notFound();
+    checkDeviceFileCell(tx, actor.userId, { kind: "fileCell", databaseId, rowId: id, propertyId: upload.propertyId, workspaceId: upload.workspaceId });
+  }
   if (command.type === "gallery.create" && outcome.outcome === "applied") {
     const { page } = requirePageRole(tx, actor.userId, outcome.target.id, "viewer");
     requireGalleryAccess(tx, actor.userId, page.workspaceId);

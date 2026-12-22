@@ -14,6 +14,7 @@ import { sharingAudit, sharingReceipt, sharingWrite } from "../mobile/parity/sha
 import { verifyPassword } from "../auth/password.js";
 import { isExpired, protectionInfo, protectionUpdate, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
 import { secretKey } from "../secrets.js";
+import { featureSetting, noStoreWhileManaged, publicFormsOff, publicFormUnavailable, requireFeature } from "../sharing-policy.js";
 
 const blockInput = z.object({ pageId: z.string().min(1), blockId: z.string().min(1) });
 const publishInput = blockInput.extend(publicLinkProtectionInput.shape).extend({ publish: buttonConfigSchema.optional() });
@@ -105,8 +106,11 @@ export const buttonRoutes: FastifyPluginAsync = async (app) => {
   app.put("/public-link", async (req, reply) => {
     const user = requireUser(req);
     const { pageId, blockId, publish, ...input } = parseBody(publishInput, req.body);
-    requirePageRole(db, user.id, pageId, "editor");
-    const receipt = sharingReceipt<ReturnType<typeof linkInfo>>(req, reply, { pageId, minimum: "editor" });
+    const { page: target } = requirePageRole(db, user.id, pageId, "editor");
+    // Creating, republishing or changing a public form is refused where the owner of the page's space has turned them off. Taking one back is not.
+    const check = (db: DbLike) => requireFeature(db, target.workspaceId, "publicForms", publicFormsOff);
+    check(db);
+    const receipt = sharingReceipt<ReturnType<typeof linkInfo>>(req, reply, { pageId, minimum: "editor", check });
     const previous = receipt?.replay();
     if (previous) return previous;
     const protection = await protectionUpdate(input);
@@ -172,9 +176,21 @@ export const publicFormRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
   const revisionKey = secretKey(app.config.appSecret, "public-form-revision");
 
-  const find = (token: string) => {
+  const markManaged = noStoreWhileManaged(app);
+
+  const find = (req: FastifyRequest, reply: FastifyReply, token: string) => {
     const link = db.select().from(publicForms).where(eq(publicForms.token, token)).get();
-    if (!link || isTrashed(getChain(db, link.pageId))) throw notFound();
+    const chain = link ? getChain(db, link.pageId) : [];
+    if (!link || !chain.length || isTrashed(chain)) throw notFound();
+    // Turned off by the owner of the form's space (also for forms made before): the same answer as for a form taken down.
+    // Once a policy speaks of forms at all, what was shown before is not kept by browsers.
+    const workspaceId = chain[0]!.workspaceId;
+    const setting = featureSetting(db, workspaceId, "publicForms");
+    if (setting !== undefined) {
+      reply.header("cache-control", "private, no-store");
+      markManaged(req);
+    }
+    if (setting === false) throw publicFormUnavailable();
     return link;
   };
 
@@ -182,7 +198,7 @@ export const publicFormRoutes: FastifyPluginAsync = async (app) => {
 
   // The visitor types the form's password; the right one is remembered by a cookie for this form only.
   app.post<{ Params: { token: string } }>("/:token/unlock", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {
-    const link = find(req.params.token);
+    const link = find(req, reply, req.params.token);
     const { password } = parseBody(publicLinkUnlockInput, req.body);
     if (isExpired(link)) return requireOpen(app, req, reply, "form", link);
     if (!link.passwordHash) return { ok: true };
@@ -193,7 +209,7 @@ export const publicFormRoutes: FastifyPluginAsync = async (app) => {
   });
 
   const resolve = (req: FastifyRequest<{ Params: { token: string } }>, reply: FastifyReply) => {
-    const link = find(req.params.token);
+    const link = find(req, reply, req.params.token);
     requireOpen(app, req, reply, "form", link);
     reply.header("cache-control", "no-store");
     const author = db.select().from(users).where(eq(users.id, link.userId)).get();

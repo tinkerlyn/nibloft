@@ -1,27 +1,41 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { FastifyInstance } from "fastify";
+import { createHash, randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import yauzl from "yauzl";
 import yazl from "yazl";
 import { and, eq, isNull } from "drizzle-orm";
-import { attachments, databaseProperties, pages } from "../src/db/schema.js";
+import { FILE_INTERCHANGE_MANIFEST, tIn, type FileImportJob } from "@nibloft/shared";
+import { timeOrderedId } from "../src/audit.js";
+import { attachments, databaseProperties, pages, surfaceHeads } from "../src/db/schema.js";
 import type { ProseMirrorNode } from "../src/collab.js";
+import { fileStore, uploadsDir } from "../src/files.js";
 import { buildTree, cleanName, safeEntryPath } from "../src/import-files.js";
 import { parseHtml } from "../src/html-in.js";
 import { parseMarkdown, splitFrontMatter } from "../src/markdown-in.js";
+import { mobileGeneration } from "../src/mobile/commands/generation.js";
+import { patchPolicy } from "../src/policy.js";
+import { storageUsage } from "../src/storage-quota.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { nextImportCompletion } from "./mobile-content-admin-fixtures.js";
+import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
 let app: FastifyInstance;
 let boris: Client;
 let ws = "";
 
 beforeEach(async () => {
-  app = await makeApp();
+  app = await makeApp((dataDir) => expect(fs.readdirSync(dataDir)).toEqual([]));
+  // Match server startup, which checks the configured store before accepting requests.
+  await fileStore(app.config.dataDir).check();
   boris = await setupAdmin(app);
   ws = await boris.personalWorkspace();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await app.close();
+  app.db.$client.close();
 });
 
 // A 1×1 PNG.
@@ -86,7 +100,293 @@ const byTitle = (title: string) => live().find((p) => p.title === title)!;
 const contentOf = (id: string) => app.db.select({ json: pages.contentJson }).from(pages).where(eq(pages.id, id)).get()!.json as ProseMirrorNode;
 const find = (n: ProseMirrorNode, type: string): ProseMirrorNode[] => [...(n.type === type ? [n] : []), ...(n.content ?? []).flatMap((c) => find(c, type))];
 
+const importPath = "/api/import/files";
+const secretText = "Unpublished import body";
+const PDF = Buffer.from("%PDF-1.6\n%%EOF\n");
+
+function typedArchive(kind: "File" | "mixed") {
+  const files: Record<string, string | Buffer> = {
+    [FILE_INTERCHANGE_MANIFEST]: JSON.stringify({
+      version: 1,
+      files: [
+        {
+          page: "PDF.md",
+          path: "PDF.pdf",
+          title: "Pending PDF",
+          filename: "PDF.pdf",
+          size: PDF.length,
+          sha256: createHash("sha256").update(PDF).digest("hex"),
+        },
+      ],
+    }),
+    "PDF.md": "---\npageType: file\n---\n",
+    "PDF.pdf": PDF,
+  };
+  if (kind === "mixed") {
+    const pageId = randomUUID();
+    files["Board.md"] = "---\npageType: whiteboard\n---\n";
+    files["Board.nibloft-surface.json"] = JSON.stringify({
+      format: "nibloft-surface",
+      version: 1,
+      pageId,
+      pageType: "whiteboard",
+      title: "Pending board",
+      exportedAt: "2026-01-05T12:00:00.000Z",
+      scopes: [{ id: pageId, kind: "board", order: "a0", height: null, paper: null }],
+      items: [],
+    });
+  }
+  return zip(files);
+}
+
+function response<T>(res: LightMyRequestResponse, status = 200) {
+  expect(res.statusCode, res.body).toBe(status);
+  return res.json<T>();
+}
+
+async function teamImportFixture(device = false) {
+  const member = await inviteUser(app, boris, { name: "Importer", email: "importer@example.test", password: "fixture-password" });
+  const memberId = await member.id();
+  const anon = new Client(app);
+  const { secret } = response<{ secret: string }>(
+    await boris.post("/api/admin/machine-keys", { name: "Import fixture", scope: { kind: "instance" }, actions: ["teams:write", "members:write"] }),
+  );
+  const machine = (method: string, route: string, body?: unknown) => anon.request(method, "/api/machine/v1" + route, body, bearer(secret));
+  const { team } = response<{ team: { id: string } }>(await machine("POST", "/teams", { name: "Import team", ownerId: await boris.id() }), 201);
+  const membership = `/teams/${team.id}/members/${memberId}`;
+  const join = async () => response(await machine("PUT", membership, { role: "member" }), 201);
+  await join();
+  const space = async () =>
+    response<{ workspace: { id: string } }>(await boris.post(`/api/teams/${team.id}/workspaces`, { name: "Import space" })).workspace.id;
+  const workspaceId = await space();
+  const access = device ? bearer((await signInDevice(anon, member)).access_token) : {};
+  const actor = device ? anon : member;
+  const start = (filename: string, data: string | Buffer, parentId?: string) => {
+    const upload = form({ workspaceId, ...(parentId ? { parentId } : {}) }, [{ name: filename, data }]);
+    return actor.post(importPath, upload.body, {
+      ...upload.headers,
+      ...access,
+      ...(device ? { "idempotency-key": timeOrderedId(), "x-nibloft-generation": mobileGeneration(app.db) } : {}),
+    });
+  };
+  const status = () => actor.request("GET", importPath + "?workspaceId=" + workspaceId, undefined, access);
+  const poll = async () => response<{ job: FileImportJob }>(await status()).job;
+  return {
+    member,
+    memberId,
+    workspaceId,
+    space,
+    start,
+    status,
+    poll,
+    join,
+    grant: (role: "editor" | "viewer", id = workspaceId) => boris.put(`/api/workspaces/${id}/members`, { userId: memberId, role }),
+    remove: async () => expect((await machine("DELETE", membership)).statusCode).toBe(204),
+    usage: () => storageUsage(app.db, { kind: "team", id: team.id }),
+  };
+}
+
+async function checkPausedImport(
+  fixture: Awaited<ReturnType<typeof teamImportFixture>>,
+  started: Promise<LightMyRequestResponse>,
+  resume: () => void,
+  change: () => Promise<void>,
+  restoreReadAccess?: () => Promise<void>,
+) {
+  try {
+    expect(response<{ job: FileImportJob }>(await started).job.status).toBe("running");
+    await change();
+  } finally {
+    const completion = nextImportCompletion(app);
+    resume();
+    await completion;
+  }
+  await restoreReadAccess?.();
+  expect(await fixture.poll()).toMatchObject({ status: "failed", errorCode: "not_found", report: { files: 0 } });
+  expect(fixture.usage()).toEqual({ usedBytes: 0, reservedBytes: 0 });
+  expect(app.db.select().from(attachments).all()).toEqual([]);
+}
+
+describe("import publication authorization", () => {
+  it("stops a browser import before page creation when its team removes the editor, while personal work continues", async () => {
+    const f = await teamImportFixture();
+    response(await f.grant("editor"));
+    const archive = await zip({ "Unpublished title.md": secretText });
+    const open = yauzl.open;
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => (resume = resolve));
+    const opening = vi.spyOn(yauzl, "open").mockImplementation((...args) => {
+      void gate.then(() => open(...args));
+    });
+    const personal = await f.member.personalWorkspace();
+    await checkPausedImport(
+      f,
+      f.start("pending.zip", archive),
+      resume,
+      async () => {
+        expect(opening).toHaveBeenCalledOnce();
+        await f.remove();
+        expect(response<{ error: string }>(await f.status(), 404).error).toBe("not_found");
+        const upload = form({ workspaceId: personal }, [{ name: "Independent.txt", data: "Personal import body" }]);
+        const personalCompletion = nextImportCompletion(app);
+        response(await f.member.post(importPath, upload.body, upload.headers));
+        await personalCompletion;
+        expect(response<{ job: FileImportJob }>(await f.member.get(importPath + "?workspaceId=" + personal)).job.status).toBe("done");
+      },
+      async () => {
+        expect(response<{ error: string }>(await f.status(), 404).error).toBe("not_found");
+        await f.join();
+        response(await f.grant("viewer"));
+      },
+    );
+    expect(app.db.select().from(pages).where(eq(pages.workspaceId, f.workspaceId)).all()).toEqual([]);
+    expect((await f.poll()).report.pages).toBe(0);
+    expect((await f.start("pending.zip", archive)).statusCode).toBe(404);
+  });
+
+  it.each([
+    { device: false, change: "downgrade the original page grant" },
+    { device: true, change: "move the destination to a different workspace" },
+    { device: true, change: "move the created page outside the destination" },
+  ])("stops before publishing a document and its attachment if owners $change", async ({ device, change }) => {
+    const f = await teamImportFixture(device);
+    const parentId = await boris.createPage(f.workspaceId, "Destination");
+    const share = (id: string, role: "viewer" | "editor") => boris.put(`/api/pages/${id}/shares`, { userId: f.memberId, role });
+    response(await share(parentId, "editor"));
+    const data = `<h1>Import shell</h1><p>${secretText}</p><p><img src="data:image/png;base64,${PNG.toString("base64")}"></p>`;
+    const store = fileStore(app.config.dataDir);
+    const put = store.putBuffer.bind(store);
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => (resume = resolve));
+    let stagedId: string | undefined;
+    vi.spyOn(store, "putBuffer").mockImplementationOnce(async (...args) => {
+      const size = await put(...args);
+      stagedId = args[0];
+      await gate;
+      return size;
+    });
+    let shellId = "";
+    await checkPausedImport(
+      f,
+      f.start("pending.html", data, parentId),
+      resume,
+      async () => {
+        await expect.poll(async () => (stagedId ? "staged" : (await f.poll()).errorCode)).toBe("staged");
+        expect(f.usage()).toEqual({ usedBytes: 0, reservedBytes: PNG.length });
+        expect((await boris.get(`/api/attachments/${stagedId}`)).statusCode).toBe(404);
+        shellId = app.db.select().from(pages).where(eq(pages.parentId, parentId)).get()!.id;
+        if (change === "downgrade the original page grant") {
+          response(await share(shellId, "editor"));
+          response(await share(parentId, "viewer"));
+        } else if (change === "move the destination to a different workspace") {
+          const other = await f.space();
+          response(await f.grant("editor", other));
+          response(await boris.post(`/api/pages/${parentId}/move`, { workspaceId: other, parentId: null }));
+        } else {
+          response(await f.grant("editor"));
+          response(await boris.post(`/api/pages/${shellId}/move`, { parentId: null }));
+        }
+      },
+      change === "move the destination to a different workspace"
+        ? async () => {
+            expect(response<{ error: string }>(await f.status(), 404).error).toBe("not_found");
+            response(await boris.post(`/api/pages/${parentId}/move`, { workspaceId: f.workspaceId, parentId: null }));
+          }
+        : undefined,
+    );
+    for (const reader of [boris, f.member]) {
+      expect(response<{ markdown: string }>(await reader.get(`/api/pages/${shellId}/content`)).markdown).not.toContain(secretText);
+    }
+    expect((await boris.get(`/api/attachments/${stagedId}`)).statusCode).toBe(404);
+    expect(await store.size(stagedId!)).toBeNull();
+  });
+
+  it.each(["File", "mixed"] as const)("rolls back a staged %s ZIP when the device user rejoins with viewer access", async (kind) => {
+    const f = await teamImportFixture(true);
+    response(await f.grant("editor"));
+    response(await boris.put("/api/admin/settings", { pageTypes: { file: true, whiteboard: true } }));
+    const archive = await typedArchive(kind);
+    const store = fileStore(app.config.dataDir);
+    const put = store.putFile.bind(store);
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => (resume = resolve));
+    let stagedId: string | undefined;
+    vi.spyOn(store, "putFile").mockImplementationOnce(async (...args) => {
+      const size = await put(...args);
+      stagedId = args[0];
+      await gate;
+      return size;
+    });
+    await checkPausedImport(f, f.start("pending.zip", archive), resume, async () => {
+      await expect.poll(async () => (stagedId ? "staged" : (await f.poll()).errorCode)).toBe("staged");
+      expect(f.usage()).toEqual({ usedBytes: 0, reservedBytes: PDF.length });
+      await f.remove();
+      await f.join();
+      response(await f.grant("viewer"));
+    });
+    expect(app.db.select().from(pages).where(eq(pages.workspaceId, f.workspaceId)).all()).toEqual([]);
+    expect(app.db.select().from(surfaceHeads).all()).toEqual([]);
+    expect(await store.size(stagedId!)).toBeNull();
+  });
+});
+
 describe("import from files", () => {
+  it.each(["File", "mixed", "Markdown"] as const)("imports a %s ZIP as the first upload on a fresh instance", async (kind) => {
+    response(await boris.put("/api/admin/settings", { pageTypes: { file: true, whiteboard: true } }));
+    expect(fs.readdirSync(uploadsDir(app.config.dataDir))).toEqual([]);
+    const markdown = kind === "Markdown";
+    const archive = markdown ? await zip({ "Note.md": "# Note\n\n![Photo](photo.png)", "photo.png": PNG }) : await typedArchive(kind);
+    const job = await runImport([{ name: "first.zip", data: archive }]);
+    expect(job.report.files).toBe(1);
+    const stored = app.db.select().from(attachments).all();
+    expect(stored).toEqual([expect.objectContaining({ filename: markdown ? "photo.png" : "PDF.pdf" })]);
+    const { id, pageId } = stored[0]!;
+    if (markdown) expect(find(contentOf(pageId), "image")[0]?.attrs?.src).toBe(`/api/attachments/${id}`);
+    else expect(live().find((page) => page.id === pageId)).toMatchObject({ pageType: "file", ...(kind === "File" && { parentId: null }) });
+    if (kind === "mixed") expect(live().some(({ pageType }) => pageType === "whiteboard")).toBe(true);
+    const original = await boris.get(`/api/attachments/${id}`);
+    expect(original.statusCode).toBe(200);
+    expect(original.rawPayload).toEqual(markdown ? PNG : PDF);
+    expect(fs.readdirSync(uploadsDir(app.config.dataDir))).toEqual([id]);
+  });
+
+  it.each(["linked archive image", "unlinked archive image", "embedded HTML image"])("preserves existing bytes and retries a rejected %s", async (kind) => {
+    const scope = { kind: "instance" } as const;
+    const seeded = await zip({ "Previous.md": "# Previous\n\n![Photo](old.png)", "old.png": PNG });
+    await runImport([{ name: "previous.zip", data: seeded }]);
+    const original = app.db.select().from(attachments).get()!;
+    const account = { kind: "account", id: await boris.id() } as const;
+    patchPolicy(app.db, account, 0, { limits: { storageBytes: PNG.length } });
+    const upload =
+      kind === "embedded HTML image"
+        ? { name: "Home.html", data: `<html><body><img src="data:image/png;base64,${PNG.toString("base64")}"></body></html>` }
+        : {
+            name: "vault.zip",
+            data: await zip({
+              "Vault/Home.md": kind === "linked archive image" ? "# Home\n\n![[photo.png]]" : "# Home\n\nAn unlinked photo",
+              "Vault/photo.png": PNG,
+            }),
+          };
+    const failed = await runImport([upload], {}, boris, "failed");
+    expect(failed).toMatchObject({ errorCode: "storage_limit", error: tIn("fr", "policy.storageLimit"), report: { files: 0 } });
+    expect(app.db.select().from(attachments).all()).toEqual([expect.objectContaining({ id: original.id })]);
+    const store = fileStore(app.config.dataDir);
+    const storedIds: string[] = [];
+    for await (const { id } of store.list()) storedIds.push(id);
+    expect(storedIds).toEqual([original.id]);
+    expect(storageUsage(app.db, account)).toEqual({ usedBytes: PNG.length, reservedBytes: 0 });
+    expect(storageUsage(app.db, scope)).toEqual({ usedBytes: PNG.length, reservedBytes: 0 });
+
+    expect((await boris.post(`/api/import/files/${failed.id}/undo`)).statusCode).toBe(200);
+    await runImport([{ name: "text.md", data: "# Text only\n\nThis still imports." }]);
+    patchPolicy(app.db, account, 1, { limits: { storageBytes: PNG.length * 2 } });
+    const retried = await runImport([upload]);
+    expect(retried.report.files).toBe(1);
+    for (const { id } of app.db.select().from(attachments).all()) expect(await store.read(id)).toEqual(PNG);
+    expect(storageUsage(app.db, account)).toEqual({ usedBytes: PNG.length * 2, reservedBytes: 0 });
+    expect(storageUsage(app.db, scope)).toEqual({ usedBytes: PNG.length * 2, reservedBytes: 0 });
+  });
+
   it.each(["workspaceId", "parentId"])("rejects a %s field after a file without starting an import", async (field) => {
     const parent = await boris.createPage(ws, "Archives");
     const before = live();

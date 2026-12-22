@@ -1,22 +1,32 @@
 import { randomBytes } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { and, eq, or, sql } from "drizzle-orm";
-import { ssoSettingsInput, t } from "@nibloft/shared";
+import { ssoSettingsInput, t, type SsoSettingsInput } from "@nibloft/shared";
 import { hashToken } from "../auth/tokens.js";
 import { hashPassword } from "../auth/password.js";
 import { invitations, users } from "../db/schema.js";
+import { ssoIdentities } from "../db/sso-schema.js";
+import type { DbLike } from "../db/index.js";
+import { browserNeedsSetup } from "../first-run.js";
 import { parseBody, requireAdmin } from "../http.js";
 import { requestLocale } from "../i18n.js";
-import type { SsoIdentity } from "../sso.js";
+import { SSO_LINK_STATE_PREFIX, type SsoIdentity } from "../sso.js";
 import { guestsAllowed, isGuest } from "../guests.js";
 import { invitationAcceptanceStatus, openInvitation, redeemInvitation } from "../invitations.js";
-import { createUser, type UserRow } from "../users.js";
+import { insertUser, type UserRow } from "../users.js";
 import { stepUpSsoStart } from "../mobile/parity/account-admin/step-up.js";
 import { startSession } from "./session-cookie.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";
+import { registerSsoLinkRoutes } from "./sso-link.js";
 
 const STATE_COOKIE = "nibloft_sso";
 const STATE_PATH = "/api/auth/sso";
+type LoginFailure = "no_account" | "disabled" | "no_email" | "unverified_email" | "not_linked" | "failed";
+type NewAccount = {
+  input: Omit<Parameters<typeof insertUser>[1], "passwordHash" | "role">;
+  role: UserRow["role"];
+  invitationId?: string;
+};
 
 /** SSO settings, for administrators. */
 export const ssoAdminRoutes: FastifyPluginAsync = async (app) => {
@@ -62,6 +72,7 @@ export const ssoAdminRoutes: FastifyPluginAsync = async (app) => {
 /** Signing in through the provider: off to it, and back. */
 export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
   const { db, sso } = app;
+  const linkCallback = registerSsoLinkRoutes(app);
   const secure = app.config.appUrl.startsWith("https://");
   const back = (reply: FastifyReply, error: string) =>
     reply.redirect(`/login?sso_error=${error}`);
@@ -72,14 +83,14 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
     async (req, reply) => {
       const next = safeNext(req.query.next);
       const freshSince = stepUpSsoStart(req, next) ? Date.now() : undefined;
-      const { url, state, nonce, verifier } = await sso.begin(freshSince !== undefined);
+      const { url, state, nonce, verifier, revision } = await sso.begin(freshSince !== undefined);
       const invite =
         typeof req.query.invite === "string"
           ? req.query.invite.slice(0, 200)
           : undefined;
       reply.setCookie(
         STATE_COOKIE,
-        JSON.stringify({ state, nonce, verifier, next, invite, freshSince }),
+        JSON.stringify({ state, nonce, verifier, revision, next, invite, freshSince }),
         {
           path: STATE_PATH,
           httpOnly: true,
@@ -97,6 +108,9 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
     "/callback",
     { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
     async (req, reply) => {
+      if (typeof req.query.state === "string" && req.query.state.startsWith(SSO_LINK_STATE_PREFIX)) {
+        return linkCallback(req, reply);
+      }
       const raw = req.cookies[STATE_COOKIE];
       reply.clearCookie(STATE_COOKIE, { path: STATE_PATH });
       const unsigned = raw ? req.unsignCookie(raw) : null;
@@ -104,6 +118,7 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
         state: string;
         nonce: string;
         verifier: string;
+        revision: string;
         next: string;
         invite?: string;
         freshSince?: number;
@@ -115,55 +130,79 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
         saved = null;
       }
       if (req.query.error) return back(reply, "denied");
-      if (!saved || !req.query.code || req.query.state !== saved.state)
+      if (!saved || !saved.revision || !req.query.code || req.query.state !== saved.state)
         return back(reply, "expired");
-      const provider = sso.config();
-      if (!provider) return back(reply, "failed");
-      const sameProvider = () => {
-        const current = sso.config();
-        return current?.issuer === provider.issuer && current.clientId === provider.clientId;
-      };
+      const { next, revision, invite, freshSince } = saved;
       let who: SsoIdentity;
       try {
-        who = await sso.finish(req.query.code, saved.nonce, saved.verifier, saved.freshSince);
+        who = await sso.finish(req.query.code, saved);
       } catch (err) {
         req.log.warn({ err }, "SSO sign-in failed");
         return back(reply, "failed");
       }
-      if (!sameProvider()) return back(reply, "failed");
-      const found = await account(who, saved.invite, requestLocale(req), req);
+      const signIn = (found: UserRow, provider: SsoSettingsInput) => {
+        startSession(app, reply, found.id, provider.sessionHours * 3600_000, provider.issuer, stepUpSsoStart(req, next) ? freshSince : undefined);
+        audit(db, req, { action: "auth.login", actor: found, details: { method: "sso" } });
+        return found;
+      };
+      // Check the settings revision under the same write lock as linking or starting a session.
+      let found = db.transaction((tx) => {
+        const provider = sso.callbackConfig(revision);
+        if (!provider) return "failed";
+        const result = account(tx, provider, who, invite, req);
+        return typeof result === "string" || "input" in result ? result : signIn(result, provider);
+      }, { behavior: "immediate" });
+      if (typeof found !== "string" && "input" in found) {
+        const { input, invitationId, role } = found;
+        // Hash outside the transaction, then recheck the account and redeem the same invitation under the write lock.
+        const passwordHash = await hashPassword(randomBytes(32).toString("hex"));
+        found = db.transaction((tx) => {
+          const provider = sso.callbackConfig(revision);
+          if (!provider) return "failed";
+          if (browserNeedsSetup(tx) || linkedAccount(tx, who) || accountsByEmail(tx, input.email).length) return "no_account";
+          if (role === "guest" && !guestsAllowed(tx)) return "no_account";
+          const user = invitationId
+            ? redeemInvitation(db, invitationId, { ...input, passwordHash })
+            : insertUser(tx, { ...input, passwordHash, role });
+          if (!user) return "no_account";
+          bindIdentity(tx, user.id, who);
+          audit(tx, req, { action: "account.created", actor: user, details: { via: "sso", role: user.role, invited: !!invitationId } });
+          return signIn(user, provider);
+        }, { behavior: "immediate" });
+      }
       if (typeof found === "string") {
-        audit(db, req, { action: "auth.login_failed", actor: null, details: { email: who.email ?? null, method: "sso", reason: found } });
+        audit(db, req, { action: "auth.login_failed", actor: null, details: { email: who.email, method: "sso", reason: found } });
         return back(reply, found);
       }
-      if (!sameProvider()) return back(reply, "failed");
-      startSession(app, reply, found.id, sso.config()!.sessionHours * 3600_000, provider.issuer, stepUpSsoStart(req, saved.next) ? saved.freshSince : undefined);
-      audit(db, req, { action: "auth.login", actor: found, details: { method: "sso" } });
-      return reply.redirect(saved.next);
+      return reply.redirect(next);
     },
   );
 
-  /** The account for whoever signed in: already linked, found by address, invited, or made. */
-  async function account(
+  /** Resolve or link an existing account, or plan enrollment once a password placeholder is ready. */
+  function account(
+    db: DbLike,
+    c: SsoSettingsInput,
     who: SsoIdentity,
     inviteToken: string | undefined,
-    locale: ReturnType<typeof requestLocale>,
     req: FastifyRequest,
-  ): Promise<UserRow | "no_account" | "disabled" | "no_email" | "unverified_email" | "not_linked"> {
-    const c = sso.config()!;
+  ): UserRow | LoginFailure | NewAccount {
     const disabled = (user: UserRow) => user.disabled || (isGuest(user) && !guestsAllowed(db));
-    const linked = db.select().from(users).where(eq(users.ssoSubject, who.subject)).get();
+    const linked = linkedAccount(db, who);
     if (linked) return disabled(linked) ? "disabled" : linked;
     if (!who.email) return "no_email";
     if (who.emailVerified !== true && !(who.emailVerified === null && c.trustProviderEmail)) return "unverified_email";
-    const existing = db.select().from(users).where(sql`lower(${users.email}) = ${who.email}`).get();
+    const [existing, other] = accountsByEmail(db, who.email);
+    if (other) return "not_linked";
     if (existing) {
       if (!c.linkByEmail || !existing.emailVerified) return "not_linked";
-      if (existing.ssoSubject) return "no_account";
+      if (existing.ssoSubject !== null || db.select().from(ssoIdentities).where(eq(ssoIdentities.userId, existing.id)).get()) return "not_linked";
       if (disabled(existing)) return "disabled";
-      return db.update(users).set({ ssoSubject: who.subject }).where(eq(users.id, existing.id)).returning().get();
+      bindIdentity(db, existing.id, who);
+      return existing;
     }
 
+    // The local first administrator must exist before a provider can enroll an account.
+    if (browserNeedsSetup(db)) return "no_account";
     // An invitation: the link followed, or one sent to this address.
     const open = openInvitation();
     const inviteHash = inviteToken && hashToken(inviteToken);
@@ -180,7 +219,7 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
         .where(and(sql`lower(${invitations.email}) = ${who.email}`, open))
         .get();
     const matching = inv && (!inv.email || inv.email.toLowerCase() === who.email) ? inv : undefined;
-    const status = matching && db.transaction((tx) => invitationAcceptanceStatus(tx, matching), { behavior: "immediate" });
+    const status = matching && invitationAcceptanceStatus(db, matching);
     const usable = status === "usable" ? matching : undefined;
     const domain = who.email.split("@")[1]!;
     const allowed =
@@ -191,24 +230,33 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
     // Without an invitation, people arrive as the administrator chose: members, or guests who see nothing yet.
     const role = usable?.role ?? c.signupRole;
     if (role === "guest" && !guestsAllowed(db)) return "no_account";
-    // No password anyone knows: this account signs in through the provider.
-    const password = randomBytes(32).toString("hex");
-    const input = {
-      name: who.name ?? who.email.split("@")[0]!,
-      email: who.email,
-      emailVerified: true,
+    return {
+      input: {
+        name: who.name ?? who.email.split("@")[0]!,
+        email: who.email,
+        emailVerified: true,
+        locale: requestLocale(req),
+      },
       role,
-      locale,
-      ssoSubject: who.subject,
+      invitationId: usable?.id,
     };
-    const created = usable
-      ? redeemInvitation(db, usable.id, { ...input, passwordHash: await hashPassword(password) })
-      : await createUser(db, { ...input, password });
-    if (!created) return "no_account";
-    audit(db, req, { action: "account.created", actor: created, details: { via: "sso", role, invited: !!usable } });
-    return created;
   }
 };
+
+function linkedAccount(db: DbLike, { issuer, subject }: SsoIdentity) {
+  return db.select({ user: users }).from(ssoIdentities)
+    .innerJoin(users, eq(users.id, ssoIdentities.userId))
+    .where(and(eq(ssoIdentities.issuer, issuer), eq(ssoIdentities.subject, subject)))
+    .get()?.user;
+}
+
+function accountsByEmail(db: DbLike, email: string) {
+  return db.select().from(users).where(sql`lower(${users.email}) = ${email}`).limit(2).all();
+}
+
+function bindIdentity(db: DbLike, userId: string, { issuer, subject }: SsoIdentity) {
+  db.insert(ssoIdentities).values({ userId, issuer, subject }).run();
+}
 
 /** With SSO on and passwords off, only administrators still sign in with one. */
 export function passwordAllowed(

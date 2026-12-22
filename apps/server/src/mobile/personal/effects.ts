@@ -19,6 +19,7 @@ export function deliverPersonalEffect(app: FastifyInstance, effect: PersonalEffe
     return;
   }
   if (effect.type === "personal_timer") {
+    if (!app.plugins.mobileTimer(effect.userId)) return;
     app.liveEvents.send(effect.userId, { type: "plugin", pluginId: "timer", data: effect.data });
     if (effect.stateRev !== undefined) {
       app.liveEvents.send(effect.userId, { type: "plugin", pluginId: "timer", data: { kind: "state", rev: effect.stateRev } });

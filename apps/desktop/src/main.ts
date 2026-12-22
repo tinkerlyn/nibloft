@@ -271,6 +271,7 @@ function run(): void {
       mainContents: () => mainWindow?.webContents ?? null,
       platform,
       appVersion: version,
+      directDistribution: !process.mas && !process.windowsStore,
       signIn: { start: startSignIn, cancel: () => browserSignIn.cancel() },
     });
 

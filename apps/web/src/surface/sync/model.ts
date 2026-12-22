@@ -19,6 +19,8 @@ import { itemBounds } from "../bounds";
 import { uuidv7 } from "../ids";
 import type { CommitResult, SurfaceIntent } from "../store";
 
+import type { DraftBinding } from "../../team-draft-recovery/client";
+
 export type Manifest = SurfaceManifest | PublicSurfaceManifest;
 export type Row = SurfaceItem | (SurfaceTombstone & { scopeId?: string });
 export type ScopeRead = { cursor: number; rows: Map<string, Row> };
@@ -33,6 +35,7 @@ export interface Gesture {
   scopes: ScopeEffect[];
   touched: string[];
   intent?: SurfaceIntent;
+  teamDraft?: DraftBinding;
   phase: "queued" | "sent" | "acknowledged" | "recovery";
   uncertain?: boolean;
   position?: number;
@@ -41,6 +44,7 @@ export interface Gesture {
   covered?: string[];
   acknowledgedAt?: number;
   confirmed?: string[];
+  heldForAccess?: boolean;
   failure?: Failure;
   receipt?: Extract<CommitResult, { outcome: "applied" }>;
 }
@@ -62,6 +66,7 @@ export const emptyPage = (): PageState => ({ head: 0, reads: new Map(), journal:
 export const sameEpoch = (a: SurfaceEpoch, b: SurfaceEpoch) => a.incarnation === b.incarnation && a.generation === b.generation;
 export const isLive = (row: Row | undefined): row is SurfaceItem => !!row && "payload" in row;
 export const outstanding = (gesture: Gesture) => gesture.phase === "queued" || gesture.phase === "sent";
+export const storageRefused = (gesture: Gesture) => gesture.phase === "recovery" && gesture.failure?.error === "storage_limit";
 export const openScopes = (manifest: Manifest) => manifest.scopes.filter((s) => s.kind === (manifest.pageType === "notebook" ? "sheet" : "board"));
 
 export type Draft = {
@@ -124,13 +129,26 @@ export function failGestures(state: PageState, ids: Iterable<string>, failure: F
 export function forgetPrivateState(state: PageState, accountId: string, reason: "access" | "version"): PageState {
   const journal = new Map<string, Gesture>();
   for (const [id, entry] of state.journal) {
+    if (entry.phase === "acknowledged") continue;
+    if (reason === "access" || entry.heldForAccess || entry.teamDraft) {
+      journal.set(id, {
+        ...entry,
+        phase: "recovery",
+        batch: undefined,
+        heldForAccess: true,
+        uncertain: entry.uncertain ?? entry.phase === "sent",
+        failure: entry.failure ?? { outcome: "rejected", error: "access" },
+      });
+      continue;
+    }
+    if (storageRefused(entry)) continue;
     const items = entry.items.filter(({ before, after, privateCopy }) => !privateCopy && (before ?? (after as SurfaceItem)).createdBy === accountId);
     // Keep only authored item mutations. Scope descriptions can contain extension data from other authors.
     const authoredIds = new Set(items.map(({ after }) => after.id));
     const mutations = entry.operation.mutations.filter((m) =>
       m.op === "create" ? authoredIds.has(m.item.id) : (m.op === "update" || m.op === "delete") && authoredIds.has(m.id),
     );
-    if (!mutations.length || entry.phase === "acknowledged") continue;
+    if (!mutations.length) continue;
     journal.set(id, {
       operation: { ...entry.operation, mutations },
       items,
@@ -143,7 +161,7 @@ export function forgetPrivateState(state: PageState, accountId: string, reason: 
       failure: { outcome: "rejected", error: reason },
     });
   }
-  return { ...emptyPage(), frozen: state.frozen, journal, unavailable: reason };
+  return { ...emptyPage(), frozen: state.frozen, nextPosition: state.nextPosition, journal, unavailable: reason };
 }
 
 /** Keeps raw authored data for a gesture that could not safely be projected or sent. */

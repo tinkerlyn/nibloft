@@ -1,3 +1,4 @@
+import { visibleCommand } from "../../../policy/pending";
 import type { TimerSessionPrompt } from "../../../reuse/timer";
 import { completedCandidates } from "../tracking/model";
 import { holdLogsForFailedTimerWrites, resolveTimerPromptLogs, type ClaimTimerLog } from "../tracking/journal";
@@ -21,6 +22,7 @@ import {
 } from "./clock";
 import { legacyTimerPatch, patchesUnchanged } from "./preferences";
 import { readTimerState, type TimerCommand, type TimerEffect, type TimerPreferencesPatch } from "./wire";
+import { runFor, withoutTimerScope, type TrackedRun } from "../tracking/destination";
 
 export type TimerNotice = "disabled" | "conflict" | "updated" | "saveError" | "permissionRefused";
 export type TimerSnapshot = {
@@ -43,6 +45,7 @@ export type TimerSnapshot = {
   prompt?: TimerSessionPrompt;
   checkedPromptSession?: number;
   activity?: { session: number; at: number };
+  trackedRun?: TrackedRun;
   completions: TimerAlert[];
   signal: TimerAlert | null;
   scheduled: TimerAlert | null;
@@ -85,7 +88,7 @@ export function collectCompletions(snapshot: TimerSnapshot, events: TimerAlert[]
 
 export function* discardTimerTail(tx: WriteTransaction, ids: string[]): Task<void> {
   if (!ids.length) return;
-  yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE id IN (SELECT value FROM json_each(?)) AND state IN ('queued', 'sent')", [
+  yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE id IN (SELECT value FROM json_each(?)) AND state IN ('queued', 'sent') AND ${visibleCommand}`, [
     JSON.stringify(ids),
   ]);
 }
@@ -135,6 +138,7 @@ export function* changeTimerCapability(tx: WriteTransaction, current: TimerSnaps
       prompt: undefined,
       checkedPromptSession: undefined,
       activity: undefined,
+      trackedRun: undefined,
       notice: !enabled && (current.state.status !== "idle" || current.notice === "permissionRefused") ? "disabled" : current.notice,
     },
     source,
@@ -169,7 +173,8 @@ export function* applyTimerFrame(tx: WriteTransaction, frame: TimerFrame, contex
   const observedClock = server.status === "idle" ? clock : { ...clock, serverMs: Math.max(clock.serverMs, timerAnchor(server)) };
   const sync = { context, prefs, prefsRevision, clock: sameState && sameClock ? previous.clock : observedClock };
   if (current.pending.length) {
-    yield* saveTimer(tx, { ...current, server, sync });
+    const localWrite = sameState || (server.writeId !== undefined && current.pending.includes(server.writeId));
+    yield* saveTimer(tx, { ...current, server, sync, trackedRun: localWrite ? current.trackedRun : withoutTimerScope(current.trackedRun) });
     return;
   }
   // A browser may publish the next phase before our own deadline callback.
@@ -187,7 +192,8 @@ export function* applyTimerFrame(tx: WriteTransaction, frame: TimerFrame, contex
   let shortLog = current.shortLog;
   if (claim && reached && current.state.trackerId && moved.events.length) {
     for (const log of completedCandidates(current.state, moved.events, current.prefs)) {
-      shortLog = (yield* claim(tx, { ...log, checkedPromptSession: current.checkedPromptSession }, context, undefined, current.prompt?.kind === "max" ? current.prompt.session : undefined)) ?? shortLog;
+      const run = withoutTimerScope(runFor(current.trackedRun, log.state, context.generation));
+      shortLog = (yield* claim(tx, { ...log, run, checkedPromptSession: current.checkedPromptSession }, context, undefined, current.prompt?.kind === "max" ? current.prompt.session : undefined)) ?? shortLog;
     }
   }
   const completed = reached ? collectCompletions(current, moved.events) : current;
@@ -215,6 +221,7 @@ export function* applyTimerFrame(tx: WriteTransaction, frame: TimerFrame, contex
     enabled: true,
     synced: true,
     state,
+    trackedRun: sameState ? runFor(current.trackedRun, state, context.generation) : withoutTimerScope(runFor(current.trackedRun, state, context.generation)),
     server,
     prefs,
     sync,
@@ -316,6 +323,7 @@ function* receiveSyncedOutcome(
     phaseBase: undefined,
     legacyPaused: undefined,
     state: server ?? initialState(),
+    trackedRun: server && sync ? withoutTimerScope(runFor(current.trackedRun, server, sync.context.generation)) : undefined,
     prompt: keepPrompt ? prompt : undefined,
     prefs: sync?.prefs ?? defaults,
     notice: satisfied
@@ -347,7 +355,7 @@ export function* receiveTimerOutcome(
     return;
   }
   if (outcome?.outcome !== "applied") {
-    yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE id = ?", [id]);
+    yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE id = ? AND ${visibleCommand}`, [id]);
   }
   if (!current.enabled || !current.pending.includes(id)) return;
   const field = outcome?.outcome === "applied" ? outcome.target.fields.state : outcome?.outcome === "conflicted" ? outcome.current.fields.state : undefined;

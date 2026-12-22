@@ -10,6 +10,7 @@ import { useReminderNotifications, useReminders } from "../lib/reminders";
 import { useCommentNotifications } from "../comments/queries";
 import { t, type PageSummary, type SidebarItem, type WorkspaceSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
+import { captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import { keys, useFavorites, useRefreshPages, useSharedPages, useWorkspacePages, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { WhatsNewDialog } from "./WhatsNew";
@@ -22,7 +23,11 @@ import { SidebarBrand } from "./SidebarBrand";
 import { useSidebarBranding } from "../lib/sidebarBranding";
 import { DesktopUpdateNotice } from "./DesktopUpdateNotice";
 import { SidebarFooter } from "./SidebarFooter";
-import { Button, CancelButton, ErrorText, Field, Modal } from "./ui";
+import { Select } from "./ui";
+import { CreateWorkspaceDialog, type UnconfirmedWorkspace } from "../team-workspaces/CreateWorkspaceDialog";
+import { groupWorkspaces, teamLabel } from "../team-workspaces/client";
+import { teamWorkspaceText } from "../team-workspaces/messages";
+import { useTeamWorkspaces } from "../team-workspaces/queries";
 import { usePlugins } from "../plugins/registry";
 import { PluginAppWidgets } from "../plugins/AppContributions";
 import { usePluginPageCache } from "../plugins/currentPage";
@@ -53,13 +58,23 @@ export function AppShell() {
   // The logo and name above the shortcuts: a per-browser choice (My account › Appearance).
   const showBrand = useSidebarBranding(user?.id ?? "");
   const workspaces = useWorkspaces();
+  const { discovery, scope } = useTeamWorkspaces();
+  const teams = discovery.isSuccess ? (discovery.data ?? []) : [];
+  const spaces = workspaces.data ?? [];
+  const [selectedContext, setSelectedContext] = useState<{ scope: string; value: string }>();
+  const context =
+    selectedContext?.scope === scope && (selectedContext.value === "personal" || teams.some(({ id }) => selectedContext.value === `team:${id}`))
+      ? selectedContext.value
+      : "all";
+  const setContext = (value: string) => setSelectedContext({ scope, value });
   const qc = useQueryClient();
   // Loaded ahead: page editors wait for the plugins' blocks before opening.
   usePlugins();
   usePluginPageCache();
   useLiveEvents(!!user);
   useTabsSync(user?.id);
-  const [creatingWorkspace, setCreatingWorkspace] = useState(false);
+  const [creatingWorkspace, setCreatingWorkspace] = useState<string>();
+  const [unconfirmedWorkspace, setUnconfirmedWorkspace] = useState<{ scope: string; outcome?: UnconfirmedWorkspace }>();
   const [searching, setSearching] = useState(false);
   const [capturing, setCapturing] = useState(false);
   // Pages have their own header, with the menu button.
@@ -94,7 +109,7 @@ export function AppShell() {
   const creationDialog = useAppActions({
     gallery: openGallery,
     capture: () => setCapturing(true),
-    newSpace: () => setCreatingWorkspace(true),
+    newSpace: () => setCreatingWorkspace(scope),
   });
 
   const shortcuts = (
@@ -108,11 +123,42 @@ export function AppShell() {
     <>
       <nav className="min-h-0 flex-1 space-y-6 overflow-y-auto px-2 py-3">
         {shown("favorites") && <FavoritesSection />}
-        <SpaceList spaces={workspaces.data ?? []} />
+        {teams.length > 0 ? (
+          <div className="space-y-4">
+            <Select className="w-full" aria-label={teamWorkspaceText("context")} value={context} onChange={(e) => setContext(e.target.value)}>
+              <option value="all">{teamWorkspaceText("all")}</option>
+              <option value="personal">{teamWorkspaceText("personal")}</option>
+              {teams.map((team) => (
+                <option key={team.id} value={`team:${team.id}`}>
+                  {teamWorkspaceText("team")} · {teamLabel(team, teams)}
+                </option>
+              ))}
+            </Select>
+            {groupWorkspaces(teams, spaces)
+              .filter(({ team }) => context === "all" || context === (team ? `team:${team.id}` : "personal"))
+              .map(({ team, spaces: group }) => (
+                <div key={team ? `team:${team.id}` : "personal"}>
+                  {context === "all" && (
+                    <SectionHeader
+                      icon={team ? <Users size={12} /> : null}
+                      label={team ? `${teamWorkspaceText("team")} · ${teamLabel(team, teams)}` : teamWorkspaceText("personal")}
+                    />
+                  )}
+                  {group.length || !team ? (
+                    <SpaceList spaces={group} allSpaces={spaces} distinguishNames />
+                  ) : (
+                    <p className="px-2 text-sm text-neutral-500">{teamWorkspaceText("noSpaces")}</p>
+                  )}
+                </div>
+              ))}
+          </div>
+        ) : (
+          <SpaceList spaces={spaces} />
+        )}
         {shown("shared") && <SharedSection />}
         {!guest && shown("newSpace") && (
           <button
-            onClick={() => setCreatingWorkspace(true)}
+            onClick={() => setCreatingWorkspace(scope)}
             className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-neutral-500 hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60"
           >
             <Plus size={16} /> {t("workspace.new")}
@@ -148,7 +194,19 @@ export function AppShell() {
             <Outlet />
           </ChunkErrorBoundary>
         </SplitView>
-        {creatingWorkspace && <CreateWorkspaceDialog onClose={() => setCreatingWorkspace(false)} />}
+        {creatingWorkspace === scope && user && !guest && (
+          <CreateWorkspaceDialog
+            key={scope}
+            accountId={user.id}
+            unconfirmed={unconfirmedWorkspace?.scope === scope ? unconfirmedWorkspace.outcome : undefined}
+            setUnconfirmed={(outcome) => setUnconfirmedWorkspace({ scope, outcome })}
+            onClose={() => setCreatingWorkspace(undefined)}
+            onCreated={(destination) => {
+              setContext(destination === "personal" ? "personal" : `team:${destination.id}`);
+              setCreatingWorkspace(undefined);
+            }}
+          />
+        )}
         {searching && <SearchDialog onClose={() => setSearching(false)} />}
         <WhatsNewDialog />
         <Toasts />
@@ -169,7 +227,9 @@ function SectionHeader({ icon, label }: { icon: React.ReactNode; label: string }
     <div className="group flex items-center justify-between px-2 pb-1.5">
       <span className="flex min-w-0 items-center gap-2 text-xs font-medium uppercase tracking-wide text-neutral-500">
         {icon}
-        <span className="truncate">{label}</span>
+        <span className="truncate" title={label}>
+          {label}
+        </span>
       </span>
     </div>
   );
@@ -179,7 +239,15 @@ function SectionHeader({ icon, label }: { icon: React.ReactNode; label: string }
 const SPACE_TYPE = "application/x-nibloft-space";
 
 /** The user's spaces, in their own order: a space is dragged by its name to another place in the list. */
-function SpaceList({ spaces }: { spaces: WorkspaceSummary[] }) {
+function SpaceList({
+  spaces,
+  allSpaces = spaces,
+  distinguishNames = false,
+}: {
+  spaces: WorkspaceSummary[];
+  allSpaces?: WorkspaceSummary[];
+  distinguishNames?: boolean;
+}) {
   const { user } = useSession();
   const qc = useQueryClient();
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null);
@@ -191,10 +259,10 @@ function SpaceList({ spaces }: { spaces: WorkspaceSummary[] }) {
     const box = e.currentTarget.getBoundingClientRect();
     const after = e.clientY > box.top + box.height / 2;
     setDrop(null);
-    if (moved === target) return;
-    const ids = spaces.map((w) => w.id).filter((id) => id !== moved);
+    if (moved === target || !spaces.some(({ id }) => id === moved)) return;
+    const ids = allSpaces.map((w) => w.id).filter((id) => id !== moved);
     ids.splice(ids.indexOf(target) + (after ? 1 : 0), 0, moved);
-    const byId = new Map(spaces.map((w) => [w.id, w]));
+    const byId = new Map(allSpaces.map((w) => [w.id, w]));
     qc.setQueryData<WorkspaceSummary[]>(keys.workspaces, (old) => (old ? ids.flatMap((id) => byId.get(id) ?? []) : old));
     await api("/workspaces/order", { method: "POST", body: { workspaceIds: ids } }).catch(() => {
       // Offline: the server's order comes back below.
@@ -220,7 +288,11 @@ function SpaceList({ spaces }: { spaces: WorkspaceSummary[] }) {
           onDrop={(e) => void onDrop(e, ws.id)}
           data-space-section={ws.id}
         >
-          <WorkspaceSection workspace={ws} reorderable={spaces.length > 1} />
+          <WorkspaceSection
+            workspace={ws}
+            reorderable={spaces.length > 1}
+            label={distinguishNames && spaces.some(({ id, name }) => id !== ws.id && name === ws.name) ? `${ws.name} (${ws.id})` : ws.name}
+          />
         </div>
       ))}
     </div>
@@ -260,8 +332,9 @@ function SpaceIcon({ workspace }: { workspace: WorkspaceSummary }) {
   );
 }
 
-function WorkspaceSection({ workspace, reorderable }: { workspace: WorkspaceSummary; reorderable: boolean }) {
+function WorkspaceSection({ workspace, reorderable, label }: { workspace: WorkspaceSummary; reorderable: boolean; label: string }) {
   const { user } = useSession();
+  const canExport = captureContentAccess(undefined, workspace.id);
   const storageKey = `nibloft-space-collapsed:${user?.id}:${workspace.id}`;
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -323,7 +396,7 @@ function WorkspaceSection({ workspace, reorderable }: { workspace: WorkspaceSumm
         onDragLeave={() => setDropping(false)}
         onDrop={onDrop}
       >
-        <SpaceHeading name={workspace.name} expanded={!collapsed} onToggle={() => collapse(!collapsed)}>
+        <SpaceHeading name={label} expanded={!collapsed} onToggle={() => collapse(!collapsed)}>
           <SpaceIcon workspace={workspace} />
         </SpaceHeading>
         <TreeActions>
@@ -347,7 +420,7 @@ function WorkspaceSection({ workspace, reorderable }: { workspace: WorkspaceSumm
                     <FileUp size={16} /> {t("fileImport.menu")}
                   </button>
                 )}
-                <a role="menuitem" href={`/api/workspaces/${workspace.id}/export`} download onClick={close} className={actionItem}>
+                <a role="menuitem" href={`/api/workspaces/${workspace.id}/export`} download {...contentLinkEvents(canExport, close)} className={actionItem}>
                   <Download size={16} /> {t("workspace.export")}
                 </a>
               </>
@@ -468,45 +541,5 @@ function SharedSection() {
       <SectionHeader icon={<Share2 size={12} />} label={t("sidebar.shared")} />
       <PageTree nodes={buildTree(shared.data)} all={shared.data} workspaceId="" editable={false} />
     </div>
-  );
-}
-
-function CreateWorkspaceDialog({ onClose }: { onClose: () => void }) {
-  const [name, setName] = useState("");
-  const [error, setError] = useState<unknown>(null);
-  const qc = useQueryClient();
-  const navigate = useNavigate();
-  return (
-    <Modal title={t("workspace.new")} onClose={onClose}>
-      <form
-        className="space-y-4"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          try {
-            const res = await api<{ workspace: WorkspaceSummary }>("/workspaces", { method: "POST", body: { name } });
-            await qc.invalidateQueries({ queryKey: keys.workspaces });
-            onClose();
-            navigate(`/workspace/${res.workspace.id}`);
-          } catch (err) {
-            setError(err);
-          }
-        }}
-      >
-        <Field
-          label={t("workspace.name")}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={t("workspace.namePlaceholder")}
-          required
-          autoFocus
-        />
-        <p className="text-sm text-neutral-500">{t("workspace.newHelp")}</p>
-        <ErrorText error={error} />
-        <div className="flex justify-end gap-2">
-          <CancelButton onClose={onClose} />
-          <Button type="submit">{t("common.create")}</Button>
-        </div>
-      </form>
-    </Modal>
   );
 }

@@ -232,7 +232,7 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
     if (recovery.length || !catalog || replica.restoredFromBackup) return { catalogReady: false, frames: [], commands: [] };
     const frames = yield* readFrames(tx);
     const commands = yield* readOutbox(tx);
-    const fileCreates = yield* pendingFiles(tx);
+    const fileCreates = yield* pendingFiles(tx, replica);
     // Keep recovery addresses separate from catalog pages. These IDs grant
     // access to local draft work only, never to the removed page's content.
     // Text recovered from editor rows when access to a page ended or a restore could not place them is listed too,

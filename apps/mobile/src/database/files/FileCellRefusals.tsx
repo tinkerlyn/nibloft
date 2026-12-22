@@ -38,13 +38,13 @@ export function FileCellRefusals({
   const bytes = (value: number) =>
     new Intl.NumberFormat(intlLocale(locale, null), { style: "unit", unit: "megabyte", maximumFractionDigits: 0 }).format(value / 1048576);
   const heldEntries = (held?.files ?? []).map((file) => {
-    const { title, label, message } = describeHeldFile(file, t);
+    const { title, label, message, retryLabel } = describeHeldFile(file, t);
     return (
       <View key={file.id} style={style}>
         <Text style={titleStyle}>{title}</Text>
         <Text style={textStyle}>{label}</Text>
         <Text style={textStyle}>{message}</Text>
-        {button(t("mobileDatabase.addAgain"), () => void held!.addAgain(file.id).catch(failed))}
+        {button(retryLabel, () => void held!.addAgain(file.id).catch(failed))}
         {button(t("mobileSidebar.discard"), () => void held!.discard(file.id).catch(failed))}
       </View>
     );

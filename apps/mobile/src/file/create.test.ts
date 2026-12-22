@@ -16,6 +16,7 @@ it.each([
 });
 
 it("uses the server's actual byte limit and never guesses when omitted", () => {
+  expect(fileFailure(apiError(413, { error: "storage_limit" }))).toEqual({ message: "policy.storageLimit", retry: true });
   expect(fileFailure(apiError(413, { error: "file_too_large", maxBytes: 7 * 1024 * 1024 }))).toEqual({ message: "typedCreate.tooLargeWithLimit", limit: 7 });
   expect(fileFailure(apiError(413, {}))).toEqual({ message: "typedCreate.tooLarge" });
 });

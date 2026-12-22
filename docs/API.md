@@ -7,6 +7,7 @@ and fill databases, and search, as you, with a **personal token**. AI assistants
 - [Tokens](#tokens)
 - [Requests and errors](#requests-and-errors)
 - [Mobile API and discovery](mobile/README.md)
+- [Instance branding](#instance-branding)
 - [Spaces and pages](#spaces-and-pages)
 - [Page content](#page-content)
 - [Databases](#databases)
@@ -15,6 +16,10 @@ and fill databases, and search, as you, with a **personal token**. AI assistants
 - [Recurring templates](#recurring-templates)
 - [Comments](#comments)
 - [Search](#search)
+- [Team workspaces](#team-workspaces)
+- [Team draft recovery](#team-draft-recovery)
+- [Text inference](#text-inference)
+- [Machine API](#machine-api)
 - [Examples](#examples)
 
 ## Tokens
@@ -52,10 +57,31 @@ token is read-only." }` (the message is in your interface language):
 | 401 | `bad_token` | Unknown, revoked or expired token. |
 | 403 | `token_not_allowed` | Tokens can't make this request (see above). |
 | 403 | `token_read_only` | Writing with a read-only token. |
+| 403 | `api_off` | An administrator switched the API off for the instance or for an owner of the token's spaces. |
 | 404 | `not_found` | It doesn't exist, or the token can't reach it (they are not told apart). |
-| 429 | `too_many_requests` | More than 300 requests in a minute with this token (`API_RATE_LIMIT` on the server changes it). |
+| 429 | `too_many_requests` | More than 300 requests in a minute with this token (`API_RATE_LIMIT` on the server changes it), or more than an owner's limit of calls per minute (the body has `limit`, and `Retry-After` says when to try again). |
 
 Ids are UUIDs. Dates are ISO 8601.
+
+## Instance branding
+
+`GET /api/branding` is public and returns `{ "branding": { "name", "customName", "logoUrl", ... } }` with
+`Cache-Control: no-store`. `logoUrl` is an origin-relative, versioned URL or `null` for the default logo.
+The optional `accentColor` and `signInMessage` fields appear only when set. Web clients also receive this
+metadata in the app page, then refresh it from the same origin. [Mobile discovery](mobile/discovery.md)
+carries the same sign-in branding.
+
+Administrators can use `GET` and `PUT /api/admin/settings` to read or change the following fields in
+`settings`. Send the fields to change at the top level of the request body. Omitted fields keep their saved
+values. When both new fields are absent from the settings response, the server predates these settings.
+
+| Field | Accepted values |
+| --- | --- |
+| `accentColor` | `#` followed by six hexadecimal sRGB digits, stored lowercase. Send `null` to restore the default. |
+| `signInMessage` | A single line of public plain text, up to 240 UTF-16 code units after trimming. Control characters, line and paragraph separators, and bidirectional controls are rejected. Send `null` or an empty string to clear it. |
+
+Branding is public presentation data. Render the message as literal text. Treat the accent as decorative and
+leave controls, focus cues and text contrast to the user's theme. Keep the actual instance address visible.
 
 ## Spaces and pages
 
@@ -224,10 +250,35 @@ Operators, by column type:
 
 | Request | What it does |
 | --- | --- |
-| `POST /api/pages/:id/attachments` | Uploads a file (`multipart/form-data`, field `file`): `{ "attachment": { "id", "filename", "url" } }`. Put its `url` in the content (`![photo](/api/attachments/…)`) or in a file column. |
+| `POST /api/pages/:id/attachments` | Publishes a page attachment (`multipart/form-data`, field `file`): `{ "attachment": { "id", "filename", "url" } }`. Use its `url` in the page content (`![photo](/api/attachments/…)`). |
 | `GET /api/attachments/:id` | Downloads it (`?download` to save it under its name). An image with `?w=640` comes back at most that wide (320, 640, 1280 or 1920: the next one up), as a compressed WebP; the original when it can't be made smaller. |
 | `GET /api/attachments/:id/info` | What the reader needs: `{ "file": { "id", "filename", "mimeType", "size", "sha256", "pageCount", "url", "createdAt" }, "page": { "id", "title", "icon", "kind", "pageType" }, "workspace": { "id", "name", "kind" }, "permissions": { "role", "canAnnotate", "canEditAll" } }`. `pageCount` is null when the server can't count the pages (not a PDF, no poppler). |
 | `GET /api/attachments/:id/thumbnail?page=0&width=320` | A zero-based PDF page as a PNG. The longest edge is capped at a size from 160, 320, 640, 1280 or 1920 pixels. A positive integer width rounds up to the next size and clamps at 1920. Invalid parameters or a page outside the PDF return 400. A file that cannot be read as a PDF returns 404. Missing Poppler tools return 501. Each user can make 60 requests per minute (429 beyond that). A busy render queue returns 503. |
+
+### Uploading to a Files cell
+
+Prepare each file with `PATCH /api/databases/:id/rows/:rowId?propertyId=<id>&uploadId=<uuidv7>` and a
+`multipart/form-data` body with one `file` part. Use the actual Files column ID and a fresh lowercase UUIDv7.
+The response is `{ "fileUpload": { "id": "<uploadId>" } }`. It carries no download URL. The upload is private
+until committed, and it reserves storage in the destination workspace and instance from preparation onward.
+
+Commit to the same row with a JSON `PATCH /api/databases/:id/rows/:rowId` containing
+`{ "fileUploads": { "propertyId": "<id>", "ids": ["<uploadId>"] } }`. The server appends the files to the
+current cell and publishes them in one transaction. This returns the usual row response with
+`"fileUploadsCommitted": true`. The same account must have current editor access to the unlocked row and the
+column must still be a Files column. The account, row, column and workspace must match the preparation.
+Existing published files on the row can also be linked using the usual `values` update.
+Uploads already published through the page attachments API retain the page's ordinary read permissions.
+
+After a lost response, retry with the same upload IDs and input. An exact preparation replay returns the same
+receipt. A preparation ID reused with different input returns `409 id_reused`. Replaying an already committed
+ID does not append another file or undo a subsequent removal. IDs expire 30 days after their embedded timestamp.
+Expired preparations release their storage quota and a cleanup pass reclaims their bytes. Both requests require
+live authorization. After access is restored, send the same request to retry. Older servers refuse the multipart
+request. Clients should require the preparation and commit receipts and keep the draft if either is missing.
+
+Device clients use the [resumable Files cell protocol](../apps/server/src/mobile/assets/README.md#files-cells)
+when discovery advertises `operations.assets.fileCellUpload`.
 
 ### Annotations
 
@@ -259,15 +310,24 @@ header `Nibloft-File-Interchange: 1` signals the original PDFs and versioned man
 damaged required PDFs return `409 file_body_unavailable`. Notebook and Whiteboard ZIP entries use the
 [surface archive format](SURFACE_SYNC.md#derived-data).
 
-Send a multipart `POST /api/import/files` with `workspaceId` and optional `parentId` before the file part. A ZIP with the root
-`nibloft-export.json` manifest imports File pages under the parent or File rows into the destination database. Submit a manifest archive
-on its own. Surface archives are refused. Authentication accepts a session or a write token scoped to the destination space. A viewer or a token outside its scope
-receives `404 not_found`.
+Send `POST /api/import/files` as multipart with `workspaceId` and optional `parentId` before the file part. Submit a typed ZIP on its own.
+A ZIP containing `.nibloft-surface.json` entries or a root `nibloft-assets.json` manifest imports the supported Document, database,
+File, Notebook and Whiteboard projections together. The asset manifest also identifies mixed workspace ZIPs without drawings.
+A ZIP with only the root `nibloft-export.json` typed manifest follows the existing File import rules. You can also send one
+standalone `.nibloft-surface.json` file. Leave out `pageType`. Import needs a destination editor or a space owner or editor when
+importing at the root. Typed creation switches and storage limits apply. A viewer or a bearer outside its workspace scope receives
+`404 not_found`.
 
 The POST returns `{ "job": { … } }`. Poll `GET /api/import/files?workspaceId=…` for the caller's latest job and reports of unmapped
-cells. A failed manifest job has a localized `error` and a machine-readable `errorCode`. Use a session to trash the created pages and rows with
-`POST /api/import/files/:id/undo` while the job remains available. The file and Notion import routes refuse a typed
-destination with `409 page_type_leaf`. Ordinary imports create Documents.
+cells. A failed typed archive job has a localized `error` and a machine-readable `errorCode`. Use a session to trash the created
+pages and rows with `POST /api/import/files/:id/undo` while the job remains available. The file and Notion import routes refuse a
+typed destination with `409 page_type_leaf`. Ordinary imports create Documents.
+
+A browser session can import one surface synchronously with `POST /api/import/surface` and JSON
+`{ "workspaceId": "…", "parentId": null, "archive": { … } }`. Omit `parentId` or set it to null for the workspace root. An editable
+database receives a typed row. Success returns `201` with `pageId` and `pageType`. JSON requests use the lower of the configured import
+limit and 5 MiB. The multipart importer also accepts larger archives within its configured limits.
+See the [surface interchange rules](SURFACE_SYNC.md#surface-interchange) for version errors, attachment coverage and restore boundaries.
 
 
 ## Automations
@@ -414,6 +474,913 @@ anything but `Content-Type: application/json` (415). Each allows 30 requests a m
   made is ended), `session_revoked` (the approving browser session signed out, or the account was disabled
   meanwhile), `session_expired` (its single sign-on is too old now). The activity log records `auth.login` with
   `method: "desktop_browser"`.
+
+## Team workspaces
+
+| Operation | Browser session | Registered device session |
+| --- | --- | --- |
+| List my teams | `GET /api/auth/me/teams` | `GET /api/mobile/v1/account/teams` |
+| Create a workspace in a team | `POST /api/teams/:teamId/workspaces` | `POST /api/teams/:teamId/workspaces` |
+
+Use the instance's `nibloft_session` cookie in web, phone PWA and direct desktop. iPad and native phone clients use
+the issuing instance's [device access bearer](mobile/sessions.md). Personal API tokens, third-party OAuth tokens
+and machine keys cannot use these endpoints. Browser SSO requires a current sign-in proof. Responses carry
+`Cache-Control: private, no-store`.
+
+Discovery returns `200 { teams: [{ id, name, role, workspaceIds }] }`. Each row describes the caller's own
+membership. Roles are `owner`, `admin` and `member`. Teams are ordered by join time then ID. Each `workspaceIds`
+contains only explicitly team-owned, listed workspaces where the caller holds a current workspace role, in
+creation order then ID. A team can appear with an empty list. Page-only shares and the hidden account space
+are outside this list. Accounts with no memberships receive `{ "teams": [] }`. A browser guest receives
+`404 not_found` and a device guest receives `403 guest_forbidden`.
+
+Create online with `{ "name": "Research" }`. Names use the ordinary workspace rules and are trimmed to 1–100
+characters. The request creates an empty workspace, records its team as policy owner and grants the creator a
+direct workspace `owner` role in one transaction. Each team can own multiple workspaces. An enabled current
+team owner or admin can create. A missing team, a team outside the caller's memberships or a membership without
+creation rights returns the same `404 not_found`. Team roles grant no access to existing workspaces or pages.
+Creation leaves the roster and invitation ETag at its current revision.
+
+The response is `200 { teamId, workspace: { id, name, kind: "shared", role: "owner", icon: null } }`. Device
+clients send the existing workspace-write headers `X-Nibloft-Generation` (current catalog incarnation) and
+`Idempotency-Key` (lowercase UUIDv7). Retry a device request with the same headers and body. A successful replay
+returns the original result while the workspace remains in the team and the caller has access. An unavailable
+workspace returns `404 not_found`. Refresh browser discovery and the workspace list after a lost response before
+attempting another create.
+The ordinary `POST /api/workspaces` still creates a workspace with the usual account ownership fallback.
+The team endpoint accepts a name only, and the upgrade preserves existing ownership and grants.
+
+Workspace owners grant roles individually using `PUT /api/workspaces/:id/members`. Workspace role changes for a
+new team workspace require the recipient to be an enabled, non-guest member of that team. The device workspace
+member lookup returns only eligible team members. Direct page grants are available to active team members and to
+guest accounts when the workspace's guest policy permits. Guest invites and shares give page access only. Instance
+groups cannot grant workspace or page access in newly created team spaces. Attempts to grant an instance
+group there return `404 not_found`. Share removal, page invitations, public links and public forms continue to use their
+existing permission and policy checks. A page move carrying its existing grants and history can cross between
+new workspaces in the same team. The server refuses moves across the new team workspace boundary with
+`403 forbidden` after confirming the caller can edit both spaces.
+
+An empty workspace uses no storage. Its team policy and the instance ceiling apply from creation, and
+metered content in all its team-owned workspaces shares the same team storage pool. See
+[client policy discovery](CLIENT-POLICY.md) for refresh, revocation and older-client behavior.
+
+### Team directory and group sharing
+
+| Operation | Browser session | Registered device session |
+| --- | --- | --- |
+| Read the team share picker directory | `GET /api/teams/:teamId/directory` | `GET /api/mobile/v1/teams/:teamId/directory` |
+
+Any active owner, admin or member of the exact team can read its directory. The response is
+`200 { members: [{ id, name }], groups: [{ id, name }] }` with `Cache-Control: private, no-store`.
+Both lists use case-insensitive name order, then ID. Members are enabled accounts with a current team
+membership and a non-guest account role. Each list gives IDs for sharing and display names. An unavailable
+team returns `404 not_found`. A browser guest receives the same response. A device guest receives
+`403 guest_forbidden`. Use the session types described in [Team workspaces](#team-workspaces).
+
+A workspace owner can find the picker context in `GET /api/workspaces/:id/members`. A full page sharer can
+find it in `GET /api/pages/:id/shares`, including for a page-only grant. Responses include
+`team: { id, grantsOnly }` when the caller can manage that resource's shares and is an active member of the
+owning team. The hint is optional. Directory membership alone carries no share or content permissions.
+
+Use the existing routes for group grants. They return `200 { ok: true }` and use the existing device write
+receipts and expected-role checks.
+
+| Operation | Route | Input |
+| --- | --- | --- |
+| Grant a workspace role | `PUT /api/workspaces/:id/groups` | `{ groupId, role }`, where `role` is `editor`, `commenter` or `viewer`. |
+| Remove a workspace role | `DELETE /api/workspaces/:id/groups/:groupId` | Browser sends an empty body. |
+| Grant a page role | `PUT /api/pages/:id/group-shares` | `{ groupId, role }`, where `role` is `full`, `editor`, `commenter` or `viewer`. |
+| Remove a page role | `DELETE /api/pages/:id/group-shares/:groupId` | Browser sends an empty body. |
+
+Workspace grants require a workspace owner. Page grants require `full` on the page and inherit within the
+page's workspace. The workspace must belong to the same team as the group. In a team workspace, a group from
+another team is indistinguishable from an absent group. With `grantsOnly: true`, use the team directory for
+members and groups. Legacy team-owned workspaces with `grantsOnly: false` can still use their eligible instance
+groups. Independent workspaces use the existing instance picker and instance groups. Policy-permitted guest
+sharing still uses the guest invitation and direct-share routes.
+
+### Browser administration of team groups
+
+An active team owner or admin uses a cookie session under `/api/teams/:teamId`. See the [group route
+table](#machine-team-groups) for the relative paths and payloads. The browser supports a conditional
+`If-Match` on writes and returns the committed team `ETag`. Request a fresh list after an uncertain browser
+write. Browser group management does not use machine write receipts.
+
+## Team draft recovery
+
+A former team member can ask a current team owner to authorize recovery of a specific batch of their own
+pending edits. Nibloft keeps only authorization metadata. A decision grants no workspace or page permissions
+and cannot authorize a download, export, content read, sync or replay. See the [client recovery rules](CLIENT-POLICY.md#team-draft-recovery).
+
+Send JSON in the body of every request. Browser customers use `/api/auth/draft-recovery` and their live
+`nibloft_session` cookie. Browser SSO also requires the current issuer and a valid sign-in bound.
+Native apps use `/api/mobile/v1/account/draft-recovery` and a live access bearer from
+that instance's [device session](mobile/sessions.md). Only member and administrator accounts can use these
+routes. Native admission is scoped to the signed-in account. Same-origin mutation rules apply and all matched
+responses, including errors, use `Cache-Control: private, no-store`. Keep the request fields out of URLs.
+
+| POST suffix | JSON body | Success |
+|---|---|---|
+| `/scope` | `{ workspaceId }` | `200 { instanceId, teamId, workspaceId, scopeId }`. Establish this binding while the signed-in account belongs to the team and has the workspace's direct or group editor or owner role. The workspace must be explicitly owned by that team. |
+| `/request` | `{ instanceId, teamId, workspaceId, scopeId, draftRef }` | `201 { requestId }` creates a pending request. A retry of the same draft tuple returns `200 { requestId }` with the original ID. |
+| `/check` | Same body as `/request`. | `200 { state }`, where `state` is `pending`, `denied` or `approved`. An approved result is the live authorization for this draft reference. |
+
+`scopeId` is a server-issued ID that binds the account, workspace, team and instance to the exact removal.
+Keep all scope fields exactly as returned. Generate `draftRef` as a random lowercase UUIDv4 and assign it to
+one immutable local draft or batch. Use the same ID for retries. Each subsequent batch needs its own reference
+and decision. Send only these fields. The server stores a hash of the draft reference and accepts no draft
+content, client-supplied claimant ID, title, explanation, page ID or per-item metadata.
+
+Request and check are available only after the account's membership is removed. The same removal transaction
+checks the account's workspace edit grant and binds qualifying scopes to the removal generation. Previous
+removals and drafts with no scope established while editing was authorized have no recovery decision path.
+Workspace deletion or ownership transfer closes the scope. Rejoining closes the removal, and a later removal
+needs a new scope established while authorized. A server restore that rotates the sync incarnation invalidates
+old scopes even when the stable instance ID is the same. Removing a member never deletes a local draft.
+
+### Team owner decisions
+
+These routes are browser-only and use the same browser prefix. The signed-in account must hold the current
+`owner` role for the given team. Workspace ownership and team or instance administration carry no recovery
+authority by themselves. Personal API tokens, OAuth tokens, native access bearers, and machine keys grant no
+owner authority.
+
+| POST suffix | JSON body | Success |
+|---|---|---|
+| `/review` | `{ teamId, after?, limit? }` | `200 { requests, next }`. Pending requests only. Each entry contains `requestId`, `accountId`, `accountName`, `workspaceId`, `workspaceName`, and `createdAt` (ISO 8601). The limit is 1–100 and defaults to 50. Pass `next` as `after` until it is null. |
+| `/decide` | `{ teamId, requestId, decision }`, with `decision` set to `approved` or `denied`. | `200 { state }`. The first decision wins. The same current owner can retry the same decision while it remains valid. |
+
+Decision and check revalidate the removal, exact scope and current workspace ownership. Check also revalidates
+the approving owner's active account and team role. An approval invalidated by loss of the owner's role or
+account eligibility stays invalid. Approval never happens automatically. Requests and decisions go into the
+instance activity log as `team_draft_recovery.requested`, `team_draft_recovery.approved` or
+`team_draft_recovery.denied`. They record the actor, team, workspace, claimant and server request ID.
+
+`400 invalid_input` covers an invalid body. `404 not_found` covers missing, ineligible or stale scopes or
+requests, including attempts to use another account's draft or administer a different team. A valid member
+session receives the same response for an unknown workspace and an inaccessible workspace. The former member
+has no list endpoint. `409 recovery_already_decided` means an existing decision won. Follow ordinary session,
+origin and rate-limit errors, including the [mobile access contract](mobile/access.md#error-contract).
+Timeouts and errors never authorize recovery. Repeat the online `/check` immediately before each local recovery
+action. The result is not a transferable credential or an offline authorization deadline.
+
+## Text inference
+
+Set `AI_PROVIDER_ORIGIN` to an HTTPS origin and `AI_PROVIDER_CREDENTIAL` to its server bearer credential. Both
+settings are required to enable these routes. The server uses the configured origin for every request and rejects
+redirects. The built-in Assistant retains its independent provider settings. Share selected text with the inference
+service only after the person reviews the operation. A quote sends the text to the provider to estimate its bounds.
+
+Web, phone PWA and direct desktop use `/api/ai/v1` with their signed-in instance cookie. iPad and future native
+phones use `/api/mobile/v1/ai` with their current registered-device bearer. All four operations use POST with
+`Content-Type: application/json` and return `Cache-Control: no-store`. Use a live member session with read access to
+the requested page. Team-owned pages additionally require current membership in that team. The server derives the
+owning account or team from the page's workspace and applies its effective AI policy. Legacy workspaces need an
+identifiable owner. The request body limit is 64 KiB, and `input` is nonempty Unicode text of at most 8,192 UTF-8 bytes.
+
+| Path | Request | Response |
+| --- | --- | --- |
+| `/models` | `{ resourceId }` | 200 `{ models }`, each with `id`, `mode`, `contextTokens`, `outputTokens`, `availability` and optional `customerRate`. |
+| `/quotes` | `{ resourceId, model, input }` | 201 with `quoteId`, `model`, `confirmation`, `expiresAt` in Unix milliseconds, `inputTokenUpperBound`, `outputTokenLimit` and optional `maxCredits` and `customerRate`. |
+| `/requests` | `{ resourceId, quoteId, confirmation, input }` | 200 with `quoteId` and `status`, plus `usage` when settled. The original successful confirmation can include `answer`. An immediate provider refusal can include `keyIssue`. Returns 202 with `status: "unresolved"` while the outcome is uncertain. |
+| `/status` | `{ resourceId, quoteId }` | 200 with `quoteId`, `status` and settled `usage` when available. Returns 202 with `status: "unresolved"` while the outcome is uncertain. |
+
+`resourceId` is the canonical page ID and `model` is the provider's discovery ID. Display the selected model and
+mode, the bounds, and any supplied rate and maximum before asking for explicit confirmation. The provider may
+publish `customerRate: { id, perMillion: { input, cachedInput, output } }` and a quoted maximum. Treat these
+as provider display values. Use the returned `quoteId`, opaque `confirmation` and exact input after the user
+confirms. A changed input, expired quote, changed session credential before confirmation, or changed grant requires
+a fresh quote and a new confirmation. Account and team policy ceilings count requests per UTC day. The server
+commits the admission and quote ID in the same transaction before sending the request.
+
+After a lost response or a 202, check the same quote's status with the originating live session. A registered
+device can use the current bearer after refresh to recover that device session's receipt. If the bearer changes
+during inference, the original call can fail authentication. Check `/status` with the current bearer to recover
+the outcome. Status can be `quoted`, `settled`, `canceled` or `unresolved`. Send a new confirmation only when the
+person authorizes a separate inference. Concurrent or repeated confirmations for the same quote share one
+admission. An unresolved confirmation can survive server restart, and any later settlement is counted once in
+the original admission period. `usage` includes `inputTokens`, `cachedInputTokens` (part of input) and
+`outputTokens`. Only the initial confirmation response can carry text.
+The receipt holds references, token bounds and normalized usage. The server keeps an unresolved receipt until
+settlement and prunes expired quotes and old finished receipts during subsequent quoting.
+
+Handle `401` as a session failure, `403 ai_off` as a policy refusal, `404` as an unavailable resource or quote,
+`409 stale_quote` or `confirmation_mismatch` as requiring a new quote, and `429 daily_limit` as an exhausted
+instance or owning-scope budget. A definitive provider refusal includes its allowlisted error code, and
+`503 provider_unavailable` means discovery or quoting could not obtain a valid provider response. An uncertain
+confirmation stays counted. A typed provider refusal before inference returns the daily slot. Keep 202 as a
+pending state and check status after reconnect. The device clients use the same online permission and accounting
+decisions, and can hide the feature when the routes are unavailable. This workflow requires no purchase controls.
+
+### Provider HTTP integration
+
+The instance sends POST JSON to the configured HTTPS origin. It sends its bearer in `Authorization`, the instance
+ID in `X-AI-Instance`, and a short-lived opaque assertion in `X-AI-Actor`. The client receives neither credential.
+The provider routes are `/v1/models`, `/v1/quotes`, `/v1/requests` and `/v1/status`. Their bodies and success
+fields use the shapes above. The instance wraps the provider's exact input confirmation on the way to the client,
+and forwards the original confirmation after verifying the exact input locally.
+
+The provider reports discovery as 200 and a quote as 201. Model mode is `hosted` or `own-key`. Availability is
+`available`, `missing`, `invalid`, `exhausted`, `removed` or `key-unavailable`. Provider status can be
+`quoted`, `reserved`, `dispatched`, `ambiguous`, `settled` or `canceled`. A 200 with valid matching settled
+usage or canceled status ends local recovery. Pending, missing or malformed evidence leaves a claimed request
+unresolved. The instance bounds replies to 128 KiB and gives each call a 10-second network deadline. The provider
+must enforce quote identity, expiry, confirmation, current grants and idempotent dispatch, with a durable status
+lookup. Reusing the same quote for a status check must never start another inference.
+
+Before using an assertion and again before dispatch or answer delivery, verify it through the
+[machine callback](#provider-actor-verification). The provider must pin the instance's HTTPS origin and expected
+instance ID when enrolling it. Use canonical identity mapping at the integration boundary if the same person or
+owner spans multiple instance databases.
+
+## Machine API
+
+The machine API lets integrations manage Nibloft accounts, teams and policy over HTTP. Establish the instance's
+first administrator before exposing a new installation. Use HTTPS for remote connections and send
+`Authorization: Bearer <secret>` on every machine call. Secrets start with `nmk_`. Browser sessions and personal,
+app or device tokens are separate credentials. Machine keys grant access only to matching machine routes and
+have no access to page content. Responses from matched machine and machine-key admin routes carry
+`Cache-Control: no-store`. Use `Content-Type: application/json` when sending JSON.
+
+### Discovery and instance identity
+
+- `GET /api/health` is public and returns `200 { ok: true, version, sourceCodeUrl }`. This is a health check, so
+  use authenticated discovery to verify machine API support.
+- `GET /api/machine/v1/instance` returns `200 { api: { version: 1 }, instanceId, version, sourceCodeUrl, key }`
+  with any valid machine key. `key` is the [metadata below](#machine-keys) for the caller. The numeric
+  `api.version` identifies the machine contract. The string `version` identifies the running server, for example
+  `0.2.0` or `0.2.0-dev`. Development installs without a package version may report `dev`.
+- `instanceId` is a persisted string of 32 lowercase hexadecimal characters, shared with
+  `GET /api/mobile/discovery` when mobile discovery is available. Bind to the expected ID and origin.
+  A database copy that retains the same instance ID and key records also retains their binding.
+  Discovery reports no deployment region. Verify deployment details separately.
+
+### Machine keys
+
+Key administration requires a live instance administrator's browser session cookie. For browser writes, send
+the instance origin if sending an `Origin` header. The API returns `403 bad_origin` for untrusted write origins,
+including on the machine routes.
+
+| Request | Input and success response |
+| --- | --- |
+| `GET /api/admin/machine-keys` | `200 { keys: [Key, ...] }`, newest first by creation time and ID. |
+| `POST /api/admin/machine-keys` | `{ name, scope, actions, expiresInDays? }` → `200 { key: Key, secret }`. |
+| `POST /api/admin/machine-keys/:id/rotate` | `{ overlapMinutes?, expiresInDays? }` → `200 { key: Key, secret }`. |
+| `DELETE /api/admin/machine-keys/:id` | `200 { key: Key }` with `status: "revoked"`. A missing or already revoked key returns 404. |
+| `GET /api/admin/machine-keys/audit` | See [Audit](#audit). |
+| `DELETE /api/machine/v1/key` | Any valid key can revoke itself. `204` with an empty body. Subsequent requests with that key, including retries of this call, return `401 machine_key_invalid`. |
+
+For issue, supply a trimmed name of 1–100 characters and action names from the table below. Duplicate action names in
+`actions` are returned once. The request `scope` is `{ "kind": "instance" }`, `{ "kind": "team", "id": "…" }`
+or `{ "kind": "account", "id": "…" }`. Team and account IDs must be 1–64 characters and reference an existing
+team or an active account. For a pending staged account, the admin API accepts account-scoped keys with
+`policy:read`, `policy:write` or both, and dedicated keys with `accounts:identity-check` as the sole action.
+Combining identity verification with another action for a staged account returns `404 not_found`.
+`expiresInDays` is an integer from 1 to 3650, or `null` for no expiry. Omitting it also gives the new key no expiry.
+
+`Key` is the same JSON object on all responses that carry key metadata. Here is a synthetic example.
+
+```json
+{
+  "id": "1c35a1d0-0881-4bfd-af1f-09f9337a9536",
+  "name": "Policy reader",
+  "prefix": "nmk_xxxxxx",
+  "scope": { "kind": "instance", "id": null },
+  "actions": ["policy:read"],
+  "status": "active",
+  "createdBy": "04daf2f0-6239-46d4-8aa1-ed072e853315",
+  "createdAt": "2026-01-05T12:00:00.000Z",
+  "expiresAt": null,
+  "revokedAt": null,
+  "lastUsedAt": null,
+  "rotatedFrom": null
+}
+```
+
+`prefix` is the first 10 characters of the secret. The complete secret is returned only on issue and rotation.
+Only its hash is stored. `status` is `active`, `expired` or `revoked` (which takes precedence over expiry).
+The timestamps are ISO 8601 UTC strings when present. `lastUsedAt` is approximate, updated at most about once a
+minute, and discovery may report the preceding value. `rotatedFrom` is the predecessor key ID or `null`.
+
+Rotation creates a new key with the old name, scope and actions. Its lifetime comes from the rotation request.
+The predecessor remains valid for up to `overlapMinutes`, bounded by its original expiry. The overlap is an
+integer from 0 to 1440, defaults to 60, and 0 revokes the predecessor immediately. Rotation returns 404 if the
+key is missing, revoked or expired, or its target is ineligible under the same rules as issuance. Admin issue, rotation
+and revocation are recorded as `settings.changed` in the instance activity log.
+
+Authentication checks the key's instance ID, expiry and revocation on every call. It also requires an active
+administrator as issuer and a live scope target. A key may show `status: "active"` in the admin list while
+these other checks deny use. The identity check reports an unavailable account target as `404 not_found`.
+Issue a separate key per integration with the scopes and actions it needs.
+
+| Action | Key scopes | Allows |
+| --- | --- | --- |
+| `accounts:read` | instance | List or read instance accounts and list pending account invitations. |
+| `accounts:write` | instance | Create and activate staged members, create active members, invite by email, revoke invitations, disable and restore accounts. |
+| `accounts:identity-check` | instance, account | Verify a supplied sign-in identity against a known account and the current SSO configuration. |
+| `teams:write` | instance | Create a team. |
+| `members:read` | instance, team | List a team's members and pending invitations. |
+| `members:write` | instance, team | Add members, change roles, remove members, create and revoke team invitations. |
+| `groups:read` | team | List group names and assignments in the exact team. |
+| `groups:write` | team | Create, rename and delete team groups and manage their assignments. |
+| `policy:read` | instance, team, account | Read stored and effective policy. |
+| `policy:write` | instance, team, account | Raise or lower limits and change feature switches within the key's scope, subject to instance ceilings. |
+| `usage:read` | instance, team, account | Read storage, people and usage counters. |
+| `backup:read` | instance, team, account | Read a backup job's status and evidence in the key's exact scope. |
+| `backup:run` | instance, team, account | Submit a capture or isolated restore verification for a preconfigured destination in the key's exact scope. |
+| `audit:read` | instance, team, account | Read machine activity for that resource. |
+| `ai:verify-actor` | instance | Verify an active, page-bound assertion from the configured text inference adapter. |
+
+An instance key reaches resources enabled for its actions. Group actions require an exact team key. Backup
+actions require the exact scope, including for instance keys. A team
+or account key reaches only the exact team or account it was
+issued for, including when it holds `policy:write`. Select `policy:write` explicitly when issuing a key.
+Already-issued keys keep their actions, including on rotation. Team and account roles do not grant this action
+or the ability to issue machine keys.
+
+`404 not_found` deliberately covers both missing and out-of-scope resources. A key missing an action receives
+`403 machine_action_not_allowed` when authorization reaches an eligible resource. Keep the instance's returned
+resource IDs. The machine API has no team list or team-detail route.
+
+All paths below are relative to `/api/machine/v1` unless shown in full.
+
+### Policy
+
+For `/instance`, `/teams/:teamId` and `/accounts/:accountId`:
+
+| Request | Result |
+| --- | --- |
+| `GET …/policy` | `200 { revision, limits, features }` with `ETag: "<revision>"` for exactly that scope. An unset policy starts at revision 0 with empty objects. |
+| `GET …/policy/effective` | `200 { revision, limits, features }` with the instance ceiling applied. No ETag or instance revision is returned. |
+| `PATCH …/policy` | Send a strong `If-Match: "<revision>"` and `{ limits?, features?, reason? }`. Team patches also accept `pluginAllowlist`. Success returns 200 with the new stored policy and ETag. |
+
+The allowed keys within each object are listed below. The objects themselves must be JSON objects if supplied.
+Omit a property to preserve it and send `null` on a property to remove it. Unknown keys are rejected.
+
+| Object | Property names | Accepted values |
+| --- | --- | --- |
+| `limits` | `storageBytes`, `historyDays`, `apiCallsPerMinute`, `mcpCallsPerMinute`, `aiRequestsPerDay` | Integer 0–9,007,199,254,740,991 or `null`. Zero is a configured value. |
+| `features` | `publicLinks`, `publicForms`, `guests`, `api`, `mcp`, `ai`, `plugins`, `personalBackups` | Boolean or `null`. |
+
+Team policies accept an optional top-level `pluginAllowlist` array of distinct installed manifest IDs. The
+array replaces the previous list in full. An empty array disallows every plugin on that team's resources.
+Use `null` to inherit instance availability and omit the field to preserve the stored list. Invalid,
+duplicate or uninstalled IDs and use of the field on instance or account patches return `400 invalid_input`.
+Installed plugins can be listed by an instance administrator under `GET /api/admin/plugins`.
+Stored and effective team responses include the sorted array when configured and omit the field when
+inherited. The other policy responses keep their original shape. An applicable `features.plugins: false`
+wins over the list, and every listed plugin still needs to be enabled and available on the instance.
+
+`reason` is an optional string. Only the first 200 characters appear in the write's audit details. Use a short
+operational reason and keep credentials and personal information out of it.
+
+The effective endpoint uses the lower configured limit and any applicable `false` for each switch. The
+`revision` always belongs to the requested scope. Changing instance policy can change a team's or account's
+effective values without changing its revision. Absent fields leave the server's baseline settings in effect.
+Feature permissions and configuration still apply. The effective machine response does not incorporate the
+separate instance-wide guest setting. [Client policy discovery](CLIENT-POLICY.md) includes that setting.
+`personalBackups` applies to account backup jobs. An instance, account or current team membership policy that
+sets it to `false` blocks the account's backup work.
+`historyDays` feeds the [history-retention review](HISTORY-RETENTION.md). The review uses at least one day and
+requires separate approval before deleting older history.
+
+`If-Match` must be a single quoted decimal with 1–16 digits representing a safe integer. Missing is
+`428 precondition_required`, malformed (including a weak tag or `*`) is `400 invalid_if_match`, and stale is
+`412 policy_revision_conflict` with the current stored `revision` in the body. A patch with no settings checks
+the revision and leaves it unchanged. A patch with a limit, feature switch or allowlist increments it even when
+the resulting setting is identical. An allowlist patch uses the same scoped policy authority and idempotency
+receipt as other settings and records `pluginAllowlistChanged: true` in the write audit. A committed change
+to the guest denial revalidates affected browser guest connections.
+
+```http
+PATCH /api/machine/v1/teams/team_a/policy HTTP/1.1
+Authorization: Bearer <machine-key>
+Content-Type: application/json
+If-Match: "0"
+Idempotency-Key: team-a-policy-1
+
+{"limits":{"storageBytes":10485760},"features":{"publicLinks":false},"reason":"Set team allowance"}
+```
+
+```http
+HTTP/1.1 200 OK
+ETag: "1"
+Cache-Control: no-store
+Content-Type: application/json; charset=utf-8
+
+{"revision":1,"limits":{"storageBytes":10485760},"features":{"publicLinks":false}}
+```
+
+### Usage
+
+`GET …/usage?period=YYYY-MM` works under the same three resource paths. It returns 200 with the chosen
+`period` (month 01–12, current UTC month by default) and the fields in this synthetic account report.
+
+```json
+{
+  "period": "2026-01",
+  "storage": { "usedBytes": 2048, "reservedBytes": 1024 },
+  "teams": { "total": 1 },
+  "api": { "calls": 8, "machineCalls": 3 },
+  "mcp": { "calls": 2 },
+  "ai": { "requests": 1, "inputTokens": 120, "outputTokens": 32 }
+}
+```
+
+| Scope | People fields |
+| --- | --- |
+| Instance | `accounts: { total, active, disabled, admins, guests, pendingInvitations }` and `teams: { total }`. `active` counts enabled accounts, `admins` counts enabled administrators, `guests` counts all guest accounts, and `pendingInvitations` includes unused, unexpired page invitations. |
+| Team | `members: { total, owners, admins, members, pendingInvitations }` in place of `teams`. Roles count membership rows, including disabled accounts. |
+| Account | `teams: { total }` counts the account's memberships. |
+
+Storage and people are current snapshots, even for a past month. Storage includes metered bytes assigned to the
+resource and current reservations. `api.calls` and `mcp.calls` are admitted personal or app token usage for the
+month. These count against the instance and the distinct owners of the token's spaces, falling back to the
+token holder's account when no owners resolve. Ordinary user-session requests do not consume those counters.
+AI requests are counted for the instance and page's workspace owner (or the user account in the built-in
+Assistant without a page owner) when reserved. Verified pre-inference refusals release the reservation.
+Token totals reflect verified model usage. Unrecorded monthly counters are zero.
+
+`api.machineCalls` counts separately after responses, including authenticated refusals and replays. The
+instance sums all machine calls. A scoped report counts calls attributed to that resource using the same scope
+rules as the [audit log](#audit). The current response's call is excluded from its own report.
+
+### Accounts and invitations
+
+These endpoints require instance keys. Account records have `id, name, email, role, disabled, createdAt`.
+Account `role` is `admin`, `member` or `guest`. Dates are ISO 8601 UTC strings.
+
+| Request | Input and success response |
+| --- | --- |
+| `GET /accounts?limit=&after=` | `200 { accounts: [Account, ...], next }`. Oldest first by creation time then ID. `limit` is an integer from 1 to 200 (default 100). Pass `next` as the opaque `after` value (up to 200 characters) until it is `null`. |
+| `GET /accounts/:accountId` | `200 { account: Account }`. |
+| `POST /accounts` | `{ name, email, locale? }` → `201 { account: { id, role, disabled, createdAt }, activation: "password_reset" }`. |
+| `GET /accounts/invitations` | `200 { invitations: [{ id, email, role, status: "pending", createdAt, expiresAt }, ...] }`. Lists unused, unexpired instance account invitations, oldest first. |
+| `POST /accounts/invitations` | `{ email, role? }`, with `role` defaulting to and only accepting `"member"` → `201 { id, email, role, status: "pending", expiresAt }`. |
+| `DELETE /accounts/invitations/:invitationId` | `204` with an empty body. Missing, used, expired or page invitations return 404. |
+| `POST /accounts/:accountId/disable` or `…/restore` | `200 { account: Account }`, including when the account is already in the requested state. Administrators return `403 machine_admin_protected`. |
+
+Direct creation trims the name (1–100 characters) and trims and lowercases the validated email (up to 254
+characters). `locale` defaults to `en` and also accepts `fr`, `de`, `es` and `it`. The new member has a
+private account space and a starter Personal space, an unverified email, and no linked sign-in identity.
+An existing address, including a disabled or unverified account, returns `409 email_taken`. An unexpired,
+unused invitation addressed to that email returns `409 invitation_pending`. Team invitations are unaffected.
+
+Direct creation sends no email and returns no credential or session. The person uses **Forgot password** on
+the instance web sign-in screen and follows the one-hour, single-use link mailed to them to set a password.
+Email verification remains a separate account action. Activation needs a reachable `APP_URL` and working
+mail. New creation returns `409 mail_unavailable` or `409 sso_only` when mail is disabled or member password
+sign-in is unavailable, respectively. If delivery fails after creation, the person can request another reset
+when mail is working again. Keep reset URLs out of access logs.
+
+An account invitation expires after seven days. Send a valid address of up to 254 characters without surrounding
+whitespace. The server stores it in lowercase. The API sends an email link on initial creation and the
+recipient chooses their password on acceptance. The API returns only invitation metadata. An existing account
+returns `409 email_taken`, and disabled mail returns `409 mail_unavailable`. A `201` confirms the invitation
+record was created, regardless of subsequent mail delivery. An idempotent replay does not resend mail.
+
+Disabling an account ends its browser and device sessions and pending sign-in challenges and triggers an
+access recheck for live editing. Personal and app tokens are refused while the account is disabled. Restore
+allows new sign-ins and may allow still-valid tokens again. It does not restore ended sessions.
+
+### Stage a member until account policy is applied
+
+Both writes require a machine key with exact instance scope and `accounts:write`, plus an `Idempotency-Key`.
+Use the distinct staging route when access must wait for policy. Older servers return 404 for this route.
+Treat that response as an unavailable capability and stop provisioning.
+
+1. `POST /accounts/staged` with `{ name, email, locale? }` creates a disabled member and its spaces in one
+   transaction. It uses the same input validation, uniqueness, pending invitation and recovery prerequisites
+   as `POST /accounts`. Success returns `201` with the following shape. Keep `account.id` for the policy and
+   activation requests.
+
+   ```json
+   {
+     "account": { "id": "account-id", "role": "member", "disabled": true, "createdAt": "2026-01-05T12:00:00.000Z" },
+     "activation": "pending"
+   }
+   ```
+
+2. Read and apply settings at `/accounts/:accountId/policy` using keys with `policy:read` and `policy:write`
+   respectively. Instance keys with those actions work, and administrators can also issue policy-only keys
+   scoped to the staged account. The policy PATCH uses its normal `If-Match` header. Review the saved policy
+   and retain its account `revision`. A reason-only or empty patch on an unset policy leaves it at revision 0.
+
+3. `POST /accounts/:accountId/activate` with `{ "policyRevision": 1 }`, substituting the reviewed revision as a
+   nonnegative safe integer. The server requires a committed, positive account policy revision and checks it
+   in the same transaction that enables the member. Instance policy still applies through the usual ceilings.
+   The activation check uses the account revision. Success returns `200` with the following shape.
+
+   ```json
+   { "account": { "id": "account-id", "disabled": false }, "activation": "password_reset", "policyRevision": 1 }
+   ```
+
+Staging and activation send no mail and issue no credentials. Password recovery, browser sign-in and device
+sign-in stay blocked while staged, including after a restart. Activation checks again that mail is configured
+and member password sign-in is allowed. After activation, the person uses **Forgot password** as with direct
+creation. Email verification remains separate.
+
+An explicit disable of a staged member cancels activation even if the account was already disabled. An
+administrative change to its role or email, or a SCIM change to its account identity, also cancels it. A staged
+or cancelled account cannot be enabled through ordinary restore, Administration or SCIM. Activation applies
+only to the staged member at the supplied ID. Once activated, ordinary administrative disable and restore
+work as usual. A later disable invalidates any activation receipt, including after ordinary restore.
+After cancellation, the account-scoped keys for the staged member lose discovery access and cannot be rotated.
+An administrator can still revoke them.
+
+A staging retry with the same machine key, request and idempotency key returns its original creation receipt.
+For activation, a matching receipt is replayed only while the activation still stands and the same reviewed
+account revision is current. The revision is part of the idempotency fingerprint through the JSON body. A new
+idempotency key cannot activate an already-enabled member. If an activation result is uncertain beyond the
+receipt window, reconcile the account and its policy before proceeding.
+
+| Activation refusal | Meaning |
+| --- | --- |
+| `404 not_found` | The account is missing, or the key is outside the instance scope. |
+| `409 account_policy_required` | This staged account has no committed positive policy revision. |
+| `409 account_activation_unavailable` | The account cannot be activated or the prior activation can no longer be replayed. |
+| `409 mail_unavailable` or `409 sso_only` | The password recovery prerequisites are unavailable. |
+| `412 policy_revision_conflict` | The supplied revision is stale. The body includes the current `revision`. |
+| `422 idempotency_key_reused` | The key already has a receipt for a different request. |
+| `428 idempotency_key_required` | The request omitted its idempotency key. |
+
+### Verify an account's sign-in identity
+
+In **Administration › Machine keys**, explicitly select `accounts:identity-check` when issuing a key.
+Choose account scope for a single known account. An instance key can check any account on that instance.
+Team keys cannot receive this action, and existing keys retain their original actions when rotated.
+
+For a pending [staged member](#stage-a-member-until-account-policy-is-applied), use
+`POST /api/admin/machine-keys` with an administrator's browser session, that exact account scope and
+`actions: ["accounts:identity-check"]`. Use the returned bearer with `GET /api/machine/v1/instance` to verify
+the instance ID, key ID, account scope and sole action before activating the account. The same key works
+after activation, subject to normal issuer, expiry and revocation checks. The identity endpoint returns
+`404 not_found` while the account is staged. A match requires activation and a confirmed SSO binding.
+
+Send the known local account ID in the path. Get the issuer and subject from an identity independently
+verified by the caller for this instance's OIDC application. Send that application's client ID and keep
+all three values in the JSON body.
+
+```http
+POST /api/machine/v1/accounts/account-id/identity-check HTTP/1.1
+Host: nibloft.example.test
+Authorization: Bearer nmk_…
+Content-Type: application/json
+
+{"issuer":"https://identity.example.test","subject":"example-subject","clientId":"instance-client-id"}
+```
+
+The body accepts exactly these three nonempty strings, up to 301, 255 and 300 characters respectively.
+Requests with query parameters return `400 invalid_input` after action authorization.
+The issuer and subject must match the confirmed binding exactly, including case and any advertised issuer
+trailing slash. For Microsoft Entra, send the canonical tenant v2 issuer and lowercase directory object ID
+(`oid`) used by Nibloft for the binding. The client ID must match the current instance settings exactly.
+The binding itself stores issuer and subject. Use the subject for the instance's OIDC application when a
+provider issues different subjects for different clients.
+
+`200 { "matched": true }` confirms the binding for that active, SSO-eligible account under the current
+configuration. Mismatches, missing or out-of-scope accounts, disabled accounts, guests when guest sign-in
+is disabled, legacy subjects without a confirmed binding, and absent or stale provider configurations
+all return `404 { "error": "not_found", "message": "…" }`. The supplied issuer and client must match
+the replacement configuration after a provider or client change. An invalid, expired or revoked key still
+returns 401. A valid in-scope key without the explicit action returns 403 before checking the account.
+
+The check verifies a stored binding. It does not authenticate the person, contact the provider, link
+accounts, establish ownership from an email address, or issue a session. Both successes and refusals use
+`Cache-Control: no-store`. The check ignores `Idempotency-Key` and evaluates current state on every call.
+Machine activity records the action and status without the supplied identity values or request body.
+
+### Teams and membership
+
+| Request | Input and success response |
+| --- | --- |
+| `POST /teams` | `{ name, ownerId? }` → `201 { team: { id, name, createdAt } }`. Name is trimmed to 1–100 characters. `ownerId`, if supplied, is a 1–64 character ID of an enabled account with a non-guest role. |
+| `GET /teams/:teamId/members` | `200 { members: [{ accountId, name, email, disabled, role, joinedAt }, ...] }`. Sorted by join time then account ID. Roles are `owner`, `admin` and `member`. |
+| `PUT /teams/:teamId/members/:accountId` | `{ role: "admin" \| "member" }` → `201` for an addition or `200` for an update, with `{ member: { accountId, name, email, role } }`. |
+| `DELETE /teams/:teamId/members/:accountId` | `204` with an empty body. A missing membership returns 404. |
+| `GET /teams/:teamId/invitations` | `200 { invitations: [{ id, email, role, status: "pending", createdAt, expiresAt }, ...] }`. Unexpired pending records, oldest first by creation time and ID. |
+| `POST /teams/:teamId/invitations` | `{ email, role? }` → `201 { id, email, role, status: "pending", expiresAt }`. If the address already has an unexpired pending record, updates its role and returns 200 with the same ID and expiry. |
+| `DELETE /teams/:teamId/invitations/:invitationId` | `204` with an empty body. An absent, expired, non-pending or other team's invitation returns 404. |
+
+Both reads return a strong, opaque team `ETag` of the form `"team-<32 lowercase hexadecimal digits>"`. The
+roster, its reconciliation view and the pending invitation list share one revision. When combining separate reads,
+use the results only if their ETags match. Otherwise, read again. They represent the same snapshot at the matching
+revision. The tag is scoped to the team. Membership changes, relevant account-profile changes and changes to the
+pending set, including expiry and acceptance, advance the revision.
+
+Send the exact team ETag as `If-Match` on member PUT and DELETE and invitation POST and DELETE. A single strong
+team tag is accepted. A malformed tag, list, wildcard or weak tag returns `400 invalid_if_match`. A stale tag
+returns `412 team_revision_conflict` without applying the mutation. Fetch the current state and review the change
+before retrying. Existing clients can omit `If-Match` for an unconditional write. Successful team creation and
+membership or invitation writes return the committed team ETag, including on 204 responses. Idempotent replay
+returns the original response and ETag, which may be older than the current revision. A write that leaves the
+team state identical can return the same tag.
+
+`GET /teams/:teamId/members?view=reconciliation` returns a projection without names or email addresses.
+
+| Collection | Fields |
+| --- | --- |
+| `members` | `accountId`, `episodeId`, `role`, `joinedAt`, `status`. `active` means enabled and non-guest. `disabled` takes precedence over `guest` if both apply. Sorted by join time then account ID. |
+| `removals` | `accountId`, `episodeId`, `joinedAt`, `removedAt`. Sorted by removal time then episode ID. |
+
+`episodeId` is opaque and identifies one uninterrupted membership. Changing a role or disabling an account
+preserves the episode. A remove and rejoin creates a new episode even in the same millisecond. Capture each
+episode by ID and use its UTC timestamps for display or reconciliation. Account deletion closes any live episode
+and leaves its opaque account ID and timestamps in the team's evidence. Deleting the team removes its evidence.
+Upgrade assigns episodes to existing memberships with their original join times. Removals from before the upgrade
+are outside this history. A roster status change is distinct from a membership removal.
+
+Team owners are set at team creation. Changing or removing one returns `409 team_owner_protected`.
+Guests and disabled accounts cannot join or become owners (`409 guest_not_allowed` or `409 account_disabled`).
+Team invitation roles are `admin` and `member` (default). Send a valid address of up to 254 characters without
+surrounding whitespace. The server stores it in lowercase. Invitations expire seven days after creation. Issuing
+one after its predecessor expires creates a new ID. Legacy invitations receive the remainder of their original
+seven days. The machine endpoint records the offer for the [recipient's inbox](#accepting-team-invitations).
+
+Removing a member revokes access to workspaces explicitly owned by that team. The same transaction removes
+their direct workspace and page grants and all assignments to that team’s groups. It disables access through instance groups and foreign-workspace page
+shares in those workspaces, and revokes pending team invitations for their account email. It also removes
+unused page invitations they issued for team pages or received at their account email for those pages.
+
+Personal API and OAuth credentials lose workspace scopes in that team. A credential scoped entirely to the
+team's workspaces is revoked. Mixed scopes retain their other workspaces. Browser and device sign-ins,
+direct grants outside the team, independent group memberships, and other readers' access remain valid.
+Machine integration keys have their own revocation endpoint.
+
+An existing sole workspace owner must add another workspace owner before removal. Otherwise the server returns
+`409 last_owner` and the transaction leaves membership, invitations and access intact. A disabled owner can use
+the existing account restore flow where applicable. Recovery when there is no available owner still needs a
+separate ownership recovery procedure.
+
+Adding a former member back leaves their old grants revoked. Use a fresh workspace or page grant from an
+authorized owner or sharer to restore access. On existing team spaces, instance-wide groups stay excluded
+for the removed person. New team workspaces exclude instance-wide groups for every reader.
+A repeated DELETE with the original `Idempotency-Key` replays the original `204` within the receipt window.
+Without a matching receipt, a missing membership returns the usual `404 not_found`.
+
+Upgrades preserve existing grants. Removals made by an older server that only deleted membership rows need
+separate access review, because those rows do not identify which surviving shares were granted again later.
+The [team draft recovery flow](#team-draft-recovery) uses a separate owner decision and grants no team access.
+
+### Machine team groups
+
+Use `/api/machine/v1/teams/:teamId` with a machine bearer issued for that exact team. Use `groups:read` to
+list and `groups:write` for mutations. The browser administration endpoints use the same paths relative to
+`/api/teams/:teamId`.
+
+| Request relative to the team | Result |
+| --- | --- |
+| `GET /groups` | `200 { groups: [{ id, name, memberIds }] }`. The list includes assigned IDs for disabled accounts so that an administrator can remove them. |
+| `POST /groups` | `{ name }` → `201 { group: { id, name } }`. |
+| `PATCH /groups/:groupId` | `{ name }` → `200 { group: { id, name } }`. |
+| `DELETE /groups/:groupId` | Empty body → `204`. Removes assignments and grants made to the group. |
+| `PUT /groups/:groupId/members/:accountId` | Empty body → `204`, including if the account is already assigned. Requires an enabled non-guest account with a current membership in this team. |
+| `DELETE /groups/:groupId/members/:accountId` | Empty body → `204`. A missing assignment returns 404. |
+
+Names are trimmed to 1–100 characters and unique within the team using SQLite case-insensitive comparison.
+A duplicate returns `409 group_name_taken`. A missing or foreign team, group or eligible recipient returns
+`404 not_found`. Team group administration confers no workspace or page role. Groups cannot hold workspace
+ownership. Removing a group assignment leaves other effective grants in force. Rejoining a team does not
+restore assignments deleted with the previous membership. An administrator must explicitly add them again.
+
+Each machine write requires `If-Match` with the current strong team `ETag` read from `GET /groups`.
+Missing and stale tags return `428 precondition_required` and `412 team_revision_conflict` respectively.
+Successful reads and writes return the team ETag, including on 204 responses. Group, assignment and membership
+changes advance that same revision. Send an `Idempotency-Key` for a write that may be retried. The same key and
+request replay the original status, body and ETag within the [receipt window](#writes-retries-and-errors).
+Refresh after a conflict or an uncertain result outside that window.
+
+A directory connector keeps its external-to-Nibloft IDs scoped to the instance and team and reconciles them
+against this list. To reconcile users, grant the connector the separate team membership actions it needs and
+use `GET /members?view=reconciliation` to read membership episode IDs. Remove a departing member with the
+team membership DELETE. The instance account stays active in other teams and independent workspaces.
+Instance SCIM manages instance groups through its existing API. Team group mutations record the action and
+opaque target IDs in the applicable audit log.
+
+### Accepting team invitations
+
+Web, phone PWA and direct-distribution desktop use the instance's browser session. iPad and future native phones
+use the issuing instance's [device bearer](mobile/sessions.md). Both surfaces support the same online flow.
+
+| Operation | Browser | Device |
+| --- | --- | --- |
+| Read inbox | `GET /api/auth/team-invitations` | `GET /api/mobile/v1/account/team-invitations` |
+| Accept | `POST /api/auth/team-invitations/accept` | `POST /api/mobile/v1/account/team-invitations/accept` |
+
+The inbox returns `200 { mailboxVerified, invitations }`. Each invitation contains `id`, `teamId`, `teamName`,
+`role`, `expiresAt` and `etag`. Invitations belong to the signed-in, enabled non-guest account's current address.
+`mailboxVerified: false` returns an empty inbox. Proof comes from the existing account email confirmation flow
+or an account signup that redeemed the link delivered to its mailbox. This mailbox proof is tracked separately
+from legacy, administrator-set, directory-set and provider verification flags.
+For password accounts with mail configured, submitting the current email and current password to `PATCH /api/auth/me`
+can request the existing confirmation even when the profile displays a legacy verified status. Refresh the inbox
+after confirmation. Scope inbox state to the current instance, account and session.
+
+Show the team name and offered role and wait for an explicit join action. Send `{ "invitationId": "…", "consent": true }`
+and the selected offer's `etag` as `If-Match`. This tag belongs to the offer. A usable invitation with a missing
+or invalid `If-Match` returns `428 precondition_required` or `400 invalid_if_match`. A changed offer returns
+`412 invitation_revision_conflict`. Refresh the inbox and ask for fresh consent. A missing, expired, revoked,
+consumed or ineligible offer returns `404 not_found`, including when the account already belongs to that team.
+These refusals also cover invitations addressed to another person. Send acceptance online and keep it out of the
+offline replay queue. Responses use `Cache-Control: private, no-store`.
+
+The successful request returns `201 { membership: { teamId, role, episodeId, joinedAt } }`. The membership,
+consumed offer and `team_invitation.accepted` activity entry commit together. After a lost response, refresh the
+inbox and any relevant account state. A subsequent 404 cannot identify which action consumed the offer. Acceptance
+keeps the existing user and session, grants team membership only, and leaves workspace and page access subject to
+their existing grants. The offer ID and ETag are references for an authenticated request and carry no access on
+their own. The server supplies no invitation link or redemption secret and sends no team invitation email.
+
+Probe the inbox with a known live session. A browser `404 not_found` or device `403 mobile_route_not_allowed`
+on that probe means the flow is unavailable to that session or server. A successful empty list gives the account's
+current inbox state. Refresh after sign-in, returning from account email confirmation and reconnect.
+
+### Audit
+
+`GET …/audit?limit=&before=` works under the instance, team and account paths. The instance view includes all
+resources. A team or account view only includes lines attributed to that exact resource. Calls that reach
+authorization are attributed to the authorized resource. If no resource was reached, the line uses the key's
+own scope. Account administration and team creation are instance-scoped. The row's `target` can identify a
+specific account or team in those cases.
+
+The response is `200 { entries: [Entry, ...], next }`. Entries are newest first by creation time and ID.
+`limit` is an integer from 1 to 200 (default 50). Pass the opaque `next` as `before` (up to 200 characters)
+until it is `null`.
+`GET /api/admin/machine-keys/audit?keyId=&limit=&before=` uses the same pagination, accepts an optional
+`keyId` filter (up to 64 characters) and adds `ip` (string or `null`) to each entry.
+
+```json
+{
+  "id": "audit-entry-id",
+  "createdAt": "2026-01-05T12:00:00.000Z",
+  "key": { "id": "key-id", "name": "Policy writer" },
+  "resource": { "kind": "team", "id": "team_a" },
+  "action": "policy:write",
+  "event": "policy.updated",
+  "method": "PATCH",
+  "route": "/api/machine/v1/teams/:teamId/policy",
+  "status": 200,
+  "target": { "type": "team", "id": "team_a" },
+  "details": { "fromRevision": 0, "toRevision": 1, "limits": ["storageBytes"], "features": ["publicLinks"] },
+  "idempotencyKey": "team-a-policy-1"
+}
+```
+
+`resource` is `{ kind: "instance" }` for instance scope. `action`, `target`, `details` and
+`idempotencyKey` can be `null`. A target object's `id` can also be `null`. The route is the
+registered template. Writes record an activity line in their transaction. Other authenticated calls
+are logged after the response, including `request.refused` and replay events such as `policy.updated.replayed`.
+Requests rejected before machine authentication, including an invalid key, have no machine audit entry.
+Reads of the machine log can themselves add entries. Keep secrets out of key names, idempotency keys
+and reason text. The log stores request metadata and selected facts. Retention follows the instance's
+activity log setting.
+
+### Machine backups
+
+Backup jobs are off by default. An operator can register independently authorized destinations in the server.
+Obtain the destination name and generation UUID from the operator. The machine API accepts these identifiers
+only. Destination endpoints, paths, credentials and configuration stay with the operator.
+
+Use the collection for the key's exact scope. The three collections are `/instance/backups`,
+`/teams/:teamId/backups` and `/accounts/:accountId/backups`. An instance key can only use the first. A team
+or account key must match both the resource type and ID. `backup:run` submits jobs and `backup:read` reads
+status. An integration can use separate keys for these actions. Existing keys retain their original grants.
+
+| Request | Input and success response |
+| --- | --- |
+| `POST <collection>` | `{ operation: "capture", destination, generation }` → `202 { id }`. |
+| `POST <collection>` | `{ operation: "verify_restore", destination, generation, captureId }` → `202 { id }`. |
+| `GET <collection>/:jobId` | `200` with the job status below. |
+
+`destination` uses 1–64 ASCII letters, digits, underscores or hyphens. `generation` and `captureId` are UUIDs.
+Send the exact fields for the operation and no query parameters. For restore verification, `captureId` must name
+a successful capture from this scope, this destination generation and the current source incarnation. The
+destination must have an isolated drill configured. The drill reads the stored copy and checks it against
+trusted evidence from the original capture in disposable staging.
+
+Send an `Idempotency-Key` on every POST, using the grammar below. Use a unique random reference for each
+intended job and retain it with the original input. `202` acknowledges a durable queue entry. The `Location`
+header links to its status. A retry with the same input and reference returns the same job ID and sets
+`Idempotent-Replayed: true`. Backup receipts remain with their job records and use the exact resource scope
+across key rotations. The original key remains responsible for dispatch. Reusing the reference with different
+input returns `422 idempotency_key_reused`, even when the destination generation changes. A refusal before a
+queue entry is created leaves the reference available for retry.
+
+```json
+{
+  "id": "66d924da-8d74-4e16-a2c2-2613fe5914f8",
+  "operation": "capture",
+  "state": "succeeded",
+  "reason": null,
+  "captureId": "66d924da-8d74-4e16-a2c2-2613fe5914f8",
+  "requestedAt": "2026-01-05T12:00:00.000Z",
+  "updatedAt": "2026-01-05T12:00:03.000Z",
+  "evidence": { "kind": "capture_verified", "verifiedAt": "2026-01-05T12:00:03.000Z" }
+}
+```
+
+| State | Meaning |
+| --- | --- |
+| `queued` | The request is recorded. A worker will recheck the original key, scope, policy and destination grant. |
+| `running` | A worker holds the job. The instance adapter checks authorization again before publication. |
+| `succeeded` | Capture was verified after retrieval from the destination, or the isolated drill passed and its staging was disposed. |
+| `blocked` | The worker refused dispatch or a later step before publication. `reason` is `authority_changed`, `destination_changed` or `source_changed`. |
+| `failed` | The operation failed without a confirmed capture or drill. `reason` is `execution_failed`. |
+| `held` | Publication could have happened or the worker was interrupted. `reason` is `outcome_unknown`. The worker will never rerun this job. |
+
+`evidence` is `null` except on success, when its kind is `capture_verified` or `isolated_restore_verified`.
+`captureId` is the input reference for `verify_restore`, or the capture's own ID on successful `capture`.
+These IDs provide status and audit correlation only. Status and audit omit the destination identifiers, request
+reference, archive metadata, checksums, content, credentials and storage locations. Audit names the action and
+the opaque job ID when known. A key with `backup:read` can read previously accepted jobs within its live exact
+scope, including after a destination is removed.
+
+After a timeout, retry with the original input and reference to obtain the job ID. For a held result, review
+the destination and any scratch resources with the operator before submitting a fresh request. Revoking an
+initiating key or changing a destination prevents pending work from dispatching under that authority. A
+publication already in flight can finish after revocation. Verification jobs never restore into the live instance.
+
+Backup-specific refusals include `403 backup_not_allowed` for a policy or destination grant, `404 not_found`
+for missing or out-of-scope destinations and captures, `409 backup_destination_changed` for a stale generation,
+`428 idempotency_key_required` for a missing reference, and `503 backup_unavailable` when the feature, scoped
+data plane or isolated drill is unconfigured. Parser and unexpected server errors can return the error code
+alone to avoid exposing request values or implementation details.
+
+### Writes, retries and errors
+
+Machine writes accept `Idempotency-Key` with 1–128 ASCII letters, digits, underscores or hyphens. Backup jobs
+use the durable receipts above. For other machine writes, the key is
+scoped to the current machine key ID. For 24 hours after a successful write, a matching request replays the
+stored status, body and any ETag with `Idempotent-Replayed: true`. The fingerprint uses the method, route,
+parsed path and query parameters, and parsed JSON body. Preserve the request's field order on retries.
+Policy writes and conditional team writes validate `If-Match` before replay. The fingerprint excludes that header. A different
+fingerprint for the same key returns `422 idempotency_key_reused`.
+
+Authorization, rate limits and checks that run before the write transaction still apply to replays. For example,
+account invitations require mail configuration even on replay, and a self-revoked key fails authentication.
+Failed writes keep no successful response to replay. After the 24-hour window, or after switching to a new
+machine key ID, reconcile with the instance before resending an uncertain write. A policy resync should read
+stored policy and revisit the proposed change on a revision conflict. The instance keeps enforcing committed
+policy during integration outages.
+
+Errors use `{ error, message }` with a stable code and human-readable text. Additional fields are top-level,
+for example `{ "error": "policy_revision_conflict", "message": "The policy changed.", "revision": 1 }`.
+Use the status and code for handling, and treat message text as display text.
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_input`, `invalid_if_match`, `idempotency_key_invalid` | Invalid schema or header. |
+| 401 | `machine_key_invalid` | Missing, invalid or unusable machine credential. |
+| 403 | `machine_action_not_allowed`, `machine_admin_protected`, `bad_origin` | Refused by action, administrator protection or origin checks. |
+| 404 | `not_found` | Missing or unavailable resource. The response cannot establish that the object never existed or that access was revoked. |
+| 409 | `email_taken`, `invitation_pending`, `mail_unavailable`, `sso_only`, `team_owner_protected`, `last_owner`, `guest_not_allowed`, `account_disabled` | State conflicts described by the applicable routes. |
+| 412 | `policy_revision_conflict` | Stale policy write. Body includes the current `revision`. |
+| 412 | `team_revision_conflict` | Stale membership, invitation or group write. Read the team's latest state and ETag. |
+| 422 | `idempotency_key_reused` | Stored receipt for a different request. |
+| 428 | `precondition_required` | Policy or machine group write without `If-Match`. |
+| 429 | `too_many_requests` | Machine key's request rate exceeded. Use `Retry-After: 60` (seconds). |
+| 500 | `internal` | Unhandled server error. |
+
+Malformed HTTP payloads can use `request_error` with the parser's status, such as 400 for malformed JSON or
+415 for unsupported content types. The request budget is a rolling 60-second window per machine key in each
+running server process (600 admitted attempts by default, configurable with `MACHINE_API_RATE_LIMIT`).
+Requests admitted to the limiter consume the budget even if denied by later checks or replayed. A rate-limited
+attempt is logged and counted as a machine call, with no new hit added to the window. Machine throttling is
+independent of `apiCallsPerMinute` and `mcpCallsPerMinute`.
+
+### Provider actor verification
+
+`POST /api/machine/v1/ai/verify-actor` is available when text inference is configured. Issue a dedicated
+instance machine key with only `ai:verify-actor` for the provider. The callback uses that key in
+`Authorization: Bearer …`. Its JSON body is `{ instanceId, resourceId, assertion }`, using the expected instance
+ID, the provider operation's page ID and the value of its `X-AI-Actor` header.
+
+A 200 response contains `instanceId`, `actorId`, `sessionRevision`, `resourceId`, `owner: { kind, id }`,
+`memberId`, `membershipRevision`, `groupIds`, `permissionRevision`, `observedAt` and `expiresAt`.
+The revisions are opaque. The team membership revision identifies the current membership episode, and
+`groupIds` is the full group set in the owning team. For personal scope the membership revision is null and
+the group list is empty. The response exposes only grant metadata. It carries no page content, email addresses,
+raw session IDs, session cookies, device bearers, or credential digests.
+
+For a registered device, `sessionRevision` identifies the verified device session and stays stable when its bearer
+refreshes. A new `/status` assertion from that same live session can match the provider's original quote binding
+and recover the existing receipt. Each assertion still requires the exact credential that started its call.
+Refresh invalidates earlier assertions and prevents confirmation of quotes created with the earlier bearer.
+Each callback must verify the current grant, and a different or ended session cannot recover the receipt. Status
+and confirmation replays return receipt metadata only.
+
+On upgrade from the earlier bearer-bound `sessionRevision`, request fresh device quotes before confirming.
+Already finished local receipts remain available to their originating live sessions. A pending device receipt can
+stay unresolved if the provider recorded the earlier value and requires an exact match for status. Keep the
+original admission and quote ID when checking status.
+
+The instance rechecks the exact session, page access, owning scope, policy and the relevant grant revisions on
+every callback. The assertion lasts at most 45 seconds, ends as soon as its provider call completes and is
+limited by the original session's deadline. A stale, expired or mismatched assertion returns 404. Revoking the
+machine key blocks the next verification with that key. The machine activity line records the action and status.
+Keep this callback on the Nibloft process that sent the assertion. For a deployment with multiple server
+processes, route callbacks to the originating process before enabling the integration. A restart invalidates
+outstanding assertions. New status lookups receive fresh assertions from live sessions.
 
 ## Examples
 

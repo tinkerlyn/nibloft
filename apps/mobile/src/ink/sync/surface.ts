@@ -1,3 +1,5 @@
+import { bindNewInk, type InkAdmission } from "../../teams/recovery/journal";
+import { visibleInk } from "../../policy/pending";
 import type { InkReadGuard } from "../../downloads/queue";
 import { DownloadFenced } from "../../downloads/store";
 import type { Replica, WriteTransaction } from "../../storage";
@@ -236,7 +238,7 @@ export class SurfaceInkSync {
   private commits: Promise<unknown> = Promise.resolve();
 
   constructor(
-    replica: Replica,
+    private readonly replica: Replica,
     readonly pageId: string,
     private readonly transport: SurfaceTransport,
     private readonly now: () => number = Date.now,
@@ -274,7 +276,7 @@ export class SurfaceInkSync {
     const pageId = this.pageId;
     const failed = await this.access.read(function* (tx) {
       const [row] = yield* tx.all<{ n: number }>(
-        `SELECT count(*) AS n FROM surface_ink_ops WHERE page_id = ? AND (state = 'failed' OR NOT (${activeSurfaceInk}))`,
+        `SELECT count(*) AS n FROM surface_ink_ops WHERE page_id = ? AND ${visibleInk("surface_ink_ops.page_id")} AND (state = 'failed' OR NOT (${activeSurfaceInk}))`,
         [pageId],
       );
       return row?.n ?? 0;
@@ -331,7 +333,7 @@ export class SurfaceInkSync {
         [pageId],
       );
       const [failed] = yield* tx.all<{ n: number }>(
-        `SELECT count(*) AS n FROM surface_ink_ops WHERE page_id = ? AND (state = 'failed' OR NOT (${activeSurfaceInk}))`,
+        `SELECT count(*) AS n FROM surface_ink_ops WHERE page_id = ? AND ${visibleInk("surface_ink_ops.page_id")} AND (state = 'failed' OR NOT (${activeSurfaceInk}))`,
         [pageId],
       );
       return { items, head, cursors, ops, failed: failed?.n ?? 0 };
@@ -557,7 +559,7 @@ export class SurfaceInkSync {
   }
 
   /** Journal one gesture. Resolves once the operation is durable on this iPad. */
-  commit(scopeId: string, edits: readonly InkEdit[]): Promise<string | undefined> {
+  commit(scopeId: string, edits: readonly InkEdit[], recovery?: InkAdmission): Promise<string | undefined> {
     const next = this.commits.then(async () => {
       // On a body in a newer version `editable` is false, so no new gesture starts; one already under way is journalled
       // and waits with the rest of the queue, which is never sent to that body.
@@ -565,7 +567,11 @@ export class SurfaceInkSync {
       if (this.manifest?.incompleteSheets?.includes(scopeId)) throw new SurfaceUnavailable("read_only");
       const mutations = gestureMutations(this.view(), scopeId, edits);
       if (!mutations.length) return undefined;
-      return this.enqueue(mutations);
+      const [mutation] = mutations;
+      const eligible = recovery?.target.kind === "surface" && recovery.pageId === this.pageId &&
+        recovery.target.scope === scopeId && mutations.length === 1 && mutation?.op === "create" &&
+        mutation.item.type === "stroke" && mutation.item.id === recovery.itemId && !this.view().some(({ id }) => id === recovery.itemId);
+      return this.enqueue(mutations, eligible ? recovery : undefined);
     });
     this.commits = next.catch(() => undefined);
     return next;
@@ -646,19 +652,23 @@ export class SurfaceInkSync {
     await this.recountFailed();
   }
 
-  async enqueue(mutations: LocalMutation[]): Promise<string> {
+  async enqueue(mutations: LocalMutation[], recovery?: InkAdmission): Promise<string> {
     await this.load();
     this.access.check();
     if (!this.manifest) throw new Error("Open the surface before editing.");
     const opId = newUuid();
     const pageId = this.pageId;
     const createdAt = this.now();
+    const { replica } = this;
+    const target = recovery?.target;
+    const track = target?.kind === "surface" && sameEpoch(target, this.manifest.epoch);
     const [sequence] = await this.access.journal(this.manifest.epoch, function* (tx) {
       const result = yield* tx.run(
         { table: "surface_ink_ops", key: opId },
         "INSERT INTO surface_ink_ops(op_id, page_id, mutations, created_at) VALUES (?, ?, ?, ?)",
         [opId, pageId, JSON.stringify(mutations), createdAt],
       );
+      if (track && recovery) yield* bindNewInk(tx, replica, recovery, opId);
       return [Number(result.lastInsertRowId)];
     });
     if (this.access.retired) return opId;
@@ -998,6 +1008,7 @@ export class SurfaceInkSync {
         this.access.checkRequest();
         results = await this.transport.ops(this.pageId, operations, this.access.beforeSend(ids));
       } catch (error) {
+        await this.access.holdRefusedWrite(error);
         if (error instanceof SurfaceUnavailable && error.reason === "unsupported") this.refused(error);
         if (error instanceof SurfaceUnavailable && error.reason === "read_only") {
           this.readOnly = true;

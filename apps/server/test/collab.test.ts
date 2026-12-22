@@ -158,6 +158,61 @@ describe("real-time editing", { timeout: 15000 }, () => {
     return () => n;
   }
 
+  it("reconnects only browser sockets carrying a guest room revoked by a policy PATCH", async () => {
+    const workspace = await boris.personalWorkspace();
+    const otherWorkspace = await alice.personalWorkspace();
+    const root = await alice.createPage(otherWorkspace, "Shared root");
+    const child = await boris.createPage(workspace, "Shared child");
+    app.db.$client.prepare("UPDATE pages SET parent_id = ? WHERE id = ?").run(root, child);
+    const invite = await alice.post(`/api/pages/${root}/guests`, { email: "gina@example.test", role: "editor" });
+    expect(invite.statusCode, invite.body).toBe(200);
+    const guest = new Client(app);
+    const accepted = await guest.post(`/api/invitations/${invite.json().url.split("/invite/")[1]}/accept`, {
+      name: "Gina", email: "gina@example.test", password: "example-password",
+    });
+    expect(accepted.statusCode, accepted.body).toBe(200);
+
+    const owner = connect(boris, child);
+    const affected = connect(guest, child);
+    const otherGuest = connect(guest, root);
+    const otherOwner = connect(alice, root);
+    for (const live of [owner, affected, otherGuest, otherOwner]) expect(await live.synced).toBe(true);
+    const ownerClosed = closings(owner);
+    const affectedClosed = closings(affected);
+    const otherClosed = closings(otherGuest);
+    const otherOwnerClosed = closings(otherOwner);
+
+    const accountId = await boris.id();
+    const key = await boris.post("/api/admin/machine-keys", { name: "Policy", scope: { kind: "instance" }, actions: ["policy:write"] });
+    expect(key.statusCode, key.body).toBe(200);
+    const patch = (body: object, version: number) => new Client(app).request("PATCH", `/api/machine/v1/accounts/${accountId}/policy`, body, {
+      authorization: `Bearer ${key.json().secret}`, "if-match": `"${version}"`,
+    });
+    expect((await patch({ limits: { historyDays: 30 }, features: { publicLinks: false } }, 0)).statusCode).toBe(200);
+    const received = new Promise((resolve) => affected.doc.once("update", resolve));
+    write(owner.doc, "Still connected after limit update");
+    await received;
+    expect(affectedClosed()).toBe(0);
+
+    const closed = new Promise((resolve) =>
+      affected.provider.configuration.websocketProvider.on("disconnect", ({ event }: { event: { code: number; reason: string } }) =>
+        resolve({ code: event.code, reason: event.reason }),
+      ),
+    );
+    expect((await patch({ features: { guests: false } }, 1)).statusCode).toBe(200);
+    expect(await closed).toEqual({ code: 4000, reason: "revalidate" });
+    expect(await connect(guest, child).synced).toBe(false);
+    const otherReceived = new Promise((resolve) => otherGuest.doc.once("update", resolve));
+    write(otherOwner.doc, "Shared root stays connected");
+    await otherReceived;
+    expect(textOf(otherGuest.doc)).toContain("Shared root stays connected");
+    expect([ownerClosed(), otherClosed(), otherOwnerClosed()]).toEqual([0, 0, 0]);
+
+    expect((await patch({ features: { guests: null } }, 2)).statusCode).toBe(200);
+    expect(await connect(guest, child).synced).toBe(true);
+    expect([ownerClosed(), otherClosed(), otherOwnerClosed()]).toEqual([0, 0, 0]);
+  });
+
   it("moving a page under another parent ends its sessions, and only its own", async () => {
     const ws = await boris.personalWorkspace();
     const shared = await boris.createPage(ws, "Projet");

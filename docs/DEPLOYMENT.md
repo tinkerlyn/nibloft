@@ -38,6 +38,137 @@ They go to:
 
 "Back up now" tries the destination at once; the page shows the next run and how the last one went.
 
+### Verified instance backup and restore drills
+
+The server provides [opt-in instance backup helpers](../apps/server/src/instance-backup.ts) for an operator integration.
+The existing download and scheduled ZIPs continue to use their current format and destinations.
+
+- Call `captureInstanceBackup(app, scratchRoot)` from the process that owns the instance. Use a private scratch
+  directory outside `DATA_DIR`, with room for SQLite and all original file bytes. The helper requires a file-backed
+  WAL database. It flushes pending collaborative stores, pins a SQLite read view and defers attachment orphan removal
+  until the originals have been copied. Reads and edits can continue. If a local file changes before it can be copied
+  or a required attachment is missing or fails a check, the capture fails and cleans its staging directory.
+- Publish the returned directory only after capture succeeds. It contains `nibloft.db`, `local/`, `bucket/` and
+  `manifest.json`. The attachment set comes from the copied SQLite database, including attachments of trashed
+  pages. File-backed originals go under `local/uploads/`. Bucket originals go under `bucket/` and are checked
+  against the recorded size and any SQLite SHA-256. Bucket reads use the observed version ID and ETag when supplied.
+  A legacy attachment without a recorded hash needs a usable provider version or ETag. Keep attachment IDs immutable
+  in the source bucket and allow versioned reads when the provider supplies a version ID.
+- Keep the returned `verification` in the operator's trusted job record. It contains the database SHA-256 and size,
+  and separate local-file and bucket manifest SHA-256 values and counts. Each manifest digest hashes the UTF-8 JSON
+  array of sorted entries, with fields `[relativePath, bytes, sha256]` for local files and
+  `[attachmentId, bytes, sha256, sourceVersionId]` for bucket objects. An empty component hashes `[]`.
+  Call `verifyInstanceBackup(directory, verification)` after retrieving a published copy. Store each archive
+  privately with restricted access. The archive carries instance data and can contain secrets. The machine API
+  reports a coarse verification outcome. Call the capture handle's `dispose()` when staging is finished.
+- Call `withIsolatedInstanceRestore(directory, verification, options, drill)` using private scratch space. For an S3
+  backup, supply `openBucket(prefix)` to lease a disposable bucket namespace with the exact generated prefix. The
+  lease must be separate from live data, support create-only PUT and subsequent reads, and remove only its own
+  namespace on disposal. The helper verifies the copied SQLite database and local files and reads back each uploaded
+  object before calling the drill. It creates a new data directory for every run and disposes it and the lease after
+  the callback, including on failure.
+- In the callback, start a compatible instance privately with the staged data directory and bucket settings. Use
+  the original `APP_SECRET` from separate secure storage when you need to open saved encrypted settings. Block
+  external traffic and side effects such as outbound mail, push, automations and scheduled backup deliveries.
+  Sign in as an administrator, run the [existing device session reset](mobile/sessions.md#restore-from-backup),
+  check the new `surfaceSync.incarnation` and reopen representative documents and their attachments. Close the
+  instance and its database before the callback returns. Record a successful drill only after these checks and
+  teardown succeed. Restored browser sessions and personal API or MCP credentials also require review before any
+  separate recovery is opened to users.
+
+Local capture includes avatars, icons, branding, installed plugins, plugin data and VAPID keys. It skips partial
+writes, caches and temporary staging. Use a single Nibloft process and pause out-of-process writers to these
+directories and bucket objects during capture. A plugin that changes several files as one logical operation
+requires its own quiescence. The archive expects regular files and directories. Use a separate deployment backup
+for environment configuration and secrets.
+
+#### Opt-in machine backup jobs
+
+An operator integration can pass
+`machineBackups: backupDestinationBindings(bindings)` to `buildApp`. A standard server startup supplies no
+destinations. The [binding](../apps/server/src/machine/backup-destination-binding.ts) uses verified instance
+capture and the instance restore adapter for full backups, and the
+[scoped capture adapter](SCOPED-BACKUPS.md#worker-integration) for account and team backups. Each binding has a
+`kind`, an exact account or team `id` where applicable, a `name`, a `generation`
+UUID, `scratchRoot`, private storage settings and a synchronous `canAccess(db, access)` function. Use the supplied
+transaction to check the current grant and consent for the exact target, `keyId`, `issuedBy` and operation.
+Only a returned `true` admits work. See the [machine backup contract](API.md#machine-backups) for the routes.
+Direct the work through one worker process on the live instance.
+
+Every target needs private scratch outside the live data directory with room for the original capture,
+transfer archive and unpacked readback. The binding requires an owner-only scratch root on POSIX.
+The driver streams one ZIP per capture. The default ceiling is 5,000,000,000 bytes including ZIP overhead,
+with a limit of 100,000 entries. Set `maxArtifactBytes` to lower the byte limit.
+
+**S3.** Use the `s3` settings for instance, account or team targets.
+
+- Configure a trusted HTTPS S3-compatible endpoint, region, bucket, path style, dedicated prefix ending in `/`,
+  and credentials resolved from deployment secret storage. Each target needs its own credential pair and a
+  disjoint prefix. The live attachment bucket and its credentials are ineligible. Restrict the credential to GET
+  and conditional PUT under the target's generation. Allow DELETE only under its staging namespace. The bucket
+  must be private. Keep endpoint, bucket, prefix, credential and scratch details out of machine requests and logs.
+- Before setting `verifiedCreateOnly: true`, confirm that the provider and bucket policy enforce atomic
+  `If-None-Match: *` PUTs, enforce and acknowledge the SHA-256 upload checksum, and support read-after-write.
+  The driver checks the checksum acknowledgement and reads back the bytes.
+- The driver privately stages under `<prefix><generation>/staging/<captureId>/`. The adapter verifies the
+  readback before the worker authorizes publication. The driver creates
+  `<prefix><generation>/captures/<captureId>.zip` with a conditional PUT of those exact bytes and verifies the
+  final readback before recording success. Cleanup only deletes this worker's staging object and local scratch.
+  Use a separate lifecycle rule for abandoned staging.
+
+**WebDAV.** Use the `webdav` settings only for a target bound to one exact team. Configure `endpoint` as a
+canonical HTTPS URL with a DNS name and a dedicated collection path ending in `/`. Use ASCII letters, digits,
+hyphens and underscores in each collection path segment. Set `address` to a trusted RFC 1918 IPv4 address and
+`certificateSha256` to the lowercase hexadecimal SHA-256 fingerprint of the peer certificate. The connection
+dials that address directly, checks the certificate chain and hostname as well as the fingerprint, and follows
+no redirects. Set the dedicated Basic authentication `username` and `password` from deployment secret storage.
+Use printable ASCII without spaces, and omit colons from the username. Keep the WebDAV endpoint, address,
+collection, fingerprint and credentials inside the operator configuration.
+
+- Precreate the private `<generation>/staging/` and `<generation>/captures/` collections. Use distinct
+  credentials and disjoint collection trees for each binding, including aliases. Keep WebDAV separate from
+  the live attachment service and S3 backup endpoints. Prevent anonymous access, listing, unrelated writes,
+  cross-target access and deletion or replacement of captures through any path. Limit this credential to
+  GET and create-only PUT in its generation, plus conditional DELETE of temporary staging objects.
+- Before setting `verifiedProvider: true`, test the actual provider, proxies and permissions with disposable
+  data. Verify that every PUT enforces `If-None-Match: *`, including concurrent attempts. A complete valid
+  upload must appear atomically and an occupied name must return 412 with its original bytes intact. Verify
+  that the provider enforces the SHA-256 `Content-Digest` request header and rejects invalid or interrupted
+  uploads without creating a partial object. A successful create must return 201 with a strong ETag and, if
+  supplied, a Location matching the request. Verify fresh byte-for-byte read-after-write with 200, a fixed
+  Content-Length, the same strong ETag and no content coding or range. The provider must honor
+  `If-Match` on GET and DELETE, preserve an object with a different tag, and acknowledge deletion with 204.
+  Confirm that the storage policy and all routes enforce these conditions. A generic WebDAV endpoint or a
+  successful login alone does not establish these guarantees.
+- The worker stages to a random name under `staging/`, reads it back and verifies the scoped contents
+  privately. It rechecks source and authority before conditionally creating `captures/<captureId>.zip` from
+  the verified bytes, then checks the published readback. It only deletes its acknowledged temporary stage
+  using the stage's ETag. Reserve staging names for this worker and manage abandoned staging with a separate
+  lifecycle rule. A drill reopens the exact published copy and checks its scoped contents against trusted
+  verification evidence from the original capture.
+
+Keep trusted verification evidence in the job database. Change the generation when credentials or pins rotate,
+or the target mapping, grants configuration or verification setup changes. Restart with the updated configuration,
+revoke the old storage credentials externally and distribute the new name and generation only to authorized callers.
+Previous copies remain under their original generation. For ongoing recovery, retain their mapping and the
+verification record separately with the appropriate private recovery access.
+
+A full-instance drill needs a private callback and, with bucket-backed originals, a separate disposable bucket
+lease provider. The instance adapter reopens the exact published copy and stages the restore before calling the
+drill. Team and account targets offer `verify_restore` when their [isolated drill callback](SCOPED-BACKUPS.md#scoped-restore-drill-binding)
+is configured. Keep destination integration disabled inside every drill instance.
+
+The operator manages schedules and retention. Keep the job records to preserve idempotency and evidence.
+Queued work survives a normal restart. After an interrupted worker's lease expires or a publication acknowledgement
+is uncertain, the job is held and the worker leaves any published copy in place. Inspect the target under the opaque
+capture job ID and clean up only confirmed disposable scratch before submitting a new reference. On database
+rollback, rotate the sync incarnation before reopening the server so jobs from the old copy cannot dispatch and
+old captures cannot start a drill.
+
+Before enabling an integration for users, verify key administration and backup status on web, phone PWA and
+direct desktop. Verify device sign-in, generation reset and reconciliation of pending edits on iPad and any
+future native phone clients separately. Run a periodic restore drill against each configured destination.
+
 ### Enabling page types
 
 In **Administration › Page types**, turn on **File**, **Notebook** or **Whiteboard** independently. All three are
@@ -79,6 +210,7 @@ startup succeeds. Leaving it set rotates the incarnation on every boot.
 | `APPLE_WEBCREDENTIALS_APP_IDS` | no | Comma-separated iOS app IDs (`TEAMID.bundle.id`) allowed to offer this site's saved passwords in their own sign-in form. When set, the server publishes `/.well-known/apple-app-site-association` with only `webcredentials`. The app build must also claim `webcredentials:<this host>` through `NIBLOFT_IOS_WEBCREDENTIALS_DOMAINS`. The published app does so only for the hosted app.nibloft.com: `9S24SW2P8H.com.nibloft.app`. Leave unset on self-hosted servers unless you sign your own build. |
 | `MOBILE_BOOTSTRAP` | no | Set to `false` to disable first-run setup from a device. Enabled by default where device sign-in is available. Browser setup and regular device sign-in remain available. In Compose, add the setting under the service’s `environment`. |
 | `MOBILE_PUSH_RELAY_ORIGIN` | no | HTTPS origin published by the iPad build’s push relay operator. Off by default. See [native push setup](../apps/server/src/mobile/push/README.md#self-hosted-setup). |
+| `BROWSER_OFFLINE_AUTHORIZATION` | no | Set to `true` to require a confirmed session deadline for cached private content on the web, phone PWA and direct desktop. Defaults to `false`. See [client policy discovery](CLIENT-POLICY.md#offline-authorization-deadline). |
 | `SESSION_HINT_COOKIE_DOMAIN` | no | A domain (e.g. `nibloft.com`, for an app at `app.nibloft.com`): while someone is signed in, a cookie `nibloft_signed_in=1` is set on that domain (Path=/, Secure, SameSite=Lax, readable by scripts, as long as the session), so that a landing page on the same domain can offer "Open workspace" instead of "Log in". It holds nothing but `1`. Cleared on sign-out, account deletion, and whenever a request comes with a session that no longer exists. Must be the host of `APP_URL` or a parent domain of it. Off by default. |
 | `SOURCE_CODE_URL` | no | The "Source code" link shown on the sign-in page, in My account and in Administration (default `https://github.com/tinkerlyn/nibloft`). Nibloft is under the AGPL: if you run a modified version, point this at its source code. |
 | `OCR_LANGS` | no | Languages read in images and scanned PDFs, joined by `+` (default `fra+eng`). The image ships French and English; other languages need their `tesseract-ocr-<lang>` package. |

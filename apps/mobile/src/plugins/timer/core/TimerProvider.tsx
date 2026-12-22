@@ -3,6 +3,7 @@ import { AccessibilityInfo, AppState, View } from "react-native";
 import { connectionKeychain } from "../../../../modules/connection-keychain";
 import { useAccountPreferences, useAccountPresentation } from "../../../account/preferences/AccountProvider";
 import { connection, onConnectionPathChanged, partitionId } from "../../../connection/runtime";
+import { ConnectionError } from "../../../connection/errors";
 import { motion } from "../../../design/tokens";
 import { accountKey } from "../../../connection/types";
 import { replicaStorage } from "../../../storage/expo";
@@ -11,6 +12,9 @@ import type { TimerLogReview } from "../tracking/model";
 import type { HeldTimerLog } from "../tracking/TimerReview";
 import { canRetryTimerLog, savedTimerEntry } from "../tracking/journal";
 import { openAccountSync } from "../../../sync/native";
+import { recoveryClient, recoveryUnavailable } from "../../../teams/recovery/client";
+import { onlineRecovery } from "../../../teams/recovery/live";
+import { prepareTimerRecovery } from "../../../teams/recovery/timer";
 import { foregroundTimerAlerts, scopeTimerAlerts } from "./alerts";
 import type { TimerAlert } from "./clock";
 import { TimerController } from "./controller";
@@ -30,6 +34,7 @@ const TimerContext = createContext<{
   selectReview?: (id?: string) => void;
   saveReview?: (id: string, review: TimerLogReview) => Promise<void>;
   discardReview?: (id: string) => Promise<void>;
+  canCopyReview?: (id: string) => Promise<boolean>;
   markUnsupportedReviewShown?: (id: string) => void;
   foreground?: boolean;
 }>({});
@@ -71,10 +76,34 @@ export function TimerProvider({ children }: { children: ReactNode }) {
       if (life.signal.aborted) return;
       let shortLog: string | undefined;
       let shortLogSignal: string | undefined;
+      let scopeRetryAt = 0;
       const timer = new TimerController(replica, engine, {
         alerts: scopeTimerAlerts(partition, foregroundTimerAlerts()),
         readClock: () => connectionKeychain.clock(),
         checkBeforeCompletion: () => engine.sync(),
+        prepareTrackerRecovery: async (destination, trackerId, context) => {
+          if (Date.now() < scopeRetryAt || life.signal.aborted) return;
+          const attempt = new AbortController();
+          const stop = () => attempt.abort();
+          const live = onlineRecovery(account, stop);
+          const timeout = setTimeout(stop, 8000);
+          life.signal.addEventListener("abort", stop, { once: true });
+          try {
+            const current = () => {
+              live.check();
+              if (life.signal.aborted || replica.closeSignal.aborted) throw recoveryUnavailable();
+            };
+            current();
+            const { request } = await connection.pinAccount(account);
+            return await prepareTimerRecovery(recoveryClient(request, account, attempt.signal, current), destination, trackerId, context);
+          } catch (error) {
+            if (error instanceof ConnectionError && error.code === "throttled") scopeRetryAt = Date.now() + (error.details.retryAfterMs ?? 60_000);
+          } finally {
+            clearTimeout(timeout);
+            life.signal.removeEventListener("abort", stop);
+            live.close();
+          }
+        },
         wakeSync: () => {
           if (AppState.currentState === "active") void engine.sync();
         },
@@ -206,6 +235,7 @@ export function TimerProvider({ children }: { children: ReactNode }) {
             await current.engine.discardNotSent(id);
             setSelection(undefined);
           }),
+        canCopyReview: current?.engine.canCopyNotSent,
         markUnsupportedReviewShown: current && ((id) => void current.engine.markUnsupportedTimerReviewShown(id).catch(() => undefined)),
         foreground,
       }}

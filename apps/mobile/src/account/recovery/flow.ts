@@ -1,10 +1,14 @@
+import { hasHeldEdits, readPendingEditHolds, reconcilePendingEdits, rememberPendingEditHolds, visibleCommand, visibleFileCell } from "../../policy/pending";
 import { captureFromRow, readCaptures } from "../../capture/queue";
 import { endAccountDocumentAccess, exportedDocumentUpdates, exportedDraftTexts, salvagedDraftTexts } from "../../document/edit/access";
 import { isReauthentication, type AccountRecoveryReason, type ConnectionState } from "../../connection/types";
 import type { FileIntent } from "../../file/create";
+import { holdFilesAtAccountEnd } from "../../file/queue";
+import { quarantinedRecoveryFiles, readRecoveryFiles, type RecoveryFiles } from "../../file/recovery";
 import { purgeInk } from "../../ink/sync/cache";
 import { countInk, readInkExport, salvageInkExport } from "../../ink/sync/recovery";
-import { purgeReplicaDerivedData, ReplicaError, type AccountIdentity, type ReadTransaction, type Replica, type Task } from "../../storage";
+import { deadlineScopesTable, readFileDeadlineScopes, rememberFileDeadlineScopes } from "../../policy/file-access";
+import { purgeReplicaDerivedData, ReplicaError, type AccountIdentity, type QuarantineSalvage, type ReadTransaction, type Replica, type Task } from "../../storage";
 import type { ReplicaManager } from "../../storage/manager";
 import { base64url, readCatalogState } from "../../sync/catalog";
 import type { SyncEngine } from "../../sync/engine";
@@ -28,6 +32,9 @@ export type RecoveryIntent = {
 };
 
 /** Every step of the scrub ran, in this release or an earlier one. */
+const accessEnded = (reason?: AccountRecoveryReason) =>
+  reason === "session_revoked" || reason === "session_expired" || reason === "needs_sign_in";
+
 const scrubbed = (intent: RecoveryIntent) => !!(intent.scrubbed && intent.personalScrubbed && intent.inkScrubbed && intent.documentScrubbed);
 
 export interface RecoveryJournal {
@@ -39,7 +46,7 @@ export interface RecoveryJournal {
 type CoverExportRow = { command_id: string; hash: string; filename: string; size: number; content_type: string };
 export type RecoveryFile = { name: string; path: string };
 
-type ShareRecovery = (content: string, files?: readonly RecoveryFile[]) => Promise<boolean>;
+type ShareRecovery = (content: string, files?: readonly RecoveryFile[], stillAuthorized?: () => Promise<boolean>) => Promise<boolean>;
 
 function coverAttachmentExport(rows: readonly CoverExportRow[], paths: ReadonlyMap<string, string>) {
   const files = new Map<string, RecoveryFile>();
@@ -98,20 +105,6 @@ function fileCellExport(rows: readonly FileCellExportRow[], paths: ReadonlyMap<s
   return { metadata, files: [...files.values()], count: rows.filter(({ command_id }) => command_id === null).length };
 }
 
-function fileIntents(rows: readonly { intent?: unknown }[]) {
-  return rows.flatMap(({ intent }) => {
-    if (typeof intent !== "string") return [];
-    try {
-      const { title, destination, file } = JSON.parse(intent) as FileIntent;
-      if (typeof title !== "string" || !destination || file?.contentType !== "application/pdf" || !/^[a-f0-9]{64}$/.test(file.hash)) return [];
-      return [{ title, destination, file }];
-    } catch {
-      // A damaged record in quarantine must not prevent sharing other readable work.
-      return [];
-    }
-  });
-}
-
 function pdfAttachmentExport(intents: readonly FileIntent[], paths: ReadonlyMap<string, string>) {
   const files = new Map<string, RecoveryFile>();
   const metadata = intents.map(({ title, destination, file }) => {
@@ -147,9 +140,13 @@ export class AccountRecovery {
     if (unfinishedImports || existing?.unfinishedImports) {
       intent = { ...intent!, unfinishedImports: Math.max(unfinishedImports, existing?.unfinishedImports ?? 0) };
     }
+    if (replica && intent!.expiredSession === undefined)
+      intent = { ...intent!, expiredSession: (await replica.readSnapshot(readCatalogState))?.session ?? null };
     await this.journal.save(intent!);
     if (replica) {
       await replica.write(function* (tx) {
+        yield* holdFilesAtAccountEnd(tx, intent!.reason);
+        yield* reconcilePendingEdits(tx, replica, undefined, false, accessEnded(intent!.reason));
         yield* tx.run(
           { table: "sync_recovery" },
           "INSERT INTO sync_recovery VALUES (1, ?, 'purge') ON CONFLICT(singleton) DO UPDATE SET reason = excluded.reason",
@@ -177,7 +174,8 @@ export class AccountRecovery {
   /** Return true once this account's new session and authorized snapshot are ready. */
   async resumeAfterSignIn(identity: AccountIdentity, engine: SyncEngine): Promise<boolean> {
     const intent = await this.journal.load();
-    if (intent?.phase !== "reauth") return false;
+    if (!intent || (intent.phase !== "reauth" &&
+      (intent.phase !== "choice" || intent.expiredSession === undefined || !await this.heldWork(intent.reason)))) return false;
     const same =
       identity.canonicalOrigin === this.identity.canonicalOrigin &&
       identity.instanceId === this.identity.instanceId &&
@@ -186,7 +184,7 @@ export class AccountRecovery {
     await engine.resumeExpiredSession(intent.expiredSession ?? null);
     const replica = await this.manager.open(this.identity);
     if ((await replica.read("SELECT 1 FROM sync_recovery")).length) return false;
-    if ((await this.journal.load())?.phase !== "reauth") return false;
+    if ((await this.journal.load())?.phase !== intent.phase) return false;
     await this.journal.remove();
     return true;
   }
@@ -203,6 +201,10 @@ export class AccountRecovery {
     if (intent.phase === "reauth") return false;
     if (intent.phase === "choice" || intent.phase === "confirm") {
       await this.prepareChoice(intent);
+      return false;
+    }
+    if (await this.heldWork(intent.reason)) {
+      await this.prepareChoice({ ...intent, phase: "choice" });
       return false;
     }
     try {
@@ -230,9 +232,13 @@ export class AccountRecovery {
     await this.begin(intent.reason, replica);
     if (!intent.scrubbed) {
       await replica.write(function* (tx) {
+        const fileDeadlineScopes = yield* readFileDeadlineScopes(tx);
+        const editHolds = yield* readPendingEditHolds(tx);
         // The session ended for good: editor rows become recovery text before the server's data goes.
         yield* endAccountDocumentAccess(tx);
         yield* purgeReplicaDerivedData(tx);
+        yield* rememberFileDeadlineScopes(tx, fileDeadlineScopes);
+        yield* rememberPendingEditHolds(tx, editHolds);
         yield* tx.run({ table: "sync_catalog" }, "DELETE FROM sync_catalog");
         yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
         yield* scrubPersonal(tx);
@@ -240,7 +246,8 @@ export class AccountRecovery {
         yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE state = 'applied'");
         yield* tx.run(
           { table: "sync_outbox" },
-          "UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, wire_command = NULL, base_values = '{}', review_values = '{}'",
+          `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, base_values = '{}', review_values = '{}',
+            wire_command = CASE WHEN ${visibleCommand} THEN NULL ELSE wire_command END`,
         );
         yield* tx.run({ table: "sync_page_staging" }, "DELETE FROM sync_page_staging");
         yield* tx.run({ table: "sync_file_purges" }, "DELETE FROM sync_file_purges");
@@ -264,12 +271,14 @@ export class AccountRecovery {
 
   async confirmation(show: boolean) {
     const intent = await this.journal.load();
+    if (show && intent?.phase === "choice" && await this.heldWork(intent.reason)) return;
     if (intent?.phase === (show ? "choice" : "confirm")) await this.journal.save({ ...intent, phase: show ? "confirm" : "choice" });
   }
 
   async discard() {
     const intent = await this.journal.load();
     if (intent?.phase !== "confirm") throw new Error("Confirm discarding unsent work first.");
+    if (await this.heldWork(intent.reason)) return false;
     await this.journal.save({ ...intent, phase: "discard" });
     return this.finish();
   }
@@ -278,7 +287,7 @@ export class AccountRecovery {
     const intent = await this.journal.load();
     if (intent?.phase !== "choice") return false;
     if (!scrubbed(intent)) await this.prepareChoice(intent);
-    const { shared, canPurge } = await this.sharePendingWork(share, summary);
+    const { shared, canPurge } = await this.sharePendingWork(share, summary, false, intent.reason);
     if (shared && canPurge) {
       await this.journal.save({ ...intent, phase: "discard" });
       await this.finish();
@@ -309,7 +318,28 @@ export class AccountRecovery {
     };
   }
 
-  private async sharePendingWork(share: ShareRecovery, summary: (count: number) => string, includeUpdatesInCount = false) {
+  private async heldWork(reason: AccountRecoveryReason) {
+    let active = false;
+    try {
+      const replica = await this.manager.open(this.identity);
+      active = true;
+      if (await replica.write(function* (tx) {
+        yield* reconcilePendingEdits(tx, replica, undefined, false, accessEnded(reason));
+        return (yield* hasHeldEdits(tx)) || (yield* readRecoveryFiles(tx, replica, reason)).locked;
+      })) return true;
+    } catch (error) {
+      if (!(error instanceof ReplicaError) || error.code !== "corrupt") throw error;
+    }
+    if (!(await this.manager.hasQuarantine(this.identity))) return false;
+    // The active copy holds the account lease. Keep the parked image until it can be checked.
+    if (active) return true;
+    const salvage = await this.manager.salvageQuarantined(this.identity);
+    return quarantinedEditsLocked(salvage, reason) || quarantinedRecoveryFiles(salvage, reason).locked;
+  }
+
+  private async sharePendingWork(
+    share: ShareRecovery, summary: (count: number) => string, includeUpdatesInCount = false, reason?: AccountRecoveryReason,
+  ) {
     let data;
     let coverExport: ReturnType<typeof coverAttachmentExport>;
     let pdfExport: ReturnType<typeof pdfAttachmentExport>;
@@ -317,21 +347,28 @@ export class AccountRecovery {
     let replica: Replica;
     try {
       replica = await this.manager.open(this.identity);
-      data = await readPendingWork(replica, readInkExport, true);
+      await replica.write(function* (tx) {
+        const catalog = yield* readCatalogState(tx);
+        yield* reconcilePendingEdits(tx, replica, reason === undefined && !replica.restoredFromBackup ? catalog?.session : undefined, false, accessEnded(reason));
+      });
+      data = await readPendingWork(replica, readInkExport, { reason });
+      const filePages = data.filePages?.files.map(({ file }) => file) ?? [];
       const paths = new Map<string, string>();
-      for (const { hash } of [...data.coverDrafts, ...data.filePages.map(({ file }) => file), ...data.fileCells]) {
+      for (const { hash } of [...data.coverDrafts, ...filePages.map(({ file }) => file), ...data.fileCells]) {
         const path = await replica.originalPath(hash);
         if (path) paths.set(hash, path);
       }
       coverExport = coverAttachmentExport(data.coverDrafts, paths);
-      pdfExport = pdfAttachmentExport(data.filePages, paths);
+      pdfExport = pdfAttachmentExport(filePages, paths);
       fileCells = fileCellExport(data.fileCells, paths);
     } catch (error) {
       if (!(error instanceof ReplicaError) || error.code !== "corrupt") throw error;
       const recovered = await this.manager.salvageQuarantined(this.identity);
-      const ink = salvageInkExport(recovered);
+      const filePages = quarantinedRecoveryFiles(recovered, reason);
+      const editLock = quarantinedEditsLocked(recovered, reason);
+      const ink = editLock ? { fields: {}, count: 0, unreadable: [] } : withoutHeldFileInk(salvageInkExport(recovered), filePages);
       const unreadable = [...recovered.unreadable, ...ink.unreadable];
-      const rows = recovered.featureWork.R02?.sync_outbox?.rows ?? [];
+      const rows = editLock ? [] : recovered.featureWork.R02?.sync_outbox?.rows ?? [];
       const commands = rows.flatMap(({ command, effect, reason }) => {
         try {
           if (typeof command === "string") return [{ command: JSON.parse(command), effect: typeof effect === "string" ? JSON.parse(effect) : {}, reason }];
@@ -341,8 +378,8 @@ export class AccountRecovery {
         if (!unreadable.includes("sync_outbox")) unreadable.push("sync_outbox");
         return [];
       });
-      const captures = (recovered.featureWork.R05?.capture_queue?.rows ?? []).map((row) => captureFromRow(row as Parameters<typeof captureFromRow>[0]));
-      const coverDrafts = (recovered.featureWork.R02?.page_cover_drafts?.rows ?? []).flatMap((row) =>
+      const captures = (editLock ? [] : recovered.featureWork.R05?.capture_queue?.rows ?? []).map((row) => captureFromRow(row as Parameters<typeof captureFromRow>[0]));
+      const coverDrafts = (editLock ? [] : recovered.featureWork.R02?.page_cover_drafts?.rows ?? []).flatMap((row) =>
         typeof row.command_id === "string" &&
         typeof row.hash === "string" &&
         typeof row.size === "number" &&
@@ -353,7 +390,7 @@ export class AccountRecovery {
       );
       const paths = new Map(recovered.authoredOriginals.map(({ hash, path }) => [hash, path]));
       const covers = coverAttachmentExport(coverDrafts, paths);
-      const pdfs = pdfAttachmentExport(fileIntents(recovered.featureWork.R03?.file_page_outbox?.rows ?? []), paths);
+      const pdfs = pdfAttachmentExport(filePages.files.map(({ file }) => file), paths);
       const document = recovered.featureWork.Document ?? {};
       for (const table of ["document_edits", "document_draft_edits", "document_drafts"]) {
         if (document[table] && !document[table].exact && !unreadable.includes(table)) unreadable.push(table);
@@ -386,7 +423,7 @@ export class AccountRecovery {
         [...edits, ...salvagedDraftTexts(salvagedUpdates, detached, edits, typedOf(document.document_draft_edits?.rows), drafts)],
       );
       const cells = fileCellExport(
-        (recovered.featureWork.D02?.database_file_uploads?.rows ?? []).flatMap((row) =>
+        (editLock ? [] : recovered.featureWork.D02?.database_file_uploads?.rows ?? []).flatMap((row) =>
           ["id", "database_id", "row_id", "property_id", "row_title", "property_name", "hash", "filename", "media_type"].every(
             (key) => typeof row[key] === "string",
           ) &&
@@ -431,9 +468,36 @@ export class AccountRecovery {
       operationId: operation_id,
       updateBase64url: base64url(bytes),
     }));
-    const { captures, ink } = data;
+    const { captures, filePages } = data;
+    const ink = filePages ? withoutHeldFileInk(data.ink, filePages) : data.ink;
+    if (
+      (data.editsLocked || filePages?.locked) &&
+      !commands.length && !ink.count && !captures.length && !fileCells.count && !pdfExport.metadata.length && !documentUpdates.length
+    ) return { shared: false, canPurge: false };
     const unreadable = [...ink.unreadable];
     if (await this.manager.hasQuarantine(this.identity)) unreadable.push("quarantine");
+    const stillAuthorized = commands.length || ink.count || captures.length || fileCells.count || filePages?.files.length
+      ? async () => {
+          const current = await replica.write(function* (tx) {
+            const catalog = yield* readCatalogState(tx);
+            yield* reconcilePendingEdits(tx, replica, reason === undefined && !replica.restoredFromBackup ? catalog?.session : undefined, false, accessEnded(reason));
+            return {
+              edits: new Set((yield* readOutbox(tx, true)).map(({ id }) => id)),
+              ink: (yield* readInkExport(tx)).fields,
+              captures: new Set((yield* readCaptures(tx)).map(({ id }) => id)),
+              fileCells: new Set((yield* tx.all<{ id: string }>(
+                `SELECT id FROM database_file_uploads WHERE ${visibleFileCell("database_file_uploads")}`,
+              )).map(({ id }) => id)),
+            };
+          });
+          return data.entries.every(({ id }) => current.edits.has(id)) &&
+            captures.every(({ id }) => current.captures.has(id)) &&
+            data.fileCells.every(({ id }) => current.fileCells.has(id)) &&
+            (!ink.count || JSON.stringify(current.ink) === JSON.stringify(data.ink.fields)) &&
+            (!filePages?.files.length || (await filesStillShareable(replica, filePages, reason) && filePages.allowed()));
+        }
+      : undefined;
+    if (stillAuthorized && !(await stillAuthorized())) return { shared: false, canPurge: false };
     const shared = await share(
       formatExport(
         summary(
@@ -451,6 +515,7 @@ export class AccountRecovery {
         },
       ),
       [...coverExport.files, ...pdfExport.files, ...fileCells.files],
+      stillAuthorized,
     );
     // A copy of ink isn't permission to discard it. Also check the live
     // guards after the share sheet closes, in case more work arrived.
@@ -458,6 +523,8 @@ export class AccountRecovery {
     const canPurge =
       complete &&
       !includeUpdatesInCount &&
+      !filePages?.locked &&
+      !data.editsLocked &&
       !ink.count &&
       !data.pendingUploads &&
       !(await replica.hasAuthoredStaging()) &&
@@ -466,9 +533,34 @@ export class AccountRecovery {
   }
 }
 
-function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => Task<T>, includeFiles = false) {
+function quarantinedEditsLocked(salvage: QuarantineSalvage, reason?: AccountRecoveryReason) {
+  const sync = salvage.featureWork.R02;
+  const journals = [
+    sync?.sync_outbox,
+    salvage.featureWork.R05?.capture_queue,
+    ...Object.values(salvage.featureWork).flatMap((work) => [work?.surface_ink_ops, work?.file_ink_commands, work?.database_file_uploads]),
+  ];
+  const pending = (table: typeof journals[number]) => table && (!table.exact || table.unreadable > 0 || table.rows.length > 0);
+  const hasWork = journals.some(pending) || salvage.unreadable.includes("database");
+  return hasWork && (accessEnded(reason) || pending(sync?.[deadlineScopesTable]) === true);
+}
+
+function withoutHeldFileInk(ink: ReturnType<typeof salvageInkExport>, files: RecoveryFiles) {
+  const { fileInkCommands, ...fields } = ink.fields;
+  if (!fileInkCommands) return ink;
+  const readable = files.unknown ? [] : fileInkCommands.filter(({ page_id }) => !files.heldPageIds.has(String(page_id)));
+  return { ...ink, fields: { ...fields, ...(readable.length && { fileInkCommands: readable }) }, count: ink.count - fileInkCommands.length + readable.length };
+}
+
+async function filesStillShareable(replica: Replica, snapshot: RecoveryFiles, reason?: AccountRecoveryReason) {
+  const current = await replica.readSnapshot((tx) => readRecoveryFiles(tx, replica, reason));
+  return current.allowed() && snapshot.files.every(({ file }) =>
+    current.files.some((entry) => JSON.stringify(entry.file) === JSON.stringify(file)));
+}
+
+function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => Task<T>, includeFiles?: { reason?: AccountRecoveryReason }) {
   return replica.readSnapshot(function* (tx) {
-    const entries = (yield* readOutbox(tx, true)).filter(
+    const entries = (yield* readOutbox(tx, true, undefined, !includeFiles)).filter(
       (entry) => entry.reason !== "conflicted" || entry.command.type === "page.setCover" || entry.command.type === "page.setIcon",
     );
     // Unsent editor and draft rows are offered as the text typed into them, never as bytes.
@@ -486,13 +578,18 @@ function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => 
       ],
     );
     const [assets] = yield* tx.all<{ count: number }>("SELECT count(*) AS count FROM replica_blob_holds WHERE reason = 'pending_upload'");
+    const editsLocked = includeFiles && (yield* hasHeldEdits(tx));
     const coverDrafts = includeFiles
-      ? yield* tx.all<CoverExportRow>("SELECT command_id, hash, size, filename, content_type FROM page_cover_drafts WHERE hash IS NOT NULL")
+      ? (yield* tx.all<CoverExportRow>("SELECT command_id, hash, size, filename, content_type FROM page_cover_drafts WHERE hash IS NOT NULL"))
+          .filter(({ command_id }) => entries.some(({ id }) => id === command_id))
       : [];
-    const filePages = includeFiles ? fileIntents(yield* tx.all<{ intent: string }>("SELECT intent FROM file_page_outbox ORDER BY sequence")) : [];
-    const fileCells = includeFiles ? yield* tx.all<FileCellExportRow>(`SELECT ${fileCellColumns} FROM database_file_uploads ORDER BY rowid`) : [];
+    const filePages = includeFiles ? yield* readRecoveryFiles(tx, replica, includeFiles.reason) : undefined;
+    const fileCells = includeFiles ? yield* tx.all<FileCellExportRow>(
+      `SELECT ${fileCellColumns} FROM database_file_uploads WHERE ${visibleFileCell("database_file_uploads")} ORDER BY rowid`,
+    ) : [];
     const ink = yield* readInk(tx);
-    return { entries, updates, ink, captures: yield* readCaptures(tx), pendingUploads: assets!.count, coverDrafts, filePages, fileCells };
+    return { entries, updates, ink, captures: yield* readCaptures(tx, !includeFiles),
+      pendingUploads: assets!.count, coverDrafts, filePages, fileCells, editsLocked };
   });
 }
 

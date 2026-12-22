@@ -278,6 +278,7 @@ function FileUploadDialog({
   const [title, setTitle] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState("");
+  const [refused, setRefused] = useState(false);
   const [dragging, setDragging] = useState(false);
   const abort = useCallback(() => request.current?.abort(), []);
   useEffect(() => () => abort(), [abort]);
@@ -296,6 +297,7 @@ function FileUploadDialog({
     if (!picked?.length || request.current) return;
     attempt.current = null;
     setFile(null);
+    setRefused(false);
     setTitle("");
     const next = picked[0]!;
     if (picked.length !== 1 || !(next.type === "application/pdf" || (!next.type && /\.pdf$/i.test(next.name)))) {
@@ -328,7 +330,10 @@ function FileUploadDialog({
       });
       if (!controller.signal.aborted) onCreated(page);
     } catch (e) {
-      if (!controller.signal.aborted) setError(isOfflineError(e) ? t("typedCreate.offline") : e instanceof Error ? e.message : String(e));
+      if (!controller.signal.aborted) {
+        setRefused(e instanceof ApiError && e.code === "storage_limit");
+        setError(isOfflineError(e) ? t("typedCreate.offline") : e instanceof Error ? e.message : String(e));
+      }
     } finally {
       request.current = null;
       setProgress(null);
@@ -405,11 +410,11 @@ function FileUploadDialog({
             </Button>
           ) : (
             <Button type="button" variant="ghost" onClick={() => closeRef.current?.()}>
-              {t("common.cancel")}
+              {refused ? t("reader.discardUnsaved", { count: 1 }) : t("common.cancel")}
             </Button>
           )}
           <Button type="submit" disabled={!file || busy || !online}>
-            {t("typedCreate.submit")}
+            {t(refused ? "surfaceSync.retry" : "typedCreate.submit")}
           </Button>
         </div>
       </form>

@@ -1,3 +1,4 @@
+import { mayUseDraft } from "../../lib/draft-access";
 import { canUseOfflineOwner } from "../../lib/offline";
 import { randomId } from "../../lib/browser";
 import { hasPendingSignOut } from "../../lib/session-actions";
@@ -44,7 +45,7 @@ export function browserSyncOptions(accountId: string, pageId: string, background
     channel,
     storage: browserStorage(key, background),
     accountId,
-    active: () => accountActive(accountId),
+    active: () => accountActive(accountId) && mayUseDraft(pageId),
     sessionStamp,
     sessionChanging,
     stableSession,

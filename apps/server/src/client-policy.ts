@@ -1,0 +1,126 @@
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest, onSendAsyncHookHandler } from "fastify";
+import { and, eq } from "drizzle-orm";
+import { browserApprovalBounds } from "./auth/browser-approval.js";
+import { browserSessionCredential, SESSION_COOKIE } from "./auth/sessions.js";
+import { hashToken } from "./auth/tokens.js";
+import type { DbLike } from "./db/index.js";
+import { teamMembers } from "./db/schema.js";
+import { guestsAllowed, isGuest } from "./guests.js";
+import { notFound, requireUser, unauthorized } from "./http.js";
+import { recheckMobileAccessExpiry, type MobileRouteScope } from "./mobile/access.js";
+import { getWorkspaceRole } from "./permissions.js";
+import { effectivePolicy, readPolicy, workspaceScope, type PolicyScope } from "./policy.js";
+import { storageUsage } from "./storage-quota.js";
+
+const instance = { kind: "instance" } satisfies PolicyScope;
+const serverTimeHeader = "nibloft-server-time";
+const offlineUntilHeader = "nibloft-offline-authorized-until";
+const offlineModeHeader = "nibloft-offline-authorization";
+
+function canSeeStorageUsage(db: DbLike, userId: string, scope: PolicyScope): boolean {
+  if (scope.kind === "instance") return false;
+  if (scope.kind === "account") return scope.id === userId;
+  return !!db
+    .select({ teamId: teamMembers.teamId })
+    .from(teamMembers)
+    .where(and(eq(teamMembers.teamId, scope.id), eq(teamMembers.userId, userId)))
+    .get();
+}
+
+function readClientPolicy(db: DbLike, userId: string, workspaceId?: string) {
+  const scope: PolicyScope = workspaceId === undefined ? { kind: "account", id: userId } : workspaceScope(db, workspaceId);
+  const { revision, limits, features, pluginAllowlist } = effectivePolicy(db, scope);
+  return {
+    revision,
+    instanceRevision: scope.kind === "instance" ? revision : readPolicy(db, instance).revision,
+    limits,
+    features: guestsAllowed(db) ? features : { ...features, guests: false },
+    ...(pluginAllowlist !== undefined && { pluginAllowlist }),
+    storage: canSeeStorageUsage(db, userId, scope) ? storageUsage(db, scope) : null,
+  };
+}
+
+function readBrowserClientPolicy(req: FastifyRequest, workspaceId?: string) {
+  const admittedUser = requireUser(req);
+  const cookie = req.cookies[SESSION_COOKIE];
+  if (!cookie || req.tokenScope || req.mobilePrincipal) throw unauthorized();
+
+  return req.server.db.transaction((db) => {
+    // Read the live session, workspace grant, policy and usage in the same snapshot.
+    const session = browserSessionCredential(db, hashToken(cookie));
+    if (!session || session.user.id !== admittedUser.id) throw unauthorized();
+    const { user, expiresAt } = session;
+    if (isGuest(user)) throw notFound();
+
+    if (workspaceId !== undefined && !getWorkspaceRole(db, user.id, workspaceId)) throw notFound();
+    const policy = readClientPolicy(db, user.id, workspaceId);
+    if (!req.server.config.browserOfflineAuthorization) return { policy, serverTime: Date.now(), offlineUntil: undefined };
+    const cookieExpiresAt = expiresAt.getTime();
+    const proof = browserApprovalBounds(req, session, { localExpiresAt: cookieExpiresAt, ssoHours: (sso) => sso.sessionHours });
+    const offlineUntil = proof ? Math.min(cookieExpiresAt, proof.absoluteExpiresAt) : undefined;
+    return { policy, serverTime: Date.now(), offlineUntil };
+  });
+}
+
+function readDeviceClientPolicy(req: FastifyRequest, workspaceId?: string) {
+  return req.server.db.transaction((db) => {
+    // Recheck the live device credential and its declared resource scope in the policy read's snapshot.
+    const offlineUntil = recheckMobileAccessExpiry(db, req);
+    const policy = readClientPolicy(db, requireUser(req).id, workspaceId);
+    return { policy, serverTime: Date.now(), offlineUntil };
+  });
+}
+
+function sendClientPolicy(
+  reply: FastifyReply,
+  { policy, serverTime, offlineUntil }: ReturnType<typeof readBrowserClientPolicy>,
+  browserMode?: "enabled" | "disabled",
+) {
+  if (reply.request.method === "GET") {
+    if (browserMode) reply.header(offlineModeHeader, browserMode);
+    if (Number.isSafeInteger(offlineUntil)) {
+      reply.header(serverTimeHeader, String(serverTime));
+      reply.header(offlineUntilHeader, String(offlineUntil));
+    }
+  }
+  return policy;
+}
+
+const privateNoStore: onSendAsyncHookHandler = async (_req, reply, payload) => {
+  reply.header("cache-control", "private, no-store");
+  if (reply.statusCode !== 200) {
+    reply.removeHeader(serverTimeHeader);
+    reply.removeHeader(offlineUntilHeader);
+    reply.removeHeader(offlineModeHeader);
+  }
+  return payload;
+};
+
+export const clientPolicyRoutes: FastifyPluginAsync = async (app) => {
+  app.addHook("onSend", privateNoStore);
+  const mode = () => (app.config.browserOfflineAuthorization ? "enabled" : "disabled");
+  app.get("/me/policy", async (req, reply) => {
+    const policy = sendClientPolicy(reply, readBrowserClientPolicy(req), mode());
+    const accountManagementUrl = req.method === "GET" ? app.config.accountManagementUrl : undefined;
+    return accountManagementUrl ? { ...policy, accountManagementUrl } : policy;
+  });
+  app.get<{ Params: { workspaceId: string } }>("/workspaces/:workspaceId/policy", async (req, reply) =>
+    sendClientPolicy(reply, readBrowserClientPolicy(req, req.params.workspaceId), mode()),
+  );
+};
+
+export const deviceClientPolicyRoutes: FastifyPluginAsync = async (app) => {
+  app.addHook("onSend", privateNoStore);
+  const readScope = { credentials: "device", methods: ["GET"], minimum: "viewer", guests: false } as const;
+  const account = { ...readScope, kind: "account", target: "self" } satisfies MobileRouteScope;
+  const workspace = { ...readScope, kind: "space", param: "workspaceId" } satisfies MobileRouteScope;
+
+  app.get("/v1/account/policy", { exposeHeadRoute: false, config: { mobileScopes: [account] } }, async (req, reply) =>
+    sendClientPolicy(reply, readDeviceClientPolicy(req)),
+  );
+  app.get<{ Params: { workspaceId: string } }>(
+    "/v1/workspaces/:workspaceId/policy",
+    { exposeHeadRoute: false, config: { mobileScopes: [workspace] } },
+    async (req, reply) => sendClientPolicy(reply, readDeviceClientPolicy(req, req.params.workspaceId)),
+  );
+};

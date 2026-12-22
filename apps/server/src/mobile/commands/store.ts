@@ -30,6 +30,8 @@ import { signedRelationBases } from "./relation-bases.js";
 import { replayPageCommand } from "./page-commands.js";
 
 type Refused = Extract<MobileCommandOutcome, { outcome: "refused" }>;
+// Store the code with the receipt so a lost reply can reproduce the header.
+type StoredOutcome = MobileCommandOutcome & { storageLimited?: true };
 type Receipt = { payloadHash: string; outcome: string };
 type Session = Omit<Actor, "incarnation">;
 type Command = Pick<MobileCommand, "id" | "dependsOn"> & { type?: string };
@@ -176,15 +178,15 @@ function applyBatch<C extends Command>(
   const captureGuest = accountCaptures && isGuest(tx.select({ role: users.role }).from(users).where(eq(users.id, actor.userId)).get());
   const captures = accountCaptures && !captureGuest ? accountReceipts(tx, actor, "mobile_capture_receipts") : undefined;
   const searches = accountSavedSearches ? accountReceipts(tx, actor, "mobile_saved_search_receipts") : undefined;
-  const stored = (receipt: Receipt) => JSON.parse(receipt.outcome) as MobileCommandOutcome;
+  const stored = (receipt: Receipt) => JSON.parse(receipt.outcome) as StoredOutcome;
   const byId = new Map<string, C>();
   for (const command of batch.commands) if (!byId.has(command.id)) byId.set(command.id, command);
   const active = new Set<string>();
-  const evaluated = new Map<string, { payloadHash: string; outcome: MobileCommandOutcome }>();
+  const evaluated = new Map<string, { payloadHash: string; outcome: StoredOutcome }>();
   let applied = false;
   let committedPreparation = false;
 
-  function visit(command: C): MobileCommandOutcome {
+  function visit(command: C): StoredOutcome {
     const { id } = command;
     const payloadHash = hashes.get(command)!;
     const earlier = evaluated.get(id);
@@ -201,7 +203,7 @@ function applyBatch<C extends Command>(
     return refuse(id, "id_reused", t("error.commandIdReused"));
   }
 
-  function evaluate(command: C, payloadHash: string): MobileCommandOutcome {
+  function evaluate(command: C, payloadHash: string): StoredOutcome {
     const { id, dependsOn } = command;
     const search = searches && command.type?.startsWith("savedSearch.");
     const capture = accountCaptures && command.type === "inbox.capture";
@@ -242,7 +244,7 @@ function applyBatch<C extends Command>(
       return refuse(id, "receipt_limit", "This account has reached its saved-search receipt limit. Retry after receipts expire.");
     }
     const dependencies = new Map<string, Extract<MobileCommandOutcome, { outcome: "applied" }>>();
-    let outcome: MobileCommandOutcome | undefined;
+    let outcome: StoredOutcome | undefined;
     for (const dependencyId of dependsOn) {
       let found = evaluated.get(dependencyId)?.outcome;
       if (!found) {
@@ -301,6 +303,9 @@ function applyBatch<C extends Command>(
         if (preparation) committedPreparation = true;
       } catch (error) {
         outcome = outcomeForError(id, error);
+        if (command.type === "row.setCells" && error instanceof HttpError && error.code === "storage_limit") {
+          outcome.storageLimited = true;
+        }
       }
     }
     if (capture && captures) captures.save(id, issuedAt, payloadHash, outcome);
@@ -310,9 +315,14 @@ function applyBatch<C extends Command>(
   }
 
   const outcomes: MobileCommandOutcome[] = [];
+  const storageLimitedCommandIds = new Set<string>();
   let pending: PrepareSidebarCommand | PrepareCaptureCommand | undefined;
   try {
-    for (const command of batch.commands) outcomes.push(visit(command));
+    for (const command of batch.commands) {
+      const { storageLimited, ...outcome } = visit(command);
+      outcomes.push(outcome);
+      if (storageLimited) storageLimitedCommandIds.add(outcome.id);
+    }
   } catch (error) {
     if (!request || !(error instanceof PrepareSidebarCommand || error instanceof PrepareCaptureCommand)) throw error;
     if (!MOBILE_COMMAND_FILE_PREPARATION.includes(error.command.type)) throw error;
@@ -320,7 +330,7 @@ function applyBatch<C extends Command>(
     // and rechecks credentials, generation and resource access before using the staged files.
     pending = error;
   }
-  return { result: { incarnation: actor.incarnation, outcomes }, applied, pending, committedPreparation };
+  return { result: { incarnation: actor.incarnation, outcomes }, storageLimitedCommandIds, applied, pending, committedPreparation };
 }
 
 export function createScopedCommandStore<C extends Command>(db: Db, secret: string, apply: Apply<C>, receipts: ReceiptHooks<C> = {}) {

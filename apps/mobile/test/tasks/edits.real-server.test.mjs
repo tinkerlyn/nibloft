@@ -357,7 +357,7 @@ it("keeps the assignee directory for a relaunch offline and forgets it when acce
   await expect(fresh.engine.taskAssignees.load(f.pageId)).rejects.toThrow();
 });
 
-it.each(["lock", "viewer", "trash", "revoke"])("holds or drops queued due date and assignee edits after %s", async (change) => {
+it.each(["lock", "viewer", "trash", "revoke"])("keeps queued due date and assignee edits when a write is blocked by %s", async (change) => {
   const f = await setup();
   const d = await f.device();
   const { engine, replica } = await d.open();
@@ -374,22 +374,18 @@ it.each(["lock", "viewer", "trash", "revoke"])("holds or drops queued due date a
   expect(d.writes).toEqual([]);
   expect(dateOf(f.line("plan"))).toBeNull();
   const held = await engine.readNotSent();
-  if (change === "lock" || change === "viewer") {
-    const reason = change === "lock" ? "locked" : "access_changed";
+  if (change === "lock") {
     expect(held.map(({ command, reason }) => [command.type, reason])).toEqual([
-      ["task.setDueDate", reason],
-      ["task.setAssignees", reason],
+      ["task.setDueDate", "locked"], ["task.setAssignees", "locked"],
     ]);
     for (const record of held) {
-      expect(describeNotSent(record, f.catalog(change === "lock" ? "editor" : "viewer", change === "lock"), t)).toMatchObject({
-        message: t(change === "lock" ? "error.pageLocked" : "tasks.readOnly"),
-        canRetry: false,
-      });
+      expect(describeNotSent(record, f.catalog("editor", true), t)).toMatchObject({ message: t("error.pageLocked"), canRetry: false });
     }
-    await expect(engine.queueTaskEdit(await row(engine, "plan"), setDate("2031-02-23"))).rejects.toThrow("unavailable");
   } else {
     expect(held).toEqual([]);
-    expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([]);
+    expect(await replica.read("SELECT command->>'type' AS type FROM sync_outbox ORDER BY sequence")).toEqual([
+      { type: "task.setDueDate" }, { type: "task.setAssignees" },
+    ]);
   }
 });
 

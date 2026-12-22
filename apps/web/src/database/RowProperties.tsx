@@ -10,13 +10,14 @@ import {
   type RelatedRow,
   type SelectOption,
 } from "@nibloft/shared";
-import { api } from "../lib/api";
-import { sendOrQueue, useOfflineQueue, withQueuedRow } from "../lib/offline";
+import { api, apiWithSource } from "../lib/api";
+import { isQueuedAccessRefusal, isQueuedPageHeld, observeQueuedPageAccess, sendOrQueue, useOfflineQueue, withQueuedRow } from "../lib/offline";
 import { Cell } from "./Cell";
 import { PropertyIcon } from "./icons";
 import { newOption } from "./OptionPicker";
 import { t } from "@nibloft/shared";
 import { RowStructure } from "./subItems";
+import { DatabasePluginWorkspace, usePluginResourceWorkspace } from "../plugins/resourceScope";
 
 interface RowData {
   properties: DatabaseProperty[];
@@ -58,27 +59,40 @@ export function RowProperties({
   view?: PropertiesView;
 }) {
   const qc = useQueryClient();
+  const workspaceId = usePluginResourceWorkspace(databaseId, true);
   const key = ["database-row", rowId] as const;
   const { pending } = useOfflineQueue();
   const q = useQuery({
     queryKey: key,
-    queryFn: () => api<RowData>(`/databases/${databaseId}/rows/${rowId}`),
+    queryFn: async () => {
+      const hold = observeQueuedPageAccess(rowId);
+      try {
+        const { data, fromOffline } = await apiWithSource<RowData>(`/databases/${databaseId}/rows/${rowId}`);
+        if (!fromOffline && !atLeast(data.role, "editor")) hold();
+        return data;
+      } catch (error) {
+        if (isQueuedAccessRefusal(error)) hold();
+        throw error;
+      }
+    },
     // Values changed offline show until the server has them.
     select: pending ? (d: RowData) => ({ ...d, row: withQueuedRow(databaseId, d.row) }) : undefined,
   });
 
   const update = useMutation({
-    mutationFn: ({ propId, value }: { propId: string; value: CellValue }) =>
-      sendOrQueue<{ row: DatabaseRow; related: Record<string, RelatedRow>; people: Record<string, string> }>(`/databases/${databaseId}/rows/${rowId}`, { values: { [propId]: value } }),
-    onMutate: ({ propId, value }) =>
-      qc.setQueryData<RowData>(key, (d) => (d ? { ...d, row: { ...d.row, values: { ...d.row.values, [propId]: value } } } : d)),
-    onSuccess: (res) => res && qc.setQueryData<RowData>(key, (d) => (d ? { ...d, row: res.row, related: { ...d.related, ...res.related }, people: { ...d.people, ...res.people } } : d)),
+    mutationFn: ({ propId, value, pluginId }: { propId: string; value: CellValue; pluginId?: string }) =>
+      sendOrQueue<{ row: DatabaseRow; related: Record<string, RelatedRow>; people: Record<string, string> }>(`/databases/${databaseId}/rows/${rowId}`, {
+        values: { [propId]: value },
+      }, pluginId),
+    onSuccess: (res) =>
+      res &&
+      qc.setQueryData<RowData>(key, (d) => (d ? { ...d, row: res.row, related: { ...d.related, ...res.related }, people: { ...d.people, ...res.people } } : d)),
     onError: (err) => alert(err instanceof Error ? err.message : String(err)),
     // Relations and rollups can show this row in other databases too.
     onSettled: () => qc.invalidateQueries({ queryKey: ["database"] }),
   });
 
-  if (!q.data || view === "hidden") return null;
+  if (!q.data || view === "hidden" || isQueuedPageHeld(rowId)) return null;
   const { properties, row, role, people, related, rollupTargets } = q.data;
   const shown = properties.filter((p) => p.type !== "title" && (view === "all" || cellHasValue(p, row.values[p.id])));
   // A row locked on its own keeps its cells too.
@@ -93,6 +107,7 @@ export function RowProperties({
   };
 
   return (
+    <DatabasePluginWorkspace.Provider value={workspaceId ?? null}>
     // With every property empty and "only those with a value", no line is left under the title.
     <div className={shown.length ? "mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800" : ""} aria-label={t("row.properties")}>
       {shown.map((p) => (
@@ -109,7 +124,7 @@ export function RowProperties({
               rollupTarget={rollupTargets[p.id]}
               editable={editable}
               variant="panel"
-              onChange={(value) => update.mutate({ propId: p.id, value })}
+              onChange={(value, pluginId) => update.mutate({ propId: p.id, value, pluginId })}
               onCreateOption={createOption(p)}
             />
           </div>
@@ -117,5 +132,6 @@ export function RowProperties({
       ))}
       <RowStructure databaseId={databaseId} rowId={rowId} />
     </div>
+    </DatabasePluginWorkspace.Provider>
   );
 }

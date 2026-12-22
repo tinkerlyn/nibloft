@@ -1,3 +1,4 @@
+import { visibleInk } from "../../policy/pending";
 import type { QuarantineSalvage, ReadTransaction, Row } from "../../storage";
 import { TEXT_ANNOTATION_KINDS } from "../../reuse/content";
 import { activeFileInk, activeSurfaceInk } from "./cache";
@@ -24,8 +25,8 @@ export function* countInk(tx: ReadTransaction) {
 // Use the same column allowlist for a live snapshot and read-only salvage. Sequence
 // aliases rowid in both journals, so salvageRows already returns this order.
 export function* readInkExport(tx: ReadTransaction) {
-  const ops = yield* tx.all(`SELECT ${surface.columns.join(", ")} FROM ${surface.table} ORDER BY sequence`);
-  const commands = yield* tx.all(`SELECT ${file.columns.join(", ")} FROM ${file.table} ORDER BY sequence`);
+  const ops = yield* tx.all(`SELECT ${surface.columns.join(", ")} FROM ${surface.table} WHERE ${visibleInk(surface.table + ".page_id")} ORDER BY sequence`);
+  const commands = yield* tx.all(`SELECT ${file.columns.join(", ")} FROM ${file.table} WHERE ${visibleInk(file.table + ".page_id")} ORDER BY sequence`);
   return inkExport(ops, commands, []);
 }
 

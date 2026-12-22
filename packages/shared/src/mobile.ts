@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { signInBrandingFields } from "./branding.js";
 import { PAGE_ROLES } from "./pages.js";
 
 const version = z.int().positive();
@@ -25,6 +26,7 @@ export const mobileOperationsSchema = z.object({
     .object({
       manifest: flag,
       resumableUpload: flag,
+      fileCellUpload: flag,
       coverUpload: flag,
       coverGallery: flag,
       customIcons: flag,
@@ -51,6 +53,7 @@ export const mobileOperationsSchema = z.object({
       notifications: flag,
       timer: flag,
       timerSync: flag,
+      timerLogDestination: flag,
       timerTracking: flag,
       timerLogRenewal: flag,
       timerLogReuseNotice: flag,
@@ -149,7 +152,7 @@ export const mobileDiscoverySchema = mobileContractRangeSchema.safeExtend({
   instanceId: z.string().regex(/^[a-f0-9]{32}$/),
   version: z.string().min(1),
   sourceCodeUrl: httpUrl,
-  branding: z.object({ name: z.string().min(1), logoUrl: z.string().nullable() }),
+  branding: z.object({ name: z.string().min(1), logoUrl: z.string().nullable(), ...signInBrandingFields }),
   operations: mobileOperationsSchema,
   operatorAdmission: operatorAdmissionSchema.optional().catch(undefined),
   pageTypes: z.object({

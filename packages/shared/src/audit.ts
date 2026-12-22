@@ -22,6 +22,7 @@ export const AUDIT_CATEGORIES = {
     "account.device_session_created",
     "account.device_session_revoked",
     "account.device_refresh_reused",
+    "sso.identity_linked",
   ],
   users: [
     "user.invited",
@@ -49,7 +50,17 @@ export const AUDIT_CATEGORIES = {
     "workspace.member_set",
     "workspace.member_removed",
   ],
-  content: ["page.file_created", "page.trashed", "page.restored", "page.deleted", "workspace.created", "workspace.emptied", "workspace.deleted"],
+  content: [
+    "page.file_created",
+    "page.trashed",
+    "page.restored",
+    "page.deleted",
+    "workspace.created",
+    "workspace.emptied",
+    "workspace.deleted",
+    "workspace.history_retention_started",
+    "workspace.history_retention_applied",
+  ],
   export: ["export.page", "export.workspace", "export.backup", "backup.run"],
   settings: ["settings.changed", "settings.device_sessions_revoked", "sso.scim_token_created", "sso.scim_token_removed"],
 } as const;

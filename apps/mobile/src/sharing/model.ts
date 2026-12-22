@@ -9,15 +9,17 @@ import {
   type PageShare,
   type PendingGuest,
 } from "../reuse/sharing";
+import type { DirectoryEntry, ShareTeam } from "../teams/directory";
 
 export type ShareList = {
+  team?: ShareTeam;
   shares: PageShare[];
   groupShares: PageGroupShare[];
   pendingGuests: PendingGuest[];
   guestsAllowed: boolean;
 };
 
-export type GroupChoice = Pick<GroupSummary, "id" | "name" | "memberCount"> & Partial<Pick<GroupSummary, "mine">>;
+export type GroupChoice = DirectoryEntry & Partial<Pick<GroupSummary, "memberCount" | "mine">>;
 export type SharingPermission = { role?: PageRole; guest: boolean; online: boolean };
 export type ShareChange =
   | { kind: "person"; id: string; role: PageRole }
@@ -57,6 +59,7 @@ export function visibleShares(list: ShareList, permission: SharingPermission): S
     groupShares: permission.guest ? [] : list.groupShares,
     pendingGuests: canManageShares(permission) ? list.pendingGuests : [],
     guestsAllowed: list.guestsAllowed,
+    ...(list.team && canManageShares(permission) && { team: list.team }),
   };
 }
 
@@ -77,16 +80,23 @@ export function sharingModel(list: ShareList, groups: readonly GroupChoice[], pe
   };
 }
 
-export function allowsChange(change: ShareChange, list: ShareList, groups: readonly GroupChoice[], permission: SharingPermission, emailLookup = false) {
+export function allowsChange(
+  change: ShareChange,
+  list: ShareList,
+  groups: readonly GroupChoice[],
+  permission: SharingPermission,
+  emailLookup = false,
+  members: readonly DirectoryEntry[] = [],
+) {
   const model = sharingModel(list, groups, permission, emailLookup);
   if (!model.writable) return false;
   switch (change.kind) {
     case "person":
-    case "removePerson":
-      return model.people.some(
-        ({ grant, editable, roles }) =>
-          editable && grant.userId === change.id && (change.kind === "removePerson" || (roles as readonly PageRole[]).includes(change.role)),
-      );
+    case "removePerson": {
+      const direct = model.people.find(({ grant, editable }) => editable && grant.userId === change.id);
+      if (change.kind === "removePerson") return !!direct;
+      return direct ? direct.roles.some((role) => role === change.role) : members.some(({ id }) => id === change.id);
+    }
     case "group":
       return model.groups.some(({ grant, editable }) => editable && grant.groupId === change.id) || model.candidates.some(({ id }) => id === change.id);
     case "removeGroup":
@@ -108,14 +118,14 @@ export function pendingInvitationForEmail(list: ShareList, email: string) {
   return list.pendingGuests.find((grant) => grant.email.toLowerCase() === normalized);
 }
 
-export function shareRecipient(change: ShareChange, list: ShareList, groups: readonly GroupChoice[]) {
+export function shareRecipient(change: ShareChange, list: ShareList, groups: readonly GroupChoice[], members: readonly DirectoryEntry[] = []) {
   switch (change.kind) {
     case "invite":
       return change.email.trim();
     case "person":
     case "removePerson": {
       const person = list.shares.find(({ userId }) => userId === change.id);
-      return person?.name || person?.email || change.id;
+      return person?.name || person?.email || members.find(({ id }) => id === change.id)?.name || change.id;
     }
     case "group":
     case "removeGroup":

@@ -180,7 +180,8 @@ function matrixSpace() {
 }
 
 it("covers every authenticated route in the advertised space administration inventory", () => {
-  expect([...matrix.map(({ key }) => key), "GET /api/workspaces/:id/member-lookup"].sort()).toEqual(
+  const separatelyTested = ["GET /api/workspaces/:id/member-lookup", "POST /api/teams/:teamId/workspaces"];
+  expect([...matrix.map(({ key }) => key), ...separatelyTested].sort()).toEqual(
     spaceAdminInventory
       .filter(({ mode }) => mode === "Device")
       .map(({ key }) => key)

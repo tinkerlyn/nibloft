@@ -1,3 +1,4 @@
+import { fenceCatalogEdits } from "../policy/pending";
 import { acceptCatalogInk, invalidateInk, purgeInk, purgeSourceInk } from "../ink/sync/cache";
 import { removeSavedSearchAuthority } from "../library/savedSearchCommands";
 import { clearLibraryLinks, fenceLibraryScope, removeLibraryPage } from "../library/links";
@@ -282,6 +283,8 @@ export async function removeConfirmedSpace(replica: Replica, id: string, generat
     const departed = yield* tx.all<{ frame: string }>("SELECT frame FROM space_departed_pages");
     const frames = [...(yield* readFrames(tx)), ...(kind === "delete" ? departed.map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry) : [])];
     const pages = new Set(frames.flatMap((frame) => (frame.type === "page" && frame.workspaceId === id ? [frame.id] : [])));
+    yield* fenceCatalogEdits(tx, frames, frames.filter((frame) =>
+      !(frame.type === "space" && frame.id === id) && !(frame.type === "page" && pages.has(frame.id))));
     for (const frame of frames) {
       if (
         (frame.type === "space" && frame.id === id) ||
@@ -353,6 +356,7 @@ export async function replaceCatalog(
     const previousFrames = yield* readFrames(tx);
     const before = [...previousFrames, ...departed.map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry)].filter((frame) => frame.type === "page");
     const after = frames.filter((frame) => frame.type === "page");
+    yield* fenceCatalogEdits(tx, [...previousFrames, ...before], frames);
     const previousPages = new Map(before.map((frame) => [frame.id, frame]));
     for (const frame of after) {
       const previousPage = previousPages.get(frame.id);
@@ -390,7 +394,7 @@ export async function replaceCatalog(
     yield* saveCatalogState(tx, session, watermark, null, now);
     yield* clearVisibleReceipts(tx);
     if (reauthenticated) {
-      yield* tx.run({ table: "sync_recovery" }, "DELETE FROM sync_recovery WHERE reason IN ('session_expired', 'needs_sign_in')");
+      yield* tx.run({ table: "sync_recovery" }, "DELETE FROM sync_recovery WHERE reason IN ('session_expired', 'needs_sign_in', 'session_revoked', 'sign_out')");
     }
   });
 }
@@ -499,6 +503,9 @@ export async function applyChanges(
       invalidateInk(tx);
       yield* clearLibraryLinks(tx);
       yield* fencePersonal(tx);
+    }
+    if (removed.size || [...upserts.values()].some((frame) => frame.type === "page" || frame.type === "space")) {
+      yield* fenceCatalogEdits(tx, frames, [...kept.values()]);
     }
     const accessChanged: string[] = [];
     const trash = trashedPages(kept.values());

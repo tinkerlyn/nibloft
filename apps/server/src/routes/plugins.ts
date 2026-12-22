@@ -9,7 +9,10 @@ import { audit, settingsTarget } from "../audit.js";
 /** Plugins as every page sees them, their browser code, and their own API routes. */
 export const pluginRoutes: FastifyPluginAsync = async (app) => {
   // Public: shared pages need the blocks and code of plugins too.
-  app.get("/", async () => ({ plugins: app.plugins.clientList() }));
+  app.get("/", async (req, reply) => {
+    reply.header("cache-control", "private, no-store");
+    return { plugins: app.plugins.clientList(req.user?.id) };
+  });
 
   // The user's accounts on other services, kept by plugins ("My account").
   app.get("/accounts", async (req) => ({ accounts: app.plugins.userAccounts(requireUser(req).id) }));
@@ -19,19 +22,19 @@ export const pluginRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.get<{ Params: { id: string } }>("/:id/client.js", async (req, reply) => {
-    const file = app.plugins.clientFile(req.params.id);
+    const file = app.plugins.clientFile(req.params.id, req.user?.id);
     if (!file) throw notFound();
-    return reply.header("content-type", "text/javascript; charset=utf-8").header("cache-control", "no-cache").send(fs.createReadStream(file));
+    return reply.header("content-type", "text/javascript; charset=utf-8").header("cache-control", "private, no-cache").send(fs.createReadStream(file));
   });
 
   // Static files a plugin ships in its assets/ folder (public too: shared pages may need them).
   app.get<{ Params: { id: string; "*": string } }>("/:id/assets/*", async (req, reply) => {
-    const asset = app.plugins.assetFile(req.params.id, req.params["*"]);
+    const asset = app.plugins.assetFile(req.params.id, req.params["*"], req.user?.id);
     if (!asset) throw notFound();
     return reply
       .header("content-type", asset.contentType)
       .header("x-content-type-options", "nosniff")
-      .header("cache-control", "public, max-age=86400")
+      .header("cache-control", "private, no-cache")
       .send(fs.createReadStream(asset.file));
   });
 

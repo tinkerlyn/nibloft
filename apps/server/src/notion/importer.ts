@@ -25,7 +25,7 @@ import {
 import type { Db } from "../db/index.js";
 import { attachments, customIcons, databaseProperties, databaseViews, notionLinks, notionPropertyLinks, pages, users } from "../db/schema.js";
 import { imageExtension } from "../images.js";
-import { iconsDir } from "../routes/icons.js";
+import { iconsDir, saveCustomIcon } from "../routes/icons.js";
 import { fileStore } from "../files.js";
 import { writeContent, type Collab, type ProseMirrorNode } from "../collab.js";
 import { assignUniqueIds, checkFormula, listProperties } from "../databases.js";
@@ -34,6 +34,7 @@ import { reservedPageId } from "../page-ids.js";
 import { assertDocumentBody, assertMayHaveChildren } from "../page-types.js";
 import { getPageRole, requirePageRole } from "../permissions.js";
 import { getInstanceSettings } from "../settings.js";
+import { writeStoredAttachment } from "../storage-quota.js";
 import {
   NotionClient,
   type NotionDatabase,
@@ -46,7 +47,7 @@ import {
 import { blocksToDoc, fileName, plainText, type BlockTree } from "./blocks.js";
 import { FormulaTranslationError, translateFormula } from "./formula.js";
 
-export type ImportJob = NotionImportJob & { userId: string };
+export type ImportJob = NotionImportJob & { userId: string; errorCode?: "storage_limit" };
 
 export interface ImportOptions {
   db: Db;
@@ -323,17 +324,26 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
     const item = items.get(id)!;
     const title = titleOf(item).slice(0, 500);
     // Image icons are copied with the files, further down.
-    const icon = emojiOf(item.kind === "database" ? item.database.icon : item.page.icon);
+    const notionIcon = item.kind === "database" ? item.database.icon : item.page.icon;
+    const icon = emojiOf(notionIcon);
     // A database's description, shown under its title (only databases have one).
     const description = item.kind === "database" ? plainText(item.database.description).slice(0, DESCRIPTION_MAX) : undefined;
     const link = links.get(id);
     if (link) {
       const changed = !!o.refresh || link.editedAt !== editedAt(item);
-      if (changed)
-        db.update(pages)
-          .set({ title, icon, description, updatedAt: new Date(), updatedBy: lastEditor(item) })
-          .where(eq(pages.id, link.pageId))
-          .run();
+      if (changed) {
+        db.transaction((tx) => {
+          tx.update(pages)
+            .set({ title, icon: notionIcon && notionIcon.type !== "emoji" ? undefined : icon, description, updatedAt: new Date(), updatedBy: lastEditor(item) })
+            .where(eq(pages.id, link.pageId))
+            .run();
+          // A failed manual refresh must also be picked up by the next ordinary import.
+          tx.update(notionLinks)
+            .set({ notionEditedAt: null })
+            .where(and(eq(notionLinks.workspaceId, o.workspaceId), eq(notionLinks.notionId, id)))
+            .run();
+        });
+      }
       target.set(id, { id: link.pageId, title, isNew: false, changed });
       report[changed ? "updated" : "unchanged"]++;
     } else {
@@ -614,15 +624,48 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
   for (const { database } of databases) assignUniqueIds(db, target.get(normId(database.id))!.id);
 
   // --- 5. Page contents --------------------------------------------------------------------------
+  const store = fileStore(o.dataDir);
+  const hashOf = (data: Buffer) => createHash("sha256").update(data).digest("hex");
   async function saveFile(pageId: string, url: string, name: string) {
     const file = await client.download(url, o.maxFileBytes);
     if (!file) return null;
-    const id = randomUUID();
-    await fileStore(o.dataDir).putBuffer(id, file.data, file.type);
     const filename = name.replace(/[\\/\r\n]/g, "_").slice(0, 255) || "file";
-    db.insert(attachments).values({ id, pageId, filename, mimeType: file.type, size: file.data.length, createdBy: o.userId }).run();
+    const size = file.data.length;
+    const mimeType = file.type;
+    const sha256 = hashOf(file.data);
+    const result = (id: string) => ({ url: `/api/attachments/${id}`, name: filename, size, mimeType });
+    requirePageRole(db, o.userId, pageId, "editor");
+    // Notion file URLs are signed afresh. Match the bytes within the page so an interrupted job can reuse attachments.
+    const candidates = db
+      .select({ id: attachments.id, sha256: attachments.sha256 })
+      .from(attachments)
+      .where(and(eq(attachments.pageId, pageId), eq(attachments.filename, filename), eq(attachments.mimeType, mimeType), eq(attachments.size, size)))
+      .orderBy(attachments.id)
+      .all();
+    for (const candidate of candidates) {
+      const { id } = candidate;
+      const matches = candidate.sha256 ? candidate.sha256 === sha256 && (await store.size(id)) === size : (await store.read(id))?.equals(file.data);
+      if (!matches) continue;
+      requirePageRole(db, o.userId, pageId, "editor");
+      if (db.select({ id: attachments.id }).from(attachments).where(and(eq(attachments.id, id), eq(attachments.pageId, pageId))).get()) return result(id);
+    }
+
+    const { page } = requirePageRole(db, o.userId, pageId, "editor");
+    const id = randomUUID();
+    await writeStoredAttachment(
+      db,
+      store,
+      { id, workspaceId: page.workspaceId, bytes: size },
+      () => store.putBuffer(id, file.data, mimeType),
+      (tx) => {
+        const { page } = requirePageRole(tx, o.userId, pageId, "editor");
+        tx.insert(attachments).values({ id, pageId, filename, mimeType, size, sha256, createdBy: o.userId }).run();
+        return { value: undefined, workspaceId: page.workspaceId };
+      },
+      (error) => log("Could not remove an unpublished Notion attachment", { id, error }),
+    );
     report.files++;
-    return { url: `/api/attachments/${id}`, name: filename, size: file.data.length, mimeType: file.type };
+    return result(id);
   }
 
   const loadBlocks = async (blockId: string): Promise<BlockTree[]> => {
@@ -636,7 +679,6 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
 
   // Image icons become icons of the server, shared by everyone, as if uploaded; the same image is stored once.
   const iconByHash = new Map<string, string>();
-  const hashOf = (data: Buffer) => createHash("sha256").update(data).digest("hex");
   for (const known of db.select().from(customIcons).all()) {
     try {
       iconByHash.set(hashOf(fs.readFileSync(path.join(iconsDir(o.dataDir), path.basename(known.file)))), known.id);
@@ -644,30 +686,35 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
       // A missing file: that icon can't be reused.
     }
   }
-  async function saveIcon(icon: NotionIcon, name: string): Promise<string | null> {
+  async function setImageIcon(icon: NotionIcon, page: { id: string; title: string }): Promise<boolean> {
     const raw =
       icon?.type === "file" ? icon.file?.url : icon?.type === "external" ? icon.external?.url : icon?.type === "custom_emoji" ? icon.custom_emoji?.url : null;
-    if (!raw) return null;
+    if (!raw) return false;
     let url: URL;
     try {
       url = new URL(raw, "https://www.notion.so");
     } catch {
-      return null;
+      return false;
     }
     const file = await client.download(url, ICON_MAX_BYTES);
     const ext = file && imageExtension(file.data);
-    if (!file || !ext) return null;
+    if (!file || !ext) return false;
+    requirePageRole(db, o.userId, page.id, "editor");
     const hash = hashOf(file.data);
     const known = iconByHash.get(hash);
-    if (known) return CUSTOM_ICON_PREFIX + known;
-    const id = randomUUID();
-    fs.mkdirSync(iconsDir(o.dataDir), { recursive: true });
-    fs.writeFileSync(path.join(iconsDir(o.dataDir), id + ext), file.data);
-    db.insert(customIcons)
-      .values({ id, name: name.slice(0, 100) || t("icon.custom"), file: id + ext, createdBy: o.userId })
-      .run();
+    const existing = known ? db.select({ file: customIcons.file }).from(customIcons).where(eq(customIcons.id, known)).get() : undefined;
+    const id =
+      known && existing && fs.existsSync(path.join(iconsDir(o.dataDir), path.basename(existing.file)))
+        ? known
+        : saveCustomIcon(
+            db,
+            o.dataDir,
+            { name: page.title.slice(0, 100) || t("icon.custom"), createdBy: o.userId, ext, data: file.data },
+            (error) => log("Could not remove an unpublished Notion icon", { error }),
+          );
     iconByHash.set(hash, id);
-    return CUSTOM_ICON_PREFIX + id;
+    db.update(pages).set({ icon: CUSTOM_ICON_PREFIX + id }).where(eq(pages.id, page.id)).run();
+    return true;
   }
 
   // Notion-hosted covers are copied (their links expire); image links and Notion's own gallery stay links.
@@ -676,10 +723,9 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
     const cover = item.kind === "database" ? item.database.cover : item.page.cover;
     if (!page.changed) continue;
     const notionIcon = item.kind === "database" ? item.database.icon : item.page.icon;
-    if (notionIcon && notionIcon.type !== "emoji") {
-      const icon = await saveIcon(notionIcon, page.title);
-      if (icon) db.update(pages).set({ icon }).where(eq(pages.id, page.id)).run();
-      else note("icon", at(id, { info: iconName(notionIcon) }));
+    if (notionIcon && notionIcon.type !== "emoji" && !(await setImageIcon(notionIcon, page))) {
+      db.update(pages).set({ icon: null }).where(eq(pages.id, page.id)).run();
+      note("icon", at(id, { info: iconName(notionIcon) }));
     }
     let value: string | null = null;
     if (cover?.type === "file" && cover.file?.url) value = (await saveFile(page.id, cover.file.url, fileName(cover.file.url)))?.url ?? null;

@@ -819,13 +819,20 @@ it.each(["erase", "stroke"])(
       const cold = new FileInkSync(f.replica, pageId, api);
       await cold.load();
       const expected = kind === "erase" ? [] : [base, added];
-      expect(cold.getSnapshot()).toEqual({ file: { id: fileId, sha256 }, items: expected, pending: 1, failed: 0 });
+      expect(cold.getSnapshot()).toEqual({ file: null, items: [], pending: 0, failed: 0 });
+      expect(await f.replica.read("SELECT id FROM file_ink_commands")).toHaveLength(1);
       expect(await readFile(await f.queue.readAsset(pageId, fileId, sha256))).toEqual(pdf);
       expect(requests).toHaveLength(before);
       f.network("online");
-      await cold.sync();
+      await SyncEngine.open(f.replica, {
+        transport: connectionTransport(client, identity),
+        digest: async (text) => Buffer.from(hash(Buffer.from(text)), "hex"),
+        randomBytes,
+      }).refreshSpaceCatalog(true);
+      const authorized = new FileInkSync(f.replica, pageId, api);
+      await authorized.sync();
       await f.queue.settled();
-      expect(cold.getSnapshot()).toMatchObject({ pending: 0, failed: 0, items: expected });
+      expect(authorized.getSnapshot()).toMatchObject({ pending: 0, failed: 0, items: expected });
       expect(await f.replica.read("SELECT * FROM file_ink_commands")).toEqual([]);
       expect(await f.replica.read("SELECT * FROM download_pages WHERE page_id = ?", [pageId])).toEqual([]);
       f = await restart();

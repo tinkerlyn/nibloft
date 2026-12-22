@@ -9,6 +9,7 @@ import { purgeAnnotationTombstones } from "./annotations.js";
 import { loadConfig } from "./config.js";
 import { purgeCreationKeys } from "./page-creation.js";
 import { openDb } from "./db/index.js";
+import { runStorageRecount } from "./storage-quota.js";
 
 const config = loadConfig(process.env);
 const db = openDb(path.join(config.dataDir, "nibloft.db"));
@@ -24,8 +25,15 @@ try {
 }
 if (files.kind === "s3") app.log.info(`Attached files are kept in ${files.describe()}`);
 
+const cleanStorage = () =>
+  cleanOrphanFiles(db, config.dataDir, (count) => app.log.info({ count }, "Released expired or abandoned storage reservations")).catch((err) =>
+    app.log.warn({ err }, "Couldn't clean attachment storage"),
+  );
+const recountStorage = () => runStorageRecount(db, app.log);
+
 purgeExpiredSessions(db);
-void cleanOrphanFiles(db, config.dataDir).catch((err) => app.log.warn({ err }, "Couldn't remove orphan files"));
+void cleanStorage();
+recountStorage();
 purgeOrphanViews(db);
 purgeOldAuditEvents(db);
 purgeAnnotationTombstones(db);
@@ -36,7 +44,8 @@ setInterval(() => {
   purgeOldAuditEvents(db);
   purgeAnnotationTombstones(db);
   purgeCreationKeys(db);
-  void cleanOrphanFiles(db, config.dataDir).catch((err) => app.log.warn({ err }, "Couldn't remove orphan files"));
+  void cleanStorage();
+  recountStorage();
 }, 60 * 60 * 1000).unref();
 
 const shutdown = async () => {

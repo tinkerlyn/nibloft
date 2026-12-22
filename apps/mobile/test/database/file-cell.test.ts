@@ -101,9 +101,11 @@ it("names a file whose cell edit the server refused by why it was refused", () =
     title: "Morning log",
     label: 'mobileDatabase.fileRefusedLabel {"name":"notes.txt","property":"Evidence"}',
     message: "mobileDatabase.fileCellChanged",
+    retryLabel: "mobileDatabase.addAgain",
   });
   expect(describeHeldFile(held("locked"), t).message).toBe("error.pageLocked");
   expect(describeHeldFile(held("refused"), t).message).toBe("mobileDatabase.fileCellRefused");
+  expect(describeHeldFile(held("storage_limit"), t)).toMatchObject({ message: "policy.storageLimit", retryLabel: "surfaceSync.retry" });
 });
 
 it("leaves held edits that add a kept file out of the generic list, where they would offer Replace", () => {

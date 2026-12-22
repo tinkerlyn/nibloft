@@ -320,36 +320,34 @@ it("leaves refused ink out of the marks' list: ink keeps its own notice", async 
   expect(await readRefusedMarks(replica)).toEqual([]);
 });
 
-it("lists access that ended as a refusal of its own", async () => {
+it("locks a mark when the server refuses its access", async () => {
   const { engine, remote, replica } = await setup();
   await engine.sync();
   const id = randomUUID();
   remote.refuse.set(id, "no_permission");
   await engine.commitText({ type: "create", id, kind: "strike", color: "red", anchor: anchor("struck") });
+  const queued = await commands(replica);
   await engine.sync();
-  const [refusal] = await readRefusedMarks(replica);
-  expect(refusal).toMatchObject({ kind: "strike", reason: "no_permission" });
-  expect(describeMarkRefusal(refusal!, undefined, t).message).toBe("reader.markRefusedAccess");
+  expect(await readRefusedMarks(replica)).toEqual([]);
+  expect(await commands(replica)).toEqual(queued.map((command) => ({ ...command, state: "failed", error: "no_permission" })));
 });
 
-it("lists a mark queued on a page this iPad lost, never sends it, and Discard also takes it out of recovery", async () => {
+it("keeps a mark hidden and prevents discard after its page grant ends", async () => {
   const { engine, remote, replica } = await setup();
   await engine.sync();
   remote.setOnline(false);
   const id = randomUUID();
   await engine.commitText({ type: "create", id, kind: "highlight", color: "orange", anchor: anchor("kept back") });
-  // The share ends: the catalog drops the page, and its queue is set aside (../sync/cache.ts purgeInk).
+  const queued = await commands(replica);
   await catalog(replica, []);
-  const [refusal] = await readRefusedMarks(replica);
-  expect(refusal).toMatchObject({ annotationId: id, type: "create", reason: "set_aside", quote: "kept back" });
-  expect(describeMarkRefusal(refusal!, undefined, t)).toMatchObject({ where: 'reader.pageN{"page":3}', message: "reader.markRefusedNotKept" });
+  expect(await readRefusedMarks(replica)).toEqual([]);
   remote.setOnline(true);
   await engine.sync().catch(() => undefined);
   expect(remote.requests).toEqual([]);
-  await discardRefusedMark(replica, refusal!);
+  await discardRefusedMark(replica, { pageId: "file", annotationId: id });
   expect(await readRefusedMarks(replica)).toEqual([]);
-  expect(await replica.readSnapshot((tx) => tx.all("SELECT * FROM ink_recovery"))).toEqual([]);
-  expect(await commands(replica)).toEqual([]);
+  expect(await replica.read("SELECT page_id FROM ink_recovery")).toEqual([{ page_id: "file" }]);
+  expect(await commands(replica)).toEqual(queued);
 });
 
 it("reads everything again once when text marks were stored without their note by an older build", async () => {

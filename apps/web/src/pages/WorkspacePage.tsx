@@ -1,35 +1,55 @@
+import { mergeDirectoryEntries, useGrantDirectory, useTeamSessionScope } from "../team-workspaces/queries";
+import type { ShareTeam } from "../team-workspaces/client";
+import { teamWorkspaceText } from "../team-workspaces/messages";
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Users, X } from "lucide-react";
 import { GROUP_WORKSPACE_ROLES, WORKSPACE_ROLES, type GroupWorkspaceRole, type WorkspaceGroupMember, type WorkspaceMember, type WorkspaceRole } from "@nibloft/shared";
 import { PersonChooser, pickedGroup } from "../components/PersonChooser";
+import { useWorkspacePolicy } from "../lib/client-policy";
 import { api } from "../lib/api";
 import { keys, useGroups, useUserDirectory, useWorkspaces } from "../lib/queries";
 import { useSession } from "../lib/session";
 import { workspaceRoleLabel } from "../lib/labels";
 import { Button, ErrorText, Field, Select } from "../components/ui";
 import { IconPicker } from "../components/IconPicker";
+import { HistoryRetentionSettings } from "./HistoryRetentionSettings";
 import { t } from "@nibloft/shared";
 
 export function WorkspacePage() {
   const { id = "" } = useParams();
+  const scope = useTeamSessionScope();
+  return <ScopedWorkspacePage key={JSON.stringify([scope, id])} id={id} scope={scope} />;
+}
+
+function ScopedWorkspacePage({ id, scope }: { id: string; scope: string }) {
   const { user: me } = useSession();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const workspaces = useWorkspaces();
   const ws = workspaces.data?.find((w) => w.id === id);
+  useWorkspacePolicy(ws?.id);
   const membership = useQuery({
-    queryKey: ["members", id],
-    queryFn: () => api<{ members: WorkspaceMember[]; groups: WorkspaceGroupMember[] }>(`/workspaces/${id}/members`),
-    enabled: !!ws,
+    queryKey: ["members", id, scope],
+    queryFn: ({ signal }) => api<{ members: WorkspaceMember[]; groups: WorkspaceGroupMember[]; team?: ShareTeam }>(`/workspaces/${id}/members`, { signal }),
+    enabled: !!ws && !!me,
+    refetchOnMount: "always",
+    retry: false,
+    gcTime: 0,
   });
-  const members = { data: membership.data?.members };
-  const spaceGroups = membership.data?.groups ?? [];
-  const directory = useUserDirectory();
-  const groups = useGroups(ws?.role === "owner");
+  const memberData = membership.isSuccess ? membership.data : undefined;
+  const members = memberData?.members;
+  const spaceGroups = memberData?.groups ?? [];
+  const isOwner = ws?.role === "owner";
+  const grant = useGrantDirectory(id, "members", id, memberData?.team, isOwner && !!memberData);
+  const grantScope = JSON.stringify([grant.team, grant.instance, grant.directoryVersion, membership.dataUpdatedAt]);
+  const directory = useUserDirectory(isOwner && grant.instance);
+  const groups = useGroups(isOwner && grant.instance);
   const [name, setName] = useState<string | null>(null);
-  const [newUser, setNewUser] = useState("");
+  const [picked, setPicked] = useState<{ scope: string; userId: string }>();
+  const newUser = picked?.scope === grantScope ? picked.userId : "";
+  const setNewUser = (userId: string) => setPicked({ scope: grantScope, userId });
   const [newRole, setNewRole] = useState<WorkspaceRole>("editor");
 
   const refreshAll = () => Promise.all([qc.invalidateQueries({ queryKey: ["members", id] }), qc.invalidateQueries({ queryKey: keys.workspaces }), qc.invalidateQueries({ queryKey: ["pages"] })]);
@@ -76,11 +96,15 @@ export function WorkspacePage() {
 
   if (workspaces.isLoading) return null;
   if (!ws) return <div className="p-16 text-neutral-500">{t("workspace.notFound")}</div>;
-  const isOwner = ws.role === "owner";
-  const memberIds = new Set(members.data?.map((m) => m.userId));
-  const candidates = directory.data?.filter((u) => !memberIds.has(u.id)) ?? [];
+  const memberIds = new Set(members?.map((m) => m.userId));
+  const candidates = mergeDirectoryEntries(grant.instance ? directory.data ?? [] : [], grant.directory?.members).filter((u) => !memberIds.has(u.id));
   const groupIds = new Set(spaceGroups.map((g) => g.groupId));
-  const groupCandidates = groups.data?.filter((g) => !groupIds.has(g.id)) ?? [];
+  const groupCandidates = mergeDirectoryEntries(grant.instance ? groups.data ?? [] : [], grant.directory?.groups).filter((g) => !groupIds.has(g.id));
+  // Servers before the sharing hint supported exact-email lookup scoped to a discovered team workspace.
+  const legacyLookup = grant.team && memberData?.team === undefined && me?.role !== "guest"
+    ? `/workspaces/${encodeURIComponent(id)}/member-lookup`
+    : null;
+  const pickerReady = !membership.isFetching && (grant.instance || !!grant.directory || !!legacyLookup);
   // A group is never owner: the roles offered follow what is picked.
   const roles = pickedGroup(newUser) ? GROUP_WORKSPACE_ROLES : WORKSPACE_ROLES;
 
@@ -119,15 +143,22 @@ export function WorkspacePage() {
         <p className="mb-3 text-sm text-neutral-500">
           {t("workspace.membersHelp")}
         </p>
-        {isOwner && (
+        {isOwner && legacyLookup && !grant.directory && <p className="mb-3 text-sm text-neutral-500">{teamWorkspaceText("workspaceLookup")}</p>}
+        {isOwner && !pickerReady && <p role="status" className="mb-3 text-sm text-neutral-500">
+          {membership.isFetching || grant.loading ? t("common.loading") : teamWorkspaceText("pageLookupUnavailable")}
+        </p>}
+        {isOwner && pickerReady && (
           <form
             className="mb-3 flex gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              if (newUser) setMember.mutate({ userId: newUser, role: newRole });
+              if (newUser && !setMember.isPending) setMember.mutate({ userId: newUser, role: newRole });
             }}
           >
             <PersonChooser
+              key={grantScope}
+              lookup={grant.instance ? undefined : legacyLookup}
+              excluded={memberIds}
               candidates={candidates}
               groups={groupCandidates}
               value={newUser}
@@ -144,12 +175,12 @@ export function WorkspacePage() {
                 </option>
               ))}
             </Select>
-            <Button type="submit" disabled={!newUser}>
+            <Button type="submit" disabled={!newUser || setMember.isPending}>
               {t("common.add")}
             </Button>
           </form>
         )}
-        <ErrorText error={setMember.error ?? removeMember.error ?? setGroup.error ?? removeGroup.error} />
+        <ErrorText error={membership.error ?? setMember.error ?? removeMember.error ?? setGroup.error ?? removeGroup.error} />
         {spaceGroups.length > 0 && (
           <div className="mb-4" data-space-groups>
             <h3 className="mb-1 text-sm font-semibold">{t("workspace.groupsTitle")}</h3>
@@ -192,7 +223,7 @@ export function WorkspacePage() {
           </div>
         )}
         <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
-          {members.data?.map((m) => (
+          {members?.map((m) => (
             <li key={m.userId} className="flex items-center justify-between gap-2 px-3 py-2 text-sm">
               <div className="min-w-0">
                 <div className="truncate font-medium">
@@ -222,6 +253,8 @@ export function WorkspacePage() {
           ))}
         </ul>
       </section>
+
+      {isOwner && me && me.role !== "guest" && <HistoryRetentionSettings key={JSON.stringify([id, me.id])} workspaceId={id} />}
 
       <section className="space-y-2 border-t border-neutral-200 pt-6 dark:border-neutral-800">
         <Button variant="danger" onClick={() => confirm(t("workspace.confirmLeave")) && removeMember.mutate(me!.id)}>

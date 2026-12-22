@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
+import { ssoSettingsInput } from "@nibloft/shared";
 import * as passwords from "../src/auth/password.js";
-import { invitations, pagePermissions, users } from "../src/db/schema.js";
-import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { invitations, pagePermissions, ssoIdentities, users } from "../src/db/schema.js";
+import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { pauseAfter } from "./mobile-sharing-fixtures.js";
 import { startFakeOidc, type FakeOidc } from "./oidc-fake.js";
 
@@ -22,24 +23,32 @@ const settings = (extra: Record<string, unknown> = {}) => ({
 });
 
 /** Goes through the whole sign-in: Nibloft, the provider, back. Returns where Nibloft sends the browser, and the session. */
-async function ssoLogin(who: Parameters<FakeOidc["authorize"]>[1], query = "") {
+async function beginSso(who: Parameters<FakeOidc["authorize"]>[1], query = "", provider = idp) {
   const start = await app.inject({
     method: "GET",
     url: `/api/auth/sso/start${query}`,
   });
   expect(start.statusCode).toBe(302);
   const state = start.cookies.find((c) => c.name === "nibloft_sso")!;
-  const back = idp.authorize(start.headers.location as string, who);
+  const back = provider.authorize(start.headers.location as string, who);
+  return () => finishSso(back, state.value);
+}
+
+async function finishSso(back: string, state: string) {
   const res = await app.inject({
     method: "GET",
     url: `/api/auth/sso/callback?${back}`,
-    headers: { cookie: `nibloft_sso=${state.value}` },
+    headers: { cookie: `nibloft_sso=${state}` },
   });
   expect(res.statusCode).toBe(302);
   const session = res.cookies.find((c) => c.name === "nibloft_session");
   const client = new Client(app);
   if (session) client.cookie = `nibloft_session=${session.value}`;
   return { location: res.headers.location as string, session, client, res };
+}
+
+async function ssoLogin(who: Parameters<FakeOidc["authorize"]>[1], query = "", provider = idp) {
+  return (await beginSso(who, query, provider))();
 }
 
 beforeEach(async () => {
@@ -145,6 +154,150 @@ describe("single sign-on", () => {
     expect(
       (await ssoLogin({ sub: "sub-alice" }, `?next=${encodeURIComponent("/\\evil.example")}`)).location,
     ).toBe("/");
+  });
+
+  it("keeps the same subject at different issuers on separate accounts", async () => {
+    const aliceId = await alice.id();
+    expect((await boris.put("/api/admin/sso", settings({ linkByEmail: true }))).statusCode).toBe(200);
+    const first = await ssoLogin({ sub: "shared-subject", email: "alice@example.com", email_verified: true });
+    expect(await first.client.id()).toBe(aliceId);
+
+    const second = await startFakeOidc();
+    try {
+      expect((await boris.put("/api/admin/sso", settings({ issuer: second.issuer, signup: "anyone", linkByEmail: true }))).statusCode).toBe(200);
+      const bySubject = await ssoLogin({ sub: "shared-subject" }, "", second);
+      expect(bySubject.session).toBeUndefined();
+      const byEmail = await ssoLogin({ sub: "shared-subject", email: "alice@example.com", email_verified: true }, "", second);
+      expect(byEmail.session).toBeUndefined();
+      const fresh = await ssoLogin({ sub: "shared-subject", email: "new@example.com", email_verified: true }, "", second);
+      const freshId = await fresh.client.id();
+      expect(freshId).not.toBe(aliceId);
+      expect(await (await ssoLogin({ sub: "shared-subject" }, "", second)).client.id()).toBe(freshId);
+    } finally {
+      await second.close();
+    }
+
+    expect((await boris.put("/api/admin/sso", settings())).statusCode).toBe(200);
+    expect(await (await ssoLogin({ sub: "shared-subject" })).client.id()).toBe(aliceId);
+  });
+
+  it("requires a reviewed issuer binding for a legacy subject", async () => {
+    const aliceId = await alice.id();
+    app.db.update(users).set({ ssoSubject: "legacy" }).where(eq(users.id, aliceId)).run();
+    expect((await boris.put("/api/admin/sso", settings({ linkByEmail: true }))).statusCode).toBe(200);
+    const refused = await ssoLogin({ sub: "legacy", email: "alice@example.com", email_verified: true });
+    expect(refused.session).toBeUndefined();
+    expect(app.db.select().from(ssoIdentities).all()).toEqual([]);
+    app.db.insert(ssoIdentities).values({ userId: aliceId, issuer: idp.issuer, subject: "legacy" }).run();
+    expect(await (await ssoLogin({ sub: "legacy" })).client.id()).toBe(aliceId);
+  });
+
+  it("enforces deployment linking policy even when SSO settings enable address matching", async () => {
+    await app.close();
+    app = await makeApp(undefined, { SSO_STRICT_LINKING: "true" });
+    boris = await setupAdmin(app);
+    const adminId = await boris.id();
+    const saved = await boris.put("/api/admin/sso", settings({ linkByEmail: true, passwordLogin: false, signup: "anyone" }));
+    expect(saved.json().settings.linkByEmail).toBe(false);
+    const attempt = await ssoLogin({ sub: "admin", email: ADMIN.email, email_verified: true });
+    expect(attempt.location).toBe("/login?sso_error=not_linked");
+    expect(attempt.session).toBeUndefined();
+    expect(app.db.select().from(ssoIdentities).all()).toEqual([]);
+    const fresh = await ssoLogin({ sub: "new", email: "new@example.com", email_verified: true });
+    expect(fresh.session).toBeDefined();
+    expect(await (await ssoLogin({ sub: "new" })).client.id()).toBe(await fresh.client.id());
+    const recovery = new Client(app);
+    expect((await recovery.post("/api/auth/login", ADMIN)).statusCode).toBe(200);
+    expect(await recovery.id()).toBe(adminId);
+  });
+
+  it("keeps local bootstrap in charge if an empty database contains SSO settings", async () => {
+    await app.close();
+    app = await makeApp();
+    app.sso.save(ssoSettingsInput.parse(settings({ signup: "anyone", passwordLogin: false })));
+    const attempt = await ssoLogin({ sub: "first-user", email: ADMIN.email, email_verified: true });
+    expect(attempt.location).toBe("/login?sso_error=no_account");
+    expect(attempt.session).toBeUndefined();
+    expect(app.db.select().from(users).all()).toEqual([]);
+    expect(app.db.select().from(ssoIdentities).all()).toEqual([]);
+    const admin = await setupAdmin(app);
+    expect((await admin.get("/api/auth/me")).json().user.role).toBe("admin");
+  });
+
+  it("invalidates a pending callback even when the previous provider settings are restored", async () => {
+    expect((await boris.put("/api/admin/sso", settings({ signup: "anyone" }))).statusCode).toBe(200);
+    const who = { sub: "old-flow", email: "new@example.com", email_verified: true };
+    const finish = await beginSso(who);
+    expect((await boris.delete("/api/admin/sso")).statusCode).toBe(200);
+    expect((await boris.put("/api/admin/sso", settings({ signup: "anyone" }))).statusCode).toBe(200);
+    expect((await finish()).location).toBe("/login?sso_error=failed");
+    expect(app.db.select().from(ssoIdentities).all()).toEqual([]);
+    expect((await ssoLogin(who)).session).toBeDefined();
+  });
+
+  it("keeps a callback paused during enrollment from writing after settings change", async () => {
+    expect((await boris.put("/api/admin/sso", settings())).statusCode).toBe(200);
+    const email = "pending@example.com";
+    const issued = await boris.post("/api/admin/invitations", { role: "member", email });
+    expect(issued.statusCode).toBe(200);
+    const { invitation } = issued.json();
+    const stage = pauseAfter(passwords.hashPassword);
+    vi.spyOn(passwords, "hashPassword").mockImplementationOnce(stage.run);
+    const pending = ssoLogin({ sub: "pending", email, email_verified: true });
+    try {
+      expect(await Promise.race([stage.started.then(() => "hashing"), pending.then(() => "returned")])).toBe("hashing");
+      expect((await boris.put("/api/admin/sso", settings({ clientId: "replacement" }))).statusCode).toBe(200);
+    } finally {
+      stage.resume();
+    }
+    const attempt = await pending;
+    expect(attempt.location).toBe("/login?sso_error=failed");
+    expect(attempt.session).toBeUndefined();
+    expect(app.db.select().from(users).where(eq(users.email, email)).get()).toBeUndefined();
+    expect(app.db.select().from(invitations).where(eq(invitations.id, invitation.id)).get()?.usedAt).toBeNull();
+    expect(app.db.select().from(ssoIdentities).all()).toEqual([]);
+  });
+
+  it("rejects mismatched discovery issuers and ID tokens without a subject", async () => {
+    const otherIssuer = await startFakeOidc({ tokenIssuer: "https://different.example.com" });
+    try {
+      expect((await boris.put("/api/admin/sso", settings({ issuer: otherIssuer.issuer }))).statusCode).toBe(200);
+      expect((await app.inject("/api/auth/sso/start")).statusCode).toBe(502);
+      expect((await boris.put("/api/admin/sso", settings({ signup: "anyone" }))).statusCode).toBe(200);
+      expect((await ssoLogin({ email: "new@example.com", email_verified: true })).location).toBe("/login?sso_error=failed");
+      expect(app.db.select().from(ssoIdentities).all()).toEqual([]);
+    } finally {
+      await otherIssuer.close();
+    }
+  });
+
+  it("uses the verified Entra tenant and object IDs across pairwise subject changes", async () => {
+    const tid = "00000000-0000-0000-0000-aaaaaaaaaaaa";
+    const oid = "00000000-0000-0000-0000-bbbbbbbbbbbb";
+    const issuer = `https://login.microsoftonline.com/${tid}/v2.0`;
+    const entra = await startFakeOidc({ tokenIssuer: issuer });
+    const fetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) =>
+      fetch(input === `${issuer}/.well-known/openid-configuration` ? `${entra.issuer}/.well-known/openid-configuration` : input, init));
+    try {
+      expect((await boris.put("/api/admin/sso", settings({ issuer, signup: "anyone" }))).statusCode).toBe(200);
+      const claims = { sub: "pairwise-one", email: "new@example.com", email_verified: true, tid, oid };
+      for (const invalid of [{ tid: oid }, { oid: undefined }, { oid: "not-an-object-id" }]) {
+        expect((await ssoLogin({ ...claims, ...invalid }, "", entra)).location).toBe("/login?sso_error=failed");
+      }
+      const first = await ssoLogin(claims, "", entra);
+      const id = await first.client.id();
+      const uppercaseIssuer = issuer.replace(tid, tid.toUpperCase());
+      vi.mocked(globalThis.fetch).mockImplementation((input, init) =>
+        fetch(input === `${uppercaseIssuer}/.well-known/openid-configuration` ? `${entra.issuer}/.well-known/openid-configuration` : input, init));
+      expect((await boris.put("/api/admin/sso", settings({ issuer: uppercaseIssuer }))).statusCode).toBe(200);
+      expect(await (await ssoLogin({ sub: "pairwise-two", tid, oid: oid.toUpperCase() }, "", entra)).client.id()).toBe(id);
+      expect(app.db.select().from(ssoIdentities).all()).toEqual([{ userId: id, issuer, subject: oid }]);
+      const common = settings({ issuer: "https://login.microsoftonline.com/common/v2.0" });
+      expect((await boris.put("/api/admin/sso", common)).statusCode).toBe(400);
+    } finally {
+      await entra.close();
+    }
   });
 
   it("sets the landing page's signed-in hint for as long as its short session", async () => {
@@ -325,7 +478,8 @@ describe("single sign-on", () => {
     const created = app.db.select().from(users).where(eq(users.email, email)).get();
     if (allowed) {
       expect(result.session).toBeDefined();
-      expect(created).toMatchObject({ role: "member", ssoSubject: "late-guest" });
+      expect(created).toMatchObject({ role: "member" });
+      expect(app.db.select().from(ssoIdentities).where(eq(ssoIdentities.userId, created!.id)).get()).toMatchObject({ issuer: idp.issuer, subject: "late-guest" });
       expect((await result.client.get("/api/auth/me")).json().user).toMatchObject({ email, role: "member" });
       expect((await result.client.get(`/api/pages/${page}`)).statusCode).toBe(404);
     } else {
@@ -362,8 +516,9 @@ describe("single sign-on", () => {
     expect(results.map(({ location }) => location).sort()).toEqual(["/", "/login?sso_error=no_account"]);
     expect(results.filter(({ session }) => session)).toHaveLength(1);
     const enrolled = accounts();
-    expect(enrolled).toMatchObject([{ role: "guest", ssoSubject: "concurrent-guest" }]);
+    expect(enrolled).toMatchObject([{ role: "guest" }]);
     const [guest] = enrolled;
+    expect(app.db.select().from(ssoIdentities).where(eq(ssoIdentities.userId, guest!.id)).get()).toMatchObject({ issuer: idp.issuer, subject: "concurrent-guest" });
     expect(invited()).toMatchObject({ usedBy: guest!.id });
     expect(app.db.select().from(pagePermissions).where(eq(pagePermissions.pageId, page)).all()).toMatchObject([{ userId: guest!.id, role: "editor" }]);
   });
