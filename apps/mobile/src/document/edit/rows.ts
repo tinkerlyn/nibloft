@@ -211,14 +211,20 @@ export function* endRowBodies(
  * projections. A released row's rows are sent, as before rows had a trash hold.
  */
 export function* settleHeldRow(tx: WriteTransaction, pageId: string): Task<void> {
-  if (yield* readableRow(tx, pageId)) yield* releaseTrashHold(tx, pageId);
+  if (!(yield* readableRow(tx, pageId))) return;
+  yield* releaseTrashHold(tx, pageId);
+  // Read through this database now: a hold under a database the replica could not name (the row itself, `rowDatabase`)
+  // or one it recorded before the row moved would otherwise be taken again (`endUnlistedRowBodies`).
+  const [frame] = yield* tx.all<{ source: string }>(`SELECT r.source ${readableRows} AND r.subject = ? LIMIT 1`, [pageId]);
+  if (!frame) return;
+  yield* tx.run({ table: "document_row_sources", key: pageId }, "UPDATE document_row_sources SET database_id = ? WHERE page_id = ?", [frame.source, pageId]);
 }
 
 /**
  * In each catalog write: pages it lists as something other than a row (a row moved out of its database on the web, say)
  * belong to no database any more, and the database recorded for them is forgotten. Otherwise a later hold of such a page
- * would be taken for a row's (`knownRowDatabase` in `settleTrash`), and this iPad deleting its former database would end
- * it while the catalog lists it (`endDeletedRowBodies`).
+ * would be taken for a row's (`knownRowDatabase` in `settleTrash`). A database's batch that drops its frame after this
+ * records it again (`document_row_source_kept`), until the next catalog write.
  */
 export function* forgetListedPageSources(tx: WriteTransaction): Task<void> {
   if (!(yield* rowSources(tx))) return;
@@ -307,18 +313,37 @@ export function* endUnlistedRowBodies(tx: WriteTransaction, now: number): Task<v
 }
 
 /**
+ * Read before this iPad's deletion purges them: the rows with unsent work that the catalog lists with no parent and
+ * that the current source projection of one of `databases` lists (`readableRows`). `endDeletedRowBodies` ends them.
+ */
+export function* listedRowsOf(tx: ReadTransaction, databases: readonly string[]): Task<string[]> {
+  if (!(yield* rowSources(tx))) return [];
+  const rows = yield* tx.all<{ page_id: string }>(
+    `SELECT DISTINCT r.subject AS page_id ${readableRows} AND s.database_id IN (SELECT value FROM json_each(?))
+       AND EXISTS (SELECT 1 FROM sync_frames f WHERE f.key = 'page:' || r.subject AND f.frame->>'kind' = 'row' AND f.frame->>'parentId' IS NULL)
+       AND (EXISTS (SELECT 1 FROM document_updates u WHERE u.page_id = r.subject AND u.origin = 'local' AND u.acknowledged = 0)
+         OR EXISTS (SELECT 1 FROM document_drafts d WHERE d.page_id = r.subject AND d.retired = 0))
+     ORDER BY 1`,
+    [JSON.stringify(databases)],
+  );
+  return rows.map(({ page_id }) => page_id);
+}
+
+/**
  * This iPad deleted pages for good, in the write in which the server's answer confirms it: page `pages[0]` and the
  * pages the stored catalog lists below it, walked before the purge (`purgeConfirmedPermanentDelete`), or the pages the
  * stored catalog lists in a space (`removeConfirmedSpace`). That ends every row body, held or not, whose row or
  * database is one of them: its typing is offered once, as for any end of access. A database the catalog lists under
  * the deleted page or in the deleted space is among `pages`. A database the catalog does not list may have moved since
  * it was last listed, and where it is now is unknown: its held rows stay held, as missing a fact only keeps them longer.
- * A row the catalog lists under its database is the catalog's, which the walk reaches. One it lists with no parent
- * (shared directly, its database not listed) is reached only through the database the replica recorded for it: it ends
- * here when it has unsent work, which the catalog's drop would otherwise hold (`settleDroppedRows`); one without keeps
- * the catalog's rule, and so does a page the catalog lists as no row.
+ * A page the catalog lists is the catalog's, which the walk reaches when it is below the deleted page. A row it lists
+ * with no parent (shared directly, a favourite or one of the recents, its database not listed above it) ends here only
+ * when it has unsent work and the current source projection of a deleted database listed it before the purge
+ * (`listedRowsOf`, `listed`): the evidence that makes a row readable through its database. The database the replica
+ * recorded for such a row may be stale (the row moved), so it ends nothing; the catalog's next write decides. A space's
+ * deletion needs no `listed`: such a row is a page of the space, which its purge already ends (`purgePage`).
  */
-export function* endDeletedRowBodies(tx: WriteTransaction, now: number, pages: readonly string[]): Task<void> {
+export function* endDeletedRowBodies(tx: WriteTransaction, now: number, pages: readonly string[], listed: readonly string[] = []): Task<void> {
   if (!(yield* rowSources(tx))) return;
   const deleted = JSON.stringify(pages);
   const rows = yield* tx.all<RowSource>(
@@ -327,16 +352,14 @@ export function* endDeletedRowBodies(tx: WriteTransaction, now: number, pages: r
        UNION SELECT page_id, database_id FROM document_trash WHERE database_id IS NOT NULL
        UNION SELECT page_id, database_id FROM document_drafts WHERE retired = 0 AND database_id IS NOT NULL
      ) c
-     WHERE NOT EXISTS (SELECT 1 FROM sync_frames f WHERE f.key = 'page:' || c.page_id AND (f.frame->>'parentId' IS NOT NULL
-         OR coalesce(f.frame->>'kind', 'page') <> 'row' OR NOT (
-         EXISTS (SELECT 1 FROM document_updates u WHERE u.page_id = c.page_id AND u.origin = 'local' AND u.acknowledged = 0)
-         OR EXISTS (SELECT 1 FROM document_drafts d WHERE d.page_id = c.page_id AND d.retired = 0))))
+     WHERE NOT EXISTS (SELECT 1 FROM sync_frames f WHERE f.key = 'page:' || c.page_id)
        AND (c.page_id IN (SELECT value FROM json_each(?)) OR c.database_id IN (SELECT value FROM json_each(?)))
      ORDER BY c.page_id`,
     [deleted, deleted],
   );
-  for (const { page_id } of rows) {
-    if (yield* holdsDocument(tx, page_id)) yield* endRowBody(tx, page_id, now, rows.length > 1);
+  const ended = [...new Set([...rows.map(({ page_id }) => page_id), ...listed])].sort();
+  for (const page_id of ended) {
+    if (yield* holdsDocument(tx, page_id)) yield* endRowBody(tx, page_id, now, ended.length > 1);
     else yield* tx.run({ table: "document_row_sources", key: page_id }, "DELETE FROM document_row_sources WHERE page_id = ?", [page_id]);
   }
 }

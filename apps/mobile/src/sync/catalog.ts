@@ -35,6 +35,7 @@ import {
   endUnlistedRowBodies,
   forgetListedPageSources,
   knownRowDatabase,
+  listedRowsOf,
   recordRowSource,
   rowDatabase,
   settleDroppedRows,
@@ -298,6 +299,9 @@ export function* purgeConfirmedPermanentDelete(tx: WriteTransaction, id: string,
     ) SELECT id FROM descendants`,
     [id],
   );
+  // Before the purge clears the deleted databases' projections: the rows they list that the catalog lists alone.
+  const ids = pages.map((page) => page.id);
+  const listed = yield* listedRowsOf(tx, ids);
   for (const page of pages) {
     yield* tx.run(
       { table: "page_cover_drafts", key: page.id },
@@ -308,8 +312,7 @@ export function* purgeConfirmedPermanentDelete(tx: WriteTransaction, id: string,
     yield* purgePage(tx, page.id, true, now, pages.length > 1);
     yield* purgeSourceInk(tx, page.id);
   }
-  const deleted = pages.map((page) => page.id);
-  yield* endDeletedRowBodies(tx, now, deleted);
+  yield* endDeletedRowBodies(tx, now, ids, listed);
 }
 
 export async function finishFilePurges(replica: Replica) {

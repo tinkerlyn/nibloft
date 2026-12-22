@@ -514,12 +514,13 @@ const selfEvents: {
     outcome: selfAll("ended"),
   },
   {
-    // Listed under its database, the row is below it; listed alone, the replica knows its database from the frames it
-    // kept or the draft, unless it cannot name it.
+    // Listed under its database, the row is below it. Listed alone, it ends only where its database's current source
+    // projection lists it, which no projection does once the catalog dropped the database: a database the replica only
+    // recorded for it may be stale (the row moved), so the catalog's next write decides, as for any page it lists.
     name: "this iPad deletes its database for good",
     kinds: "both",
     run: (d) => d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, DB, Date.now())),
-    outcome: { readable: "ended", left: "ended", alone: "ended", unnamed: "self" },
+    outcome: { readable: "ended", left: "ended", alone: "self", unnamed: "self" },
   },
   {
     name: "this iPad deletes the page above its database for good",
@@ -883,6 +884,25 @@ describe("this iPad deleting for good what is above a held row ends it only wher
   });
 });
 
+/** A delta catalog (`applyChanges`) that removes page `id` from the stored catalog. */
+async function removeByDelta(d: UnsentRow, id: string) {
+  const frames = await d.replica.readSnapshot(readFrames);
+  const index = frames.findIndex((frame) => frame.type === "page" && frame.id === id);
+  const mask = new Uint8Array(Math.ceil(frames.length / 8));
+  mask[index >> 3]! |= 1 << (index % 8);
+  await applyChanges(
+    d.replica,
+    d.session(),
+    frames,
+    {
+      changes: [{ type: "remove", mask: base64url(mask) }],
+      watermark: { incarnation: generation, seq: "900000", frameCount: frames.length - 1, proof: "x".repeat(43) },
+      cursor: { stream: "catalog", generation, position: "900000" },
+    },
+    Date.now(),
+  );
+}
+
 describe("a row with unsent work that the catalog lists itself (a favourite or one of the recents) is held by the row rule once it drops it", () => {
   // These four were expected failures while such a row followed the catalog-page rule (main and v0.2.0): `purgePage`
   // ended its access when the catalog stopped listing it, and cleared its database's projection, unless the catalog's
@@ -951,25 +971,6 @@ describe("a row with unsent work that the catalog lists itself (a favourite or o
     await expectHeld(d);
   });
 
-  /** A delta catalog (`applyChanges`) that removes page `id` from the stored catalog. */
-  async function removeByDelta(d: UnsentRow, id: string) {
-    const frames = await d.replica.readSnapshot(readFrames);
-    const index = frames.findIndex((frame) => frame.type === "page" && frame.id === id);
-    const mask = new Uint8Array(Math.ceil(frames.length / 8));
-    mask[index >> 3]! |= 1 << (index % 8);
-    await applyChanges(
-      d.replica,
-      d.session(),
-      frames,
-      {
-        changes: [{ type: "remove", mask: base64url(mask) }],
-        watermark: { incarnation: generation, seq: "900000", frameCount: frames.length - 1, proof: "x".repeat(43) },
-        cursor: { stream: "catalog", generation, position: "900000" },
-      },
-      Date.now(),
-    );
-  }
-
   it("dropped by a delta catalog while its projection lists it: not held, its body stays; the next whole catalog lets it be read, and it is sent once", async () => {
     const d = await unsentRow("draft");
     await d.publish([...under(), rowFrame()]);
@@ -1004,6 +1005,72 @@ describe("a row with unsent work that the catalog lists itself (a favourite or o
     expect(await d.replica.read("SELECT operation_id FROM document_updates WHERE page_id = 'r1' AND acknowledged = 1")).toEqual([]);
     expect((await d.unsent()).map(({ operation_id }) => operation_id)).toEqual(d.before);
     expect(await scanReplica(d.replica, [SERVER + "r1"])).toEqual([]);
+  });
+
+  it("dropped while its projection lists it: what the catalog kept of it goes (backlinks, comment threads, sidebar revision, command proofs, a linked view that lists it); its database's source projection stays", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([database(), page("P"), rowFrame()]);
+    const COMMENT = "qzxcommentwordr1";
+    const view = selectionKey({ databaseId: DB, owner: { pageId: "P", blockId: "b1" } });
+    await d.replica.write(function* (tx) {
+      yield* tx.run({ table: "library_links" }, "INSERT INTO library_links VALUES ('l1', 'P', 'r1', 'link', 1)");
+      yield* tx.run({ table: "personal_comment_pages" }, "INSERT INTO personal_comment_pages(page_id) VALUES ('r1') ON CONFLICT DO NOTHING");
+      yield* tx.run({ table: "personal_comment_threads" }, "INSERT INTO personal_comment_threads VALUES ('r1', 't1', ?)", [JSON.stringify({ body: COMMENT })]);
+      yield* tx.run({ table: "sidebar_revisions" }, "INSERT INTO sidebar_revisions VALUES ('r1', ?, ?, '{}')", [d.session(), generation]);
+      yield* tx.run(
+        { table: "sync_command_proofs" },
+        "INSERT INTO sync_command_proofs(id, wire_id, generation, session, target_id, expires_at) VALUES ('proof-r1', 'wire-r1', ?, ?, 'r1', 9999999999999)",
+        [generation, d.session()],
+      );
+      yield* tx.run(
+        { table: "database_selections" },
+        "INSERT INTO database_selections(key, database_id, owner_page, session, generation, state) VALUES (?, ?, 'P', ?, ?, '{}')",
+        [view, DB, d.session(), generation],
+      );
+      yield* tx.run(
+        { table: "database_frames" },
+        "INSERT INTO database_frames(selection, key, kind, subject, source, body, bytes) VALUES (?, 'row:r1', 'row', 'r1', ?, '{}', 2)",
+        [view, DB],
+      );
+    });
+    await d.publish([database(), page("P")]);
+    expect(await d.held()).toBe(false);
+    expect(await d.readable("r1")).toBe(true);
+    expect(await d.projected()).toBe(true);
+    expect(await d.replica.read("SELECT 1 FROM library_links WHERE source = 'r1' OR target = 'r1'")).toEqual([]);
+    expect(await d.replica.read("SELECT 1 FROM personal_comment_threads WHERE page_id = 'r1'")).toEqual([]);
+    expect(await scanReplica(d.replica, [COMMENT])).toEqual([]);
+    expect(await d.replica.read("SELECT 1 FROM sidebar_revisions WHERE page_id = 'r1'")).toEqual([]);
+    expect(await d.replica.read("SELECT 1 FROM sync_command_proofs WHERE target_id = 'r1'")).toEqual([]);
+    expect(await d.replica.read("SELECT state FROM database_selections WHERE key = ?", [view])).toEqual([{ state: null }]);
+    expect(await d.replica.read("SELECT 1 FROM database_frames WHERE selection = ?", [view])).toEqual([]);
+  });
+
+  it("moved to another database on the web and listed under it, then dropped: held under the database it was listed under, and deleting the database it left ends nothing", async () => {
+    const d = await unsentRow("editor");
+    await d.publish([database(), database("db2"), rowFrame()]);
+    // DB's batch leaves the row out (moved): the replica records DB; the catalog then lists the row under db2.
+    await d.remove("r1");
+    await d.publish([database(), database("db2"), { ...rowFrame(), parentId: "db2" } as PageFrame]);
+    expect(await d.replica.read("SELECT database_id FROM document_row_sources WHERE page_id = 'r1'")).toEqual([{ database_id: DB }]);
+    await d.publish([database(), database("db2")]);
+    expect(await d.hold()).toEqual([expect.objectContaining({ root: "r1", database_id: "db2" })]);
+    expect(await d.replica.read("SELECT database_id FROM document_row_sources WHERE page_id = 'r1'")).toEqual([{ database_id: "db2" }]);
+    await d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, DB, Date.now()));
+    expect(await d.hold()).toEqual([expect.objectContaining({ root: "r1", database_id: "db2" })]);
+    expect(await d.recovered("r1")).toBeUndefined();
+  });
+
+  it("a draft whose rows were all sent, dropped while its projection does not list it: held by the row rule, its draft kept", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([database(), rowFrame()]);
+    await d.replica.write((tx) => acknowledgeDocumentUpdate(tx, "r1", d.before[0]!));
+    expect(await d.unsent()).toEqual([]);
+    await d.remove("r1");
+    await d.publish([database()]);
+    expect(await d.hold()).toEqual([expect.objectContaining({ root: "r1", database_id: DB })]);
+    expect(await d.draft()).toBe(0);
+    expect(await d.recovered("r1")).toBeUndefined();
   });
 });
 
@@ -1127,6 +1194,156 @@ describe("a row moved out of its database, which the catalog then lists as a pag
       if (kind === "draft") expect(await d.draft()).toBe(0);
     });
   }
+});
+
+describe("a held row is released once it can be read, and the database it is read through is recorded (the review's B1)", () => {
+  it("held under its own id, then its database listed and its projection listing it: released at the next catalog write, and sent once", async () => {
+    const d = await unsentRow("editor");
+    await d.publish([page("P"), sharedRow()]);
+    await d.replica.write((tx) => tx.run({ table: "document_row_sources", key: "r1" }, "DELETE FROM document_row_sources WHERE page_id = 'r1'"));
+    await d.publish([page("P")]);
+    expect(await d.hold()).toEqual([expect.objectContaining({ root: "r1", database_id: "r1" })]);
+    await d.publish([page("P"), database()]);
+    await d.upsert("r1");
+    // The batch releases the holds of its database; this one records the row itself, so the catalog's next write does.
+    expect(await d.held()).toBe(true);
+    await d.publish([page("P"), database()]);
+    expect(await d.held()).toBe(false);
+    expect(await d.replica.read("SELECT database_id FROM document_row_sources WHERE page_id = 'r1'")).toEqual([{ database_id: DB }]);
+    await d.publish([page("P"), database()]);
+    expect(await d.held()).toBe(false);
+    await expectSent(d, false, [page("P"), database()]);
+  });
+
+  it("readable through its database, the one recorded for it stale (the row moved) and no longer listed: never held, and the record follows the database it is read through", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([database(), database("old")]);
+    await d.replica.write((tx) => tx.run({ table: "document_row_sources", key: "r1" }, "INSERT OR REPLACE INTO document_row_sources VALUES ('r1', 'old')"));
+    await d.publish([database()]);
+    expect(await d.held()).toBe(false);
+    expect(await d.readable("r1")).toBe(true);
+    expect(await d.replica.read("SELECT database_id FROM document_row_sources WHERE page_id = 'r1'")).toEqual([{ database_id: DB }]);
+    await d.publish([database()]);
+    expect(await d.held()).toBe(false);
+    await expectSent(d, false, [database()]);
+  });
+});
+
+describe("while the catalog lists a row itself, this iPad deleting a database ends the row only where that database's projection lists it (the review's B3)", () => {
+  const deleteHere = (d: UnsentRow, id: string) => d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, id, Date.now()));
+
+  it("listed alone, the database recorded for it stale (it moved away), this iPad deletes that database: nothing ends; the catalog's next write decides", async () => {
+    const d = await unsentRow("draft");
+    // Its database's batch leaves it out (recorded under DB, held), then the catalog lists it alone: released.
+    await d.remove("r1");
+    await d.publish([...under(), sharedRow()]);
+    expect(await d.replica.read("SELECT database_id FROM document_row_sources WHERE page_id = 'r1'")).toEqual([{ database_id: DB }]);
+    expect(await d.held()).toBe(false);
+    await deleteHere(d, DB);
+    expect(await d.draft()).toBe(0);
+    expect(await d.recovered("r1")).toBeUndefined();
+    expect((await d.unsent()).map(({ operation_id }) => operation_id)).toEqual(d.before);
+    // The row lives on in another database: the next catalog still lists it, and its typing is sent once.
+    await expectSent(d, false, [page("P"), sharedRow()]);
+  });
+
+  for (const kind of ["draft", "editor"] as const) {
+    it(`listed alone while its database's current source projection lists it, this iPad deletes that database: access ends at the delete, the typing offered once (${kind})`, async () => {
+      const d = await unsentRow(kind);
+      await d.publish([...under(), sharedRow()]);
+      expect(await d.readable("r1")).toBe(true);
+      await deleteHere(d, DB);
+      await expectEnded(d);
+    });
+  }
+
+  it("listed alone while its database's projection lists it, this iPad deletes the space: access ends, through the space's own purge of the row's page", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([...under(), sharedRow()]);
+    await removeConfirmedSpace(d.replica, "w", generation, Date.now());
+    await expectEnded(d);
+  });
+
+  for (const kind of ["draft", "editor"] as const) {
+    it(`moved out of its database and listed as a top-level page before the database's next batch, this iPad deletes that database: nothing ends (${kind})`, async () => {
+      const d = await unsentRow(kind);
+      // The database's projection still lists it as a row; the catalog lists it as a page, which is not a row.
+      await d.publish([...under(), page("r1")]);
+      expect(await d.held()).toBe(false);
+      await deleteHere(d, DB);
+      expect(await d.held()).toBe(false);
+      expect(await d.recovered("r1")).toBeUndefined();
+      expect((await d.unsent()).map(({ operation_id }) => operation_id)).toEqual(d.before);
+      if (kind === "draft") expect(await d.draft()).toBe(0);
+    });
+  }
+
+  it("listed alone with nothing unsent, its database's projection listing it, this iPad deletes that database: nothing ends at the delete, as on main", async () => {
+    const d = await unsentRow("editor");
+    await d.replica.write((tx) => acknowledgeDocumentUpdate(tx, "r1", d.before[0]!));
+    await d.publish([...under(), sharedRow()]);
+    await deleteHere(d, DB);
+    expect(await body(d)).toBe(true);
+    expect(await d.recovered("r1")).toBeUndefined();
+  });
+
+  it("listed under another database while its database's projection still lists it, this iPad deletes that database: nothing ends at the delete", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([...under(), database("db2"), { ...rowFrame(), parentId: "db2" } as PageFrame]);
+    expect(await d.readable("r1")).toBe(true);
+    await deleteHere(d, DB);
+    expect(await d.draft()).toBe(0);
+    expect(await d.recovered("r1")).toBeUndefined();
+    expect((await d.unsent()).map(({ operation_id }) => operation_id)).toEqual(d.before);
+  });
+});
+
+describe("what decides that a dropped row page takes the row rule (the review's survivors)", () => {
+  it("shared directly with nothing recorded, but a linked view of its database lists it: held under that database when the catalog drops it", async () => {
+    const d = await unsentRow("editor");
+    await d.publish([page("P"), sharedRow()]);
+    const view = selectionKey({ databaseId: DB, owner: { pageId: "P", blockId: "b1" } });
+    await d.replica.write(function* (tx) {
+      yield* tx.run({ table: "document_row_sources", key: "r1" }, "DELETE FROM document_row_sources WHERE page_id = 'r1'");
+      yield* tx.run(
+        { table: "database_selections" },
+        "INSERT INTO database_selections(key, database_id, owner_page, session, generation, state) VALUES (?, ?, 'P', ?, ?, '{}')",
+        [view, DB, d.session(), generation],
+      );
+      yield* tx.run(
+        { table: "database_frames" },
+        "INSERT INTO database_frames(selection, key, kind, subject, source, body, bytes) VALUES (?, 'row:r1', 'row', 'r1', ?, '{}', 2)",
+        [view, DB],
+      );
+    });
+    await d.publish([page("P")]);
+    expect(await d.hold()).toEqual([expect.objectContaining({ root: "r1", database_id: DB })]);
+  });
+
+  it("its typing all sent (rows acknowledged, its draft retired), dropped while its projection lists it: the catalog page's rule, as on main", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([...under(), rowFrame()]);
+    await d.replica.write(function* (tx) {
+      yield* acknowledgeDocumentUpdate(tx, "r1", d.before[0]!);
+      yield* tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET retired = 1 WHERE page_id = 'r1'");
+    });
+    await d.publish(under());
+    expect(await d.held()).toBe(false);
+    // The catalog page's purge clears its database's projection until its next batch, and its body goes.
+    expect(await d.projected()).toBe(false);
+    expect(await d.replica.read("SELECT 1 FROM download_pages WHERE page_id = 'r1' AND body IS NOT NULL")).toEqual([]);
+  });
+
+  it("dropped by a whole catalog while a grant check is pending (a delta removed another page): its projection lists it, so it is not held", async () => {
+    const d = await unsentRow("draft");
+    await d.publish([...under(), rowFrame(), page("Q")]);
+    await removeByDelta(d, "Q");
+    expect(await d.replica.read("SELECT reset FROM sync_catalog")).toEqual([{ reset: "access_changed" }]);
+    await d.publish(under());
+    expect(await d.held()).toBe(false);
+    expect(await d.readable("r1")).toBe(true);
+    await expectSent(d);
+  });
 });
 
 describe("unsent editor rows of a held row body (not yet supported: must be fixed before the editor is switched on)", () => {
