@@ -62,6 +62,8 @@ export type AccountConnection = Readonly<{
   deletionProbeAfter?: number;
   /** The server confirmed that the whole account was permanently deleted, and this iPad did not ask for it. */
   deletedElsewhere?: true;
+  /** A later sign-in found the account on the server again, so the deletion it still lists allows no erase. */
+  deletionDisproved?: true;
   /** The session has ended, and it is still open whether the server deleted the account (`settleAccountDeletion`). */
   deletionUnsettled?: true;
   identity: AccountIdentity;

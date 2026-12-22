@@ -47,6 +47,8 @@ const sameAccount = (one: AccountIdentity | undefined, other: AccountIdentity) =
 const accessEnded = (reason?: AccountRecoveryReason) =>
   reason === "session_revoked" || reason === "session_expired" || reason === "needs_sign_in";
 
+const accountDeleted = (reason: AccountRecoveryReason) => reason === "account_deleted" || reason === "account_deleted_recovered";
+
 const scrubbed = (intent: RecoveryIntent) => !!(intent.scrubbed && intent.personalScrubbed && intent.inkScrubbed && intent.documentScrubbed);
 
 function* fenceRecoveryDocuments(tx: WriteTransaction, replica: Replica, reason?: AccountRecoveryReason) {
@@ -150,7 +152,7 @@ export class AccountRecovery {
     /** Reads the server's recorded confirmation that this whole account was permanently deleted. */
     private readonly deletionConfirmed: () => Promise<boolean> = async () => false,
     /** Removes the deleted account from the connection. It changes nothing for an account that isn't confirmed deleted. */
-    private readonly finishDeletion: () => Promise<void> = async () => {},
+    private readonly finishDeletion: () => Promise<unknown> = async () => {},
   ) {}
 
   getIntent() {
@@ -168,6 +170,14 @@ export class AccountRecovery {
       // The discard reviewed before the deletion counts once. This runs again at every launch and return to the app, so
       // keep where recovery got to since, and never turn a choice it offered into that discard.
       if (existing?.reason !== reason) intent = { reason, phase: "discard" };
+    } else if (
+      reason === "account_deleted_recovered" &&
+      existing?.reason === "account_deleted" &&
+      (existing.phase === "choice" || existing.phase === "confirm" || existing.phase === "erase")
+    ) {
+      // Only the discard reviewed for the deletion no longer counts. What was offered since stays offered, and storage
+      // asks for the server's confirmation again before an erase.
+      intent = { ...existing, reason, phase: existing.phase === "confirm" ? "choice" : existing.phase };
     } else if (!existing || (existing.phase === "reauth" && !routine) || (reason === "account_deleted_recovered" && existing.reason === "account_deleted")) {
       const session = routine && replica ? (await replica.readSnapshot(readCatalogState))?.session : undefined;
       intent = routine ? { reason, phase: "reauth", expiredSession: session ?? null } : { reason, phase: "purge" };
@@ -220,13 +230,37 @@ export class AccountRecovery {
     return true;
   }
 
-  /** Return true once this account's new session and authorized snapshot are ready. */
+  /**
+   * Whether the cleanup of a deleted account has stopped at its locked choice, with everything else scrubbed and nothing
+   * left to remove. Ask only once the deletion's confirmation has ended: an erase the person confirmed before that is in
+   * the journal, and storage refuses one confirmed after it. It reads the journal alone, so it waits for no queue.
+   */
+  async settledAtLockedChoice(): Promise<boolean> {
+    const intent = await this.journal.load();
+    return intent?.phase === "choice" && !!intent.locked && scrubbed(intent) && !intent.eraseConsent && !intent.erased;
+  }
+
+  /**
+   * Return true once this account's new session and authorized snapshot are ready. Nothing held here is released by
+   * that: it waits for the server's own answer about each page, as after any other ended session.
+   */
   async resumeAfterSignIn(identity: AccountIdentity, engine: SyncEngine): Promise<boolean> {
     const intent = await this.journal.load();
-    if (!intent || (intent.phase !== "reauth" &&
-      (intent.phase !== "choice" || intent.expiredSession === undefined || !await this.heldWork(intent.reason)))) return false;
-    if (!sameAccount(identity, this.identity)) return false;
-    await engine.resumeExpiredSession(intent.expiredSession ?? null);
+    if (!intent || !sameAccount(identity, this.identity)) return false;
+    const deleted = accountDeleted(intent.reason);
+    // A deleted account's choice comes after its credential was removed, so any session found now is a new one.
+    const expired = intent.expiredSession === undefined && (deleted || intent.phase === "reauth") ? null : intent.expiredSession;
+    if (intent.phase !== "reauth" && (intent.phase !== "choice" || expired === undefined || !(await this.heldWork(intent.reason)))) return false;
+    this.reviewingErase = false;
+    if (deleted) {
+      // Some work could still be exported while the account was gone. It too waits for the new session's access to its page.
+      const replica = await this.manager.open(this.identity);
+      await replica.write(function* (tx) {
+        yield* holdFilesAtAccountEnd(tx, "session_revoked");
+        yield* reconcilePendingEdits(tx, replica, undefined, false, true);
+      });
+    }
+    await engine.resumeExpiredSession(expired ?? null);
     const replica = await this.manager.open(this.identity);
     if ((await replica.read("SELECT 1 FROM sync_recovery")).length) return false;
     if ((await this.journal.load())?.phase !== intent.phase) return false;
@@ -382,6 +416,7 @@ export class AccountRecovery {
       return this.journal.save(intent);
     }
     await this.begin(intent.reason, replica);
+    const expiredSession = (await this.journal.load())?.expiredSession;
     if (!intent.scrubbed) {
       await replica.write(function* (tx) {
         const fileDeadlineScopes = yield* readFileDeadlineScopes(tx);
@@ -418,7 +453,7 @@ export class AccountRecovery {
         if (!intent.documentScrubbed) yield* endAccountDocumentAccess(tx);
       });
     }
-    await this.journal.save({ ...intent, scrubbed: true, personalScrubbed: true, inkScrubbed: true, documentScrubbed: true });
+    await this.journal.save({ ...intent, expiredSession, scrubbed: true, personalScrubbed: true, inkScrubbed: true, documentScrubbed: true });
   }
 
   async confirmation(show: boolean) {

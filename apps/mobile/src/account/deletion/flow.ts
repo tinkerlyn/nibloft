@@ -128,8 +128,8 @@ export class AccountDeletion {
   private async finish(identity: AccountIdentity, pinned: PinnedAccount, receivedDeleteReply = false): Promise<DeletionResult> {
     const discardReviewed = await pinned.end("confirmed", receivedDeleteReply);
     if (!(await this.purge(identity, discardReviewed ? "account_deleted" : "account_deleted_recovered"))) return "recovery";
-    await this.connection.finishAccountDeletion(identity);
-    return "deleted";
+    // The account can have signed in again while recovery ran.
+    return (await this.connection.finishAccountDeletion(identity)) ? "deleted" : "recovery";
   }
 
   private async exclusive<T>(identity: AccountIdentity, work: () => Promise<T>): Promise<T> {

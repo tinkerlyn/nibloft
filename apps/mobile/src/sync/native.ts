@@ -329,7 +329,7 @@ async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryR
   await retireAccountNotifications(identity);
 }
 
-connection.configureAccountRecovery(beginRecovery);
+connection.configureAccountRecovery(beginRecovery, async (identity) => (await slotFor(identity).recovery).settledAtLockedChoice());
 
 export async function recoveryAction(identity: AccountIdentity, action: (recovery: AccountRecovery) => Promise<unknown>) {
   const slot = slotFor(identity);
@@ -340,13 +340,19 @@ export async function recoveryAction(identity: AccountIdentity, action: (recover
     if (!(await recovery.getIntent())) endSlotRecovery(slot);
     await publishNotice(identity, recovery);
     const intent = await recovery.getIntent();
-    // An erase or a discard that recovery finished has already removed the deleted account.
-    const removed = () => !connection.getSnapshot().accounts.some((entry) => accountKey(entry.identity) === accountKey(identity));
-    if (!intent && previous && (previous.reason === "account_deleted_recovered" || removed() || (await connection.confirmsAccountDeletion(identity)))) {
-      await connection.finishAccountDeletion(identity);
-      return true;
-    }
-    return false;
+    const entry = connection.getSnapshot().accounts.find((candidate) => accountKey(candidate.identity) === accountKey(identity));
+    return (
+      !intent &&
+      !!previous &&
+      (previous.reason === "account_deleted_recovered" ||
+        // An erase or a discard that recovery finished has already removed the deleted account.
+        !entry ||
+        // Nothing is left of a deletion requested here, even one the server no longer confirms. Until its entry goes, the
+        // account can't sign in again.
+        (entry.deletionIntent === "confirmed" && entry.state === "signed_out") ||
+        (await connection.confirmsAccountDeletion(identity))) &&
+      connection.finishAccountDeletion(identity)
+    );
   });
 }
 
@@ -366,7 +372,14 @@ export function exportDeletionWork(identity: AccountIdentity, ...args: Parameter
   return slot.queue.add(async () => (await slot.recovery).exportBeforeDeletion(...args));
 }
 
-export function finishDeletedAccount(identity: AccountIdentity, reason: DeletedAccountRecoveryReason) {
+/**
+ * Removes a deleted account's data, or stops at work that needs a decision. Resolves with whether it is gone. It changes
+ * nothing for an account that has signed in again since the caller read its deletion: the work belongs to that session.
+ */
+export async function finishDeletedAccount(identity: AccountIdentity, reason: DeletedAccountRecoveryReason): Promise<boolean> {
+  const deleted = () =>
+    connection.getSnapshot().accounts.some((entry) => accountKey(entry.identity) === accountKey(identity) && entry.deletionIntent === "confirmed");
+  if (!deleted()) return false;
   const slot = slotFor(identity);
   slot.ending = true;
   slot.engine?.freeze();
@@ -374,6 +387,8 @@ export function finishDeletedAccount(identity: AccountIdentity, reason: DeletedA
   clearTimeout(slot.timer);
   return slot.queue.add(async () => {
     const recovery = await slot.recovery;
+    // That sign-in's own turn in this queue is next, and it opens the account again.
+    if (!deleted()) return false;
     const unfinishedImports = await countUnfinishedImports(identity);
     await recovery.begin(reason, undefined, unfinishedImports);
     await endImports(identity);

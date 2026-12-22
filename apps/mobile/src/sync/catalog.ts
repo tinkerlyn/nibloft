@@ -506,7 +506,12 @@ export async function replaceCatalog(
     yield* settleDroppedRows(tx, now, dropped, watermark, [...previousFrames, ...before]);
     yield* clearVisibleReceipts(tx);
     if (reauthenticated) {
-      yield* tx.run({ table: "sync_recovery" }, "DELETE FROM sync_recovery WHERE reason IN ('session_expired', 'needs_sign_in', 'session_revoked', 'sign_out')");
+      // The connection lets a deleted account sign in again only once its cleanup has settled (`settledAtLockedChoice`).
+      yield* tx.run(
+        { table: "sync_recovery" },
+        `DELETE FROM sync_recovery WHERE reason IN
+          ('session_expired', 'needs_sign_in', 'session_revoked', 'sign_out', 'account_deleted', 'account_deleted_recovered')`,
+      );
     }
   });
 }

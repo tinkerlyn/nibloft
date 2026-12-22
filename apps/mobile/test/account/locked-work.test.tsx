@@ -186,6 +186,14 @@ it("only defers when the sheet is closed, and only cancels when the confirmation
   expect(screen().titles).toEqual([copy.keepLocked, copy.exportOther, copy.erase]);
 });
 
+it("closes an open confirmation once a later sign-in found the account again", async () => {
+  await screen().press(copy.erase);
+  expect(screen().titles).toContain(copy.eraseConfirm);
+  native.accounts = [{ ...deleted, deletionDisproved: true }];
+  expect(screen().titles).toEqual([copy.keepLocked, copy.exportOther]);
+  expect(screen().texts).toContain(copy.noAccessBody);
+});
+
 it("does not open the confirmation when the review is refused, and leaves it when the erase is", async () => {
   native.flow.reviewErase.mockImplementationOnce(async () => false);
   await screen().press(copy.erase);
@@ -217,6 +225,7 @@ it("never carries an open confirmation over to another account", async () => {
 const noConfirmation: [string, AccountConnection[]][] = [
   ["the deletion is not confirmed yet", [{ ...deleted, deletionIntent: "pending" }]],
   ["the iPad still asks whether the account was deleted", [{ identity: account, state: "needs_sign_in", deletionUnsettled: true }]],
+  ["a later sign-in found the deleted account again", [{ ...deleted, deletionDisproved: true }]],
   ["the account was only signed out", [{ identity: account, state: "signed_out" }]],
   ["the session ended", [{ identity: account, state: "needs_sign_in" }]],
   ["the account signed in again and waits for its access", [{ identity: account, state: "online" }]],

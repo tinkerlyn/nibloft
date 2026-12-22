@@ -99,8 +99,8 @@ export async function ipad() {
     throw new Error("Unexpected request to " + request.url);
   };
   const server = { delete: deleted, session: signedIn, token: unexpected, page: unexpected };
-  /** While set, that step fails: writing the catalog file or a credential, or removing a credential. */
-  const broken = { catalog: false, keychain: false, retire: false };
+  /** While set, that step fails: writing the catalog file or a credential, removing a credential, or reading the recovery journal. */
+  const broken = { catalog: false, keychain: false, retire: false, journal: false };
   const requests: { path: string; bearer?: string }[] = [];
   let now = 1_000_000;
 
@@ -157,7 +157,10 @@ export async function ipad() {
           manager,
           stored(identity),
           {
-            load: async () => JSON.parse(journals.get(key) ?? "null") as RecoveryIntent | null,
+            load: async () => {
+              if (broken.journal) await injected();
+              return JSON.parse(journals.get(key) ?? "null") as RecoveryIntent | null;
+            },
             save: async (intent) => {
               if (stopAt === "saving that the data is gone" && intent.erased) await injected();
               journals.set(key, JSON.stringify(intent));
@@ -179,7 +182,10 @@ export async function ipad() {
       replicas.set(accountKey(identity), replica);
       return replica;
     };
-    client.configureAccountRecovery(async (identity, reason) => recovery(identity).begin(reason, await open(identity)));
+    client.configureAccountRecovery(
+      async (identity, reason) => recovery(identity).begin(reason, await open(identity)),
+      (identity) => recovery(identity).settledAtLockedChoice(),
+    );
     const deletion = new AccountDeletion(
       client,
       async (identity: AccountIdentity, reason: DeletedAccountRecoveryReason) => {
@@ -241,6 +247,18 @@ export async function ipad() {
 }
 export type Ipad = Awaited<ReturnType<typeof ipad>>;
 export type App = ReturnType<Ipad["launch"]>;
+
+/** Signs in with the password form. The server's session answer decides whose account it is. */
+export async function signIn(app: App, expectedAccount: AccountIdentity = account) {
+  await app.client.initialize();
+  const { profile } = app.client.getSnapshot().profiles[0]!;
+  return app.client.passwordSignIn(profile, { email, password: "a password", appVersion: "1.0.0", expectedAccount });
+}
+
+/** A sign-in that expected another account and finds the deleted one: the server has it again, and nobody signs in. */
+export async function disprove(app: App) {
+  await expect(signIn(app, neighbour)).rejects.toMatchObject({ code: "identity_mismatch" });
+}
 
 export function stored(identity: AccountIdentity) {
   return { canonicalOrigin: identity.issuer, instanceId: identity.instanceId, accountId: identity.userId };

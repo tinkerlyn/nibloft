@@ -6,7 +6,7 @@ import { getRecoverySnapshot, recoveryAction, startAccountSync } from "../../src
 const mock = vi.hoisted(() => ({
   intent: null as unknown,
   confirmed: vi.fn(async (_identity: unknown) => false),
-  finishDeletion: vi.fn(async (_identity: unknown) => {}),
+  finishDeletion: vi.fn(async (_identity: unknown) => true),
   settleDeletion: vi.fn(async (_identity: unknown): Promise<number | undefined> => undefined),
   signOut: vi.fn(async (_identity: unknown) => true),
   deletionConfirmed: undefined as undefined | (() => Promise<boolean>),
@@ -166,6 +166,20 @@ it("tells the person that the account is gone when recovery had already removed 
       mock.accounts = [];
     }),
   ).toBe(true);
+});
+
+it("removes the entry of a deletion requested here once nothing is left, also when it no longer counts", async () => {
+  mock.accounts = [{ identity, state: "signed_out", deletionIntent: "confirmed", deletionDisproved: true }];
+  expect(await recoveryAction(identity, finish)).toBe(true);
+  expect(mock.finishDeletion.mock.calls).toEqual([[identity]]);
+});
+
+it("does not say that the account is gone when it signed in again before its recovery finished", async () => {
+  mock.intent = { reason: "account_deleted_recovered", phase: "choice", locked: true };
+  mock.accounts = [{ identity, state: "online" }];
+  mock.finishDeletion.mockResolvedValueOnce(false);
+  expect(await recoveryAction(identity, finish)).toBe(false);
+  expect(getRecoverySnapshot()).toEqual([]);
 });
 
 it("settles an open question about the deletion again later, and leaves its credential alone", async () => {

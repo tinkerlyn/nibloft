@@ -56,13 +56,14 @@ export function RecoveryPresenter({ children }: { children: ReactNode }) {
       const shared = await flow.export(shareWork, (count) => copy.summary + " (" + count + ")" + (importNotice ? "\n" + importNotice : ""));
       if (!shared && !notice?.locked) await checkLocked(flow);
     });
-  // The connection's record of the deletion decides. `reviewErase` and storage check it again before anything goes.
+  // The connection's record of the deletion decides, and one that a later sign-in disproved offers no erase.
+  // `reviewErase` and storage check it again before anything goes.
   const deletedWithLockedWork =
     notice?.phase === "choice" &&
     notice.locked &&
     accounts.some(
-      ({ identity, deletionIntent, deletedElsewhere }) =>
-        (deletionIntent === "confirmed" || deletedElsewhere) && accountKey(identity) === accountKey(notice.identity),
+      ({ identity, deletionIntent, deletedElsewhere, deletionDisproved }) =>
+        (deletionIntent === "confirmed" || deletedElsewhere) && !deletionDisproved && accountKey(identity) === accountKey(notice.identity),
     );
   // Without that confirmation, locked work can only stay locked, also when an older discard confirmation was left open.
   const locked = !!notice?.locked;

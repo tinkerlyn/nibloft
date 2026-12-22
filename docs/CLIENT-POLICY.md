@@ -234,10 +234,18 @@ bring it back. If that write fails, record in the secure store that the confirma
 succeeds. Erasing then needs a new confirmation from the server and a new consent. Other accounts are not affected.
 
 The same answer also ends the confirmation of a deletion requested on this device, so it no longer allows erasing locked
-work. This holds even if the new sign-in is refused because the deletion's cleanup is still open. Keep that cleanup
-journaled, and store no credential that can sign a request. An erase that storage had already committed finishes. Only
-an answer to a request sent after the deletion was confirmed counts: refuse the sign-in if the confirmation arrived
-while its session check was under way, and keep the confirmation.
+work, nor the discard that was reviewed for the deletion. This holds even if the new sign-in is refused because the
+deletion's cleanup is still open. Keep that cleanup journaled, and store no credential that can sign a request. An erase
+that storage had already committed finishes. Only an answer to a request sent after the deletion was confirmed counts:
+refuse the sign-in if the confirmation arrived while its session check was under way, and keep the confirmation.
+
+Refuse a new sign-in until that cleanup has removed the account, or has stopped at locked work with nothing left to
+remove and no erase confirmed. That stopping point must be stored durably; if it can't be read, refuse the sign-in. After
+it, a sign-in whose own session check names the same account, instance and issuer goes through, and the client stops
+offering the erase. It restores normal use of the account and unlocks nothing: locked edits stay locked, also after a
+restart, until the server confirms the necessary rights to each resource to the new session. Hold any other unsent edits
+of the account the same way before the new session sends anything. If the account is deleted again, erasing needs a new
+confirmation and a new consent.
 
 The mode and timestamp headers carry no account, session, provider or workspace identifiers. The responses are private
 and non-cacheable. Keep timing data in the client's existing scoped access state and out of shared caches, diagnostics

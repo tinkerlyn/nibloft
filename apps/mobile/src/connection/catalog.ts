@@ -78,7 +78,7 @@ export function decodeCatalog(raw: string | null): Catalog {
       ...(name && { displayName: name }),
       ...(isAccountRecoveryReason(recoveryPending) && { recoveryPending }),
       ...((deletionIntent === "pending" || deletionIntent === "confirmed") && { deletionIntent }),
-      ...(deletionIntent === "confirmed" && deletionDiscardReviewed === true && { deletionDiscardReviewed }),
+      ...(deletionIntent === "confirmed" && deletionDiscardReviewed === true && deletionDisproved !== true && { deletionDiscardReviewed }),
       ...(status !== "active" && deletedElsewhere === true && { deletedElsewhere }),
       ...((status !== "active" || deletionIntent === "confirmed") && deletionDisproved === true && { deletionDisproved }),
       ...(deletionIntent === "pending" &&

@@ -134,6 +134,11 @@ function passwordDevice(appVersion?: string) {
   return { deviceName: "iPad", platform: "iPadOS", ...(version && { appVersion: version }) };
 }
 type BeforeAccountEnds = (identity: AccountIdentity, reason: AccountRecoveryReason) => Promise<void>;
+/**
+ * Whether the cleanup of a deletion requested here has stopped at work it must keep locked, with nothing left to remove.
+ * It runs inside the connection's queue, so it must not wait for work that uses the connection.
+ */
+type DeletionSettled = (identity: AccountIdentity) => Promise<boolean>;
 
 export type ConnectionDependencies = {
   vault: CredentialVault;
@@ -179,6 +184,7 @@ export class ConnectionClient {
   private readonly jitter: () => number;
   private initialization?: Promise<void>;
   private beforeAccountEnds?: BeforeAccountEnds;
+  private deletionSettled?: DeletionSettled;
   private mutations = Promise.resolve();
 
   constructor(private readonly deps: ConnectionDependencies) {
@@ -221,8 +227,10 @@ export class ConnectionClient {
     return () => this.bearerListeners.delete(listener);
   }
 
-  configureAccountRecovery(beforeAccountEnds: BeforeAccountEnds) {
+  /** Without `deletionSettled`, an account deleted from here can't sign in again before its cleanup removed it. */
+  configureAccountRecovery(beforeAccountEnds: BeforeAccountEnds, deletionSettled?: DeletionSettled) {
     this.beforeAccountEnds = beforeAccountEnds;
+    this.deletionSettled = deletionSettled;
   }
 
   initialize(): Promise<void> {
@@ -536,9 +544,16 @@ export class ConnectionClient {
         this.mutate(async () => {
           // The server has answered, so this holds even if the sign-in goes no further, and no rollback can undo it.
           await this.disproveDeletion(profile, identity, tokens, metadata, deletionsBefore);
+          // Asked only now that the confirmation has ended: from here on storage refuses an erase, and one it already
+          // allowed shows as unsettled.
+          const deleted = this.deletionEntry(key);
+          if (
+            deleted?.deletionIntent === "confirmed" &&
+            (deleted.status !== "signed_out" || !(await this.deletionSettled?.(identity).catch(() => false)))
+          )
+            throw new ConnectionError("locked");
           assertActive(signal);
           this.assertUsable(profile);
-          if (this.deletionEntry(key)?.deletionIntent === "confirmed") throw new ConnectionError("locked");
           const existing = await this.deps.vault.read(key);
           const authorizationId = this.deps.crypto.randomToken();
           const next = this.catalogWithStatus(identity, "active", displayName, undefined, true);
@@ -592,7 +607,8 @@ export class ConnectionClient {
    * If the catalog can't be written, the Keychain keeps that until it can (`settleDeletion`).
    *
    * A deletion requested here stays journaled as `confirmed`, because its cleanup may still be running, and the sign-in
-   * stays locked until that is done. Only its confirmation ends, so it never again allows erasing locked work.
+   * stays locked until that is done or has stopped at locked work (`deletionSettled`). Its confirmation and the discard
+   * reviewed for it end at once, so neither ever allows removing work again.
    *
    * `deletionsBefore` is the count from before the session endpoint was asked. A deletion heard since is newer than its
    * answer, so it stands, and the sign-in goes no further.
@@ -640,7 +656,9 @@ export class ConnectionClient {
 
   private catalogWithoutDeletion(key: string): Catalog {
     const accounts = this.catalog.accounts.map((entry) =>
-      accountKey(entry.identity) === key ? { ...entry, deletedElsewhere: undefined, deletionDisproved: true as const } : entry,
+      accountKey(entry.identity) === key
+        ? { ...entry, deletionDiscardReviewed: undefined, deletedElsewhere: undefined, deletionDisproved: true as const }
+        : entry,
     );
     return { ...this.catalog, accounts };
   }
@@ -876,13 +894,17 @@ export class ConnectionClient {
     return (credentials === null || credentials.deletion === "confirmed") && recorded();
   }
 
-  /** Called after recovery has removed the partition and its own journal. */
-  async finishAccountDeletion(identity: AccountIdentity) {
+  /**
+   * Called after recovery has removed the partition and its own journal. Resolves with whether the account is gone from
+   * this iPad: one that isn't deleted, for example because it signed in again since, stays.
+   */
+  async finishAccountDeletion(identity: AccountIdentity): Promise<boolean> {
     await this.initialize();
     const key = accountKey(identity);
-    await this.mutate(async () => {
+    return this.mutate(async () => {
       const entry = this.deletionEntry(key);
-      if (!entry || (entry.deletionIntent !== "confirmed" && !entry.deletedElsewhere)) return;
+      if (!entry) return true;
+      if (entry.deletionIntent !== "confirmed" && !entry.deletedElsewhere) return false;
       const credentials = await this.deps.vault.read(key);
       if (credentials) {
         const proof = entry.deletionDisproved ? "disproved" : entry.deletedElsewhere ? "confirmed" : undefined;
@@ -894,6 +916,7 @@ export class ConnectionClient {
       this.unsettled.delete(key);
       await this.saveDeletionEntry(key);
       this.accountStates.delete(key);
+      return true;
     });
   }
 
@@ -1576,8 +1599,10 @@ export class ConnectionClient {
     const accounts = [...this.catalog.accounts];
     const index = accounts.findIndex((entry) => accountKey(entry.identity) === key);
     const displayName = name ?? accounts[index]?.displayName;
-    const recovery = recoveryPending ?? accounts[index]?.recoveryPending;
     const previousIntent = accounts[index]?.deletionIntent;
+    // A sign-in after a deletion requested here is let through only once that deletion's recovery has settled. Starting
+    // it again would bring back the discard that was reviewed for the deletion.
+    const recovery = recoveryPending ?? (replacedAuthorization && previousIntent === "confirmed" ? undefined : accounts[index]?.recoveryPending);
     const deletionIntent =
       status === "active" && !replacedAuthorization ? previousIntent : status === "signed_out" && previousIntent === "confirmed" ? previousIntent : undefined;
     const deletionProbeAfter = deletionIntent === "pending" ? accounts[index]?.deletionProbeAfter : undefined;
@@ -1619,7 +1644,8 @@ export class ConnectionClient {
       state: retired ? ("server_identity_changed" as const) : (this.profileStates.get(profileKey(profile)) ?? ("signed_out" as const)),
     }));
     const accountProfileStates = new Map(profiles.map(({ profile, state }) => [profileKey(profile), state]));
-    const accounts = this.catalog.accounts.map(({ identity, status, displayName, recoveryPending, deletionIntent, deletionProbeAfter, deletedElsewhere }) => {
+    const accounts = this.catalog.accounts.map((entry) => {
+      const { identity, status, displayName, recoveryPending, deletionIntent, deletionProbeAfter, deletedElsewhere, deletionDisproved } = entry;
       const profile = accountProfileStates.get(profileKey(identity));
       const state =
         status === "signed_out"
@@ -1633,6 +1659,7 @@ export class ConnectionClient {
         ...(deletionIntent && { deletionIntent }),
         ...(deletionProbeAfter !== undefined && { deletionProbeAfter }),
         ...(deletedElsewhere && { deletedElsewhere }),
+        ...(deletionDisproved && { deletionDisproved }),
         ...(this.unsettled.has(accountKey(identity)) && { deletionUnsettled: true as const }),
         ...(displayName && { displayName }),
         ...(recoveryPending && { recoveryPending }),

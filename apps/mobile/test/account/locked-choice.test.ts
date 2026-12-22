@@ -13,6 +13,7 @@ import {
   lockedWork,
   lockTeamEdit,
   neighbour,
+  session,
   stillLocked,
   type App,
   type Ipad,
@@ -171,6 +172,15 @@ it("reads the locks again when the account's recovery changed meanwhile", async 
   cleanup.push(() => quarantine.mockRestore());
   expect(await recovery.reconcile()).toMatchObject({ reason: "session_revoked", phase: "choice", locked: true });
   expect(await lockedWork(app, account)).toEqual(stillLocked);
+});
+
+it("remembers the ended session when the account's data was not open as it signed out, so a new one can open it", async () => {
+  const device = await ipad();
+  const app = device.launch();
+  await lockTeamEdit(app, account);
+  await app.recovery(account).begin("sign_out");
+  expect(await app.recovery(account).finish()).toBe(false);
+  expect(journal(device)).toMatchObject({ phase: "choice", locked: true, scrubbed: true, expiredSession: session });
 });
 
 describe("an open erase confirmation", () => {

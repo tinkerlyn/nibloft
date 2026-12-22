@@ -45,7 +45,8 @@ export type Catalog = {
     /**
      * A later sign-in found the account on the server, so what an ended session's credential still says about a deletion
      * no longer counts. It lasts until a sign-in is complete, whose own session can then report a new deletion. With
-     * `deletionIntent: "confirmed"` it ends only the confirmation: the cleanup stays journaled and sign-in stays locked.
+     * `deletionIntent: "confirmed"` it ends only the confirmation and the reviewed discard: the cleanup stays journaled,
+     * and sign-in stays locked until recovery has settled.
      */
     deletionDisproved?: true;
   }[];

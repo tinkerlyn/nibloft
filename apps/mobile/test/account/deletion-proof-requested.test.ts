@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Credentials } from "../../src/connection/credentials";
-import { accountKey, type AccountIdentity } from "../../src/connection/types";
+import { accountKey } from "../../src/connection/types";
 import {
   account,
   type Answer,
   type App,
   deletedSession,
   deletedWithLockedEdit,
-  email,
+  disprove,
   expectErased,
   injected,
   type Ipad,
@@ -19,6 +19,7 @@ import {
   pagePath,
   revokedSession,
   signedIn,
+  signIn,
   stillLocked,
   stored,
   unanswered,
@@ -26,12 +27,6 @@ import {
 
 const key = accountKey(account);
 const marker = (device: Ipad) => device.keychain.get(key)?.deletion;
-
-async function signIn(app: App, expectedAccount: AccountIdentity = account) {
-  await app.client.initialize();
-  const { profile } = app.client.getSnapshot().profiles[0]!;
-  return app.client.passwordSignIn(profile, { email, password: "a password", appVersion: "1.0.0", expectedAccount });
-}
 
 /** The old confirmation offers no erase. The cleanup it started is still journaled, and nothing can use the account. */
 async function expectDisproved(device: Ipad, app: App) {
@@ -66,11 +61,13 @@ function holdSignIn(device: Ipad) {
 }
 
 describe("a deletion requested here, once a sign-in finds the account on the server again", () => {
-  it("no longer allows the erase, while the sign-in stays locked and the cleanup stays journaled", async () => {
+  it("no longer allows the erase or the reviewed discard, while the cleanup stays journaled", async () => {
     const { device, app } = await deletedWithLockedEdit();
     expect(await app.client.confirmsAccountDeletion(account)).toBe(true);
-    await expect(signIn(app)).rejects.toMatchObject({ code: "locked" });
-    expect(device.entry(account)).toMatchObject({ status: "signed_out", deletionIntent: "confirmed", deletionDiscardReviewed: true });
+    expect(device.entry(account)).toMatchObject({ deletionDiscardReviewed: true });
+    await disprove(app);
+    expect(device.entry(account)).toMatchObject({ status: "signed_out", deletionIntent: "confirmed" });
+    expect(device.entry(account)?.deletionDiscardReviewed).toBeUndefined();
     expect(device.keychain.has(key)).toBe(false);
     await expectDisproved(device, app);
     expect(await app.deletion.resume(account)).toBe("recovery");
@@ -80,7 +77,7 @@ describe("a deletion requested here, once a sign-in finds the account on the ser
       const next = device.launch();
       await expectDisproved(device, next);
       expect(await next.deletion.resume(account)).toBe("recovery");
-      await expect(signIn(next)).rejects.toMatchObject({ code: "locked" });
+      await disprove(next);
       await expectDisproved(device, next);
       await next.quit();
     }
@@ -91,15 +88,8 @@ describe("a deletion requested here, once a sign-in finds the account on the ser
   it("closes an erase confirmation that is already open", async () => {
     const { device, app } = await deletedWithLockedEdit();
     expect(await app.recovery(account).reviewErase()).toBe(true);
-    await expect(signIn(app)).rejects.toMatchObject({ code: "locked" });
+    await disprove(app);
     await expect(app.recovery(account).eraseLocked()).rejects.toThrow("Review erasing");
-    await expectDisproved(device, app);
-  });
-
-  it("also counts when another account was expected", async () => {
-    const { device, app } = await deletedWithLockedEdit();
-    await expect(signIn(app, neighbour)).rejects.toMatchObject({ code: "identity_mismatch" });
-    expect(device.keychain.has(key)).toBe(false);
     await expectDisproved(device, app);
   });
 
@@ -137,7 +127,7 @@ describe("when the disproof can't be saved everywhere", () => {
   it("keeps it in the Keychain while the catalog can't be written, also through the cleanup and a restart", async () => {
     const { device, app } = await deletedWithLockedEdit();
     device.broken.catalog = true;
-    await expect(signIn(app)).rejects.toMatchObject({ code: "locked" });
+    await disprove(app);
     expect(marker(device)).toBe("disproved");
     await expectDisproved(device, app);
     // The cleanup runs again at every launch and return to the app. It retires credentials, but not this record.
@@ -165,7 +155,7 @@ describe("when the disproof can't be saved everywhere", () => {
   it("moves it to the catalog in the same run, before the cleanup removes the credential", async () => {
     const { device, app } = await deletedWithLockedEdit();
     device.broken.catalog = true;
-    await expect(signIn(app)).rejects.toMatchObject({ code: "locked" });
+    await disprove(app);
     device.broken.catalog = false;
     expect(await app.deletion.resume(account)).toBe("recovery");
     expect(device.keychain.has(key)).toBe(false);
@@ -176,7 +166,7 @@ describe("when the disproof can't be saved everywhere", () => {
   it("needs only the catalog when the Keychain can't be written", async () => {
     const { device, app } = await deletedWithLockedEdit();
     Object.assign(device.broken, { keychain: true, retire: true });
-    await expect(signIn(app)).rejects.toMatchObject({ code: "locked" });
+    await disprove(app);
     await expectDisproved(device, app);
     await app.quit();
     await expectDisproved(device, device.launch());
@@ -185,7 +175,7 @@ describe("when the disproof can't be saved everywhere", () => {
   it("holds for the rest of the run when neither can be written", async () => {
     const { device, app } = await deletedWithLockedEdit();
     Object.assign(device.broken, { catalog: true, keychain: true });
-    await expect(signIn(app)).rejects.toMatchObject({ code: "locked" });
+    await disprove(app);
     await expectDisproved(device, app);
     // The next catalog write that works takes it along.
     Object.assign(device.broken, { catalog: false, keychain: false });
@@ -262,7 +252,7 @@ describe("the cleanup of a disproved deletion", () => {
 
   it("still refuses to finish over a credential that is not the disproof", async () => {
     const { device, app } = await deletedWithLockedEdit();
-    await expect(signIn(app)).rejects.toMatchObject({ code: "locked" });
+    await disprove(app);
     device.keychain.set(key, { accessToken: "a", refreshToken: "r", tokenUrl: account.issuer + "/api/oauth/token" } as Credentials);
     await expect(app.client.finishAccountDeletion(account)).rejects.toMatchObject({ code: "storage" });
     expect(device.entry(account)).toMatchObject({ deletionIntent: "confirmed" });
@@ -288,8 +278,9 @@ describe("a sign-in the server answered before the deletion", () => {
     expect(await app.client.confirmsAccountDeletion(account)).toBe(true);
     expect(await app.recovery(account).reviewErase()).toBe(true);
     // One that asks after the deletion does.
-    await expect(signIn(app)).rejects.toMatchObject({ code: "locked" });
-    await expectDisproved(device, app);
+    expect(await signIn(app)).toMatchObject({ kind: "signedIn" });
+    expect(await app.client.confirmsAccountDeletion(account)).toBe(false);
+    expect(await lockedWork(app, account)).toEqual(stillLocked);
   });
 
   it("does not cancel a deletion on another device that the server confirmed since", async () => {
