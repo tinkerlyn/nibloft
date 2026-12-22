@@ -1,6 +1,6 @@
 import type { MobileCatalogEntry } from "../reuse/contracts";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
-import { confirmsPersonalWorkspace, devicePolicyCheck } from "./file-access";
+import { confirmsPersonalAccount, confirmsPersonalWorkspace, devicePolicyCheck } from "./file-access";
 
 type Frame = Extract<MobileCatalogEntry, { type: "page" }>;
 type Workspace = Extract<MobileCatalogEntry, { type: "space" }>;
@@ -20,6 +20,14 @@ export const documentJournalGenerations = `
     UNION ALL SELECT page_id, generation FROM document_drafts WHERE retired = 0
   )
   GROUP BY page_id`;
+
+/** Every page with unsent work; `personal` marks text already isolated from a personal page. */
+const pendingDocumentWork = `
+  SELECT page_id, 0 AS personal FROM document_updates WHERE origin = 'local' AND acknowledged = 0
+  UNION ALL SELECT page_id, 0 FROM document_edits
+  UNION ALL SELECT page_id, 0 FROM document_draft_edits
+  UNION ALL SELECT page_id, 0 FROM document_drafts WHERE retired = 0 AND recovery_text <> ''
+  UNION ALL SELECT page_id, personal_recovery FROM sync_detached_updates`;
 
 export function* supportsDocumentHolds(tx: ReadTransaction) {
   return !!(yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = ?", [documentEditHolds])).length;
@@ -41,25 +49,45 @@ export function* readHeldDocuments(tx: ReadTransaction): Task<HeldDocument[]> {
 
 type PersonalOrigin = { page_id: string; workspace_id: string; session: string; generation: string };
 
+/**
+ * Whether this account owns the workspace itself: a listed space its live policy confirms, or the hidden workspace of
+ * its Home. The check reads the live policy each time it is called, so a write can repeat it as it commits.
+ */
+export function* personalWorkspaceCheck(
+  tx: ReadTransaction, replica: Replica, session: string, generation: string, workspaceId: string,
+): Task<() => boolean> {
+  const [scope] = yield* tx.all<{ role: string | null; home: number }>(
+    `SELECT s.frame->>'role' AS role, s.key IS NULL AND EXISTS (
+       SELECT 1 FROM sync_frames sidebar JOIN sync_frames home ON home.key = 'page:' || (sidebar.frame->>'homePageId')
+       WHERE sidebar.key = 'sidebar' AND home.frame->>'workspaceId' = ?1 AND home.frame->>'role' = 'full'
+         AND home.frame->>'parentId' IS NULL AND home.frame->>'tree' IS NULL
+     ) AS home
+     FROM sync_catalog c LEFT JOIN sync_frames s ON s.key = 'space:' || ?1
+     WHERE c.session = ?2 AND c.watermark->>'incarnation' = ?3 AND c.reset IS NULL`,
+    [workspaceId, session, generation],
+  );
+  if (scope?.home) return () => confirmsPersonalAccount(replica, session, generation);
+  if (scope?.role === "owner") return () => confirmsPersonalWorkspace(replica, session, generation, workspaceId);
+  return () => false;
+}
+
 // Only an edit begun under positively identified personal ownership can qualify.
 // The first unbound edit in a batch keeps the rest of that batch unbound.
+// Returns whether every pending edit of the page qualifies, the one about to be written included.
 export function* recordPersonalDocumentOrigin(
   tx: WriteTransaction, replica: Replica, pageId: string, session: string, generation: string,
-) {
-  if (!(yield* supportsDocumentHolds(tx))) return;
+): Task<boolean> {
+  if (!(yield* supportsDocumentHolds(tx))) return false;
   const [origin] = yield* tx.all<PersonalOrigin>("SELECT * FROM document_personal_origins WHERE page_id = ?", [pageId]);
   const [target] = yield* tx.all<{ workspace_id: string }>(
-    `SELECT p.frame->>'workspaceId' AS workspace_id FROM sync_frames p
-     JOIN sync_frames s ON s.key = 'space:' || (p.frame->>'workspaceId')
-     JOIN sync_catalog c ON c.session = ? AND c.watermark->>'incarnation' = ? AND c.reset IS NULL
-     WHERE p.key = 'page:' || ? AND p.frame->>'role' IN ('full', 'editor') AND s.frame->>'role' = 'owner'`,
-    [session, generation, pageId],
+    "SELECT frame->>'workspaceId' AS workspace_id FROM sync_frames WHERE key = 'page:' || ? AND frame->>'role' IN ('full', 'editor')",
+    [pageId],
   );
   const workspaceId = target?.workspace_id;
-  const verified = !!workspaceId && confirmsPersonalWorkspace(replica, session, generation, workspaceId);
-  if (verified && origin?.workspace_id === workspaceId && origin.session === session && origin.generation === generation) return;
+  const verified = !!workspaceId && (yield* personalWorkspaceCheck(tx, replica, session, generation, workspaceId))();
+  if (verified && origin?.workspace_id === workspaceId && origin.session === session && origin.generation === generation) return true;
   if (origin) yield* tx.run({ table: "document_personal_origins", key: pageId }, "DELETE FROM document_personal_origins WHERE page_id = ?", [pageId]);
-  if (!verified) return;
+  if (!verified) return false;
   const hasPending = yield* tx.all(
     `SELECT 1 WHERE EXISTS (SELECT 1 FROM document_updates WHERE page_id = ?1 AND origin = 'local' AND acknowledged = 0)
        OR EXISTS (SELECT 1 FROM document_edits WHERE page_id = ?1)
@@ -68,24 +96,83 @@ export function* recordPersonalDocumentOrigin(
        OR EXISTS (SELECT 1 FROM document_drafts WHERE page_id = ?1 AND retired = 0 AND recovery_text <> '')`,
     [pageId],
   );
-  if (!hasPending.length) {
-    yield* tx.run({ table: "document_personal_origins", key: pageId },
-      "INSERT INTO document_personal_origins VALUES (?, ?, ?, ?)", [pageId, workspaceId, session, generation]);
-  }
+  if (hasPending.length) return false;
+  yield* tx.run({ table: "document_personal_origins", key: pageId },
+    "INSERT INTO document_personal_origins VALUES (?, ?, ?, ?)", [pageId, workspaceId, session, generation]);
+  return true;
 }
 
-export function* personalDocumentsForSignOut(tx: ReadTransaction, replica: Replica, session: string, generation: string) {
-  if (!(yield* supportsDocumentHolds(tx))) return [];
-  const permits = yield* devicePolicyCheck(tx, replica, session, true);
-  const origins = yield* tx.all<PersonalOrigin>(
-    `SELECT o.* FROM document_personal_origins o
+/**
+ * Whether every pending edit of a page that is still there began in a workspace of the account's own, by the record
+ * each edit left (`recordPersonalDocumentOrigin`), and that workspace is confirmed as its own now. A write that
+ * replaces rows by the text typed into them has to ask before it deletes them: afterwards nothing can prove it.
+ */
+export function* confirmsPersonalOrigin(
+  tx: ReadTransaction, replica: Replica, pageId: string, { session, generation }: { session: string; generation: string },
+): Task<boolean> {
+  if (!(yield* supportsDocumentHolds(tx))) return false;
+  const [origin] = yield* tx.all<{ workspace_id: string }>(
+    `SELECT o.workspace_id FROM document_personal_origins o
      JOIN sync_frames p ON p.key = 'page:' || o.page_id AND p.frame->>'workspaceId' = o.workspace_id
-     JOIN sync_frames s ON s.key = 'space:' || o.workspace_id
-     WHERE o.session = ? AND o.generation = ? AND p.frame->>'role' IN ('full', 'editor')
-       AND s.frame->>'role' = 'owner' AND ${visibleDocumentEdits("o.page_id")}`,
+     WHERE o.page_id = ? AND o.session = ? AND o.generation = ? AND p.frame->>'role' IN ('full', 'editor')`,
+    [pageId, session, generation],
+  );
+  return !!origin && (yield* personalWorkspaceCheck(tx, replica, session, generation, origin.workspace_id))();
+}
+
+export type HeldPersonalWork = {
+  /** All of it is text already isolated from personal pages. It is shown and exported, never sent. */
+  recovered: boolean;
+  /** The workspace every edit of it began in, confirmed as personal at each edit in this session and generation. */
+  origin?: string;
+};
+
+/** What this iPad recorded about held work typed in the account's own workspaces. Work of unknown origin has no entry. */
+export function* readHeldPersonalWork(tx: ReadTransaction, session: string, generation: string): Task<Map<string, HeldPersonalWork>> {
+  const rows = yield* tx.all<{ page_id: string; recovered: number; origin: string | null }>(
+    `SELECT h.page_id, p.personal AS recovered, o.workspace_id AS origin
+     FROM ${documentEditHolds} h JOIN (SELECT page_id, min(personal) AS personal FROM (${pendingDocumentWork}) GROUP BY page_id) p USING (page_id)
+     LEFT JOIN document_personal_origins o ON o.page_id = h.page_id AND o.workspace_id = h.workspace_id AND o.session = ? AND o.generation = h.generation
+       AND NOT EXISTS (SELECT 1 FROM sync_detached_updates d WHERE d.page_id = h.page_id AND d.personal_recovery = 0)
+     WHERE h.generation = ? AND (p.personal = 1 OR o.page_id IS NOT NULL)`,
     [session, generation],
   );
-  return origins.filter(({ workspace_id }) => permits(["", workspace_id]) && confirmsPersonalWorkspace(replica, session, generation, workspace_id));
+  return new Map(rows.map(({ page_id, recovered, origin }) => [page_id, { recovered: recovered === 1, ...(origin !== null && { origin }) }]));
+}
+
+/** Edits released after their page moved between two personal workspaces belong to the one it is in now. */
+export function* movePersonalDocumentOrigin(tx: WriteTransaction, pageId: string, workspaceId: string) {
+  yield* tx.run({ table: "document_personal_origins", key: pageId },
+    "UPDATE document_personal_origins SET workspace_id = ? WHERE page_id = ?", [workspaceId, pageId]);
+}
+
+/**
+ * Pages whose unsent typing sign-out can isolate as recovery text: every pending edit began in a workspace confirmed as
+ * the account's own in this session and generation, the page is still in it and keeps no isolated text of unknown origin.
+ * That is a listed space, or the hidden workspace of Home, which has no space frame and no policy scope of its own. `confirmed` reads the live policy each
+ * time, so the write can repeat it as it commits.
+ */
+export function* personalDocumentsForSignOut(
+  tx: ReadTransaction, replica: Replica, session: string, generation: string,
+): Task<{ pageId: string; confirmed: () => boolean }[]> {
+  if (!(yield* supportsDocumentHolds(tx))) return [];
+  const permits = yield* devicePolicyCheck(tx, replica, session, true);
+  const origins = yield* tx.all<PersonalOrigin & { listed: number }>(
+    `SELECT o.*, EXISTS (SELECT 1 FROM sync_frames s WHERE s.key = 'space:' || o.workspace_id) AS listed
+     FROM document_personal_origins o
+     JOIN sync_frames p ON p.key = 'page:' || o.page_id AND p.frame->>'workspaceId' = o.workspace_id
+     WHERE o.session = ? AND o.generation = ? AND p.frame->>'role' IN ('full', 'editor') AND ${visibleDocumentEdits("o.page_id")}
+       AND NOT EXISTS (SELECT 1 FROM sync_detached_updates d WHERE d.page_id = o.page_id AND d.personal_recovery = 0)`,
+    [session, generation],
+  );
+  const documents: { pageId: string; confirmed: () => boolean }[] = [];
+  for (const { page_id, workspace_id, listed } of origins) {
+    const owned = yield* personalWorkspaceCheck(tx, replica, session, generation, workspace_id);
+    const scopes = listed ? ["", workspace_id] : [""];
+    const confirmed = () => permits(scopes) && owned();
+    if (confirmed()) documents.push({ pageId: page_id, confirmed });
+  }
+  return documents;
 }
 
 /** Recheck the live deadline at dispatch even when the timer's storage write is waiting. */
@@ -176,13 +263,7 @@ function* pendingTargets(tx: ReadTransaction, access: Authority): Task<Target[]>
     page_id: string; database_id: string | null; workspace_id: string | null; trash_root: string | null;
     personal: number; creating: number; journal_count: number | null; journal_generation: string | null;
   }>(
-    `WITH pending(page_id, personal) AS (
-       SELECT page_id, 0 FROM document_updates WHERE origin = 'local' AND acknowledged = 0
-       UNION ALL SELECT page_id, 0 FROM document_edits
-       UNION ALL SELECT page_id, 0 FROM document_draft_edits
-       UNION ALL SELECT page_id, 0 FROM document_drafts WHERE retired = 0 AND recovery_text <> ''
-       UNION ALL SELECT page_id, personal_recovery FROM sync_detached_updates
-     )
+    `WITH pending AS (${pendingDocumentWork})
      SELECT p.page_id, coalesce(d.database_id, r.database_id, t.database_id, (
        SELECT CASE WHEN count(DISTINCT f.source) = 1 THEN min(f.source) END
        FROM database_frames f JOIN database_selections s ON s.key = f.selection AND s.database_id = f.source

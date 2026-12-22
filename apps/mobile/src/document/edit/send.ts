@@ -1,4 +1,4 @@
-import { documentDeadlineGuard, documentEditHolds, documentEditsHeld, fenceRefusedDocument, supportsDocumentHolds, visibleDocumentEdits } from "../../policy/document-access";
+import { confirmsPersonalOrigin, documentDeadlineGuard, documentEditHolds, documentEditsHeld, fenceRefusedDocument, supportsDocumentHolds, visibleDocumentEdits } from "../../policy/document-access";
 import { applyUpdate, diffUpdate, Doc, encodeStateVector, mergeUpdates } from "yjs";
 import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../connection/client";
 import { ConnectionError, isTerminal } from "../../connection/errors";
@@ -1005,7 +1005,7 @@ export class DocumentSender {
       guardCommit(tx, () => {
         if (!available() || !deadline()) throw new ContextChanged();
       });
-      yield* endDocumentBody(tx, id);
+      yield* endDocumentBody(tx, id, yield* confirmsPersonalOrigin(tx, replica, id, plan));
       return true;
     });
     if (ended) this.unsupported.set(id, plan.stamp);
@@ -1430,6 +1430,7 @@ export class DocumentSender {
       if (update?.length) entry = { ...target, pageId: id, update, typed: "", operationId: this.options.newId() };
     }
     const placing = !!base && state.dependencies >= DEPENDENCY_ATTEMPTS;
+    const replica = this.replica;
     let changed = false;
     await this.amend(id, plan, [], function* (tx) {
       changed = yield* serverStateFirst(tx, id, target, base);
@@ -1437,7 +1438,9 @@ export class DocumentSender {
         yield* prependDocumentEdit(tx, entry);
         changed = true;
       }
-      if (placing && !changed) changed = yield* recoverUnplaceableRows(tx, id, base!, target);
+      if (placing && !changed) {
+        changed = yield* recoverUnplaceableRows(tx, id, base!, target, yield* confirmsPersonalOrigin(tx, replica, id, target));
+      }
     });
     if (placing && !changed) return this.block(id, state, plan, "dependencies", context);
     if (changed) state.dependencies = 0;

@@ -60,6 +60,10 @@ export type DeletionIntent = "pending" | "confirmed";
 export type AccountConnection = Readonly<{
   deletionIntent?: DeletionIntent;
   deletionProbeAfter?: number;
+  /** The server confirmed that the whole account was permanently deleted, and this iPad did not ask for it. */
+  deletedElsewhere?: true;
+  /** The session has ended, and it is still open whether the server deleted the account (`settleAccountDeletion`). */
+  deletionUnsettled?: true;
   identity: AccountIdentity;
   state: ConnectionState;
   displayName?: string;

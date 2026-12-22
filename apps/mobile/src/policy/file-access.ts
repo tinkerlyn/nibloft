@@ -19,6 +19,10 @@ export function confirmsPersonalWorkspace(replica: Replica, session: string, gen
   return stores.get(replica)?.confirmsWorkspaceOwnership(session, generation, id) === true;
 }
 
+export function confirmsPersonalAccount(replica: Replica, session: string, generation: string) {
+  return stores.get(replica)?.confirmsAccount(session, generation) === true;
+}
+
 /** Remember a known denial across restart. A cached absence never grants workspace access. */
 export function* rememberWorkspacePluginDenials(
   tx: WriteTransaction, policies: DevicePolicies, session: string, workspaceIds: readonly string[], plugin: string,

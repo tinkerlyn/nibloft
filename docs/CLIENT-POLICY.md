@@ -66,6 +66,29 @@ current ownership, require a fresh authorized read. A new positive response cann
 after a scope change. Existing clients can ignore the field. The web, phone PWA and direct desktop continue to use
 the browser policy response and its existing access checks.
 
+The iPad unlocks a pending Document edit only on proof from the server. Future native phones should follow the same
+rules:
+
+- A page the catalog lists needs its exact editor revision proof, in the workspace where the edit was locked.
+- If the page moved, the edit must also have begun in one of the account's own workspaces, and both workspaces must
+  be confirmed as the account's own now. Home's hidden workspace has no policy of its own, so the current account
+  policy confirms it.
+- If the page is gone, an edit that began in the account's own workspace becomes recovery text with only what was
+  typed. This needs current confirmation of that workspace and `404 not_found` for the page. The edit stays locked
+  while the page is in the trash.
+- Text already recovered from a personal page is never sent. It unlocks once the account's policy is confirmed.
+  Decide that it is personal in the write that replaces the original edits: all of them began in the account's own
+  workspace, and that workspace is confirmed as its own now. A later confirmation never changes the answer, and text
+  of unknown origin stays unknown when more is added to it.
+- For a guest, `403 guest_forbidden` in the current session stands in for the account policy, and the exact page
+  proof is still required. It never replaces a deadline the account had before.
+
+Edits of unknown or mixed origin, edits from an earlier sign-in and all team edits outside the first rule stay locked.
+
+Signing out follows the same origin rule. Typing that began in one of the account's own workspaces, Home's hidden
+workspace included, becomes recovery text the person can export, if the page is still there and that ownership is
+confirmed in the current session when they sign out. All other pending edits stay locked.
+
 ## Team context and workspace policy
 
 Use [team workspace discovery](API.md#team-workspaces) to populate the team switcher. Web, phone PWA and direct
@@ -194,9 +217,31 @@ workspace ambiguity. A workspace refusal gives no information about independent 
 
 After the deadline or confirmed access loss, retain pending edits locked until the server confirms the necessary
 rights are restored or the team owner authorizes recovery. While locked, prevent copying, exporting, replaying
-and discarding the edits. The mode and timestamp headers carry no account, session, provider or workspace
-identifiers. The responses are private and non-cacheable. Keep timing data in the client's existing scoped access
-state and out of shared caches, diagnostics and analytics.
+and discarding the edits. A client may offer one exception: after the server has confirmed that the whole account was
+permanently deleted, the person can erase that account's local data, locked edits included, in a separate and
+explicit confirmation. Losing access, a sign-out, an ended session or an unconfirmed deletion never allows this, and
+the edits stay locked until the person confirms. On iPad and future native phones, the confirmation is the response to
+the account's own deletion request, or `reason: "account_deleted"` on a `session_revoked` answer to that account's own
+access or refresh token. The second also covers an account deleted on the web or another device. No other reason or
+status counts. Take that answer from the session endpoint or the token endpoint. From any other route it ends the
+access at once, and the client then asks the session endpoint with the same token. If that check, or saving its
+result, fails, the client may keep the credential in its secure store for this one question only.
+
+A confirmation of another device's deletion ends as soon as a new sign-in's session endpoint names the same account, for
+example after the server was restored from a backup. Drop it, and any copy in the secure store, in the first write,
+before the new credential is stored. A failed or cancelled sign-in, a rollback, a later sign-out or a restart must not
+bring it back. If that write fails, record in the secure store that the confirmation no longer counts until the write
+succeeds. Erasing then needs a new confirmation from the server and a new consent. Other accounts are not affected.
+
+The same answer also ends the confirmation of a deletion requested on this device, so it no longer allows erasing locked
+work. This holds even if the new sign-in is refused because the deletion's cleanup is still open. Keep that cleanup
+journaled, and store no credential that can sign a request. An erase that storage had already committed finishes. Only
+an answer to a request sent after the deletion was confirmed counts: refuse the sign-in if the confirmation arrived
+while its session check was under way, and keep the confirmation.
+
+The mode and timestamp headers carry no account, session, provider or workspace identifiers. The responses are private
+and non-cacheable. Keep timing data in the client's existing scoped access state and out of shared caches, diagnostics
+and analytics.
 
 ## Mobile device requests
 

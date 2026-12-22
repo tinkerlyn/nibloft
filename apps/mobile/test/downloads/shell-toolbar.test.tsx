@@ -482,6 +482,8 @@ it.each(["member to guest", "full to viewer", "move"])("discards stale taps and 
   else
     await act(async () => {
       await catalog(f.replica, [change === "move" ? { ...shared(), workspaceId: "b" } : shared("viewer")], "2");
+      // The queue reads a move apart from the sidebar, and there is no action until both agree (the next test).
+      await f.queue.settled();
     });
   expect.soft(config().pageDownload.token).not.toBe(token);
   await act(async () => {
@@ -496,6 +498,60 @@ it.each(["member to guest", "full to viewer", "move"])("discards stale taps and 
   await act(async () => {
     event("pageDownload", config().pageDownload.token);
     event("pageDownload", config().pageDownload.token);
+    await pins.mock.results[0]!.value;
+    await f.queue.settled();
+  });
+  expect(pins.mock.calls).toEqual([[{ kind: "page", id: "note" }, true]]);
+});
+
+it("offers no action between the sidebar's read of a move and the queue's, then one with fresh authority", async () => {
+  const { f, restore, config, event, role, props, pins, manage } = await mount([shared()]);
+  await role("member");
+  await restore("note");
+  const old = props();
+  const token = config().pageDownload.token;
+  const queue = f.queue as unknown as { readData(now: number): Promise<unknown> };
+  const read = queue.readData.bind(f.queue);
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const late = vi.spyOn(queue, "readData").mockImplementation(async (now) => {
+    reading.resolve();
+    await release.promise;
+    return read(now);
+  });
+  const pressOld = () => {
+    for (const action of ["manageDownload", "pageDownload"]) {
+      event(action, token, old);
+      event(action, token);
+    }
+  };
+  try {
+    await act(async () => {
+      await catalog(f.replica, [{ ...shared(), workspaceId: "b" }], "2");
+      await reading.promise;
+    });
+    // The sidebar's read lands on its own; React renders it as each act ends.
+    await vi.waitFor(async () => {
+      await act(async () => undefined);
+      expect(props()).not.toBe(old);
+    });
+    expect(config().title).toBe("note");
+    expect(config().pageDownload).toBeUndefined();
+    await act(async () => pressOld());
+  } finally {
+    await act(async () => {
+      release.resolve();
+      await f.queue.settled();
+    });
+    late.mockRestore();
+  }
+  const fresh = config().pageDownload.token;
+  expect(fresh).not.toBe(token);
+  await act(async () => pressOld());
+  expect(manage).not.toHaveBeenCalled();
+  expect(pins).not.toHaveBeenCalled();
+  await act(async () => {
+    event("pageDownload", fresh);
     await pins.mock.results[0]!.value;
     await f.queue.settled();
   });

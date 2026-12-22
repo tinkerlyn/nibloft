@@ -7,9 +7,11 @@ import { connection } from "../../connection/runtime";
 import { accountKey, type AccountIdentity, type ServerProfile } from "../../connection/types";
 import { SettingsRow, SettingsSection } from "../../design/SettingsList";
 import { colors, layout, space } from "../../design/tokens";
+import { currentLocale } from "../../reuse/i18n";
 import { deletionWorkCounts, exportDeletionWork, getRecoverySnapshot, subscribeDeletionWork, subscribeRecovery } from "../../sync/native";
 import { useAccountPreferences, useAccountPresentation } from "../preferences/AccountProvider";
 import { SettingsButton, SettingsInput, SettingsSwitch, SettingsText, styles as controlStyles } from "../preferences/SettingsUI";
+import { recoveryMessages } from "../recovery/messages";
 import { shareWork } from "../recovery/native";
 import { deletionAuthentication } from "./authentication";
 import { matchesEmail, type AccountDeletion, type DeletionResult } from "./flow";
@@ -114,7 +116,7 @@ function DeletionSheet({
   const [review, setReview] = useState<Review>();
   const [counts, setCounts] = useState<Counts>();
   const [confirmedFiles, setConfirmedFiles] = useState<string>();
-  const [exported, setExported] = useState(false);
+  const [exportResult, setExportResult] = useState<"exported" | "empty">();
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -249,7 +251,8 @@ function DeletionSheet({
                 ? t("mobileDeletion.offline")
                 : undefined;
 
-  const exportFeedback = exported ? t("mobileDeletion.exported") : undefined;
+  const exportFeedback =
+    exportResult === "exported" ? t("mobileDeletion.exported") : exportResult === "empty" ? recoveryMessages[currentLocale()].nothingToExport : undefined;
   useEffect(() => {
     if (message) AccessibilityInfo.announceForAccessibility(message);
   }, [message]);
@@ -308,17 +311,18 @@ function DeletionSheet({
                   label={t("mobileDeletion.export")}
                   disabled={busy}
                   onPress={() => {
-                    setExported(false);
+                    setExportResult(undefined);
                     run(async () => {
-                      setExported(
-                        await exportDeletionWork(
-                          identity,
-                          shareWork,
-                          (count) =>
-                            t("mobileDeletion.exportSummary", { count }) +
-                            (counts?.unfinishedImports ? "\n" + t("mobileImport.discardOnAccountEnd", { count: counts.unfinishedImports }) : ""),
-                        ),
+                      // Closing the share sheet says nothing: the work is still there to export.
+                      const shared = await exportDeletionWork(
+                        identity,
+                        shareWork,
+                        (count) =>
+                          t("mobileDeletion.exportSummary", { count }) +
+                          (counts?.unfinishedImports ? "\n" + t("mobileImport.discardOnAccountEnd", { count: counts.unfinishedImports }) : ""),
+                        () => setExportResult("empty"),
                       );
+                      if (shared) setExportResult("exported");
                     });
                   }}
                 />

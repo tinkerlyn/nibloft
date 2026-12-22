@@ -124,6 +124,13 @@ export function author() {
   };
 }
 
+/**
+ * The catalog of an account whose pages are under Home, as the server sends it: their workspace has no space frame and
+ * shows only through the Home page.
+ */
+export const HOME = "home";
+export const homeFrames = [page(HOME)];
+
 export const trashed = (id: string) => ({ id, workspaceId: "w", pageType: null, title: id, icon: null, deletedAt: "2027-01-15T10:00:00.000Z" });
 
 /**
@@ -150,7 +157,8 @@ export async function device(pages: PageFrame[] = [page("p")], options: { regist
   let seq = 1;
   let session = "session";
   let catalogGeneration = generation;
-  const scope = { ...space(), kind: options.team ? "shared" : "account" } as const;
+  const { team } = options;
+  const scope = team ? [space()] : homeFrames;
   async function publish(frames: PageFrame[], options: { trash?: string[]; session?: string; generation?: string; more?: boolean } = {}) {
     session = options.session ?? session;
     catalogGeneration = options.generation ?? catalogGeneration;
@@ -158,12 +166,12 @@ export async function device(pages: PageFrame[] = [page("p")], options: { regist
       {
         type: "sidebar",
         hidden: [],
-        homePageId: null,
+        homePageId: team ? null : HOME,
         inboxPageId: null,
         captureTargetPageId: null,
         trash: { pages: (options.trash ?? []).map(trashed), more: options.more ?? false },
       },
-      scope,
+      ...scope,
       ...frames,
     ] as Catalog;
     seq++;

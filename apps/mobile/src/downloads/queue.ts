@@ -72,13 +72,27 @@ function sameTarget(data: DownloadData, live: DownloadData, id: string) {
     !live.restrictedSurfaces?.has(id) &&
     data.projectionGrants.get(id) === live.projectionGrants.get(id) &&
     before.kind === after.kind &&
-    (bodyKind(before) !== "document" ||
-      (before.workspaceId === after.workspaceId && before.parentId === after.parentId && before.role === after.role &&
-        before.editVersion === after.editVersion)) &&
     (before.kind !== "database" || JSON.stringify(before) === JSON.stringify(after)) &&
     (before.kind !== "row" || (before.parentId === after.parentId && before.workspaceId === after.workspaceId))
   );
 }
+
+// A Document's body, or a refusal of it, answers for the place, role and version the page had when it was asked, and a
+// refusal can lock unsent edits. Its files don't: the manifest and each range are authorized again as they are sent, and
+// a pin of the page itself keeps them through a move.
+function sameDocumentTarget(data: DownloadData, live: DownloadData, id: string) {
+  if (data === live) return true;
+  if (!sameTarget(data, live, id)) return false;
+  const before = data.catalog.get(id)!;
+  const after = live.catalog.get(id)!;
+  return (
+    bodyKind(before) !== "document" ||
+    (before.workspaceId === after.workspaceId && before.parentId === after.parentId && before.role === after.role && before.editVersion === after.editVersion)
+  );
+}
+
+const sameJobTarget = (job: FetchJob, data: DownloadData, live: DownloadData) =>
+  (job.kind === "body" ? sameDocumentTarget : sameTarget)(data, live, job.page.id);
 
 function sameRefreshTarget(data: DownloadData, live: DownloadData, id: string) {
   const before = data.stored.get(id);
@@ -92,7 +106,7 @@ function sameRefreshTarget(data: DownloadData, live: DownloadData, id: string) {
     before.checkedAt === after.checkedAt &&
     before.wantedVersion === after.wantedVersion &&
     before.manifestDue === after.manifestDue &&
-    sameTarget(data, live, id)
+    sameDocumentTarget(data, live, id)
   );
 }
 
@@ -829,7 +843,7 @@ export class DownloadQueue {
           if (!propertyTarget(job, data, live, plan)) continue;
           if (needsPin(job) && !pinned.has(job.page.id)) continue;
           if (job.page.kind === "database" && (!roots.has(job.page.id) || revoked.size)) continue;
-          if (evicted.has(job.page.id) || !selected.has(job.page.id) || !sameTarget(data, live, job.page.id)) continue;
+          if (evicted.has(job.page.id) || !selected.has(job.page.id) || !sameJobTarget(job, data, live)) continue;
           // A foreground read may have grown another source after reservation.
           // Under the writer lock count its live bytes and all pending growth.
           if (staged && (held.get(key)?.delta ?? 0) > 0) {
@@ -1224,7 +1238,7 @@ export class DownloadQueue {
           live.grantEpoch !== data.grantEpoch + this.revocationCount ||
           (job.page.kind === "database" && !plan.roots.has(id)) ||
           !(needsPin(job) ? plan.pinned : plan.selected).has(id) ||
-          !sameTarget(data, live, id) ||
+          !sameJobTarget(job, data, live) ||
           !propertyTarget(job, data, live, plan)
         )
           throw new DownloadFenced();
@@ -1650,7 +1664,7 @@ export class DownloadQueue {
     const held = await this.replica.write(function* (tx) {
       const { selected, pinned, live } = yield* liveSelection(tx, data.generation, allowed, true);
       const matches = ids.filter((id) => !revoked.has(id) && selected.has(id) &&
-        (refresh ? (pinned.has(id) || live.readers?.get(id) === "auto") && sameRefreshTarget(data, live, id) : sameTarget(data, live, id)));
+        (refresh ? (pinned.has(id) || live.readers?.get(id) === "auto") && sameRefreshTarget(data, live, id) : sameDocumentTarget(data, live, id)));
       if (!matches.length) return false;
       const frames = yield* readFrames(tx);
       const held: string[] = [];

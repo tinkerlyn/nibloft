@@ -12,6 +12,19 @@ const en = {
   signOut: "Sign out of this account",
   failed: "The operation didn’t finish. Try again.",
   summary: "Nibloft unsent work. The JSON below contains the commands that still need your attention.",
+  lockedTitle: "Some unsent work is locked",
+  lockedBody:
+    "This account was permanently deleted. This iPad still holds unsent work it can’t confirm access to, so you can’t open, copy or export that work. You can leave it locked, or erase it from this iPad.",
+  noAccessBody:
+    "This iPad can’t confirm that you still have access to some of your unsent work. You can’t open, copy, export or discard that work, and it stays on this iPad. It unlocks only when the server confirms that you may open it. If you still have access, signing in to this account again may unlock it.",
+  exportOther: "Export other unsent work",
+  nothingToExport: "There is no other unsent work to export.",
+  keepLocked: "Keep locked",
+  erase: "Erase from this iPad…",
+  eraseTitle: "Permanently erase this account’s data?",
+  eraseWarning:
+    "This erases everything this iPad still holds for the account below: the locked work, and any other unsent work you haven’t exported. You can’t undo it. Other accounts on this iPad stay as they are, and nothing changes on the server.",
+  eraseConfirm: "Erase permanently",
 };
 
 export const recoveryMessages = {
@@ -28,6 +41,19 @@ export const recoveryMessages = {
     signOut: "Se déconnecter de ce compte",
     failed: "L’opération a échoué. Réessayez.",
     summary: "Modifications Nibloft non envoyées. Le fichier JSON ci-dessous contient les commandes à vérifier.",
+    lockedTitle: "Certaines modifications non envoyées sont verrouillées",
+    lockedBody:
+      "Ce compte a été définitivement supprimé. Cet iPad conserve encore des modifications non envoyées dont il ne peut pas confirmer l’accès : vous ne pouvez ni les ouvrir, ni les copier, ni les exporter. Vous pouvez les laisser verrouillées ou les effacer de cet iPad.",
+    noAccessBody:
+      "Cet iPad ne peut pas confirmer que vous avez encore accès à certaines de vos modifications non envoyées. Vous ne pouvez ni les ouvrir, ni les copier, ni les exporter, ni les supprimer, et elles restent sur cet iPad. Elles ne seront déverrouillées que si le serveur confirme que vous pouvez les ouvrir. Si vous y avez encore accès, vous reconnecter à ce compte peut les déverrouiller.",
+    exportOther: "Exporter les autres modifications",
+    nothingToExport: "Il n’y a pas d’autres modifications non envoyées à exporter.",
+    keepLocked: "Laisser verrouillé",
+    erase: "Effacer de cet iPad…",
+    eraseTitle: "Effacer définitivement les données de ce compte ?",
+    eraseWarning:
+      "Tout ce que cet iPad conserve encore pour le compte ci-dessous sera effacé : les modifications verrouillées et toutes les autres modifications non envoyées que vous n’avez pas exportées. Cette action est irréversible. Les autres comptes de cet iPad restent inchangés et rien ne change sur le serveur.",
+    eraseConfirm: "Effacer définitivement",
   },
   de: {
     title: "Nicht gesendete Änderungen behalten?",
@@ -41,6 +67,19 @@ export const recoveryMessages = {
     signOut: "Von diesem Konto abmelden",
     failed: "Der Vorgang ist fehlgeschlagen. Versuche es erneut.",
     summary: "Nicht gesendete Nibloft-Änderungen. Die folgenden JSON-Daten enthalten die Befehle, die du prüfen solltest.",
+    lockedTitle: "Einige nicht gesendete Änderungen sind gesperrt",
+    lockedBody:
+      "Dieses Konto wurde endgültig gelöscht. Auf diesem iPad sind noch nicht gesendete Änderungen gespeichert, für die sich der Zugriff nicht bestätigen lässt. Du kannst sie weder öffnen noch kopieren oder exportieren. Du kannst sie gesperrt lassen oder von diesem iPad löschen.",
+    noAccessBody:
+      "Dieses iPad kann nicht bestätigen, dass du noch Zugriff auf einige deiner nicht gesendeten Änderungen hast. Du kannst sie weder öffnen noch kopieren, exportieren oder verwerfen, und sie bleiben auf diesem iPad. Sie werden erst entsperrt, wenn der Server bestätigt, dass du sie öffnen darfst. Wenn du noch Zugriff hast, kann eine erneute Anmeldung bei diesem Konto sie entsperren.",
+    exportOther: "Andere Änderungen exportieren",
+    nothingToExport: "Es gibt keine anderen nicht gesendeten Änderungen, die du exportieren kannst.",
+    keepLocked: "Gesperrt lassen",
+    erase: "Von diesem iPad löschen …",
+    eraseTitle: "Daten dieses Kontos endgültig löschen?",
+    eraseWarning:
+      "Damit wird alles gelöscht, was dieses iPad noch für das unten genannte Konto speichert: die gesperrten Änderungen und alle anderen nicht gesendeten Änderungen, die du nicht exportiert hast. Das lässt sich nicht rückgängig machen. Andere Konten auf diesem iPad bleiben unverändert, und auf dem Server ändert sich nichts.",
+    eraseConfirm: "Endgültig löschen",
   },
   es: {
     title: "¿Conservar los cambios sin enviar?",
@@ -54,6 +93,19 @@ export const recoveryMessages = {
     signOut: "Cerrar sesión en esta cuenta",
     failed: "No se pudo completar la operación. Inténtalo de nuevo.",
     summary: "Cambios de Nibloft sin enviar. El JSON a continuación contiene los comandos pendientes de revisión.",
+    lockedTitle: "Algunos cambios sin enviar están bloqueados",
+    lockedBody:
+      "Esta cuenta se eliminó de forma permanente. Este iPad aún guarda cambios sin enviar cuyo acceso no puede confirmar, así que no puedes abrirlos, copiarlos ni exportarlos. Puedes dejarlos bloqueados o borrarlos de este iPad.",
+    noAccessBody:
+      "Este iPad no puede confirmar que aún tengas acceso a algunos de tus cambios sin enviar. No puedes abrirlos, copiarlos, exportarlos ni descartarlos, y permanecen en este iPad. Solo se desbloquean cuando el servidor confirma que puedes abrirlos. Si aún tienes acceso, volver a iniciar sesión en esta cuenta puede desbloquearlos.",
+    exportOther: "Exportar los demás cambios",
+    nothingToExport: "No hay otros cambios sin enviar que se puedan exportar.",
+    keepLocked: "Dejar bloqueado",
+    erase: "Borrar de este iPad…",
+    eraseTitle: "¿Borrar de forma permanente los datos de esta cuenta?",
+    eraseWarning:
+      "Se borrará todo lo que este iPad aún guarda de la cuenta indicada abajo: los cambios bloqueados y cualquier otro cambio sin enviar que no hayas exportado. Esta acción no se puede deshacer. Las demás cuentas de este iPad no cambian y nada cambia en el servidor.",
+    eraseConfirm: "Borrar permanentemente",
   },
   it: {
     title: "Conservare le modifiche non inviate?",
@@ -67,5 +119,18 @@ export const recoveryMessages = {
     signOut: "Esci da questo account",
     failed: "Non è stato possibile completare l’operazione. Riprova.",
     summary: "Modifiche Nibloft non inviate. Il JSON qui sotto contiene i comandi da controllare.",
+    lockedTitle: "Alcune modifiche non inviate sono bloccate",
+    lockedBody:
+      "Questo account è stato eliminato definitivamente. Questo iPad conserva ancora modifiche non inviate di cui non può confermare l’accesso: non puoi aprirle, copiarle o esportarle. Puoi lasciarle bloccate o cancellarle da questo iPad.",
+    noAccessBody:
+      "Questo iPad non può confermare che hai ancora accesso ad alcune delle tue modifiche non inviate. Non puoi aprirle, copiarle, esportarle o eliminarle, e restano su questo iPad. Si sbloccano solo quando il server conferma che puoi aprirle. Se hai ancora accesso, accedere di nuovo a questo account può sbloccarle.",
+    exportOther: "Esporta le altre modifiche",
+    nothingToExport: "Non ci sono altre modifiche non inviate da esportare.",
+    keepLocked: "Lascia bloccato",
+    erase: "Cancella da questo iPad…",
+    eraseTitle: "Cancellare definitivamente i dati di questo account?",
+    eraseWarning:
+      "Verrà cancellato tutto ciò che questo iPad conserva ancora per l’account indicato sotto: le modifiche bloccate e tutte le altre modifiche non inviate che non hai esportato. L’operazione è irreversibile. Gli altri account su questo iPad restano invariati e sul server non cambia nulla.",
+    eraseConfirm: "Cancella definitivamente",
   },
 } satisfies Record<Locale, typeof en>;

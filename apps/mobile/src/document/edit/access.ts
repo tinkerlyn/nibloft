@@ -263,20 +263,28 @@ function withRecovered(earlier: string | undefined, text: string): string | unde
   return earlier === undefined ? added : `${earlier}\n${added}`;
 }
 
+/**
+ * Stores text apart from the page's rows, replacing what the same ID held. `personal`: all of it was typed in one of
+ * the account's own workspaces. An ID that ever held text of unknown origin stays unknown.
+ */
+export function* storeDetachedText(tx: WriteTransaction, pageId: string, operationId: string, bytes: Uint8Array, personal: boolean): Task<void> {
+  const tracksPersonal = yield* supportsDocumentHolds(tx);
+  const column = tracksPersonal ? ", personal_recovery" : "";
+  yield* tx.run(
+    { table: "sync_detached_updates", key: pageId },
+    `INSERT INTO sync_detached_updates(page_id, operation_id, bytes${column}) VALUES (?, ?, ?${tracksPersonal ? ", ?" : ""})
+     ON CONFLICT(page_id, operation_id) DO UPDATE SET bytes = excluded.bytes${tracksPersonal ? ", personal_recovery = min(personal_recovery, excluded.personal_recovery)" : ""}`,
+    [pageId, operationId, bytes, ...(tracksPersonal ? [Number(personal)] : [])],
+  );
+}
+
 /** Adds text to the page's one recovery update, after any text recovered before, as new paragraphs. */
 function* addRecoveredText(tx: WriteTransaction, pageId: string, text: string, knownPersonal = false): Task<boolean> {
   const earlier = yield* readRecoveredText(tx, pageId);
   const combined = withRecovered(earlier, text);
   if (combined === earlier) return false;
-  const tracksPersonal = yield* supportsDocumentHolds(tx);
-  const column = tracksPersonal ? ", personal_recovery" : "";
-  const personal = tracksPersonal && (knownPersonal || (yield* confirmsPersonalDocument(tx, pageId)));
-  yield* tx.run(
-    { table: "sync_detached_updates", key: pageId },
-    `INSERT INTO sync_detached_updates(page_id, operation_id, bytes${column}) VALUES (?, ?, ?${tracksPersonal ? ", ?" : ""})
-     ON CONFLICT(page_id, operation_id) DO UPDATE SET bytes = excluded.bytes${tracksPersonal ? ", personal_recovery = min(personal_recovery, excluded.personal_recovery)" : ""}`,
-    [pageId, RECOVERED_TEXT, recoveryUpdate(combined!), ...(tracksPersonal ? [Number(personal)] : [])],
-  );
+  const personal = knownPersonal || (yield* confirmsPersonalDocument(tx, pageId));
+  yield* storeDetachedText(tx, pageId, RECOVERED_TEXT, recoveryUpdate(combined!), personal);
   return true;
 }
 
@@ -334,10 +342,10 @@ export function* endDocumentAccess(tx: WriteTransaction, pageId: string, knownPe
 /**
  * The page is no longer a Document: access ends for its editor rows, and its snapshot and acknowledged rows go.
  * Returns true when the caller should also remove the downloaded body. A page created on this iPad keeps the drafts'
- * rules, so only its editor rows change.
+ * rules, so only its editor rows change. `knownPersonal` as for `recoverUnplaceableRows`.
  */
-export function* endDocumentBody(tx: WriteTransaction, pageId: string): Task<boolean> {
-  yield* endDocumentAccess(tx, pageId);
+export function* endDocumentBody(tx: WriteTransaction, pageId: string, knownPersonal = false): Task<boolean> {
+  yield* endDocumentAccess(tx, pageId, knownPersonal);
   if (!(yield* documentEditsHeld(tx, pageId)) && (yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [pageId])).length) return false;
   const writer = storageTransaction(tx);
   yield* writer.runInternal({ table: "document_snapshots", key: pageId }, "DELETE FROM document_snapshots WHERE page_id = ?", [pageId]);
@@ -1063,9 +1071,12 @@ export function* serverStateFirst(tx: WriteTransaction, pageId: string, target: 
  * sent, and nothing would show them. When a row was recovered or deleted, the head is deleted, so the session opens
  * again on what is left. Returns false, changing nothing, when every row places (the refusal stays unexplained and the
  * page blocks as `dependencies`), when the page holds a draft row, a draft that has not retired or a row of another
- * session or generation, or when `base` is incomplete.
+ * session or generation, or when `base` is incomplete. `knownPersonal`: the rows were typed in one of the account's own
+ * workspaces (`confirmsPersonalOrigin`), which the text can no longer show once they are gone.
  */
-export function* recoverUnplaceableRows(tx: WriteTransaction, pageId: string, base: Uint8Array, target: Target): Task<boolean> {
+export function* recoverUnplaceableRows(
+  tx: WriteTransaction, pageId: string, base: Uint8Array, target: Target, knownPersonal = false,
+): Task<boolean> {
   if (yield* documentEditsHeld(tx, pageId)) return false;
   if (yield* unretiredDraft(tx, pageId)) return false;
   const rows = yield* pendingRows(tx, pageId);
@@ -1107,7 +1118,7 @@ export function* recoverUnplaceableRows(tx: WriteTransaction, pageId: string, ba
   }
   if (!recovered.length && !dropped.length) return false;
   yield* deleteRows(tx, pageId, dropped);
-  yield* recoverEditorRows(tx, pageId, recovered);
+  yield* recoverEditorRows(tx, pageId, recovered, knownPersonal);
   yield* tx.run({ table: "document_heads", key: pageId }, "DELETE FROM document_heads WHERE page_id = ?", [pageId]);
   return true;
 }

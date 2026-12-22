@@ -1,5 +1,5 @@
 import { fenceCatalogEdits } from "../policy/pending";
-import { documentEditsHeld, fenceCatalogDocuments, fenceDocumentsForGrantReset, personalDocumentInCatalog } from "../policy/document-access";
+import { confirmsPersonalOrigin, documentEditsHeld, fenceCatalogDocuments, fenceDocumentsForGrantReset, personalDocumentInCatalog } from "../policy/document-access";
 import { acceptCatalogInk, invalidateInk, purgeInk, purgeSourceInk } from "../ink/sync/cache";
 import { removeSavedSearchAuthority } from "../library/savedSearchCommands";
 import { clearLibraryLinks, fenceLibraryScope, removeLibraryPage } from "../library/links";
@@ -161,12 +161,15 @@ function trashHold(frame: PageFrame, previous: ReadonlyMap<string, PageFrame>, t
 }
 
 /** A page that stops being a Document: access ends for its editor rows, and its Document body goes. */
-function* endDocumentPage(tx: WriteTransaction, pageId: string, now: number): Task<void> {
+function* endDocumentPage(tx: WriteTransaction, replica: Replica, pageId: string, now: number): Task<void> {
   if (yield* documentEditsHeld(tx, pageId)) {
     yield* purgeHeldDocumentCaches(tx, [pageId], now);
     return;
   }
-  if (yield* endDocumentBody(tx, pageId)) yield* purgePageDownloads(tx, pageId, true, now);
+  const catalog = yield* readCatalogState(tx);
+  const personal = !!catalog &&
+    (yield* confirmsPersonalOrigin(tx, replica, pageId, { session: catalog.session, generation: catalog.watermark.incarnation }));
+  if (yield* endDocumentBody(tx, pageId, personal)) yield* purgePageDownloads(tx, pageId, true, now);
 }
 
 /**
@@ -179,14 +182,14 @@ function* endDocumentPage(tx: WriteTransaction, pageId: string, now: number): Ta
  * catalog page: that purge would clear the database's projections. A row body its hold no longer holds ends once
  * the catalog does not list its database (`endUnlistedRowBodies`).
  */
-function* settleTrash(tx: WriteTransaction, trash: ReadonlySet<string>, now: number, previous: readonly MobileCatalogEntry[]): Task<void> {
+function* settleTrash(tx: WriteTransaction, replica: Replica, trash: ReadonlySet<string>, now: number, previous: readonly MobileCatalogEntry[]): Task<void> {
   const holds = yield* readTrashHolds(tx);
   for (const { page_id, root, database_id } of holds) {
     if (yield* documentEditsHeld(tx, page_id)) continue;
     const [listed] = yield* tx.all<{ frame: string }>("SELECT frame FROM sync_frames WHERE key = ?", ["page:" + page_id]);
     if (listed) {
       yield* releaseTrashHold(tx, page_id);
-      if (!hasDocumentBody(JSON.parse(listed.frame) as PageFrame)) yield* endDocumentPage(tx, page_id, now);
+      if (!hasDocumentBody(JSON.parse(listed.frame) as PageFrame)) yield* endDocumentPage(tx, replica, page_id, now);
     } else if (database_id !== null) yield* settleHeldRow(tx, page_id);
     else if (!trash.has(root)) {
       const personal = personalDocumentInCatalog(previous, root);
@@ -391,7 +394,7 @@ export async function replaceCatalog(
     for (const frame of after) {
       const previousPage = previousPages.get(frame.id);
       if (previousPage && previousPage.pageType !== frame.pageType) yield* purgeInk(tx, frame.id);
-      if (previousPage && hasDocumentBody(previousPage) && !hasDocumentBody(frame)) yield* endDocumentPage(tx, frame.id, now);
+      if (previousPage && hasDocumentBody(previousPage) && !hasDocumentBody(frame)) yield* endDocumentPage(tx, replica, frame.id, now);
     }
     const lost = before.filter((frame) => !kept.has(frameKey(frame)));
     const purge = changedGeneration || replica.restoredFromBackup ? before : lost;
@@ -421,7 +424,7 @@ export async function replaceCatalog(
     // Indexed passages show a link's saved title while its target is readable, so only access changes rebuild them.
     const prior = new Set(before.map(({ id }) => id));
     yield* refreshLinkedDocuments(tx, [...lost.map(({ id }) => id), ...after.filter(({ id }) => hidden.has(id) || !prior.has(id)).map(({ id }) => id)]);
-    yield* settleTrash(tx, trash, now, previousFrames);
+    yield* settleTrash(tx, replica, trash, now, previousFrames);
     yield* settleDrafts(tx, session, watermark.incarnation);
     yield* saveCatalogState(tx, session, watermark, null, now);
     yield* clearVisibleReceipts(tx);
@@ -562,7 +565,7 @@ export async function applyChanges(
       if (frame.type === "page") {
         const old = removed.get(key);
         if (old?.type === "page" && old.pageType !== frame.pageType) yield* purgeInk(tx, frame.id);
-        if (old?.type === "page" && hasDocumentBody(old) && !hasDocumentBody(frame)) yield* endDocumentPage(tx, frame.id, now);
+        if (old?.type === "page" && hasDocumentBody(old) && !hasDocumentBody(frame)) yield* endDocumentPage(tx, replica, frame.id, now);
         // A rename leaves indexed passages alone: they hold a link's saved title, as the server's index does.
         if (old?.type !== "page") accessChanged.push(frame.id);
       }
@@ -575,7 +578,7 @@ export async function applyChanges(
     }
     yield* pruneSpaceMembership(tx, session, batch.watermark.incarnation);
     yield* refreshLinkedDocuments(tx, accessChanged);
-    yield* settleTrash(tx, trash, now, frames);
+    yield* settleTrash(tx, replica, trash, now, frames);
     yield* settleDrafts(tx, session, batch.watermark.incarnation);
     yield* saveCatalogState(tx, session, batch.watermark, batch.cursor, now);
     yield* saveDeltaRevisions(tx, batch, session);

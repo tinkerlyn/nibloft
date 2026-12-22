@@ -604,8 +604,15 @@ export class ReplicaManager {
     }
   }
 
-  /** Refuses to delete unsent work unless the caller explicitly authorizes discard. */
-  async delete(rawIdentity: AccountIdentity, { discardUnsent = false }: { discardUnsent?: boolean } = {}): Promise<void> {
+  /**
+   * Refuses to delete unsent work unless the caller explicitly authorizes discard, and locked work even then. Only
+   * `eraseLocked` removes locked work too: it is asked once everything else is checked, right before the deletion
+   * becomes durable, and must read the server's recorded confirmation that this account was permanently deleted.
+   */
+  async delete(
+    rawIdentity: AccountIdentity,
+    { discardUnsent = false, eraseLocked }: { discardUnsent?: boolean; eraseLocked?: () => Promise<boolean> } = {},
+  ): Promise<void> {
     const identity = canonicalIdentity(rawIdentity);
     return this.#namespace(identity, async (roots, key) => {
       const current = this.#open.get(key);
@@ -628,9 +635,13 @@ export class ReplicaManager {
                 await this.#parkMisplaced(roots, layout.directory, key, error);
                 continue;
               }
+              if (eraseLocked) continue;
               const image = layout === active ? reader : undefined;
               if (discardUnsent) await this.#checkDocumentHolds(layout, roots, image);
               else await this.#checkUnsent(layout, roots, image);
+            }
+            if (eraseLocked && !(await eraseLocked())) {
+              throw new ReplicaError("pending-work", "Locked work stays until the server's deletion of this account is confirmed.");
             }
             await this.#file(() => this.files.mkdir(tombstone, false));
           } finally {

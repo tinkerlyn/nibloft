@@ -19,7 +19,7 @@ import { appendDocumentUpdate, purgeReplicaDerivedData } from "../../../src/stor
 import { storageTransaction } from "../../../src/storage/transaction";
 import { SyncEngine, type SyncTransport } from "../../../src/sync";
 import { generation, identity, page } from "../../downloads/fixtures";
-import { author, device, exportedText, RESTORED, type Device } from "./access-fixture";
+import { author, device, exportedText, HOME, RESTORED, type Device } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
 
 vi.mock("expo-crypto", () => ({
@@ -85,7 +85,7 @@ async function draftPage(text = "Typed in Note") {
     SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
   );
   const id = randomUUID();
-  await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+  await edits.create({ id, workspaceId: "w", title: "Note", parentId: HOME, linkInParent: false });
   const release = d.drafts.retain(id);
   await d.drafts.save(id, text);
   await d.publish([page(id)]);
@@ -541,7 +541,7 @@ describe("a page created on this iPad, in the trash", () => {
       SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
     );
     const id = randomUUID();
-    await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+    await edits.create({ id, workspaceId: "w", title: "Note", parentId: HOME, linkInParent: false });
     await d.publish([page(id)]);
     await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
     expect(await d.drafts.read(id)).toMatchObject({ text: "" });

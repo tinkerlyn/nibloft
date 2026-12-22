@@ -8,7 +8,7 @@ import { holdFilesAtAccountEnd } from "../../file/queue";
 import { quarantinedRecoveryFiles, readRecoveryFiles, type RecoveryFiles } from "../../file/recovery";
 import { purgeInk } from "../../ink/sync/cache";
 import { countInk, readInkExport, salvageInkExport } from "../../ink/sync/recovery";
-import { confirmsPersonalWorkspace, deadlineScopesTable, readFileDeadlineScopes, rememberFileDeadlineScopes } from "../../policy/file-access";
+import { deadlineScopesTable, readFileDeadlineScopes, rememberFileDeadlineScopes } from "../../policy/file-access";
 import { fenceDocumentsForPolicy, hasDocumentEditHolds, personalDocumentsForSignOut, visibleDocumentEdits } from "../../policy/document-access";
 import { purgeReplicaDerivedData, ReplicaError, type AccountIdentity, type QuarantineSalvage, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import type { ReplicaManager } from "../../storage/manager";
@@ -18,7 +18,7 @@ import type { SyncEngine } from "../../sync/engine";
 import { readOutbox } from "../../sync/outbox";
 import { scrubPersonal } from "../../sync/personal/store";
 
-export type RecoveryPhase = "reauth" | "purge" | "choice" | "confirm" | "discard";
+export type RecoveryPhase = "reauth" | "purge" | "choice" | "confirm" | "discard" | "erase";
 export type RecoveryIntent = {
   reason: AccountRecoveryReason;
   phase: RecoveryPhase;
@@ -32,7 +32,16 @@ export type RecoveryIntent = {
   unfinishedImports?: number;
   /** The connection retired the ended session's credential. A later credential belongs to a new sign-in. */
   credentialRetired?: true;
+  /** Some unsent work is locked: it can't be shown, exported or discarded. */
+  locked?: true;
+  /** With phase `erase`: the account whose data the person agreed to erase, locked work included (`eraseLocked`). */
+  eraseConsent?: AccountIdentity;
+  /** With phase `erase`: the data is gone. What is left is to remove the deleted account from the connection. */
+  erased?: true;
 };
+
+const sameAccount = (one: AccountIdentity | undefined, other: AccountIdentity) =>
+  one?.canonicalOrigin === other.canonicalOrigin && one.instanceId === other.instanceId && one.accountId === other.accountId;
 
 /** Every step of the scrub ran, in this release or an earlier one. */
 const accessEnded = (reason?: AccountRecoveryReason) =>
@@ -131,10 +140,17 @@ function pdfAttachmentExport(intents: readonly FileIntent[], paths: ReadonlyMap<
 }
 
 export class AccountRecovery {
+  /** The person has the erase confirmation open. Never stored: after a restart they are asked again. */
+  private reviewingErase = false;
+
   constructor(
     private readonly manager: ReplicaManager,
     private readonly identity: AccountIdentity,
     private readonly journal: RecoveryJournal,
+    /** Reads the server's recorded confirmation that this whole account was permanently deleted. */
+    private readonly deletionConfirmed: () => Promise<boolean> = async () => false,
+    /** Removes the deleted account from the connection. It changes nothing for an account that isn't confirmed deleted. */
+    private readonly finishDeletion: () => Promise<void> = async () => {},
   ) {}
 
   getIntent() {
@@ -142,15 +158,22 @@ export class AccountRecovery {
   }
 
   async begin(reason: AccountRecoveryReason, replica?: Replica, unfinishedImports = 0): Promise<void> {
-    const existing = await this.journal.load();
+    const stored = await this.journal.load();
+    // An erase that only missed its last step belongs to the deleted account. If the same person's account is back and
+    // ends again, that is a new recovery with its own unsent work.
+    const existing = stored?.erased && !(await this.deletionConfirmed()) ? null : stored;
     const routine = isReauthentication(reason);
     let intent = existing;
     if (reason === "account_deleted") {
-      intent = { reason, phase: "discard" };
+      // The discard reviewed before the deletion counts once. This runs again at every launch and return to the app, so
+      // keep where recovery got to since, and never turn a choice it offered into that discard.
+      if (existing?.reason !== reason) intent = { reason, phase: "discard" };
     } else if (!existing || (existing.phase === "reauth" && !routine) || (reason === "account_deleted_recovered" && existing.reason === "account_deleted")) {
       const session = routine && replica ? (await replica.readSnapshot(readCatalogState))?.session : undefined;
       intent = routine ? { reason, phase: "reauth", expiredSession: session ?? null } : { reason, phase: "purge" };
     }
+    // A confirmation that was open belongs to the recovery it was opened in.
+    if (intent !== existing) this.reviewingErase = false;
     if (unfinishedImports || existing?.unfinishedImports) {
       intent = { ...intent!, unfinishedImports: Math.max(unfinishedImports, existing?.unfinishedImports ?? 0) };
     }
@@ -162,12 +185,12 @@ export class AccountRecovery {
         const catalog = yield* readCatalogState(tx);
         if (intent!.reason === "sign_out" && catalog && !catalog.reset && !replica.restoredFromBackup) {
           const personal = yield* personalDocumentsForSignOut(tx, replica, catalog.session, catalog.watermark.incarnation);
-          for (const { page_id, workspace_id, session, generation } of personal) {
+          for (const { pageId, confirmed } of personal) {
             guardCommit(tx, () => {
-              if (!confirmsPersonalWorkspace(replica, session, generation, workspace_id)) throw new ConnectionError("cancelled");
+              if (!confirmed()) throw new ConnectionError("cancelled");
             });
-            yield* endDocumentAccess(tx, page_id, true);
-            yield* endDraftAccess(tx, page_id, "access", true);
+            yield* endDocumentAccess(tx, pageId, true);
+            yield* endDraftAccess(tx, pageId, "access", true);
           }
         }
         yield* holdFilesAtAccountEnd(tx, intent!.reason);
@@ -202,11 +225,7 @@ export class AccountRecovery {
     const intent = await this.journal.load();
     if (!intent || (intent.phase !== "reauth" &&
       (intent.phase !== "choice" || intent.expiredSession === undefined || !await this.heldWork(intent.reason)))) return false;
-    const same =
-      identity.canonicalOrigin === this.identity.canonicalOrigin &&
-      identity.instanceId === this.identity.instanceId &&
-      identity.accountId === this.identity.accountId;
-    if (!same) return false;
+    if (!sameAccount(identity, this.identity)) return false;
     await engine.resumeExpiredSession(intent.expiredSession ?? null);
     const replica = await this.manager.open(this.identity);
     if ((await replica.read("SELECT 1 FROM sync_recovery")).length) return false;
@@ -221,25 +240,132 @@ export class AccountRecovery {
     await this.journal.save({ ...intent, deferred: defer ? true : undefined });
   }
 
+  /**
+   * Brings an offered choice in line with the locks stored on this iPad, and returns what is left to decide. Only a
+   * complete read that finds nothing locked removes the mark. When the locks can't be read this throws, and the choice
+   * stays as it was: nothing may be concluded from it until a later call succeeds.
+   */
+  async reconcile(): Promise<RecoveryIntent | null> {
+    const intent = await this.journal.load();
+    if (intent?.phase !== "choice" && intent?.phase !== "confirm") return intent;
+    const held = await this.heldWork(intent.reason);
+    const current = await this.journal.load();
+    // The account can end again while the locks are read. The answer was for the recovery before that.
+    if (JSON.stringify(current) !== JSON.stringify(intent)) return this.reconcile();
+    if (!held) {
+      if (intent.locked) await this.finishUnlocked(intent);
+    } else if (!intent.locked || intent.phase === "confirm") {
+      await this.journal.save({ ...intent, phase: "choice", locked: true });
+    }
+    return this.journal.load();
+  }
+
+  /** The choice is stored. Reading its locks can fail without undoing that, and whoever shows it reads them again. */
+  private async settleChoice(): Promise<boolean> {
+    try {
+      return !(await this.reconcile());
+    } catch (error) {
+      const phase = (await this.journal.load())?.phase;
+      if (phase !== "choice" && phase !== "confirm") throw error;
+      return false;
+    }
+  }
+
   async finish(): Promise<boolean> {
     const intent = await this.journal.load();
     if (!intent) return true;
     if (intent.phase === "reauth") return false;
+    if (intent.phase === "erase") return this.finishErase(intent);
     if (intent.phase === "choice" || intent.phase === "confirm") {
       await this.prepareChoice(intent);
-      return false;
+      return this.settleChoice();
     }
     if (await this.heldWork(intent.reason)) {
-      await this.prepareChoice({ ...intent, phase: "choice" });
-      return false;
+      await this.prepareChoice({ ...intent, phase: "choice", locked: true });
+      return this.settleChoice();
     }
     try {
       await this.manager.delete(this.identity, { discardUnsent: intent.phase === "discard" });
     } catch (error) {
       if (!(error instanceof ReplicaError) || error.code !== "pending-work") throw error;
       await this.prepareChoice({ ...intent, phase: "choice" });
-      return false;
+      return this.settleChoice();
     }
+    if (intent.phase === "discard" && (await this.deletionConfirmed())) return this.finishErased(intent);
+    await this.journal.remove();
+    return true;
+  }
+
+  /**
+   * Opens the separate confirmation to erase this account's data from the iPad, locked work included. It needs the
+   * server's recorded confirmation that the whole account was permanently deleted. The journal's reason and the
+   * discard reviewed before the deletion never stand in for it.
+   */
+  async reviewErase(): Promise<boolean> {
+    this.reviewingErase = false;
+    const intent = await this.journal.load();
+    if (!intent || !(await this.deletionConfirmed())) return false;
+    // An erase that storage interrupted needs no second look at the data, which may be partly gone.
+    const current = intent.phase === "erase" ? intent : await this.reconcile();
+    this.reviewingErase = current?.phase === "erase" || (current?.phase === "choice" && !!current.locked);
+    return this.reviewingErase;
+  }
+
+  /** Leaves the confirmation. An erase that storage has not committed is off, also after a restart. */
+  async cancelErase() {
+    this.reviewingErase = false;
+    const intent = await this.journal.load();
+    if (intent?.phase !== "erase") return;
+    if (intent.erased) return void (await this.finish());
+    await this.withdrawErase(intent);
+    // Storage finishes a removal it had committed before it was interrupted. Don't claim that work is still there.
+    await this.reconcile();
+  }
+
+  /** The person confirmed. The consent is stored first, so an interrupted erase finishes on the next launch. */
+  async eraseLocked(): Promise<boolean> {
+    const intent = await this.journal.load();
+    if (!this.reviewingErase || (intent?.phase !== "choice" && intent?.phase !== "erase") || !(await this.deletionConfirmed())) {
+      throw new Error("Review erasing this account's data first.");
+    }
+    await this.journal.save({ ...intent, phase: "erase", eraseConsent: this.identity, deferred: undefined });
+    return this.finish();
+  }
+
+  /** Nothing is locked any more: what is left is removed, or offered for the usual export or discard. */
+  private async finishUnlocked(intent: RecoveryIntent) {
+    this.reviewingErase = false;
+    // The ended session's credential went before the choice was offered. One found now belongs to a new sign-in.
+    await this.journal.save({ ...intent, phase: "purge", locked: undefined, eraseConsent: undefined, credentialRetired: true });
+    await this.finish();
+  }
+
+  private withdrawErase(intent: RecoveryIntent) {
+    this.reviewingErase = false;
+    return this.journal.save({ ...intent, phase: "choice", locked: true, eraseConsent: undefined });
+  }
+
+  private async finishErase(intent: RecoveryIntent) {
+    if (intent.erased) return this.finishErased(intent);
+    try {
+      if (!sameAccount(intent.eraseConsent, this.identity)) throw new ReplicaError("pending-work", "The erase was confirmed for another account.");
+      // Storage asks for the confirmation again as the removal commits.
+      await this.manager.delete(this.identity, { eraseLocked: this.deletionConfirmed });
+    } catch (error) {
+      if (!(error instanceof ReplicaError) || error.code !== "pending-work") throw error;
+      await this.withdrawErase(intent);
+      return this.settleChoice();
+    }
+    return this.finishErased(intent);
+  }
+
+  /**
+   * The data the person agreed to erase or discard is gone, and the server deleted its account. The journal says so and
+   * goes last, so an interruption never leaves an account to sign in to, and nothing is erased a second time.
+   */
+  private async finishErased(intent: RecoveryIntent) {
+    if (!intent.erased) await this.journal.save({ ...intent, phase: "erase", eraseConsent: this.identity, erased: true });
+    await this.finishDeletion();
     await this.journal.remove();
     return true;
   }
@@ -296,17 +422,37 @@ export class AccountRecovery {
   }
 
   async confirmation(show: boolean) {
-    const intent = await this.journal.load();
-    if (show && intent?.phase === "choice" && await this.heldWork(intent.reason)) return;
+    const intent = show ? await this.reconcile() : await this.journal.load();
+    if (show && intent?.locked) return;
     if (intent?.phase === (show ? "choice" : "confirm")) await this.journal.save({ ...intent, phase: show ? "confirm" : "choice" });
   }
 
   async discard() {
     const intent = await this.journal.load();
     if (intent?.phase !== "confirm") throw new Error("Confirm discarding unsent work first.");
-    if (await this.heldWork(intent.reason)) return false;
+    if ((await this.reconcile())?.phase !== "confirm") return false;
     await this.journal.save({ ...intent, phase: "discard" });
     return this.finish();
+  }
+
+  /**
+   * Whether an export has anything to offer besides locked work. It takes the export's own path up to the share sheet,
+   * so that both always agree.
+   */
+  async hasExportableWork(): Promise<boolean> {
+    const intent = await this.journal.load();
+    if (intent?.phase !== "choice") return false;
+    let offered = false;
+    await this.sharePendingWork(
+      async () => {
+        offered = true;
+        return false;
+      },
+      String,
+      false,
+      intent.reason,
+    );
+    return offered;
   }
 
   async export(share: ShareRecovery, summary: (count: number) => string) {
@@ -321,9 +467,14 @@ export class AccountRecovery {
     return shared;
   }
 
-  /** Export before an account deletion is sent, without changing the replica. */
-  async exportBeforeDeletion(share: ShareRecovery, summary: (count: number) => string) {
-    return (await this.sharePendingWork(share, summary, true)).shared;
+  /**
+   * Export before an account deletion is sent, without removing anything. With `onEmpty`, an export with no work in it
+   * is reported there and not shared. It is never called for a share sheet the person closed.
+   */
+  async exportBeforeDeletion(share: ShareRecovery, summary: (count: number) => string, onEmpty?: () => void) {
+    const { shared, empty } = await this.sharePendingWork(share, summary, true, undefined, !!onEmpty);
+    if (empty) onEmpty?.();
+    return shared;
   }
 
   async deletionCounts() {
@@ -346,6 +497,7 @@ export class AccountRecovery {
 
   private async heldWork(reason: AccountRecoveryReason) {
     let active = false;
+    let unread: ReplicaError | undefined;
     try {
       const replica = await this.manager.open(this.identity);
       active = true;
@@ -356,8 +508,13 @@ export class AccountRecovery {
       })) return true;
     } catch (error) {
       if (!(error instanceof ReplicaError) || error.code !== "corrupt") throw error;
+      unread = error;
     }
-    if (!(await this.manager.hasQuarantine(this.identity))) return false;
+    if (!(await this.manager.hasQuarantine(this.identity))) {
+      // Damage that wasn't set aside for recovery leaves nothing to read the locks from. That is no answer.
+      if (unread) throw unread;
+      return false;
+    }
     // The active copy holds the account lease. Keep the parked image until it can be checked.
     if (active) return true;
     const salvage = await this.manager.salvageQuarantined(this.identity);
@@ -365,8 +522,13 @@ export class AccountRecovery {
   }
 
   private async sharePendingWork(
-    share: ShareRecovery, summary: (count: number) => string, includeUpdatesInCount = false, reason?: AccountRecoveryReason,
-  ) {
+    share: ShareRecovery,
+    summary: (count: number) => string,
+    includeUpdatesInCount = false,
+    reason?: AccountRecoveryReason,
+    /** Damaged work that can't be read isn't "empty": the shared file names it. */
+    skipEmpty = false,
+  ): Promise<{ shared: boolean; canPurge: boolean; empty?: true }> {
     let data;
     let coverExport: ReturnType<typeof coverAttachmentExport>;
     let pdfExport: ReturnType<typeof pdfAttachmentExport>;
@@ -431,8 +593,9 @@ export class AccountRecovery {
         ),
         paths,
       );
-      if (quarantinedDocumentsLocked(recovered) && !commands.length && !captures.length && !ink.count &&
-          !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length) return { shared: false, canPurge: false };
+      const suppressEmpty = editLock || filePages.locked || quarantinedDocumentsLocked(recovered) || (skipEmpty && !unreadable.length);
+      if (suppressEmpty && !commands.length && !captures.length && !ink.count &&
+          !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length) return { shared: false, canPurge: false, empty: true };
       const shared = await share(
         formatExport(
           summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count),
@@ -459,13 +622,15 @@ export class AccountRecovery {
     }));
     const { captures, filePages } = data;
     const ink = filePages ? withoutHeldFileInk(data.ink, filePages) : data.ink;
-    if (
-      (data.editsLocked || filePages?.locked) &&
-      !commands.length && !ink.count && !captures.length && !fileCells.count && !pdfExport.metadata.length && !documentUpdates.length
-    ) return { shared: false, canPurge: false };
+    // Kept files are listed even when their refused cell edit is not, so look at the list and not at their count.
+    const offered = !!(commands.length || ink.count || captures.length || fileCells.metadata.length || pdfExport.metadata.length || documentUpdates.length);
+    const quarantined = await this.manager.hasQuarantine(this.identity);
+    // A quarantined copy can't be read while this one is open, so `heldWork` counts it as locked. Do the same here.
+    if (!offered && (quarantined || data.editsLocked || filePages?.locked || (skipEmpty && !ink.unreadable.length)))
+      return { shared: false, canPurge: false, empty: true };
     const unreadable = [...ink.unreadable];
-    if (await this.manager.hasQuarantine(this.identity)) unreadable.push("quarantine");
-    const stillAuthorized = commands.length || ink.count || captures.length || fileCells.count || filePages?.files.length || documentUpdates.length
+    if (quarantined) unreadable.push("quarantine");
+    const stillAuthorized = offered
       ? async () => {
           const current = await replica.write(function* (tx) {
             const catalog = yield* readCatalogState(tx);

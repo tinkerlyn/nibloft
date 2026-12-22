@@ -3,7 +3,7 @@ import type { RequestOptions } from "../connection/client";
 import { capturePermission, commandDeadlineChecks, editHeld, holdEdit, pendingAccessChange, reconcilePendingEdits, supportsPendingEdits, unappliedFileCell, visibleCommand, visibleFileCell, visibleInk } from "../policy/pending";
 import { canCreatePage } from "../sidebar/creationAccess";
 import { seedDocument } from "../document/drafts";
-import { releaseTrashHold } from "../document/edit/access";
+import { endDocumentAccess, endDraftAccess, releaseTrashHold } from "../document/edit/access";
 import { galleryDestination, gallerySnapshot, type GallerySelection } from "../gallery/creation";
 import { localDay } from "../reuse/database";
 import { needsInkSnapshot } from "../ink/sync/cache";
@@ -120,13 +120,23 @@ import type {
   SyncServices,
   SyncState,
   SyncTransport,
+  PageFrame,
   SpaceCatalog,
   SpaceFrame,
 } from "./types";
 import { batchedRevisions, revisionCandidates, revisionPass } from "./revisionBatch";
 import { DevicePolicies, policyAccessEnded } from "../policy/device";
 import { attachFilePolicies, confirmedDocumentPolicyCheck, rememberWorkspacePluginDenials, workspacePolicyChange } from "../policy/file-access";
-import { documentEditHolds, fenceDocumentsForPolicy, readHeldDocuments, releaseDocumentEdits } from "../policy/document-access";
+import {
+  documentEditHolds,
+  fenceDocumentsForPolicy,
+  movePersonalDocumentOrigin,
+  personalWorkspaceCheck,
+  readHeldDocuments,
+  readHeldPersonalWork,
+  releaseDocumentEdits,
+  type HeldDocument,
+} from "../policy/document-access";
 
 const stopping = new Set(["session_expired", "session_revoked", "needs_sign_in", "signed_out", "server_identity_changed", "identity_mismatch"]);
 
@@ -1762,6 +1772,12 @@ export class SyncEngine {
     await this.recheckHeldDocuments(session);
   }
 
+  /**
+   * Unlocks held Document edits the server vouches for now. A listed page needs its exact editor proof, in the
+   * workspace it was held in; only edits that began in the account's own workspace may follow their page to another of
+   * the account's own. A page that is gone from the account's own workspace leaves what was typed as recovery text.
+   * Text already isolated from a personal page is never sent, so it needs the account's confirmed policy alone.
+   */
   private async recheckHeldDocuments(session: string) {
     if (this.now() < this.documentProofRetryAt) return;
     const replica = this.replica;
@@ -1784,36 +1800,54 @@ export class SyncEngine {
           ? [[frame.type + ":" + frame.id, frame] as const] : []));
         const generation = catalog.watermark.incarnation;
         const permitted = yield* confirmedDocumentPolicyCheck(tx, replica, session);
-        const candidates = holds.filter(({ page_id, database_id, generation: original }) => {
-          if (original !== generation) return false;
-          const page = frames.get("page:" + page_id);
-          const source = database_id ? frames.get("page:" + database_id) : undefined;
-          if (page?.type === "page" && page.locked) return false;
-          return !!(page || source);
-        });
+        const personal = yield* readHeldPersonalWork(tx, session, generation);
+        const candidates: { hold: HeldDocument; page?: PageFrame; listed: boolean; recovered?: boolean; origin?: string }[] = [];
+        for (const hold of holds) {
+          if (hold.generation !== generation) continue;
+          const frame = frames.get("page:" + hold.page_id);
+          const page = frame?.type === "page" ? frame : undefined;
+          const listed = !!page || (hold.database_id !== null && frames.has("page:" + hold.database_id));
+          const { recovered, origin } = personal.get(hold.page_id) ?? {};
+          if (!recovered) {
+            if (page?.locked) continue;
+            if (!listed && (!origin || !(yield* personalWorkspaceCheck(tx, replica, session, generation, origin))())) continue;
+          }
+          candidates.push({ hold, page, listed, recovered, origin });
+        }
         return { generation, permitted, candidates, frames };
       });
       if (!context || !current()) return;
       const { generation, permitted, candidates, frames } = context;
-      const approved = new Map<string, string[]>();
-      for (const hold of candidates) {
+      const scopesOf = (workspaceId: string | null) => (workspaceId !== null && frames.has("space:" + workspaceId) ? ["", workspaceId] : [""]);
+      /** `own`: workspaces that must be the account's own as the write commits. */
+      const approved = new Map<string, { scopes: string[]; own: string[]; movedTo?: string; gone?: boolean }>();
+      for (const { hold, page, listed, recovered, origin } of candidates) {
         if (!current()) return;
+        if (recovered) {
+          approved.set(hold.page_id, { scopes: scopesOf(hold.workspace_id), own: [] });
+          continue;
+        }
         try {
           const proof = await transport.revisions(hold.page_id, session);
-          if (proof.incarnation !== generation || proof.id !== hold.page_id) continue;
+          if (!listed || proof.incarnation !== generation || proof.id !== hold.page_id) continue;
           const location = proof.fields.location?.value;
           if (proof.fields.lifecycle?.value !== null || proof.fields.pageType?.value !== "document" ||
             typeof location !== "object" || location === null || Array.isArray(location) || typeof location.workspaceId !== "string" ||
-            (hold.workspace_id !== null && hold.workspace_id !== location.workspaceId) ||
             (hold.database_id !== null && hold.database_id !== location.parentId)) continue;
-          const scopes = frames.has("space:" + location.workspaceId) ? ["", location.workspaceId] : [""];
-          if (permitted(scopes)) approved.set(hold.page_id, scopes);
+          const { workspaceId } = location;
+          const moved = hold.workspace_id !== null && hold.workspace_id !== workspaceId;
+          if (moved && (!origin || page?.workspaceId !== workspaceId)) continue;
+          const scopes = scopesOf(workspaceId);
+          if (permitted(scopes)) approved.set(hold.page_id, moved && origin ? { scopes, own: [origin, workspaceId], movedTo: workspaceId } : { scopes, own: [] });
         } catch (error) {
           if (!(error instanceof ConnectionError) || policyAccessEnded(error) || error.details.status === 401) throw error;
           if (error.code === "malformed") continue;
           if (error.code === "throttled" || error.details.status === 429) {
             this.documentProofRetryAt = this.now() + (error.details.retryAfterMs ?? 60_000);
             break;
+          }
+          if (error.details.status === 404 && error.details.serverCode === "not_found" && !page && origin) {
+            approved.set(hold.page_id, { scopes: scopesOf(origin), own: [origin], gone: true });
           }
           if (error.details.status !== 403 && error.details.status !== 404 && error.details.serverCode !== "target_trashed") break;
         }
@@ -1822,13 +1856,22 @@ export class SyncEngine {
       await replica.write(function* (tx) {
         if (!current()) return;
         const fresh = yield* confirmedDocumentPolicyCheck(tx, replica, session);
-        for (const [id, scopes] of approved) {
-          if (!fresh(scopes)) continue;
+        for (const [id, { scopes, own, movedTo, gone }] of approved) {
+          const owned: (() => boolean)[] = [];
+          for (const workspaceId of own) owned.push(yield* personalWorkspaceCheck(tx, replica, session, generation, workspaceId));
+          const confirmed = () => fresh(scopes) && owned.every((check) => check());
+          if (!confirmed()) continue;
           guardCommit(tx, () => {
-            if (!current() || !fresh(scopes)) throw new ConnectionError("cancelled");
+            if (!current() || !confirmed()) throw new ConnectionError("cancelled");
           });
           yield* releaseDocumentEdits(tx, id);
-          yield* releaseTrashHold(tx, id);
+          if (gone) {
+            yield* endDocumentAccess(tx, id, true);
+            yield* endDraftAccess(tx, id, "access", true);
+          } else {
+            if (movedTo) yield* movePersonalDocumentOrigin(tx, id, movedTo);
+            yield* releaseTrashHold(tx, id);
+          }
         }
       });
     } finally {

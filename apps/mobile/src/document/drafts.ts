@@ -22,6 +22,7 @@ import {
   readTrashHolds,
   recordDraftText,
   shownBuffer,
+  storeDetachedText,
 } from "./edit/access";
 import { heldRowBody } from "./edit/rows";
 import { addedText } from "./edit/typed";
@@ -448,13 +449,11 @@ export class DocumentDrafts {
             recovery.destroy();
           }
           guardCommit(tx, saveAllowed);
-          yield* recordPersonalDocumentOrigin(tx, replica, id, access.draft.session, access.draft.generation);
+          const personal = yield* recordPersonalDocumentOrigin(tx, replica, id, access.draft.session, access.draft.generation);
           yield* tx.run({ table: "document_drafts", key: id },
             "UPDATE document_drafts SET recovery_text = ? WHERE page_id = ?", [value, id]);
           // Keep the text in the existing account export and recovery journal.
-          yield* tx.run({ table: "sync_detached_updates", key: id },
-            `INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES (?, ?, ?)
-             ON CONFLICT(page_id, operation_id) DO UPDATE SET bytes = excluded.bytes`, [id, access.draft.create_id, bytes]);
+          yield* storeDetachedText(tx, id, access.draft.create_id, bytes, personal);
           // The buffer holds the whole text as the person saw it. What each save typed into it, from the text the
           // previous save left (or the editor's base, for the first), is what they keep if access to the page ends.
           // Without either, nothing tells what they typed: the text is the page's, other people's included.

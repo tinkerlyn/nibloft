@@ -69,6 +69,7 @@ export class DevicePolicies {
   private readonly ownedWorkspaces = new Set<string>();
   private ownershipGeneration?: string;
   private bearer?: number;
+  private memberships = 0;
   private probeAfter = 0;
 
   constructor(
@@ -114,9 +115,14 @@ export class DevicePolicies {
       this.remaining(scope) > 0;
   }
 
+  /**
+   * A guest has no policy to read. The refusal, received by this session and credential, confirms the account scope
+   * alone, and only while the catalog lists no spaces: a guest is never in one. A scope that ever had a deadline
+   * still needs a current one (`devicePolicyCheck`).
+   */
   confirmsDocumentScope(session: string, scope: string) {
     return this.session === session && this.bearer === this.bearerRevision?.() &&
-      (this.account === "unsupported" || this.permits(session, scope, true));
+      (this.account === "unsupported" || (this.account === "guest" && scope === "" && !this.memberships) || this.permits(session, scope, true));
   }
 
   nextExpiry() {
@@ -181,6 +187,11 @@ export class DevicePolicies {
       this.permits(session, "", true) && this.permits(session, id, true);
   }
 
+  /** The account's own hidden workspace has no policy of its own: the live account policy speaks for it. */
+  confirmsAccount(session: string, generation: string) {
+    return this.ownershipGeneration === generation && typeof this.account === "object" && this.permits(session, "", true);
+  }
+
   clearWorkspaceOwnership() {
     this.ownedWorkspaces.clear();
   }
@@ -198,6 +209,7 @@ export class DevicePolicies {
     }
     this.bearer = bearer;
     this.ownershipGeneration = generation;
+    this.memberships = ids.length;
     this.ownedWorkspaces.clear();
     this.retainWorkspaces(ids);
     this.reads.abort();

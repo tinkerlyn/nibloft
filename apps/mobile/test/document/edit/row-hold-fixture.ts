@@ -3,8 +3,8 @@ import { appendDocumentUpdate, type Replica } from "../../../src/storage";
 import { replaceCatalog, withCatalogRead } from "../../../src/sync/catalog";
 import type { PageFrame } from "../../../src/sync/types";
 import { selection } from "../../database/fixture";
-import { generation, space } from "../../downloads/fixtures";
-import { author, recheckDocumentGrant, trashed } from "./access-fixture";
+import { generation } from "../../downloads/fixtures";
+import { author, HOME, homeFrames, recheckDocumentGrant, trashed } from "./access-fixture";
 import { scanReplica } from "./replica-scan";
 import { database, DB, rowsDevice, SERVER } from "./row-fixture";
 
@@ -152,8 +152,8 @@ let seq = 1_000;
 /** A catalog write on `replica`, listing database `DB`, with `trash` in the trash list. */
 export function publishOn(replica: Replica, session: string, trash: string[], read: Parameters<Parameters<typeof withCatalogRead>[1]>[0]) {
   const list = [
-    { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null, trash: { pages: trash.map(trashed), more: false } },
-    { ...space(), kind: "account" },
+    { type: "sidebar", hidden: [], homePageId: HOME, inboxPageId: null, captureTargetPageId: null, trash: { pages: trash.map(trashed), more: false } },
+    ...homeFrames,
     database(),
   ] as Catalog;
   seq++;

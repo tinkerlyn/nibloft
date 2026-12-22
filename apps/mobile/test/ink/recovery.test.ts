@@ -214,7 +214,7 @@ it("reports an incomplete quarantine scan even when every returned row is readab
   expect(share).toHaveBeenCalledOnce();
 });
 
-it("never purges a parked journal after sharing only a coexisting active replica", async () => {
+it("shares no empty export beside a parked journal, and never purges it", async () => {
   const { replica, manager, recovery, park, files, directory, open } = await fixture();
   await seed(replica);
   const original = await journals(replica);
@@ -223,12 +223,9 @@ it("never purges a parked journal after sharing only a coexisting active replica
   const active = await open();
   await recovery.begin("sign_out", active);
   expect(await recovery.finish()).toBe(false);
-  const share = vi.fn(async (text: string) => {
-    expect(JSON.parse(text.split("\n\n")[1]!)).toMatchObject({ unreadable: ["quarantine"] });
-    return true;
-  });
+  const share = vi.fn(async () => true);
   expect(await recovery.export(share, String)).toBe(false);
-  expect(share).toHaveBeenCalledOnce();
+  expect(share).not.toHaveBeenCalled();
   expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
   await active.close();
   const recovered = await manager.salvageQuarantined(testIdentity);

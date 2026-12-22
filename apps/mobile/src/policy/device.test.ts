@@ -240,3 +240,32 @@ it("ignores a refusal from the preceding bearer while keeping its deadline in fo
   await store.refresh("session", []);
   expect(store.permits("session", "", true)).toBe(true);
 });
+
+it("takes a guest's refusal as confirmation of the account scope alone, for the session and credential that received it", async () => {
+  let bearer = 1;
+  let guest = true;
+  const read = vi.fn<ReadDevicePolicy>(async () => {
+    if (guest) throw apiError(403, { error: "guest_forbidden" });
+    return policy;
+  });
+  const store = new DevicePolicies(read, Date.now, undefined, () => bearer);
+  expect(store.confirmsDocumentScope("session", "")).toBe(false);
+  await store.refresh("session", []);
+  expect(store.confirmsDocumentScope("session", "")).toBe(true);
+  expect(store.confirmsDocumentScope("session", "space")).toBe(false);
+  expect(store.confirmsDocumentScope("other", "")).toBe(false);
+  expect(store.confirmsAccount("session", "generation")).toBe(false);
+  // A guest is in no space: a catalog that lists one shows that the refusal is out of date.
+  await store.refresh("session", ["space"]);
+  expect(store.confirmsDocumentScope("session", "")).toBe(false);
+  await store.refresh("session", []);
+  bearer++;
+  expect(store.confirmsDocumentScope("session", "")).toBe(false);
+  await store.refresh("session", []);
+  expect(store.confirmsDocumentScope("session", "")).toBe(true);
+  store.invalidate();
+  expect(store.confirmsDocumentScope("session", "")).toBe(false);
+  guest = false;
+  await store.refresh("session", []);
+  expect(store.confirmsDocumentScope("session", "")).toBe(false);
+});

@@ -44,13 +44,27 @@ type Slot = {
   recovery: Promise<AccountRecovery>;
   queue: Queue;
   timer?: ReturnType<typeof setTimeout>;
+  deletionTimer?: ReturnType<typeof setTimeout>;
+  recoveryTimer?: ReturnType<typeof setTimeout>;
   ending: boolean;
   coverUsers: number;
   probeDelay: number;
   probeAt: number;
 };
 
-type RecoveryNotice = { identity: AccountIdentity; unfinishedImports?: number; phase: "choice" | "confirm" | "reauth" | "deferred" };
+export type RecoveryNotice = {
+  identity: AccountIdentity;
+  unfinishedImports?: number;
+  phase: "choice" | "confirm" | "reauth" | "deferred";
+  locked?: true;
+  /** All that is left is locked, so an export would have nothing in it. */
+  nothingToExport?: true;
+  /**
+   * What is locked, or what could be exported, can't be read right now. `locked` is then only the last known answer.
+   * Offer neither an export nor a discard: it is read again shortly, and after the person's next answer.
+   */
+  unchecked?: true;
+};
 const slots = new Map<string, Slot>();
 const recoveryNotices = new Map<string, RecoveryNotice>();
 const listeners = new Set<() => void>();
@@ -63,7 +77,16 @@ function slotFor(identity: AccountIdentity): Slot {
   let slot = slots.get(key);
   if (!slot) {
     slot = {
-      recovery: partitionId(identity).then((partition) => new AccountRecovery(replicaStorage, replicaIdentity(identity), fileJournal(partition))),
+      recovery: partitionId(identity).then(
+        (partition) =>
+          new AccountRecovery(
+            replicaStorage,
+            replicaIdentity(identity),
+            fileJournal(partition),
+            () => connection.confirmsAccountDeletion(identity),
+            () => connection.finishAccountDeletion(identity),
+          ),
+      ),
       queue: new Queue(),
       ending: false,
       coverUsers: 0,
@@ -79,11 +102,54 @@ function replicaIdentity(identity: AccountIdentity) {
   return { canonicalOrigin: identity.issuer, instanceId: identity.instanceId, accountId: identity.userId };
 }
 
-function notice(identity: AccountIdentity, intent?: RecoveryIntent | null) {
+/** Reads the account's locks again and shows what is left to decide. Runs in the account's queue. */
+async function publishNotice(identity: AccountIdentity, recovery: AccountRecovery) {
+  const slot = slotFor(identity);
+  clearTimeout(slot.recoveryTimer);
+  const previous = await recovery.getIntent();
+  let intent = previous;
+  let exports: Pick<RecoveryNotice, "nothingToExport" | "unchecked"> = {};
+  if (previous?.phase === "choice" || previous?.phase === "confirm") {
+    try {
+      intent = await recovery.reconcile();
+      if (intent?.locked && intent.phase === "choice" && !intent.deferred && !(await recovery.hasExportableWork())) exports = { nothingToExport: true };
+    } catch {
+      intent = await recovery.getIntent();
+      exports = { unchecked: true };
+      checkRecoveryLater(identity);
+    }
+    // Nothing was locked any more and nothing unsent was left, so recovery is over.
+    if (!intent) endSlotRecovery(slot);
+  }
+  notice(identity, intent, exports);
+}
+
+function checkRecoveryLater(identity: AccountIdentity) {
+  const slot = slotFor(identity);
+  clearTimeout(slot.recoveryTimer);
+  slot.recoveryTimer = setTimeout(() => {
+    // Coming back to the app reads it again too.
+    if (foreground) void recoveryAction(identity, (recovery) => recovery.finish()).catch(() => checkRecoveryLater(identity));
+  }, 5_000);
+}
+
+function endSlotRecovery(slot: Slot) {
+  slot.engine = undefined;
+  slot.database = undefined;
+  slot.ending = false;
+}
+
+function notice(identity: AccountIdentity, intent?: RecoveryIntent | null, exports: Pick<RecoveryNotice, "nothingToExport" | "unchecked"> = {}) {
   const key = accountKey(identity);
   const phase = intent?.deferred ? "deferred" : intent?.phase;
   if (phase === "choice" || phase === "confirm" || phase === "reauth" || phase === "deferred")
-    recoveryNotices.set(key, { identity, phase, unfinishedImports: intent?.unfinishedImports });
+    recoveryNotices.set(key, {
+      identity,
+      phase,
+      unfinishedImports: intent?.unfinishedImports,
+      ...(intent?.locked && { locked: true }),
+      ...exports,
+    });
   else if (!recoveryNotices.delete(key)) return;
 
   notices = [...recoveryNotices.values()];
@@ -226,14 +292,12 @@ export async function recoveryAction(identity: AccountIdentity, action: (recover
     const recovery = await slot.recovery;
     const previous = await recovery.getIntent();
     await action(recovery);
+    if (!(await recovery.getIntent())) endSlotRecovery(slot);
+    await publishNotice(identity, recovery);
     const intent = await recovery.getIntent();
-    if (!intent) {
-      slot.engine = undefined;
-      slot.database = undefined;
-      slot.ending = false;
-    }
-    notice(identity, intent);
-    if (!intent && previous?.reason === "account_deleted_recovered") {
+    // An erase or a discard that recovery finished has already removed the deleted account.
+    const removed = () => !connection.getSnapshot().accounts.some((entry) => accountKey(entry.identity) === accountKey(identity));
+    if (!intent && previous && (previous.reason === "account_deleted_recovered" || removed() || (await connection.confirmsAccountDeletion(identity)))) {
       await connection.finishAccountDeletion(identity);
       return true;
     }
@@ -273,7 +337,7 @@ export function finishDeletedAccount(identity: AccountIdentity, reason: DeletedA
       slot.engine = undefined;
       slot.ending = false;
     }
-    notice(identity, await recovery.getIntent());
+    await publishNotice(identity, recovery);
     return finished;
   });
 }
@@ -307,8 +371,8 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
         slot.engine?.freeze();
         await slot.engine?.drain();
         if (intent.phase === "reauth" || intent.phase === "choice") {
-          notice(identity, intent);
-          if (state !== "signed_out" && state !== "needs_sign_in" && state !== "server_identity_changed" && foreground && available) {
+          await publishNotice(identity, recovery);
+          if (state !== "signed_out" && state !== "needs_sign_in" && state !== "server_identity_changed" && foreground && available && (await recovery.getIntent())) {
             const engine = await accountEngine(identity, slot);
             engine.freeze();
             if (await recovery.resumeAfterSignIn(replicaIdentity(identity), engine)) {
@@ -321,16 +385,19 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
             }
           }
         }
+        let finished = false;
         if (intent.phase !== "reauth") {
           // Recover a restart before the credential was retired, but keep a session signed in since.
-          if (await recovery.credentialToRetire(state)) await connection.signOut(identity);
-          if (await recovery.finish()) {
-            slot.engine = undefined;
-            slot.database = undefined;
-            slot.ending = false;
-          }
+          // One that is kept to settle whether the account was deleted has already ended.
+          if (await recovery.credentialToRetire(account?.deletionUnsettled ? "needs_sign_in" : state)) await connection.signOut(identity);
+          finished = await recovery.finish();
+          if (finished) endSlotRecovery(slot);
         }
-        notice(identity, await recovery.getIntent());
+        await publishNotice(identity, recovery);
+        // Only the last step was missing: of a deleted account's erase, or of a choice with nothing left to decide. The
+        // account can have signed in again since.
+        if (finished && (intent.erased || intent.phase === "choice") && state !== "signed_out" && state !== "needs_sign_in" && state !== "server_identity_changed")
+          updateAccount(identity, state);
         return;
       }
       if (!foreground || !available || state === "signed_out" || state === "needs_sign_in" || state === "server_identity_changed") return;
@@ -367,11 +434,26 @@ function updateAccount(identity: AccountIdentity, state: ConnectionState, justSi
     });
 }
 
+/** Asks, while the app is in use, whether an ended account was deleted, until the connection has settled it. */
+function settleDeletion(identity: AccountIdentity) {
+  const slot = slotFor(identity);
+  clearTimeout(slot.deletionTimer);
+  if (!foreground || !available) return;
+  void connection
+    .settleAccountDeletion(identity)
+    .then((wait) => {
+      if (wait === undefined) return;
+      clearTimeout(slot.deletionTimer);
+      slot.deletionTimer = setTimeout(() => settleDeletion(identity), Math.min(2_147_483_647, Math.max(100, wait)));
+    })
+    .catch(() => undefined);
+}
+
 export function startAccountSync() {
   let previous = new Map<string, ConnectionState>();
   const check = (changedOnly: boolean) => {
     const current = new Map<string, ConnectionState>();
-    for (const { identity, state, recoveryPending } of connection.getSnapshot().accounts) {
+    for (const { identity, state, recoveryPending, deletionUnsettled } of connection.getSnapshot().accounts) {
       const key = accountKey(identity);
       current.set(key, state);
       const old = previous.get(key);
@@ -389,6 +471,7 @@ export function startAccountSync() {
       }
       if (!changedOnly || old === undefined || recoveryPending || ((state === "online" || state === "signed_out" || state === "needs_sign_in") && old !== state)) {
         updateAccount(identity, state);
+        if (deletionUnsettled) settleDeletion(identity);
       }
     }
     previous = current;
@@ -447,6 +530,8 @@ export function startAccountSync() {
     network.remove();
     for (const slot of slots.values()) {
       clearTimeout(slot.timer);
+      clearTimeout(slot.deletionTimer);
+      clearTimeout(slot.recoveryTimer);
       slot.engine?.suspendCoverPreparation();
     }
   };

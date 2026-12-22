@@ -19,7 +19,7 @@ import { SyncEngine, type SyncTransport } from "../../../src/sync";
 import { pendingSyncWork } from "../../../src/sync/outbox";
 import { generation, identity, page } from "../../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
-import { author, cleanup, device, RESTORED, type Device } from "./access-fixture";
+import { author, cleanup, device, HOME, RESTORED, type Device } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
 import { saveBody } from "../../search/fixtures";
 
@@ -1266,7 +1266,7 @@ describe("trash", () => {
       SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
     );
     const id = randomUUID();
-    await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+    await edits.create({ id, workspaceId: "w", title: "Note", parentId: HOME, linkInParent: false });
     await d.drafts.save(id, "Typed in Note");
     await d.publish([page(id)]);
     await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
@@ -1291,7 +1291,7 @@ describe("trash", () => {
       SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
     );
     const id = randomUUID();
-    await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+    await edits.create({ id, workspaceId: "w", title: "Note", parentId: HOME, linkInParent: false });
     await d.drafts.save(id, "Typed in Note");
     await d.publish([page(id)]);
     await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
@@ -1316,7 +1316,7 @@ describe("trash", () => {
       SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
     );
     const id = randomUUID();
-    await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+    await edits.create({ id, workspaceId: "w", title: "Note", parentId: HOME, linkInParent: false });
     await d.drafts.save(id, "Typed in Note");
     await d.publish([page(id)]);
     await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
