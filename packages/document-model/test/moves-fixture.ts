@@ -1,6 +1,6 @@
 import { expect } from "vitest";
 import * as Y from "yjs";
-import { bindDocument, MoveTracker, type DocumentBinding, type EditIntent, type RepairOptions } from "../src/index";
+import { bindDocument, MoveTracker, type DocumentBinding, type EditIntent } from "../src/index";
 
 /**
  * Moves and their repair with plain Yjs replicas: an iPad (the model and a `MoveTracker` on a document that keeps
@@ -72,17 +72,12 @@ export function ipad(update: Uint8Array, own: number[] = []) {
 
 /** What `to` lacks of `from`, applied. */
 export const send = (from: Y.Doc, to: Y.Doc) => Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)));
-/**
- * The iPad reads the server and repairs against what it read; the tracker learns what the server holds first. Plain
- * sends unless `options` asks for what strict sends allow (`RepairOptions`).
- */
-export function pull(device: ReturnType<typeof ipad>, server: Y.Doc, options: RepairOptions = {}) {
+/** The iPad reads the server and repairs against what it read; the tracker learns what the server holds first. */
+export function pull(device: ReturnType<typeof ipad>, server: Y.Doc) {
   device.tracker.serverHolds(Y.snapshot(server).sv);
   send(server, device.doc);
-  return device.tracker.repair(Y.snapshot(server), options);
+  return device.tracker.repair(Y.snapshot(server));
 }
-/** What a page whose sends are strict asks of a repair: typing follows the text another device's Enter moved. */
-export const strict: RepairOptions = { follow: true };
 export const ref = (device: ReturnType<typeof ipad>, index: number) => device.model.project().blocks[index]!.ref;
 export const typeAt = (doc: Y.Doc, block: number, offset: number, text: string, node = 0) =>
   ((doc.getXmlFragment(field).get(block) as Y.XmlElement).get(node) as Y.XmlText).insert(offset, text);

@@ -240,11 +240,10 @@ it.fails(
 // README, "Strict updates"): the server refuses an update that would hide text it does not name, and the iPad reads,
 // lets the tracker follow its typing into the paragraph the browser joined it into, and turns what nothing can place
 // into recovery text. The join and both deletions pass so, in either order. The Enter cases hide nothing, so strict
-// updates leave them as they are: the tracker follows the Enter at a read. With plain sends (`strict` false: the iPad
-// sends as against a server without strict updates) it does not, and the typing stays where Yjs puts it, as on `main`.
-async function browserMovesUnsent({ content, typeAfter, token, webEdit }, { readFirst, strict = true }) {
+// updates leave them as they are.
+async function browserMovesUnsent({ content, typeAfter, token, webEdit }, { readFirst }) {
   const w = await mixedWorld();
-  const ipad = await w.device(undefined, { strict });
+  const ipad = await w.device(undefined, { strict: true });
   const pageId = await w.page(content, ipad);
   const pane = ipad.open(pageId);
   await ipad.settle();
@@ -329,22 +328,17 @@ const unsentEdits = {
 const unsentCases = [
   { edit: "join", readFirst: true, correct: kept(["Alpha lineBeta line ilatejoin"]), today: null },
   { edit: "join", readFirst: false, correct: kept(["Alpha lineBeta line ilatejoin"]), today: null },
-  // Read first, the tracker sees the browser's Enter move the end of the paragraph, and the typing follows the word it
-  // was typed after. Sent first, the server takes the typing before the iPad reads the Enter and puts it after the
-  // characters the Enter deleted, in the first paragraph; acknowledged, it is held there. Two browsers do the same to
-  // each other (README, "Known differences from the web"): shared behaviour, kept pinned.
-  { edit: "enter", readFirst: true, correct: kept(["Gamma", " first second ilateenter"]), today: null },
-  // Plain sends: a follow sent plain could end hidden in the new paragraph if the browser joined it back meanwhile, so
-  // the typing stays where Yjs puts it, after "Gamma", as on `main` (the editor README, "Typing after text another
-  // device's Enter moved").
-  { edit: "enter", readFirst: true, strict: false, correct: kept(["Gamma ilateenter", " first second"]), today: null },
-  {
+  // Shared behaviour with the web (README, "Known differences from the web"): the typing stays in the first paragraph,
+  // after "Gamma", where Yjs puts it, as two browsers do to each other, in either order. A follow of the moved half was
+  // built and taken out: with it, a browser that removed or joined away the new paragraph before it saw the follow hid
+  // typing that this keeps. Kept pinned so the place shows if that changes.
+  ...[false, true].map((readFirst) => ({
     edit: "enter",
-    readFirst: false,
+    readFirst,
     correct: kept(["Gamma", " first second ilateenter"]),
     today: kept(["Gamma ilateenter", " first second"]),
-    fault: "shared with two browsers, the server took the typing before the iPad read the Enter, so it stays where the server put it",
-  },
+    fault: "shared with two browsers: the typing stays where Yjs puts it, after the characters the Enter deleted",
+  })),
   ...[false, true].flatMap((readFirst) => [
     {
       edit: "paragraph",
@@ -360,17 +354,17 @@ const unsentCases = [
     },
   ]),
 ];
-for (const { edit, readFirst, strict = true, correct, today, fault } of unsentCases) {
+for (const { edit, readFirst, correct, today, fault } of unsentCases) {
   const spec = unsentEdits[edit];
-  const title = `${spec.what} keeps the iPad's committed, unsent typing (${readFirst ? "the iPad reads first" : "the iPad sends before its next read"}${strict ? "" : ", plain sends"})`;
+  const title = `${spec.what} keeps the iPad's committed, unsent typing (${readFirst ? "the iPad reads first" : "the iPad sends before its next read"})`;
   if (!today) {
     it(title, async () => {
-      expect(await browserMovesUnsent(spec, { readFirst, strict })).toEqual(correct);
+      expect(await browserMovesUnsent(spec, { readFirst })).toEqual(correct);
     });
   } else {
     it.fails(
       title,
-      pinnedFault({ what: `${spec.what}: ${fault}`, correct, observed: today }, async (check) => check(await browserMovesUnsent(spec, { readFirst, strict }))),
+      pinnedFault({ what: `${spec.what}: ${fault}`, correct, observed: today }, async (check) => check(await browserMovesUnsent(spec, { readFirst }))),
     );
   }
 }

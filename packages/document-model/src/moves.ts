@@ -35,11 +35,6 @@ type End = { client: number; end: number };
  */
 type Pair = { source: Y.ID; copy: Y.ID; settles: boolean; cause?: End };
 type Move = { client: number; end: number; pairs: Pair[] };
-/**
- * Characters another replica moved out of a text node it kept, how far each own client had written then, and the
- * formatting marks in that node its change deleted with them (`formats`): the formatting the typing showed before.
- */
-type CharMove = { text: Y.XmlText; sources: IdSet; written: Map<number, number>; formats: IdSet };
 
 /** The clock after the last copy of some pairs. */
 function copiesEnd(pairs: readonly Pair[]): number {
@@ -69,8 +64,6 @@ const MAX_MOVES = 2_000;
 const MAX_PAIRS = 100_000;
 /** Ranges of another replica's copies kept (`otherCopies`), the oldest forgotten first. */
 const MAX_OTHER_COPY_RANGES = 100_000;
-/** Moves of characters within a paragraph another replica made that wait for the next repair (`charMoves`). */
-const MAX_CHAR_MOVES = 256;
 const MAX_DELETED_NODES = 20_000;
 /** The repair rounds of one read: a rescue can anchor at a copy that the round before wrote. */
 const REPAIR_ROUNDS = 4;
@@ -541,30 +534,6 @@ function matchRuns(
   return covering(matches);
 }
 
-/**
- * The matches out of a text node still shown whose text the change inserted more than once (`inserted`): which copy is
- * the move's is not known. Past `MAX_WORK` units searched, every such match.
- */
-function unsureMatches(matches: readonly Match[], inserted: readonly Run[]): Set<Match> {
-  const unsure = new Set<Match>();
-  const live = matches.filter(({ from, at }) => {
-    const parent = from.units[at]!.item.parent;
-    return parent instanceof Y.XmlText && !parent._item?.deleted;
-  });
-  if (!live.length) return unsure;
-  const text = inserted.map((run) => run.key).join(SEPARATOR);
-  for (const match of live) {
-    if (text.length * live.length > MAX_WORK) {
-      unsure.add(match);
-      continue;
-    }
-    const key = match.from.key.slice(match.at, match.at + match.len);
-    const first = text.indexOf(key);
-    if (first >= 0 && text.indexOf(key, first + 1) >= 0) unsure.add(match);
-  }
-  return unsure;
-}
-
 /** The countable units before a unit in its parent, nearest first. */
 function* unitsBefore({ item, offset }: Unit): Generator<Unit> {
   for (let current: Y.Item | null = item, at = offset - 1; current; current = current.left, at = (current?.length ?? 0) - 1) {
@@ -883,16 +852,6 @@ export interface MoveTrackerOptions {
   own?: Iterable<number>;
 }
 
-export interface RepairOptions {
-  /**
-   * Own typing that another replica's Enter moved the text before of follows that text (`liveFollows`). Only where the
-   * page's sends are strict: the server refuses a batch that would hide the typing (a browser that joins the new
-   * paragraph back before it sees the follow), and the strict round repairs. A plain send would leave it hidden, so
-   * without this option the typing stays where Yjs puts it, as between two browsers.
-   */
-  follow?: boolean;
-}
-
 /**
  * Infers the moves of every transaction of a document and repairs them against the server's state (`repair`). Own
  * transactions are the local ones and rows replayed with `replay`; every other transaction is server state.
@@ -923,12 +882,6 @@ export class MoveTracker {
    * whose copy is forgotten counts as typing: its paragraph is not made again (`rescueAnchor`), as without the tracker.
    */
   private readonly otherCopies = new RangeBudget(MAX_OTHER_COPY_RANGES);
-  /**
-   * Another replica's moves of characters out of a text node it kept (Enter keeps the paragraph and moves the text
-   * after the caret into a new one): the text node, the units moved and how far each own client had written then. Own
-   * typing written before that, after a unit moved, follows it at the next repair (`liveFollows`).
-   */
-  private charMoves: CharMove[] = [];
   /** Text nodes own changes deleted (an undo of typing that made one). */
   private readonly ownDeletedTexts = new IdSet();
   /**
@@ -986,8 +939,6 @@ export class MoveTracker {
     this.pairCount = this.moves.reduce((sum, move) => sum + move.pairs.length, 0);
     this.ownIndex.retain(state);
     this.otherIndex.retain(state);
-    // They name text nodes of the replaced document: what they would move stays where it is.
-    this.charMoves = [];
     this.risky = this.risky.filter(exists);
     for (const [key, end] of this.deletedBy) if (end.end > state(end.client)) this.deletedBy.delete(key);
   }
@@ -1137,7 +1088,7 @@ export class MoveTracker {
     return units;
   }
 
-  private inferMoves(transaction: Y.Transaction, deleted: readonly Unit[], index: MappingIndex, own: boolean, charsOnly = false) {
+  private inferMoves(transaction: Y.Transaction, deleted: readonly Unit[], index: MappingIndex, own: boolean) {
     const inserted: Unit[] = [];
     // Another replica's copies count where they arrive deleted inside a node this replica deleted before: they are
     // copies on the server all the same, and a rescue carries them on.
@@ -1155,10 +1106,7 @@ export class MoveTracker {
     const deletedRuns = runsOf(deleted, (parent) => under(parent, (holder) => holder.deleted));
     const insertedRuns = runsOf(inserted, (parent) => under(parent, created));
     let matches: Match[];
-    let unsure = new Set<Match>();
     const pairs: { source: Unit; copy: Unit }[] = [];
-    // Pairs out of a text node still shown with one copy: the typing after them may follow (`noteCharMoves`).
-    const charPairs: { source: Unit; copy: Unit }[] = [];
     if (own) matches = matchRuns(deletedRuns, insertedRuns, false);
     else {
       // Another replica's: text only, then the nodes around the text it copied.
@@ -1167,11 +1115,8 @@ export class MoveTracker {
       const text = (run: Run) => run.units[0]!.item.parent instanceof Y.XmlText;
       const tagged = (parent: Y.AbstractType<unknown>) => under(parent, (holder) => holder.deleted);
       const moved = this.movedAlready(transaction);
-      // In a change that deletes no node (`charsOnly`, the browser's Enter), characters out of a text node still shown
-      // move only in stretches of `MIN_STRICT`: Enter before the last character moves one, which could be any
-      // character the change wrote. A change that deletes a node compares every run, as before.
       const found = matchRuns(
-        deletedRuns.filter((run) => text(run) && (!charsOnly || run.tagged || run.units.length >= MIN_STRICT)),
+        deletedRuns.filter(text),
         insertedRuns.filter(text),
         true,
         runsOf(moved, tagged, membership(moved)).filter(text),
@@ -1179,20 +1124,8 @@ export class MoveTracker {
       );
       matches = realStretches(found);
       for (const match of found) this.redoneCopies(match);
-      // Characters moved out of a text node still shown that the change wrote more than once (the Enter's copy and a
-      // paste of the same text) have no one copy: not sure. The typing after them stays, and a change that deletes no
-      // node makes no pair of them, as before the Enter rule.
-      unsure = unsureMatches(matches, insertedRuns.filter(text));
-      if (charsOnly && unsure.size) matches = matches.filter((match) => !unsure.has(match));
     }
-    for (const match of matches) {
-      const { from, at, to, into, len } = match;
-      for (let k = 0; k < len; k++) {
-        const pair = { source: from.units[at + k]!, copy: to.units[into + k]! };
-        pairs.push(pair);
-        if (!own && !unsure.has(match)) charPairs.push(pair);
-      }
-    }
+    for (const { from, at, to, into, len } of matches) for (let k = 0; k < len; k++) pairs.push({ source: from.units[at + k]!, copy: to.units[into + k]! });
     if (!own) pairs.push(...this.nodePairs(transaction, matches, deleted, inserted));
     if (!pairs.length) return;
     // A repair copies what was deleted already; replayed, its sources are the ones the row did not delete itself.
@@ -1204,10 +1137,7 @@ export class MoveTracker {
       return pair;
     });
     for (const { source, copy } of ids) index.add(source, copy);
-    if (!own) {
-      for (const { copy } of ids) this.otherCopies.add(copy.client, copy.clock, 1);
-      this.noteCharMoves(transaction, charPairs);
-    }
+    if (!own) for (const { copy } of ids) this.otherCopies.add(copy.client, copy.clock, 1);
     if (own) {
       this.changes++;
       this.addMoves(ids);
@@ -1226,32 +1156,6 @@ export class MoveTracker {
     if (!drop) return;
     this.moves.splice(0, drop);
     this.pairCount -= dropped;
-  }
-
-  /**
-   * Notes another replica's pairs whose source lies in a text node still shown: characters it moved out of a paragraph
-   * it kept. With them, how far each own client had written: only what was written before can have been after them.
-   */
-  private noteCharMoves(transaction: Y.Transaction, pairs: readonly { source: Unit; copy: Unit }[]) {
-    let byText: Map<Y.XmlText, IdSet> | undefined;
-    for (const { source } of pairs) {
-      const parent = source.item.parent;
-      if (!(parent instanceof Y.XmlText) || parent._item?.deleted || !(source.item.content instanceof Y.ContentString)) continue;
-      byText ??= new Map();
-      let sources = byText.get(parent);
-      if (!sources) byText.set(parent, (sources = new IdSet()));
-      sources.add(source.item.id.client, source.item.id.clock + source.offset, 1);
-    }
-    if (!byText) return;
-    const written = new Map<number, number>();
-    for (const [client, clock] of transaction.beforeState) if (this.own.has(client)) written.set(client, clock);
-    for (const [text, sources] of byText) {
-      const formats = new IdSet();
-      for (let item = text._start; item; item = item.right)
-        if (item.content instanceof Y.ContentFormat && Y.isDeleted(transaction.deleteSet, item.id)) formats.add(item.id.client, item.id.clock, 1);
-      this.charMoves.push({ text, sources, written, formats });
-    }
-    if (this.charMoves.length > MAX_CHAR_MOVES) this.charMoves.splice(0, this.charMoves.length - MAX_CHAR_MOVES);
   }
 
   /**
@@ -1480,15 +1384,12 @@ export class MoveTracker {
   private otherTransaction(transaction: Y.Transaction) {
     const ds = transaction.deleteSet;
     let nodes = false;
-    // Characters deleted out of a text node still shown: a move only with a node the transaction made (Enter).
-    let chars = false;
     for (const [client, ranges] of rangesOf(ds)) {
       const before = transaction.beforeState.get(client) ?? 0;
       const held = this.own.has(client) ? (this.held.get(client) ?? 0) : Infinity;
       for (const { item, from, to } of itemsIn(this.doc, client, ranges)) {
         if (item.id.clock + from >= before) continue;
         if (item.content instanceof Y.ContentType) nodes = true;
-        else if (item.content instanceof Y.ContentString && item.parent instanceof Y.XmlText && !item.parent._item?.deleted) chars = true;
         // Own items the server does not hold, deleted with a node around them: candidates to follow that node's copy.
         // Own items it holds were there for the other replica to see: delete wins.
         if (held !== Infinity && item.parent instanceof Y.AbstractType && under(item.parent, (holder) => holder.deleted)) {
@@ -1514,12 +1415,10 @@ export class MoveTracker {
           if (paragraph && Y.isDeleted(ds, paragraph.id)) this.deletedWithText.add(paragraph.id.client, paragraph.id.clock, 1);
         }
       }
-    }
-    if (nodes || (chars && this.madeNode(transaction))) {
       const deleted = this.deletedUnits(transaction, ds, true);
       // Text another replica typed and moved before this replica read either is not among them: the server collects
       // deleted content, so it arrives without its text, and the copy matches only what was there before.
-      if (deleted) this.inferMoves(transaction, deleted, this.otherIndex, false, !nodes);
+      if (deleted) this.inferMoves(transaction, deleted, this.otherIndex, false);
     }
     // Another replica's new content that arrived inside a node an own move or undo deleted.
     if (!this.moves.length && this.ownDeletedTexts.empty) return;
@@ -1528,12 +1427,6 @@ export class MoveTracker {
         this.candidates.add(item.id.client, item.id.clock, item.length);
       }
     }
-  }
-
-  /** Whether the transaction inserted a node that is still there. */
-  private madeNode(transaction: Y.Transaction): boolean {
-    for (const item of insertedItems(this.doc, transaction)) if (!item.deleted && item.content instanceof Y.ContentType) return true;
-    return false;
   }
 
   /**
@@ -1690,7 +1583,7 @@ export class MoveTracker {
    * Repairs against `server`, the server's known state, in transactions in `DOCUMENT_REPAIR_ORIGIN`, each within a
    * journal row (`MAX_REPAIR_BYTES`). Returns whether it wrote anything.
    */
-  repair(server: Y.Snapshot, options: RepairOptions = {}): boolean {
+  repair(server: Y.Snapshot): boolean {
     this.serverHolds(server.sv, server.ds);
     const settled = this.settledCopies(server);
     let settles = this.planSettles(settled);
@@ -1698,7 +1591,7 @@ export class MoveTracker {
     const hidden = settles.length && !this.candidates.empty ? this.hiddenCopies(settles, server) : new Map<string, Y.ID[]>();
     const unsure = hidden.size ? settles.filter((copy) => hidden.has(keyOf(copy.client, copy.clock))) : [];
     if (unsure.length) settles = settles.filter((copy) => !hidden.has(keyOf(copy.client, copy.clock)));
-    let wrote = this.liveFollows(server, settled, !!options.follow);
+    let wrote = false;
     let transactions = 0;
     // A piece whose anchor is copied by a rescue of this repair (typing beside another replica's in a paragraph that
     // replica moved into one the iPad moved) finds it in the next round. A transaction that left rescues out to stay
@@ -1736,171 +1629,6 @@ export class MoveTracker {
         }, DOCUMENT_REPAIR_ORIGIN);
     }
     return wrote;
-  }
-
-  /**
-   * Own typing the server does not hold, still shown in a text node another replica moved characters out of, that was
-   * written before that move and after a unit it moved (`liveAnchor`): written after that unit's copy, and deleted where
-   * it was, in the repair's own delete set. Each anchor's typing goes whole in one transaction within a row, or stays.
-   * The moves are forgotten once looked at, followed or not (`follow`): typing written since came after them.
-   */
-  private liveFollows(server: Y.Snapshot, settled: readonly Y.ID[], follow: boolean): boolean {
-    if (!this.charMoves.length) return false;
-    if (!follow) {
-      this.charMoves = [];
-      return false;
-    }
-    // A copy this read settles goes, or stays as it is: it does not follow.
-    const settling = new IdSet();
-    for (const id of settled) settling.add(id.client, id.clock, 1);
-    const byText = new Map<Y.XmlText, CharMove[]>();
-    for (const move of this.charMoves) {
-      if (move.text._item?.deleted) continue;
-      const list = byText.get(move.text);
-      if (list) list.push(move);
-      else byText.set(move.text, [move]);
-    }
-    this.charMoves = [];
-    const rescues: Rescue[] = [];
-    for (const [text, moves] of byText) {
-      let current: Rescue | undefined;
-      let piece: Piece | undefined;
-      // The typing keeps the formatting it showed: the marks the move deleted with the text count.
-      const moved = moves.map((move) => move.formats);
-      const formats = (id: Y.ID) => moved.some((set) => set.has(id));
-      const close = () => {
-        if (piece && current) current.pieces.push(this.content(text as unknown as Y.AbstractType<unknown>, piece, server, formats));
-        piece = undefined;
-      };
-      for (let item = text._start; item; item = item.right) {
-        if (item.deleted || !item.countable || !(item.content instanceof Y.ContentString) || !this.own.has(item.id.client)) {
-          // Deleted units between two pieces of one anchor (a correction) leave them one rescue.
-          if (!item.deleted && item.countable) {
-            close();
-            current = undefined;
-          }
-          continue;
-        }
-        for (let offset = 0; offset < item.length; offset++) {
-          const unit = Y.createID(item.id.client, item.id.clock + offset);
-          const anchor = this.typedUnsent(unit) && !settling.has(unit) ? this.liveAnchor(item, offset, text, moves) : undefined;
-          if (!anchor) {
-            close();
-            current = undefined;
-            continue;
-          }
-          if (!current || current.anchor.id.client !== anchor.id.client || current.anchor.id.clock !== anchor.id.clock) {
-            close();
-            current = { anchor, pieces: [] };
-            rescues.push(current);
-          }
-          if (piece && piece.item === item && piece.to === offset) piece.to++;
-          else {
-            close();
-            piece = { item, from: offset, to: offset + 1 };
-          }
-        }
-      }
-      close();
-    }
-    let wrote = false;
-    let batch: Rescue[] = [];
-    let used = 0;
-    const flush = () => {
-      if (!batch.length) return;
-      const writing = batch;
-      batch = [];
-      used = 0;
-      this.doc.transact(() => {
-        for (const rescue of writing) wrote = this.writeLive(rescue) || wrote;
-      }, DOCUMENT_REPAIR_ORIGIN);
-    };
-    for (const rescue of rescues) {
-      if (!rescue.pieces.length) continue;
-      const bytes = rescue.pieces.reduce((sum, piece) => sum + estimatedBytes(piece), 0);
-      if (bytes > MAX_REPAIR_BYTES) continue;
-      if (used + bytes > MAX_REPAIR_BYTES) flush();
-      batch.push(rescue);
-      used += bytes;
-    }
-    flush();
-    return wrote;
-  }
-
-  /**
-   * Where a unit of own typing goes when it follows (`liveFollows`): after the copy of the unit it was written after,
-   * which another replica's move in `moves` took after the typing was written, while that copy is shown. Written after
-   * is the unit before it in its item, or the unit its item was written after (`origin`), through own typing the server
-   * does not hold. Undefined otherwise: it stays.
-   */
-  private liveAnchor(item: Y.Item, offset: number, text: Y.XmlText, moves: readonly CharMove[]): Anchor | undefined {
-    const id = Y.createID(item.id.client, item.id.clock + offset);
-    let at: Unit = { item, offset };
-    for (let step = 0; step < MAX_CHAIN; step++) {
-      let origin: Y.ID | null;
-      if (at.offset > 0) {
-        const { client, clock } = at.item.id;
-        const held = this.own.has(client) ? (this.held.get(client) ?? 0) : Infinity;
-        // The units before it in its item, from the first the server does not hold, were typed one after another.
-        origin = held > clock + at.offset - 1 ? Y.createID(client, clock + at.offset - 1) : held > clock ? Y.createID(client, held - 1) : at.item.origin;
-      } else origin = at.item.origin;
-      if (!origin) return undefined;
-      if (!this.unheld(origin.client, origin.clock)) {
-        const after = origin;
-        const copy = this.otherIndex.get(after.client, after.clock);
-        if (!copy || !moves.some((move) => move.sources.has(after) && id.clock < (move.written.get(id.client) ?? 0))) return undefined;
-        return this.shownCopy(copy);
-      }
-      if (!this.typedUnsent(origin)) return undefined;
-      const unit = itemAt(this.doc, origin);
-      if (!unit || unit.item.parent !== text) return undefined;
-      at = unit;
-    }
-    return undefined;
-  }
-
-  /**
-   * Whether an own unit the server does not hold is typing: not a copy an own move made (`copiedFrom`), nor what an undo
-   * or redo wrote again.
-   */
-  private typedUnsent(id: Y.ID): boolean {
-    return this.unheld(id.client, id.clock) && !this.copiedFrom(id) && !this.rewrittenFrom.get(id.client, id.clock);
-  }
-
-  /** After a copy, or its live final copy, while one is shown. */
-  private shownCopy(copy: Y.ID): Anchor | undefined {
-    const unit = itemAt(this.doc, copy);
-    const shown = unit && !unit.item.deleted ? unit : this.finalCopy(copy);
-    return shown ? { id: unitId(shown), after: true } : undefined;
-  }
-
-  /** Writes typing that follows (`liveFollows`) after its anchor and deletes it where it was: an own move. */
-  private writeLive(rescue: Rescue): boolean {
-    const unit = itemAt(this.doc, rescue.anchor.id);
-    const text = unit?.item.parent;
-    if (!unit || unit.item.deleted || !(text instanceof Y.XmlText)) return false;
-    const client = this.doc.clientID;
-    const start = Y.getState(this.doc.store, client);
-    let index = liveIndex(text, unit.item) + unit.offset + 1;
-    for (const piece of rescue.pieces) {
-      text.insert(index, piece.text!, piece.attributes);
-      index += piece.text!.length;
-    }
-    const copies: Y.ID[] = [];
-    for (const { item, from, to } of itemsIn(this.doc, client, [{ clock: start, len: Y.getState(this.doc.store, client) - start }]))
-      if (item.content instanceof Y.ContentString) for (let offset = from; offset < to; offset++) copies.push(Y.createID(client, item.id.clock + offset));
-    const sources = rescue.pieces.flatMap((piece) => Array.from({ length: piece.len }, (_, k) => Y.createID(piece.id.client, piece.id.clock + k)));
-    deleteUnits(this.doc, sources);
-    const pairs: Pair[] = [];
-    for (let k = 0; k < Math.min(copies.length, sources.length); k++) {
-      this.ownIndex.add(sources[k]!, copies[k]!);
-      pairs.push({ source: sources[k]!, copy: copies[k]!, settles: false });
-    }
-    if (pairs.length) {
-      this.changes++;
-      this.addMoves(pairs);
-    }
-    return true;
   }
 
   /**
@@ -2071,11 +1799,11 @@ export class MoveTracker {
    * showed (another replica's: what the server shows; own: what it held when another replica's deletion took it),
    * without what a known move copied elsewhere.
    */
-  private content(parent: Y.AbstractType<unknown>, piece: Piece, server: Y.Snapshot, formats?: (id: Y.ID) => boolean): RescuedPiece {
+  private content(parent: Y.AbstractType<unknown>, piece: Piece, server: Y.Snapshot): RescuedPiece {
     const { item, from, to } = piece;
     const id = Y.createID(item.id.client, item.id.clock + from);
     const content = item.content;
-    const attributes = formatsBefore(parent, item, server, this.own, formats);
+    const attributes = formatsBefore(parent, item, server, this.own);
     if (content instanceof Y.ContentString) return { id, len: to - from, text: content.str.slice(from, to), attributes };
     if (content instanceof Y.ContentEmbed) return { id, len: 1, embed: content.embed as object, attributes };
     if (content instanceof Y.ContentType) {
@@ -2295,19 +2023,13 @@ function liveIndex(parent: { _start: Y.Item | null }, item: Y.Item): number {
   return index;
 }
 
-/** The formatting at `item` in `parent` as the server shows it, own formats counted too, and those `also` names. */
-function formatsBefore(
-  parent: Y.AbstractType<unknown>,
-  item: Y.Item,
-  server: Y.Snapshot,
-  own: ReadonlySet<number>,
-  also?: (id: Y.ID) => boolean,
-): Record<string, unknown> {
+/** The formatting at `item` in `parent` as the server shows it, own formats counted too. */
+function formatsBefore(parent: Y.AbstractType<unknown>, item: Y.Item, server: Y.Snapshot, own: ReadonlySet<number>): Record<string, unknown> {
   const attributes: Record<string, unknown> = {};
   if (!(parent instanceof Y.XmlText)) return attributes;
   for (let current = parent._start; current && current !== item; current = current.right) {
     if (!(current.content instanceof Y.ContentFormat)) continue;
-    if (!visibleIn(server, current.id) && !own.has(current.id.client) && !also?.(current.id)) continue;
+    if (!visibleIn(server, current.id) && !own.has(current.id.client)) continue;
     const { key, value } = current.content;
     if (value === null) delete attributes[key];
     else attributes[key] = value;

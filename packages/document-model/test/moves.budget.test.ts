@@ -117,31 +117,6 @@ describe("a change from the browser, read by the iPad", () => {
     });
     check("browser deletes 5,000 paragraphs", timed(start, Y.encodeStateAsUpdate(web, before)));
   }, 120_000);
-
-  test("Enter in the middle of a paragraph of 100,000 characters: the characters it moves are compared within the bounds", () => {
-    const start = origin((fragment) => {
-      const paragraph = new Y.XmlElement("paragraph");
-      const text = new Y.XmlText();
-      text.insert(0, "abcdefghij".repeat(10_000));
-      paragraph.insert(0, [text]);
-      fragment.insert(0, [paragraph]);
-    });
-    const web = replica(start);
-    const before = Y.encodeStateVector(web);
-    // As y-tiptap's Enter writes it: the paragraph and its text node stay, the text after the caret moves.
-    web.transact(() => {
-      const fragment = web.getXmlFragment(field);
-      const text = (fragment.get(0) as Y.XmlElement).get(0) as Y.XmlText;
-      const tail = text.toString().slice(50_000);
-      text.delete(50_000, text.length - 50_000);
-      const paragraph = new Y.XmlElement("paragraph");
-      const moved = new Y.XmlText();
-      moved.insert(0, tail);
-      paragraph.insert(0, [moved]);
-      fragment.insert(1, [paragraph]);
-    });
-    check("browser presses Enter in a paragraph of 100,000 characters", timed(start, Y.encodeStateAsUpdate(web, before)));
-  }, 120_000);
 });
 
 describe("a change made on the iPad", () => {
