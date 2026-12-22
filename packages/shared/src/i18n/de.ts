@@ -886,6 +886,7 @@ export const de: Catalogue = {
   "error.documentUpdateExpired": "Diese Dokumentänderung liegt außerhalb des Wiederholungszeitraums.",
   "error.documentUpdateIdReused": "Diese ID wird bereits für eine andere Dokumentänderung verwendet.",
   "error.documentClockSkew": "Korrigiere vor dem erneuten Versuch die Gerätezeit.",
+  "error.documentUpdateHidesContent": "Jemand hat diesen Teil des Dokuments inzwischen geändert. Lies das Dokument erneut, bevor du diese Änderungen sendest.",
   "lock.badge": "Gesperrt",
   "lock.databaseHint": "Gesperrt: Spalten und Ansichten können nicht geändert werden, Zeilen können weiterhin hinzugefügt und ausgefüllt werden.",
   "lock.keywords": "sperren entsperren schreibgeschützt nur lesen einfrieren lock unlock",

@@ -882,6 +882,7 @@ export const es: Catalogue = {
   "error.documentUpdateExpired": "Este cambio está fuera del plazo de reintento.",
   "error.documentUpdateIdReused": "Este ID ya se usa para otro cambio del documento.",
   "error.documentClockSkew": "Corrige la hora del dispositivo antes de volver a intentarlo.",
+  "error.documentUpdateHidesContent": "Alguien ha cambiado esta parte del documento mientras tanto. Vuelve a leer el documento antes de enviar estos cambios.",
   "lock.badge": "Bloqueada",
   "lock.databaseHint": "Bloqueada: las columnas y las vistas no se pueden cambiar; aún se pueden añadir y rellenar filas.",
   "lock.keywords": "bloquear desbloquear candado solo lectura congelar lock unlock",
