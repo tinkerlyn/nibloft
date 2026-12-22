@@ -1,16 +1,19 @@
 import { hasHeldEdits, readPendingEditHolds, reconcilePendingEdits, rememberPendingEditHolds, visibleCommand, visibleFileCell } from "../../policy/pending";
 import { captureFromRow, readCaptures } from "../../capture/queue";
-import { endAccountDocumentAccess, exportedDocumentUpdates, exportedDraftTexts, salvagedDraftTexts } from "../../document/edit/access";
+import { endAccountDocumentAccess, endDocumentAccess, endDraftAccess, exportedDocumentUpdates, exportedDraftTexts } from "../../document/edit/access";
+import { ConnectionError } from "../../connection/errors";
 import { isReauthentication, type AccountRecoveryReason, type ConnectionState } from "../../connection/types";
 import type { FileIntent } from "../../file/create";
 import { holdFilesAtAccountEnd } from "../../file/queue";
 import { quarantinedRecoveryFiles, readRecoveryFiles, type RecoveryFiles } from "../../file/recovery";
 import { purgeInk } from "../../ink/sync/cache";
 import { countInk, readInkExport, salvageInkExport } from "../../ink/sync/recovery";
-import { deadlineScopesTable, readFileDeadlineScopes, rememberFileDeadlineScopes } from "../../policy/file-access";
-import { purgeReplicaDerivedData, ReplicaError, type AccountIdentity, type QuarantineSalvage, type ReadTransaction, type Replica, type Task } from "../../storage";
+import { confirmsPersonalWorkspace, deadlineScopesTable, readFileDeadlineScopes, rememberFileDeadlineScopes } from "../../policy/file-access";
+import { fenceDocumentsForPolicy, hasDocumentEditHolds, personalDocumentsForSignOut, visibleDocumentEdits } from "../../policy/document-access";
+import { purgeReplicaDerivedData, ReplicaError, type AccountIdentity, type QuarantineSalvage, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import type { ReplicaManager } from "../../storage/manager";
-import { base64url, readCatalogState } from "../../sync/catalog";
+import { guardCommit } from "../../storage/transaction";
+import { base64url, readCatalogState, readFrames } from "../../sync/catalog";
 import type { SyncEngine } from "../../sync/engine";
 import { readOutbox } from "../../sync/outbox";
 import { scrubPersonal } from "../../sync/personal/store";
@@ -22,7 +25,7 @@ export type RecoveryIntent = {
   scrubbed?: true;
   personalScrubbed?: true;
   inkScrubbed?: true;
-  /** Unsent Document rows became recovery text in the scrub (`endAccountDocumentAccess`); earlier releases kept them. */
+  /** The replica's Document recovery scrub has completed. */
   documentScrubbed?: true;
   deferred?: true;
   expiredSession?: string | null;
@@ -36,6 +39,17 @@ const accessEnded = (reason?: AccountRecoveryReason) =>
   reason === "session_revoked" || reason === "session_expired" || reason === "needs_sign_in";
 
 const scrubbed = (intent: RecoveryIntent) => !!(intent.scrubbed && intent.personalScrubbed && intent.inkScrubbed && intent.documentScrubbed);
+
+function* fenceRecoveryDocuments(tx: WriteTransaction, replica: Replica, reason?: AccountRecoveryReason) {
+  const catalog = yield* readCatalogState(tx);
+  if (!catalog && (yield* tx.all("SELECT 1 FROM sync_recovery WHERE phase = 'choice'")).length) return;
+  yield* fenceDocumentsForPolicy(tx, replica, yield* readFrames(tx), {
+    session: reason === undefined && !replica.restoredFromBackup && !catalog?.reset ? catalog?.session : undefined,
+    generation: catalog?.watermark.incarnation,
+    recovery: reason !== undefined || replica.restoredFromBackup || !catalog || !!catalog.reset,
+    isolatedPersonalRecovery: reason === "sign_out",
+  });
+}
 
 export interface RecoveryJournal {
   load(): Promise<RecoveryIntent | null>;
@@ -145,8 +159,20 @@ export class AccountRecovery {
     await this.journal.save(intent!);
     if (replica) {
       await replica.write(function* (tx) {
+        const catalog = yield* readCatalogState(tx);
+        if (intent!.reason === "sign_out" && catalog && !catalog.reset && !replica.restoredFromBackup) {
+          const personal = yield* personalDocumentsForSignOut(tx, replica, catalog.session, catalog.watermark.incarnation);
+          for (const { page_id, workspace_id, session, generation } of personal) {
+            guardCommit(tx, () => {
+              if (!confirmsPersonalWorkspace(replica, session, generation, workspace_id)) throw new ConnectionError("cancelled");
+            });
+            yield* endDocumentAccess(tx, page_id, true);
+            yield* endDraftAccess(tx, page_id, "access", true);
+          }
+        }
         yield* holdFilesAtAccountEnd(tx, intent!.reason);
         yield* reconcilePendingEdits(tx, replica, undefined, false, accessEnded(intent!.reason));
+        yield* fenceRecoveryDocuments(tx, replica, intent!.reason);
         yield* tx.run(
           { table: "sync_recovery" },
           "INSERT INTO sync_recovery VALUES (1, ?, 'purge') ON CONFLICT(singleton) DO UPDATE SET reason = excluded.reason",
@@ -234,8 +260,8 @@ export class AccountRecovery {
       await replica.write(function* (tx) {
         const fileDeadlineScopes = yield* readFileDeadlineScopes(tx);
         const editHolds = yield* readPendingEditHolds(tx);
-        // The session ended for good: editor rows become recovery text before the server's data goes.
         yield* endAccountDocumentAccess(tx);
+        yield* tx.run({ table: "sync_recovery" }, "UPDATE sync_recovery SET phase = 'choice'");
         yield* purgeReplicaDerivedData(tx);
         yield* rememberFileDeadlineScopes(tx, fileDeadlineScopes);
         yield* rememberPendingEditHolds(tx, editHolds);
@@ -325,7 +351,8 @@ export class AccountRecovery {
       active = true;
       if (await replica.write(function* (tx) {
         yield* reconcilePendingEdits(tx, replica, undefined, false, accessEnded(reason));
-        return (yield* hasHeldEdits(tx)) || (yield* readRecoveryFiles(tx, replica, reason)).locked;
+        yield* fenceRecoveryDocuments(tx, replica, reason);
+        return (yield* hasDocumentEditHolds(tx)) || (yield* hasHeldEdits(tx)) || (yield* readRecoveryFiles(tx, replica, reason)).locked;
       })) return true;
     } catch (error) {
       if (!(error instanceof ReplicaError) || error.code !== "corrupt") throw error;
@@ -334,7 +361,7 @@ export class AccountRecovery {
     // The active copy holds the account lease. Keep the parked image until it can be checked.
     if (active) return true;
     const salvage = await this.manager.salvageQuarantined(this.identity);
-    return quarantinedEditsLocked(salvage, reason) || quarantinedRecoveryFiles(salvage, reason).locked;
+    return quarantinedDocumentsLocked(salvage) || quarantinedEditsLocked(salvage, reason) || quarantinedRecoveryFiles(salvage, reason).locked;
   }
 
   private async sharePendingWork(
@@ -350,6 +377,7 @@ export class AccountRecovery {
       await replica.write(function* (tx) {
         const catalog = yield* readCatalogState(tx);
         yield* reconcilePendingEdits(tx, replica, reason === undefined && !replica.restoredFromBackup ? catalog?.session : undefined, false, accessEnded(reason));
+        yield* fenceRecoveryDocuments(tx, replica, reason);
       });
       data = await readPendingWork(replica, readInkExport, { reason });
       const filePages = data.filePages?.files.map(({ file }) => file) ?? [];
@@ -391,37 +419,6 @@ export class AccountRecovery {
       const paths = new Map(recovered.authoredOriginals.map(({ hash, path }) => [hash, path]));
       const covers = coverAttachmentExport(coverDrafts, paths);
       const pdfs = pdfAttachmentExport(filePages.files.map(({ file }) => file), paths);
-      const document = recovered.featureWork.Document ?? {};
-      for (const table of ["document_edits", "document_draft_edits", "document_drafts"]) {
-        if (document[table] && !document[table].exact && !unreadable.includes(table)) unreadable.push(table);
-      }
-      const rowsOf = (rows: readonly Record<string, unknown>[]) =>
-        rows.flatMap((row) =>
-          typeof row.page_id === "string" && typeof row.operation_id === "string" && row.bytes instanceof Uint8Array
-            ? [{ page_id: row.page_id, operation_id: row.operation_id, bytes: row.bytes }]
-            : [],
-        );
-      const typedOf = (rows: readonly Record<string, unknown>[] = []) =>
-        rows.flatMap(({ page_id, operation_id, typed }) =>
-          typeof page_id === "string" && typeof operation_id === "string" && typeof typed === "string" ? [{ page_id, operation_id, typed }] : [],
-        );
-      const salvagedUpdates = rowsOf(recovered.documentUpdates);
-      // The storage layer salvages recovery text itself, whatever the features registered.
-      const detached = rowsOf(recovered.detachedUpdates);
-      const edits = typedOf(document.document_edits?.rows);
-      // Draft rows are offered as the text each save typed, never as bytes, as on a readable replica.
-      const drafts =
-        document.document_drafts && document.document_drafts.exact
-          ? document.document_drafts.rows.flatMap(({ page_id, create_id }) =>
-              typeof page_id === "string" && typeof create_id === "string" ? [{ page_id, create_id }] : [],
-            )
-          : document.document_drafts
-            ? undefined
-            : [];
-      const updates = exportedDocumentUpdates(
-        [...salvagedUpdates, ...detached],
-        [...edits, ...salvagedDraftTexts(salvagedUpdates, detached, edits, typedOf(document.document_draft_edits?.rows), drafts)],
-      );
       const cells = fileCellExport(
         (editLock ? [] : recovered.featureWork.D02?.database_file_uploads?.rows ?? []).flatMap((row) =>
           ["id", "database_id", "row_id", "property_id", "row_title", "property_name", "hash", "filename", "media_type"].every(
@@ -434,23 +431,15 @@ export class AccountRecovery {
         ),
         paths,
       );
+      if (quarantinedDocumentsLocked(recovered) && !commands.length && !captures.length && !ink.count &&
+          !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length) return { shared: false, canPurge: false };
       const shared = await share(
         formatExport(
-          summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count + (includeUpdatesInCount ? updates.length : 0)),
+          summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count),
           {
             commands,
             ...ink.fields,
-            documentUpdates: updates.flatMap(({ page_id, operation_id, bytes }) =>
-              bytes instanceof Uint8Array
-                ? [
-                    {
-                      pageId: page_id,
-                      operationId: operation_id,
-                      updateBase64url: base64url(bytes),
-                    },
-                  ]
-                : [],
-            ),
+            documentUpdates: [],
             ...(captures.length && { captures }),
             ...(covers.metadata.length && { coverDrafts: covers.metadata }),
             ...(pdfs.metadata.length && { filePages: pdfs.metadata }),
@@ -476,12 +465,14 @@ export class AccountRecovery {
     ) return { shared: false, canPurge: false };
     const unreadable = [...ink.unreadable];
     if (await this.manager.hasQuarantine(this.identity)) unreadable.push("quarantine");
-    const stillAuthorized = commands.length || ink.count || captures.length || fileCells.count || filePages?.files.length
+    const stillAuthorized = commands.length || ink.count || captures.length || fileCells.count || filePages?.files.length || documentUpdates.length
       ? async () => {
           const current = await replica.write(function* (tx) {
             const catalog = yield* readCatalogState(tx);
             yield* reconcilePendingEdits(tx, replica, reason === undefined && !replica.restoredFromBackup ? catalog?.session : undefined, false, accessEnded(reason));
+            yield* fenceRecoveryDocuments(tx, replica, reason);
             return {
+              documents: new Set((yield* readShareableDocumentUpdates(tx)).map(({ page_id }) => page_id)),
               edits: new Set((yield* readOutbox(tx, true)).map(({ id }) => id)),
               ink: (yield* readInkExport(tx)).fields,
               captures: new Set((yield* readCaptures(tx)).map(({ id }) => id)),
@@ -493,6 +484,7 @@ export class AccountRecovery {
           return data.entries.every(({ id }) => current.edits.has(id)) &&
             captures.every(({ id }) => current.captures.has(id)) &&
             data.fileCells.every(({ id }) => current.fileCells.has(id)) &&
+            data.updates.every(({ page_id }) => current.documents.has(page_id)) &&
             (!ink.count || JSON.stringify(current.ink) === JSON.stringify(data.ink.fields)) &&
             (!filePages?.files.length || (await filesStillShareable(replica, filePages, reason) && filePages.allowed()));
         }
@@ -533,6 +525,12 @@ export class AccountRecovery {
   }
 }
 
+function quarantinedDocumentsLocked(salvage: QuarantineSalvage) {
+  const pending = (counts: QuarantineSalvage["counts"]["documentUpdates"] | undefined) => !counts?.exact || counts.unreadable > 0 || counts.recovered > 0;
+  return pending(salvage.counts?.documentUpdates) || pending(salvage.counts?.detachedUpdates) ||
+    Object.values(salvage.featureWork.Document ?? {}).some(pending);
+}
+
 function quarantinedEditsLocked(salvage: QuarantineSalvage, reason?: AccountRecoveryReason) {
   const sync = salvage.featureWork.R02;
   const journals = [
@@ -558,27 +556,28 @@ async function filesStillShareable(replica: Replica, snapshot: RecoveryFiles, re
     current.files.some((entry) => JSON.stringify(entry.file) === JSON.stringify(file)));
 }
 
+function* readShareableDocumentUpdates(tx: ReadTransaction) {
+  // The pending rows and the typed text are read from the same authorized snapshot.
+  const updates = yield* tx.all<{ page_id: string; operation_id: string; bytes: Uint8Array }>(
+    `SELECT page_id, operation_id, bytes FROM (
+       SELECT 0 AS source, sequence, page_id, operation_id, bytes FROM document_updates WHERE origin = 'local' AND acknowledged = 0
+       UNION ALL SELECT 1, sequence, page_id, operation_id, bytes FROM sync_detached_updates
+     ) u WHERE ${visibleDocumentEdits("u.page_id")} GROUP BY page_id, operation_id, bytes ORDER BY min(source), min(sequence)`,
+  );
+  const texts = yield* tx.all<{ page_id: string; operation_id: string; typed: string }>(
+    `SELECT page_id, operation_id, typed FROM document_edits WHERE ${visibleDocumentEdits("document_edits.page_id")}`,
+  );
+  return exportedDocumentUpdates(updates, [...texts, ...(yield* exportedDraftTexts(tx))]);
+}
+
 function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => Task<T>, includeFiles?: { reason?: AccountRecoveryReason }) {
   return replica.readSnapshot(function* (tx) {
     const entries = (yield* readOutbox(tx, true, undefined, !includeFiles)).filter(
       (entry) => entry.reason !== "conflicted" || entry.command.type === "page.setCover" || entry.command.type === "page.setIcon",
     );
-    // Unsent editor and draft rows are offered as the text typed into them, never as bytes.
-    const updates = exportedDocumentUpdates(
-      yield* tx.all<{ page_id: string; operation_id: string; bytes: Uint8Array }>(
-        // A row in both tables is offered once; a page's rows keep their order, which their typed text follows.
-        `SELECT page_id, operation_id, bytes FROM (
-           SELECT 0 AS source, sequence, page_id, operation_id, bytes FROM document_updates WHERE origin = 'local' AND acknowledged = 0
-           UNION ALL SELECT 1, sequence, page_id, operation_id, bytes FROM sync_detached_updates
-         ) GROUP BY page_id, operation_id, bytes ORDER BY min(source), min(sequence)`,
-      ),
-      [
-        ...(yield* tx.all<{ page_id: string; operation_id: string; typed: string }>("SELECT page_id, operation_id, typed FROM document_edits")),
-        ...(yield* exportedDraftTexts(tx)),
-      ],
-    );
+    const updates = yield* readShareableDocumentUpdates(tx);
     const [assets] = yield* tx.all<{ count: number }>("SELECT count(*) AS count FROM replica_blob_holds WHERE reason = 'pending_upload'");
-    const editsLocked = includeFiles && (yield* hasHeldEdits(tx));
+    const editsLocked = (yield* hasDocumentEditHolds(tx)) || (includeFiles && (yield* hasHeldEdits(tx)));
     const coverDrafts = includeFiles
       ? (yield* tx.all<CoverExportRow>("SELECT command_id, hash, size, filename, content_type FROM page_cover_drafts WHERE hash IS NOT NULL"))
           .filter(({ command_id }) => entries.some(({ id }) => id === command_id))

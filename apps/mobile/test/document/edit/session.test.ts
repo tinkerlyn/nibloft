@@ -76,8 +76,8 @@ function browser(w: World, pageId = "p") {
 }
 
 /** A world with one page holding `body`, downloaded, and a pane open on it. */
-async function opened(body: readonly ContentNode[] = [p("alpha")]) {
-  const w = await world(cleanup);
+async function opened(body: readonly ContentNode[] = [p("alpha")], team = false) {
+  const w = await world(cleanup, undefined, { team });
   seed(w, body);
   const d = await w.launch();
   await d.download();
@@ -892,6 +892,21 @@ describe("budget", () => {
 });
 
 describe("access", () => {
+  it("destroys the live team Document and keeps its journal opaque when access ends", async () => {
+    const { d, a } = await opened([p("alpha")], true);
+    expect(a.type(" pending").status).toBe("applied");
+    await d.settle();
+    const before = await d.replica.read("SELECT operation_id, bytes FROM document_updates WHERE acknowledged = 0");
+    expect(before).toHaveLength(1);
+    await d.publish({ frames: [] });
+    await d.settle();
+    expect(state(d)).toEqual({ status: "ended" });
+    expect(d.documents.get("p")!().isDestroyed).toBe(true);
+    expect(a.type("more")).toMatchObject({ status: "refused", reason: "read-only" });
+    expect(await d.recovered()).toBeUndefined();
+    expect(await d.replica.read("SELECT operation_id, bytes FROM document_updates WHERE acknowledged = 0")).toEqual(before);
+  });
+
   it("closes and destroys the document when access ends while a pane is open, keeping only the typed text", async () => {
     const { w, d, a } = await opened([p("alpha secretword")]);
     expect(a.type(" typedword").status).toBe("applied");

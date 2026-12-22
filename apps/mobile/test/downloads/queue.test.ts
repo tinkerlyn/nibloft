@@ -269,7 +269,7 @@ it("grant loss clears downloaded bytes and queued rows, and same-ID accounts and
 
 it("lock and sign-out fence downloads, and recovery purges them while preserving local work", async () => {
   const f = await open(await root());
-  await catalog(f.replica, [space(), page("file"), page("pending")]);
+  await catalog(f.replica, [space(), { ...space("personal"), kind: "account" }, page("file"), page("pending", "personal")]);
   await ready(f, "file");
   const uri = (await f.queue.readAsset("file", "file"))!;
   await f.replica.write(function* (tx) {

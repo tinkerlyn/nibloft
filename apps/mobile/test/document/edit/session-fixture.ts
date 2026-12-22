@@ -176,17 +176,17 @@ export type Fault = {
  * learns as this iPad's own. Yjs orders concurrent inserts by client ID, so a run that should repeat exactly draws them
  * from its seed.
  */
-export async function world(cleanup: (() => Promise<unknown>)[], pages: PageFrame[] = [page("p")], options: { clientIds?: () => number } = {}) {
+export async function world(cleanup: (() => Promise<unknown>)[], pages: PageFrame[] = [page("p")], options: { clientIds?: () => number; team?: boolean } = {}) {
   const time = manualTime();
   const server = new FakeServer(() => time.real());
   cleanup.push(async () => server.destroy());
   const newId = () => uuid7(randomBytes(16), time.real());
   /** Another iPad of the same account, with its own replica, catalog, faults and request log, on the same server. */
-  const device = () => ipad(cleanup, time, server, newId, pages, options.clientIds);
+  const device = () => ipad(cleanup, time, server, newId, pages, options.clientIds, options.team);
   return { time, server, newId, device, ...device() };
 }
 
-function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: FakeServer, newId: () => string, pages: PageFrame[], clientIds?: () => number) {
+function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: FakeServer, newId: () => string, pages: PageFrame[], clientIds?: () => number, team = false) {
   const seeded = new WeakSet<Y.Doc>();
   const root = makeTestTempDir("nibloft-session-");
   cleanup.push(() => removeTestTempDir(root));
@@ -380,7 +380,7 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
           captureTargetPageId: null,
           trash: { pages: catalog.trash.map(trashed), more: false },
         },
-        space(),
+        { ...space(), kind: team ? "shared" : "account" },
         ...catalog.frames,
       ] as Catalog;
       catalog.seq++;

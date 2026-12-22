@@ -20,6 +20,7 @@ import { accountLayout } from "../../../storage/layout";
 import { ReplicaManager } from "../../../storage/manager";
 import { pendingSyncWork } from "../../../sync/outbox";
 import { currentSession } from "../../../../test/connection/real-server.mjs";
+import { catalog, page, space } from "../../../../test/downloads/fixtures";
 import { nodeFiles, nodeSql } from "../../../../test/storage/node-driver";
 import { deletionServer } from "./server-fixture.mjs";
 
@@ -1012,6 +1013,7 @@ it("restores only positive deletion probe deadlines from the catalog", async () 
 it("counts the exported commands and documents together and names both kinds of unexported file work", async () => {
   const f = await fixture();
   const { replica } = await f.seed(f.identity);
+  await catalog(replica, [space(), page("page")]);
   await replica.write(function* (tx) {
     yield* appendDocumentUpdate(tx, { pageId: "page", operationId: "local", bytes: recoveryUpdate("Typed offline"), origin: "local" });
     yield* tx.run(

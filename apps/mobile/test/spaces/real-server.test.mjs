@@ -506,7 +506,7 @@ it("leaves as a direct member and drops a switched account's in-flight result", 
   expect((await next.engine.refreshSpaceCatalog()).spaces.map(({ id }) => id)).toContain(space);
 });
 
-it("purges confirmed deletes immediately with the same page grant-loss handling and syncs other devices", async () => {
+it("purges a confirmed space deletion and locks pending work on the device that sees only the removal", async () => {
   const { device, browsers } = fixture;
   const ipad = await device("deleteOwner", "delete-space");
   const otherDevice = await device("deleteOwner", "delete-space-other");
@@ -543,12 +543,15 @@ it("purges confirmed deletes immediately with the same page grant-loss handling 
   await otherDevice.engine.refreshSpaceCatalog();
   for (const { engine, replica } of [ipad, otherDevice]) {
     expect((await engine.readSpaceCatalog()).spaces.map(({ id }) => id)).not.toContain(space);
-    for (const table of ["document_updates", "replica_search_entries", "download_pages"]) {
+    for (const table of ["replica_search_entries", "download_pages"]) {
       expect(await replica.read(`SELECT 1 FROM ${table} WHERE page_id = ?`, [page]), table).toEqual([]);
     }
-    // The unsent row is kept as the text it typed.
-    expect(await replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toEqual([{ operation_id: RECOVERED_TEXT }]);
   }
+  expect(await ipad.replica.read("SELECT operation_id FROM document_updates WHERE page_id = ?", [page])).toEqual([]);
+  expect(await ipad.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toEqual([{ operation_id: RECOVERED_TEXT }]);
+  expect(await otherDevice.replica.read("SELECT operation_id FROM document_updates WHERE page_id = ?", [page])).toEqual([{ operation_id: "pending-doc" }]);
+  expect(await otherDevice.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: page }]);
+  expect(await otherDevice.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toEqual([]);
 });
 
 it("shares the lookup rate limit and returns Retry-After without automatically sending a second lookup", async () => {
@@ -680,8 +683,9 @@ it.each([false, true])("hides pages after leave before another sync and reconcil
 
   await ipad.engine.refreshSpaceCatalog();
   expect(await ipad.replica.read("SELECT key FROM sync_frames WHERE key = ?", ["page:" + page])).toHaveLength(keepGroup ? 1 : 0);
-  expect(await ipad.replica.read("SELECT operation_id FROM document_updates WHERE page_id = ?", [page])).toHaveLength(keepGroup ? 1 : 0);
-  expect(await ipad.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toHaveLength(keepGroup ? 0 : 1);
+  expect(await ipad.replica.read("SELECT operation_id FROM document_updates WHERE page_id = ?", [page])).toEqual([{ operation_id: "unsent" }]);
+  expect(await ipad.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toEqual([]);
+  expect(await ipad.replica.read("SELECT page_id FROM document_edit_holds")).toEqual(keepGroup ? [] : [{ page_id: page }]);
 });
 
 function delayNextRefresh(engine) {

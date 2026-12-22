@@ -20,6 +20,19 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
+it.each(["draft", "editor"] as const)("keeps a team row's %s update locked until an exact resource check", async (kind) => {
+  const d = await unsentRow(kind, true);
+  await d.remove("r1");
+  expect(await d.replica.read("SELECT page_id, database_id FROM document_edit_holds")).toEqual([{ page_id: "r1", database_id: DB }]);
+  expect(await d.drafts.read("r1")).toBeUndefined();
+  expect((await d.unsent()).map(({ operation_id }) => operation_id)).toEqual(d.before);
+  expect(await d.readable("r2")).toBe(true);
+  await d.upsert("r1");
+  await d.flush();
+  expect(d.sent()).toEqual([]);
+  expect((await d.unsent()).map(({ operation_id }) => operation_id)).toEqual(d.before);
+});
+
 describe.each(["draft", "editor"] as const)("a database row with an unsent %s row, trashed on the web", (kind) => {
   it("the batch first: held, and still once the catalog shows the trash; restored, it sends its row", async () => {
     const d = await unsentRow(kind);

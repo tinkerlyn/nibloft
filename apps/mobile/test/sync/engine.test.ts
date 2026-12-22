@@ -9,7 +9,7 @@ import { SqlitePreferences } from "../../src/account/preferences/queue";
 import { PreferenceSync } from "../../src/account/preferences/sync";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
 import { apiError, ConnectionError } from "../../src/connection/errors";
-import { readRecoveredText, recoveryUpdate } from "../../src/document/edit/access";
+import { recoveryUpdate } from "../../src/document/edit/access";
 import { pendingFileWork } from "../../src/file/queue";
 import { personalTransport } from "../../src/sync/personal/wire";
 import { accountKey } from "../../src/connection/types";
@@ -1655,10 +1655,9 @@ describe("sync journal", () => {
     expect(await engine.readNotSent()).toEqual([]);
     expect(await replica.read("SELECT substr(scope, length('sync-pending-access:command:') + 1) AS id FROM replica_cursors WHERE stream = 'sync-pending-access' AND scope GLOB 'sync-pending-access:command:*'")).toHaveLength(1);
     expect(await replica.read("SELECT * FROM replica_search_entries")).toEqual([]);
-    expect(await replica.read("SELECT * FROM document_updates")).toEqual([]);
-    // The unsent row becomes recovery text, the text it typed; its bytes are kept nowhere.
-    expect(await replica.read("SELECT operation_id FROM sync_detached_updates")).toEqual([{ operation_id: "recovered-text" }]);
-    expect(await replica.readSnapshot((tx) => readRecoveredText(tx, pageId))).toBe("Words typed offline");
+    expect(await replica.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "pending-doc" }]);
+    expect(await replica.read("SELECT operation_id FROM sync_detached_updates")).toEqual([]);
+    expect(await replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: pageId }]);
     expect(await replica.originalPath(hash)).toBeNull();
     await expect(replica.stagingSize(extraStage)).rejects.toThrow();
   });
@@ -1919,11 +1918,10 @@ describe("account recovery", () => {
         return false;
       }, String),
     ).toBe(false);
-    expect(exports[0]).not.toContain("My unsent reply");
-    expect(exports[0]).not.toContain("Private comment text");
-    // The unsent row is kept as the text it typed, in the scrub's write.
-    expect(await replica.read("SELECT operation_id FROM document_updates")).toEqual([]);
-    expect(await replica.readSnapshot((tx) => readRecoveredText(tx, pageId))).toBe("My unsent words");
+    expect(exports).toEqual([]);
+    expect(await replica.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "local" }]);
+    expect(await replica.read("SELECT operation_id FROM sync_detached_updates")).toEqual([]);
+    expect(await replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: pageId }]);
     expect(await replica.originalPath(downloaded)).toBeNull();
     expect(await replica.originalPath(authored)).toBeTruthy();
     await expect(replica.stagingSize(downloadedStage)).rejects.toThrow();

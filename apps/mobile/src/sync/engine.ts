@@ -3,6 +3,7 @@ import type { RequestOptions } from "../connection/client";
 import { capturePermission, commandDeadlineChecks, editHeld, holdEdit, pendingAccessChange, reconcilePendingEdits, supportsPendingEdits, unappliedFileCell, visibleCommand, visibleFileCell, visibleInk } from "../policy/pending";
 import { canCreatePage } from "../sidebar/creationAccess";
 import { seedDocument } from "../document/drafts";
+import { releaseTrashHold } from "../document/edit/access";
 import { galleryDestination, gallerySnapshot, type GallerySelection } from "../gallery/creation";
 import { localDay } from "../reuse/database";
 import { needsInkSnapshot } from "../ink/sync/cache";
@@ -70,6 +71,7 @@ import {
   fingerprints,
   finishFilePurges,
   markReset,
+  purgeHeldDocumentCaches,
   readCatalogState,
   readFrames,
   removeConfirmedSpace,
@@ -123,7 +125,8 @@ import type {
 } from "./types";
 import { batchedRevisions, revisionCandidates, revisionPass } from "./revisionBatch";
 import { DevicePolicies, policyAccessEnded } from "../policy/device";
-import { attachFilePolicies, rememberWorkspacePluginDenials, workspacePolicyChange } from "../policy/file-access";
+import { attachFilePolicies, confirmedDocumentPolicyCheck, rememberWorkspacePluginDenials, workspacePolicyChange } from "../policy/file-access";
+import { documentEditHolds, fenceDocumentsForPolicy, readHeldDocuments, releaseDocumentEdits } from "../policy/document-access";
 
 const stopping = new Set(["session_expired", "session_revoked", "needs_sign_in", "signed_out", "server_identity_changed", "identity_mismatch"]);
 
@@ -213,6 +216,7 @@ export class SyncEngine {
   readonly savedSearches: SavedSearches;
   private readonly policies?: DevicePolicies;
   private policyAlarm?: ReturnType<typeof setTimeout>;
+  private documentProofRetryAt = 0;
   private readonly now: () => number;
   private readonly jitter: () => number;
 
@@ -517,7 +521,7 @@ export class SyncEngine {
       if (
         changes.some(
           ({ table, key }) =>
-            table === "sync_frames" || table === "sync_outbox" || table === "file_page_outbox" || table === "sync_recovery" ||
+            table === "sync_frames" || table === "sync_outbox" || table === "file_page_outbox" || table === "sync_recovery" || table === documentEditHolds ||
             (catalog && ["sidebar_revisions", "document_drafts", "sync_detached_updates"].includes(table)) || (table === "sync_catalog" && (catalog || key === "reset")),
         )
       )
@@ -1434,9 +1438,9 @@ export class SyncEngine {
   }
 
   /** Fences the next replay and lets accepted work drain. Recovery owns the replica from here. */
-  freeze() {
+  freeze(keepPolicyForSignOut = false) {
     this.frozen = true;
-    this.endPolicySession();
+    if (!keepPolicyForSignOut) this.endPolicySession();
     this.filePages.cancel();
     this.suspendCoverPreparation();
     this.personal?.cancelBackfill();
@@ -1660,11 +1664,19 @@ export class SyncEngine {
     }
     const replica = this.replica;
     await this.filePages.enforceDeadlines(this.policies?.enrolledScopes() ?? []);
-    await replica.write(function* (tx) {
+    const now = this.now();
+    const purged = await replica.write(function* (tx) {
+      if (yield* recoveryLocked(tx)) return false;
       const current = yield* readCatalogState(tx);
       if (boundTimer) yield* holdUnboundTimerLogs(tx);
       yield* reconcilePendingEdits(tx, replica, current?.session, false, ended, undefined, boundTimer);
+      const fenced = yield* fenceDocumentsForPolicy(tx, replica, yield* readFrames(tx), {
+        session: current?.session, generation: current?.watermark.incarnation, accessEnded: ended,
+      });
+      yield* purgeHeldDocumentCaches(tx, fenced, now);
+      return fenced.length > 0;
     });
+    if (purged) await finishFilePurges(replica);
   };
 
   selectWorkspace(id: string) {
@@ -1685,7 +1697,7 @@ export class SyncEngine {
     const catalog = await this.readSpaceCatalog();
     if (!catalog || catalog.reset || catalog.session !== session || this.frozen) return 0;
     const workspaces = catalog.spaces.map(({ id }) => id);
-    const lost = await policies.refresh(session, workspaces);
+    const lost = await policies.refresh(session, workspaces, catalog.generation);
     await this.replica.write(function* (tx) {
       const changed = yield* rememberWorkspacePluginDenials(tx, policies, session, workspaces, "timer");
       if (changed || lost.length) storageTransaction(tx).invalidate({ table: workspacePolicyChange });
@@ -1747,6 +1759,81 @@ export class SyncEngine {
         yield* reconcilePendingEdits(tx, replica, session, true, false, verifiedRows, timerDestinationSupported);
       }
     });
+    await this.recheckHeldDocuments(session);
+  }
+
+  private async recheckHeldDocuments(session: string) {
+    if (this.now() < this.documentProofRetryAt) return;
+    const replica = this.replica;
+    const transport = this.services.transport;
+    const bearer = transport.bearerRevision?.();
+    let superseded = false;
+    const stop = replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => ["sync_catalog", "sync_frames", "sync_recovery", documentEditHolds, workspacePolicyChange].includes(table))) {
+        superseded = true;
+      }
+    });
+    const current = () => !superseded && !this.frozen && !replica.closeSignal.aborted && bearer === transport.bearerRevision?.();
+    try {
+      const context = await replica.readSnapshot(function* (tx) {
+        const catalog = yield* readCatalogState(tx);
+        if (!catalog || catalog.reset || catalog.session !== session || (yield* recoveryLocked(tx))) return;
+        const holds = yield* readHeldDocuments(tx);
+        if (!holds.length) return;
+        const frames = new Map((yield* readFrames(tx)).flatMap((frame) => frame.type === "page" || frame.type === "space"
+          ? [[frame.type + ":" + frame.id, frame] as const] : []));
+        const generation = catalog.watermark.incarnation;
+        const permitted = yield* confirmedDocumentPolicyCheck(tx, replica, session);
+        const candidates = holds.filter(({ page_id, database_id, generation: original }) => {
+          if (original !== generation) return false;
+          const page = frames.get("page:" + page_id);
+          const source = database_id ? frames.get("page:" + database_id) : undefined;
+          if (page?.type === "page" && page.locked) return false;
+          return !!(page || source);
+        });
+        return { generation, permitted, candidates, frames };
+      });
+      if (!context || !current()) return;
+      const { generation, permitted, candidates, frames } = context;
+      const approved = new Map<string, string[]>();
+      for (const hold of candidates) {
+        if (!current()) return;
+        try {
+          const proof = await transport.revisions(hold.page_id, session);
+          if (proof.incarnation !== generation || proof.id !== hold.page_id) continue;
+          const location = proof.fields.location?.value;
+          if (proof.fields.lifecycle?.value !== null || proof.fields.pageType?.value !== "document" ||
+            typeof location !== "object" || location === null || Array.isArray(location) || typeof location.workspaceId !== "string" ||
+            (hold.workspace_id !== null && hold.workspace_id !== location.workspaceId) ||
+            (hold.database_id !== null && hold.database_id !== location.parentId)) continue;
+          const scopes = frames.has("space:" + location.workspaceId) ? ["", location.workspaceId] : [""];
+          if (permitted(scopes)) approved.set(hold.page_id, scopes);
+        } catch (error) {
+          if (!(error instanceof ConnectionError) || policyAccessEnded(error) || error.details.status === 401) throw error;
+          if (error.code === "malformed") continue;
+          if (error.code === "throttled" || error.details.status === 429) {
+            this.documentProofRetryAt = this.now() + (error.details.retryAfterMs ?? 60_000);
+            break;
+          }
+          if (error.details.status !== 403 && error.details.status !== 404 && error.details.serverCode !== "target_trashed") break;
+        }
+      }
+      if (!approved.size || !current()) return;
+      await replica.write(function* (tx) {
+        if (!current()) return;
+        const fresh = yield* confirmedDocumentPolicyCheck(tx, replica, session);
+        for (const [id, scopes] of approved) {
+          if (!fresh(scopes)) continue;
+          guardCommit(tx, () => {
+            if (!current() || !fresh(scopes)) throw new ConnectionError("cancelled");
+          });
+          yield* releaseDocumentEdits(tx, id);
+          yield* releaseTrashHold(tx, id);
+        }
+      });
+    } finally {
+      stop();
+    }
   }
 
   private catalogProjection(): CatalogProjection {
@@ -1837,6 +1924,7 @@ export class SyncEngine {
 
   private async reset(reason: string, announce = true) {
     if (announce) this.publish({ phase: "reset", reason });
+    this.policies?.clearWorkspaceOwnership();
     await this.replica.write((tx) => markReset(tx, reason));
   }
 
@@ -2140,6 +2228,8 @@ export class SyncEngine {
       if (!pulledAfterSend && !delay && !this.frozen) delay = await this.pull(session);
       const sendFilePage = this.services.transport.sendFilePage;
       if (!delay && !this.frozen) {
+        // A queued creation can gain its exact page identity only after this pass applies its receipt.
+        if (batches > 0) await this.recheckHeldDocuments(session);
         await this.filePages.refreshAccess(session, fileAccessHolds, (id) => this.policies?.confirmsWorkspace(session, id) === true);
         await this.filePages.reconcile(confirmedFiles, session);
         if (sendFilePage) await this.filePages.start(session, sendFilePage, this.services.transport.fileCreationEnabled, this.syncTaskChanges);

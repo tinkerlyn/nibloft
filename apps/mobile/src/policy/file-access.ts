@@ -15,6 +15,10 @@ export function attachFilePolicies(replica: Replica, policy: DevicePolicies) {
   stores.set(replica, policy);
 }
 
+export function confirmsPersonalWorkspace(replica: Replica, session: string, generation: string, id: string) {
+  return stores.get(replica)?.confirmsWorkspaceOwnership(session, generation, id) === true;
+}
+
 /** Remember a known denial across restart. A cached absence never grants workspace access. */
 export function* rememberWorkspacePluginDenials(
   tx: WriteTransaction, policies: DevicePolicies, session: string, workspaceIds: readonly string[], plugin: string,
@@ -81,4 +85,10 @@ export function* devicePolicyCheck(tx: ReadTransaction, replica: Replica, sessio
   return (scopes: readonly string[]) => scopes.every((scope) =>
     !store?.refuses(scope) &&
     (!(enrolled.has(scope) || store?.hasDeadline(scope)) || (session !== undefined && store?.permits(session, scope, replay) === true)));
+}
+
+export function* confirmedDocumentPolicyCheck(tx: ReadTransaction, replica: Replica, session: string) {
+  const permits = yield* devicePolicyCheck(tx, replica, session, true);
+  const store = stores.get(replica);
+  return (scopes: readonly string[]) => permits(scopes) && (!store || scopes.every((scope) => store.confirmsDocumentScope(session, scope)));
 }

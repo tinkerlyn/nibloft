@@ -2,6 +2,7 @@ import { purgeInk, suspendRowInk } from "../../ink/sync/cache";
 import { purgePageDownloads, purgeReplicaDownloads } from "../../downloads/purge";
 import { forgetDirectories } from "../../people/store";
 import { forgetMemberships } from "../../database/model/membershipStore";
+import { documentEditsHeld } from "../../policy/document-access";
 import { storageTransaction, type Task, type WriteTransaction } from "../transaction";
 import { oweLogScrub } from "./log";
 import { purgeSearchBackfill, purgeSearchPage } from "./search";
@@ -28,10 +29,13 @@ export function* purgePageData(
   // The people a picker offered on this page: a cache of the server's answer, read again once the page is back.
   yield* forgetDirectories(tx, pageId);
   yield* writer.runInternal({ table: "document_snapshots", key: pageId }, "DELETE FROM document_snapshots WHERE page_id = ?", [pageId]);
+  const held = yield* documentEditsHeld(tx, pageId);
+  if (held) yield* tx.run({ table: "document_heads", key: pageId }, "DELETE FROM document_heads WHERE page_id = ?", [pageId]);
+  const updatesToKeep = held ? true : keepUnsent;
   yield* writer.runInternal(
     { table: "document_updates", key: pageId },
     "DELETE FROM document_updates WHERE page_id = ? AND CASE ? WHEN 0 THEN 1 WHEN 1 THEN acknowledged = 1 ELSE origin = 'remote' END",
-    [pageId, keepUnsent === "local" ? 2 : keepUnsent ? 1 : 0],
+    [pageId, updatesToKeep === "local" ? 2 : updatesToKeep ? 1 : 0],
   );
   yield* writer.runInternal({ table: "replica_cursors", key: pageId }, "DELETE FROM replica_cursors WHERE scope = ?", [pageId]);
   // The log keeps earlier versions of the pages that held the body and rows deleted here.
@@ -60,6 +64,9 @@ export function* purgeReplicaDerivedData(tx: WriteTransaction): Task<void> {
   yield* forgetDirectories(tx);
   yield* writer.runInternal({ table: "document_snapshots" }, "DELETE FROM document_snapshots");
   yield* writer.runInternal({ table: "document_updates" }, "DELETE FROM document_updates WHERE acknowledged = 1");
+  if ((yield* tx.all("SELECT 1 FROM sqlite_schema WHERE name = 'document_personal_origins'")).length) {
+    yield* tx.run({ table: "document_personal_origins" }, "DELETE FROM document_personal_origins");
+  }
   yield* writer.runInternal({ table: "replica_cursors" }, "DELETE FROM replica_cursors");
   // Empty the page index first (its triggers delete each FTS row) so that the entry triggers find nothing left to do.
   // The index doesn't use FTS5 secure-delete: 'delete-all' then drops its segments, words included, in this

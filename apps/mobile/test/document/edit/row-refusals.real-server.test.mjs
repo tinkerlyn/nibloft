@@ -2,7 +2,7 @@
 // body that has unsent work (a draft) then: the row trashed, its database trashed, the page above the database
 // trashed, the account removed from the space, the database deleted for good. Every refusal is the same 404 with
 // `not_found`, and no catalog's trash tells the rest apart either: each holds the row, and only a fact ends the hold
-// (the row readable again here; the account recovery scrub at the end).
+// (a fresh exact grant to the row).
 import { afterEach, expect, it } from "vitest";
 import { Doc, encodeStateAsUpdate, XmlElement, XmlText } from "yjs";
 import { inviteUser } from "../../../../server/test/helpers.ts";
@@ -62,7 +62,7 @@ it("refuses every unreadable row projection with 404 not_found; the iPad holds t
     ]);
   });
 
-  const hold = async () => (await ipad.replica.read("SELECT root, database_id FROM document_trash WHERE page_id = ?", [r1]))[0];
+  const hold = async () => (await ipad.replica.read("SELECT page_id, database_id FROM document_edit_holds WHERE page_id = ?", [r1]))[0];
   const draft = async () => (await ipad.replica.read("SELECT retired FROM document_drafts WHERE page_id = ?", [r1]))[0]?.retired;
   const recovered = () => ipad.replica.readSnapshot((tx) => readRecoveredText(tx, r1));
   const unsent = async () =>
@@ -76,7 +76,7 @@ it("refuses every unreadable row projection with 404 not_found; the iPad holds t
       );
   /** Held, the hold naming the row and its database, with its typing unsent and not recovered. */
   const expectHeld = async () => {
-    expect(await hold()).toEqual({ root: r1, database_id: db });
+    expect(await hold()).toEqual({ page_id: r1, database_id: db });
     expect(await draft()).toBe(0);
     expect(await unsent()).toBe(1);
     expect(await recovered()).toBeUndefined();
@@ -142,8 +142,7 @@ it("refuses every unreadable row projection with 404 not_found; the iPad holds t
   await restore();
 
   // The database deleted for good on the web: the same refusal holds the row, and the catalog after it, whose trash
-  // does not show it, looks as it would for a database out of view. It stays held, its typing unsent, until a fact
-  // ends it: here the account recovery scrub, which signing out runs, which offers the typing once.
+  // does not show it, looks as it would for a database out of view. Its original edits stay locked through recovery.
   from = f.answers.length;
   ok(await admin.delete(`/api/pages/${db}`));
   ok(await admin.delete(`/api/pages/${db}/permanent`));
@@ -153,8 +152,5 @@ it("refuses every unreadable row projection with 404 not_found; the iPad holds t
   await catalog();
   await expectHeld();
   await ipad.replica.write((tx) => endAccountDocumentAccess(tx));
-  expect(await hold()).toBeUndefined();
-  expect(await draft()).toBe(1);
-  expect(await unsent()).toBe(0);
-  expect(await recovered()).toBe(TYPED);
+  await expectHeld();
 });

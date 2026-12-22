@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { afterEach } from "vitest";
+import { createHash, randomBytes } from "node:crypto";
+import { afterEach, expect } from "vitest";
 import { applyUpdate, Doc, encodeStateAsUpdate, XmlElement, XmlText } from "yjs";
 import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
 import { ConnectionError } from "../../../src/connection/errors";
@@ -7,8 +7,10 @@ import { DocumentDrafts } from "../../../src/document/drafts";
 import { pendingDocumentEdits, readRecoveredText } from "../../../src/document/edit/access";
 import { readPendingRows } from "../../../src/document/edit/journal";
 import type { SendContext } from "../../../src/document/edit/send";
+import type { Replica } from "../../../src/storage";
 import { ReplicaManager } from "../../../src/storage/manager";
-import { replaceCatalog } from "../../../src/sync/catalog";
+import { SyncEngine, type SyncTransport } from "../../../src/sync";
+import { readCatalogState, readFrames, replaceCatalog } from "../../../src/sync/catalog";
 import { pendingSyncWork, uuid7 } from "../../../src/sync/outbox";
 import type { PageFrame } from "../../../src/sync/types";
 import { readSidebarSnapshot } from "../../../src/sync/view";
@@ -20,6 +22,48 @@ import { FakeServer } from "./fake-server";
 
 export const RESTORED = "c".repeat(32);
 export const START = 1_800_000_000_000;
+
+/** Publishes a live revision proof for the exact resource through the sync engine. */
+export async function recheckDocumentGrant(
+  replica: Replica, frame: { id: string; workspaceId: string; parentId: string | null }, transport: Partial<SyncTransport> = {},
+) {
+  const [catalog, frames] = await replica.readSnapshot(function* (tx) {
+    return [yield* readCatalogState(tx), yield* readFrames(tx)] as const;
+  });
+  const { session, watermark } = catalog!;
+  const active = Object.assign(transport, {
+    session: async () => session,
+    snapshot: async () => ({ entries: frames, watermark, nextCursor: null }),
+    changes: async () => ({
+      changes: [],
+      watermark,
+      cursor: { stream: "catalog", generation: watermark.incarnation, position: watermark.seq },
+      more: false,
+      fingerprintVersion: 1,
+    }),
+    revisions: async (id) => {
+      expect(id).toBe(frame.id);
+      return {
+        id,
+        incarnation: watermark.incarnation,
+        revision: "r",
+        fields: {
+          location: { revision: "r", value: { parentId: frame.parentId, workspaceId: frame.workspaceId } },
+          lifecycle: { revision: "r", value: null },
+          pageType: { revision: "r", value: "document" },
+        },
+      };
+    },
+    commands: async () => ({ incarnation: watermark.incarnation, outcomes: [] }),
+  } satisfies SyncTransport);
+  const engine = SyncEngine.open(replica, {
+    transport: active,
+    randomBytes,
+    now: () => Date.now(),
+    digest: async (value) => createHash("sha256").update(value).digest(),
+  });
+  expect(await engine.sync()).toEqual({ phase: "idle" });
+}
 export const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
@@ -87,7 +131,7 @@ export const trashed = (id: string) => ({ id, workspaceId: "w", pageType: null, 
  * restore generation, pages and trash list. `register: false` leaves out the app's unsent-work registrations, as the
  * storage layer's own tests do.
  */
-export async function device(pages: PageFrame[] = [page("p")], options: { register?: boolean } = {}) {
+export async function device(pages: PageFrame[] = [page("p")], options: { register?: boolean; team?: boolean } = {}) {
   const root = makeTestTempDir("nibloft-access-");
   cleanup.push(() => removeTestTempDir(root));
   const manager = new ReplicaManager(nodeSql, nodeFiles(root));
@@ -106,6 +150,7 @@ export async function device(pages: PageFrame[] = [page("p")], options: { regist
   let seq = 1;
   let session = "session";
   let catalogGeneration = generation;
+  const scope = { ...space(), kind: options.team ? "shared" : "account" } as const;
   async function publish(frames: PageFrame[], options: { trash?: string[]; session?: string; generation?: string; more?: boolean } = {}) {
     session = options.session ?? session;
     catalogGeneration = options.generation ?? catalogGeneration;
@@ -118,7 +163,7 @@ export async function device(pages: PageFrame[] = [page("p")], options: { regist
         captureTargetPageId: null,
         trash: { pages: (options.trash ?? []).map(trashed), more: options.more ?? false },
       },
-      space(),
+      scope,
       ...frames,
     ] as Catalog;
     seq++;

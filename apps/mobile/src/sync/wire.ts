@@ -255,9 +255,9 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
     },
     async revisions(id, session, field) {
       const route = id === "preferences" ? "/account/preferences" : "/commands/revisions?id=" + encodeURIComponent(id) + (field ? "&field=" + field : "");
-      const target = mobileCommandRevisionSchema.parse(await request(pinned(session), route));
-      if (target.id !== id) throw new ConnectionError("malformed");
-      return target;
+      const target = mobileCommandRevisionSchema.safeParse(await request(pinned(session), route));
+      if (!target.success || target.data.id !== id) throw new ConnectionError("malformed");
+      return target.data;
     },
   };
 }

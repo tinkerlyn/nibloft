@@ -8,6 +8,7 @@ import { AccountRecovery, type RecoveryIntent } from "../../../src/account/recov
 import { apiError } from "../../../src/connection/errors";
 import { knownServerState, pendingDocumentEdits, reconcileDocumentRows, RECOVERED_TEXT, recordDraftText } from "../../../src/document/edit/access";
 import { appendDocumentEdit, markDispatched, mergeUndispatched } from "../../../src/document/edit/journal";
+import { releaseDocumentEdits } from "../../../src/policy/document-access";
 import { finishSearchPurges } from "../../../src/search/indexing";
 import { searchReplica } from "../../../src/search/query";
 import { SidebarEdits } from "../../../src/sidebar/edits";
@@ -18,7 +19,7 @@ import { SyncEngine, type SyncTransport } from "../../../src/sync";
 import { pendingSyncWork } from "../../../src/sync/outbox";
 import { generation, identity, page } from "../../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
-import { author, cleanup, device, exportedText, RESTORED, type Device } from "./access-fixture";
+import { author, cleanup, device, RESTORED, type Device } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
 import { saveBody } from "../../search/fixtures";
 
@@ -778,6 +779,60 @@ describe("reconciliation after a restore", () => {
 });
 
 describe("access ends", () => {
+  it("preserves the held operation when the original send completes after revocation and reauthorization", async () => {
+    const d = await device(undefined, { team: true });
+    const operationId = await d.type(author().append("pending"), "pending");
+    const dispatched = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    const sending = d.drafts.sender.flush({
+      online: () => true,
+      wire: {
+        send: async (id, incarnation, updates, beforeSend) => {
+          const guard = await beforeSend();
+          const send = async () => {
+            d.server.handle(id, incarnation, updates);
+            dispatched.resolve();
+            await reply.promise;
+          };
+          await (guard ? guard(send) : send());
+        },
+      },
+    });
+    await dispatched.promise;
+    try {
+      await d.publish([]);
+      expect(await d.drafts.read("p")).toBeUndefined();
+      expect(await d.recovered()).toBeUndefined();
+      await expect(d.drafts.discard("p")).rejects.toMatchObject({ code: "forbidden" });
+      expect(await d.sidebarRecovery()).toEqual([]);
+      await d.publish([page("p")]);
+      expect(await d.rows()).toEqual([]);
+      // Simulate the hold ending while the original request is still in flight.
+      await d.replica.write((tx) => releaseDocumentEdits(tx, "p"));
+    } finally {
+      reply.resolve();
+      await sending;
+    }
+    expect(await d.rows()).toMatchObject([{ operationId, dispatched: true }]);
+    await d.flush();
+    expect(await d.rows()).toEqual([]);
+    expect(d.server.accepted.map(({ id }) => id)).toEqual([operationId]);
+  });
+
+  it("fences an unavailable Document before the catalog refresh while sending another page", async () => {
+    const d = await device([page("p"), page("q")], { team: true });
+    const held = await d.type(author().append("pending team typing"), "pending team typing");
+    const other = await d.type(author().append("other typing"), "other typing", "q");
+    d.refuseWith((id) => id === "p" ? apiError(404, { error: "not_found" }) : undefined);
+    d.onRefresh(async () => {
+      expect(await d.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: "p" }]);
+      expect(await d.drafts.read("p")).toBeUndefined();
+    });
+    await d.flush();
+    expect(await d.replica.read("SELECT operation_id FROM document_updates WHERE acknowledged = 0")).toEqual([{ operation_id: held }]);
+    expect(d.server.accepted.map(({ id }) => id)).toEqual([other]);
+  });
+
   it("when the catalog removes the page, replaces editor rows and rows without a journal row by their typed text in the purge's write", async () => {
     const d = await device([page("p"), page("d")]);
     const { split, typed } = await withServerText(d);
@@ -1041,28 +1096,23 @@ describe("the recovery export of a damaged replica", () => {
     await change?.(join(root, "accounts", key!));
     broken = true;
     await expect(manager.open(identity)).rejects.toMatchObject({ code: "corrupt" });
-    let content = "";
-    await new AccountRecovery(manager, identity, { load: async () => null, save: async () => undefined, remove: async () => undefined }).exportBeforeDeletion(
-      async (value) => {
-        content = value;
-        return false;
-      },
-      String,
-    );
-    return JSON.parse(content.slice(content.indexOf("{"))) as { unreadable?: string[]; documentUpdates: { operationId: string; updateBase64url: string }[] };
+    const share = vi.fn(async () => true);
+    const recovery = new AccountRecovery(manager, identity, { load: async () => null, save: async () => undefined, remove: async () => undefined });
+    expect(await recovery.exportBeforeDeletion(share, String)).toBe(false);
+    expect(share).not.toHaveBeenCalled();
+    return manager.salvageQuarantined(identity);
   }
   const journal = replicaMigrations.findIndex(({ id }) => id === 602);
 
   it("does not count the journal as unreadable when the replica's schema never had it", async () => {
     const data = await damaged(replicaMigrations.slice(0, journal));
-    expect(data.unreadable ?? []).not.toContain("document_edits");
-    expect(data.unreadable ?? []).not.toContain("document_draft_edits");
-    // The row has no recorded typed text on that schema; it changes nobody else's text, so it gives the text it inserted.
-    expect(data.documentUpdates.map(({ operationId }) => operationId)).toEqual(["unsent-text"]);
-    expect(exportedText(data.documentUpdates[0]!)).toBe("typed");
+    const document = data.featureWork.Document;
+    expect(document?.document_edits).toMatchObject({ exact: true, recovered: 0 });
+    expect(document?.document_draft_edits).toMatchObject({ exact: true, recovered: 0 });
+    expect(data.documentUpdates).toMatchObject([{ operation_id: "draft-row" }]);
   });
 
-  it("offers a draft row's recorded typed text, not the text its bytes hold", async () => {
+  it("keeps a damaged replica's mixed draft and recorded text inaccessible", async () => {
     const data = await damaged(replicaMigrations, undefined, (replica) =>
       replica.write(function* (tx) {
         // The row carries words someone else wrote, as a row that pressed Enter in their line does.
@@ -1070,10 +1120,8 @@ describe("the recovery export of a damaged replica", () => {
         yield* recordDraftText(tx, "p", "draft-row", " and mine");
       }),
     );
-    expect(data.unreadable ?? []).toEqual([]);
-    expect(data.documentUpdates.map(({ operationId }) => operationId)).toEqual(["unsent-text"]);
-    expect(exportedText(data.documentUpdates[0]!)).toBe(" and mine");
-    expect(Buffer.from(data.documentUpdates[0]!.updateBase64url, "base64url").includes(Buffer.from("qzxserverword"))).toBe(false);
+    expect(data.documentUpdates).toMatchObject([{ operation_id: "draft-row" }]);
+    expect(data.featureWork.Document?.document_draft_edits?.rows).toMatchObject([{ operation_id: "draft-row", typed: " and mine" }]);
   });
 
   it("counts the journal as unreadable when the replica applied its migration and the table cannot be read", async () => {
@@ -1082,7 +1130,7 @@ describe("the recovery export of a damaged replica", () => {
       await db.exec("DROP TABLE document_edits");
       await db.close();
     });
-    expect(data.unreadable).toContain("document_edits");
+    expect(data.featureWork.Document?.document_edits).toMatchObject({ exact: false });
   });
 });
 

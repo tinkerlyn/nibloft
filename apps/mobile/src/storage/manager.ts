@@ -1,4 +1,5 @@
 import { purgeInk } from "../ink/sync/cache";
+import { documentEditHolds } from "../policy/document-access";
 import { mobileIssuerSchema } from "../reuse/contracts";
 import type { ReplicaFiles, SqlConnection, SqlDriver } from "./driver";
 import { classify, ReplicaError } from "./errors";
@@ -586,6 +587,23 @@ export class ReplicaManager {
     });
   }
 
+  async #checkDocumentHolds(layout: Layout, roots: ReturnType<typeof rootLayout>, db?: SqlConnection) {
+    const pending = () => new ReplicaError("pending-work", "Document edits are locked until their access is verified.");
+    const check = async (image: SqlConnection) => {
+      if ((await image.all("SELECT 1 FROM sqlite_schema WHERE name = ?", [documentEditHolds])).length &&
+        (await image.all(`SELECT 1 FROM ${documentEditHolds} LIMIT 1`)).length) throw pending();
+    };
+    try {
+      if (db) await check(db);
+      else if (await this.files.exists(layout.database)) await readReplicaImage(this.files, this.driver, layout.directory, roots.probes, check);
+      else if (await this.files.exists(layout.initialized)) throw pending();
+    } catch (error) {
+      const fault = classify(error);
+      if (!(fault instanceof ReplicaError) || fault.code !== "corrupt") throw fault;
+      throw pending();
+    }
+  }
+
   /** Refuses to delete unsent work unless the caller explicitly authorizes discard. */
   async delete(rawIdentity: AccountIdentity, { discardUnsent = false }: { discardUnsent?: boolean } = {}): Promise<void> {
     const identity = canonicalIdentity(rawIdentity);
@@ -610,7 +628,9 @@ export class ReplicaManager {
                 await this.#parkMisplaced(roots, layout.directory, key, error);
                 continue;
               }
-              if (!discardUnsent) await this.#checkUnsent(layout, roots, layout === active ? reader : undefined);
+              const image = layout === active ? reader : undefined;
+              if (discardUnsent) await this.#checkDocumentHolds(layout, roots, image);
+              else await this.#checkUnsent(layout, roots, image);
             }
             await this.#file(() => this.files.mkdir(tombstone, false));
           } finally {

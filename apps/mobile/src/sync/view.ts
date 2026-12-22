@@ -1,4 +1,5 @@
 import { builtins } from "../gallery/builtins.generated";
+import { visibleDocumentEdits } from "../policy/document-access";
 import { gallerySnapshot, type GallerySnapshot } from "../gallery/creation";
 import type { PendingFile } from "../file/create";
 import { pendingFiles } from "../file/queue";
@@ -244,8 +245,8 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
          (d.blocked = 1 OR EXISTS (SELECT 1 FROM sync_detached_updates x WHERE x.page_id = d.page_id)
           OR ((d.generation <> ? OR d.page_id IN (SELECT value FROM json_each(?))) AND EXISTS (
             SELECT 1 FROM document_updates u WHERE u.page_id = d.page_id AND u.origin = 'local' AND u.acknowledged = 0
-          )))
-       UNION SELECT page_id FROM sync_detached_updates WHERE operation_id = ? ORDER BY 1`,
+         ))) AND ${visibleDocumentEdits("d.page_id")}
+       UNION SELECT page_id FROM sync_detached_updates WHERE operation_id = ? AND ${visibleDocumentEdits("sync_detached_updates.page_id")} ORDER BY 1`,
       [catalog.session, JSON.stringify(held), catalog.watermark.incarnation, JSON.stringify(held), RECOVERED_TEXT],
     )).map(({ page_id }) => page_id);
     if (!catalog.reset) {

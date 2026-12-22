@@ -49,7 +49,7 @@ const rowFrames = (ids: readonly string[]) => ids.map((id, index) => row(id, ind
  * `r2` in it. Row `r1`'s body holds the server's text, downloaded, as a remote row and an acknowledged row, and an
  * unsent editor row that presses Enter inside the server's paragraph, so its bytes copy part of the server's text.
  */
-async function rowDevice(options: { register?: boolean } = {}) {
+async function rowDevice(options: { register?: boolean; team?: boolean } = {}) {
   const d = await device([database()], options);
   const projection = fakeProjection([schema, ...rowFrames(["r1", "r2"])]);
   projection.generation(generation);
@@ -324,11 +324,17 @@ describe("a database row's body: held or ended", () => {
     await removeConfirmedSpace(deleted.replica, "w", generation, START, "delete");
     await expectEnded(deleted);
 
-    const left = await rowDevice();
+    const left = await rowDevice({ team: true });
     await removeConfirmedSpace(left.replica, "w", generation, START, "leave");
-    expect(await left.documentRows()).toHaveLength(4);
+    expect(await left.documentRows()).toHaveLength(2);
     await left.publish([]);
-    await expectHeld(left);
+    expect(await left.replica.read("SELECT page_id, workspace_id, database_id FROM document_edit_holds")).toEqual([
+      { page_id: "r1", workspace_id: "w", database_id: DB },
+    ]);
+    expect(await left.readable()).toBe(false);
+    expect(await left.body()).toEqual([]);
+    expect(await left.documentRows()).toHaveLength(2);
+    expect(await left.recovered()).toBeUndefined();
   });
 
   it("ended when its database is deleted for good from this iPad", async () => {

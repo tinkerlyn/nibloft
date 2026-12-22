@@ -8,6 +8,7 @@ type Policy = {
   limits: Readonly<Record<string, number>>;
   features: Readonly<Record<string, boolean>>;
   pluginAllowlist?: readonly string[];
+  ownedByCurrentAccount?: true;
   storage: { usedBytes: number; reservedBytes: number } | null;
 };
 
@@ -27,7 +28,7 @@ function fieldsAre<T>(value: unknown, matches: (field: unknown) => field is T): 
 }
 
 function decode(data: unknown): Policy {
-  const { revision, instanceRevision, limits, features, storage, pluginAllowlist } = record(data);
+  const { revision, instanceRevision, limits, features, storage, pluginAllowlist, ownedByCurrentAccount } = record(data);
   const { usedBytes, reservedBytes } = record(storage);
   if (
     !isCount(revision) ||
@@ -43,6 +44,7 @@ function decode(data: unknown): Policy {
     limits,
     features,
     ...(pluginAllowlist !== undefined && { pluginAllowlist }),
+    ...(ownedByCurrentAccount === true && { ownedByCurrentAccount }),
     storage: storage !== null && isCount(usedBytes) && isCount(reservedBytes) ? { usedBytes, reservedBytes } : null,
   };
 }
@@ -64,6 +66,8 @@ export class DevicePolicies {
   private readonly scopes = new Set<string>();
   private readonly fresh = new Set<string>();
   private readonly denied = new Set<string>();
+  private readonly ownedWorkspaces = new Set<string>();
+  private ownershipGeneration?: string;
   private bearer?: number;
   private probeAfter = 0;
 
@@ -80,6 +84,7 @@ export class DevicePolicies {
     this.reads = new AbortController();
     this.account = undefined;
     this.workspaces.clear();
+    this.clearWorkspaceOwnership();
     if (recheckBeforeReplay) this.fresh.clear();
   }
 
@@ -107,6 +112,11 @@ export class DevicePolicies {
   permits(session: string, scope: string, replay: boolean) {
     return this.session === session && (!replay || (this.fresh.has(scope) && this.bearer === this.bearerRevision?.())) &&
       this.remaining(scope) > 0;
+  }
+
+  confirmsDocumentScope(session: string, scope: string) {
+    return this.session === session && this.bearer === this.bearerRevision?.() &&
+      (this.account === "unsupported" || this.permits(session, scope, true));
   }
 
   nextExpiry() {
@@ -146,6 +156,7 @@ export class DevicePolicies {
     const active = new Set(ids);
     for (const id of this.workspaces.keys()) if (!active.has(id)) this.workspaces.delete(id);
     for (const id of this.pluginPolicies.keys()) if (!active.has(id)) this.pluginPolicies.delete(id);
+    for (const id of this.ownedWorkspaces) if (!active.has(id)) this.ownedWorkspaces.delete(id);
   }
 
   permitsWorkspacePlugin(session: string, id: string, plugin: string) {
@@ -165,9 +176,18 @@ export class DevicePolicies {
     return this.session === session && this.bearer === this.bearerRevision?.() && this.fresh.has(id) && policy !== undefined && !("retryAt" in policy);
   }
 
+  confirmsWorkspaceOwnership(session: string, generation: string, id: string) {
+    return this.ownershipGeneration === generation && this.ownedWorkspaces.has(id) &&
+      this.permits(session, "", true) && this.permits(session, id, true);
+  }
+
+  clearWorkspaceOwnership() {
+    this.ownedWorkspaces.clear();
+  }
+
   // Only catalog workspace memberships belong here. A page grant alone
   // cannot authorize this endpoint, regardless of the role on that page.
-  async refresh(session: string, ids: readonly string[]): Promise<string[]> {
+  async refresh(session: string, ids: readonly string[], generation?: string): Promise<string[]> {
     const bearer = this.bearerRevision?.();
     if (session !== this.session) {
       this.endSession();
@@ -177,6 +197,8 @@ export class DevicePolicies {
       this.invalidate();
     }
     this.bearer = bearer;
+    this.ownershipGeneration = generation;
+    this.ownedWorkspaces.clear();
     this.retainWorkspaces(ids);
     this.reads.abort();
     this.reads = new AbortController();
@@ -219,6 +241,7 @@ export class DevicePolicies {
           if (!superseded() && this.account !== "guest") {
             this.workspaces.set(id, policy);
             this.pluginPolicies.set(id, policy);
+            if (policy.ownedByCurrentAccount) this.ownedWorkspaces.add(id);
           }
         } catch (error) {
           if (superseded()) return;
@@ -231,11 +254,13 @@ export class DevicePolicies {
             this.denied.add(id);
             this.pluginPolicies.delete(id);
             this.workspaces.set(id, { retryAt: this.now() + Math.max(probeDelay, error.details.retryAfterMs ?? 0) });
+            this.deadlineChanged?.();
           } else if (status === 403 && serverCode === "guest_forbidden") {
             guest = true;
             this.account = "guest";
             this.workspaces.clear();
             this.bounds.clear();
+            this.ownedWorkspaces.clear();
           } else this.failed(error);
         }
       }));

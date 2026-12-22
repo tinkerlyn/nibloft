@@ -1,3 +1,4 @@
+import { documentDeadlineGuard, documentEditHolds, documentEditsHeld, fenceRefusedDocument, supportsDocumentHolds, visibleDocumentEdits } from "../../policy/document-access";
 import { applyUpdate, diffUpdate, Doc, encodeStateVector, mergeUpdates } from "yjs";
 import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../connection/client";
 import { ConnectionError, isTerminal } from "../../connection/errors";
@@ -7,7 +8,7 @@ import { MOBILE_DOCUMENT_VECTOR_LIMIT as VECTOR_LIMIT, mobileDocumentSnapshotSch
 import { DOCUMENT_REPAIR_ORIGIN } from "../../reuse/document";
 import { appendDocumentUpdate, renumberLocalDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
-import { base64url, readCatalogState } from "../../sync/catalog";
+import { base64url, finishFilePurges, purgeHeldDocumentCaches, readCatalogState, readFrames } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
 import { endDocumentBody, knownServerState, reconcileDocumentRows, reconcilingRecovers, recoverUnplaceableRows, renumberDraftText, serverStateFirst, storedBeyond } from "./access";
 import {
@@ -76,7 +77,7 @@ export type DocumentUpdateWire = {
    * The server's full state, used to check expired rows and to repair missing dependencies; with `stateVector`, what it
    * holds beyond that (its delete set stays whole), as the read before a send asks.
    */
-  snapshot?: (id: string, generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>;
+  snapshot?: (id: string, generation: string, stateVector?: Uint8Array, beforeSend?: NonNullable<RequestOptions["beforeSend"]>) => Promise<DocumentSnapshot>;
 };
 export type SendContext = {
   wire: DocumentUpdateWire;
@@ -147,6 +148,7 @@ type Outcome = "again" | "done" | "failed" | "stop";
 type Prepared = { wait: number } | { plan: Plan; rows: PendingRow[]; units: number };
 
 type Plan = {
+  currentAccess?: () => boolean;
   draft?: DraftState;
   session: string;
   generation: string;
@@ -158,6 +160,8 @@ type Plan = {
   sendable: PendingRow[];
   size: number;
 };
+
+type PlanAccess = Pick<Plan, "session" | "generation" | "stamp" | "currentAccess">;
 
 type PageState = {
   /** Rows per request after `413 payload_too_large`; stays until Retry, Discard or nothing is left to send. */
@@ -203,6 +207,7 @@ class SnapshotWait extends Error {
 
 /** Tables whose commits can change whether a prepared request may still be dispatched. */
 const authority = new Set([
+  documentEditHolds,
   "document_drafts",
   "document_edits",
   "document_heads",
@@ -344,7 +349,7 @@ function* readableDocumentPage(tx: ReadTransaction, pageId: string): Task<boolea
 
 function* readPlan(tx: ReadTransaction, pageId: string, policy: DraftPolicy): Task<Plan | undefined> {
   const catalog = yield* readCatalogState(tx);
-  if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return;
+  if (!catalog || catalog.reset || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, pageId))) return;
   const { session } = catalog;
   const generation = catalog.watermark.incarnation;
   const draft = yield* policy.read(tx, pageId);
@@ -379,7 +384,7 @@ function* readPlan(tx: ReadTransaction, pageId: string, policy: DraftPolicy): Ta
 /** The catalog session and generation, the page's edit rights and its block, without its rows. */
 function* readAuthority(tx: ReadTransaction, pageId: string, policy: DraftPolicy) {
   const catalog = yield* readCatalogState(tx);
-  if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return;
+  if (!catalog || catalog.reset || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, pageId))) return;
   const draft = yield* policy.read(tx, pageId);
   return {
     session: catalog.session,
@@ -389,8 +394,8 @@ function* readAuthority(tx: ReadTransaction, pageId: string, policy: DraftPolicy
   };
 }
 
-const sameContext = (current: Plan | undefined, plan: Plan): current is Plan =>
-  !!current && current.session === plan.session && current.generation === plan.generation;
+const sameContext = (current: Plan | undefined, plan: PlanAccess): current is Plan =>
+  plan.currentAccess?.() !== false && !!current && current.session === plan.session && current.generation === plan.generation;
 
 /** A stored `clock` only tells the reader why the page waits; the sender keeps sending it. */
 const isBlocked = (plan: Plan) => plan.blocked !== null && plan.blocked !== "clock";
@@ -472,9 +477,15 @@ export class DocumentSender {
   /** Enables scheduled sends with this context, starting with a pass for rows an earlier launch left. */
   attach(context: SendContext, timers: Timers = { setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: (handle) => clearTimeout(handle as never) }) {
     this.attached = { context, timers };
+    const stop = this.replica.subscribe(({ changes }) => {
+      if (!changes.some(({ table }) => table === documentEditHolds)) return;
+      this.discover = true;
+      this.arm();
+    });
     this.discover = true;
     this.arm();
     return () => {
+      stop();
       if (this.attached?.context !== context) return;
       if (this.timer) timers.clearTimeout(this.timer.handle);
       this.timer = undefined;
@@ -628,12 +639,15 @@ export class DocumentSender {
     // left to send: its rows were sent, discarded or became recovery text. A journal write that commits after the read
     // counts as an edit, so its page keeps the schedule `edited` gave it.
     const edits = new Map([...this.pages].map(([id, state]) => [id, state.edits]));
-    const pages = await this.replica.read<{ page_id: string | null }>(
+    const pages = await this.replica.readSnapshot(function* (tx) {
+      const visible = (yield* supportsDocumentHolds(tx)) ? visibleDocumentEdits("document_updates.page_id") : "1";
+      return yield* tx.all<{ page_id: string | null }>(
       `SELECT page_id FROM (
-         SELECT page_id, min(sequence) AS first FROM document_updates WHERE origin = 'local' AND acknowledged = 0 GROUP BY page_id
+         SELECT page_id, min(sequence) AS first FROM document_updates WHERE origin = 'local' AND acknowledged = 0 AND ${visible} GROUP BY page_id
          UNION ALL SELECT NULL, -1 WHERE EXISTS (${orphanedEdits})
        ) ORDER BY first`,
-    );
+      );
+    });
     this.discover = false;
     if (pages[0]?.page_id === null) {
       await this.replica.write(function* (tx) {
@@ -721,17 +735,29 @@ export class DocumentSender {
   }
 
   private async sendPage(id: string, state: PageState, context: SendContext): Promise<Outcome> {
+    let changed = false;
+    const stop = this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table, key }) => table === documentEditHolds && (key === undefined || key === id))) changed = true;
+    });
+    try {
+      return await this.sendCurrentPage(id, state, context, () => !changed);
+    } finally {
+      stop();
+    }
+  }
+
+  private async sendCurrentPage(id: string, state: PageState, context: SendContext, currentAccess: () => boolean): Promise<Outcome> {
     const settled = (edits: number) => {
       if (state.edits !== edits) return;
       state.firstEdit = undefined;
       state.due = Infinity;
     };
-    const reconciled = await this.reconcile(id, state, context);
+    const reconciled = await this.reconcile(id, state, context, currentAccess);
     if (reconciled) return reconciled;
-    const moved = await this.repairMoves(id, state, context);
+    const moved = await this.repairMoves(id, state, context, currentAccess);
     if (moved) return moved;
     for (let round = 0; round < 64; round++) {
-      if (!this.ready(context)) return "stop";
+      if (!this.ready(context) || !currentAccess()) return "stop";
       const edits = state.edits;
       const prepared = await this.prepare(id, state);
       if (!prepared) {
@@ -743,6 +769,7 @@ export class DocumentSender {
         return "done";
       }
       const { plan, rows, units } = prepared;
+      plan.currentAccess = currentAccess;
       const operationIds = rows.map(({ operationId }) => operationId);
       this.last = id;
       try {
@@ -762,6 +789,7 @@ export class DocumentSender {
           },
         );
       } catch (error) {
+        if (!currentAccess()) return "done";
         const outcome = await this.refused(id, state, plan, rows, error, context);
         if (outcome === "again") continue;
         return outcome;
@@ -801,11 +829,12 @@ export class DocumentSender {
    * A draft of an earlier catalog session in this restore generation is reconciled the same way and joins this session
    * in that write. Returns an outcome when the page must wait.
    */
-  private async reconcile(id: string, state: PageState, context: SendContext): Promise<Outcome | undefined> {
+  private async reconcile(id: string, state: PageState, context: SendContext, currentAccess: () => boolean): Promise<Outcome | undefined> {
     const { policy, newId, available } = this.options;
+    const replica = this.replica;
     const found = await this.replica.readSnapshot(function* (tx) {
       const catalog = yield* readCatalogState(tx);
-      if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return;
+      if (!catalog || catalog.reset || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id))) return;
       const target = { session: catalog.session, generation: catalog.watermark.incarnation };
       // A page created on this iPad keeps the drafts' lifecycle while its draft is of this session; a page the catalog
       // no longer shows is the purge's.
@@ -818,7 +847,7 @@ export class DocumentSender {
       const [downloaded] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [id]);
       const stored = downloaded && (yield* knownServerState(tx, id, downloaded.body, target));
       const listed = (yield* tx.all("SELECT 1 FROM sync_frames WHERE key = 'page:' || ?", [id])).length > 0;
-      return { target, stored, listed, places: !!stored && !(yield* reconcilingRecovers(tx, id, stored, target)) };
+      return { target, stamp: JSON.stringify(catalog.watermark), stored, listed, places: !!stored && !(yield* reconcilingRecovers(tx, id, stored, target)) };
     });
     if (!found) return;
     const { target, stored } = found;
@@ -827,7 +856,7 @@ export class DocumentSender {
       if (context.wire.snapshot) {
         if (!this.snapshotAllowed(state)) return "done";
         try {
-          base = (await context.wire.snapshot(id, target.generation)).update;
+          base = (await this.readSnapshotForPlan(id, { ...target, stamp: found.stamp, currentAccess }, context)).update;
         } catch (error) {
           // As on the update route, a new restore generation or a page the server no longer has refreshes the catalog;
           // the page then backs off (`thrown`) with every row kept. A database row's body is not the catalog's: its
@@ -845,11 +874,12 @@ export class DocumentSender {
     const update = base;
     await this.replica.write(function* (tx) {
       const catalog = yield* readCatalogState(tx);
-      if (!catalog || catalog.reset || catalog.session !== target.session || catalog.watermark.incarnation !== target.generation || (yield* recoveryLocked(tx))) {
+      if (!currentAccess() || !catalog || catalog.reset || catalog.session !== target.session || catalog.watermark.incarnation !== target.generation || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id))) {
         throw new ContextChanged();
       }
+      const deadline = yield* documentDeadlineGuard(tx, replica, id, catalog.session);
       guardCommit(tx, () => {
-        if (!available()) throw new ConnectionError("cancelled");
+        if (!available() || !deadline()) throw new ContextChanged();
       });
       // Within this session and generation the base stays a part of the server's copy, whatever changed since the read.
       yield* reconcileDocumentRows(tx, id, update, target, newId);
@@ -865,7 +895,7 @@ export class DocumentSender {
    * attempt, and the request budget makes the page wait (the outcome returned). Any other failure, of the read or the
    * repair, lets the rows go as they are: the update route's answer, a refusal included, decides as it did before.
    */
-  private async repairMoves(id: string, state: PageState, context: SendContext): Promise<Outcome | undefined> {
+  private async repairMoves(id: string, state: PageState, context: SendContext, currentAccess: () => boolean): Promise<Outcome | undefined> {
     const snapshot = context.wire.snapshot;
     if (!snapshot) return;
     let waiting = false;
@@ -874,14 +904,17 @@ export class DocumentSender {
         waiting = true;
         throw new SnapshotWait();
       }
-      return snapshot(id, generation, stateVector);
+      const plan = await this.replica.readSnapshot((tx) => readPlan(tx, id, this.options.policy));
+      if (!plan || plan.generation !== generation) throw new ContextChanged();
+      return this.readSnapshotForPlan(id, { ...plan, currentAccess }, context, stateVector);
     };
     try {
       const repair = this.moveRepairs.get(id);
-      await (repair ? repair(id, read) : this.repairStored(id, read));
+      await (repair ? repair(id, read) : this.repairStored(id, read, currentAccess));
     } catch (error) {
       if (waiting) return "done";
       if (error instanceof ContextChanged) throw error;
+      if (error instanceof ConnectionError && classifyRefusal(error) === "stop") throw error;
     }
     return undefined;
   }
@@ -892,7 +925,7 @@ export class DocumentSender {
    * remote row and an editor row with no typed text, provided the page's rows did not change meanwhile and no session
    * opened the page. A page created on this iPad has no other replica's edits until it is sent, so it is left out.
    */
-  private async repairStored(id: string, read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>) {
+  private async repairStored(id: string, read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>, currentAccess: () => boolean) {
     const { policy, newId, available } = this.options;
     const found = await this.replica.readSnapshot(function* (tx) {
       const plan = yield* readPlan(tx, id, policy);
@@ -906,6 +939,7 @@ export class DocumentSender {
     });
     if (!found || this.moveRepairs.has(id)) return;
     const { plan, rows } = found;
+    plan.currentAccess = currentAccess;
     const { doc, tracker, known, broken } = openTracked(found.body, rows);
     try {
       if (broken || !known || pending(doc) || !tracker.unsettled(known)) return;
@@ -936,15 +970,16 @@ export class DocumentSender {
       const remote = newId();
       const operationId = newId();
       const sessions = this.moveRepairs;
+      const replica = this.replica;
       await this.replica.write(function* (tx) {
         const current = yield* readPlan(tx, id, policy);
         const now = yield* tx.all<{ sequence: number }>("SELECT sequence FROM document_updates WHERE page_id = ? ORDER BY sequence", [id]);
         if (!sameContext(current, plan) || !current.writable || now.length !== sequences.length || now.some(({ sequence }, i) => sequence !== sequences[i])) {
           throw new ContextChanged();
         }
+        const deadline = yield* documentDeadlineGuard(tx, replica, id, plan.session);
         guardCommit(tx, () => {
-          if (!available()) throw new ConnectionError("cancelled");
-          if (sessions.has(id)) throw new ContextChanged();
+          if (!available() || !deadline() || sessions.has(id)) throw new ContextChanged();
         });
         if (store) yield* appendDocumentUpdate(tx, { pageId: id, operationId: remote, bytes: update, origin: "remote" });
         if (repair) yield* appendDocumentEdit(tx, { pageId: id, session: plan.session, generation: plan.generation, update: repair, typed: "", operationId });
@@ -962,15 +997,18 @@ export class DocumentSender {
    */
   private async endAccess(id: string, state: PageState, plan: Plan, context: SendContext): Promise<Outcome> {
     const { policy, available } = this.options;
-    this.unsupported.set(id, plan.stamp);
-    await this.replica.write(function* (tx) {
+    const replica = this.replica;
+    const ended = await this.replica.write(function* (tx) {
       const current = yield* readPlan(tx, id, policy);
-      if (!sameContext(current, plan)) return;
+      if (!sameContext(current, plan) || current.stamp !== plan.stamp) return;
+      const deadline = yield* documentDeadlineGuard(tx, replica, id, plan.session);
       guardCommit(tx, () => {
-        if (!available()) throw new ConnectionError("cancelled");
+        if (!available() || !deadline()) throw new ContextChanged();
       });
       yield* endDocumentBody(tx, id);
+      return true;
     });
+    if (ended) this.unsupported.set(id, plan.stamp);
     this.reset(id);
     await context.refresh?.().catch(() => undefined);
     return "done";
@@ -983,6 +1021,7 @@ export class DocumentSender {
    */
   private async prepare(id: string, state: PageState): Promise<Prepared | undefined> {
     const { policy, newId, available } = this.options;
+    const replica = this.replica;
     const now = this.mono();
     const wait = (units: number) => Math.max(this.unitWait(units), this.requestWait());
     const choose = (plan: Plan) => {
@@ -1010,11 +1049,11 @@ export class DocumentSender {
     return this.replica.write(function* (tx): Task<Prepared | undefined> {
       let plan = yield* readPlan(tx, id, policy);
       if (!plan?.sendable.length) return;
+      const deadline = yield* documentDeadlineGuard(tx, replica, id, plan.session);
+      if (!deadline()) return;
       if (isBlocked(plan)) {
         if (!clears(plan)) return;
-        guardCommit(tx, () => {
-          if (!available()) throw new ConnectionError("cancelled");
-        });
+        guardCommit(tx, () => { if (!available() || !deadline()) throw new ContextChanged(); });
         if (plan.blocked === "gone") state.goneRetried = plan.sendable[0]!.operationId;
         yield* setBlock(tx, id, plan, null, null, policy);
         plan = yield* readPlan(tx, id, policy);
@@ -1024,7 +1063,7 @@ export class DocumentSender {
       const until = wait(choose(plan).units);
       if (until > now) return { wait: until };
       guardCommit(tx, () => {
-        if (!available()) throw new ConnectionError("cancelled");
+        if (!available() || !deadline()) throw new ContextChanged();
       });
       if (!state.isolate && (yield* mergeUndispatched(tx, id, newId, Math.min(UPDATE_LIMIT, state.slowBytes)))) plan = (yield* readPlan(tx, id, policy))!;
       const { rows, units } = choose(plan);
@@ -1039,13 +1078,15 @@ export class DocumentSender {
 
   private dispatchCheck(id: string, plan: Plan, operationIds: readonly string[], context: SendContext) {
     const { policy, available } = this.options;
+    const replica = this.replica;
     return function* (tx: ReadTransaction): Task<() => undefined> {
       const current = yield* readPlan(tx, id, policy);
       if (!sameContext(current, plan) || isBlocked(current) || !current.writable || operationIds.some((operation, i) => current.sendable[i]?.operationId !== operation)) {
         throw new ContextChanged();
       }
+      const deadline = yield* documentDeadlineGuard(tx, replica, id, plan.session);
       return () => {
-        if (!context.online() || !available()) throw new ContextChanged();
+        if (!context.online() || !available() || !deadline()) throw new ContextChanged();
       };
     };
   }
@@ -1053,10 +1094,12 @@ export class DocumentSender {
   /** Rechecks the catalog session, generation and grant in the acknowledging write. */
   private acknowledge(id: string, plan: Plan, operationIds: readonly string[]) {
     const { policy, available } = this.options;
+    const replica = this.replica;
     return this.replica.write(function* (tx) {
       const current = yield* readAuthority(tx, id, policy);
+      const deadline = yield* documentDeadlineGuard(tx, replica, id, plan.session);
       guardCommit(tx, () => {
-        if (!available() || current?.session !== plan.session || current.generation !== plan.generation || !current.writable) {
+        if (!available() || !deadline() || plan.currentAccess?.() === false || current?.session !== plan.session || current.generation !== plan.generation || !current.writable) {
           throw new ContextChanged();
         }
       });
@@ -1093,10 +1136,12 @@ export class DocumentSender {
   /** Changes the head rows of a refused request in one committed write, if they are still the head. */
   private amend(id: string, plan: Plan, rows: readonly PendingRow[], work: (tx: WriteTransaction) => Task<void>) {
     const { policy, available } = this.options;
+    const replica = this.replica;
     return this.replica.write(function* (tx) {
       const current = yield* readPlan(tx, id, policy);
+      const deadline = yield* documentDeadlineGuard(tx, replica, id, plan.session);
       guardCommit(tx, () => {
-        if (!available()) throw new ConnectionError("cancelled");
+        if (!available() || !deadline()) throw new ContextChanged();
       });
       if (!sameContext(current, plan) || !current.writable || rows.some((row, i) => current.sendable[i]?.operationId !== row.operationId)) {
         throw new ContextChanged();
@@ -1121,6 +1166,50 @@ export class DocumentSender {
     return true;
   }
 
+  private async readSnapshotForPlan(id: string, plan: PlanAccess, context: SendContext, vector?: Uint8Array) {
+    const { policy, available } = this.options;
+    const replica = this.replica;
+    const check = () => {
+      if (plan.currentAccess?.() === false || !available() || !context.online()) throw new ContextChanged();
+    };
+    check();
+    try {
+      const snapshot = await context.wire.snapshot!(id, plan.generation, vector, () =>
+        replica.prepareDispatch(function* (tx) {
+          if (!sameContext(yield* readPlan(tx, id, policy), plan)) throw new ContextChanged();
+          const deadline = yield* documentDeadlineGuard(tx, replica, id, plan.session, false);
+          return () => {
+            check();
+            if (!deadline()) throw new ContextChanged();
+          };
+        }, authority),
+      );
+      check();
+      return snapshot;
+    } catch (error) {
+      if (error instanceof ConnectionError && ["gone", "forbidden"].includes(classifyRefusal(error)) && await this.holdRefusedPage(id, plan)) {
+        this.reset(id);
+        await context.refresh?.().catch(() => undefined);
+        throw new ContextChanged();
+      }
+      throw error;
+    }
+  }
+
+  private async holdRefusedPage(id: string, plan: PlanAccess) {
+    const { policy, available } = this.options;
+    const now = this.wall();
+    const held = await this.replica.write(function* (tx) {
+      const current = yield* readPlan(tx, id, policy);
+      if (!available() || !sameContext(current, plan) || current.stamp !== plan.stamp) throw new ContextChanged();
+      if (!(yield* fenceRefusedDocument(tx, id, yield* readFrames(tx), plan.generation))) return false;
+      yield* purgeHeldDocumentCaches(tx, [id], now);
+      return true;
+    });
+    if (held) await finishFilePurges(this.replica);
+    return held;
+  }
+
   private async refused(id: string, state: PageState, plan: Plan, rows: PendingRow[], error: unknown, context: SendContext): Promise<Outcome> {
     if (error instanceof ContextChanged) {
       if (++state.replans <= 3) return "again";
@@ -1136,6 +1225,11 @@ export class DocumentSender {
     const now = this.mono();
     const [head] = rows;
     const action = classifyRefusal(error);
+    if (["gone", "forbidden"].includes(action) && await this.holdRefusedPage(id, plan)) {
+      this.reset(id);
+      await context.refresh?.().catch(() => undefined);
+      return "done";
+    }
     // An editor page counts refusals for missing dependencies in a row (`dependencies`): another refusal starts the
     // count again, a wait or a transport error leaves it. A draft keeps its count.
     if (action !== "dependencies" && !plan.draft && !KEEPS_DEPENDENCY_COUNT.has(action)) state.dependencies = 0;
@@ -1270,7 +1364,7 @@ export class DocumentSender {
   private async expired(id: string, state: PageState, plan: Plan, rows: PendingRow[], context: SendContext): Promise<Outcome> {
     if (!context.wire.snapshot) return this.block(id, state, plan, "rejected", context);
     if (!this.snapshotAllowed(state)) return "done";
-    const server = await context.wire.snapshot(id, plan.generation);
+    const server = await this.readSnapshotForPlan(id, plan, context);
     const contained: string[] = [];
     const missing: PendingRow[] = [];
     const doc = new Doc();
@@ -1321,7 +1415,7 @@ export class DocumentSender {
     let base: Uint8Array | undefined;
     let entry: (JournalEntry & { operationId: string }) | undefined;
     if (route) {
-      const server = await route(id, plan.generation);
+      const server = await this.readSnapshotForPlan(id, plan, context);
       const repair = this.repairs.get(id);
       const found = await this.replica.readSnapshot(function* (tx) {
         const rows = yield* readPendingRows(tx, id);
@@ -1365,7 +1459,7 @@ export class DocumentSender {
     state.dependencies++;
     if (state.dependencies >= DEPENDENCY_ATTEMPTS) return this.block(id, state, plan, "dependencies", context);
     if (repairable) {
-      const update = await repair(id, await context.wire.snapshot!(id, plan.generation));
+      const update = await repair(id, await this.readSnapshotForPlan(id, plan, context));
       if (update?.length) {
         // A new row that has never been sent, ahead of the rows. The rows behind it keep their IDs.
         const entry = { pageId: id, session: plan.session, generation: plan.generation, update, typed: "", operationId: this.options.newId() };
@@ -1426,11 +1520,11 @@ export function documentUpdateWire(connection: Pick<ConnectionClient, "pinAccoun
         throw new Error("Invalid Document receipt.");
       }
     },
-    async snapshot(id, incarnation, stateVector) {
+    async snapshot(id, incarnation, stateVector, beforeSend) {
       const account = await connection.pinAccount(identity);
       const query = new URLSearchParams({ id, incarnation });
       if (stateVector) query.set("stateVector", base64url(stateVector));
-      const response = await account.request(`${mobileApiPrefix}/documents/snapshot?${query}`);
+      const response = await account.request(`${mobileApiPrefix}/documents/snapshot?${query}`, { beforeSend });
       const snapshot = mobileDocumentSnapshotSchema.parse(response.notModified ? null : response.data);
       if (snapshot.id !== id || snapshot.incarnation !== incarnation) throw new Error("Invalid Document snapshot.");
       return { update: decode(snapshot.update), stateVector: decode(snapshot.stateVector) };

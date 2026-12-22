@@ -74,6 +74,30 @@ it("replaces a workspace allowlist even when revisions match and retains known d
   expect(store.permitsWorkspacePlugin("session", "team", "timer")).toBe(true);
 });
 
+it("keeps positive ownership only for the matching live authorization and generation", async () => {
+  let owned = true;
+  let elapsedMs = 0;
+  let bearer = 1;
+  const store = new DevicePolicies(async (_, id, __, observe) => {
+    observe?.({ serverTime: "1000", authorizedUntil: "1100" });
+    return id === "space" && owned ? { ...policy, ownedByCurrentAccount: true } : policy;
+  }, () => elapsedMs, () => ({ elapsedMs, wallMs: elapsedMs, bootId: "boot" }), () => bearer);
+  const confirms = () => store.confirmsWorkspaceOwnership("session", "generation", "space");
+  await store.refresh("session", ["space"], "generation");
+  expect(confirms()).toBe(true);
+  expect(store.confirmsWorkspaceOwnership("session", "another-generation", "space")).toBe(false);
+  owned = false;
+  await store.refresh("session", ["space"], "generation");
+  expect(confirms()).toBe(false);
+  owned = true;
+  await store.refresh("session", ["space"], "generation");
+  bearer++;
+  expect(confirms()).toBe(false);
+  await store.refresh("session", ["space"], "generation");
+  elapsedMs += 100;
+  expect(confirms()).toBe(false);
+});
+
 it("reports workspace access loss after a successful account probe and clears all reads on a 401", async () => {
   const read = vi.fn<ReadDevicePolicy>(async (_, id) => {
     if (id === "removed") throw apiError(404, { error: "not_found" });

@@ -9,7 +9,7 @@ import { AccountRecovery } from "../../../src/account/recovery/flow";
 import { ConnectionClient } from "../../../src/connection/client";
 import { ConnectionError } from "../../../src/connection/errors";
 import { DocumentDrafts } from "../../../src/document/drafts";
-import { pendingDocumentEdits, readRecoveredText, RECOVERED_TEXT } from "../../../src/document/edit/access";
+import { pendingDocumentEdits, readRecoveredText } from "../../../src/document/edit/access";
 import { documentUpdateWire } from "../../../src/document/edit/send";
 import { SidebarEdits } from "../../../src/sidebar/edits";
 import { DownloadQueue } from "../../../src/downloads/queue";
@@ -442,6 +442,7 @@ it.each(["written", "dispatched", "sent", "replied", "acknowledged"])(
         point === "acknowledged" ? { acknowledged: 1, dispatched: null, edit: 0 } : { acknowledged: 0, dispatched: 1, edit: 1 },
       );
     }
+    expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
     await ipad.flush();
     expect(f.sent.length).toBe({ written: 1, dispatched: 2, sent: 2, replied: 2, acknowledged: 1 }[point]);
     for (const entry of f.sent) expect(entry.updates).toEqual(f.sent[0].updates);
@@ -482,7 +483,7 @@ it("blocks a page as locked on 423, keeps its rows, and sends the same IDs once 
   expect(f.serverText(id)).toBe(editor.text());
 }, 60_000);
 
-it("blocks a page as gone on 404, keeps its rows, and sends the same IDs once the catalog changes", async () => {
+it("keeps the original IDs after a 404 and resumes after the exact editor check", async () => {
   const f = await fixture();
   const ipad = await f.device();
   const id = await f.page(ipad);
@@ -494,12 +495,9 @@ it("blocks a page as gone on 404, keeps its rows, and sends the same IDs once th
   });
   await ipad.flush();
   expect(f.sent.map(({ status }) => status)).toEqual(["not sent"]);
-  expect(await ipad.head(id)).toBe("gone");
+  expect(await ipad.head(id)).toBeNull();
   const kept = await ipad.rows(id);
   expect(kept).toEqual([expect.objectContaining({ id: f.sent[0].updates[0].id, dispatched: 1, acknowledged: 0 })]);
-  await ipad.flush();
-  expect(f.sent).toHaveLength(1);
-  ok(await f.browser.patch(`/api/pages/${id}`, { title: "Renamed on the web" }));
   f.advance(61_000);
   expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
   await ipad.flush();
@@ -519,9 +517,9 @@ it("on 404 for a page in the trash keeps its rows with their IDs, and sends them
   await ipad.flush();
   expect(f.sent.map(({ status }) => status)).toEqual([404]);
   // The 404 asked for a catalog refresh: the page left the catalog for the trash, which holds its unsent row.
-  expect(await ipad.head(id)).toBe("gone");
+  expect(await ipad.head(id)).toBeNull();
   expect(await ipad.rows(id)).toEqual([expect.objectContaining({ id: operation, dispatched: 1, acknowledged: 0 })]);
-  expect(await ipad.replica.read("SELECT page_id, root FROM document_trash")).toEqual([{ page_id: id, root: id }]);
+  expect(await ipad.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: id }]);
   expect(await ipad.replica.read("SELECT * FROM sync_detached_updates")).toEqual([]);
   expect(await ipad.recovered(id)).toBeUndefined();
   f.advance(61_000);
@@ -540,7 +538,7 @@ it("on 404 for a page in the trash keeps its rows with their IDs, and sends them
   expect(await ipad.recovered(id)).toBeUndefined();
 }, 60_000);
 
-it("once a trashed page is deleted for good, its unsent rows become recovery text and nothing the server wrote stays", async () => {
+it("keeps a shared page’s unsent rows locked when it disappears from the trash", async () => {
   const f = await fixture();
   const ipad = await f.device();
   const id = await f.page(ipad, "Journal", "Owner wrote qzxserverword here");
@@ -558,11 +556,10 @@ it("once a trashed page is deleted for good, its unsent rows become recovery tex
   ok(await f.browser.delete(`/api/pages/${id}/permanent`));
   f.advance(61_000);
   expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
-  expect(await ipad.recovered(id)).toBe("kvwipadword");
-  expect(await ipad.rows(id)).toEqual([]);
-  expect(await ipad.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([{ operation_id: RECOVERED_TEXT }]);
-  expect(await scanReplica(ipad.replica, ["qzxserverword", split, typed])).toEqual([]);
-  expect(await scanReplica(ipad.replica, ["kvwipadword"])).toEqual(["sync_detached_updates.bytes"]);
+  expect(await ipad.recovered(id)).toBeUndefined();
+  expect(await ipad.rows(id)).toHaveLength(2);
+  expect(await ipad.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: id }]);
+  expect(await ipad.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([]);
   await ipad.flush();
   expect(f.sent).toEqual([]);
 }, 60_000);
@@ -577,7 +574,7 @@ it("stops on loss of edit rights without touching the rows, and sends them uncha
   await ipad.flush();
   // The server answers a missing edit right as it answers a missing page.
   expect(f.sent.map(({ status }) => status)).toEqual([404]);
-  expect(await ipad.head(id)).toBe("gone");
+  expect(await ipad.head(id)).toBeNull();
   const kept = await ipad.rows(id);
   expect(kept).toEqual([expect.objectContaining({ id: f.sent[0].updates[0].id, dispatched: 1, acknowledged: 0 })]);
   expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
@@ -726,35 +723,24 @@ async function recoveryExport(ipad, identity) {
     content = value;
     return true;
   }, String);
-  return { recovery, content, data: JSON.parse(content.slice(content.indexOf("{"))) };
+  return { recovery, content };
 }
 
-function expectOnlyTypedText(content, data, id, needles) {
-  for (const needle of needles) expect(content).not.toContain(typeof needle === "string" ? needle : Buffer.from(needle).toString("base64url"));
-  const entries = data.documentUpdates.filter(({ pageId }) => pageId === id);
-  expect(entries).toHaveLength(1);
-  const bytes = Buffer.from(entries[0].updateBase64url, "base64url");
-  expect(bytes.includes(Buffer.from("kvwipadword"))).toBe(true);
-  for (const needle of needles) expect(bytes.includes(Buffer.from(needle))).toBe(false);
-}
-
-it("when the grant is revoked, keeps only the typed text: no table and no export holds what the server wrote or the unsent bytes", async () => {
+it("preserves queued Document bytes and blocks export and discard after grant revocation", async () => {
   const f = await fixture();
   const ipad = await f.device();
-  const { id, split, typed } = await unsentOnServerText(f, ipad);
+  const { id } = await unsentOnServerText(f, ipad);
+  const rows = await ipad.rows(id);
   ok(await f.browser.delete(`/api/workspaces/${f.workspaceId}/members/${f.memberId}`));
   expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
-  expect(await ipad.recovered(id)).toBe("kvwipadword");
-  expect(await scanReplica(ipad.replica, ["qzxserverword", split, typed])).toEqual([]);
-  expect(await scanReplica(ipad.replica, ["kvwipadword"])).toEqual(["sync_detached_updates.bytes"]);
-  const { content, data } = await recoveryExport(ipad, f.identity);
-  expect(data.documentUpdates.map(({ pageId, operationId }) => [pageId, operationId])).toEqual([[id, RECOVERED_TEXT]]);
-  expectOnlyTypedText(content, data, id, ["qzxserverword", split, typed]);
-  expect((await ipad.engine.readSidebarSnapshot()).tree.documentRecovery).toEqual([id]);
-  expect(await ipad.drafts.read(id)).toEqual({ text: "kvwipadword", issue: "gone", recovered: true });
-  await ipad.drafts.discard(id);
   expect(await ipad.recovered(id)).toBeUndefined();
-  expect(await scanReplica(ipad.replica, ["kvwipadword"])).toEqual([]);
+  expect(await ipad.rows(id)).toEqual(rows);
+  expect(await ipad.replica.read("SELECT page_id FROM download_pages WHERE page_id = ?", [id])).toEqual([]);
+  expect((await recoveryExport(ipad, f.identity)).content).toBe("");
+  expect((await ipad.engine.readSidebarSnapshot()).tree.documentRecovery ?? []).toEqual([]);
+  expect(await ipad.drafts.read(id)).toBeUndefined();
+  await expect(ipad.drafts.discard(id)).rejects.toMatchObject({ code: "forbidden" });
+  expect(await ipad.rows(id)).toEqual(rows);
 }, 90_000);
 
 it("when the page stops being a Document, recovers the typed text and removes the body", async () => {
@@ -777,10 +763,15 @@ it("when the page stops being a Document, recovers the typed text and removes th
   expect(f.sent).toHaveLength(1);
 }, 90_000);
 
-it("when the session ends for good, the recovery scrub and the export keep only the typed text", async () => {
+it("keeps mixed Document rows held through terminal account recovery", async () => {
   const f = await fixture();
   const ipad = await f.device();
-  const { id, split, typed } = await unsentOnServerText(f, ipad);
+  const { id } = await unsentOnServerText(f, ipad);
+  const kept = await ipad.rows(id);
+  expect(kept).toEqual([
+    expect.objectContaining({ dispatched: 0, acknowledged: 0 }),
+    expect.objectContaining({ dispatched: 0, acknowledged: 0 }),
+  ]);
   ok(await f.browser.post("/api/admin/settings/revoke-device-sessions", {}));
   const snapshots = f.snapshots.length;
   await ipad.flush();
@@ -788,22 +779,17 @@ it("when the session ends for good, the recovery scrub and the export keep only 
   // the client makes no request after it.
   expect(f.snapshots.slice(snapshots)).toEqual([id]);
   expect(f.sent).toEqual([]);
-  // The two rows were merged into one before the request, and the refusal kept it.
-  expect(await ipad.rows(id)).toEqual([expect.objectContaining({ dispatched: 1, acknowledged: 0 })]);
+  expect(await ipad.rows(id)).toEqual(kept);
   const { recovery } = await recoveryExport(ipad, f.identity);
   await recovery.begin("session_revoked", ipad.replica);
   expect(await recovery.finish()).toBe(false);
   expect(await recovery.getIntent()).toMatchObject({ phase: "choice", scrubbed: true });
-  expect(await ipad.recovered(id)).toBe("kvwipadword");
-  expect(await scanReplica(ipad.replica, ["qzxserverword", split, typed])).toEqual([]);
-  let content = "";
-  await recovery.export(async (value) => {
-    content = value;
-    return false;
-  }, String);
-  const data = JSON.parse(content.slice(content.indexOf("{")));
-  expect(data.documentUpdates.map(({ pageId, operationId }) => [pageId, operationId])).toEqual([[id, RECOVERED_TEXT]]);
-  expectOnlyTypedText(content, data, id, ["qzxserverword", split, typed]);
+  expect(await ipad.recovered(id)).toBeUndefined();
+  expect(await ipad.rows(id)).toEqual(kept);
+  expect(await ipad.replica.read("SELECT page_id FROM download_pages WHERE page_id = ?", [id])).toEqual([]);
+  const share = vi.fn(async () => true);
+  expect(await recovery.export(share, String)).toBe(false);
+  expect(share).not.toHaveBeenCalled();
 }, 90_000);
 
 it("on 409 document_dependencies_missing takes a snapshot each round, waits between rounds, and makes a row nothing can place recovery text at the third", async () => {
@@ -972,6 +958,7 @@ it("on 409 document_clock_skew accepts the row under its first ID when the clock
   // Fifteen minutes later the clock is corrected: the server's clock has passed the row's ID time.
   f.advance(15 * 60_000);
   f.skewIds(0);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
   await ipad.flush();
   expect(f.sent.map(({ code }) => code)).toEqual(["document_clock_skew", undefined]);
   expect(ids(f.sent[1])).toEqual([ahead]);
@@ -1142,6 +1129,8 @@ it("after signing in again, sends a draft row of the earlier session once under 
   expect(f.serverText(id)).toBe("<paragraph>Draft line one</paragraph><paragraph>Draft line two</paragraph>");
   expect(await draftSession(ipad, id)).toEqual({ session, retired: 0 });
   expect(await ipad.recovered(id)).toBeUndefined();
+  const release = ipad.drafts.retain(id);
+  await ipad.download(id);
   const read = await ipad.drafts.read(id);
   expect(read).toMatchObject({ text: "Draft line one\nDraft line two", issue: undefined });
   // The draft goes on in the new session.
@@ -1149,9 +1138,10 @@ it("after signing in again, sends a draft row of the earlier session once under 
   f.advance(61_000);
   await ipad.flush();
   expect(f.serverText(id)).toBe("<paragraph>Draft line one</paragraph><paragraph>Draft line two</paragraph><paragraph>Draft line three</paragraph>");
+  await release();
 }, 90_000);
 
-it("when access to a draft page is revoked and granted again, offers only what was typed and takes no more typing into the draft; the editor types against the server's body", async () => {
+it("resumes the original draft update after a fresh editor grant", async () => {
   const f = await fixture();
   const ipad = await f.device();
   const id = await sentDraft(f, ipad);
@@ -1167,35 +1157,23 @@ it("when access to a draft page is revoked and granted again, offers only what w
   expect(read.text).toBe("Draft line one\nOwner wrote qzxserverword here");
   // Enter in the owner's line moves its end into a new paragraph of the iPad's, and the member types on.
   await ipad.drafts.save(id, "Draft line one\nOwner wrote \nqzxserverword here and mine", read.base);
+  const kept = (await ipad.rows(id)).filter(({ acknowledged }) => !acknowledged);
+  expect(kept).toHaveLength(1);
   ok(await f.browser.delete(`/api/workspaces/${f.workspaceId}/members/${f.memberId}`));
   expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
-  expect(await ipad.recovered(id)).toBe(" and mine");
-  expect(await ipad.drafts.read(id)).toEqual({ text: " and mine", issue: "gone", recovered: true });
-  expect(await scanReplica(ipad.replica, ["qzxserverword", "Owner wrote"])).toEqual([]);
-  const { content: exported, data } = await recoveryExport(ipad, f.identity);
-  expect(data.documentUpdates.map(({ pageId, operationId }) => [pageId, operationId])).toEqual([[id, RECOVERED_TEXT]]);
-  expect(exported).not.toContain("qzxserverword");
-  expect(Buffer.from(data.documentUpdates[0].updateBase64url, "base64url").includes(Buffer.from("qzxserverword"))).toBe(false);
+  expect(await ipad.recovered(id)).toBeUndefined();
+  expect(await ipad.drafts.read(id)).toBeUndefined();
+  expect(await ipad.rows(id)).toEqual(kept);
+  expect((await recoveryExport(ipad, f.identity)).content).toBe("");
 
   ok(await f.browser.put(`/api/workspaces/${f.workspaceId}/members`, { userId: f.memberId, role: "editor" }));
-  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
-  // The earlier text stays offered beside the page, which opens from the server's body: the draft is retired, says
-  // that access ended, and takes no more typing. Today's build shows "Continue editing on the web" once the text is
-  // discarded; only with the editor switch on does typing go into the page, against the server's body.
-  expect(await ipad.drafts.read(id)).toEqual({ text: " and mine", issue: "ended", recovered: true });
-  expect((await ipad.engine.readSidebarSnapshot()).tree.documentRecovery).toEqual([id]);
-  expect(await draftSession(ipad, id)).toMatchObject({ retired: 1 });
-  await expect(ipad.drafts.save(id, "Typed into the draft")).rejects.toMatchObject({ code: "forbidden" });
-  await ipad.download(id);
-  const editor = await ipad.editor(id);
-  await editor.type("Typed after the grant");
   f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await ipad.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([]);
   await ipad.flush();
-  expect(f.sent.at(-1).status).toBe(200);
-  expect(f.serverText(id)).toBe(editor.text());
-  expect(f.serverText(id)).toContain("Owner wrote qzxserverword here</paragraph><paragraph>Typed after the grant");
-  expect(f.serverText(id)).not.toContain("and mine");
-  expect(await ipad.drafts.read(id)).toEqual({ text: " and mine", issue: "ended", recovered: true });
+  expect(f.sent.at(-1).updates.map(({ id: operationId }) => operationId)).toEqual(kept.map(({ id: operationId }) => operationId));
+  expect(f.serverText(id)).toContain("qzxserverword here and mine");
+  expect(await ipad.recovered(id)).toBeUndefined();
 }, 90_000);
 
 it("opens a replica the previous schema and the old sender wrote, and sends only what the old sender would have sent", async () => {
@@ -1241,6 +1219,7 @@ it("opens a replica the previous schema and the old sender wrote, and sends only
   expect(await ipad.replica.read("SELECT * FROM document_edits")).toEqual([]);
   expect(await ipad.replica.read("SELECT * FROM document_heads")).toEqual([]);
   expect(await ipad.replica.read("SELECT * FROM document_trash")).toEqual([]);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
   const issues = async () => Object.fromEntries(await Promise.all(titles.map(async (title) => [title, (await ipad.drafts.read(pages[title]))?.issue ?? null])));
   expect(await issues()).toEqual({
     Unsent: null,
@@ -1479,6 +1458,7 @@ it("a draft whose page the open reader's refresh finds unavailable before the ca
   expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
   // The queue tries the body again after the refresh's backoff.
   f.advance(5 * 60_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
   await ipad.download(id);
   const read = await ipad.drafts.read(id);
   expect(read).toMatchObject({ text: "Cc\nBb", issue: undefined });

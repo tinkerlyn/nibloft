@@ -20,20 +20,21 @@ import { catalog, fixture, generation, hash, page, space } from "../downloads/fi
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => { bytes.set(randomBytes(bytes.length)); return bytes; } }));
 
 const operation = () => uuid7(randomBytes(16), Date.now());
+const personal = { ...space(), kind: "account" } as const;
 const engineFor = (r: Parameters<typeof SyncEngine.open>[0]) => SyncEngine.open(r, {
   transport: { supportsSidebarCommands: () => true } as SyncTransport,
   digest: async () => new Uint8Array(32),
   randomBytes,
 });
 
-async function checkout() {
+async function checkout(scope = space()) {
   const root = makeTestTempDir("nibloft-local-creation-");
   const f = await fixture(root);
   onTestFinished(async () => {
     await f.close();
     await removeTestTempDir(root);
   });
-  await catalog(f.replica, [space()]);
+  await catalog(f.replica, [scope]);
   return { f, root };
 }
 
@@ -147,20 +148,20 @@ describe("offline creation", () => {
   });
 
   it("retries a locked draft after a newer writable catalog and preserves a missing draft until discard", async () => {
-    const { f } = await checkout();
+    const { f } = await checkout(personal);
     const id = randomUUID();
     const drafts = new DocumentDrafts(f.replica, () => true, operation);
     await new SidebarEdits(engineFor(f.replica)).create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
     await drafts.save(id, "Text from this iPad");
-    await catalog(f.replica, [space(), page(id)], "2");
+    await catalog(f.replica, [personal, page(id)], "2");
     await f.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
     const send = vi.fn().mockRejectedValueOnce(new ConnectionError("locked", { status: 423 })).mockResolvedValue(undefined);
     await drafts.flush(send, () => true);
     expect(await drafts.read(id)).toMatchObject({ text: "Text from this iPad", issue: "locked" });
-    await catalog(f.replica, [space(), { ...page(id), locked: true }], "3");
+    await catalog(f.replica, [personal, { ...page(id), locked: true }], "3");
     await drafts.flush(send, () => true);
     expect(send).toHaveBeenCalledTimes(1);
-    await catalog(f.replica, [space(), page(id)], "4");
+    await catalog(f.replica, [personal, page(id)], "4");
     await drafts.flush(send, () => true);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[0]?.[2]).toEqual(send.mock.calls[1]?.[2]);
@@ -168,7 +169,7 @@ describe("offline creation", () => {
     send.mockRejectedValueOnce(new ConnectionError("api_error", { status: 404, serverCode: "not_found" }));
     await drafts.flush(send, () => true);
     expect(await drafts.read(id)).toMatchObject({ text: "Text from this iPad with an unsent addition", issue: "gone" });
-    await catalog(f.replica, [space()], "5");
+    await catalog(f.replica, [personal], "5");
     expect(await drafts.read(id)).toMatchObject({ issue: "gone" });
     const target = { type: "page", id, databaseId: "removed-parent" } as const;
     const window = updatePane(makeWindow(), "main", (pane) => followTarget(pane, target));
@@ -187,13 +188,13 @@ describe("offline creation", () => {
   });
 
   it("waits for Document update capability and clears a refusal on explicit Retry", async () => {
-    const { f } = await checkout();
+    const { f } = await checkout(personal);
     const id = randomUUID();
     let supported = false;
     const drafts = new DocumentDrafts(f.replica, () => true, operation, () => supported);
     await new SidebarEdits(engineFor(f.replica)).create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
     await drafts.save(id, "Text");
-    await catalog(f.replica, [space(), page(id)], "2");
+    await catalog(f.replica, [personal, page(id)], "2");
     await f.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
     const send = vi.fn().mockRejectedValueOnce(new ConnectionError("forbidden")).mockResolvedValue(undefined);
     await drafts.flush(send, () => true);
@@ -210,6 +211,8 @@ describe("offline creation", () => {
 
   it("merges a newer verified snapshot into both a line deletion and subsequent queued keystrokes", async () => {
     const { f } = await checkout();
+    f.queue.stop();
+    await f.queue.settled();
     const id = randomUUID();
     const web = new Doc();
     onTestFinished(() => web.destroy());

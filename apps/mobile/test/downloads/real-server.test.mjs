@@ -28,7 +28,7 @@ import { fixture, hash } from "./fixtures";
 
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes) => globalThis.crypto.getRandomValues(bytes) }));
 
-async function connect(local, instance) {
+async function connect(local, instance, policyUnavailable = () => false) {
   let catalog = { profiles: [], accounts: [] };
   const credentials = new Map();
   const ranges = [];
@@ -55,6 +55,9 @@ async function connect(local, instance) {
     },
     transport: (input) => {
       requests.push(Object.assign(new URL(input.url), { method: input.method }));
+      if (policyUnavailable() && input.url.endsWith("/api/mobile/v1/account/policy")) {
+        return Promise.resolve({ status: 403, headers: {}, body: '{"error":"mobile_route_not_allowed"}' });
+      }
       if (failAnnotations && input.url.includes("/annotations?")) return Promise.resolve({ status: 503, headers: {}, body: "" });
       if (input.url.includes("/documents/snapshot?")) snapshots.push(new URL(input.url).searchParams.has("stateVector"));
       return local.transport(input);
@@ -111,7 +114,7 @@ async function connect(local, instance) {
   };
 }
 
-async function withDownloads(run) {
+async function withDownloads(run, { policy = "bounded" } = {}) {
   const local = await startConnectionServers();
   const root = await mkdtemp(join(tmpdir(), "nibloft-r04-server-"));
   let f;
@@ -120,7 +123,8 @@ async function withDownloads(run) {
     const browser = new Client(instance.app);
     browser.cookie = instance.cookie;
     const workspace = await browser.personalWorkspace();
-    const { client, identity, snapshots, ranges, requests, interruptRanges } = await connect(local, instance);
+    let policyUnavailable = policy === "legacy";
+    const { client, identity, snapshots, ranges, requests, interruptRanges } = await connect(local, instance, () => policyUnavailable);
     const wire = downloadWire(client, identity, [], undefined, async (bytes) => hash(bytes));
     const account = { canonicalOrigin: identity.issuer, instanceId: identity.instanceId, accountId: identity.userId };
     f = await fixture(root, { wire, account, at: Date.now() });
@@ -130,7 +134,7 @@ async function withDownloads(run) {
         digest: async (text) => Buffer.from(hash(Buffer.from(text)), "hex"),
         randomBytes,
       });
-    const engine = openEngine();
+    let engine = openEngine();
     const install = (sync) => {
       const model = new DatabaseModel(f.replica, { accountId: identity.userId, sync, transport: databaseTransport(client, identity) });
       f.wire.bodies.set("database", model.downloadAdapter());
@@ -143,10 +147,19 @@ async function withDownloads(run) {
       instance.setOffline(true);
       await f.close();
       f = await fixture(root, { wire, account, at: Date.now() });
-      model = install(openEngine());
+      engine = openEngine();
+      model = install(engine);
       f.network("offline");
       await f.queue.settled();
       return f.queue;
+    };
+    const reconnect = async (policyAvailable = true) => {
+      policyUnavailable = !policyAvailable;
+      instance.setOffline(false);
+      engine.invalidatePolicy();
+      expect(await engine.sync()).toEqual({ phase: "idle" });
+      f.network("online");
+      await f.queue.settled();
     };
     return await run({
       instance,
@@ -161,6 +174,7 @@ async function withDownloads(run) {
       snapshots,
       requests,
       restartOffline,
+      reconnect,
       current: () => ({ ...f, model }),
       failRanges: interruptRanges,
     });
@@ -169,6 +183,30 @@ async function withDownloads(run) {
     await local.close();
     await removeTestTempDir(root);
   }
+}
+
+function storedDocument(replica, id) {
+  return replica.read("SELECT body, version FROM download_pages WHERE page_id = ? AND kind = 'document'", [id]);
+}
+
+async function checkColdDocument({ queue, id, attachment, file, text, policy, replica, kept, reconnect, checkOffline, downgrade = false }) {
+  const checkLocked = async () => {
+    expect(await loadDocument(queue, id)).toBeNull();
+    expect(await queue.readAsset(id, attachment.id)).toBeNull();
+    expect(await storedDocument(replica, id)).toEqual(kept);
+  };
+  if (policy === "bounded") {
+    await checkLocked();
+    checkOffline();
+    if (downgrade) {
+      await reconnect(false);
+      await checkLocked();
+    }
+    await reconnect();
+  }
+  expect((await loadDocument(queue, id))?.blocks).toMatchObject([{ kind: "paragraph", prose: { spans: [{ text }] } }]);
+  expect(await readFile(await queue.readAsset(id, attachment.id))).toEqual(file);
+  if (policy === "legacy") checkOffline();
 }
 
 async function embed(browser, pageId) {
@@ -279,8 +317,8 @@ it("real S07 and S08 routes seed browser recents, read a snapshot and delta, and
   });
 }, 70_000);
 
-it("keeps a never-opened row and its embedded original after a cold offline restart", async () => {
-  await withDownloads(async ({ instance, browser, workspace, client, identity, f, engine, ranges, requests, restartOffline }) => {
+it.each(["bounded", "legacy"])("keeps a never-opened row and its embedded original after a cold offline restart (%s policy)", async (policy) => {
+  await withDownloads(async ({ instance, browser, workspace, client, identity, f, engine, ranges, requests, restartOffline, current, reconnect }) => {
     const create = async (path, body) => {
       const result = await browser.post(path, body);
       expect(result.statusCode, result.body).toBe(200);
@@ -313,21 +351,23 @@ it("keeps a never-opened row and its embedded original after a cold offline rest
     expect(manifests().sort()).toEqual([single.id, row.id, database.id].sort());
     expect(ids("/database/projection", "databaseId")).toEqual([database.id]);
     expect(ranges).toEqual(["bytes=0-1048575", "bytes=1048576-1048594"]);
+    const kept = await storedDocument(f.replica, row.id);
+    expect(kept).toHaveLength(1);
     const sent = requests.length;
     const queue = await restartOffline();
     expect(queue.getStatuses().get(row.id)).toBe("ready");
-    expect((await loadDocument(queue, row.id))?.blocks).toMatchObject([{ kind: "paragraph", prose: { spans: [{ text: "Offline field notes" }] } }]);
-    expect(await readFile(await queue.readAsset(row.id, attachment.id))).toEqual(file);
     expect(await queue.readAsset(single.id, attachment.id)).toBeNull();
-    expect(requests).toHaveLength(sent);
-    expect(ranges).toHaveLength(2);
-  });
+    await checkColdDocument({
+      queue, id: row.id, attachment, file, text: "Offline field notes", policy, replica: current().replica, kept, reconnect, downgrade: true,
+      checkOffline: () => { expect(requests).toHaveLength(sent); expect(ranges).toHaveLength(2); },
+    });
+  }, { policy });
 }, 90_000);
 
-it.each(["page", "space"])(
-  "opens a never-viewed database and filtered row after a cold offline %s pin",
-  async (kind) => {
-    await withDownloads(async ({ instance, browser, workspace, f, engine, requests, restartOffline, current }) => {
+it.each([["page", "bounded"], ["space", "bounded"], ["page", "legacy"], ["space", "legacy"]])(
+  "opens a never-viewed database and filtered row after a cold offline %s pin (%s policy)",
+  async (kind, policy) => {
+    await withDownloads(async ({ instance, browser, workspace, f, engine, requests, restartOffline, current, reconnect }) => {
       const ok = (result) => {
         expect(result.statusCode, result.body).toBe(200);
         return result.json();
@@ -374,9 +414,11 @@ it.each(["page", "space"])(
       expect(reads()).toHaveLength(acquired + 1);
       expect(reads().at(-1).pathname.endsWith("/changes")).toBe(true);
       expect(await f.replica.read("SELECT state FROM sync_outbox WHERE command->>'type' = 'row.setCells'")).toEqual([{ state: "queued" }]);
+      const kept = await storedDocument(f.replica, row.id);
+      expect(kept).toHaveLength(1);
       const sent = requests.length;
       const queue = await restartOffline();
-      const { model } = current();
+      const { model, replica } = current();
       const grid = model.openView(selection);
       const inspector = model.openView(selection, { rowPageId: row.id });
       try {
@@ -388,15 +430,17 @@ it.each(["page", "space"])(
         const detail = await inspector.readRowWindow(row.id);
         expect(detail.rows[0].row.values).toMatchObject({ [count.id]: 2, [files.id]: [{ id: attachment.id }] });
         expect(queue.getStatuses().get(database.id)).toBe("ready");
-        expect((await loadDocument(queue, row.id))?.blocks).toMatchObject([{ kind: "paragraph", prose: { spans: [{ text: "Two" }] } }]);
-        expect(await readFile(await queue.readAsset(database.id, attachment.id))).toEqual(file);
         expect(await queue.readAsset(visible.id, attachment.id)).toBeNull();
-        expect(requests).toHaveLength(sent);
+        await checkColdDocument({
+          queue, id: row.id, attachment, file, text: "Two", policy, replica, kept, reconnect,
+          checkOffline: () => expect(requests).toHaveLength(sent),
+        });
+        expect(await readFile(await queue.readAsset(database.id, attachment.id))).toEqual(file);
       } finally {
         grid.close();
         inspector.close();
       }
-    });
+    }, { policy });
   },
   120_000,
 );
@@ -618,8 +662,8 @@ async function seedPdf(instance, workspaceId, databaseId) {
   return { pageId, fileId, pdf, sha256, anchor };
 }
 
-it("cold-opens typed and ordinary rows from one account queue after scoped and parent pins", async () => {
-  await withDownloads(async ({ instance, browser, workspace, f, engine, requests, ranges, restartOffline, current }) => {
+it.each(["bounded", "legacy"])("cold-opens typed and ordinary rows from one account queue after scoped and parent pins (%s policy)", async (policy) => {
+  await withDownloads(async ({ instance, browser, workspace, f, engine, requests, ranges, restartOffline, current, reconnect }) => {
     const ok = (result) => {
       expect(result.statusCode, result.body).toBe(200);
       return result.json();
@@ -672,6 +716,8 @@ it("cold-opens typed and ordinary rows from one account queue after scoped and p
       (SELECT sum(size) FROM (SELECT DISTINCT hash, size FROM download_assets WHERE verified = 1)) AS total`);
     expect(before.account.used).toBe(total);
 
+    const kept = await storedDocument(f.replica, doc.id);
+    expect(kept).toHaveLength(1);
     const sentBeforeRestart = requests.length;
     const rangedBeforeRestart = ranges.length;
     const queue = await restartOffline();
@@ -686,14 +732,14 @@ it("cold-opens typed and ordinary rows from one account queue after scoped and p
     await reader.load();
     expect(reader.getSnapshot()).toMatchObject({ file: { id: pdf.fileId, sha256: pdf.sha256 }, items: [{ id: inkId }], pending: 0 });
     expect(await readFile(await queue.readAsset(pdf.pageId, pdf.fileId, pdf.sha256))).toEqual(pdf.pdf);
-    expect(await readFile(await queue.readAsset(doc.id, attachment.id))).toEqual(file);
-    expect((await loadDocument(queue, doc.id))?.blocks).toMatchObject([{ kind: "paragraph", prose: { spans: [{ text: "Ordinary row" }] } }]);
     for (const id of expected) expect(queue.getSnapshot().pages.get(id)?.copy).toEqual(before.pages.get(id)?.copy);
     expect(queue.getSnapshot().account.used).toBe(total);
     expect(offline).not.toHaveBeenCalled();
-    expect(requests).toHaveLength(sentBeforeRestart);
-    expect(ranges).toHaveLength(rangedBeforeRestart);
-  });
+    await checkColdDocument({
+      queue, id: doc.id, attachment, file, text: "Ordinary row", policy, replica, kept, reconnect,
+      checkOffline: () => { expect(requests).toHaveLength(sentBeforeRestart); expect(ranges).toHaveLength(rangedBeforeRestart); },
+    });
+  }, { policy });
 }, 90_000);
 
 async function withPdf(run) {

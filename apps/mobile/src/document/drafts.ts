@@ -1,6 +1,7 @@
+import { documentDeadlineGuard, documentEditHolds, documentEditsHeld, recordPersonalDocumentOrigin, supportsDocumentHolds } from "../policy/document-access";
 import { ConnectionError } from "../connection/errors";
 import { applyUpdate, ContentString, decodeUpdate, Doc, encodeStateAsUpdate, encodeStateVector, Item } from "yjs";
-import { readableDocument, readableRows } from "../downloads/store";
+import { documentBodySelection, readableDocument, readableRows } from "../downloads/store";
 import { canCreatePage } from "../sidebar/creationAccess";
 import { appendDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
 import { guardCommit, storageTransaction } from "../storage/transaction";
@@ -54,17 +55,17 @@ type DraftRead = {
    */
   awaitingBody?: true;
 };
-const authority = new Set(["document_drafts", "sync_catalog", "sync_outbox", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
+const authority = new Set([documentEditHolds, "document_drafts", "sync_catalog", "sync_outbox", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const watched = new Set([...authority, "document_updates", "sync_detached_updates", "download_pages"]);
 /** Tables whose commits can end an editing session's access to its page. */
-const access = new Set(["sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
+const access = new Set([documentEditHolds, "sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const shown = (refusal: Refusal | Block): Refusal => (refusal === "too-large" ? "rejected" : refusal);
 
 // A draft of an earlier catalog session that the trash holds is offered too: its rows are reconciled before anything is
 // sent, once the page is restored, and become recovery text if it is deleted for good.
 function* context(tx: ReadTransaction, id: string) {
   const catalog = yield* readCatalogState(tx);
-  if (!catalog || (yield* recoveryLocked(tx))) return;
+  if (!catalog || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id))) return;
   const [draft] = yield* tx.all<Draft>("SELECT * FROM document_drafts WHERE page_id = ?", [id]);
   if (!draft) return;
   if (draft.session !== catalog.session && !(yield* readTrashHolds(tx)).some(({ page_id }) => page_id === id)) return;
@@ -108,7 +109,8 @@ function* draftAccess(tx: ReadTransaction, id: string): Task<{ draft: Draft; con
 }
 
 function* localDocument(tx: ReadTransaction, id: string) {
-  const [snapshot] = yield* tx.all<{ body: Uint8Array; version: string }>(`SELECT p.body, p.version ${readableDocument}`, [id]);
+  const selection = (yield* supportsDocumentHolds(tx)) ? readableDocument : documentBodySelection;
+  const [snapshot] = yield* tx.all<{ body: Uint8Array; version: string }>(`SELECT p.body, p.version ${selection}`, [id]);
   const updates = yield* tx.all<{ bytes: Uint8Array; acknowledged: number }>(
     "SELECT bytes, acknowledged FROM document_updates WHERE page_id = ? ORDER BY sequence", [id],
   );
@@ -190,7 +192,7 @@ function* recoverText(tx: ReadTransaction, id: string, createId: string) {
  */
 function* recovered(tx: ReadTransaction, id: string): Task<DraftRead | undefined> {
   const catalog = yield* readCatalogState(tx);
-  if (!catalog || (yield* recoveryLocked(tx))) return;
+  if (!catalog || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id))) return;
   const text = yield* readRecoveredText(tx, id);
   if (text === undefined) return;
   const [page] = yield* tx.all("SELECT 1 FROM sync_frames WHERE key = 'page:' || ?", [id]);
@@ -302,8 +304,8 @@ export class DocumentDrafts {
   /**
    * Calls `ended` once, when the page stops being a Document this account may read in `edited`'s catalog session and
    * restore generation: removed or moved to the trash, no longer a Document, a new generation or session, or the
-   * account's recovery. An editing session closes and destroys its document then; the purge has already turned its
-   * unsent rows into recovery text, or the sender reconciles them.
+   * account's recovery. An editing session closes and destroys its in-memory document then. Journaled rows under
+   * an access hold stay in the replica until an online check reestablishes their authorization.
    */
   watchAccess(id: string, edited: { session: string; generation: string }, ended: () => void): () => void {
     let done = false;
@@ -320,7 +322,7 @@ export class DocumentDrafts {
           again = false;
           const open = await this.replica.readSnapshot(function* (tx) {
             const catalog = yield* readCatalogState(tx);
-            if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return false;
+            if (!catalog || catalog.reset || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id))) return false;
             if (catalog.session !== edited.session || catalog.watermark.incarnation !== edited.generation) return false;
             const [page] = yield* tx.all<{ document: number }>(
               `SELECT frame->>'kind' <> 'database' AND coalesce(frame->>'pageType','document') = 'document' AS document
@@ -350,7 +352,11 @@ export class DocumentDrafts {
     };
   }
 
-  subscribe = (id: string, read: () => void) => this.replica.subscribe(({ changes }) => {
+  subscribe = (id: string, read: (accessChanged?: boolean) => void) => this.replica.subscribe(({ changes }) => {
+    if (changes.some(({ table, key }) => table === documentEditHolds && (key === undefined || key === id))) {
+      read(true);
+      return;
+    }
     if (changes.some(({ table, key }) => watched.has(table) &&
       (key === undefined || !["document_drafts", "document_updates", "sync_detached_updates", "download_pages"].includes(table) || key === id))) read();
   });
@@ -373,30 +379,54 @@ export class DocumentDrafts {
     const { available, supported } = this;
     if (!available()) return;
     const mayRetire = () => !this.mounted.has(id);
-    const value = await this.replica.readSnapshot((tx) => inspect(tx, id, supported(), mayRetire()));
-    if (!available() || !value) return;
-    if (!("retire" in value)) return value;
-    return this.replica.write(function* (tx) {
-      if (!available()) return;
-      const current = yield* inspect(tx, id, supported(), mayRetire());
-      if (!current || !("retire" in current)) return current;
-      guardCommit(tx, () => {
-        if (!available() || !mayRetire()) throw new ConnectionError("cancelled");
-      });
-      yield* tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET retired = 1 WHERE page_id = ?", [id]);
-      return undefined;
+    let accessChanged = false;
+    const stop = this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table, key }) => table === documentEditHolds && (key === undefined || key === id))) accessChanged = true;
     });
+    try {
+      const replica = this.replica;
+      const result = await replica.readSnapshot(function* (tx) {
+        const catalog = yield* readCatalogState(tx);
+        if (!catalog) return;
+        const deadline = yield* documentDeadlineGuard(tx, replica, id, catalog.session, false);
+        if (!deadline()) return;
+        return { value: yield* inspect(tx, id, supported(), mayRetire()), deadline };
+      });
+      if (accessChanged || !available() || !result?.deadline() || !result.value) return;
+      const { value, deadline } = result;
+      if (!("retire" in value)) return value;
+      const settled = await this.replica.write(function* (tx) {
+        if (accessChanged || !available() || !deadline()) return;
+        const current = yield* inspect(tx, id, supported(), mayRetire());
+        if (!current || !("retire" in current)) return current;
+        guardCommit(tx, () => {
+          if (accessChanged || !available() || !deadline() || !mayRetire()) throw new ConnectionError("cancelled");
+        });
+        yield* tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET retired = 1 WHERE page_id = ?", [id]);
+        return undefined;
+      });
+      return !accessChanged && available() && deadline() ? settled : undefined;
+    } finally {
+      stop();
+    }
   }
 
   async save(id: string, value: string, base?: Uint8Array) {
     const { available, newId } = this;
-    const saved = await this.replica.write(function* (tx) {
+    const replica = this.replica;
+    const saved = await replica.write(function* (tx) {
       const allowed = (): undefined => {
         if (!available()) throw new ConnectionError("cancelled");
       };
       allowed();
       const access = yield* draftAccess(tx, id);
       if (!access) throw new ConnectionError("forbidden");
+      const deadline = yield* documentDeadlineGuard(tx, replica, id, access.draft.session, false);
+      if (!deadline()) throw new ConnectionError("forbidden");
+      const saveAllowed = (): undefined => {
+        allowed();
+        if (!deadline()) throw new ConnectionError("forbidden");
+      };
       const local = yield* localDocument(tx, id);
       const { doc } = local;
       const editor = base ? new Doc() : doc;
@@ -417,7 +447,8 @@ export class DocumentDrafts {
           } finally {
             recovery.destroy();
           }
-          guardCommit(tx, allowed);
+          guardCommit(tx, saveAllowed);
+          yield* recordPersonalDocumentOrigin(tx, replica, id, access.draft.session, access.draft.generation);
           yield* tx.run({ table: "document_drafts", key: id },
             "UPDATE document_drafts SET recovery_text = ? WHERE page_id = ?", [value, id]);
           // Keep the text in the existing account export and recovery journal.
@@ -439,7 +470,8 @@ export class DocumentDrafts {
         const vector = encodeStateVector(editor);
         editDraft(editor, paragraphs, value);
         const bytes = encodeStateAsUpdate(editor, vector);
-        guardCommit(tx, allowed);
+        guardCommit(tx, saveAllowed);
+        yield* recordPersonalDocumentOrigin(tx, replica, id, access.draft.session, access.draft.generation);
         const operationId = newId();
         yield* appendDocumentUpdate(tx, { pageId: id, operationId, bytes, origin: "local" });
         // What this save typed, which the person keeps instead of the row if access to the page ends: the row can carry
@@ -468,17 +500,23 @@ export class DocumentDrafts {
   async discard(id: string) {
     const { available } = this;
     if (!available()) return;
-    await this.replica.write(function* (tx) {
+    const replica = this.replica;
+    await replica.write(function* (tx) {
+      const catalog = yield* readCatalogState(tx);
+      if (!catalog || catalog.reset || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id))) {
+        throw new ConnectionError("forbidden");
+      }
+      const deadline = yield* documentDeadlineGuard(tx, replica, id, catalog.session, false);
+      if (!deadline()) throw new ConnectionError("forbidden");
+      guardCommit(tx, () => { if (!available() || !deadline()) throw new ConnectionError("cancelled"); });
       const current = yield* context(tx, id);
       if (!current || current.draft.retired) {
         // Text recovered from editor rows is the only thing left for the page.
-        guardCommit(tx, () => { if (!available()) throw new ConnectionError("cancelled"); });
         yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ? AND operation_id = ?",
           [id, RECOVERED_TEXT]);
         yield* forgetAccessEnded(tx, id);
         return;
       }
-      guardCommit(tx, () => { if (!available()) throw new ConnectionError("cancelled"); });
       yield* storageTransaction(tx).runInternal({ table: "document_updates", key: id },
         "DELETE FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0", [id]);
       yield* tx.run({ table: "document_edits", key: id }, "DELETE FROM document_edits WHERE page_id = ?", [id]);

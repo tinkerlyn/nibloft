@@ -46,11 +46,12 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
     let revision = 0;
     let release: (() => Promise<unknown>) | undefined;
     let stop: (() => void) | undefined;
-    const read = async () => {
+    const read = async (accessChanged = false) => {
+      if (accessChanged) setDraft(undefined);
       const current = ++revision;
       const value = await store.read(pageId);
       if (!active || current !== revision) return;
-      if (!task.current && queued.current === undefined) {
+      if (accessChanged || (!task.current && queued.current === undefined)) {
         base.current = value?.base;
         setDraft(value);
       }
@@ -63,7 +64,7 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
       if (value) {
         release = store.retain(pageId);
         refresh.current = read;
-        stop = store.subscribe(pageId, () => { void read().catch(() => undefined); });
+        stop = store.subscribe(pageId, (accessChanged) => { void read(accessChanged).catch(() => undefined); });
         return read();
       }
     }).catch(() => undefined);
@@ -164,7 +165,9 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
           else void refresh.current?.();
         }).catch(() => setError(true)))}
         {/* Nothing to copy (a save that only moved lines records no typing): no Copy. */}
-        {!waiting && !!(queued.current ?? draft.text) && action(t("documentReader.copyDraft"), () => void copyShellText(queued.current ?? draft.text).catch(() => setError(true)))}
+        {!waiting && !!(queued.current ?? draft.text) && action(t("documentReader.copyDraft"), () => void store.read(pageId).then((value) => {
+          if (live.current && value && !value.awaitingBody) return copyShellText(queued.current ?? value.text);
+        }).catch(() => setError(true)))}
         {!waiting && action(t("documentReader.discardDraft"), () => Alert.alert(t("documentReader.discardDraft"), t("documentReader.confirmDiscard"), [
           { text: t("common.cancel"), style: "cancel" },
           { text: t("documentReader.discardDraft"), style: "destructive", onPress: () => {

@@ -22,7 +22,7 @@ const thirdIdentity = { ...testIdentity, canonicalOrigin: "https://clone.example
 const fourthIdentity = { ...testIdentity, instanceId: "0123456789abcdef0123456789abcdee" };
 const base = replicaMigrations[0]!;
 const feature: Migration = { owner: "R05", id: 403, statements: ["CREATE TABLE search_feature(id TEXT PRIMARY KEY)"] };
-const other: Migration = { owner: "R02", id: 104, statements: ["CREATE TABLE journal_feature(id TEXT PRIMARY KEY)"] };
+const other: Migration = { owner: "R02", id: 105, statements: ["CREATE TABLE journal_feature(id TEXT PRIMARY KEY)"] };
 
 const expectedMigrationOrder = [
   1,
@@ -80,6 +80,7 @@ const expectedMigrationOrder = [
   4,
   607,
   703,
+  104,
   feature.id,
   other.id,
 ];
@@ -251,8 +252,8 @@ export function storageCorpus(createFixture: () => Promise<StorageFixture>) {
           const quarantine = child(child(await files.root(), "quarantine"), await keyFor(files));
           ok(await files.exists(accountLayout(quarantine).database), "Damaged file was lost");
           await rejects(() => manager.delete(testIdentity), "pending-work");
-          await manager.delete(testIdentity, { discardUnsent: true });
-          return !(await files.exists(quarantine));
+          await rejects(() => manager.delete(testIdentity, { discardUnsent: true }), "pending-work");
+          return await files.exists(accountLayout(quarantine).database);
         }),
       true,
     );

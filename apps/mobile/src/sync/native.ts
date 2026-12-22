@@ -193,7 +193,7 @@ export function flushDocumentDrafts(identity: AccountIdentity) {
 async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryReason) {
   const slot = slotFor(identity);
   slot.ending = true;
-  slot.engine?.freeze();
+  slot.engine?.freeze(reason === "sign_out");
   clearTimeout(slot.timer);
   const dismissed = nibloftCore.dismissDatabaseFile(accountKey(identity));
   // Awaited below; this only keeps an early failure from being reported as unhandled.
@@ -204,12 +204,16 @@ async function beginRecovery(identity: AccountIdentity, reason: AccountRecoveryR
   // credential is gone and would ask for a new sign-in instead of offering the unsent work.
   // An expired session needs that sign-in anyway, and a deleted account's reason is already
   // in its deletion record, so only these two reasons are journaled this early.
-  if (reason === "sign_out" || reason === "session_revoked") await recovery.begin(reason);
-  await dismissed;
-  // Persist the intent before connection discards credentials. A request may
-  // have invoked this hook, so wait for that request only after the hook returns.
-  const replica = slot.engine || isReauthentication(reason) ? await replicaStorage.open(replicaIdentity(identity)) : undefined;
-  await recovery.begin(reason, replica, await countUnfinishedImports(identity));
+  try {
+    if (reason === "sign_out" || reason === "session_revoked") await recovery.begin(reason);
+    await dismissed;
+    // Persist the intent before connection discards credentials. A request may
+    // have invoked this hook, so wait for that request only after the hook returns.
+    const replica = slot.engine || isReauthentication(reason) ? await replicaStorage.open(replicaIdentity(identity)) : undefined;
+    await recovery.begin(reason, replica, await countUnfinishedImports(identity));
+  } finally {
+    if (reason === "sign_out") slot.engine?.endPolicySession();
+  }
   await endImports(identity, isReauthentication(reason));
   await retireAccountNotifications(identity);
 }

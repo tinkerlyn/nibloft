@@ -7,7 +7,7 @@ import { purgeReplicaDownloads } from "../../src/downloads/purge";
 import { appendDocumentUpdate } from "../../src/storage";
 import { ReplicaManager } from "../../src/storage/manager";
 import { replicaMigrations } from "../../src/storage/migrations";
-import { markReset } from "../../src/sync/catalog";
+import { finishFilePurges, markReset } from "../../src/sync/catalog";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { catalog, fixture, generation, hash, identity, now, page, space } from "./fixtures";
 
@@ -682,7 +682,7 @@ it("skips the full snapshot fallback when a page moves during a delta request", 
   expect(await f.queue.readDocument("doc")).toBeNull();
 });
 
-it("releases a moved attachment's partial stage while preserving pending edits and the verified text", async () => {
+it("releases a moved attachment's partial stage and keeps pending Document edits locked to their original workspace", async () => {
   const f = await open();
   const frames = (target: string) => [space(), space("other"), page("file", target)];
   await catalog(f.replica, frames("w"));
@@ -699,7 +699,9 @@ it("releases a moved attachment's partial stage while preserving pending edits a
   await f.queue.settled();
   expect(f.calls.chunks).toEqual([0, 1024 ** 2]);
   expect(await f.replica.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "pending" }]);
-  expect(await f.queue.readDocument("file")).toBeTruthy();
-  expect(await f.replica.read("SELECT stage, staged_bytes, attempts FROM download_assets")).toEqual([{ stage: null, staged_bytes: 0, attempts: 0 }]);
+  expect(await f.replica.read("SELECT page_id, workspace_id FROM document_edit_holds")).toEqual([{ page_id: "file", workspace_id: "w" }]);
+  expect(await f.queue.readDocument("file")).toBeNull();
+  expect(await f.replica.read("SELECT stage FROM download_assets WHERE stage IS NOT NULL")).toEqual([]);
+  await finishFilePurges(f.replica);
   expect(await readdir(join(f.replica.accountDirectory, "staging"))).toEqual([]);
 });

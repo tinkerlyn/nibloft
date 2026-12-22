@@ -27,7 +27,7 @@ import { preferencesMigration, preferenceRecoveryMigration, shortcutOrderMigrati
 import { sharingMigration } from "../sharing/migration";
 import { spaceAdminMigration, spaceReplayMigration } from "../spaces/store";
 import { sidebarRevisionMigration } from "../sidebar/migration";
-import { syncMigration, syncRecoveryMigration, syncReauthorizationMigration, syncRowReceiptMigration } from "../sync/migrations";
+import { documentEditHoldMigration, syncMigration, syncRecoveryMigration, syncReauthorizationMigration, syncRowReceiptMigration } from "../sync/migrations";
 import { abandonedUploadsMigration, baseMigration, logScrubMigration } from "./base/migrations";
 import { teamInkDraftMigration } from "../teams/recovery/migration";
 import { inkCacheMigration } from "../ink/sync/cache";
@@ -119,6 +119,7 @@ export const replicaMigrations: readonly Migration[] = [
   logScrubMigration,
   documentDraftBodyMigration,
   teamInkDraftMigration,
+  documentEditHoldMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

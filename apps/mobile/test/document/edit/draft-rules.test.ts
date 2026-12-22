@@ -7,6 +7,7 @@ import { SidebarEdits } from "../../../src/sidebar/edits";
 import { SyncEngine, type SyncTransport } from "../../../src/sync";
 import { uuid7 } from "../../../src/sync/outbox";
 import { catalog, fixture, page, space } from "../../downloads/fixtures";
+import { recheckDocumentGrant } from "./access-fixture";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -15,8 +16,8 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
-const engineFor = (replica: Parameters<typeof SyncEngine.open>[0]) =>
-  SyncEngine.open(replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes });
+const engineFor = (replica: Parameters<typeof SyncEngine.open>[0], transport: Partial<SyncTransport> = { supportsSidebarCommands: () => true }) =>
+  SyncEngine.open(replica, { transport: transport as SyncTransport, digest: async () => new Uint8Array(32), randomBytes });
 
 /** Drafts created on this iPad, confirmed by the catalog, with clocks the test moves. */
 async function drafts(titles: string[]) {
@@ -31,7 +32,8 @@ async function drafts(titles: string[]) {
   let mono = 1_000;
   const open = () => new DocumentDrafts(f.replica, () => true, () => uuid7(randomBytes(16), wall), () => true, () => wall, () => mono);
   const store = open();
-  const edits = new SidebarEdits(engineFor(f.replica));
+  const transport: Partial<SyncTransport> = { supportsSidebarCommands: () => true };
+  const edits = new SidebarEdits(engineFor(f.replica, transport));
   const ids: string[] = [];
   for (const title of titles) {
     const id = randomUUID();
@@ -45,6 +47,7 @@ async function drafts(titles: string[]) {
     f,
     ids,
     store,
+    transport,
     /** The drafts of a relaunched app on the same replica: its sender has scheduled nothing. */
     open,
     advance(ms: number) {
@@ -88,16 +91,21 @@ describe("drafts", () => {
     expect((await store.read(older!))?.issue).toBeUndefined();
   });
 
-  it("keeps a draft refused with 404 until Retry, through catalog changes that keep the page writable", async () => {
-    const { f, ids, store } = await drafts(["Note"]);
+  it("keeps a refused draft locked through catalog changes and Retry until the exact page grant returns", async () => {
+    const { f, ids, store, transport } = await drafts(["Note"]);
     const [id] = ids;
     const send = vi.fn().mockRejectedValueOnce(new ConnectionError("api_error", { status: 404, serverCode: "not_found" })).mockResolvedValue(undefined);
     await store.flush(send, () => true);
-    expect(await store.read(id!)).toMatchObject({ issue: "gone" });
-    await catalog(f.replica, [space(), { ...page(id!), title: "Renamed" }], "3");
+    const restored = { ...page(id!), title: "Renamed" };
+    expect(await store.read(id!)).toBeUndefined();
+    await catalog(f.replica, [space(), restored], "3");
     await store.flush(send, () => true);
     expect(send).toHaveBeenCalledTimes(1);
     await store.retry(id!);
+    await store.flush(send, () => true);
+    expect(send).toHaveBeenCalledTimes(1);
+    await expect(store.discard(id!)).rejects.toMatchObject({ code: "forbidden" });
+    await recheckDocumentGrant(f.replica, restored, transport);
     await store.flush(send, () => true);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1]![2]).toEqual(send.mock.calls[0]![2]);
@@ -141,8 +149,8 @@ describe("drafts", () => {
     expect((await store.read(id!))?.issue).toBeUndefined();
   });
 
-  it("shows a clock wait only while the draft can be sent, offers Copy and Discard once it cannot, and never lists it as unsaved", async () => {
-    const { f, ids, store, advance } = await drafts(["Note"]);
+  it("locks a clock-refused draft on access loss and resumes its wait only after the exact page grant returns", async () => {
+    const { f, ids, store, advance, transport } = await drafts(["Note"]);
     const [id] = ids;
     const recovery = async () => (await engineFor(f.replica).readSidebarSnapshot()).tree.documentRecovery;
     const send = vi.fn().mockRejectedValueOnce(apiError(409, { error: "document_clock_skew" })).mockResolvedValue(undefined);
@@ -158,13 +166,13 @@ describe("drafts", () => {
       await store.flush(send, () => true);
     }
     expect(send).toHaveBeenCalledTimes(1);
-    // The reader shows the access state, whose Copy and Discard LocalDocument offers, instead of a wait that cannot end.
-    const lost = await store.read(id!);
-    expect(lost).toMatchObject({ issue: "forbidden", text: "Typed in Note" });
-    expect(lost?.base).toBeUndefined();
+    expect(await store.read(id!)).toBeUndefined();
+    await expect(store.discard(id!)).rejects.toMatchObject({ code: "forbidden" });
     expect(await recovery()).toBeUndefined();
     // Edit rights return: the wait shows again and the same ID is sent.
     await catalog(f.replica, [space(), page(id!)], "4");
+    expect(await store.read(id!)).toBeUndefined();
+    await recheckDocumentGrant(f.replica, page(id!), transport);
     expect(await store.read(id!)).toMatchObject({ issue: "clock" });
     store.sender.resume();
     await store.flush(send, () => true);

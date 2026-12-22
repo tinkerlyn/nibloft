@@ -25,6 +25,7 @@ import { appendDocumentUpdate, replaceLocalDocumentUpdates, type Replica, type T
 import { ReplicaManager } from "../../../src/storage/manager";
 import { replicaMigrations } from "../../../src/storage/migrations";
 import { readCatalogState } from "../../../src/sync/catalog";
+import { documentEditHoldMigration } from "../../../src/sync/migrations";
 import { uuid7 } from "../../../src/sync/outbox";
 import { teamInkDraftMigration } from "../../../src/teams/recovery/migration";
 import { catalog, generation, identity, page, space } from "../../downloads/fixtures";
@@ -96,6 +97,16 @@ const entry = (update: Uint8Array, typed = "", other: Partial<{ pageId: string; 
 });
 
 const rows = (replica: Replica, pageId = "p") => replica.readSnapshot((tx) => readPendingRows(tx, pageId));
+
+const originalRows = (replica: Replica) =>
+  replica.read("SELECT operation_id, bytes FROM document_updates WHERE page_id = 'p' AND origin = 'local' AND acknowledged = 0");
+
+async function expectAccessHold(replica: Replica, original: Awaited<ReturnType<typeof originalRows>>) {
+  expect(await replica.read("SELECT page_id, generation FROM document_edit_holds")).toEqual([{ page_id: "p", generation }]);
+  expect(await rows(replica)).toEqual([]);
+  expect(await replica.readSnapshot((tx) => readRecoveredText(tx, "p"))).toBeUndefined();
+  expect(await originalRows(replica)).toEqual(original);
+}
 
 async function append(replica: Replica, ...entries: ReturnType<typeof entry>[]) {
   const ids = entries.map(() => newId());
@@ -334,6 +345,7 @@ describe("journal rows", () => {
       logScrubMigration,
       documentDraftBodyMigration,
       teamInkDraftMigration,
+      documentEditHoldMigration,
     ]);
     const device = await legacyDevice(before);
     const e = editor();
@@ -524,21 +536,20 @@ describe("sender", () => {
    */
   async function sender(options: { unitsPerMinute?: number; pages?: string[]; supported?: () => boolean } = {}) {
     const replica = await setup(options.pages);
-    // Counts the sender's replica reads, so a test can tell that no pass ran; `afterRead` runs once a read resolves,
-    // before the reader goes on.
+    // Counts the sender's replica reads. The snapshot hook runs after the transaction ends, before the sender resumes.
     let reads = 0;
-    let afterRead: ((sql: string) => Promise<void>) | undefined;
+    let afterSnapshot: (() => Promise<void>) | undefined;
     const read = replica.read.bind(replica);
     const readSnapshot = replica.readSnapshot.bind(replica);
     replica.read = (async (sql: string, ...rest: unknown[]) => {
       reads++;
-      const result = await (read as (sql: string, ...rest: unknown[]) => Promise<unknown>)(sql, ...rest);
-      await afterRead?.(sql);
-      return result;
+      return (read as (sql: string, ...rest: unknown[]) => Promise<unknown>)(sql, ...rest);
     }) as typeof replica.read;
-    replica.readSnapshot = ((...args: Parameters<typeof readSnapshot>) => {
+    replica.readSnapshot = (async (...args: Parameters<typeof readSnapshot>) => {
       reads++;
-      return readSnapshot(...args);
+      const result = await readSnapshot(...args);
+      await afterSnapshot?.();
+      return result;
     }) as typeof replica.readSnapshot;
     let real = clock;
     let offset = 0;
@@ -600,8 +611,8 @@ describe("sender", () => {
       /** When the next timer fires, or Infinity. */
       nextTimer: () => Math.min(...[...timers].map(({ at }) => at)),
       mono: () => mono,
-      afterRead: (hook: typeof afterRead) => {
-        afterRead = hook;
+      afterSnapshot: (hook: typeof afterSnapshot) => {
+        afterSnapshot = hook;
       },
       skew: (ms: number) => {
         offset = ms;
@@ -1119,11 +1130,15 @@ describe("sender", () => {
     ])("blocks a page on %s", async (_name, failure, block) => {
       const s = await sender();
       await dispatched(s, 1);
+      const original = await originalRows(s.replica);
       s.reply(() => {
         throw failure();
       });
       await s.flush();
-      expect(await s.head()).toBe(block);
+      if (block === "gone" || block === "forbidden") {
+        expect(await s.head()).toBeNull();
+        await expectAccessHold(s.replica, original);
+      } else expect(await s.head()).toBe(block);
       s.advance(61_000);
       await s.flush();
       expect(s.requests).toHaveLength(1);
@@ -1153,28 +1168,25 @@ describe("sender", () => {
       expect(await rows(s.replica)).toEqual([]);
     });
 
-    it("sends an editor page again once when a newer catalog keeps it writable after a 404; a second 404 waits for Retry", async () => {
+    it("does not retry after a resource refusal until access is verified for that Document", async () => {
       const s = await sender();
       const [id] = await dispatched(s, 1);
+      const original = await originalRows(s.replica);
       s.reply(() => {
         throw apiError(404, { error: "not_found" });
       });
       await s.flush();
-      expect(await s.head()).toBe("gone");
+      await expectAccessHold(s.replica, original);
       await s.flush();
       expect(s.requests).toHaveLength(1);
       await catalog(s.replica, [space(), page("p"), page("q")], "2");
       await s.flush();
-      expect(s.requests).toHaveLength(2);
-      expect(await s.head()).toBe("gone");
       await catalog(s.replica, [space(), page("p"), page("q")], "3");
-      await s.flush();
-      expect(s.requests).toHaveLength(2);
       s.reply(() => {});
       await s.sender.retry("p");
       await s.flush();
-      expect(s.requests.map(({ ids }) => ids)).toEqual([[id], [id], [id]]);
-      expect(await rows(s.replica)).toEqual([]);
+      expect(s.requests.map(({ ids }) => ids)).toEqual([[id]]);
+      await expectAccessHold(s.replica, original);
     });
 
     it("on unsupported_page_type ends access for editor rows: they become recovery text and nothing is sent again", async () => {
@@ -1403,13 +1415,14 @@ describe("sender", () => {
   });
 
   describe("late replies", () => {
-    it("writes no head for a refusal that arrives after the page's rows became recovery text", async () => {
+    it("writes no head for a refusal that arrives after access to the page was locked", async () => {
       const s = await sender();
       await s.journal.queue(entry(editor().edit("typed"), "typed"));
+      const original = await originalRows(s.replica);
       s.reply(() => {
         throw apiError(404, { error: "not_found" });
       });
-      // Access ends while the request is out: the catalog drops the page and its row becomes recovery text, then the
+      // Access ends while the request is out: the catalog drops the page and locks its row, then the
       // refusal arrives.
       const send = s.context.wire.send;
       s.context.wire.send = async (...args) => {
@@ -1423,17 +1436,18 @@ describe("sender", () => {
       await s.flush();
       expect(s.requests).toHaveLength(1);
       expect(await s.replica.read("SELECT * FROM document_heads WHERE page_id = 'p'")).toEqual([]);
-      expect(await s.replica.readSnapshot((tx) => readRecoveredText(tx, "p"))).toBe("typed");
+      await expectAccessHold(s.replica, original);
     });
 
-    it("blocks the page while the refused rows are still its first to send", async () => {
+    it("locks the page while the refused rows are still its first to send", async () => {
       const s = await sender();
       await s.journal.queue(entry(editor().edit("typed"), "typed"));
+      const original = await originalRows(s.replica);
       s.reply(() => {
         throw apiError(404, { error: "not_found" });
       });
       await s.flush();
-      expect(await s.head()).toBe("gone");
+      await expectAccessHold(s.replica, original);
     });
 
     it("names the catalog in which the server refused the page as no Document", async () => {
@@ -1459,10 +1473,10 @@ describe("sender", () => {
       await s.run(0);
       await s.journal.queue(entry(editor().edit("typed"), "typed"));
       s.sender.edited(["p"]);
-      // The catalog drops the page before the scheduled send: its row becomes recovery text.
+      const original = await originalRows(s.replica);
+      // The catalog drops the page before the scheduled send and locks its row.
       await catalog(s.replica, [space(), page("q")], "2");
-      expect(await rows(s.replica)).toEqual([]);
-      expect(await s.replica.readSnapshot((tx) => readRecoveredText(tx, "p"))).toBe("typed");
+      await expectAccessHold(s.replica, original);
       const fired = s.fired();
       await s.run(10 * MINUTE);
       // The scheduled pass finds no rows and forgets the page; no timer is left.
@@ -1478,8 +1492,8 @@ describe("sender", () => {
       // Page p was scheduled, but its rows are gone (sent elsewhere, or discarded).
       s.sender.edited(["p"]);
       let injected = false;
-      s.afterRead(async (sql) => {
-        if (injected || !sql.includes("GROUP BY page_id")) return;
+      s.afterSnapshot(async () => {
+        if (injected) return;
         injected = true;
         // A row commits after the pass's read found none, and the journal tells the sender, before the pass goes on.
         await s.journal.queue(entry(editor().edit("late"), "late"));

@@ -1,5 +1,6 @@
 import * as Y from "yjs";
-import { readableDocument } from "../../downloads/store";
+import { documentBodySelection, readableDocument } from "../../downloads/store";
+import { supportsDocumentHolds } from "../../policy/document-access";
 import type { ReadTransaction, Task } from "../../storage";
 import { readCatalogState } from "../../sync/catalog";
 
@@ -136,7 +137,8 @@ function* hasTable(tx: ReadTransaction, name: string): Task<boolean> {
  * few pages (`ShownCache.reader`).
  */
 export function* readShownDocument(tx: ReadTransaction, pageId: string, condition = "", cache?: ShownRead): Task<ShownDocument | undefined> {
-  const [stored] = yield* tx.all<{ body: Uint8Array; version: string }>(`SELECT p.body, p.version ${readableDocument} ${condition}`, [pageId]);
+  const selection = (yield* supportsDocumentHolds(tx)) ? readableDocument : documentBodySelection;
+  const [stored] = yield* tx.all<{ body: Uint8Array; version: string }>(`SELECT p.body, p.version ${selection} ${condition}`, [pageId]);
   if (!stored) return;
   const plain = { body: stored.body, version: stored.version, shown: stored.version };
   const unsent = yield* tx.all("SELECT 1 FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0 LIMIT 1", [pageId]);

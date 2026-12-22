@@ -26,8 +26,8 @@ export const rowFrames = (ids: readonly string[]) => ids.map((id, index) => row(
  * download queue indexes it (`indexDocumentEntries` in the download's write), and `long` makes those rows' bodies
  * longer than one purge batch of search entries.
  */
-export async function rowsDevice(ids: readonly string[], options: { search?: boolean; long?: readonly string[] } = {}) {
-  const d = await device([database()]);
+export async function rowsDevice(ids: readonly string[], options: { search?: boolean; long?: readonly string[]; team?: boolean; databaseFrame?: PageFrame } = {}) {
+  const d = await device([options.databaseFrame ?? database()], { team: options.team });
   const projection = fakeProjection([schema, ...rowFrames(ids)]);
   projection.generation(generation);
   const model = new DatabaseReplica(d.replica, { ...projection.transport, session: async () => d.session() });

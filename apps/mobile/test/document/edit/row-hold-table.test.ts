@@ -12,7 +12,7 @@ import { generation, page, space } from "../../downloads/fixtures";
 import { RESTORED } from "./access-fixture";
 import { scanReplica } from "./replica-scan";
 import { database, DB, rowFrames, schema, SERVER } from "./row-fixture";
-import { expectEnded, expectHeld, TYPED, unsentRow, type UnsentRow } from "./row-hold-fixture";
+import { expectAccessLocked, expectEnded, expectHeld, recheckRowGrant, TYPED, unsentRow, type UnsentRow } from "./row-hold-fixture";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -37,6 +37,7 @@ type Outcome =
   | "released" // the hold goes in this write, and the row is readable
   | "released-later" // held until a catalog lists its database again, which releases it
   | "ended"
+  | "locked"
   | "recovered" // access ended, the body left to the scrub's next step
   | "discarded"
   | "gone"; // nothing is left to keep or send: the hold goes
@@ -142,7 +143,7 @@ const events: { name: string; kind?: "editor"; run: (d: UnsentRow, state: State)
       await removeConfirmedSpace(d.replica, "w", generation, Date.now(), "leave");
       await without(d, "9001");
     },
-    outcome: all("unlisted"),
+    outcome: all("locked"),
   },
   {
     name: "a catalog of another restore generation, which lists its database",
@@ -221,6 +222,7 @@ const body = async (d: UnsentRow) => (await d.replica.read(`SELECT 1 ${readableD
 
 /** What `outcome` says about row `r1` right after the event. */
 async function expectOutcome(d: UnsentRow, outcome: Outcome) {
+  if (outcome === "locked") return expectAccessLocked(d);
   if (outcome === "ended") return expectEnded(d);
   if (outcome === "recovered") {
     expect(await d.held()).toBe(false);
@@ -294,6 +296,7 @@ async function expectReleased(d: UnsentRow) {
  * see "Not yet supported" in the README.)
  */
 async function expectInvariants(d: UnsentRow, outcome: Outcome, later = false) {
+  if (outcome === "locked") return;
   const listedRow = await d.readable("r1");
   const readable = await asDocument(d);
   const isHeld = await d.held();
@@ -386,6 +389,10 @@ async function expectSentAfterRestore(d: UnsentRow, frames: PageFrame[]) {
   await d.publish(frames);
   await d.upsert("r1");
   await d.publish(frames);
+  if (await d.locked()) {
+    await expectAccessLocked(d);
+    await recheckRowGrant(d, frames.find(({ id }) => id === DB)!);
+  }
   expect(await d.held()).toBe(false);
   await d.download(d.server.snapshot("r1").update, "r1");
   for (let i = 0; i < 2; i++) await d.flush();
@@ -433,7 +440,7 @@ describe("a row whose database leaves the catalog is held, whatever the catalog'
     await publishAs(d, [{ ...database(), role: "full" } as PageFrame], "commenter");
     expect(await d.readable("r1")).toBe(true);
     await publishAs(d, [], "commenter");
-    await expectHeld(d);
+    await expectAccessLocked(d);
     await expectSentAfterRestore(d, [{ ...database(), role: "editor" } as PageFrame]);
   });
 
@@ -441,7 +448,7 @@ describe("a row whose database leaves the catalog is held, whatever the catalog'
     const d = await unsentRow("draft");
     await publishAs(d, [{ ...database(), role: "full" } as PageFrame], "owner");
     await publishAs(d, [], "commenter");
-    await expectHeld(d);
+    await expectAccessLocked(d);
   });
 
   for (const [label, frames, options] of [
@@ -453,11 +460,13 @@ describe("a row whose database leaves the catalog is held, whatever the catalog'
     ["the trash showing the page above it", under(), { trash: ["P"] }],
   ] as const) {
     it(`${label}: held; restored, sent once`, async () => {
-      const d = await unsentRow("draft");
+      const source = frames.find(({ id }) => id === DB)!;
+      const d = await unsentRow("draft", false, source);
       await d.publish([...frames]);
       expect(await d.readable("r1")).toBe(true);
       await d.publish([], { ...options, trash: "trash" in options ? [...options.trash] : [] });
-      await expectHeld(d);
+      if (source.workspaceId === "elsewhere") await expectAccessLocked(d);
+      else await expectHeld(d);
       await expectSentAfterRestore(d, [...frames]);
     });
   }
@@ -571,7 +580,7 @@ describe("this iPad deleting for good what is above a held row ends it only wher
     await expectHeld(d);
     await removeConfirmedSpace(d.replica, "w", generation, Date.now(), "leave");
     await without(d, "9002");
-    await expectHeld(d);
+    await expectAccessLocked(d);
   });
 
   it("held while its database is listed, which then moves under another page: deleting the page it was under leaves the hold", async () => {
@@ -610,21 +619,19 @@ describe("this iPad deleting for good what is above a held row ends it only wher
     await expectSentAfterRestore(d, [page("H"), P("H"), { ...database(), parentId: "P" } as PageFrame]);
   });
 
-  it("E2: the database moved to a space the account is no member of; this iPad deletes the old space: still held; listed there later, sent once", async () => {
+  it("keeps the row locked when its database is later listed in a different workspace", async () => {
     const d = await unsentRow("draft");
     await publishSpaces(d, ["w"], [database()]);
     await publishSpaces(d, ["w"], []);
     await removeConfirmedSpace(d.replica, "w", generation, Date.now(), "delete");
-    await expectHeld(d);
+    await expectAccessLocked(d);
     // Invited to w2: the database is listed there, and its projection lists the row.
     const there = [{ ...database(), workspaceId: "w2" } as PageFrame];
     await publishSpaces(d, ["w2"], there);
     await d.upsert("r1");
     await publishSpaces(d, ["w2"], there);
-    expect(await d.held()).toBe(false);
-    await d.download(d.server.snapshot("r1").update, "r1");
-    for (let i = 0; i < 2; i++) await d.flush();
-    expect(d.accepted()).toEqual([{ id: d.before[0], update: d.beforeBytes }]);
+    await recheckRowGrant(d, there[0]!);
+    await expectAccessLocked(d);
   });
 
   it("E4: nothing moved, the database dropped (the trash past its first 50), then the page above it trashed and deleted from this iPad: still held, as in E1, which no catalog tells from it; deleting the database ends it", async () => {

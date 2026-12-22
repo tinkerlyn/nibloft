@@ -165,7 +165,7 @@ async function run(seed: number, steps: number) {
     );
     const frames = [
       { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null, trash: { pages: trash, more: false } },
-      space(),
+      { ...space(), kind: "account" },
       ...[...EDITORS, ...draftPages].filter((id) => out.get(id) !== "trash" && out.get(id) !== "gone").map(frame),
     ] as Catalog;
     seq++;

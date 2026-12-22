@@ -2253,12 +2253,19 @@ it("hands an offline-authored Document over to its verified server reader after 
   await engine.sync();
   await new SidebarEdits(engine).create({ id, workspaceId, parentId: null, title: "Offline draft", linkInParent: false });
   await new DocumentDrafts(replica, () => true, operation).save(id, "Offline first paragraph\nOffline second paragraph");
+  const pending = () => replica.read("SELECT operation_id, bytes FROM document_updates WHERE page_id = ? AND acknowledged = 0", [id]);
+  const original = await pending();
+  expect(original).toHaveLength(1);
   await replica.close();
   ({ engine, replica } = await f.open(identity));
   const drafts = new DocumentDrafts(replica, () => true, operation);
-  expect(await drafts.read(id)).toMatchObject({ text: "Offline first paragraph\nOffline second paragraph", issue: undefined });
+  expect(await drafts.read(id)).toBeUndefined();
+  expect(await pending()).toEqual(original);
   const release = drafts.retain(id);
   expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await replica.read("SELECT * FROM document_edit_holds")).toEqual([]);
+  expect(await pending()).toEqual(original);
+  expect(await drafts.read(id)).toMatchObject({ text: "Offline first paragraph\nOffline second paragraph", issue: undefined });
   await drafts.flush(async (id, incarnation, updates, beforeSend) => {
     const account = await f.client.pinAccount(identity);
     await account.request(`${mobileApiPrefix}/documents/updates`, { method: "POST", body: { id, incarnation, updates }, beforeSend });

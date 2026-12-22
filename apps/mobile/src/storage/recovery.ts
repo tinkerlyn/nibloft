@@ -1,4 +1,5 @@
 import type { ReplicaFiles, Row, SqlConnection, SqlDriver } from "./driver";
+import { documentEditHolds } from "../policy/document-access";
 import { classify, ReplicaError } from "./errors";
 import { accountLayout, child, databaseName, originalHash, sidecars } from "./layout";
 import { checkReadStatement } from "./transaction";
@@ -220,6 +221,7 @@ export async function hasPendingRows(db: SqlConnection, checks: readonly UnsentW
     "SELECT 1 FROM document_updates WHERE origin = 'local' AND acknowledged = 0 LIMIT 1",
     "SELECT 1 FROM replica_blob_holds WHERE reason = 'pending_upload' LIMIT 1",
     `SELECT 1 FROM ${detachedUpdates.table} LIMIT 1`,
+    `SELECT 1 FROM ${documentEditHolds} LIMIT 1`,
     ...checks.map(({ query }) => query),
   ];
   for (const [index, query] of queries.entries()) {
@@ -229,7 +231,7 @@ export async function hasPendingRows(db: SqlConnection, checks: readonly UnsentW
     } catch (error) {
       const missing = /no such table/i.test(String(error));
       // A replica opened with a migration list that lacks the sync feature has no recovery text.
-      if (index === 2 && missing) continue;
+      if ((index === 2 || index === 3) && missing) continue;
       // A replica from an earlier release has no table for a feature added since, so it holds none of its work.
       if (!olderReplica || index < 3 || !missing) throw error;
     }
