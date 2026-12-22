@@ -16,6 +16,8 @@ and fill databases, and search, as you, with a **personal token**. AI assistants
 - [Recurring templates](#recurring-templates)
 - [Comments](#comments)
 - [Search](#search)
+- [Browser sessions and instance setup](#browser-sessions-and-instance-setup)
+- [Desktop app sign-in](#desktop-app-sign-in)
 - [Team workspaces](#team-workspaces)
 - [Team draft recovery](#team-draft-recovery)
 - [Text inference](#text-inference)
@@ -445,6 +447,157 @@ field values and their base revisions, and `POST /api/mobile/v1/commands/revisio
 100 pages and rows at once. See the [command contract](../apps/server/src/mobile/commands/README.md)
 for command types, receipts, dependency ordering, and reset and replay behavior.
 
+## Browser sessions and instance setup
+
+These are the requests behind Nibloft's own sign-in, password reset and administration screens. A client that plays
+the browser, such as a setup script or an interoperability test, can send them too. The examples use reserved names.
+Single sign-on has its own pages: [settings](SSO.md#configure-it-over-http),
+[sign-in and redirects](SSO.md#sign-in-requests-and-redirects) and
+[linking an account](SSO.md#link-an-account-over-http).
+
+### Cookies, origin and errors
+
+- **Credentials.** Signing in sets the `nibloft_session` cookie (`HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure`
+  when `APP_URL` is HTTPS). Send it back as a browser would, and send no `Authorization` header: apart from
+  `GET /api/auth/me`, these requests refuse personal and app tokens with `403 token_not_allowed`.
+- **Cross-site requests.** There is no CSRF token. A write with an `Origin` header needs the instance's own origin:
+  the one in `APP_URL`, or the scheme and host the request was sent to. Any other value, `null` included, gets
+  `403 bad_origin`. A client that isn't a browser can leave `Origin` out. These routes send no CORS headers.
+- **Bodies** are JSON with `Content-Type: application/json`. A field with a wrong type or length gets
+  `400 invalid_input`.
+- **Errors** are `{ "error", "message" }`. Compare `error`, not `message`, which is translated.
+- **Limits.** Going over the number of requests per address gets `429` with `"error": "request_error"` and
+  `Retry-After` in seconds. Too many wrong passwords or codes gets `429 too_many_requests` without `Retry-After`.
+  Attempts leave that count after 15 minutes.
+
+### First administrator
+
+`POST /api/setup` with `{ "name", "email", "password", "locale"? }` creates the administrator of an instance that has
+no account, signs it in and returns `200 { "user": User }`. The password has 8 to 256 characters, and `locale` is
+`en`, `fr`, `de`, `es` or `it`. Once there is an account it returns `409 already_setup`. The public `GET /api/setup`
+returns `{ "needsSetup", "mail", "sso", "passkeys" }`: `mail` says whether e-mail is set up, `sso` is
+`{ "label", "passwordLogin" }` or `null` without single sign-on, and `passkeys` is the origin they work on or `null`.
+
+### Signing in with a password
+
+```http
+POST /api/auth/login HTTP/1.1
+Host: nibloft.example.test
+Origin: https://nibloft.example.test
+Content-Type: application/json
+
+{"email":"alice@example.test","password":"…"}
+```
+
+| Response | Meaning |
+| --- | --- |
+| `200 { "user": User }` | Signed in for 30 days, with the `nibloft_session` cookie. |
+| `200 { "twoFactorRequired": true }` | The password is right and a code is needed. Sets `nibloft_2fa` for ten minutes, and no session yet. |
+| `401 bad_credentials` | Wrong password or unknown address: the same answer for both. |
+| `403 disabled`, `403 sso_only`, `403 guests_off` | Only after the right password: the account is disabled, members have to use single sign-on, or guests are turned off. Administrators are never `sso_only`. |
+| `429` | More than 10 requests a minute from the address (shared with the iPad's password sign-in and with starting an SSO link), or 20 failed attempts on the account in 15 minutes. |
+
+`User` has `id`, `name`, `email`, `emailVerified`, `avatarUrl`, `role` (`admin`, `member` or `guest`), `disabled`,
+`locale`, `dateOrder`, `sidebarHidden`, `twoFactor` and `createdAt`. `GET /api/auth/me` returns the same
+`{ "user": User }` for the current session, or `401 unauthorized`.
+
+For the second step, send `{ "code": "123456" }` to `POST /api/auth/login/2fa` with the `nibloft_2fa` cookie. The code
+comes from the authenticator app, or is a recovery code. Success is `200 { "user": User }` and the session cookie.
+`401 bad_code` allows another try. `401 challenge_expired` means starting again from the password: the cookie is
+missing or too old, or five codes were wrong. The address limit is 10 requests a minute, and an account that reaches
+10 wrong codes in 15 minutes gets `429 too_many_requests`, even for a right one.
+
+`POST /api/auth/logout` ends the session and returns `{ "ok": true }`.
+
+### Resetting a forgotten password
+
+1. `POST /api/auth/forgot` with `{ "email": "alice@example.test" }` returns `200 { "ok": true }` whether or not the
+   address has an account, without waiting for the message to go. Nothing is sent for an unknown address, a disabled
+   account, or an account that may only use single sign-on. A delivery failure is only written to the server's log.
+   The other answers don't depend on the account: `400 mail_off` when e-mail isn't set up, `400 invalid_input` for
+   something that isn't an address, and `429` over 5 requests a minute from one address.
+2. The message goes to the account's address, in its language. The text and HTML versions both hold the link:
+
+   ```text
+   <APP_URL>/reset/<token>
+   https://nibloft.example.test/reset/AbCdEf…
+   ```
+
+   The token is 43 characters of `A–Z a–z 0–9 - _`. Find the link by its address: the words around it are translated.
+   It opens the web app's page. A client can take the token from it and use the API directly.
+3. `GET /api/auth/reset/<token>` returns `200 { "email" }` while the link works, without using it up. This is
+   optional.
+4. `POST /api/auth/reset` with `{ "token", "password" }` sets the new password (8 to 256 characters) and returns
+   `200 { "ok": true }`. It limits an address to 10 requests a minute.
+
+Steps 3 and 4 return `404 invalid_link` for a token that is unknown, used or more than an hour old. A password refused
+with `400 invalid_input` leaves the link usable. Asking again sends another link and leaves the earlier ones valid.
+Using one, or changing the account's address or password, ends them all.
+
+A reset signs the account out everywhere: browsers, iPads and unfinished two-factor sign-ins. It doesn't sign in, turn
+two-factor sign-in off, verify the address or revoke API tokens. Sign in afterwards with `POST /api/auth/login`. Until
+it is used, the link is as good as the password: keep it out of logs, and don't forward it.
+
+### E-mail settings
+
+`GET`, `PUT` and `DELETE /api/admin/mail` need an administrator's browser session (`401` without one, `403 forbidden`
+for other accounts). The smallest body for SMTP is:
+
+```http
+PUT /api/admin/mail HTTP/1.1
+Host: nibloft.example.test
+Cookie: nibloft_session=…
+Origin: https://nibloft.example.test
+Content-Type: application/json
+
+{"provider":"smtp","from":"Nibloft <nibloft@example.test>","smtp":{"host":"smtp.example.test"}}
+```
+
+```json
+{
+  "settings": {
+    "provider": "smtp",
+    "from": "Nibloft <nibloft@example.test>",
+    "smtp": { "host": "smtp.example.test", "port": 587, "security": "starttls", "user": "" },
+    "hasSecret": false
+  }
+}
+```
+
+| Field | Required | Value |
+| --- | --- | --- |
+| `provider` | yes | `"smtp"` or `"resend"`. |
+| `from` | yes | The sender, 3 to 200 characters: an address, or `Name <address>`. The mail server decides whether it accepts it. |
+| `smtp.host` | for SMTP | 1 to 200 characters. |
+| `smtp.port` | no | 1 to 65535. Default 587, whatever `security` is. |
+| `smtp.security` | no | `starttls` (default; sending fails if the server doesn't offer it), `tls` (encrypted from the start, usually port 465) or `none` (unencrypted: local relays and tests only). |
+| `smtp.user` | no | Up to 200 characters. Empty, the default, means no authentication, and removes a saved password. |
+| `smtp.password` | with a user | Up to 500 characters. Left out, the saved one is kept only for the same `host`, `port`, `security` and `user`. |
+| `resendKey` | for Resend | Up to 500 characters. |
+
+Each `PUT` replaces the settings, and an optional field left out goes back to its default. The secret is the
+exception: left out or empty, the saved one is kept where it still belongs. For Resend, that is as long as `provider`
+stays the same. For SMTP, `host`, `port`, `security` and `user` must also be the saved ones, counting the defaults of
+fields left out: **with any of them changed, send the password again**, even if it is the same. Otherwise the answer
+is `400 invalid_input` and the saved settings stay as they were. Changing only `from` needs no password. Neither does
+a server without authentication, and changing `provider` removes the saved secret.
+
+No answer ever holds the secret, only `hasSecret`. With a `user`, no password and none saved for SMTP, the settings
+are saved with `hasSecret: false` and sending then fails. `GET` returns
+`{ "settings": null }` before the first save, and `DELETE` turns e-mail off and returns `{ "ok": true }`.
+
+Saving checks the fields only. It contacts no mail server and sends nothing. `POST /api/admin/mail/test` does **send a
+real message**, to the signed-in administrator or to `{ "to": "…" }`. It returns `200 { "ok": true, "to" }` once the
+provider has accepted it, `400 mail_off` without settings, `400 mail_secret` when the secret is missing or can't be
+read, or `502 mail_failed` with the provider's reason. Its limit is 10 requests a minute per address.
+
+To test an integration without real mail, use the [interoperability fixture](../apps/server/test/interop/README.md),
+which keeps every message in a file, or point `smtp.host` and `smtp.port` at a mail catcher on the same machine with
+`"security": "none"`.
+
+On an iPad, an administrator's device session can also send the `PUT`, after approving that exact request in the
+browser. A change that needs the password again is already refused when asking for the approval: see [step-up](../apps/server/src/mobile/parity/account-admin/README.md#step-up).
+
 ## Desktop app sign-in
 
 These two endpoints are the desktop app's sign-in through the system browser ([DESKTOP.md](DESKTOP.md#signing-in)),
@@ -456,7 +609,9 @@ anything but `Content-Type: application/json` (415). Each allows 30 requests a m
   with the browser's own session cookie; API tokens, apps' OAuth tokens and iPad credentials are refused (401). Body:
   `clientId: "nibloft-desktop"`, `redirectUri`, `responseType: "code"`, `codeChallengeMethod: "S256"`,
   `codeChallenge`, `state`, `deviceName`, optional `platform` and `appVersion`, and `decision: "allow" | "deny"`.
-  `redirectUri` must be exactly `http://127.0.0.1:<port>/callback` with a port from 1024 to 65535. The answer is
+  `redirectUri` must be exactly `http://127.0.0.1:<port>/callback` with a port from 1024 to 65535. The other fields
+  follow the [iPad's approval request](mobile/sessions.md#browser-approval-request), which lists what differs. The
+  answer is
   `{ "redirectUrl" }`: the app's address with `code`, `state` and `iss` (the server's `APP_URL` origin), or with
   `error=access_denied` for a refusal. A code is valid for two minutes, is kept in the server's memory only (a restart
   forgets it), and the server keeps at most five per account, waiting or used (used ones are remembered for ten

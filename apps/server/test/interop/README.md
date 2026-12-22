@@ -84,13 +84,25 @@ with nothing specific to the fixture:
 
 | Step | Request |
 | --- | --- |
-| First administrator | `POST /api/setup` with `{ name, email, password, locale }`. Keep the `nibloft_session` cookie. |
-| E-mail | `PUT /api/admin/mail` with any SMTP settings, such as host `smtp.example.test`. |
-| Single sign-on | `PUT /api/admin/sso` with the issuer `https://id.console.example.test` ([SSO.md](../../../../docs/SSO.md#integrating-a-separate-identity-provider)). |
+| First administrator | `POST /api/setup` with `{ name, email, password, locale }` ([API.md](../../../../docs/API.md#first-administrator)). Keep the `nibloft_session` cookie. |
+| E-mail | `PUT /api/admin/mail` with any SMTP settings, such as host `smtp.example.test` ([API.md](../../../../docs/API.md#e-mail-settings)). |
+| Single sign-on | `PUT /api/admin/sso` with the issuer `https://id.console.example.test` ([SSO.md](../../../../docs/SSO.md#configure-it-over-http)). |
 | Machine keys | `POST /api/admin/machine-keys` ([API.md](../../../../docs/API.md#machine-keys)). |
 | Policy, accounts, teams | `/api/machine/v1/…` ([API.md](../../../../docs/API.md#machine-api)). |
 
-Send `Origin: https://shared.signup.test`, or no `Origin`, with writes.
+Then it can try what people do:
+
+| Flow | Contract |
+| --- | --- |
+| Password sign-in and reset | [Signing in](../../../../docs/API.md#signing-in-with-a-password), [resetting](../../../../docs/API.md#resetting-a-forgotten-password). The link in `mail/` is `https://shared.signup.test/reset/<token>`. |
+| SSO sign-in | [Requests and redirects](../../../../docs/SSO.md#sign-in-requests-and-redirects), and [what the issuer has to provide](../../../../docs/SSO.md#integrating-a-separate-identity-provider). |
+| Linking an account | [The four steps](../../../../docs/SSO.md#link-an-account-over-http). |
+| iPad approval | [The request and its answer](../../../../docs/mobile/sessions.md#browser-approval-request). The only callback here is `https://nibloft.com/ipad/callback`: read the code from `redirectUrl` and never open that address. |
+| Desktop approval | [Its two endpoints](../../../../docs/API.md#desktop-app-sign-in). |
+
+Send `Origin: https://shared.signup.test`, or no `Origin`, with writes. Redirects to paths such as
+`/login?sso_error=not_linked` or `/account/security?ssoLink=review` are the result to check: the pages themselves
+aren't served here.
 
 **Mail.** The SMTP settings are stored, but no mail server is ever contacted: messages go to `mail/`. A message is there
 before the request that sent it is answered, except for notifications sent in the background. Ignore names starting

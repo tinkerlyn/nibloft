@@ -210,6 +210,186 @@ and iPad can then sign in using their existing browser approval flows. Native iP
 their own registered browser approval clients. Test provider sign-in and return on each supported client
 before rollout. The instance uses one configured provider.
 
+#### Configure it over HTTP
+
+`GET`, `PUT` and `DELETE /api/admin/sso` need an administrator's browser session. The rules for cookies, `Origin` and
+errors are in [API.md](API.md#cookies-origin-and-errors). The smallest first `PUT`, here with linking by address
+turned off, is:
+
+```http
+PUT /api/admin/sso HTTP/1.1
+Host: nibloft.example.test
+Cookie: nibloft_session=…
+Origin: https://nibloft.example.test
+Content-Type: application/json
+
+{"label":"Example ID","issuer":"https://id.example.test","clientId":"nibloft-client","clientSecret":"…","linkByEmail":false}
+```
+
+```json
+{
+  "settings": {
+    "label": "Example ID",
+    "issuer": "https://id.example.test",
+    "clientId": "nibloft-client",
+    "signup": "invited",
+    "signupRole": "member",
+    "domains": [],
+    "linkByEmail": false,
+    "trustProviderEmail": false,
+    "passwordLogin": true,
+    "sessionHours": 12,
+    "deviceSessionHours": null,
+    "hasSecret": true,
+    "redirectUri": "https://nibloft.example.test/api/auth/sso/callback",
+    "scim": { "url": "https://nibloft.example.test/api/scim/v2", "enabled": false }
+  }
+}
+```
+
+| Field | Required | Value |
+| --- | --- | --- |
+| `label` | yes | The button's name, 1 to 60 characters. |
+| `issuer` | yes | The issuer URL, up to 300 characters. Trailing slashes are removed. |
+| `clientId` | yes | 1 to 300 characters. |
+| `clientSecret` | the first time, and when `issuer` or `clientId` changes | Up to 1000 characters. Otherwise, leave it out to keep the saved one. |
+| `signup` | no | `invited` (default), `domains` or `anyone`. |
+| `signupRole` | no | `member` (default) or `guest`, for people who arrive without an invitation. |
+| `domains` | with `signup: "domains"` | Up to 50 domains, such as `["example.test"]`. |
+| `linkByEmail` | no | Default `true`. See strict linking below. |
+| `trustProviderEmail` | no | Default `false`. |
+| `passwordLogin` | no | Default `true`. With `false`, only administrators can use a password or reset one. |
+| `sessionHours` | no | 1 to 720, default 12. |
+| `deviceSessionHours` | no | 1 to 2160, or `null` to follow `sessionHours`. Left out, the saved value is kept for the same issuer and client. |
+
+Each `PUT` replaces the settings: apart from `clientSecret` and `deviceSessionHours`, a field left out goes back to
+its default. Wrong or missing values get `400 invalid_input`. The secret is never returned, only `hasSecret`. Register
+the returned `redirectUri` at the provider. `GET` returns `{ "settings": null }` before the first save. `DELETE` turns
+SSO off and returns `{ "ok": true }`.
+
+- **Saving doesn't contact the provider.** A wrong issuer only shows at the first sign-in.
+- **Every save ends unfinished sign-ins and links**, even with the same values. Changing the issuer or the client also
+  ends the iPad sessions approved through SSO.
+- **Strict linking** is set on the server with `SSO_STRICT_LINKING=true`, never over HTTP. The answer then says
+  `"linkByEmail": false` whatever was sent. The value sent is still saved and applies if strict linking is turned off
+  later, so send `false` if a matching address must never link an account.
+- **On an iPad**, an administrator's device session needs
+  [step-up](../apps/server/src/mobile/parity/account-admin/README.md#step-up) for that exact request.
+
+#### Sign-in requests and redirects
+
+`GET /api/auth/sso/start` answers `302` to the provider's authorization endpoint and sets the signed cookie
+`nibloft_sso`, which lasts ten minutes and is needed by the callback. Both query parameters are optional: `next`, a
+path of the instance to open afterwards (anything else becomes `/`), and `invite`, the token of an invitation link.
+The `Location` carries:
+
+| Parameter | Value |
+| --- | --- |
+| `response_type`, `scope` | `code`, `openid profile email` |
+| `client_id`, `redirect_uri` | As configured |
+| `state`, `nonce` | New for each request |
+| `code_challenge`, `code_challenge_method` | PKCE, `S256`. The server keeps the verifier in the signed cookie, or in memory for a link, and sends it to the token endpoint. |
+| `max_age=0` | Only when linking an account, or confirming a sensitive action from an iPad |
+
+These replace any query in the advertised `authorization_endpoint`. When there is nowhere to redirect to, the answer
+is JSON: `404 sso_off`, `502 sso_unreachable` (discovery failed, or it advertises another issuer), `409 sso_changed`
+(settings saved meanwhile), or `429` over 30 requests a minute from one address.
+
+The provider sends the browser back to `GET /api/auth/sso/callback` with `code` and `state`, or with `error`. Return
+`state` unchanged: a value starting with `link.` belongs to [linking](#link-an-account-over-http). For a sign-in, the
+answer is a `302` to a path of the instance: `next`, with a `nibloft_session` cookie that lasts `sessionHours`, or
+`/login?sso_error=<reason>` without a session:
+
+| `sso_error` | Meaning |
+| --- | --- |
+| `denied` | The provider returned `error`. |
+| `expired` | The `nibloft_sso` cookie is missing or too old, `state` differs, or there is no `code`. |
+| `failed` | The code exchange or a check of the ID token failed, or the settings were saved meanwhile. The server's log has the reason of a failed exchange or check. |
+| `not_linked` | A local account has this address, and the address alone may not link it. With strict linking, that is always so, even when both sides verified the address. |
+| `no_account` | No account, and the sign-up rules don't allow a new one. |
+| `no_email`, `unverified_email` | This identity isn't linked yet, and the provider gave no address, or didn't say it is verified. |
+| `disabled` | The account is disabled, or guests are turned off. |
+
+The callback also allows 30 requests a minute, then answers `429` in JSON. Each attempt uses up the cookie: start
+again after any failure.
+
+#### Link an account over HTTP
+
+This is what **My account > Sign-in and security** does, with or without strict linking. It takes a local browser
+session (opened with a password or passkey, not through SSO), the current password, and a new sign-in at the provider.
+Send the same `nibloft_session` cookie with every request, including the callback, and no `Authorization` header. All
+answers carry `Cache-Control: no-store`.
+
+**1. Read the status.** `GET /api/auth/sso/link` returns `null` when SSO is off, and otherwise:
+
+```json
+{
+  "provider": { "label": "Example ID", "issuer": "https://id.example.test", "revision": "…" },
+  "linked": false,
+  "localSession": true,
+  "twoFactor": false,
+  "review": null
+}
+```
+
+`provider.revision` is opaque and changes with every save of the settings. `linked` says that the account has a
+confirmed identity, not with which provider: an [identity check](API.md#verify-an-accounts-sign-in-identity) tells
+that. `localSession` has to be `true` to go on. With `twoFactor: true`, step 2 needs a code.
+
+**2. Prove control of the local account.** `POST /api/auth/sso/link/start` takes the revision just read. `code` is an
+authenticator or recovery code, only for accounts with two-factor sign-in:
+
+```json
+{ "revision": "…", "password": "…", "code": "123456" }
+```
+
+`200 { "url" }` is the provider's address to open, with `max_age=0` and the
+[parameters above](#sign-in-requests-and-redirects). The person has five minutes from this request to finish step 4.
+Starting again replaces the session's earlier request.
+
+**3. Come back from the provider.** The callback answers `302` to `/account/security?ssoLink=review`, or to
+`/account/security?ssoLink=failed` for any problem: refused at the provider, another browser session, a `state` used
+before, too late, or an ID token that doesn't pass. Nothing is linked yet, and no cookie is set. `auth_time` has to be
+a whole number of seconds, no earlier than the second in which step 2 was answered and no later than the server's
+clock. Unlike `exp`, which allows 60 seconds, it has **no tolerance** here, so a provider whose clock is off by a
+second or two can fail.
+
+**4. Review and confirm.** Read the status again. `review` now describes what the provider proved:
+
+```json
+{
+  "confirmation": "…",
+  "issuer": "https://id.example.test",
+  "subject": "example-subject",
+  "email": "alice@example.test",
+  "expiresAt": 1767614700000
+}
+```
+
+`issuer` and `subject` are the exact identity that will be linked. The issuer is the one the provider advertises, so
+it can end with a slash that `provider.issuer` lacks. `email` can be `null` and is only there to be shown. `expiresAt`
+is a Unix time in milliseconds. Show the identity to the person, then send their choice to
+`POST /api/auth/sso/link/confirm`:
+
+```json
+{ "confirmation": "…", "accept": true }
+```
+
+`200 { "ok": true }` means linked, or dropped with `"accept": false`. The confirmation works once. The current session
+stays as it is, and from then on `/api/auth/sso/start` signs in to this account.
+
+| Error | Where | Meaning |
+| --- | --- | --- |
+| `400 invalid_input` | 2, 4 | A field is missing, malformed or unknown. |
+| `400 bad_password`, `400 bad_code` | 2 | Wrong password, or a wrong or missing code. |
+| `401 unauthorized` | 1, 2, 4 | No browser session. In steps 2 and 4, also a session opened through SSO. |
+| `403 bad_origin` | 2, 4 | The `Origin` is another site's. |
+| `409 sso_link_expired` | 2, 4 | An old revision or confirmation, more than five minutes, settings saved meanwhile, or the password, second factor or role changed. Read the status and start again. |
+| `409 sso_changed`, `404 sso_off` | 2 | The settings were saved or removed during the request. |
+| `409 sso_link_conflict` | 2, 4 | The account already has a confirmed identity. In step 4, also an identity linked to another account. |
+| `429` | 2, 4 | Too many requests or attempts. Step 2 shares its limits with [password sign-in](API.md#signing-in-with-a-password). Step 4 allows 30 requests a minute from one address. |
+| `502 sso_unreachable` | 2 | The provider's discovery failed. |
+
 ## 3. Disable people who leave, and keep groups: SCIM
 
 With SCIM, Entra tells Nibloft when someone is added to the app, renamed, disabled or removed. Nibloft then creates

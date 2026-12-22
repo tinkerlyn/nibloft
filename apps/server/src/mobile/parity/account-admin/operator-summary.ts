@@ -1,13 +1,15 @@
-import type {
-  AdminPluginInfo,
-  BackupSchedule,
-  BackupScheduleInput,
-  MailSettings,
-  MailSettingsInput,
-  SsoSettings,
-  SsoSettingsInput,
-  coverSearchSettingsInput,
-  updatePluginInput,
+import {
+  mailSecretFate,
+  t,
+  type AdminPluginInfo,
+  type BackupSchedule,
+  type BackupScheduleInput,
+  type MailSettings,
+  type MailSettingsInput,
+  type SsoSettings,
+  type SsoSettingsInput,
+  type coverSearchSettingsInput,
+  type updatePluginInput,
 } from "@nibloft/shared";
 import type { z } from "zod";
 import { HttpError } from "../../../http.js";
@@ -31,6 +33,9 @@ export function mailEffect(input: MailSettingsInput, saved: MailSettings | null)
   if (input.provider === "smtp" && (!relay || !/^[a-z0-9.:[\]_-]+$/i.test(relay.host))) {
     throw new HttpError(400, "invalid_input", "Use a host name or IP address for the SMTP relay.");
   }
+  const secret = mailSecretFate(saved, input);
+  // The save would refuse it: say so before asking for an approval.
+  if (relay && secret === "required") throw new HttpError(400, "invalid_input", t("mail.passwordAgain"));
   return (
     describe({
       provider: `Send instance email, including account recovery, through ${input.provider === "smtp" ? "SMTP" : "Resend"}.`,
@@ -43,9 +48,9 @@ export function mailEffect(input: MailSettingsInput, saved: MailSettings | null)
             user: `SMTP user ${relay.user || "(no authentication)"}.`,
             password: !relay.user
               ? "SMTP password removed."
-              : relay.password
+              : secret === "given"
                 ? "SMTP password replaced."
-                : saved?.provider === "smtp" && saved.hasSecret
+                : secret === "kept"
                   ? `SMTP password kept (sent to ${relay.host}).`
                   : "SMTP password kept (none saved).",
           } satisfies Fields<NonNullable<MailSettingsInput["smtp"]>>)

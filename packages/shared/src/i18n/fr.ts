@@ -2286,6 +2286,8 @@ export const fr: Messages = {
   "mail.open": "Ouvrir dans Nibloft",
   "mail.openNibloft": "Ouvrir Nibloft",
   "mail.password": "Mot de passe",
+  "mail.passwordAgain":
+    "Le mot de passe enregistré ne sert qu'avec le serveur, le port, la sécurité et l'identifiant pour lesquels il a été enregistré. Saisissez le mot de passe des nouveaux réglages.",
   "mail.port": "Port",
   "mail.provider": "Envoyer avec",
   "mail.resendHelp": "À créer dans Resend, rubrique API Keys, avec le droit d'envoyer ; le domaine de l'expéditeur doit y être vérifié.",

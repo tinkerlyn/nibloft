@@ -107,7 +107,7 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `DELETE /api/admin/backups/schedule` | Yes | Administrator | `administration-settings` | Yes | Stops scheduled backups. |
 | `POST /api/admin/backups/run` | Yes | Administrator | `operator-request` | Yes | Names and binds the saved destination. Replay refused. Re-read the schedule for the last run before trying again. |
 | `GET /api/admin/mail` | Yes | Administrator | No | Yes | Redacted SMTP settings. |
-| `PUT /api/admin/mail` | Yes | Administrator | `operator-request` | Yes | Names the relay or service and sender address. Replay refused. Re-read the redacted mail settings. |
+| `PUT /api/admin/mail` | Yes | Administrator | `operator-request` | Yes | Names the relay or service and sender address. Changing the SMTP host, port, security or user needs the password in `body`: without it, the step-up start answers `400 invalid_input`. Replay refused. Re-read the redacted mail settings. |
 | `DELETE /api/admin/mail` | Yes | Administrator | `administration-settings` | Yes | Turns off mail. |
 | `POST /api/admin/mail/test` | Yes | Administrator | `administration-settings` | Yes | Sends the existing test message to the administrator, or to an address given in `to`, as on the web. Limited to 10 a minute. |
 | `GET /api/admin/sso` | Yes | Administrator | No | Yes | Redacted SSO settings. |

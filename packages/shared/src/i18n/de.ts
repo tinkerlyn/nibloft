@@ -2287,6 +2287,8 @@ export const de: Catalogue = {
   "mail.open": "In Nibloft öffnen",
   "mail.openNibloft": "Nibloft öffnen",
   "mail.password": "Passwort",
+  "mail.passwordAgain":
+    "Das gespeicherte Passwort wird nur mit dem Server, dem Port, der Sicherheit und dem Benutzernamen verwendet, für die es gespeichert wurde. Gib das Passwort für die neuen Einstellungen ein.",
   "mail.port": "Port",
   "mail.provider": "Senden mit",
   "mail.resendHelp": "In Resend unter API Keys erstellt, mit dem Recht zu senden; die Domain des Absenders muss dort verifiziert sein.",

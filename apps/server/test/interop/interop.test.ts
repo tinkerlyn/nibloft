@@ -212,6 +212,180 @@ it("captures mail privately, for reserved addresses only", async () => {
   expect(fs.readdirSync(fixture!.paths.mail)).toEqual(["000001.json"]);
 });
 
+it("answers the documented mail, reset and sign-in requests the documented way", async () => {
+  const { headers } = await setup();
+  const email = "admin@example.test";
+  const forgot = (address: string) => call("POST", "/api/auth/forgot", { body: { email: address } });
+  expect([(await forgot(email)).json().error, (await forgot("nobody@example.test")).json().error]).toEqual(["mail_off", "mail_off"]);
+
+  // The smallest SMTP settings, and what the server fills in.
+  const saveMail = (smtp: object) => call("PUT", "/api/admin/mail", { headers, body: { provider: "smtp", from: "nibloft@example.test", smtp } });
+  const minimum = {
+    provider: "smtp",
+    from: "nibloft@example.test",
+    smtp: { host: "smtp.example.test", port: 587, security: "starttls", user: "" },
+    hasSecret: false,
+  };
+  expect((await saveMail({ host: "smtp.example.test" })).json()).toEqual({ settings: minimum });
+  expect((await saveMail({ host: "smtp.example.test", user: "u", password: "synthetic" })).json().settings.hasSecret).toBe(true);
+  // A password left out is the saved one, for the same host, port, security and user only. A refused save changes nothing.
+  expect((await saveMail({ host: "smtp.example.test", user: "u" })).json().settings.hasSecret).toBe(true);
+  const saved = (await call("GET", "/api/admin/mail", { headers })).json();
+  for (const change of [{ host: "other.example.test" }, { port: 2525 }, { security: "none" }, { user: "v" }]) {
+    const refused = await saveMail({ host: "smtp.example.test", user: "u", ...change });
+    expect([refused.status, refused.json().error]).toEqual([400, "invalid_input"]);
+  }
+  expect((await call("GET", "/api/admin/mail", { headers })).json()).toEqual(saved);
+  expect((await saveMail({ host: "other.example.test", user: "u", password: "synthetic-2" })).json().settings.hasSecret).toBe(true);
+  expect((await saveMail({ host: "smtp.example.test" })).json().settings.hasSecret).toBe(false);
+  expect((await call("PUT", "/api/admin/mail", { headers, body: { provider: "smtp", from: "nibloft@example.test" } })).json().error).toBe("invalid_input");
+
+  const [known, unknown] = [await forgot(email), await forgot("nobody@example.test")];
+  expect([known.status, known.json()]).toEqual([200, { ok: true }]);
+  expect([unknown.status, unknown.json()]).toEqual([200, { ok: true }]);
+  expect(fs.readdirSync(fixture!.paths.mail)).toHaveLength(1);
+  const mail = JSON.parse(fs.readFileSync(path.join(fixture!.paths.mail, "000001.json"), "utf8"));
+  const [, token] = /https:\/\/shared\.signup\.test\/reset\/([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/.exec(mail.text)!;
+  expect(mail.html).toContain(`href="${APP_ORIGIN}/reset/${token}"`);
+  expect((await call("GET", `/api/auth/reset/${token}`)).json()).toEqual({ email });
+  const reset = (password: string, origin = APP_ORIGIN) => call("POST", "/api/auth/reset", { headers: { origin }, body: { token, password } });
+  expect((await reset("another-synthetic-password", "https://elsewhere.test")).json().error).toBe("bad_origin");
+  expect((await reset("short")).json().error).toBe("invalid_input");
+  const done = await reset("another-synthetic-password");
+  expect([done.status, done.json(), done.headers["set-cookie"]]).toEqual([200, { ok: true }, undefined]);
+  const spent = await reset("another-synthetic-password");
+  expect([spent.status, spent.json().error]).toEqual([404, "invalid_link"]);
+  expect((await call("GET", "/api/auth/me", { headers })).status).toBe(401);
+
+  const login = (address: string, password: string) => call("POST", "/api/auth/login", { body: { email: address, password } });
+  const [wrong, nobody] = [await login(email, PASSWORD), await login("nobody@example.test", PASSWORD)];
+  expect([wrong.status, wrong.json().error]).toEqual([401, "bad_credentials"]);
+  expect([nobody.status, nobody.json()]).toEqual([401, wrong.json()]);
+  const signedIn = await login(email, "another-synthetic-password");
+  expect(signedIn.json()).toMatchObject({ user: { email, role: "admin", twoFactor: false } });
+  expect(signedIn.headers["set-cookie"]!.find((c) => c.startsWith("nibloft_session="))).toMatch(/; Path=\/; .*HttpOnly; Secure; SameSite=Lax/);
+
+  // Two kinds of 429: this one, per address, says when to try again.
+  let limited = await login(email, PASSWORD);
+  for (let i = 0; limited.status !== 429 && i < 10; i++) limited = await login(email, PASSWORD);
+  expect([limited.status, limited.json().error]).toEqual([429, "request_error"]);
+  expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+});
+
+it("keeps, resets and reports SSO settings as documented", async () => {
+  const { headers } = await setup();
+  const save = async (body: object) => (await call("PUT", "/api/admin/sso", { headers, body })).json();
+  const required = { label: "Test issuer", issuer: `${ISSUER_ORIGIN}/`, clientId: CLIENT.id };
+  expect((await call("GET", "/api/admin/sso", { headers })).json()).toEqual({ settings: null });
+  expect((await call("GET", "/api/auth/sso/link", { headers })).json()).toBeNull();
+  expect((await save(required)).error).toBe("invalid_input");
+  const defaults = {
+    label: "Test issuer",
+    issuer: ISSUER_ORIGIN,
+    clientId: CLIENT.id,
+    signup: "invited",
+    signupRole: "member",
+    domains: [],
+    linkByEmail: false,
+    trustProviderEmail: false,
+    passwordLogin: true,
+    sessionHours: 12,
+    deviceSessionHours: null,
+    hasSecret: true,
+    redirectUri: `${APP_ORIGIN}/api/auth/sso/callback`,
+    scim: { url: `${APP_ORIGIN}/api/scim/v2`, enabled: false },
+  };
+  // Strict linking: false, though the default is true.
+  expect(await save({ ...required, clientSecret: CLIENT.secret })).toEqual({ settings: defaults });
+
+  const status = async () => (await call("GET", "/api/auth/sso/link", { headers })).json();
+  const before = await status();
+  expect(before).toEqual({
+    provider: { label: "Test issuer", issuer: ISSUER_ORIGIN, revision: expect.any(String) },
+    linked: false,
+    localSession: true,
+    twoFactor: false,
+    review: null,
+  });
+  // Only the secret and the iPad limit survive being left out, and any save makes a new revision.
+  await save({ ...required, sessionHours: 2, deviceSessionHours: 24, signup: "anyone" });
+  expect((await save(required)).settings).toEqual({ ...defaults, deviceSessionHours: 24 });
+  expect((await status()).provider.revision).not.toBe(before.provider.revision);
+  expect((await save({ ...required, clientId: "another-client" })).error).toBe("invalid_input");
+  expect((await save({ ...required, signup: "domains" })).error).toBe("invalid_input");
+
+  const start = (body: object) => call("POST", "/api/auth/sso/link/start", { headers, body });
+  const stale = await start({ password: PASSWORD, revision: before.provider.revision });
+  expect([stale.status, stale.json().error]).toEqual([409, "sso_link_expired"]);
+  const { revision } = (await status()).provider;
+  const wrong = await start({ password: "not-the-password", revision });
+  expect([wrong.status, wrong.json().error]).toEqual([400, "bad_password"]);
+  // Nothing listens on the issuer's socket.
+  const unreachable = await start({ password: PASSWORD, revision });
+  expect([unreachable.status, unreachable.json().error]).toEqual([502, "sso_unreachable"]);
+  const callback = async (query: string, sent = {}) => (await call("GET", `/api/auth/sso/callback?${query}`, { headers: sent })).headers.location;
+  expect(await callback("error=access_denied")).toBe("/login?sso_error=denied");
+  expect(await callback("code=x&state=x")).toBe("/login?sso_error=expired");
+  expect(await callback("code=x&state=link.x", headers)).toBe("/account/security?ssoLink=failed");
+});
+
+it("approves an iPad sign-in with the documented fields and exchanges its code once", async () => {
+  const { headers } = await setup();
+  const { issuer, oauthClient } = (await call("GET", "/api/mobile/discovery")).json();
+  expect({ issuer, oauthClient }).toEqual({
+    issuer: APP_ORIGIN,
+    oauthClient: { clientId: "nibloft-ipad", redirectUris: ["https://nibloft.com/ipad/callback"] },
+  });
+  const redirectUri = oauthClient.redirectUris[0];
+  const verifier = randomBytes(32).toString("base64url");
+  const body = {
+    clientId: oauthClient.clientId,
+    redirectUri,
+    responseType: "code",
+    codeChallengeMethod: "S256",
+    codeChallenge: createHash("sha256").update(verifier).digest("base64url"),
+    state: "synthetic+state",
+    deviceName: "Study iPad",
+    decision: "allow",
+  };
+  const authorize = (changes: object = {}, sent: Record<string, string> = headers) =>
+    call("POST", "/api/mobile/v1/sessions/authorize", { headers: sent, body: { ...body, ...changes } });
+  const refusal = async (answer: Promise<Answer>) => [(await answer).status, (await answer).json().error];
+  expect(await refusal(authorize({}, {}))).toEqual([401, "unauthorized"]);
+  expect(await refusal(authorize({}, { ...headers, origin: "https://elsewhere.test" }))).toEqual([403, "bad_origin"]);
+  expect(await refusal(authorize({}, { ...headers, "content-type": "text/plain" }))).toEqual([415, "invalid_input"]);
+  expect(await refusal(authorize({ deviceName: undefined }))).toEqual([400, "invalid_input"]);
+  // The desktop app's client and return address belong to its own endpoint.
+  expect(await refusal(authorize({ clientId: "nibloft-desktop" }))).toEqual([400, "invalid_input"]);
+  expect(await refusal(authorize({ redirectUri: "http://127.0.0.1:49152/callback" }))).toEqual([404, "not_found"]);
+
+  const denied = new URL((await authorize({ decision: "deny" })).json().redirectUrl);
+  expect(Object.fromEntries(denied.searchParams)).toEqual({ state: body.state, iss: issuer, error: "access_denied" });
+  const allowed = await authorize();
+  expect([allowed.status, allowed.headers["cache-control"], Object.keys(allowed.json())]).toEqual([200, "no-store", ["redirectUrl"]]);
+  const url = new URL(allowed.json().redirectUrl);
+  expect(url.origin + url.pathname).toBe(redirectUri);
+  expect(Object.fromEntries(url.searchParams)).toEqual({ state: body.state, iss: issuer, code: expect.any(String) });
+  const form = {
+    grant_type: "authorization_code",
+    client_id: body.clientId,
+    code: url.searchParams.get("code")!,
+    redirect_uri: redirectUri,
+    code_verifier: verifier,
+  };
+  const exchange = () =>
+    call("POST", "/api/oauth/token", {
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: Buffer.from(new URLSearchParams(form).toString()),
+    });
+  const tokens = (await exchange()).json();
+  expect(tokens).toEqual({ access_token: expect.any(String), token_type: "Bearer", expires_in: 720, refresh_token: expect.any(String) });
+  const current = await call("GET", "/api/mobile/v1/sessions/current", { headers: { authorization: `Bearer ${tokens.access_token}` } });
+  expect(current.json().session).toMatchObject({ clientId: "nibloft-ipad", deviceName: "Study iPad" });
+  expect(await refusal(authorize({}, { authorization: `Bearer ${tokens.access_token}` }))).toEqual([403, "mobile_route_not_allowed"]);
+  expect((await exchange()).json()).toMatchObject({ error: "invalid_grant", error_reason: "code_reused" });
+});
+
 it("links an identity with the issuer on the other socket, under strict linking", async () => {
   const admin = await setup();
   const provider = await realIssuer();
@@ -231,7 +405,15 @@ it("links an identity with the issuer on the other socket, under strict linking"
   expect(link.status, link.body.toString()).toBe(200);
   const back = await call("GET", provider.authorize(link.json().url), { headers: admin.headers });
   expect(back.headers.location).toBe("/account/security?ssoLink=review");
-  const { confirmation } = (await call("GET", "/api/auth/sso/link", { headers: admin.headers })).json().review;
+  const { review } = (await call("GET", "/api/auth/sso/link", { headers: admin.headers })).json();
+  expect(review).toEqual({
+    confirmation: expect.stringMatching(/^[\w-]{43}$/),
+    issuer: ISSUER_ORIGIN,
+    subject: "Subject-1",
+    email: "admin@example.test",
+    expiresAt: expect.any(Number),
+  });
+  const { confirmation } = review;
   expect((await call("POST", "/api/auth/sso/link/confirm", { headers: admin.headers, body: { confirmation, accept: true } })).status).toBe(200);
 
   const key = await call("POST", "/api/admin/machine-keys", {

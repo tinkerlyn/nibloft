@@ -2270,6 +2270,8 @@ export const en = {
   "mail.open": "Open in Nibloft",
   "mail.openNibloft": "Open Nibloft",
   "mail.password": "Password",
+  "mail.passwordAgain":
+    "The saved password is only used with the server, port, security and username it was saved for. Enter the password for the new settings.",
   "mail.port": "Port",
   "mail.provider": "Send with",
   "mail.resendHelp": "Made in Resend under API Keys, with the right to send; the sender's domain must be verified there.",

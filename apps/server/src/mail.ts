@@ -6,6 +6,7 @@ import {
   dateTimeFormat,
   EMAIL_KINDS,
   intlLocale,
+  mailSecretFate,
   mailSettingsInput,
   t,
   tIn,
@@ -97,15 +98,13 @@ export function createMailer(opts: {
     };
   }
 
-  /** Saves the settings; a password or key left out keeps the saved one (unless the provider changed). */
+  /** Saves the settings; a password or key left out keeps the saved one where `mailSecretFate` allows it. */
   function save(input: MailSettingsInput): MailSettings {
     if (input.provider === "smtp" && !input.smtp) throw new HttpError(400, "invalid_input", t("mail.smtpRequired"));
-    const old = row();
-    const oldProvider = old ? mailSettingsInput.parse(old.config).provider : null;
+    const fate = mailSecretFate(get(), input);
+    if (fate === "required") throw new HttpError(400, "invalid_input", t(input.provider === "resend" ? "mail.keyRequired" : "mail.passwordAgain"));
     const given = input.provider === "smtp" ? input.smtp?.password : input.resendKey;
-    let secret = given ? encryptSecret(key, given) : oldProvider === input.provider ? (old?.secret ?? null) : null;
-    if (input.provider === "resend" && !secret) throw new HttpError(400, "invalid_input", t("mail.keyRequired"));
-    if (input.provider === "smtp" && !input.smtp?.user) secret = null;
+    const secret = fate === "given" ? encryptSecret(key, given!) : fate === "kept" ? row()!.secret : null;
     const config = { provider: input.provider, from: input.from, ...(input.provider === "smtp" ? { smtp: { ...input.smtp!, password: undefined } } : {}) };
     const values = { config, secret, updatedAt: new Date() };
     db.insert(mailSettings)

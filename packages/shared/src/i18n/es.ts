@@ -2283,6 +2283,8 @@ export const es: Catalogue = {
   "mail.open": "Abrir en Nibloft",
   "mail.openNibloft": "Abrir Nibloft",
   "mail.password": "Contraseña",
+  "mail.passwordAgain":
+    "La contraseña guardada solo se usa con el servidor, el puerto, la seguridad y el nombre de usuario para los que se guardó. Escribe la contraseña de los nuevos ajustes.",
   "mail.port": "Puerto",
   "mail.provider": "Enviar con",
   "mail.resendHelp": "Se crea en Resend, en API Keys, con permiso de envío; el dominio del remitente debe estar verificado allí.",
