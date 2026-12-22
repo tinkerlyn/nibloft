@@ -563,8 +563,8 @@ way:
 1. **All of the row's hidden typing at once, in the order of its clocks.** A copy the tracker knows counts as the unit
    it copied. Units with consecutive clocks were typed together, so each such stretch must stand in typed text whole,
    after the stretch typed before it; between two stretches typed text may hold anything (a letter corrected since,
-   typing elsewhere). At once, because runs found one after the other can take each other's characters: "b" in one paragraph,
-   then "a" and "cb" before it in another.
+   typing elsewhere). At once, because runs found one after the other can take each other's characters: "b" in one
+   paragraph, then "a" and "cb" before it in another.
 2. **Only while the row shows none of those characters more often than the person typed it.** Shown is every unit of the
    row's own text that is live after the batch or hidden by it; a copy counts for the row that typed what it copies, and
    copies of the server's text do not count. A character shown more often than typed was written again by something
@@ -619,21 +619,21 @@ the open editor did not take (above): their third refusal sends plain with no re
 
 **Tests.** `strict.test.ts` (the iPad's check gives the server's verdicts on the shared fixtures, collected and not;
 each rule of the table; repeated strings, a string over two rows, characters outside the basic plane and composed ones;
-typing out of order at one place, 400 random ones included, and what typed text does not prove;
-the guard; what the server reports unnamed and what the plan recovers when the batch itself deleted part of the typing;
-a copy of a live source, an embed, a text kept as an attribute, a batch with something pending, `mayMove`),
-`send.strict.test.ts` and `send.strict.guard.test.ts` (what goes strict, the round with the editor open and closed,
-kills before the read, after the write and after the resend, a lost reply, access ending during the round and after
-the write, a restore during the round, the refusal cap, the unit and size limits, the guard on a live unit, another
-client's unit and an own unit no batch row inserted, the read rule after a lost reply and on each plain route, a typo
-fixed in a paragraph the browser deleted, a cut and paste, typing out of order with the editor open and closed, across a
-relaunch, a lost reply and a kill, and while the round reads, typing during the round's read, a round the open editor
-did not take, discovery that still advertises strict, the request body without `strict` byte for byte),
-`journal.test.ts` (rows a round planned for are not merged; moved text kept exact; at most 14 rows per strict request),
-`access.test.ts` (a draft is never strict), `strict.real-server.test.mjs` (the iPad's prediction against the real server
-on the fixtures and on 300 generated batches per seed, both ways, with attributes, map entries whose value is a Yjs type, hard
-breaks, embeds and rows that list a client twice; an embed in live text is refused by the projection after the check,
-as the server's README says), `strict.mixed.mjs` in the harness, and the model's `moves.accessors.test.ts`.
+typing out of order at one place, 400 random ones included, and what typed text does not prove; the guard; what the
+server reports unnamed and what the plan recovers when the batch itself deleted part of the typing; a copy of a live
+source, an embed, a text kept as an attribute, a batch with something pending, `mayMove`), `send.strict.test.ts` and
+`send.strict.guard.test.ts` (what goes strict, the round with the editor open and closed, kills before the read, after
+the write and after the resend, a lost reply, access ending during the round and after the write, a restore during the
+round, the refusal cap, the unit and size limits, the guard on a live unit, another client's unit and an own unit no
+batch row inserted, the read rule after a lost reply and on each plain route, a typo fixed in a paragraph the browser
+deleted, a cut and paste, typing out of order with the editor open and closed, across a relaunch, a lost reply and a
+kill, and while the round reads, typing during the round's read, a round the open editor did not take, discovery that
+still advertises strict, the request body without `strict` byte for byte), `journal.test.ts` (rows a round planned for
+are not merged; moved text kept exact; at most 14 rows per strict request), `access.test.ts` (a draft is never strict),
+`strict.real-server.test.mjs` (the iPad's prediction against the real server on the fixtures and on 300 generated
+batches per seed, both ways, with attributes, map entries whose value is a Yjs type, hard breaks, embeds and rows that
+list a client twice; an embed in live text is refused by the projection after the check, as the server's README says),
+`strict.mixed.mjs` in the harness, and the model's `moves.accessors.test.ts`.
 
 **Mutations of the lookup in typed text.** Each taken out or changed on its own, on the finished code, with Vitest's
 module cache off, run on `strict.test.ts`:
