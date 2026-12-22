@@ -1146,6 +1146,78 @@ describe("a kill between a read and the settle it leads to", () => {
       once(w, ["Alpha"], b.text());
     });
 
+    it(`the browser ${what}; killed as soon as the write that stores the read commits: the settle is in that write`, async () => {
+      const { w, d } = await joined(act);
+      const head = await d.head();
+      type Tx = { run: (...args: unknown[]) => unknown };
+      const replica = d.replica as unknown as { write: (task: (tx: Tx) => Generator<unknown, unknown, unknown>) => Promise<unknown> };
+      const write = replica.write.bind(replica);
+      // The kill comes before anything awaiting the write runs: no later write of this launch commits.
+      replica.write = (task) => {
+        let read = false;
+        return write(function* (tx) {
+          const run = tx.run.bind(tx);
+          tx.run = (...args: unknown[]) => {
+            if (String(args[1]).includes("INSERT INTO document_heads(page_id, generation, sequence, revision)")) read = true;
+            return run(...args);
+          };
+          return yield* task(tx);
+        }).then((result) => {
+          if (read) d.kill();
+          return result;
+        });
+      };
+      cleanup.push(async () => void (replica.write = write));
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      expect(d.alive()).toBe(false);
+      expect(await origins(d)).toEqual(stored);
+      expect(await d.head()).not.toEqual(head);
+      const next = await w.launch({ online: () => false });
+      const b = next.open();
+      await next.settle();
+      expect(b.text()).toEqual(after);
+      expect(await origins(next)).toEqual(stored);
+      next.setOnline(() => true);
+      await next.send();
+      await next.settle();
+      expect(text(w)).toEqual(after);
+      expect(await next.rows()).toEqual([]);
+      once(w, ["Alpha"], b.text());
+    });
+
+    it(`the browser ${what} while the page is locked: the read-only build that holds the join neither applies nor stores a read, and once unlocked after a relaunch it reads and settles`, async () => {
+      const { w, d, a } = await joined(act);
+      const head = await d.head();
+      await d.publish({ frames: [{ ...page("p"), locked: true } as ReturnType<typeof page>] });
+      await d.settle();
+      expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: "not-writable" });
+      for (let i = 0; i < 2; i++) {
+        await w.time.advance(PROBE_INTERVAL);
+        await d.settle();
+      }
+      // A read stored now, without the settle a read-only build does not make, could not be settled by any later build.
+      expect(a.text()).toEqual(["Alpha lineBeta line"]);
+      expect(await origins(d)).toEqual(["local"]);
+      expect(await d.head()).toEqual(head);
+      d.kill();
+      const next = await w.launch({ online: () => false });
+      await next.publish({ frames: [page("p")] });
+      const b = next.open();
+      await next.settle();
+      expect(b.text()).toEqual(["Alpha lineBeta line"]);
+      next.setOnline(() => true);
+      for (let i = 0; i < 3; i++) {
+        await w.time.advance(PROBE_INTERVAL);
+        await next.settle();
+        await next.send();
+      }
+      expect(b.text()).toEqual(after);
+      expect(text(w)).toEqual(after);
+      expect(await next.rows()).toEqual([]);
+      once(w, ["Alpha"], b.text());
+    });
+
     it(`the browser ${what}; the group's write fails after the read was applied: the session rebuilds from the replica, editable, then a relaunch reads and settles`, async () => {
       const { w, d, a } = await joined(act);
       const head = await d.head();
@@ -1306,6 +1378,44 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       expect(await d.recovered()).toBe(" ipadtyped");
     });
   }
+
+  it("own typing the server took though its reply was lost stays out of the recovery text: the browser's copy shows it", async () => {
+    const w = await world(cleanup);
+    seed(w, [p("Alpha line"), p("Beta line")]);
+    const d = await w.launch();
+    await d.download();
+    const a = d.open();
+    await d.settle();
+    expect(a.type(" qzxsent").status).toBe("applied");
+    await d.settle();
+    let lost = false;
+    w.fault.send = () => {
+      if (lost) return refuse(500, "internal");
+      lost = true;
+      return "lose";
+    };
+    await d.send();
+    await d.settle();
+    expect(text(w)).toEqual(["Alpha line", "Beta line qzxsent"]);
+    expect(a.type(" iunsent").status).toBe("applied");
+    await d.settle();
+    a.close();
+    await d.settle();
+    expect(await d.rows()).not.toEqual([]);
+    // The browser saw what the server took, and joins it away with its paragraph: the server collects the iPad's units.
+    const web = browser(w);
+    web.join(1);
+    await d.download();
+    expect(await d.recovered()).toBeUndefined();
+    w.fault.send = undefined;
+    const b = await reopen(w, d);
+    expect(b.text()).toEqual(["Alpha lineBeta line qzxsent iunsent"]);
+    expect(text(w)).toEqual(["Alpha lineBeta line qzxsent iunsent"]);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBeUndefined();
+    web.receive();
+    once(w, ["qzxsent", "iunsent"], b.text(), web.text());
+  });
 
   it("through the download queue: the newer body and its repair are stored in one write, and a write that fails stores neither", async () => {
     const { w, d, senderOnline } = await closedJoin({ realQueue: true });

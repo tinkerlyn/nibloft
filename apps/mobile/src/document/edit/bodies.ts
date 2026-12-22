@@ -102,14 +102,16 @@ export function* followBody(tx: WriteTransaction, pageId: string, body: Uint8Arr
 type Piece = { row: PendingRow; ids: Y.ID[]; text: string };
 
 /**
- * The iPad's own typing whose place is gone, in the page as a build opens it from `body` and the stored rows: units of
- * text an unsent editor row inserted that the build holds only as collected placeholders, which no stored row deletes.
- * The server collected what they were typed into, so they show nowhere, on the iPad or on the server. Pieces in
- * sequence order, then clock order.
+ * The iPad's own typing whose place is gone, in the page as a build opens it from `body` (what the server holds) and
+ * the stored rows: units of text an unsent editor row inserted that the build holds only as collected placeholders,
+ * which no stored row deletes and the server never held. The server collected what they were typed into, so they show
+ * nowhere, on the iPad or on the server. A unit the server holds (sent, its reply lost) was there for whoever deleted or
+ * moved it: delete wins, and that device's copy may show it. Pieces in sequence order, then clock order.
  */
 function placeless(body: Uint8Array, stored: readonly StoredRow[], rows: readonly PendingRow[]): Piece[] | undefined {
   const doc = new Y.Doc({ gc: false });
   try {
+    const holds = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(body));
     doc.getXmlFragment(DOCUMENT_FIELD);
     Y.applyUpdate(doc, body);
     for (const row of stored) if (row.acknowledged) Y.applyUpdate(doc, row.bytes);
@@ -129,7 +131,7 @@ function placeless(body: Uint8Array, stored: readonly StoredRow[], rows: readonl
           const id = Y.createID(struct.id.client, struct.id.clock + offset);
           const structs = doc.store.clients.get(id.client);
           const held = structs && id.clock < Y.getState(doc.store, id.client) ? structs[Y.findIndexSS(structs as never, id.clock)] : undefined;
-          if (Y.isDeleted(deleted, id) || !(held instanceof Y.GC)) {
+          if (id.clock < (holds.get(id.client) ?? 0) || Y.isDeleted(deleted, id) || !(held instanceof Y.GC)) {
             piece = undefined;
             continue;
           }

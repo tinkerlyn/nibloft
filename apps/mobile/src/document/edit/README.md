@@ -3481,7 +3481,8 @@ puts it there. An open session applies a newer body itself and repairs (`refresh
    broken or incomplete build, a repair over a row (128 KiB) or nothing to repair writes no row.
 2. **Typing whose place is gone becomes recovery text.** Then, in the same write (`recoverPlaceless`): the iPad's own
    units from unsent editor rows that a build from the newer body and the rows holds only as collected placeholders,
-   and that no stored row deletes. Each piece is taken out of its row's typed text (`moveTypedToRecovery`), so access
+   that no stored row deletes and that the server never held. A unit the server holds (sent, its reply lost) was there
+   for the device that deleted or moved it: delete wins, and that device's copy may show it. Each piece is taken out of its row's typed text (`moveTypedToRecovery`), so access
    ending later does not offer it twice, and a naming row deletes its units, so a strict send of the rows is taken.
    The naming row passes the strict round's guard (`namingGuard` in `strict.ts`, the same implementation): it names
    only units the page's own unsent rows inserted, each deleted or collected in the server's state with the rows
@@ -3490,7 +3491,9 @@ puts it there. An open session applies a newer body itself and repairs (`refresh
 3. **Elsewhere.** The same recovery runs where the sender reconciles rows against a base (`reconcile` in `send.ts`,
    after `reconcileDocumentRows`), and in a write of its own at an editing session's build that holds such typing
    (`holdsPlaceless`): a body stored before this change, or one an open session applied and a kill stopped before its
-   repair was journaled.
+   repair was journaled. It does not tell a join from a deletion: typing into a paragraph another device deleted,
+   which the server never had, becomes recovery text there too, as a strict round makes it, where a plain send on
+   `main` loses it (`access.test.ts`, "reconciliation after a restore").
 4. **Every other page.** The write reads one row of `document_edits` and stores the body as before, byte for byte
    (`bodies.test.ts`).
 
