@@ -1152,6 +1152,56 @@ describe("a round whose read the open editor did not take", () => {
     await listSettled(w, d);
   });
 
+  // The read is applied to the editing document before it is stored (the README, "Storing a read"): a write of it that
+  // fails after that writes nothing in this round, and the editor, built again from the replica, takes the next.
+  it("writes nothing when the write of its read fails after the read was applied, and the next round, which the rebuilt editor takes, recovers the typing once", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d, a } = await listDeleted(w);
+    const journal = d.drafts.journal as unknown as { queueRead: (...args: unknown[]) => Promise<void> };
+    const queueRead = journal.queueRead.bind(journal);
+    const replica = d.replica as unknown as { write: (task: unknown) => Promise<unknown> };
+    const write = replica.write.bind(replica);
+    let armed = false;
+    let recoveredAtSecondRefusal: string | undefined = "unread";
+    let n = 0;
+    w.fault.send = () => {
+      if (++n === 2) void d.recovered().then((value) => (recoveredAtSecondRefusal = value));
+      if (n === 1) {
+        // The round's read: its group fails to be written.
+        journal.queueRead = (...args: unknown[]) => {
+          journal.queueRead = queueRead;
+          armed = true;
+          return queueRead(...args);
+        };
+      }
+      return undefined;
+    };
+    replica.write = (task: unknown) => {
+      if (!armed) return write(task);
+      armed = false;
+      return Promise.reject(new Error("SQLITE_IOERR: injected interruption"));
+    };
+    cleanup.push(async () => {
+      replica.write = write;
+      journal.queueRead = queueRead;
+    });
+    await d.send();
+    await d.settle();
+    expect(recoveredAtSecondRefusal).toBeUndefined();
+    expect(d.strictCounts()).toMatchObject({ refusals: 2, rounds: 2, named: 1, recovered: 1 });
+    expect(Object.values(d.strictCounts().fallbacks).every((count) => count === 0)).toBe(true);
+    expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: null });
+    expect(a.text()).toEqual(["Intro"]);
+    await listSettled(w, d);
+    d.kill();
+    const next = await w.launch();
+    next.open();
+    await next.settle();
+    await next.send();
+    await next.settle();
+    await listSettled(w, next);
+  });
+
   it("when the editor never takes it, the third refusal falls back (refusals) and no recovery text is written", async () => {
     const w = await world(cleanup, undefined, { strict: true });
     const { d } = await listDeleted(w);

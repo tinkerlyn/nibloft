@@ -4,6 +4,7 @@ import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-
 import { ConnectionError } from "../../../src/connection/errors";
 import { DocumentDrafts } from "../../../src/document/drafts";
 import { pendingDocumentEdits, readRecoveredText } from "../../../src/document/edit/access";
+import { followBody } from "../../../src/document/edit/bodies";
 import { documentDescriber } from "../../../src/document/edit/describe";
 import { readPendingRows } from "../../../src/document/edit/journal";
 import type { RemoteWire } from "../../../src/document/edit/remote";
@@ -213,10 +214,11 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
   /**
    * `realQueue`: the session holds the page through a real `DownloadQueue`, which downloads a missing body itself
    * (a held page is selected like an open reader) and serves `readDocument`; otherwise a stand-in hold, and bodies come
-   * only from `download`. `staleDiscovery`: reading discovery again leaves it as it was, as a server whose discovery
-   * still advertises strict updates while its update route refuses the field does.
+   * only from `download`. `followBodies: false`: the real queue is given no `newId`, so it stores a newer body under
+   * unsent editor rows as it did before `followBody`. `staleDiscovery`: reading discovery again leaves it as it was, as
+   * a server whose discovery still advertises strict updates while its update route refuses the field does.
    */
-  async function launch(options: { online?: () => boolean; realQueue?: boolean; strict?: boolean; staleDiscovery?: boolean } = {}) {
+  async function launch(options: { online?: () => boolean; realQueue?: boolean; followBodies?: boolean; strict?: boolean; staleDiscovery?: boolean } = {}) {
     const files = nodeFiles(root);
     const manager = new ReplicaManager(nodeSql, files);
     manager.registerUnsentWork(pendingSyncWork);
@@ -296,6 +298,7 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
         now: time.real,
         freeBytes: async () => 8 * 1024 ** 3,
         randomId: files.randomId,
+        ...(options.followBodies === false ? {} : { newId }),
         network: () => (alive && online() ? "online" : "offline"),
         account: () => alive,
         digest: (path) => files.digest(path),
@@ -495,12 +498,17 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
       setOnline(value: () => boolean) {
         online = value;
       },
-      /** Stores the server's current state of the page as its downloaded body, at the server's sequence. */
+      /**
+       * Stores the server's current state of the page as its downloaded body, at the server's sequence, as the download
+       * queue's write does: under unsent editor rows of a page no session holds, with the rebuild (`followBody`).
+       */
       async download(pageId = "p") {
         const { update } = server.snapshot(pageId);
         const version = server.sequence(pageId);
         reads.push({ kind: "body", pageId, order: Number(version) });
+        const held = (holds.get(pageId) ?? 0) > 0;
         await replica.write(function* (tx) {
+          if (!held) yield* followBody(tx, pageId, update, newId);
           yield* saveBody(tx, pageId, update, catalog.generation);
           yield* tx.run({ table: "download_pages", key: pageId }, "UPDATE download_pages SET version = ? WHERE page_id = ?", [version, pageId]);
         });

@@ -5,7 +5,8 @@ import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { longDocument } from "../../../src/document/input/longDocument";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
-import { world, type World } from "./session-fixture";
+import { blockText } from "../../../src/document/input/protocol";
+import { author, world, type World } from "./session-fixture";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -138,4 +139,80 @@ it("makes exactly one request every 10 seconds for an open page that does not ch
   expect(w.log.map(({ kind }) => kind)).toEqual(Array(60).fill("changes"));
   const times = w.log.map(({ at }) => at);
   expect(times.slice(1).map((at, i) => at - times[i]!)).toEqual(Array(59).fill(PROBE_INTERVAL));
+});
+
+/**
+ * The download queue's write of a newer body (the edit README, "A body stored under unsent rows"), timed in the 6,015
+ * block Document as the session fixture writes it (`download`: `followBody` and the body in one write): with no rows,
+ * as the body write on `main` is; with unsent typing in a paragraph the browser joins away, where the write rebuilds the
+ * page, follows the join and journals the repair; and with the same typing under later bodies that only add a
+ * paragraph, which rebuild and find nothing to do. NIBLOFT_SESSION_MEASURE=1 prints the medians.
+ */
+it("stores a newer body under unsent editor rows with one rebuild of the page in the write", async () => {
+  const BODIES = 7;
+  const timeWrites = async (unsent: boolean) => {
+    const w = await world(cleanup);
+    seed(w, longDocument(5_000));
+    const d = await w.launch();
+    await d.download();
+    const web = author();
+    cleanup.push(async () => web.destroy());
+    web.receive(w.server.snapshot("p").update);
+    // The browser's Backspace at the start of list item 2502 joins its text into item 2501's paragraph; the iPad types
+    // at the end of item 2502.
+    const texts: Y.XmlText[] = [];
+    const walk = (node: Y.XmlElement | Y.XmlFragment) => {
+      for (const child of node.toArray()) {
+        if (child instanceof Y.XmlText) texts.push(child);
+        else if (child instanceof Y.XmlElement) walk(child);
+      }
+    };
+    walk(web.doc.getXmlFragment(DOCUMENT_FIELD));
+    const into = texts.find((text) => text.toString().startsWith("Reading 2501:"))!;
+    const second = texts.find((text) => text.toString().startsWith("Reading 2502:"))!;
+    const item = (second.parent as Y.XmlElement).parent as Y.XmlElement;
+    const list = item.parent as Y.XmlElement;
+    const joined = second.toString();
+    if (unsent) {
+      const pane = d.open();
+      await d.settle();
+      d.sendContext.online = () => false;
+      const block = pane.view!.blocks.findIndex((candidate) => blockText(candidate) === joined);
+      expect(pane.type(" ipadtyped", block).status).toBe("applied");
+      await d.settle();
+      pane.close();
+      await d.settle();
+    }
+    const times: number[] = [];
+    const before = Y.encodeStateVector(web.doc);
+    web.doc.transact(() => {
+      into.insert(into.length, joined);
+      list.delete(list.toArray().indexOf(item), 1);
+    });
+    w.server.web("p", Y.encodeStateAsUpdate(web.doc, before));
+    for (let body = 0; body < BODIES; body++) {
+      if (body) w.server.web("p", web.append(`Later ${body}`));
+      const start = performance.now();
+      await d.download();
+      times.push(performance.now() - start);
+    }
+    const rows = (await d.edits()).map(({ typed }) => typed);
+    return { times, rows, stored: await d.stored() };
+  };
+  const none = await timeWrites(false);
+  const typed = await timeWrites(true);
+  if (process.env.NIBLOFT_SESSION_MEASURE) {
+    console.log(
+      `body write, 6,015 blocks: no rows ${none.times[0]!.toFixed(1)} ms, then median ${median(none.times.slice(1)).toFixed(1)} ms; ` +
+        `unsent typing, the join followed ${typed.times[0]!.toFixed(1)} ms, then median ${median(typed.times.slice(1)).toFixed(1)} ms`,
+    );
+  }
+  expect(none.rows).toEqual([]);
+  // The typing's row and the join's repair, once; the later bodies journal nothing.
+  expect(typed.rows).toEqual([" ipadtyped", ""]);
+  expect(typed.stored.getXmlFragment(DOCUMENT_FIELD).toString()).toContain(" ipadtyped");
+  none.stored.destroy();
+  typed.stored.destroy();
+  // Loose, as above: a rebuild that grew with something other than the Document would show here.
+  expect(median(typed.times.slice(1))).toBeLessThan(2_000);
 });

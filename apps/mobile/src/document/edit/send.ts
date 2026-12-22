@@ -37,6 +37,7 @@ import {
   type JournalEntry,
   type PendingRow,
 } from "./journal";
+import { recoverPlaceless } from "./bodies";
 import { adds, mayMove, openInOrder, openTracked, pending, readStoredRows, serverSnapshot } from "./moves";
 import { namingGuard, planNames, type BatchRow, type NamingPlan } from "./strict";
 
@@ -976,6 +977,8 @@ export class DocumentSender {
       });
       // Within this session and generation the base stays a part of the server's copy, whatever changed since the read.
       yield* reconcileDocumentRows(tx, id, update, target, newId, own);
+      // Typing whose place is gone on that base becomes recovery text (the README, "A body stored under unsent rows").
+      yield* recoverPlaceless(tx, id, update, newId);
     });
     return undefined;
   }

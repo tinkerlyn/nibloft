@@ -330,7 +330,18 @@ export function* setHeadBlock(tx: WriteTransaction, pageId: string, generation: 
  */
 export type JournalAdmit = (tx: ReadTransaction) => Task<boolean>;
 
-type Waiter = { entry: JournalEntry & { operationId: string }; admit?: JournalAdmit; resolve: () => void; reject: (error: unknown) => void };
+/**
+ * One call's rows. `read`, when there is one, writes server state the editing session applied before it is stored (its
+ * remote rows and head), ahead of `entries`, the rows that follow from it: all of them commit in one write or none.
+ */
+type Waiter = {
+  pageId: string;
+  read?: (tx: WriteTransaction) => Task<void>;
+  entries: (JournalEntry & { operationId: string })[];
+  admit?: JournalAdmit;
+  resolve: () => void;
+  reject: (error: unknown) => void;
+};
 
 /**
  * Queues the session's local updates. Each call issues its write in the same turn, so rows commit in call order.
@@ -350,7 +361,20 @@ export class DocumentJournal {
   queue(entry: JournalEntry, admit?: JournalAdmit): Promise<string> {
     const operationId = this.options.newId();
     return new Promise<string>((resolve, reject) => {
-      this.queued.push({ entry: { ...entry, operationId }, admit, resolve: () => resolve(operationId), reject });
+      this.queued.push({ pageId: entry.pageId, entries: [{ ...entry, operationId }], admit, resolve: () => resolve(operationId), reject });
+      this.writing ??= this.drain();
+    });
+  }
+
+  /**
+   * A read the editing session applied to its document before storing it (the README, "Storing a read"): `read` writes
+   * its remote rows and head, and `entries`, the repair it called for, follow it as editor rows. All commit in one
+   * write, in queue order with every other row, or none does; `admit` decides for all of them. Resolves once committed.
+   */
+  queueRead(pageId: string, read: (tx: WriteTransaction) => Task<void>, entries: readonly JournalEntry[], admit: JournalAdmit): Promise<void> {
+    const rows = entries.map((entry) => ({ ...entry, operationId: this.options.newId() }));
+    return new Promise<void>((resolve, reject) => {
+      this.queued.push({ pageId, read, entries: rows, admit, resolve, reject });
       this.writing ??= this.drain();
     });
   }
@@ -370,8 +394,12 @@ export class DocumentJournal {
           refused.clear();
           if (!available() || (yield* recoveryLocked(tx))) throw new ConnectionError("cancelled");
           for (const waiter of batch) {
-            if (waiter.admit && !(yield* waiter.admit(tx))) refused.add(waiter);
-            else yield* appendDocumentEdit(tx, waiter.entry);
+            if (waiter.admit && !(yield* waiter.admit(tx))) {
+              refused.add(waiter);
+              continue;
+            }
+            if (waiter.read) yield* waiter.read(tx);
+            for (const entry of waiter.entries) yield* appendDocumentEdit(tx, entry);
           }
           guardCommit(tx, () => {
             if (!available()) throw new ConnectionError("cancelled");
@@ -385,8 +413,8 @@ export class DocumentJournal {
         if (refused.has(waiter)) waiter.reject(new ConnectionError("forbidden"));
         else waiter.resolve();
       }
-      const written = batch.filter((waiter) => !refused.has(waiter));
-      if (written.length) this.options.written?.([...new Set(written.map(({ entry }) => entry.pageId))]);
+      const written = batch.filter((waiter) => !refused.has(waiter) && waiter.entries.length);
+      if (written.length) this.options.written?.([...new Set(written.map(({ pageId }) => pageId))]);
     }
     this.writing = undefined;
   }

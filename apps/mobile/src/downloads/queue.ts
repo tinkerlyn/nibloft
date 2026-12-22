@@ -1,6 +1,7 @@
 import { canDisplayPdf, pdfCanvases, rememberPdf } from "../ink/sync/fileCheckpoint";
 import { inkGrant, inkInvalidated } from "../ink/sync/cache";
 import { cellDraftRetention } from "../database/draftRetention";
+import { followBody } from "../document/edit/bodies";
 import { readShownDocument, ShownCache } from "../document/edit/shown";
 import { indexableDocument } from "../search/document";
 import { finishSearchPurges, indexDocumentEntries } from "../search/indexing";
@@ -131,6 +132,11 @@ export type DownloadServices = {
   now: () => number;
   freeBytes: () => Promise<number>;
   randomId: () => string;
+  /**
+   * Operation IDs (UUIDv7) for the rows a body write journals under a Document's unsent editor rows (`followBody`).
+   * Without it, such a body is stored as it comes, and the editing session's build recovers what it hides.
+   */
+  newId?: () => string;
   network: () => Network;
   account: () => boolean;
   fingerprint?: (path: string) => Promise<FileFingerprint>;
@@ -1265,11 +1271,16 @@ export class DownloadQueue {
       ((state.version?.startsWith("pdf:") && state.requiredAssets[0] !== result.requiredAssets[0]) ||
         !matchesPdf({ kind, version: result.version, requiredAssets: result.requiredAssets }, state.assets));
     const entries = kind === "document" ? indexableDocument(result.bytes) : undefined;
+    const { editing } = this;
+    const { newId } = this.services;
     function* write(tx: WriteTransaction) {
       guard();
       if (stage) yield* stage.publish(tx);
       if (replacement)
         yield* tx.run({ table: "download_assets", key: input.pageId }, "UPDATE download_assets SET grant_pending = 1 WHERE page_id = ?", [input.pageId]);
+      // Unsent editor rows under the body: the rebuild an editing session would make. An open session applies the body
+      // and repairs itself (`refreshBody`).
+      if (kind === "document" && newId && !editing.has(input.pageId)) yield* followBody(tx, input.pageId, result.bytes, newId);
       yield* tx.run(
         { table: "download_pages", key: input.pageId },
         `UPDATE download_pages SET version = ?, wanted_version = NULL, body = coalesce(?, x''),
