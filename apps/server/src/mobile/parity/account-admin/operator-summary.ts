@@ -12,6 +12,7 @@ import {
   type updatePluginInput,
 } from "@nibloft/shared";
 import type { z } from "zod";
+import { backupPassword } from "../../../backups.js";
 import { HttpError } from "../../../http.js";
 
 // Render every field in the same parsed input types the handlers use. Fields for the other provider or destination
@@ -111,17 +112,17 @@ function backupDestination(dest: BackupScheduleInput["destination"] | BackupSche
     );
   }
   const url = cleanOperatorUrl(dest.url);
-  const keepsPassword = "hasPassword" in dest ? dest.hasPassword : saved?.type === "webdav" && saved.hasPassword;
-  const changed = saved?.type === "webdav" && url !== saved.url ? " The saved password is used even though the destination URL changes." : "";
+  // A run uses the saved destination as it is. The save would refuse a missing password: say so before asking for an approval.
+  const password = "hasPassword" in dest ? (dest.hasPassword ? "kept" : "none") : backupPassword(saved, dest);
   return describe({
     type: "WebDAV folder",
     url: `${url}.`,
     username: `WebDAV username ${dest.username}.`,
     password:
-      "password" in dest && dest.password
+      password === "given"
         ? "WebDAV password replaced."
-        : keepsPassword
-          ? `WebDAV password kept (sent to ${url}).${changed}`
+        : password === "kept"
+          ? `WebDAV password kept (sent to ${url}).`
           : "WebDAV password kept (none saved).",
   } satisfies Fields<Extract<BackupScheduleInput["destination"], { type: "webdav" }>>);
 }

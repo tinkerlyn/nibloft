@@ -34,7 +34,8 @@ They go to:
   `-v /volume1/backups/nibloft:/backups`, and type `/backups`;
 - a WebDAV folder, such as a Nextcloud one: its WebDAV address (Files › Settings › WebDAV in Nextcloud, followed by
   the folder, e.g. `https://cloud.example.com/remote.php/dav/files/boris/Backups/Nibloft`), a user name and an app
-  password (stored encrypted with `APP_SECRET`).
+  password (stored encrypted with `APP_SECRET`). The saved password is only used with the address and user name it was
+  saved for: type it again when changing one of them. Until then, backups go on to the old destination.
 
 "Back up now" tries the destination at once; the page shows the next run and how the last one went.
 

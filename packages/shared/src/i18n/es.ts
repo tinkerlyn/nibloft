@@ -363,6 +363,8 @@ export const es: Catalogue = {
   "backup.lastFailed": "Falló {when}: {error}",
   "backup.next": "Próxima: {when}",
   "backup.password": "Contraseña de aplicación",
+  "backup.passwordAgain":
+    "La contraseña guardada solo se usa con la dirección y el nombre de usuario para los que se guardó. Escribe la contraseña de los nuevos ajustes.",
   "backup.passwordKept": "Déjalo vacío para conservar la guardada",
   "backup.passwordRequired": "Escribe la contraseña de WebDAV.",
   "backup.path": "Ruta de la carpeta",

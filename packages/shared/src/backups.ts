@@ -7,7 +7,7 @@ export const backupDestinationSchema = z.discriminatedUnion("type", [
     type: z.literal("webdav"),
     url: z.string().trim().url().max(2000),
     username: z.string().trim().min(1).max(200),
-    /** Left out to keep the one saved. */
+    /** Left out: the saved one is kept for the same folder and user, see `backupPasswordFate`. */
     password: z.string().max(500).optional(),
   }),
 ]);
@@ -39,4 +39,33 @@ export interface BackupSchedule extends Omit<BackupScheduleInput, "destination">
   /** The name of the last copy made, and its size in bytes. */
   lastName: string | null;
   lastSize: number | null;
+}
+
+/** The WebDAV folder's address as copies are put in it: with a slash at the end. */
+export const webdavFolderUrl = (url: string) => (url.endsWith("/") ? url : `${url}/`);
+
+/** The same address however it is written (letter case of the host, default port, slash at the end). */
+function sameWebdavFolder(a: string, b: string) {
+  try {
+    return new URL(webdavFolderUrl(a)).href === new URL(webdavFolderUrl(b)).href;
+  } catch {
+    // Being typed: not an address yet.
+    return false;
+  }
+}
+
+/**
+ * What saving `next` over `saved` does with the WebDAV password. The saved one is kept only for the exact folder and
+ * user it was given for, so that it is never sent to another server, in clear or as another user.
+ * "changed" and "missing": the save is refused until the password is given, because the saved one is for another folder
+ * or user, or because there is none. "none": a folder of the server, which has no password.
+ */
+export function backupPasswordFate(
+  saved: BackupSchedule["destination"] | undefined,
+  next: BackupDestination,
+): "given" | "kept" | "changed" | "missing" | "none" {
+  if (next.type === "folder") return "none";
+  if (next.password) return "given";
+  if (saved?.type !== "webdav" || !saved.hasPassword) return "missing";
+  return saved.username === next.username && sameWebdavFolder(saved.url, next.url) ? "kept" : "changed";
 }

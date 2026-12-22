@@ -359,6 +359,7 @@ export const en = {
   "backup.lastFailed": "Failed {when}: {error}",
   "backup.next": "Next: {when}",
   "backup.password": "App password",
+  "backup.passwordAgain": "The saved password is only used with the address and user name it was saved for. Enter the password for the new settings.",
   "backup.passwordKept": "Leave empty to keep the saved one",
   "backup.passwordRequired": "Type the WebDAV password.",
   "backup.path": "Folder path",

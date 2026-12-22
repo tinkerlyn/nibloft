@@ -7,7 +7,16 @@ import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import Database from "better-sqlite3";
 import yazl from "yazl";
-import { backupScheduleInput, nextOccurrence, t, type BackupSchedule, type BackupScheduleInput } from "@nibloft/shared";
+import {
+  backupPasswordFate,
+  backupScheduleInput,
+  nextOccurrence,
+  t,
+  webdavFolderUrl,
+  type BackupDestination,
+  type BackupSchedule,
+  type BackupScheduleInput,
+} from "@nibloft/shared";
 import { HttpError } from "./http.js";
 import { backupSchedules } from "./db/schema.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
@@ -115,8 +124,6 @@ interface Webdav {
   password: string;
 }
 
-const folderUrl = (url: string) => (url.endsWith("/") ? url : `${url}/`);
-
 async function davFetch(dav: Webdav, url: string, init: RequestInit & { duplex?: "half" } = {}) {
   const headers = { ...(init.headers as Record<string, string>), authorization: `Basic ${Buffer.from(`${dav.username}:${dav.password}`).toString("base64")}` };
   try {
@@ -135,7 +142,7 @@ async function davCheck(res: Response, what: string) {
 
 /** Puts a copy in a WebDAV folder (made if missing), and deletes the oldest copies beyond `keep`. */
 async function toWebdav(dav: Webdav, file: string, name: string, keep: number) {
-  const base = folderUrl(dav.url);
+  const base = webdavFolderUrl(dav.url);
   // Made if missing; an existing folder answers 405.
   await davFetch(dav, base, { method: "MKCOL" }).catch(() => undefined);
   const size = fs.statSync(file).size;
@@ -174,6 +181,14 @@ async function toFolder(dir: string, file: string, name: string, keep: number) {
   for (const old of names.slice(0, Math.max(0, names.length - keep))) await fs.promises.rm(path.join(dir, old), { force: true });
 }
 
+/** What a save does with the WebDAV password; refuses one that needs a password it doesn't give. */
+export function backupPassword(saved: BackupSchedule["destination"] | undefined, next: BackupDestination) {
+  const fate = backupPasswordFate(saved, next);
+  if (fate === "changed") throw new HttpError(400, "password_required", t("backup.passwordAgain"));
+  if (fate === "missing") throw new HttpError(400, "password_required", t("backup.passwordRequired"));
+  return fate;
+}
+
 /** The automatic backups: their schedule, kept in the database, and the runs it sets off. */
 export function createBackups(app: FastifyInstance) {
   const { db } = app;
@@ -198,14 +213,11 @@ export function createBackups(app: FastifyInstance) {
     };
   }
 
-  /** Saves the schedule; a WebDAV password left out keeps the saved one. */
+  /** Saves the schedule; a WebDAV password left out keeps the saved one where `backupPasswordFate` allows it. */
   function save(input: BackupScheduleInput) {
-    const old = row();
-    let secret: string | null = null;
-    if (input.destination.type === "webdav") {
-      secret = input.destination.password ? encryptSecret(key, input.destination.password) : (old?.secret ?? null);
-      if (!secret) throw new HttpError(400, "password_required", t("backup.passwordRequired"));
-    }
+    const fate = backupPassword(get()?.destination, input.destination);
+    const given = input.destination.type === "webdav" ? input.destination.password : undefined;
+    const secret = given ? encryptSecret(key, given) : fate === "kept" ? row()!.secret : null;
     const config = input.destination.type === "webdav" ? { ...input, destination: { ...input.destination, password: undefined } } : input;
     const values = { config, secret, nextRunAt: nextBackup(input), updatedAt: new Date() };
     db.insert(backupSchedules)

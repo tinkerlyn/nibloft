@@ -103,7 +103,7 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `POST /api/admin/settings/revoke-device-sessions` | Yes | Administrator | `operator-request` | Yes | Ends all iPad sessions, including the caller, and cancels outstanding sign-in approvals. Replay refused. Sign in again to check session state. |
 | `GET /api/admin/backup` | Yes | Administrator | `operator-request` | Yes | Streams a sensitive ZIP to the device and audits its session. Replay refused. A new download needs fresh approval. |
 | `GET /api/admin/backups/schedule` | Yes | Administrator | No | Yes | Redacted schedule. |
-| `PUT /api/admin/backups/schedule` | Yes | Administrator | `operator-request` | Yes | Names the destination, schedule and retention. Replay refused. Re-read the schedule. |
+| `PUT /api/admin/backups/schedule` | Yes | Administrator | `operator-request` | Yes | Names the destination, schedule and retention. A WebDAV destination with another URL or username than the saved one, or without a saved password, needs the password in `body`: without it, the step-up start answers `400 password_required`. Replay refused. Re-read the schedule. |
 | `DELETE /api/admin/backups/schedule` | Yes | Administrator | `administration-settings` | Yes | Stops scheduled backups. |
 | `POST /api/admin/backups/run` | Yes | Administrator | `operator-request` | Yes | Names and binds the saved destination. Replay refused. Re-read the schedule for the last run before trying again. |
 | `GET /api/admin/mail` | Yes | Administrator | No | Yes | Redacted SMTP settings. |

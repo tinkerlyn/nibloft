@@ -740,17 +740,42 @@ it("names all backup input fields and where a kept WebDAV password is sent", asy
   });
   expect(summary).not.toContain(webdav.password);
   status(await admin.put("/api/admin/backups/schedule", body), 200);
-  const url = "https://other-dav.example.test/backups/";
-  const keep = await effectOf(token, { route, body: { ...body, destination: { ...webdav, url, username: "other-tenant", password: undefined } } });
-  expect(keep).toContain("WebDAV username other-tenant");
+  // The same folder, written another way.
+  const url = "https://dav.example.test:443/backups";
+  const keep = await effectOf(token, { route, body: { ...body, destination: { ...webdav, url, password: undefined } } });
   expect(keep).toContain(`WebDAV password kept (sent to ${url})`);
-  expect(keep).toContain("saved password is used even though the destination URL changes");
   const run = await effectOf(token, { route: backupRun });
   expect(run).toContain("WebDAV username backup-operator");
   expect(run).toContain(`WebDAV password kept (sent to ${webdav.url})`);
   const folderEffect = await effectOf(token, { route, body: scheduleBody() });
   coversFields(folderEffect, folder.shape, { type: "Server folder", path: scheduleBody().destination.path });
   expect(folderEffect).toContain("WebDAV password removed");
+});
+
+it("refuses to propose or save a WebDAV change that would carry the saved password over, and applies one with a new password", async () => {
+  const token = await signInDevice(anon, admin);
+  const route = "PUT /api/admin/backups/schedule";
+  const row = () => app.db.$client.prepare("SELECT * FROM backup_schedules").get();
+  const refused = async (destination: object, message: "backup.passwordAgain" | "backup.passwordRequired") => {
+    const before = row();
+    const body = { ...scheduleBody(), destination };
+    expect(status(await start(token, { route, body }), 400).json()).toMatchObject({ error: "password_required", message: tIn("fr", message) });
+    required(await call(token, { route, body }));
+    // The web's save says the same.
+    expect(status(await admin.put("/api/admin/backups/schedule", body), 400).json()).toMatchObject({ error: "password_required", message: tIn("fr", message) });
+    expect(row()).toEqual(before);
+  };
+  await refused({ ...webdav, password: undefined }, "backup.passwordRequired");
+  status(await admin.put("/api/admin/backups/schedule", { ...scheduleBody(), destination: webdav }), 200);
+  const url = "https://other-dav.example.test/backups/";
+  for (const change of [{ url }, { url: "http://dav.example.test/backups/" }, { url: `${webdav.url}other/` }, { username: "other-tenant" }]) {
+    await refused({ ...webdav, ...change, password: undefined }, "backup.passwordAgain");
+    await refused({ ...webdav, ...change, password: "" }, "backup.passwordAgain");
+  }
+
+  const moved = { route, body: { ...scheduleBody(), destination: { ...webdav, url, password: "fresh-fixture-password" } } };
+  expect((await approve(token, moved)).effect).toContain(`${url}. WebDAV username backup-operator. WebDAV password replaced.`);
+  expect(status(await call(token, moved), 200).json().schedule.destination).toEqual({ type: "webdav", url, username: "backup-operator", hasPassword: true });
 });
 
 it("shows plugin setting values and secret operations with a visible truncation count", async () => {

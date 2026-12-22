@@ -363,6 +363,8 @@ export const fr: Messages = {
   "backup.lastFailed": "Échec le {when} : {error}",
   "backup.next": "Prochaine : {when}",
   "backup.password": "Mot de passe d'application",
+  "backup.passwordAgain":
+    "Le mot de passe enregistré ne sert qu'avec l'adresse et l'utilisateur pour lesquels il a été enregistré. Saisissez le mot de passe des nouveaux réglages.",
   "backup.passwordKept": "Laisser vide pour garder celui enregistré",
   "backup.passwordRequired": "Indiquez le mot de passe WebDAV.",
   "backup.path": "Chemin du dossier",

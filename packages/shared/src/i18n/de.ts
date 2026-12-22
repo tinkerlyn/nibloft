@@ -364,6 +364,8 @@ export const de: Catalogue = {
   "backup.lastFailed": "Fehlgeschlagen {when}: {error}",
   "backup.next": "Nächste: {when}",
   "backup.password": "App-Passwort",
+  "backup.passwordAgain":
+    "Das gespeicherte Passwort wird nur mit der Adresse und dem Benutzernamen verwendet, für die es gespeichert wurde. Gib das Passwort für die neuen Einstellungen ein.",
   "backup.passwordKept": "Leer lassen, um das gespeicherte zu behalten",
   "backup.passwordRequired": "Gib das WebDAV-Passwort ein.",
   "backup.path": "Ordnerpfad",
