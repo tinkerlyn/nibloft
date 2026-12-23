@@ -628,6 +628,66 @@ describe.each([false, true])("a line a browser moved, after the server lost the 
 });
 
 /**
+ * The server loses nothing here. The person joins "Meet [node] at five" to "second", and before that is sent a browser does the
+ * same. The iPad's join keeps the lower paragraph and writes the upper one's text into it, the browser's keeps the upper one:
+ * neither is left, and the repair writes back the text alone.
+ */
+describe.each(["userMention", "hardBreak"])("a line with a node in it that the person and a browser both joined to the one above (%s)", (kind) => {
+  async function joined(both: boolean) {
+    const { w, d, browser, rounds, state } = await start(["alpha", "second"], true);
+    /** The lines of a Document, a node in one as "@". */
+    const lines = (doc: Y.Doc) =>
+      doc
+        .getXmlFragment(DOCUMENT_FIELD)
+        .toArray()
+        .map((line) => (line as Y.XmlElement).toArray().map((part) => (part instanceof Y.XmlText ? part.toString() : "@")))
+        .map((parts) => parts.join(""));
+    const save = (run: (page: Y.XmlFragment) => void) => {
+      const one = browser();
+      const vector = Y.encodeStateVector(one.doc);
+      one.doc.transact(() => run(one.doc.getXmlFragment(DOCUMENT_FIELD)));
+      w.server.web("p", Y.encodeStateAsUpdate(one.doc, vector));
+    };
+    save((page) => {
+      const line = new Y.XmlElement("paragraph");
+      line.insert(0, [new Y.XmlText("Meet "), new Y.XmlElement(kind), new Y.XmlText(" at five")]);
+      page.insert(2, [line]);
+    });
+    await d.download();
+    const pane = await opened(d);
+    w.fault.send = failing;
+    expect(joinBackward(pane, 2)).toBe("applied");
+    await d.settle();
+    if (both)
+      save((page) => {
+        const [into, from] = [page.get(1) as Y.XmlElement, page.get(2) as Y.XmlElement];
+        into.insert(
+          into.length,
+          from.toArray().map((part) => part.clone() as Y.XmlText | Y.XmlElement),
+        );
+        page.delete(2, 1);
+      });
+    w.fault.send = undefined;
+    await rounds();
+    expect(state()).toEqual(EDITABLE);
+    expect(await d.rows()).toEqual([]);
+    return lines(w.server.doc("p"));
+  }
+
+  it.fails("FAULT: is one line, with the node", async () => {
+    expect(await joined(true)).toEqual(["alpha", "secondMeet @ at five"]);
+  });
+
+  it("keeps its text, in two lines and without the node", async () => {
+    expect(await joined(true)).toEqual(["alpha", "secondMeet ", " at five"]);
+  });
+
+  it("is one line, with the node, when only the person joined it", async () => {
+    expect(await joined(false)).toEqual(["alpha", "secondMeet @ at five"]);
+  });
+});
+
+/**
  * The server takes the person's word, and its reply is lost. A browser types behind that word, adds a line and deletes one,
  * and the page reads it: what it stores builds on a row that is unsent as far as the iPad knows. Then the server is put back
  * to an older backup. What it lost cannot be told from the stored copy alone, which waits for that row, so nothing is given
