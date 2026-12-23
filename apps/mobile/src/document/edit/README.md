@@ -3510,6 +3510,12 @@ kill between a read and the settle it leads to"; `session.test.ts`, "keeps neith
 pull's row across a kill"; `send.strict.test.ts`, "writes nothing when the write of its read fails"). The strict
 round's own writes (the naming row, the recovery text) follow the stored read as before.
 
+Two rules of this order, both pull request 74's and kept as it has them, are told apart by no test or walk today. A
+torn page repairs nothing: allowed to settle, every test of the editor and 900 seeds of the third loss walk end the
+same, and the two pins of a kill on a torn page pass. `torn` is worked out after the apply, once the rows set aside
+were tried: worked out before, a page stays read-only one read longer when a row this read placed deleted text the
+server had deleted already, and no test builds that. Cases that tell them apart are still to be built.
+
 A build applies the server's rows before this iPad's unsent ones (`openTracked`): an own move whose source another
 device deleted or moved is replayed after that source is gone, so the tracker pairs nothing of it and has nothing to
 settle. Settle decisions are made only where another device's change is applied after the own move: a session's read,
@@ -3552,7 +3558,17 @@ session holds, or whose session has not read it yet:
    repair counts as the server's what the stored reads and acknowledged rows show as well as the body, so a read newer
    than the body, stored without its repair (a kill between the two before this change), is followed too. A broken or
    incomplete build, one that set rows aside (half of a move can wait in one, so nothing is repaired, as in the session
-   and the sender), a repair over a row (128 KiB) or nothing to repair writes no row.
+   and the sender), a repair over a row (128 KiB) or nothing to repair writes no row. What the rule for rows set aside
+   gives up: on such a page typing the browser joined away neither follows the join nor becomes recovery text (step 2
+   builds the page too, and waits for the row), so it is lost once sent, as on `main`, in both modes and whether the
+   page opens before the send or not. Nothing repairs it later: the session's build replays the join from its body and
+   never follows or settles, its own recovery (`holdsPlaceless`) waits for the row too, the sender repairs nothing on
+   such a page, and the row stays until a body covers it, a new restore generation, the end of access, the trash or
+   signing out, when the join is long in the stored body.
+   Without the rule the typing follows the browser's copy and is kept; it stays because the follow and a settle come
+   from one repair, and it is the rule of pull request 74 that a page with a row set aside repairs nothing, which no
+   test tells apart today ([Storing a read](#storing-a-read)). Pinned in `session.moves.test.ts`, "FAULT: with a row
+   set aside, the typing the browser joined away ...", four cases.
 2. **Typing whose place is gone becomes recovery text.** Then, in the same write (`recoverPlaceless`): units of text
    the page's unsent editor rows inserted that a build from the newer body and the rows holds only as collected
    placeholders, that no stored row deletes and that the server never held. A unit the server holds (sent, its reply
@@ -4214,15 +4230,18 @@ Four rules hold for all steps:
   Another way there needs one loss only, and `main` fails it too: the browser's word also builds on text the server
   lost, so the server's copy keeps it waiting until the iPad has sent that text back. The three parts cure that as well.
   Pinned in `rounds.test.ts`, "FAULT: keeps what a browser typed behind text the iPad moved ...".
-- **Typing in a paragraph someone deleted is lost once the page was downloaded again: to fix before the Document editor
-  is switched on** (`main` does the same, on any page and with nothing lost on the server). The person types offline
-  into a paragraph and closes the page; a browser deletes the paragraph; the iPad is online again, and the page's new
-  body is stored before the typing leaves. Yjs has collected the paragraph in that body and holds only its length, and
-  what is typed into it arrives without its content. The round after the strict refusal does not find the typing
-  (`planNames`), so the batch is `unaccounted` and goes plain: the typing is hidden, with no recovery text. When the
-  send comes before the download it is recovery text. The cure would be to read the typing from its row's own update,
-  which holds it; it has not been tried. Pinned in `known-losses.test.ts`, "FAULT: is recovery text when the page was
-  downloaded again before the send".
+- **Typing in a paragraph someone deleted is lost once the open page was downloaded again: to fix before the Document
+  editor is switched on** (`main` does the same, with the page closed too, and with nothing lost on the server). The
+  person types offline into a paragraph; a browser deletes the paragraph; the iPad is online again, and the page's new
+  body is stored, and applied by the open session, before the typing leaves. Yjs has collected the paragraph in that
+  body and holds only its length, and what is typed into it arrives without its content. The round after the strict
+  refusal does not find the typing (`planNames`), so the batch is `unaccounted` and goes plain: the typing is hidden,
+  with no recovery text. With the page closed this change cures it: the body write makes the typing recovery text as it
+  stores the body ([A body stored under unsent rows](#a-body-stored-under-unsent-rows), step 2). When the send comes
+  before the download it is recovery text either way. The cure for the open page would be to read the typing from its
+  row's own update, which holds it, or to recover it where the session applies the body ([What remains](#what-remains),
+  "A deletion that reaches an editing session in a body"). Pinned in `known-losses.test.ts`, "FAULT: is recovery text
+  when the page was downloaded again before the send" (the page closed: false); with the page closed it passes.
 - **Typing a strict server refuses while a change of the server's has no place on the page is lost: to fix before the
   Document editor is switched on** (`main` does the same, with nothing lost on the server). The person types into a
   paragraph, the row does not leave, and a browser deletes the paragraph. A change arrives that builds on text the
