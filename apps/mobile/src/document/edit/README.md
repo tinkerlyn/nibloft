@@ -3386,10 +3386,18 @@ after B, and E after D.
 | F | A draft's check that text is the person's own, and the reason shown with recovery text | Drafts write no records, so `typed.ts` goes on deciding for them |
 | G | A move torn by the sender's repair of another device's row: its deletions wait until the text has arrived | Needs no record. An unrelated deletion in the same row waits too |
 
-Two rules hold for all steps:
+Four rules hold for all steps:
 
 - **All or none per page.** Records decide only if every own row of the page has a complete one. In the prototype, batches
   where some rows had no record lost typing that today's rules keep.
+- **Copies are read in order.** Where equal letters changed places, a unit that was there stands for another one from that
+  row on, also one the server has. So what was typed is looked for where the records say it stands at the end of the
+  batch, not at the units it was typed as. With the prototype's plan for step C reading them so, "The plan" typed before
+  someone else's "The place" is recovered whole, as a text without equal letters is. In merged rows one unit can be named
+  more than once, and `back` holds from the first copy that names the unit until a later one does.
+- **Not complete is the safe side.** Where equal letters changed places, an undo or a redo of that edit has no complete
+  record, nor has text typed over a selection when an equal old letter keeps a typed one from its place, nor, after any
+  of these, an undo or a redo that brings text back until the page is opened again. The page then keeps today's rules.
 - **An undo after a relaunch does not exist**, so a record says what an undo brought back (`back`) only for typing since
   the page was opened. Rows already written keep theirs.
 

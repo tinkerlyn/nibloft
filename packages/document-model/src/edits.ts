@@ -637,6 +637,12 @@ function lastListItem(list: Entry): Entry {
   return nested ? lastListItem(nested) : item;
 }
 
+/** The block that Backspace at the start of one right after a list adds its text to. What follows a nested list in its item comes after it. */
+export function lastInListAbove(inspection: Inspection, entry: Entry): Entry | undefined {
+  const above = (inspection.parents.get(entry.parent)?.children ?? inspection.roots)[entry.index - 1];
+  return above && isList(above.view.name) ? lastListItem(above).children.at(-1) : undefined;
+}
+
 function appendTextBlock(entry: Entry, next: Entry, remove: () => void): Plan {
   const y = entry.y as Y.XmlElement;
   const last = entry.segments.at(-1);
@@ -1251,8 +1257,7 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
       if (!previous) return "unsupported-structure";
       if (previous.view.kind === "opaque-block") return "protected-content";
       if (isList(previous.view.name)) {
-        const lastItem = lastListItem(previous);
-        const tail = lastItem.children.at(-1);
+        const tail = lastInListAbove(inspection, entry);
         if (!tail) return "unsupported-structure";
         if (!entry.clean || !tail.clean) return "protected-content";
         if (tail.view.kind !== "text-block" || !allows(inspection, entry, 1)) return "unsupported-structure";

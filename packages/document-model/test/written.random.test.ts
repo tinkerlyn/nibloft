@@ -1,13 +1,16 @@
 import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { bindDocument, DOCUMENT_EDIT_ORIGIN, DOCUMENT_FIELD, writtenBy, type Written } from "../src/index";
-import { anyEdit, idsOf, random, units } from "./written-fixture";
+import { anyEdit, flat, idsOf, isText, joinedInList, random, units } from "./written-fixture";
 
 /**
- * What each edit wrote, against what follows from the characters. `different`: every character of the document and of the
- * typing is another one, so the unit a unit stands for follows from its character alone, and is compared exactly.
- * `repeated`: three letters only, where the inline reconciler keeps equal letters in place, so an old unit can stand for
- * another one; there the record is checked for what must hold whichever letter stands for which.
+ * What each edit wrote, against what follows from the edit and from the characters.
+ *
+ * By place: an edit takes a range out, puts what was typed there and leaves the rest in its order (Backspace after a list
+ * can move text up past the end of its last item; written.order.test.ts holds that no other edit does), so what stands at
+ * each place after it follows from the edit alone, whatever the letters. By character: in `different` every character of
+ * the document and of the typing is another one, so what a unit stands for follows from its character. `repeated` has
+ * three letters only, where the inline reconciler keeps equal ones in place.
  *
  * `WRITTEN_SEEDS` (300) and `WRITTEN_FIRST_SEED` (1) choose the seeds, and print what the run held.
  */
@@ -77,14 +80,21 @@ function run(seed: number, different: boolean, totals: Record<string, number>) {
   });
 
   const shows = units(doc, true);
-  /** What each unit is, as the records tell it: typed, or a copy that leads back to a unit that is neither. */
-  const root = new Map<string, string>();
+  /** What each unit stands for, as the records tell it: a unit the document began with, or a typed character. */
+  const stands = new Map([...shows.keys()].map((id) => [id, id]));
+  type State = { places: string[]; equal: boolean };
+  /** What stands at each place of the document. */
+  let places = [...units(doc).keys()];
+  /** What an undo or a redo of each step returns to. */
+  const states: Record<"undo" | "redo", State[]> = { undo: [], redo: [] };
   const log: string[] = [];
   const holds = (what: string, value: unknown, expected: unknown) => expect(value, `seed ${seed}, ${what}, after ${log.join("; ")}`).toEqual(expected);
   for (let step = 0; step < STEPS; step++) {
-    const edit = anyEdit(binding.project().blocks, r, token);
+    const { blocks } = binding.project();
+    const edit = anyEdit(blocks, r, token);
     if (!edit) break;
     const before = units(doc);
+    const depth = history.undoStack.length;
     wrote = [];
     if (typeof edit === "string") history[edit]();
     else if (!binding.apply(edit.intent, binding.project().revision).ok) continue;
@@ -93,57 +103,147 @@ function run(seed: number, different: boolean, totals: Record<string, number>) {
     add("edits");
     for (const [id, character] of units(doc, true)) shows.set(id, character);
     const now = units(doc);
+
+    /** What belongs at each place now. */
+    let belongs = places;
+    let removed: string[] = [];
+    /** The units at the places of what was typed. */
+    let there: string[] = [];
+    const character = (index: number) => `character ${index} typed in step ${step}`;
+    /** The step an undo or a redo took back. */
+    let state: State | undefined;
+    if (typeof edit === "string") {
+      const other = edit === "undo" ? "redo" : "undo";
+      while (states[edit].length > history[`${edit}Stack`].length) state = states[edit].pop();
+      if (state) {
+        belongs = state.places;
+        states[other].push({ places, equal: state.equal });
+      }
+    } else {
+      const { intent } = edit;
+      const texts = flat(blocks).filter(isText);
+      const lengthOf = (list: typeof texts) => list.reduce((sum, { length }) => sum + length, 0);
+      const startOf = (ref: string) =>
+        lengthOf(
+          texts.slice(
+            0,
+            texts.findIndex((text) => text.ref === ref),
+          ),
+        );
+      let [from, length, count] = [0, 0, 0];
+      if (intent.type === "replaceText") {
+        from = startOf(intent.range.from.block) + intent.range.from.offset;
+        [length, count] = [intent.range.to.offset - intent.range.from.offset, intent.text.length];
+      } else if (intent.type === "insertHardBreak") [from, count] = [startOf(intent.block) + intent.offset, 1];
+      else if (intent.type === "deleteBlock") {
+        const inside = flat(flat(blocks).filter(({ ref }) => ref === intent.block)).filter(isText);
+        if (inside.length) [from, length] = [startOf(inside[0]!.ref), lengthOf(inside)];
+      }
+      removed = places.slice(from, from + length);
+      there = [...now.keys()].slice(from, from + count);
+      const into = intent.type === "backspaceAtBlockStart" && joinedInList(blocks, intent.block);
+      if (into) {
+        const [start, end] = [startOf(intent.block), startOf(into.ref) + lengthOf([into].filter(isText))];
+        const { length } = texts.find(({ ref }) => ref === intent.block)!;
+        if (end < start) add("moved up past the end of a list item");
+        belongs = [...places.slice(0, end), ...places.slice(start, start + length), ...places.slice(end, start), ...places.slice(start + length)];
+      } else belongs = [...places.slice(0, from), ...Array.from({ length: count }, (_, index) => character(index)), ...places.slice(from + length)];
+    }
+
     let typed = "";
+    let count = 0;
+    /** Typed characters that got no unit of their own. */
+    const without: string[] = [];
+    let ended = false;
+    let equal = false;
     for (const { written, inserted } of wrote) {
-      holds("told", !!written, true);
-      const { typed: showing, copies, gone, undone } = written!;
+      if (!written) {
+        // An undo or a redo of a step in which equal letters changed places, and text typed over a selection where an old
+        // letter stands in the place of a typed one: nothing is told then, and only then.
+        holds("told", again ? state?.equal : removed.length > 0 && there.some((id) => before.has(id)), true);
+        ended = equal = true;
+        continue;
+      }
+      const { typed: showing, copies, gone, undone } = written;
       const told = new Set<string>();
       for (const part of showing) {
         for (const id of idsOf(part)) {
           typed += shows.get(id);
           holds("its unit was inserted, or was there", [inserted.has(id), before.has(id)], [part.inserted, !part.inserted]);
-          if (!part.inserted) continue;
-          told.add(id);
-          root.set(id, "typed");
+          shows.set(character(count), shows.get(id)!);
+          if (part.inserted) stands.set(id, character(count));
+          else without.push(character(count));
+          count++;
+          if (part.inserted) told.add(id);
         }
         add(part.inserted ? "typed" : "shown by an equal unit", part.len);
       }
+      const old = new Set<string>();
       const sources = new Set<string>();
       for (const copy of copies) {
         const from = idsOf({ ...copy, ...copy.source });
-        for (const [k, id] of idsOf(copy).entries()) {
+        const ids = idsOf(copy);
+        for (const [k, id] of ids.entries()) {
           const source = from[k]!;
-          holds("a new unit, told once", [inserted.has(id), told.has(id)], [true, false]);
+          if (!inserted.has(id)) {
+            holds("one that was there takes an equal one's place in an edit", [before.has(id), now.has(id), again], [true, true, false]);
+            if (different) holds("only a hard break has an equal one", shows.get(id), "<hardBreak>");
+            old.add(id);
+          }
+          holds("told once", told.has(id), false);
           // An edit copies what it deletes, an undo what was deleted before.
-          holds("a copy of an equal unit that went", [shows.get(id), now.has(source), before.has(source)], [shows.get(source), false, !again]);
+          holds("stands for an equal unit", [shows.get(id), before.has(source)], [shows.get(source), !again]);
           told.add(id);
           sources.add(source);
-          root.set(id, root.get(source) ?? source);
+          stands.set(id, stands.get(source)!);
         }
+        add(inserted.has(ids[0]!) ? "copied" : "in an equal one's place", copy.len);
       }
       holds(
         "one copy of each unit",
         sources.size,
         copies.reduce((sum, { len }) => sum + len, 0),
       );
+      equal ||= old.size > 0;
+      for (const source of sources) holds("its source went, or stands for another one now", now.has(source), old.has(source));
       holds("whose copies they are", [undone, gone], [again && copies.length > 0, []]);
       for (const id of inserted) if (now.has(id)) holds("every unit told", told.has(id), true);
-      add(
-        "copied",
-        copies.reduce((sum, { len }) => sum + len, 0),
-      );
       if (again) add("brought back", sources.size);
     }
-    holds("the typed text", typed, again ? "" : edit.typed);
+    holds("the typed text", typed, again || ended ? "" : edit.typed);
+
+    if (again && [...now.values()].join() !== belongs.map((name) => shows.get(name)).join()) {
+      add("an undo that puts something elsewhere");
+      if (env.SHOW)
+        console.log(`seed ${seed} ${edit} after ${log.join("; ")}\n${belongs.map((name) => shows.get(name)).join("")}\n${[...now.values()].join("")}`);
+      break;
+    }
+    if (ended) {
+      add(again ? "undone with nothing told" : "typed over with nothing told");
+      if (typeof edit !== "string") for (const [index, letter] of [...edit.typed].entries()) shows.set(character(index), letter);
+      for (const [index, id] of [...now.keys()].entries()) stands.set(id, belongs[index]!);
+    }
+    const found = [...now.keys()].map((id) => stands.get(id)!);
+    // A typed letter without a unit is shown by an equal one of those it was typed over.
+    const shownBy = found.filter((_, index) => without.includes(belongs[index]!));
+    holds("what shows a typed letter without a unit", [shownBy.length, shownBy.every((name) => removed.includes(name))], [without.length, true]);
+    holds(
+      "what stands at each place",
+      found.map((name, index) => (without.includes(belongs[index]!) ? belongs[index] : name)),
+      belongs,
+    );
+    if (typeof edit !== "string") {
+      // The first step an edit adds holds what it wrote, another one who wrote it.
+      while (states.undo.length > depth) states.undo.pop();
+      while (states.undo.length < history.undoStack.length) states.undo.push({ places: states.undo.length === depth ? places : found, equal });
+      if (history.undoStack.length > depth) states.redo = [];
+    }
+    places = found;
     if (!different) continue;
     // Each character was written once: what a unit is, is told by the first one that ever showed its character.
     const first = new Map<string, string>();
-    for (const [id, character] of shows) if (!first.has(character)) first.set(character, id);
-    for (const [id, character] of now) {
-      if (character.startsWith("<")) continue;
-      const original = first.get(character)!;
-      holds(`what ${character} is`, root.get(id) ?? id, root.get(original) ?? original);
-    }
+    for (const [id, shown] of shows) if (!first.has(shown)) first.set(shown, id);
+    for (const [id, shown] of now) if (!shown.startsWith("<")) holds(`what ${shown} is`, stands.get(id), stands.get(first.get(shown)!));
   }
   history.destroy();
   binding.destroy();
@@ -160,7 +260,17 @@ it.each([
     for (let seed = FIRST; seed < FIRST + SEEDS; seed++) run(seed, different, totals);
     if (env.WRITTEN_SEEDS) console.log(`${name}, seeds ${FIRST} to ${FIRST + SEEDS - 1}: ${JSON.stringify(totals)}`);
     // The walk holds what it is there for.
-    if (SEEDS >= 300) expect(Math.min(totals.typed!, totals.copied!, totals["brought back"]!)).toBeGreaterThan(500);
+    if (SEEDS < 300) return;
+    expect(Math.min(totals.typed!, totals.copied!, totals["brought back"]!)).toBeGreaterThan(500);
+    if (different) return;
+    const rare = ["in an equal one's place", "shown by an equal unit", "undone with nothing told", "typed over with nothing told"];
+    for (const name of rare) expect(totals[name], name).toBeGreaterThan(0);
   },
   600_000,
 );
+
+it.each([913214, 941491])("tells what every edit of seed %i wrote, where Backspace moves a line up past other text", (seed) => {
+  const totals: Record<string, number> = {};
+  for (const different of [true, false]) run(seed, different, totals);
+  expect(totals["moved up past the end of a list item"]).toBeGreaterThan(0);
+});

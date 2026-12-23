@@ -16,19 +16,19 @@ import {
   type RowRecord,
 } from "../../../src/document/edit/record";
 import { hardBreak, type Edit } from "../../../src/document/input/protocol";
-import { content } from "../../../src/document/input/prototypeDocument";
+import { content, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { contentDocument, point, range } from "./helpers";
 import { idsOf, recordingEditor, unitsOf, type Attempt } from "./record-fixture";
 
 /** A journal row's record (record.ts): what it tells, its check of itself, merging, and its stored form. */
 
 const OWN = 7;
-/** An editor of some paragraphs client 1 wrote, whose edits come back as attempts. */
-function editor(...paragraphs: string[]) {
+/** An editor of a page client 1 wrote (a text is a paragraph), whose edits come back as attempts. */
+function editor(...blocks: (string | ContentNode)[]) {
   const attempts: Attempt[] = [];
   const page = recordingEditor(
     contentDocument(
-      paragraphs.map((text) => content.paragraph(null, text)),
+      blocks.map((block) => (typeof block === "string" ? content.paragraph(null, block) : block)),
       OWN,
     ),
     (attempt) => attempts.push(attempt),
@@ -40,8 +40,9 @@ function editor(...paragraphs: string[]) {
     },
     ref: (index: number) => page.replica.blocks[index]!.ref,
     texts: () => page.replica.blocks.map((block) => ("runs" in block ? block.runs.map(({ text }) => text).join("") : "")),
-    edit(edit: Edit): Attempt {
-      page.pause();
+    /** One edit, as an undo step of its own or (`goesOn`) as part of the last one. */
+    edit(edit: Edit, goesOn = false): Attempt {
+      if (!goesOn) page.pause();
       for (const [id, character] of unitsOf(page.context.doc, true)) shows.set(id, character);
       expect(page.batch(edit).acks).toMatchObject([{ status: "applied" }]);
       for (const [id, character] of unitsOf(page.context.doc, true)) shows.set(id, character);
@@ -105,6 +106,70 @@ describe("what an attempt's record tells", () => {
     page.edit({ type: "delete", range: range(page.ref(2), 0, 5) });
     const other = page.edit({ type: "undo" }).record;
     expect([page.shown(other.copies), other.back]).toEqual(["three", []]);
+  });
+
+  it("equal letters that change places: what was typed is where it shows, until an undo ends that", () => {
+    const page = editor("The placex");
+    page.edit({ type: "insert", at: point(page.ref(0), 9), text: hardBreak });
+    const [typed] = page.edit({ type: "insert", at: point(page.ref(0), 0), text: "The plan" }).record.typed;
+    // The typed "The pla" stays below, as someone else's; the line above is written again, as what was typed.
+    const { record } = page.edit({ type: "split", at: point(page.ref(0), 8) });
+    expect(page.texts()).toEqual(["The plan", `The place${hardBreak}x`]);
+    expect(record.complete).toBe(true);
+    expect(record.copies).toMatchObject([
+      { len: 8, source: { client: OWN, clock: typed!.clock } },
+      { client: OWN, clock: typed!.clock, len: 7, source: { client: 1 } },
+    ]);
+    expect(page.shown(record.copies)).toBe("The planThe pla");
+    // Deleted and brought back, the letters above are the person's and those below are not.
+    for (const [line, back] of [
+      [0, "The"],
+      [1, ""],
+    ] as const) {
+      page.edit({ type: "delete", range: range(page.ref(line), 0, 3) });
+      expect(page.shown(page.edit({ type: "undo" }).record.back)).toBe(back);
+    }
+    expect(page.edit({ type: "undo" }).record).toMatchObject({ complete: false, typed: [] });
+    expect(page.texts()).toEqual([`The planThe place${hardBreak}x`]);
+  });
+
+  it("an undo of one step that typed letters and had them change places: nothing complete, and no `back`", () => {
+    // Yjs brings none of the typed letters back, as they were typed and deleted in the same step.
+    const page = editor("The place x");
+    page.edit({ type: "insert", at: point(page.ref(0), 10), text: hardBreak });
+    page.edit({ type: "insert", at: point(page.ref(0), 10), text: "The plan" });
+    expect(page.edit({ type: "delete", range: range(page.ref(0), 0, 10) }, true).record.complete).toBe(true);
+    expect(page.edit({ type: "undo" }).record).toMatchObject({ complete: false, copies: [], back: [] });
+    expect(page.texts()).toEqual([`The place ${hardBreak}x`]);
+  });
+
+  it("Backspace after a list, which moves what was typed up past an equal line: the copies are of what was typed", () => {
+    const item = (...blocks: ContentNode[]) => content.node("bulletList", {}, content.node("listItem", {}, ...blocks));
+    const line = (text: string) => content.paragraph(null, text);
+    const page = editor(item(line("Shopping"), item(line("Bread ")), line("Buy milk")), "");
+    const [typed] = page.edit({ type: "insert", at: point(page.ref(3), 0), text: "Buy milk" }).record.typed;
+    const { record } = page.edit({ type: "joinBackward", at: point(page.ref(3), 0) });
+    expect(page.texts().slice(0, 3)).toEqual(["Shopping", "Bread Buy milk", "Buy milk"]);
+    expect(record).toMatchObject({ complete: true, copies: [{ len: 8, source: { client: OWN, clock: typed!.clock } }] });
+  });
+
+  it("text typed over a selection, where an equal old letter keeps a typed one from its place: not complete", () => {
+    const page = editor("The placex");
+    page.edit({ type: "insert", at: point(page.ref(0), 9), text: hardBreak });
+    const { record } = page.edit({ type: "replace", range: range(page.ref(0), 0, 3), text: "The pla" });
+    expect(page.texts()).toEqual([`The pla place${hardBreak}x`]);
+    expect(record).toEqual({ ...emptyRecord(), complete: false, typed: unknown("The pla".length) });
+  });
+
+  it("nothing complete about what an undo brings back, once an undo told nothing", () => {
+    const page = editor("The place x");
+    page.edit({ type: "insert", at: point(page.ref(0), 10), text: hardBreak });
+    page.edit({ type: "insert", at: point(page.ref(0), 10), text: "The plan" });
+    page.edit({ type: "delete", range: range(page.ref(0), 0, 10) });
+    expect(page.edit({ type: "undo" }).record.complete).toBe(false);
+    // Someone else's letters, which stood for the typed ones until that undo.
+    expect(page.edit({ type: "delete", range: range(page.ref(0), 0, 7) }).record.complete).toBe(true);
+    expect(page.edit({ type: "undo" }).record.complete).toBe(false);
   });
 
   it("a repair: its kind, and why its deletions are there", () => {
@@ -195,6 +260,15 @@ describe("rows merged into one", () => {
     expect(first.typed).toEqual([units(5, 2), units(NO_UNIT, 1, 0)]);
   });
 
+  it("keep a copy of what an earlier row copied apart from it, so that one range never names what it wrote itself", () => {
+    const own = (at: number, from: number) => ({ ...units(at, 4), source: { client: OWN, clock: from } });
+    const row = (copy: RowRecord["copies"][number]) => ({ record: { ...emptyRecord(), copies: [copy] }, typed: "" });
+    expect(joinRecords([row(own(4, 0)), row(own(8, 4))])!.copies).toEqual([own(4, 0), own(8, 4)]);
+    // Read as a whole, these say the same as one by one.
+    expect(joinRecords([row(own(10, 0)), row(own(14, 4))])!.copies).toEqual([{ ...own(10, 0), len: 8 }]);
+    expect(joinRecords([row(own(0, 2)), row(own(4, 6))])!.copies).toEqual([{ ...own(0, 2), len: 8 }]);
+  });
+
   it("keep their kind only if they agree", () => {
     const row = (kind: (typeof ROW_KINDS)[number]) => ({ record: emptyRecord(kind), typed: "" });
     expect(joinRecords([row("repair"), row("repair")])!.kind).toBe("repair");
@@ -263,12 +337,16 @@ describe("what was typed here", () => {
           here.add({ ...emptyRecord(), typed: [part, { client: 0, clock: r(2) ? NO_UNIT : UNKNOWN, len: 2 }] });
           for (const id of idsOf(part)) plain.add(id);
         } else {
-          const copy = { ...part, clock: 100 * (step + 1), source: { client: part.client, clock: part.clock } };
+          // A new unit, or one that was there and may have been typed here.
+          const copy = { ...part, clock: r(3) ? 100 * (step + 1) : r(40), source: { client: part.client, clock: part.clock } };
           here.add({ ...emptyRecord(), copies: [copy] });
-          for (const [offset, id] of idsOf(part).entries()) if (plain.has(id)) plain.add(idsOf(copy)[offset]!);
+          const typed = idsOf(part).map((id) => plain.has(id));
+          for (const [offset, id] of idsOf(copy).entries()) plain[typed[offset] ? "add" : "delete"](id);
         }
         const asked = { client: 1 + r(2), clock: r(2) ? r(50) : 100 * (1 + r(step + 1)) + r(9), len: 1 + r(20) };
-        const parts = here.partsOf(asked, asked.len).flatMap((found) => idsOf({ client: asked.client, ...found }));
+        const found = here.partsOf(asked, asked.len);
+        expect(found.every(({ len }) => len > 0)).toBe(true);
+        const parts = found.flatMap((part) => idsOf({ client: asked.client, ...part }));
         expect(parts, `seed ${seed}`).toEqual(idsOf(asked).filter((id) => plain.has(id)));
       }
     }
