@@ -19,11 +19,16 @@ import { author, paragraphs, world, type TestPane } from "./session-fixture";
  *
  * Whenever the iPad alone has been at work for a while (`check`): no word the server showed is gone unless the person
  * deleted it, none shows twice, and a page that takes edits shows the server's words. At the end every tab sends all it
- * has, and the page takes edits again. Two things are counted for the comparison and not asserted: a page read-only until
- * then, and a word the person deleted that the server shows again, a fault under "Not yet supported" in the README.
+ * has, and the page takes edits again. Three things are counted for the comparison and not asserted: a page read-only
+ * until then, and two faults under "Not yet supported" in the README, a word the person deleted that the server shows
+ * again and typing that is on the page and in the recovery text.
  *
  * It takes the variables of the other two (loss-walk.ts). Each seed decides itself whether it sends strictly;
- * NIBLOFT_LOSS_STRICT=0 or 1 sends all of them one way.
+ * NIBLOFT_LOSS_STRICT=0 or 1 sends all of them one way. With NIBLOFT_LOSS_READS=1 the browser deletes paragraphs too,
+ * often one with typing the iPad has not sent, and before a check the page often opens again with sends that work while
+ * its reads fail or a reply is still on its way. That adds to the steps of a seed and draws from numbers of its own, so
+ * without it every seed stays as it was. It is for comparing two versions (`loss-compare.mjs`): many of its seeds fail,
+ * since a word also counts as lost whose move went into a paragraph the browser deleted.
  */
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -51,6 +56,17 @@ async function run(seed: number): Promise<MovesLine> {
   const strict = env.NIBLOFT_LOSS_STRICT ? env.NIBLOFT_LOSS_STRICT === "1" : drawn;
   const w = await world(cleanup, undefined, { clientIds: id, strict });
   const { server, time } = w;
+  const reads = env.NIBLOFT_LOSS_READS === "1" ? random(seed + 9_000_011) : undefined;
+  // Every request the server took, and the rows it took under a new ID that changed nothing.
+  let requests = 0;
+  let idle = 0;
+  const handle = server.handle.bind(server);
+  server.handle = (...args) => {
+    const [before, fresh] = [Y.snapshot(server.doc("p")), server.accepted.length];
+    handle(...args);
+    requests++;
+    if (server.accepted.length > fresh && Y.equalSnapshots(before, Y.snapshot(server.doc("p")))) idle += server.accepted.length - fresh;
+  };
   let serial = 0;
   const word = (writer: string) => `${writer}${String(++serial).padStart(3, "0")}`;
   const peer = new Y.Doc();
@@ -68,6 +84,10 @@ async function run(seed: number): Promise<MovesLine> {
   const typed = new Set<string>();
   /** Words the person deleted, each with what the iPad had read of every writer by then. */
   const deleted = new Map<string, Map<number, number>>();
+  /** Words in the paragraphs the browser deleted. */
+  const removed = new Set<string>();
+  /** The words beside the typing whose send failed last (`leaveTyping`). */
+  let beside: string[] = [];
   /** Words the browser moved, each at most once, with where in its writing the copy starts. */
   const moved = new Map<string, Y.ID | undefined>();
   /** The browser made a copy of the word that the person had not seen when they deleted it. */
@@ -117,6 +137,19 @@ async function run(seed: number): Promise<MovesLine> {
     const last = block.get(block.length - 1) as Y.XmlText;
     last.insert(last.length, value);
   };
+  /** The browser deletes a paragraph, with what it shows of it: often the one the person typed into. */
+  function removeParagraph() {
+    web.receive(server.snapshot("p").update);
+    const lines = paragraphs(web.doc);
+    if (lines.length < 3) return;
+    const there = lines.findIndex((line) => words([line]).some((value) => beside.includes(value)));
+    const index = there >= 0 && reads!.chance(0.8) ? there : reads!.below(lines.length);
+    for (const value of words([lines[index]!])) removed.add(value);
+    change((doc) => doc.getXmlFragment(DOCUMENT_FIELD).delete(index, 1));
+    steps.push(`browser deletes paragraph ${index}: ${plain(lines[index]!)}`);
+    states.push(server.snapshot("p").update);
+    Y.applyUpdate(everything, Y.encodeStateAsUpdate(web.doc));
+  }
   function browse(kinds: readonly string[]) {
     web.receive(server.snapshot("p").update);
     const kind = rng.pick(kinds);
@@ -183,8 +216,56 @@ async function run(seed: number): Promise<MovesLine> {
     await d.settle();
   }
 
+  /** The person types a word, and its send fails. */
+  async function leaveTyping() {
+    w.fault.send = failing;
+    pane ??= d.open();
+    await d.settle();
+    const lines = pane.text();
+    if (readOnly() !== null || !lines.length) return;
+    const index = reads!.below(lines.length);
+    const value = word("i");
+    const { status } = pane.type(` ${value}`, index);
+    if (status !== "applied") return;
+    typed.add(value);
+    beside = words([lines[index]!]);
+    steps.push(`type ${value} at ${index}, unsent`);
+    await d.settle();
+  }
+  /** The page opens and its sends work, while its reads fail or the reply to one is still on its way. */
+  async function sendsFirst() {
+    if (reads!.chance(0.4)) await leaveTyping();
+    pane?.close();
+    pane = undefined;
+    await d.settle();
+    if (reads!.chance(0.7)) removeParagraph();
+    const { wire } = d.sessions.options;
+    const { snapshot } = wire;
+    const late = reads!.chance(0.5);
+    online(late);
+    let arrive = () => {};
+    if (late) {
+      const arrives = new Promise<void>((resolve) => (arrive = resolve));
+      wire.snapshot = async (...args) => {
+        const reply = await snapshot(...args);
+        await arrives;
+        return reply;
+      };
+    }
+    w.fault.send = undefined;
+    pane = d.open();
+    await time.quiet();
+    const count = 1 + reads!.below(3);
+    for (let i = 0; i < count; i++) await send();
+    if (reads!.chance(0.3)) removeParagraph();
+    wire.snapshot = snapshot;
+    arrive();
+    steps.push(`${count} sends, the page's ${late ? "read late" : "reads failing"}`);
+  }
+
   /** The iPad alone, online and with the page open, until it has nothing left to do. */
   async function check(label: string) {
+    if (reads?.chance(0.6)) await sendsFirst();
     online(true);
     w.fault.send = undefined;
     pane ??= d.open();
@@ -195,7 +276,7 @@ async function run(seed: number): Promise<MovesLine> {
       await pull();
     }
     const [now, shown, state] = [words(text()), words(pane.text()), readOnly()];
-    for (const value of before) if (!now.includes(value) && !deleted.has(value)) found.lost.add(value);
+    for (const value of before) if (!now.includes(value) && !deleted.has(value) && !removed.has(value)) found.lost.add(value);
     now.forEach((value, i) => now.indexOf(value) !== i && found.twice.add(value));
     for (const value of now) if (deleted.has(value) && !copied(value)) found.back.add(value);
     if (state === null) for (const value of now) if (!shown.includes(value)) found.hidden.add(value);
@@ -219,8 +300,10 @@ async function run(seed: number): Promise<MovesLine> {
         await send();
         steps.push(`send, ${reply}`);
       }
+      if (reads?.chance(0.25)) removeParagraph();
     }
     if (rng.chance(0.6)) await pull();
+    if (reads?.chance(0.5)) await leaveTyping();
     const blind = rng.chance(0.75);
     if (blind) online(false);
     server.restore("p", rng.chance(0.7) ? states[Math.max(0, from)]! : rng.pick(states));
@@ -261,10 +344,13 @@ async function run(seed: number): Promise<MovesLine> {
     checks,
     server: final,
     recovered,
+    requests,
+    idle,
     verdict: {
       lost: [...found.lost],
-      lostTyping: [...typed].filter((value) => !deleted.has(value) && !final.includes(value) && !recovered.includes(value)),
+      lostTyping: [...typed].filter((value) => !deleted.has(value) && !removed.has(value) && !final.includes(value) && !recovered.includes(value)),
       twice: [...found.twice],
+      both: [...typed].filter((value) => final.includes(value) && recovered.includes(value)),
       back: [...found.back],
       hidden: [...found.hidden],
       left: (await d.rows()).map(({ typed }) => typed),
@@ -290,7 +376,7 @@ it.each(seeds)(
     const line = await run(seed);
     if (env.NIBLOFT_LOSS_SHOW === "1") console.log(JSON.stringify(line, null, 1));
     // Counted, not asserted (the comment at the top).
-    const { readOnly: _readOnly, back: _back, ...faults } = line.verdict;
+    const { readOnly: _readOnly, back: _back, both: _both, ...faults } = line.verdict;
     expect(faults, `NIBLOFT_LOSS_SEED=${seed}`).toEqual({ lost: [], lostTyping: [], twice: [], hidden: [], left: [], stuck: [] });
   },
   60_000,

@@ -701,31 +701,32 @@ describe("a stored row of the server's that nothing can place", () => {
   });
 
   // Every write from opening the page on: the first read's, the typing's, the sender's, the poll's and the one that
-  // deletes the rows a newer body covers.
-  it("keeps the row and the typing, whichever write a kill interrupts", async () => {
-    /** Opens the page, types, sends, reads a browser's change and stores a newer body, while the app lives. */
-    const work = async (w: World, d: Launch) => {
-      const b = d.open();
-      await d.settle();
-      const typed = d.alive() && b.type(" one", 0).status === "applied";
-      await d.settle();
-      const journaled = typed && d.alive() && (await d.edits()).length > 0;
-      if (d.alive()) await d.send().catch(() => undefined);
-      browser(w).append("other");
-      await w.time.advance(PROBE_INTERVAL);
-      if (d.alive()) await d.download().catch(() => undefined);
-      await d.settle();
-      return journaled || occurrences(text(w).join(" "), "one") > 0;
-    };
-    const whole = await setAside();
-    const { writes } = await (async () => {
-      const count = killAtWrite(whole.d, Infinity, "after");
-      expect(await work(whole.w, whole.d)).toBe(true);
-      return count;
-    })();
-    expect(writes).toBeGreaterThan(5);
-    for (let point = 1; point <= writes; point++) {
-      for (const when of ["before", "after"] as const) {
+  // deletes the rows a newer body covers. Each test takes the kills at one end of every third write.
+  it.each(["before", "after"].flatMap((when) => [1, 2, 3].map((first) => [when as "before" | "after", first] as const)))(
+    "keeps the row and the typing, whichever write a kill interrupts (%s it, every third from write %i)",
+    async (when, first) => {
+      /** Opens the page, types, sends, reads a browser's change and stores a newer body, while the app lives. */
+      const work = async (w: World, d: Launch) => {
+        const b = d.open();
+        await d.settle();
+        const typed = d.alive() && b.type(" one", 0).status === "applied";
+        await d.settle();
+        const journaled = typed && d.alive() && (await d.edits()).length > 0;
+        if (d.alive()) await d.send().catch(() => undefined);
+        browser(w).append("other");
+        await w.time.advance(PROBE_INTERVAL);
+        if (d.alive()) await d.download().catch(() => undefined);
+        await d.settle();
+        return journaled || occurrences(text(w).join(" "), "one") > 0;
+      };
+      const whole = await setAside();
+      const { writes } = await (async () => {
+        const count = killAtWrite(whole.d, Infinity, "after");
+        expect(await work(whole.w, whole.d)).toBe(true);
+        return count;
+      })();
+      expect(writes).toBeGreaterThan(5);
+      for (let point = first; point <= writes; point += 3) {
         const { w, d } = await setAside();
         const [aside] = await d.allRows();
         killAtWrite(d, point, when);
@@ -748,8 +749,9 @@ describe("a stored row of the server's that nothing can place", () => {
         ).toContain(aside!.operation_id);
         for (const stop of cleanup.splice(0).reverse()) await stop();
       }
-    }
-  }, 60_000);
+    },
+    60_000,
+  );
 
   // With the editor closed the sender builds the same document for its read before a send (`repairStored`): an Enter
   // that moves text another replica types into is repaired next to such a row too.
