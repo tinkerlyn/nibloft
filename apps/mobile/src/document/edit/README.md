@@ -3457,8 +3457,10 @@ under unsent rows](#a-body-stored-under-unsent-rows)).
    still set aside and the stored copy deletes anything the reply's state does not (`torn`); the poller notes the read;
    the page's `incomplete` follows (`updateIncomplete`); the session's known server state grows by the reply (or
    becomes it when the server lost something and no move may be torn); and the tracker repairs against that
-   (`repairMoves`), which it does not on an incomplete page. What the editing document releases meanwhile, the repair,
-   is collected for step 4, not journaled on its own. Whether a move may be torn is kept as this read left it, for step
+   (`repairMoves`), which it does not on an incomplete page, but for the sender's read of a page not read yet where no
+   move may be torn and nothing waits (`first`): the sender's round plans on that repair, and it is stored with the read
+   like any other. What the editing document releases meanwhile, the repair, is collected for step 4, not journaled on
+   its own. Whether a move may be torn is kept as this read left it, for step
    6: a later read can change it while the group is written.
 4. One journal group (`journal.queueRead`), always one write: the `regained` row, the reply's remote row if it adds
    anything, the head, then a row with no typed text for each update the repair released. The group is admitted as a
@@ -3557,7 +3559,12 @@ versions. 371 shows two of the browser's words twice, where `main` in those step
 browser's word, or loses it when the words are unlike: the same item's kind (a sign-in, a repair and a further change
 to the same text). 375 shows one word twice, and `main` another; the same steps without the sign-in end alike. 408
 loses nothing, but the person's typing lands inside a browser's word: the move tracker pairs short pieces of the walk's
-look-alike tokens, `main` does the same after a sign-in in other steps, and that code is not in this change.
+look-alike tokens, `main` does the same after a sign-in in other steps, and that code is not in this change. On seeds
+411-450 in the fifth round, plain sends fail 16 seeds here and 26 on `main`, strict sends 2 and 1. Two end worse here,
+in both modes, and are the first item's kind too, each replayed with the same steps on both versions: 413 shows a
+browser's word twice, a rescue stored with its read and the browser's join on top, as `main` does when the page is
+closed and opened, or the app killed, instead of the sign-in; 419 shows eight words twice, as `main` does without the
+sign-in. Two more lose other words than `main`, and with the same steps `main` loses those and one more (423, 427).
 
 #### A body stored under unsent rows
 
@@ -3947,7 +3954,7 @@ Four rules hold for all steps:
   iPad's first copy, not the rescued one. Closed and opened, or killed, at that point, both versions do the same without
   a sign-in; the sign-in builds the page again too, and `main` with it has stored no rescue. Seed 371 is of this kind
   too: two of the browser's words show twice after a sign-in, a repair and a further change to the same text
-  ([Storing a read](#storing-a-read), the catalog walk).
+  ([Storing a read](#storing-a-read), the catalog walk), and so are seeds 413 and 419.
 - **One failed write of a read can cost a browser's words: to fix before the Document editor is switched on**
   (accepted in review as a known exception; worse than `main`). The iPad has an unsent join of a paragraph a browser
   typed into. The read that brings the browser's typing is applied and repaired, and the write of its group fails once
