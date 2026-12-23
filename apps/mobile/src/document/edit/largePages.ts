@@ -1,5 +1,7 @@
 import { ConnectionError } from "../../connection/errors";
-import { DocumentSender, type DocumentUpdateWire } from "./send";
+import type { Replica } from "../../storage";
+import { readCatalogState } from "../../sync/catalog";
+import { DocumentSender, type DocumentUpdateWire, type MoveRepair } from "./send";
 
 /**
  * The account's sender, which also tells the editor screen whose edits wait because their page is too large. Some edits
@@ -12,10 +14,53 @@ export class AccountSender extends DocumentSender {
   private readonly tooLarge = new Set<string>();
   private readonly listeners = new Set<(pageId: string) => void>();
 
+  constructor(
+    private readonly store: Replica,
+    options: ConstructorParameters<typeof DocumentSender>[1],
+  ) {
+    super(store, options);
+  }
+
   override attach(...[context, timers]: Parameters<DocumentSender["attach"]>) {
     // In place: the sender reads the caller's own object at every pass, and a copy would miss what changes in it.
     context.wire = this.watched(context.wire);
     return super.attach(context, timers);
+  }
+
+  override setMoveRepair(pageId: string, repair: MoveRepair | undefined) {
+    super.setMoveRepair(pageId, repair && this.asking(repair));
+  }
+
+  /**
+   * After a strict refusal the open editor reads the server's state for the round (`full`). While it has no text, was
+   * found too large itself or holds a change that has no place, it asks for nothing, and the third refusal would send
+   * typing plain into a paragraph someone deleted, which loses it. So the sender asks then, as with the page closed, and
+   * the rows of a page the server does not answer whole wait. Once it does, they wait on for the editor to take the
+   * answer (its text arrives, the change gets its place) or to close, which plans the round without it.
+   */
+  private asking(repair: MoveRepair): MoveRepair {
+    let waits = false;
+    return async (pageId, read, options) => {
+      let asked = false;
+      const reply = await repair(
+        pageId,
+        (...request) => {
+          asked = true;
+          return read(...request);
+        },
+        options,
+      );
+      if (asked || !options?.full) return reply;
+      const catalog = await this.store.readSnapshot(readCatalogState);
+      if (!catalog) return;
+      waits ||= this.tooLarge.has(pageId);
+      // `watched` notes a refusal for the page's size. After any other failure the round goes on as it did.
+      await read(catalog.watermark.incarnation).catch(() => undefined);
+      waits ||= this.tooLarge.has(pageId);
+      // Any transient error: the round stays due, and the sender tries again as after any failed read.
+      if (waits) throw new ConnectionError("api_error");
+      return;
+    };
   }
 
   /** Whether the page's edits, if it has any, wait until the server can answer the page whole. */

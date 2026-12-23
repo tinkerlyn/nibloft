@@ -4,7 +4,7 @@ import { readSidebarSnapshot } from "../../../src/sync/view";
 import { identity, page as catalogPage } from "../../downloads/fixtures";
 import { refuse } from "./fake-server";
 import { deleteFirst, LIMIT, opened, pull, rowWaits, typedIntoLost, typedOpen } from "./large-page-fixture";
-import { paragraphs, type Launch, type TestPane } from "./session-fixture";
+import { author, paragraphs, type Launch, type TestPane, type World } from "./session-fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
@@ -269,34 +269,154 @@ it("does not say it of what is typed after the edits became recovery text, befor
 });
 
 /**
- * While its text is not on the iPad, an open page takes no read for the round after a strict refusal, so the third
- * refusal in a row sends the typing plain, into the paragraph a browser deleted (the README, "Not yet supported").
+ * An open page can take no read for the round after a strict refusal: its text is not on the iPad, it was found too large
+ * itself, or a change on it has no place. The refusals in a row would send the typing plain at the third, into the
+ * paragraph a browser deleted, while the page says that it is still on this iPad.
  */
-describe("typing a strict server refuses, on a page the trash gave back", () => {
-  async function back() {
-    const page = await rowWaits(cleanup);
+describe("typing a strict server refuses, on an open page that takes no read", () => {
+  type Page = { w: World; d: Launch };
+  const FULL = 4 * 1024 * 1024;
+  const failing = () => refuse(500, "internal");
+  /** The page is closed, the server has refused to answer it whole, and " mine" waits in a paragraph a browser deleted. */
+  async function noted() {
+    const page = await typedOpen(cleanup);
     const { w, d } = page;
+    w.fault.send = failing;
+    page.pane.close();
+    await d.settle();
     deleteFirst(page, cleanup);
     w.server.replyLimit = LIMIT;
-    await d.publish({ frames: [], trash: ["p"] });
-    await d.publish({ frames: [catalogPage("p")], trash: [] });
+    w.fault.send = undefined;
     await w.time.advance(HOUR);
     return page;
   }
-  const kept = async ({ w, d }: Awaited<ReturnType<typeof back>>) => `${await typed(d)}${(await d.recovered()) ?? ""}${paragraphs(w.server.doc("p")).join("")}`;
+  /** Typing of a browser's reaches the open page before the paragraph it is in, which the server has got since. */
+  async function withoutPlace(page: Page) {
+    const other = author();
+    cleanup.push(async () => other.destroy());
+    const late = other.append("late");
+    page.w.server.web("p", other.extend(0, " word"));
+    await pull(page);
+    expect(state(page.d)).toEqual(INCOMPLETE);
+    page.w.server.web("p", late);
+  }
+  /** Three attempts of the sender in a row, before anything else runs. */
+  async function attempts({ d }: Pick<Page, "d">) {
+    for (let i = 0; i < 3; i++) {
+      d.drafts.sender.resume();
+      await d.send();
+    }
+  }
+  /** The typing waits on for the open page to take the smaller page or to close, and is recovery text then. */
+  async function smaller({ w, d, pane, ends }: Page & { pane: TestPane; ends: () => Promise<unknown> }) {
+    w.server.replyLimit = FULL;
+    await attempts({ d });
+    expect(await typed(d)).toContain(" mine");
+    await ends();
+    await d.settle();
+    await w.time.advance(HOUR);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe(" mine");
+    expect(paragraphs(w.server.doc("p")).join("")).not.toContain(" mine");
+    pane.close();
+  }
+  const cases = {
+    /** The trash gave the page back without its text. */
+    async waiting() {
+      const page = await rowWaits(cleanup);
+      const { w, d } = page;
+      deleteFirst(page, cleanup);
+      w.server.replyLimit = LIMIT;
+      await d.publish({ frames: [], trash: ["p"] });
+      await d.publish({ frames: [catalogPage("p")], trash: [] });
+      await w.time.advance(HOUR);
+      const pane = await opened(d);
+      expect(state(d)).toEqual({ status: "waiting" });
+      return { ...page, pane, ends: () => d.download() };
+    },
+    /** Its own read was refused for its size too, so it reads again only when it is opened again. */
+    async "too large"() {
+      const page = await noted();
+      const { w, d } = page;
+      w.server.replyLimit = 10;
+      const pane = await opened(d);
+      expect(state(d)).toEqual({ status: "open", readOnly: "too-large" });
+      return { ...page, pane, ends: async () => pane.close() };
+    },
+    /** A browser typed into a paragraph that reached the server after that typing, and not the iPad yet. */
+    async incomplete() {
+      const page = await noted();
+      const pane = await opened(page.d);
+      await pull(page);
+      await withoutPlace(page);
+      return { ...page, pane, ends: () => pull(page) };
+    },
+    /** The same, and the server has not refused a read of the page before. */
+    async "incomplete, not refused before"() {
+      const page = await typedOpen(cleanup);
+      const { w } = page;
+      w.fault.send = failing;
+      deleteFirst(page, cleanup);
+      await withoutPlace(page);
+      w.server.replyLimit = LIMIT;
+      w.fault.send = undefined;
+      return { ...page, ends: () => pull(page) };
+    },
+  };
 
-  it("waits while the page is closed", async () => {
-    const page = await back();
+  it("waits while a page the trash gave back is closed", async () => {
+    const page = await cases.waiting();
+    page.pane.close();
+    await page.d.settle();
+    await page.w.time.advance(HOUR);
     expect(await told(page.d)).toBe(true);
-    expect(await kept(page)).toContain(" mine");
+    expect(await typed(page.d)).toContain(" mine");
   });
 
-  it.fails("FAULT: is not lost when the page is opened", async () => {
-    const page = await back();
-    const pane = await opened(page.d);
-    await page.w.time.advance(HOUR);
+  describe.each(Object.keys(cases) as (keyof typeof cases)[])("%s", (kind) => {
+    it("waits as the page says, while the server does not answer it whole", async () => {
+      const page = await cases[kind]();
+      await attempts(page);
+      expect(await told(page.d)).toBe(true);
+      expect(await typed(page.d)).toContain(" mine");
+      await page.w.time.advance(HOUR);
+      expect(await told(page.d)).toBe(true);
+      expect(await typed(page.d)).toContain(" mine");
+      page.pane.close();
+    });
+
+    // Without the page's text the round has nothing to name the paragraph by, as on a page downloaded again
+    // (`known-losses.test.ts`, "FAULT: is recovery text when the page was downloaded again before the send").
+    const lost = kind === "waiting";
+    (lost ? it.fails : it)(`${lost ? "FAULT: " : ""}is recovery text after the page has become smaller, not lost`, async () => {
+      const page = await cases[kind]();
+      await attempts(page);
+      await smaller(page);
+    });
+  });
+
+  it.each(["too large", "incomplete"] as const)("%s: is recovery text when the page became smaller before the open page's first attempt", async (kind) => {
+    await smaller(await cases[kind]());
+  });
+
+  it("waits when the server says that the page is too large only at the last read before the typing goes plain", async () => {
+    const page = await cases["incomplete, not refused before"]();
+    const { w, d } = page;
+    let reads = 0;
+    w.fault.senderSnapshot = () => (++reads < 2 ? failing() : undefined);
+    await attempts(page);
+    expect(reads).toBeGreaterThan(1);
+    expect(await told(d)).toBe(true);
+    expect(await typed(d)).toContain(" mine");
+    page.pane.close();
+  });
+
+  it("asks for nothing when the server takes the edits", async () => {
+    const { w, d, pane } = await typedOpen(cleanup);
+    await d.send();
+    expect(await d.rows()).toEqual([]);
+    expect(w.reads.filter(({ kind }) => kind === "sender" || kind === "moves")).toEqual([]);
     pane.close();
-    expect(await kept(page)).toContain(" mine");
   });
 });
 

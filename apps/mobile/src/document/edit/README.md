@@ -1931,7 +1931,7 @@ The next slice mounts the session in a screen. What the screen has to handle:
   through a relaunch and offline; once, however often the sender tries; not when the server takes the edits, when the
   read fails for another reason, when only the read for a move is refused or when only text the server lost waits; and
   what signing out, the recovery list, Copy and Discard do with these edits. One expected failure (`FAULT:`): the typing
-  lost when such a page is open without its text ([Not yet supported](#not-yet-supported)).
+  lost once a page that has lost its text has become smaller ([Not yet supported](#not-yet-supported)).
 - **`first-read.test.ts`**: typing a strict server refuses on a page where a stored row waits, before or after the
   page's first read: typed before the loss or after it; that read failing, slow or working; the waiting row half of a
   move or typing; the moved text back or not; and with a further change that has no place. It is recovery text once, and
@@ -2370,7 +2370,10 @@ describer's labels and the cards' readings; the slot closes it when the account 
   does the read before a send for moves, without which the edits leave too. The banner stays the same through the
   sender's attempts, so VoiceOver says it once. It ends when the page is read whole, and then the edits leave by
   themselves. The note is in memory: after a launch the banner comes with the sender's first attempt, so not before the
-  iPad has been online. Everywhere else these edits count as any unsent ones: signing out asks first, Remove downloads
+  iPad has been online. An open editor that takes no read for the round after a refusal (it has no text, was found too
+  large itself, or holds a change that has no place) does not send the refused typing plain while the banner is up:
+  `AccountSender` asks the server for it, and the rows wait. Once the server answers, they wait for the editor to take the
+  answer or to close. Everywhere else these edits count as any unsent ones: signing out asks first, Remove downloads
   and moving the page to the trash refuse, the body stays, and the recovery list names the page once it is in the trash.
 
   A refused keystroke (a refused acknowledgment or the input's `refused` event) shows `mobileDocumentEditor.refused.*`
@@ -3985,12 +3988,12 @@ Four rules hold for all steps:
 - What a page over 4 MiB still does not say. Without unsent edits, one that has to be read first says that a part of it
   has not arrived (`incomplete`), and not that the page has to be smaller for that. After the page has become smaller and
   its edits have left, an open one says so too until it is opened again.
-- **Typing a strict server refuses is lost when its page is open without its text: to fix before the Document editor is
-  switched on** (`main` does the same). The trash deletes the page's text from the iPad and keeps the unsent rows. Once
-  the page is back and open, its session waits for the text and takes no read for the round after a refusal, so the
-  third refusal sends the row plain, within seconds. A page over 4 MiB never gets its text, so opening it is enough: the
-  banner that says the edits are still on this iPad is then wrong about the refused typing. With the page closed the
-  rows wait. Pinned in `large-page.test.ts`, "typing a strict server refuses, on a page the trash gave back".
+- **Typing a strict server refuses is lost when its page has lost its text: to fix before the Document editor is switched
+  on** (`main` does the same). The trash deletes the page's text from the iPad and keeps the unsent rows. While the
+  server does not answer the page whole, the rows wait, with the page closed or open. Once it does, nothing on the iPad
+  names the paragraph the typing was in, as on a page downloaded again, so the round sends the row plain. The banner said
+  until then that the edits are sent once the page is smaller, which is wrong about the refused typing: Copy is the only
+  way to keep it. Pinned in `large-page.test.ts`, "typing a strict server refuses, on an open page that takes no read".
 - **Typing a strict server refuses after a journal write failed is lost: to fix before the Document editor is switched
   on** (`main` does the same). When the page cannot write to its journal (the disk is full), it is read-only (`failed`)
   until the person taps Retry or opens it again. Rows written before that still leave. The session takes no read for the
