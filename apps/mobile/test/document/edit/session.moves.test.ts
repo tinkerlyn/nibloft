@@ -439,43 +439,54 @@ describe("the read before a send is fresh for ten seconds while nothing new need
 describe("requests while a person writes with Enter, the page open and online", () => {
   // MOVES_BUDGET_MINUTES makes the run longer; MOVES_BUDGET_REPORT prints its requests.
   for (const strict of [false, true])
-  it(`an Enter every three seconds for two minutes${strict ? ", strict: no read before a send" : ": a read before each send of a move"}, within the 30 requests a minute`, async () => {
-    const w = await world(cleanup, undefined, { strict });
-    seed(w, Array.from({ length: 300 }, (_, i) => p(`Paragraph ${i} `.padEnd(100, "x"))));
-    const { d, a } = await opened(undefined, w);
-    const mark = w.log.length;
-    const reads = countReads(w);
-    const minutes = Number(process.env.MOVES_BUDGET_MINUTES ?? 2);
-    for (let step = 0; step < (minutes * 60_000) / 3_000; step++) {
-      expect(a.type(` w${step}`).status).toBe("applied");
-      expect(a.enter().status).toBe("applied");
-      await w.time.advance(3_000);
+    it(`an Enter every three seconds for two minutes${strict ? ", strict: no read before a send" : ": a read before each send of a move"}, within the 30 requests a minute`, async () => {
+      const w = await world(cleanup, undefined, { strict });
+      seed(
+        w,
+        Array.from({ length: 300 }, (_, i) => p(`Paragraph ${i} `.padEnd(100, "x"))),
+      );
+      const { d, a } = await opened(undefined, w);
+      const mark = w.log.length;
+      const reads = countReads(w);
+      const minutes = Number(process.env.MOVES_BUDGET_MINUTES ?? 2);
+      for (let step = 0; step < (minutes * 60_000) / 3_000; step++) {
+        expect(a.type(` w${step}`).status).toBe("applied");
+        expect(a.enter().status).toBe("applied");
+        await w.time.advance(3_000);
+        await d.settle();
+      }
+      await w.time.advance(PROBE_INTERVAL);
       await d.settle();
-    }
-    await w.time.advance(PROBE_INTERVAL);
-    await d.settle();
-    const log = w.log.slice(mark);
-    const sends = log.filter(({ kind }) => kind === "send").map(({ at }) => at);
-    const probes = log.filter(({ kind }) => kind === "changes").map(({ at }) => at);
-    const sessionReads = log.filter(({ kind }) => kind === "snapshot").length;
-    const longestGap = Math.max(...sends.slice(1).map((at, i) => at - sends[i]!));
-    const counts = { send: sends.length, changes: probes.length, reads: reads.reads, beforeSend: reads.reads - sessionReads, vector: reads.vector, longestGap };
-    // The most requests in any minute, the server's limit counting the snapshot, updates and changes routes together.
-    const all = [...sends, ...probes, ...reads.at].sort((x, y) => x - y);
-    const busiest = Math.max(...all.map((at) => all.filter((other) => other > at - 60_000 && other <= at).length));
-    if (process.env.MOVES_BUDGET_REPORT) console.log(`requests over ${minutes} minutes and a probe${strict ? ", strict" : ""}:`, counts, `busiest minute: ${busiest}`);
-    // Every read asks for what the server holds beyond the iPad's state.
-    expect(counts.vector).toBe(counts.reads);
-    // Every send of an Enter was read for first (the sends are batched, so fewer than the Enters), and no read was skipped;
-    // strict, nothing these Enters move is text the server holds, so the sender never reads, and sends every three seconds.
-    if (strict) {
-      expect(counts.beforeSend).toBe(0);
-      expect(counts.longestGap).toBeLessThanOrEqual(6_000);
-    } else expect(counts.beforeSend).toBeGreaterThanOrEqual(counts.send - 1);
-    // The reads are counted in the request budget: no minute reaches the server's 30 (DOCUMENT_REQUESTS_PER_MINUTE).
-    expect(busiest).toBeLessThanOrEqual(DOCUMENT_REQUESTS_PER_MINUTE);
-    expect(await d.rows()).toEqual([]);
-  }, 120_000);
+      const log = w.log.slice(mark);
+      const sends = log.filter(({ kind }) => kind === "send").map(({ at }) => at);
+      const probes = log.filter(({ kind }) => kind === "changes").map(({ at }) => at);
+      const sessionReads = log.filter(({ kind }) => kind === "snapshot").length;
+      const longestGap = Math.max(...sends.slice(1).map((at, i) => at - sends[i]!));
+      const counts = {
+        send: sends.length,
+        changes: probes.length,
+        reads: reads.reads,
+        beforeSend: reads.reads - sessionReads,
+        vector: reads.vector,
+        longestGap,
+      };
+      // The most requests in any minute, the server's limit counting the snapshot, updates and changes routes together.
+      const all = [...sends, ...probes, ...reads.at].sort((x, y) => x - y);
+      const busiest = Math.max(...all.map((at) => all.filter((other) => other > at - 60_000 && other <= at).length));
+      if (process.env.MOVES_BUDGET_REPORT)
+        console.log(`requests over ${minutes} minutes and a probe${strict ? ", strict" : ""}:`, counts, `busiest minute: ${busiest}`);
+      // Every read asks for what the server holds beyond the iPad's state.
+      expect(counts.vector).toBe(counts.reads);
+      // Every send of an Enter was read for first (the sends are batched, so fewer than the Enters), and no read was skipped;
+      // strict, nothing these Enters move is text the server holds, so the sender never reads, and sends every three seconds.
+      if (strict) {
+        expect(counts.beforeSend).toBe(0);
+        expect(counts.longestGap).toBeLessThanOrEqual(6_000);
+      } else expect(counts.beforeSend).toBeGreaterThanOrEqual(counts.send - 1);
+      // The reads are counted in the request budget: no minute reaches the server's 30 (DOCUMENT_REQUESTS_PER_MINUTE).
+      expect(busiest).toBeLessThanOrEqual(DOCUMENT_REQUESTS_PER_MINUTE);
+      expect(await d.rows()).toEqual([]);
+    }, 120_000);
 });
 
 describe("two iPads and a browser", () => {
@@ -2128,6 +2139,40 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       expect((await d.edits()).map(({ typed }) => typed)).toEqual([" ipadtyped"]);
       void w;
     });
+
+    // What the body write gives up on a page with a row set aside (the README, "A body stored under unsent rows", step
+    // 1): it neither follows the join nor makes the typing recovery text, so the typing is lost, as on `main`, whether
+    // the page opens before the send or not. Without the guard the typing follows the browser's copy and is kept.
+    for (const strict of [false, true])
+      for (const openFirst of [false, true])
+        it.fails(
+          `FAULT: with a row set aside, the typing the browser joined away is on the server or in the recovery text once, ${openFirst ? "the page opened before the send" : "sent with the page closed"}${strict ? " (strict)" : ""}`,
+          async () => {
+            const { w, d, senderOnline } = await closedJoin({ strict });
+            const other = new Y.Doc();
+            other.clientID = 424242;
+            other.getText("aside").insert(0, "first");
+            const first = Y.encodeStateVector(other);
+            other.getText("aside").insert(5, " second");
+            const waiting = Y.encodeStateAsUpdate(other, first);
+            other.destroy();
+            await d.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "waiting-row", bytes: waiting, origin: "remote" }));
+            await d.download();
+            if (openFirst) {
+              const c = d.open();
+              await d.settle();
+              await w.time.advance(PROBE_INTERVAL);
+              await d.settle();
+              c.close();
+              await d.settle();
+            }
+            d.sendContext.online = senderOnline;
+            const b = await reopen(w, d);
+            expect(await d.rows()).toEqual([]);
+            expect(b.text()).toEqual(text(w));
+            expect(occurrences(text(w).join("\n"), " ipadtyped") + occurrences((await d.recovered()) ?? "", " ipadtyped")).toBe(1);
+          },
+        );
 
     it("a build that a stored row breaks: the body write neither repairs nor recovers", async () => {
       const { d } = await closedJoin();
