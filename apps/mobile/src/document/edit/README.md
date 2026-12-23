@@ -1673,8 +1673,9 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
     this typing gets its place or becomes recovery text. It also repairs this iPad's moves against that read, as on a
     page that takes edits (`read` in `repairMoves`), but for the copies it leaves (below): typing a browser moved stays
     with its text, and a browser's words in a line the person joined are kept. The same goes for a read before a send
-    that is the first to find half of a move. The page takes edits no earlier for any of this: that waits for a read of
-    its own (`unread`), and such a read repairs nothing while the page is `incomplete`.
+    that is the first to find half of a move. With rows not read yet (`unread`) the page still takes edits only after a
+    read of its own; otherwise it takes them once nothing waits any more, and the sender's read can bring what was
+    missing as any other read can. A read of the page's own repairs nothing while the page is `incomplete`.
   - **What it repairs against** is the sender's read alone, not all the server is known to have held (`known`). That can
     hold a deletion the server lost again, and the person's copy of that text, not sent yet, can then be the only one
     that shows: a repair that takes the text for deleted would delete the copy as well. For the same reason nothing is
@@ -2271,9 +2272,9 @@ there and not sent, which are recovery text with the read and lost without it. W
 from run to run: the closed walk on 810001-811002 and 820001-821002, the open one on 830001-831002 and 840001-841002,
 and the third on 100001-101050, with either variable alone too.
 
-**What these seeds cannot show.** The person on the third walk's iPad only types and deletes, and never joins or moves a
-line. So none of these numbers says anything about two rules of the repair on a page that waits: that it deletes none of
-the iPad's own copies, and that it does not go by an older read (Set-aside rows under [The session as
+**What these seeds cannot show.** The person on the third walk's iPad only types and deletes, and never joins or moves
+a line. So none of these numbers says anything about two rules of the repair on a page that waits: that it deletes none
+of the iPad's own copies, and that it does not go by an older read (Set-aside rows under [The session as
 built](#the-session-as-built)). The tests of `waiting-page.test.ts` do: "a line the person and a browser both joined",
 "a line the person joined, when the browser's copy of it shows nowhere" and "the sender's read arrives late on a page
 that waits". With `NIBLOFT_LOSS_JOINS=1` the person now and then joins a line to the one before, and a browser joins
@@ -2281,10 +2282,10 @@ lines too, often the same ones; this again is for comparing. It is no proof of t
 200001-200600 with all three variables and strict sends, with some 500 joins on the iPad and 1,060 in the browser, the
 code from before the two rules loses no more lines, but for two seeds that differ from run to run (200391 and 200561).
 Beside `main`, typing is lost in 95 of these seeds where it was in 106. In 200101 and 200199 a browser's word is there,
-but inside another word, as above. In 200523 a line is there twice that is there once on `main` (What shows twice for
-it, in Set-aside rows). The two versions take the same steps in 591 of the seeds. In 200270 they part over typing that
-`main` has lost by then, and in 200325 over whether the page takes a word; after that, two confirmed words are lost here
-in the one, and one is lost and one is there twice in the other, and `main` loses another.
+but split by another put inside it, as above. In 200523 a line is there twice that is there once on `main` (What shows
+twice for it, in Set-aside rows). The two versions take the same steps in 591 of the seeds. In 200270 they part over
+typing that `main` has lost by then, and in 200325 over whether the page takes a word; after that, two confirmed words
+are lost here in the one, and one is lost and one is there twice in the other, and `main` loses another.
 
 **The tracker on a page that waits.** `moves.waits.random.test.ts` in the model walks the tracker alone: the iPad moves,
 splits and deletes lines, then only reads, up to three times, while three browsers do the same, and then is whole. It is
