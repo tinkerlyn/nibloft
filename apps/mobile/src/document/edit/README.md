@@ -2862,8 +2862,14 @@ a guess about what another device saw.
     for another device's moves (`matchRuns`). Such a match counts only when it takes the deleted text of a text node
     whole, and is, with what else moved there, more than half of the text it lies in, or when the same two share a
     stretch of 8 as well (then each such match counts, any piece of 2 characters or more, wherever in the two it lies):
-    "Buy eggs and butter", newly written, is not "Buy milk and bread" moved. The two halves of an emoji are decided as
-    one.
+    "Buy eggs and butter", newly written, is not "Buy milk and bread" moved.
+  - Characters are counted as Yjs counts them, by the UTF-16 code unit, of which an emoji is two. What is matched already
+    is marked by the unit too, so text with emoji goes by the same rules as any other, and is lost where any other is
+    ([What remains](#what-remains)). Half of an emoji makes no match: two emoji often share one half (😀 and 😃), and by it
+    typing was written into the middle of an emoji, and hidden text was taken for shown. What is drawn as one sign but
+    written as several characters (a flag, a family, a skin tone) is several characters here, and typing that follows a
+    move can land between them, as it can within a word. Pinned in the model's `moves.emoji.test.ts` and
+    `moves.emoji.review.test.ts`.
   - What stands between the texts compared, and for each character that is matched already, are two characters that none
     of them holds, since a page can hold any. That goes for every comparison the tracker makes, also where it infers a
     move (`absentCharacters`): with U+FFFF and U+FFFE there, whatever the texts hold, one character counts for two
@@ -3279,7 +3285,8 @@ off (`VITEST_FS_MODULE_CACHE=0`): the model's `test/moves*` files (`model`, 223 
 `documentModelMoves.test.ts` (`web`) and `settle.test.ts` (`app`), with one test that fails for it. A suite not named
 passes with the mutation. The structural walk's tests (`walk`, at their default size) ran with 13 of them: they fail
 for the three that name it here and for the last one below. The ten rows from "U+FFFF and U+FFFE stand for what is no
-text" on were run on the code that takes two free characters for every comparison (`model` 271 tests, no walk).
+text" on were run on the code that takes two free characters for every comparison (`model` 271 tests, no walk), and the
+eight about emoji on the code that marks by the code unit (`model` 314 tests, neither `web`, `app` nor walk).
 
 | Taken out or changed | Failing | For one |
 | --- | --- | --- |
@@ -3311,7 +3318,14 @@ text" on were run on the code that takes two free characters for every compariso
 | The shortest stretch first | model 12 | "a phrase of the hidden half occurs in the shown half ..." |
 | What a longer stretch left of a shorter one is dropped | model 2 | "text of which the end is shown once for two paragraphs ..." |
 | The copies of a repair decided whole, not by the character | model 18, app 4 | "... that half stays, the shown half settles" |
-| Half of an emoji decided alone | model 1 | "half of an emoji is never left behind ..." |
+| What is matched is marked by the character, not by the code unit | model 13 | "unsent typing stays with a line the browser wrote again as two", "a character of a hidden line stays that shows nowhere else" |
+| The same in one place alone: two texts compared, what one insertion wrote, or text the iPad moved before | model 2, 9, 1 | "where runs are compared pair by pair", "where the rest is compared ...", "where text the iPad had moved already is compared ..." |
+| Half of an emoji matches by itself where two texts are compared: at the start of what they share, or at its end | model 1, 6 | "a hidden line keeps no half of an emoji ...", "typing never lands inside an emoji ..." |
+| The same in a stretch of 8 and more: it may start with half of an emoji, does not start after one of which only half is shared, or ends with half of one | model 3, 2, 2 | "of two equal stretches the same one stands for hidden text ...", "half of an emoji is never left behind ...", "a hidden line keeps no half of an emoji ..." |
+| A stretch of 8 and more is looked at again from after each emoji in it | model 1 | "a long row of one emoji costs the search no more ..." |
+| Half of an emoji beside a match, in text deleted before, counts with it | model 4 | "typing beside an emoji the iPad undid and redid ...", "half of an emoji the iPad took out ..." |
+| Half of an emoji is enough for text only hidden here (`hiddenCopies`) | model 1 | "hidden text is not taken for shown because an emoji ... shares half of its own" |
+| Half of an emoji matches in text of one own step matched unit by unit | model 1 | "an undone step whose text is matched unit by unit ..." |
 | U+FFFF and U+FFFE stand for what is no text, whatever the texts hold | model 24, app 3 | "U+FFFE in the text ...", "one character of the text counts for one ...", and the paste of one in `settle.test.ts` |
 | The same in one place alone: the stretches of 8 and more, two texts compared, what one insertion wrote, or text the iPad moved before | model 2, 4, 7, 1, app 2, 1, 1 for the first three | the same, and "in a text the iPad joined into another, which the browser still had ..." |
 | The same between the texts searched for a whole one: a deleted one, a written one, or a deleted one in what one insertion wrote | model 2, 1, 1 | "in a short text of a save that writes 1,500 lines ..." |
@@ -3439,6 +3453,11 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
   paragraph away, and the iPad's unsent join into it went with it. With Enter keeping the left half, as on `main`, that
   seed passes; four fresh-browser seeds fail only with the longer half kept (1117, 1271, 1327, 5391), against eight that
   fail only without it.
+- **Text with emoji is lost where any other text is.** It goes by the thresholds above and by those for hidden text, an
+  emoji as two characters. The code before miscounted text that follows an emoji, and by that kept some lines and some
+  unsent typing that these limits give up, as it lost others that they keep: of 224,000 made-up scenes with emoji, 805
+  keep text it lost, and 529 lose text it kept. Each of those 529 loses the same with two letters in place of each
+  emoji.
 - **Text moved between two reads.** Text another device types and moves between two reads of the iPad reaches the iPad
   only as the copy (the server collected the original), so nothing beside it can follow it; where that typing is most
   of what moved, the copy is no move, and the iPad's typing in the paragraph goes with it, as on `main`.
@@ -3451,9 +3470,8 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
   no recovery text. Two browsers lose it the same way. Found while this rule was designed; pinned, not fixed, in
   `settle.test.ts` and in the web's `documentModelMoves.test.ts`. When the browser joins the second paragraph into one
   that is gone on the server, the second one's text goes as well ([Not yet supported](#not-yet-supported)).
-- **Text with an emoji, and a character that stands for a node.** What the tracker matched already is marked in the
-  wrong place after an emoji, and some characters of the private use area, typed as text, are taken for a node that
-  moved. Both can lose text; to fix before the editor is switched on ([Not yet supported](#not-yet-supported)).
+- **A character that stands for a node.** Some characters of the private use area, typed as text, are taken for a node
+  that moved, and can be lost; to fix before the editor is switched on ([Not yet supported](#not-yet-supported)).
 - **No session open.** A repair larger than a row (`UPDATE_LIMIT`) is not made: the sender stores neither it nor its
   read and sends as before, so what another device typed into the moved part goes, as it did before this change.
 - **Access ending before the read** that would repair: own typing the server dropped inside a paragraph the browser
@@ -3674,9 +3692,9 @@ Four rules hold for all steps:
     lists it as a page after that record (`forgetListedPageSources`). When its database's batch drops its frame after
     the catalog already lists it as a page, the batch records the database again (`document_row_source_kept`), and a
     trash hold before the next catalog write is taken for a row's, as for the draft above.
-- Six things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
+- Five things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
   built: the first two found in the second review, the third with the rule for copies the server may show nowhere, the
-  last three in the review of the two characters that no text holds:
+  last two in the review of the two characters that no text holds:
   - **A kill between a read and the settle it leads to.** When the app is killed after a read is stored and before
     the repair's row is written, the next launch makes the rescues again but not the settles: the paragraph the
     browser deleted comes back, or text the browser and the iPad both moved shows twice, as on `main`. The rebuild
@@ -3700,17 +3718,6 @@ Four rules hold for all steps:
     copies were left. It does not need to: it can name such a copy only where the server's state shows its characters,
     by the rule a settle goes by, and move the rest into the recovery text. That text has to come from the document,
     since the iPad copied it and may never have typed it, so no row's typed text holds it.
-  - **Text with an emoji can be lost or show twice.** Where the tracker compares texts, it marks what is matched already
-    (`masked` in `packages/document-model/src/moves.ts`). It goes through the text by the character and looks each one up
-    by its place in UTF-16 code units, and an emoji is one character of two units: after it every mark lies one place too
-    far along. So what is matched counts again, and what is not is passed over. Unsent typing is lost: the page holds
-    "Milk 😀 5", the person types " iPad" after it, and the browser writes "Milk" and "Milk 5 😀" in its place in one
-    save. So is a character of a hidden line: "Call the dentist😀5😀" beside a new "😀 Call the dentist 😀😀 5" keeps no
-    "5". And text shows twice: of a hidden "😀 Milk 😀" beside a new "😀😀 Milk 5" and a "Milk" moved, a "😀" stays. It
-    takes an emoji in text that is matched in part and compared again. In 20,219 made-up everyday scenes with an emoji,
-    measured in the review, 34 end differently when the marks go by the code unit: 9 keep text that is lost now, 14 no
-    longer show it twice, and 11 put it elsewhere. Pinned in the model's `moves.faults.test.ts`, "the text holds an
-    emoji".
   - **A typed character that stands for a node is lost.** The tracker compares one character per unit, and what is no
     text has one as well (`keysOf`): U+E000 the text node that every line has, U+E100 and up the other nodes by name (a
     hard break, a mention), U+FFFC an embed. The same character typed as text is taken for such a node, moved. The iPad

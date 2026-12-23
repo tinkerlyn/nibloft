@@ -398,11 +398,17 @@ and it goes as without the tracker: a copy about to settle stays, what a peer
 typed into text this device moved is lost, and so is this device's unsent typing
 in text a peer moved (`moves.characters.test.ts`).
 
-`moves.faults.test.ts` pins the faults that are open. After an emoji, what is
-matched already is marked one place too far along; typed text that equals the
+It marks and counts by the UTF-16 code unit, as Yjs does, so an emoji is two, and
+half of an emoji makes no match (`moves.emoji.test.ts`,
+`moves.emoji.review.test.ts`). Text with emoji therefore goes by the same
+thresholds as any other, and is lost where any other is: also in some places
+where the code before kept it, only because it miscounted text after an emoji
+(the iPad's editor README, "What remains").
+
+`moves.faults.test.ts` pins the faults that are open. Typed text that equals the
 character a node is compared by (U+E000 for the text node of every line) is taken
-for that node; and a line with a mention or a hard break, joined into the page's
-first one, is lost when a peer moves it into a line that is gone. Each can lose
+for that node, and a line with a mention or a hard break, joined into the page's
+first one, is lost when a peer moves it into a line that is gone. Both can lose
 text (the iPad's editor README, "Not yet supported").
 
 Each repair transaction stays within a journal row (96 KiB, estimated); text

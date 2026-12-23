@@ -233,6 +233,18 @@ describe("the browser hid a line the iPad had pasted, and wrote a new one that s
       await finish(s, d);
       expect(s.shown()).toEqual(["Alpha9 ", "Omega", `Call the dentist ${mark}5`]);
     });
+
+  it("emoji in both lines: the 5 of the hidden one stays, as it does without emoji", async () => {
+    const smile = "\u{1F600}";
+    const s = await scene();
+    const { d, sends } = await joined(s, true, `Call the dentist${smile}5${smile}`);
+    s.browser.type(3, `${smile} Call the dentist ${smile}${smile} 5`);
+    s.browser.split(3, "Omega".length);
+    s.browser.join(1, 2);
+    sends();
+    await finish(s, d);
+    expect(s.shown()).toEqual(["Alpha5", "Omega", `${smile} Call the dentist ${smile}${smile} 5`]);
+  });
 });
 
 // The server lost the browser's typing, and the iPad gave it back in a row that carries server state (`restoreLost`). Once

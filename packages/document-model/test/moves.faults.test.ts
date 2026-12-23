@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
 import { DOCUMENT_EDIT_ORIGIN } from "../src/index";
-import { agree, apply, field, ipad, pull, ref, replica, send, typeAt } from "./moves-fixture";
+import { agree, apply, field, ipad, pull, ref, replica, send } from "./moves-fixture";
 
 /**
  * Faults of the `MoveTracker` that are known and open, each to fix before the iPad's Document editor is switched on (the
@@ -49,73 +49,6 @@ function finish({ server, web, device }: ReturnType<typeof page>) {
   send(server, web);
   return agree(server, web, device.doc)!;
 }
-
-/**
- * What is matched already is marked by the character and the text counted by the UTF-16 code unit (`masked` in moves.ts),
- * so after an emoji, which is one character of two units, a mark lies beside the unit it is for. "#%" stands where an
- * emoji would: two units and two characters.
- */
-describe("the text holds an emoji", () => {
-  /** The iPad types " iPad" at the end of `line`, unsent; the browser deletes that line and writes others in one save. */
-  function typing(line: string, ...written: string[]) {
-    const scene = page(...["Alpha", line, "Omega"].map((text) => paragraph(text)));
-    const { server, web, device } = scene;
-    typeAt(device.doc, 1, line.length, " iPad");
-    web.transact(() => {
-      web.getXmlFragment(field).delete(1, 1);
-      web.getXmlFragment(field).insert(
-        1,
-        written.map((text) => paragraph(text)),
-      );
-    });
-    send(web, server);
-    return finish(scene).slice(1, -1);
-  }
-
-  /**
-   * The iPad joined `hidden` into "Alpha"; the browser moves it into a line gone already, moves `other` as well and writes
-   * `written`. What the page keeps of the hidden line, which the server shows nowhere else.
-   */
-  function kept(hidden: string, written: string, other = "one more") {
-    const scene = page(...["Alpha", "ab", hidden, "Omega", other].map((text) => paragraph(text)));
-    const { server, web, device } = scene;
-    deleteLine(scene, 1);
-    send(device.doc, server);
-    pull(device, server);
-    joinUp(scene, 1);
-    web.transact(() => {
-      textAt(web, 3).insert(5, other);
-      web.getXmlFragment(field).delete(4, 1);
-    });
-    web.getXmlFragment(field).insert(4, [paragraph(written)]);
-    web.transact(() => {
-      textAt(web, 1).insert(2, hidden);
-      web.getXmlFragment(field).delete(2, 1);
-    });
-    send(web, server);
-    const [first, ...rest] = finish(scene);
-    expect([first!.slice(0, 5), ...rest]).toEqual(["Alpha", `Omega${other}`, written]);
-    return first!.slice(5);
-  }
-
-  test("FAULT: unsent typing is lost with a line the browser wrote again as two", () => {
-    expect(typing("Milk #% 5", "Milk", "Milk 5 #%")).toEqual(["Milk", "Milk 5 iPad #%"]);
-    // Wanted: the same, " iPad" after the 5.
-    expect(typing("Milk \u{1F600} 5", "Milk", "Milk 5 \u{1F600}")).toEqual(["Milk", "Milk 5 \u{1F600}"]);
-  });
-
-  test("FAULT: a character of a hidden line goes that shows nowhere else", () => {
-    expect(kept("Call the dentist#%5#%", "#% Call the dentist #%#% 5")).toBe("5");
-    // Wanted: "5".
-    expect(kept("Call the dentist\u{1F600}5\u{1F600}", "\u{1F600} Call the dentist \u{1F600}\u{1F600} 5")).toBe("");
-  });
-
-  test("FAULT: an emoji shows twice", () => {
-    expect(kept("#% Milk #%", "#%#% Milk 5", "Milk")).toBe("");
-    // Wanted: "".
-    expect(kept("\u{1F600} Milk \u{1F600}", "\u{1F600}\u{1F600} Milk 5", "Milk")).toBe("\u{1F600}");
-  });
-});
 
 /**
  * The tracker compares one key character per unit, and what is no text has a character of its own there (`keysOf` in
