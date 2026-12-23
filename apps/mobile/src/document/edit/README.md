@@ -4501,9 +4501,10 @@ Enter or a join in 5,000 characters 0.4 ms more (1.3 to 1.5), a paste of 24,000 
 lines pasted before 5,000 characters 14 ms more (82). A record takes 8 to 25 bytes for one edit and about 10 for each
 line of such a paste. `PASTE_TIME_LIMIT` does not count this. Nor did it ever count the text after the caret, which every
 pasted line moves once: its constants, measured on the simulator, are about ten times what a paste takes in Node, so
-those 200 lines take longer than its 500 ms already without a record.
+those 200 lines take longer than its 500 ms already without a record. When four such pastes become recovery text in one
+naming round, their records take 86 ms; the plan alone takes about 4 s for 40,000 characters, with records or without.
 
-**Notes for steps B, C and D.**
+**Notes for the steps that follow.**
 
 - **An edit says what it means. Order is kept unless the edit declares a move, which today is one Backspace, and a test
   holds that no other edit reorders** (`written.order.test.ts` in the document model).
@@ -4517,6 +4518,9 @@ those 200 lines take longer than its 500 ms already without a record.
   remembers the round, so a relaunch before the round's rows are sent can merge them. Nothing is lost by it today, and the
   merged record is incomplete. Step D has to keep them apart.
 - An attempt the model refused types nothing, also when it left a change behind. The record of that change is incomplete.
+- Unsent work saved from a damaged replica (`storage/recovery.ts`) comes with neither `written` nor `ended`: the columns it
+  takes are listed there. That is harmless while nothing decides by them. Step F has to add `ended` to that list, or
+  recovery text loses its mark with the replica, and a replica from before migration 608 has no such column.
 
 **Tests.** `record-check.ts` watches every replica that `session-fixture.ts` opens, and the sender's walk. At the end of
 each write, so in every state a kill can leave, each editor row must have a record that can be read, adds up to the row's

@@ -252,6 +252,26 @@ describe("the read before a send, when it fails or its rows meet trouble", () =>
     });
   }
 
+  it("no pane open: the sender's repair is stored with a record that tells what it wrote again", async () => {
+    const { w, next } = await killedAfterJoin();
+    w.fault.send = () => refuse(500, "internal");
+    await next.send();
+    const records = (await next.replica.readSnapshot((tx) => readRecords(tx, "p"))).map(({ record }) => record!);
+    expect(records.map(({ kind, complete }) => [kind, complete])).toEqual([
+      ["edit", true],
+      ["repair", true],
+    ]);
+    // The browser's " wjoinlost", which the repair wrote after the joined text: a copy of the units the browser wrote.
+    const [joined, repair] = records;
+    const server = w.server.doc("p");
+    const lost = ((server.getXmlFragment(DOCUMENT_FIELD).get(1) as Y.XmlElement).get(0) as Y.XmlText)._start!;
+    const units: Y.Item[] = [];
+    for (let item: Y.Item | null = lost; item; item = item.right) units.push(item);
+    const { client, clock } = units.at(-1)!.id;
+    expect(repair).toMatchObject({ typed: [], copies: [{ len: " wjoinlost".length, source: { client, clock } }], moved: [], back: [] });
+    expect(joined!.copies.map(({ len }) => len)).toEqual(["Beta line".length]);
+  });
+
   it("the reply to the join and its rescue is lost: the retry sends the same rows, and every text shows once", async () => {
     const w = await world(cleanup);
     seed(w, [p("Alpha line"), p("Beta line")]);

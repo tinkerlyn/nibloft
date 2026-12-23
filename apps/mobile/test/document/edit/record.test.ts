@@ -408,6 +408,12 @@ describe("the records after a naming plan, which found the text by comparing it"
     expect(live.naming).toEqual({ ...emptyRecord("naming"), complete: false, gone: [copies(60, 1, 90), copies(62, 1, 92)] });
   });
 
+  it("a named copy of what an earlier plan took is explained by that: it is recovery text already", () => {
+    // Nothing is taken now, and the server's state says of every unit that it is gone: that is not the reason here.
+    const rows = [row("a", "ab", { typed: [units(5, 2)], moved: [units(7, 2)] }), row("b", "", { copies: [copies(50, 2, 7, OWN)] })];
+    for (const deleted of [nothing, all]) expect(recordsAfterNaming(rows, plan([], [], [units(50, 2)]), deleted).naming).toEqual(emptyRecord("naming"));
+  });
+
   it("a named block is no unit; named typing that is not recovery text is not explained", () => {
     const rows = [row("a", "x", { typed: [units(5, 1)] })];
     expect(recordsAfterNaming(rows, plan([], [], [units(4, 1)]), nothing).naming).toEqual(emptyRecord("naming"));

@@ -5,13 +5,14 @@ import { ConnectionError } from "../../../src/connection/errors";
 import { endDocumentBody, recoverUnplaceableRows, serverStateFirst } from "../../../src/document/edit/access";
 import { appendDocumentEdit, readRecords, setHeadBlock, UPDATE_LIMIT as ROW_LIMIT } from "../../../src/document/edit/journal";
 import { normalizeBlock } from "../../../src/document/edit/adapter";
+import type { EditingContext } from "../../../src/document/edit/context";
 import { UPDATE_REFUSALS } from "../../../src/document/edit/send";
 import { held, rowsOf, SESSION_REMOTE_ORIGIN, type SessionState } from "../../../src/document/edit/session";
 import { readShownDocument } from "../../../src/document/edit/shown";
 import { PROBE_INTERVAL, RequestsFull, SESSION_REQUESTS_PER_MINUTE, SessionRequests } from "../../../src/document/edit/remote";
 import { blockText, type Acknowledgment } from "../../../src/document/input/protocol";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
-import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { DOCUMENT_EDIT_ORIGIN, DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { finishSearchPurges } from "../../../src/search/indexing";
 import { SidebarEdits } from "../../../src/sidebar/edits";
 import { appendDocumentUpdate } from "../../../src/storage";
@@ -24,6 +25,7 @@ import { scanReplica } from "./replica-scan";
 import { author, freshFlattening, occurrences, paragraphs, RESTORED, world, type Launch, type TestPane, type World } from "./session-fixture";
 import { emptyRecord } from "../../../src/document/edit/record";
 import { typedIn, untold } from "./record-fixture";
+import { ViewModel } from "./view";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
@@ -348,6 +350,76 @@ describe("recording", () => {
     const closed = (await records()).at(-1)!;
     expect(closed).toMatchObject({ complete: true, copies: [{ len: 4 }] });
     expect(closed.back).toEqual([]);
+  });
+
+  /** What `write` adds to the document while the acknowledgments of a batch leave, after its last attempt and in its turn. */
+  async function afterAttempts(write: (context: EditingContext, d: Launch) => void) {
+    const w = await world(cleanup, undefined, { records: false });
+    seed(w, [p("alpha")]);
+    const d = await w.launch();
+    await d.download();
+    let view: ViewModel | undefined;
+    let once: typeof write | undefined = write;
+    const pane = d.sessions.open("p", (delivery) => {
+      if (delivery.type === "snapshot") view = new ViewModel(delivery.snapshot);
+      else view!.receive(delivery);
+      if (delivery.type !== "acks") return;
+      const run = once;
+      once = undefined;
+      run?.((d.sessions.session("p") as unknown as { context: EditingContext }).context, d);
+    });
+    await d.settle();
+    let sequence = 0;
+    const type = async (text: string) => {
+      const { ref } = view!.blocks[0]!;
+      pane.receive({
+        type: "edits",
+        revision: view!.revision,
+        edits: [{ sequence: ++sequence, edit: { type: "insert", at: { block: ref, offset: 5 }, text } }],
+      });
+      await d.settle();
+      return (await d.replica.readSnapshot((tx) => readRecords(tx, "p"))).at(-1);
+    };
+    return { d, type };
+  }
+  const enterAt = (binding: EditingContext["binding"], offset: number) => {
+    const { blocks, revision } = binding.project();
+    expect(binding.apply({ type: "splitBlock", block: blocks[0]!.ref, offset }, revision).ok).toBe(true);
+  };
+  const typedOnly = (len: number) => ({ ...emptyRecord(), typed: [{ client: expect.any(Number) as number, clock: expect.any(Number) as number, len }] });
+
+  it("tells what was written in a batch's turn after its last attempt", async () => {
+    const enter = await afterAttempts(({ binding }) => {
+      enterAt(binding, 2);
+    });
+    const moved = await enter.type("one");
+    expect(paragraphs(live(enter.d))).toEqual(["al", "phaone"]);
+    // The row holds both: "one" typed, and "al", which Enter wrote again above the new break.
+    expect(moved).toMatchObject({ typed: "one", record: { complete: true, typed: [{ len: 3 }] } });
+    expect(moved!.record!.copies.map(({ len }) => len)).toEqual([2]);
+  });
+
+  it("does not call a record complete when text nobody typed was written after the batch's last attempt", async () => {
+    const text = await afterAttempts(({ doc, fragment }) =>
+      doc.transact(() => ((fragment.get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "stray "), DOCUMENT_EDIT_ORIGIN),
+    );
+    const stray = await text.type("one");
+    expect(paragraphs(live(text.d))).toEqual(["stray alphaone"]);
+    expect(stray).toMatchObject({ typed: "one", record: { ...typedOnly(3), complete: false } });
+  });
+
+  it("tells nothing of what a build wrote that is gone, when the page is rebuilt in the same turn", async () => {
+    const { d, type } = await afterAttempts(({ binding }, launch) => {
+      enterAt(binding, 2);
+      // The build goes with its rows unqueued.
+      const session = launch.sessions.session("p") as unknown as { epoch: number; rebuild(epoch: number): void };
+      session.rebuild(session.epoch);
+    });
+    expect(await type("lost")).toBeUndefined();
+    expect(paragraphs(live(d))).toEqual(["alpha"]);
+    const next = await type("one");
+    expect(paragraphs(live(d))).toEqual(["alphaone"]);
+    expect(next).toMatchObject({ typed: "one", record: typedOnly(3) });
   });
 
   it("never journals server state", async () => {

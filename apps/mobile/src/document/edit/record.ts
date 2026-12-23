@@ -21,7 +21,7 @@ export type RowRecord = {
   /**
    * Units that stand for another unit from this row on: Enter, a join, a block made another one, an undo, a repair. Most
    * are the row's own; one that was there can take an equal one's place. In order: each names what its source stood for
-   * until then. No range names what it wrote itself, so one can be read as a whole.
+   * until then. No range names what it wrote earlier in itself, so one can be read as a whole.
    */
   copies: CopyRange[];
   /** Units the row deletes only because the unit they are a copy of is gone from the server's state. */
@@ -310,8 +310,9 @@ export type NamingMoves = {
 
 /**
  * The records after a naming plan, for the write that carries it out: of each row in `plan.typed`, whose units leave
- * `typed` and enter `moved`, and of the naming row. `rows`: every row the plan was made for, in order. `deleted`:
- * whether the server's state has a unit and shows it deleted.
+ * `typed` and enter `moved`, and of the naming row. `rows`: every unacknowledged row of the page when the plan is carried
+ * out, in order, so also what was typed since it was made: that can only make a record incomplete without need.
+ * `deleted`: whether the server's state has a unit and shows it deleted.
  *
  * The naming row's `gone` pairs a copy it names with the unit that copy stands for, when that is gone from the server's
  * state. It is complete if that or recovery text is the reason for every unit it names; a block is no unit, and goes with
@@ -334,7 +335,10 @@ export function recordsAfterNaming(
   const stored = new Map(rows.map((row) => [row.operationId, row]));
   for (const [operationId, text] of plan.typed) {
     const { typed: before = "", record } = stored.get(operationId) ?? {};
-    const units = (plan.moved.get(operationId) ?? []).flatMap((range) => standsFor(copies, range).map(({ source }) => source));
+    // The plan names them one by one; joined first, the lists below are gone through once per run, not once per character.
+    const ranges: UnitRange[] = [];
+    for (const range of plan.moved.get(operationId) ?? []) push(ranges, range);
+    const units = ranges.flatMap((range) => standsFor(copies, range).map(({ source }) => source));
     const parts = record && whole ? without(record.typed, before, units) : undefined;
     if (record && parts?.text === text) {
       const moved = [...record.moved];
