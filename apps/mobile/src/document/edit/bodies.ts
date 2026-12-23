@@ -45,13 +45,14 @@ function union(a: Y.Snapshot, b: Y.Snapshot): Y.Snapshot {
 /**
  * The repair a newer body calls for, as an open session makes it when the body is applied to it (`refreshBody`): the
  * page as a build opens it from the body before and the stored rows, with the newer body applied as another replica's
- * change. Undefined when there is nothing to repair, when the build is broken or waits for something, or when the
- * repair is larger than a row.
+ * change. Undefined when there is nothing to repair, when the build is broken or waits for something, when it set rows
+ * aside (half of a move can wait in one: nothing is repaired on such a document, as in the session and the sender), or
+ * when the repair is larger than a row.
  */
 function bodyRepair(previous: Uint8Array, rows: readonly StoredRow[], body: Uint8Array): Uint8Array | undefined {
-  const { doc, tracker, known, broken } = openTracked(previous, rows);
+  const { doc, tracker, known, broken, aside } = openTracked(previous, rows);
   try {
-    if (broken || !known || pending(doc)) return;
+    if (broken || !known || pending(doc) || aside.length) return;
     const server = stateOf(body);
     tracker.serverHolds(server.sv);
     Y.applyUpdate(doc, Y.diffUpdate(body, Y.encodeStateVector(doc)));
